@@ -1,11 +1,11 @@
 import { flushTestPrompt } from "./provider-test-prompt";
 import { useCallback, useState } from "react";
-import type { ClientId, ConfigClientId } from "./types";
+import { GATEWAY_CLIENTS, type ClientId, type ConfigClientId } from "./types";
 import { confirmAction } from "./confirmation";
 import { clientName } from "./usage-types";
 
 export { clientName };
-export const clients: ClientId[] = ["codex", "claude", "agy", "grok", "dsh"];
+export const clients: ClientId[] = [...GATEWAY_CLIENTS];
 export const quickClientName = (client: ConfigClientId) =>
   ({
     codex: "Codex",
@@ -63,11 +63,25 @@ export function useClientSelection(surface: "main" | "quick" | "config") {
   );
   return [client, select] as const;
 }
+export default function ClientSelection(props: {
+  client: ClientId;
+  select: (id: ClientId) => void;
+  disabled?: boolean;
+  visibleClients?: readonly ClientId[];
+  label?: (id: ClientId) => string;
+}): React.JSX.Element;
+export default function ClientSelection<C extends ConfigClientId>(props: {
+  client: C;
+  select: (id: C) => void;
+  disabled?: boolean;
+  visibleClients: readonly C[];
+  label?: (id: C) => string;
+}): React.JSX.Element;
 export default function ClientSelection<C extends ConfigClientId = ClientId>({
   client,
   select,
   disabled = false,
-  visibleClients = clients as unknown as readonly C[],
+  visibleClients,
   label = clientName,
 }: {
   client: C;
@@ -76,9 +90,10 @@ export default function ClientSelection<C extends ConfigClientId = ClientId>({
   visibleClients?: readonly C[];
   label?: (id: C) => string;
 }) {
+  const items: readonly ConfigClientId[] = visibleClients ?? GATEWAY_CLIENTS;
   return (
     <nav className="segmented client-selection" aria-label="客户端">
-      {visibleClients.map((id) => (
+      {items.map((id) => (
         <button
           key={id}
           type="button"
@@ -86,9 +101,9 @@ export default function ClientSelection<C extends ConfigClientId = ClientId>({
           data-client-switch
           disabled={disabled}
           aria-pressed={id === client}
-          onClick={() => select(id)}
+          onClick={() => select(id as C)}
         >
-          {label(id)}
+          {label(id as C)}
         </button>
       ))}
     </nav>

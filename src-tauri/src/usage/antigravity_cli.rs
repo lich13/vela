@@ -282,25 +282,43 @@ fn open(path: &Path) -> Option<Connection> {
     Some(db)
 }
 
-/// True when `path` is reached without a symbolic link. `path` starts at an
-/// already resolved directory, so any link below it changes the result.
-fn direct(path: &Path) -> bool {
-    path.canonicalize().is_ok_and(|real| real == path)
+/// Metadata of `path` when reached without a symbolic link at this component.
+/// Callers start from a canonicalized root and check each child component.
+fn no_symlink(path: &Path) -> Option<std::fs::Metadata> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| !m.file_type().is_symlink())
+}
+fn plain_dir(path: &Path) -> bool {
+    no_symlink(path).is_some_and(|m| m.is_dir())
 }
 fn plain_file(path: &Path) -> bool {
-    direct(path) && path.is_file()
+    no_symlink(path).is_some_and(|m| m.is_file())
 }
 
 /// The session transcripts under `brain`, by session id.
 fn transcripts(brain: &Path) -> Result<Vec<(String, PathBuf)>> {
-    if !direct(brain) {
+    if !plain_dir(brain) {
         return Ok(Vec::new());
     }
     let mut found = Vec::new();
     for item in std::fs::read_dir(brain).map_err(storage::io_error)? {
         let item = item.map_err(storage::io_error)?;
-        let path = item.path().join(TRANSCRIPT);
-        if let Some(id) = item.file_name().to_str().filter(|_| plain_file(&path)) {
+        let Ok(ft) = item.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let base = item.path();
+        let sys_dir = base.join(".system_generated");
+        let logs_dir = sys_dir.join("logs");
+        let path = base.join(TRANSCRIPT);
+        if let Some(id) = item
+            .file_name()
+            .to_str()
+            .filter(|_| plain_dir(&sys_dir) && plain_dir(&logs_dir) && plain_file(&path))
+        {
             found.push((id.to_owned(), path));
         }
         if found.len() > 30_000 {
@@ -585,15 +603,10 @@ fn scan_session(
     {
         return Ok(());
     }
-    let tail = |file: &mut File, offset: u64| -> Result<String> {
-        use std::io::Read;
-        file.seek(SeekFrom::Start(offset.saturating_sub(4096)))
-            .map_err(storage::io_error)?;
-        let mut b = vec![0; offset.min(4096) as usize];
-        file.read_exact(&mut b).map_err(storage::io_error)?;
-        Ok(storage::digest(&b))
-    };
-    if at.identity != identity || meta.len() < at.offset || tail(&mut file, at.offset)? != at.tail {
+    if at.identity != identity
+        || meta.len() < at.offset
+        || super::super::model::tail_digest(&mut file, at.offset)? != at.tail
+    {
         at = Position::default();
     }
     at.reading = READING;
@@ -655,7 +668,7 @@ fn scan_session(
             .map(|(_, open)| open)
             .filter(|open| open.offset < at.offset);
     }
-    at.tail = tail(reader.get_mut(), at.offset)?;
+    at.tail = super::super::model::tail_digest(reader.get_mut(), at.offset)?;
     at.complete = at.offset == meta.len();
     at.modified = if at.complete { modified } else { String::new() };
     let mut conversation = Conversation {
@@ -712,6 +725,9 @@ pub(super) fn scan(
         return;
     };
     let root = root.join("antigravity-cli");
+    if !plain_dir(&root) {
+        return;
+    }
     let sessions = match transcripts(&root.join("brain")) {
         Ok(sessions) => sessions,
         Err(error) => {
@@ -720,6 +736,7 @@ pub(super) fn scan(
         }
     };
     let conversations = root.join("conversations");
+    let has_conversations = plain_dir(&conversations);
     let timeline = store
         .data_dir()
         .map(|data| crate::antigravity::auth::provider_timeline(data, Some(home)))
@@ -733,8 +750,9 @@ pub(super) fn scan(
     };
     report.total_files += sessions.len() as u64;
     for (cascade, path) in &sessions {
-        let database =
-            Some(conversations.join(format!("{cascade}.db"))).filter(|db| plain_file(db));
+        let database = has_conversations
+            .then(|| conversations.join(format!("{cascade}.db")))
+            .filter(|db| plain_file(db));
         match scan_session(
             store,
             cascade,

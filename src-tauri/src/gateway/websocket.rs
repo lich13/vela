@@ -241,14 +241,17 @@ impl Peer {
         });
         let writer_activity = activity.clone();
         let writer = tokio::spawn(async move {
+            let interval = keepalive.unwrap_or(KEEPALIVE);
+            let heartbeat = tokio::time::sleep(interval);
+            tokio::pin!(heartbeat);
             loop {
-                let heartbeat = tokio::time::sleep(keepalive.unwrap_or(KEEPALIVE));
                 let outgoing = tokio::select! {
                     outgoing = rx.recv() => outgoing,
-                    _ = heartbeat, if keepalive.is_some() => {
+                    () = &mut heartbeat, if keepalive.is_some() => {
                         if !matches!(super::wire_progress::writing(sink.send(Frame::ping(ping.clone())), &writer_activity, idle_seconds).await, Ok(Ok(()))) {
                             break;
                         }
+                        heartbeat.as_mut().reset(tokio::time::Instant::now() + interval);
                         continue;
                     }
                 };
@@ -263,6 +266,11 @@ impl Peer {
                 let _ = ack.send(ok);
                 if !ok {
                     break;
+                }
+                if keepalive.is_some() {
+                    heartbeat
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + interval);
                 }
             }
             let _ = writer_closed.send(true);
@@ -833,28 +841,26 @@ async fn response_error(
     (details, protocol.observation.retry_after)
 }
 
-fn policy_rejection(frame: &Frame) -> bool {
-    value(frame).is_some_and(|v| {
-        v.pointer("/response/error/code")
-            .or_else(|| v.pointer("/error/code"))
-            .is_some_and(|code| code == "cyber_policy")
-    })
+fn policy_rejection_value(v: &serde_json::Value) -> bool {
+    v.pointer("/response/error/code")
+        .or_else(|| v.pointer("/error/code"))
+        .is_some_and(|code| code == "cyber_policy")
 }
-fn first_event_failure(
-    frame: &Frame,
+fn first_event_failure_value(
+    v: &serde_json::Value,
+    payload: &[u8],
     rules: &[super::failure_rules::Rule],
     headers: &HeaderMap,
 ) -> Option<AttemptFailure> {
-    if policy_rejection(frame) {
+    if policy_rejection_value(v) {
         return None;
     }
-    let v = value(frame)?;
     let mut observation = super::protocol::Observation::default();
-    observation.failure_rules = rules.to_vec();
-    observation.value(&v);
-    let (mut details, retry) = super::failure_policy::details_with_headers(&v, headers, rules);
+    observation.failure_rules = rules.into();
+    observation.value(v);
+    let (mut details, retry) = super::failure_policy::details_with_headers(v, headers, rules);
     details.raw = Some(std::sync::Arc::new(crate::event_raw::Raw::bytes(
-        frame.payload(),
+        payload,
         crate::event_raw::headers(headers),
         None,
     )));
@@ -876,10 +882,10 @@ fn first_event_failure(
         capacity,
         unsupported: false,
         model_unavailable: details.error_basis == Some(crate::events::ErrorBasis::ModelUnavailable),
-        context_incompatible: super::compaction::incompatible(&v),
+        context_incompatible: super::compaction::incompatible(v),
         model_payload: (details.error_basis == Some(crate::events::ErrorBasis::ModelUnavailable)
-            || super::compaction::incompatible(&v))
-        .then(|| frame.payload().to_vec()),
+            || super::compaction::incompatible(v))
+        .then(|| payload.to_vec()),
         details: Box::new(details),
     })
 }
@@ -890,16 +896,16 @@ fn turn_model(
     pinned: Option<&str>,
 ) -> Result<Option<String>, Failure> {
     let v = value(frame).ok_or((1008, "invalid response.create"))?;
+    turn_model_value(g, &v, last, pinned)
+}
+fn turn_model_value(
+    g: &Gateway,
+    v: &serde_json::Value,
+    last: Option<&str>,
+    pinned: Option<&str>,
+) -> Result<Option<String>, Failure> {
     let previous = v.get("previous_response_id").and_then(|v| v.as_str());
-    let remembered = if let Some(id) = previous {
-        g.request_state()
-            .affinity
-            .get(id)
-            .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(3600))
-            .cloned()
-    } else {
-        None
-    };
+    let remembered = previous.and_then(|id| g.remembered_affinity(id));
     if let Some((owner, _, _)) = &remembered {
         if !g.is_mode_eligible(owner) {
             return Err((1008, code::CONFLICT));
@@ -1034,7 +1040,7 @@ fn disconnect_turn(
                 frame.payload(),
                 observed
                     .as_ref()
-                    .map(|u| u.observation.raw_headers.clone())
+                    .map(|u| u.observation.raw_headers.to_vec())
                     .unwrap_or_default(),
                 Some("websocket.close".into()),
             )));
@@ -2024,6 +2030,9 @@ struct Session<'a> {
     /// The slot of the turn in flight; `None` between turns.
     turn: Option<Admission>,
     replay_frame: Frame,
+    replay_hints: Option<super::replay::RequestHints>,
+    replay_speed: Option<String>,
+    remembered_response_id: Option<String>,
     retry_pending: bool,
     retry_immediately: bool,
     retry_fallback: bool,
@@ -2087,17 +2096,13 @@ impl<'a> Session<'a> {
         let mut pinned = manual.then(|| ids.first().cloned()).flatten();
         let mut cursor_pinned = false;
         let mut unknown_affinity = false;
-        if let Some(previous) = value(&first).and_then(|v| {
+        let first_value = value(&first);
+        if let Some(previous) = first_value.as_ref().and_then(|v| {
             v.get("previous_response_id")
                 .and_then(|v| v.as_str())
                 .map(str::to_owned)
         }) {
-            let remembered = g
-                .request_state()
-                .affinity
-                .get(&previous)
-                .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(3600))
-                .cloned();
+            let remembered = g.remembered_affinity(&previous);
             if let Some((owner, _, _)) = remembered {
                 if !ids.contains(&owner) {
                     return Err((1008, code::CONFLICT));
@@ -2113,11 +2118,15 @@ impl<'a> Session<'a> {
         if ids.is_empty() {
             return Err((1013, "provider queue is empty"));
         }
-        let current_model = turn_model(g, &first, None, None)?;
+        let first_v = first_value
+            .as_ref()
+            .ok_or((1008, "invalid response.create"))?;
+        let current_model = turn_model_value(g, first_v, None, None)?;
         request_budget.describe(pinned.as_deref(), current_model.as_deref(), "admission");
         let requirement = Requirement::model(current_model.as_deref());
+        let first_speed = crate::usage::model::speed(&first_v["speed"]);
         let first_hints =
-            value(&first).and_then(|v| super::replay::RequestHints::from_value(v, false).ok());
+            first_value.and_then(|v| super::replay::RequestHints::from_value(v, false).ok());
         let conversation = super::compaction::session(&headers);
         let auxiliary = first_hints.as_ref().is_some_and(|h| h.auxiliary);
         if auxiliary && g.client_id() == super::ClientId::Codex && !manual {
@@ -2341,6 +2350,9 @@ impl<'a> Session<'a> {
             connection_request_only,
             turn,
             replay_frame,
+            replay_hints: first_hints,
+            replay_speed: first_speed,
+            remembered_response_id: None,
             retry_pending,
             retry_immediately,
             retry_fallback,
@@ -2371,8 +2383,7 @@ impl<'a> Session<'a> {
         self.traffic.waiting();
         self.manual = self.g.request_state().store.mode == "manual";
         let requirement = Requirement::model(self.current_model.as_deref());
-        let hints = value(&self.replay_frame)
-            .and_then(|v| super::replay::RequestHints::from_value(v, false).ok());
+        let hints = self.replay_hints.clone();
         let cursor_bound = self.unknown_affinity
             || hints
                 .as_ref()
@@ -2724,47 +2735,13 @@ impl<'a> Session<'a> {
         admission.commit_rpm();
         self.attempts = self.attempts.saturating_add(1);
         self.ordinary_attempts = self.ordinary_attempts.saturating_add(1);
-        let mut next = attempt_protocol(
-            self.g,
-            self.request_budget,
-            &self.turn_rules,
-            &self.route.provider.id,
-            self.current_model.as_deref(),
-            &self.ownership,
-            &self.failover,
-            &self.headers,
-            self.entry_key,
-            self.turn_received_at,
-            value(&self.replay_frame).and_then(|v| crate::usage::model::speed(&v["speed"])),
-            self.usage_trace.as_ref(),
-        );
-        let hints = value(&self.replay_frame)
-            .and_then(|v| super::replay::RequestHints::from_value(v, false).ok());
-        next.context(
-            self.conversation.clone(),
-            (!self.manual).then(|| {
-                super::compaction::decision(
-                    self.conversation.as_deref(),
-                    hints.as_ref(),
-                    self.pinned.is_some() || self.unknown_affinity,
-                    self.ownership.as_deref(),
-                    &self.route.provider.id,
-                )
-            }),
-        );
-        if hints.as_ref().is_some_and(|h| h.compaction_trigger) {
-            next.set_operation(crate::usage::model::Operation::Compaction);
-        }
-        if !self.manual {
-            next.routing_evidence(hints.as_ref());
-        }
-        next.watch_lifecycle(
-            self.g
-                .request_state()
-                .shutdown
-                .as_ref()
-                .map(|s| s.subscribe()),
-            Some(client.closed.clone()),
+        self.remembered_response_id = None;
+        let next = self.new_turn_protocol(
+            client,
+            hints.as_ref(),
+            self.replay_speed.clone(),
+            self.pinned.is_some() || self.unknown_affinity,
+            false,
         );
         self.protocol = Some(next);
         self.turn = Some(admission);
@@ -2793,15 +2770,9 @@ impl<'a> Session<'a> {
                 return Ok(Flow::Again);
             }
             Err(error) => return Err(error),
-            Ok(Err(failure)) => {
-                self.failover.failure(failure.classification());
+            Ok(Err(mut failure)) => {
+                let wait_same = self.prepare_turn_failure(&mut failure);
                 let mut admission = self.turn.take().unwrap();
-                let wait_same = failure.capacity
-                    && self.established_capacity_owner.as_deref() == Some(&self.route.provider.id);
-                self.owner_capacity_wait = wait_same.then(|| CapacitySource {
-                    provider_id: self.route.provider.id.clone(),
-                    reset_generation: admission.reset_generation,
-                });
                 let can_fail_over = !wait_same
                     && self.retry_fallback
                     && !self.manual
@@ -2809,66 +2780,39 @@ impl<'a> Session<'a> {
                     && hints
                         .as_ref()
                         .is_some_and(|h| h.previous_response_id.is_none());
-                let mut failure = failure;
-                if wait_same {
-                    failure.details.wait_seconds =
-                        Some(forward::capacity_delay(self.cfg, failure.retry).as_secs());
-                }
-                if let Some(u) = self.protocol.as_mut() {
-                    u.finish(
-                        failure.status,
-                        if failure.transport_failure() {
-                            code::NETWORK
-                        } else {
-                            code::HTTP
-                        },
-                    );
-                }
-                self.last_error =
-                    Some(self.failover.report_failure(self.protocol.as_ref(), || {
-                        record_failure(
-                            &mut admission.permits,
-                            self.g,
-                            &self.route,
-                            self.current_model.as_deref(),
-                            &failure,
-                            if wait_same {
-                                crate::events::Action::RetryingSame
-                            } else if failure.capacity {
-                                crate::events::Action::Waiting
-                            } else if !failure.model_unavailable
-                                && !failure.unsupported
-                                && !failure.hard_rejection()
-                                && failure.retryable()
-                                && self.ordinary_attempts <= self.cfg.max_retries
-                            {
-                                crate::events::Action::Reconnecting
-                            } else {
-                                crate::events::Action::Returned
-                            },
-                            self.attempts,
-                        )
-                    }));
-                drop(self.protocol.take());
-                if failure.capacity {
-                    self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
-                    self.capacity_protected = true;
-                }
-                self.fallback_capacity |= failure.capacity;
-                self.retry_capacity = self.fallback_capacity;
+                let action = if wait_same {
+                    crate::events::Action::RetryingSame
+                } else if failure.capacity {
+                    crate::events::Action::Waiting
+                } else if !failure.model_unavailable
+                    && !failure.unsupported
+                    && !failure.hard_rejection()
+                    && failure.retryable()
+                    && self.ordinary_attempts <= self.cfg.max_retries
+                {
+                    crate::events::Action::Reconnecting
+                } else {
+                    crate::events::Action::Returned
+                };
+                self.emit_turn_failure(
+                    &mut admission,
+                    &failure,
+                    failure.status,
+                    if failure.transport_failure() {
+                        code::NETWORK
+                    } else {
+                        code::HTTP
+                    },
+                    action,
+                );
+                self.note_capacity_failure(failure.capacity);
                 if can_fail_over
                     && (failure.capacity
                         || failure.hard_rejection()
                         || failure.model_unavailable
                         || failure.retryable())
                 {
-                    self.turn_failed.insert(self.route.provider.id.clone());
-                    if failure.hard_rejection() {
-                        self.hard_denied.insert((
-                            self.route.provider.id.clone(),
-                            self.route.provider.version.clone(),
-                        ));
-                    }
+                    self.record_failed_provider(failure.hard_rejection());
                     if failure.capacity {
                         admission.permits.capacity_limited(self.cfg, failure.retry);
                     } else if failure.model_unavailable {
@@ -2998,17 +2942,18 @@ impl<'a> Session<'a> {
         if let Some(previous) = self.protocol.take().filter(|p| p.succeeded()) {
             self.previous_usage = Some((previous, tokio::time::Instant::now() + USAGE_TAIL));
         }
-        let model = turn_model(
+        let frame_value = value(&frame).ok_or((1008, "invalid response.create"))?;
+        let model = turn_model_value(
             self.g,
-            &frame,
+            &frame_value,
             self.confirmed_model.as_deref(),
             Some(&self.route.provider.id),
         )?;
         let requirement = Requirement::model(model.as_deref());
         self.request_budget
             .describe(Some(&self.route.provider.id), model.as_deref(), "admission");
-        let hints =
-            value(&frame).and_then(|v| super::replay::RequestHints::from_value(v, false).ok());
+        let speed = crate::usage::model::speed(&frame_value["speed"]);
+        let hints = super::replay::RequestHints::from_value(frame_value, false).ok();
         let enabled = {
             let state = self.g.request_state();
             self.manual = state.store.mode == "manual";
@@ -3290,6 +3235,9 @@ impl<'a> Session<'a> {
             self.rejected_frame = None;
             self.terminal_error = false;
             self.replay_frame = frame.clone();
+            self.replay_hints = hints;
+            self.replay_speed = speed;
+            self.remembered_response_id = None;
             self.last_error = quota_cause.map(Into::into);
             self.protocol = None;
             self.upstream = Upstream::Disconnected;
@@ -3367,49 +3315,18 @@ impl<'a> Session<'a> {
         self.rejected_frame = None;
         self.terminal_error = false;
         self.replay_frame = frame.clone();
-        let mut next_protocol = attempt_protocol(
-            self.g,
-            self.request_budget,
-            &self.turn_rules,
-            &self.route.provider.id,
-            self.current_model.as_deref(),
-            &self.ownership,
-            &self.failover,
-            &self.headers,
-            self.entry_key,
-            self.turn_received_at,
-            hints.as_ref().and_then(|h| h.speed.clone()),
-            self.usage_trace.as_ref(),
-        );
-        next_protocol.context(
-            self.conversation.clone(),
-            (!self.manual).then(|| {
-                super::compaction::decision(
-                    self.conversation.as_deref(),
-                    hints.as_ref(),
-                    hints
-                        .as_ref()
-                        .is_some_and(|h| h.previous_response_id.is_some()),
-                    self.ownership.as_deref(),
-                    &self.route.provider.id,
-                )
-            }),
-        );
-        if hints.as_ref().is_some_and(|h| h.compaction_trigger) {
-            next_protocol.set_operation(crate::usage::model::Operation::Compaction);
-        }
-        if !self.manual {
-            next_protocol.routing_evidence(hints.as_ref());
-        }
-        next_protocol.watch_lifecycle(
-            self.g
-                .request_state()
-                .shutdown
+        self.replay_hints = hints.clone();
+        self.replay_speed = speed.clone();
+        self.remembered_response_id = None;
+        let next_protocol = self.new_turn_protocol(
+            client,
+            hints.as_ref(),
+            hints.as_ref().and_then(|h| h.speed.clone()).or(speed),
+            hints
                 .as_ref()
-                .map(|s| s.subscribe()),
-            Some(client.closed.clone()),
+                .is_some_and(|h| h.previous_response_id.is_some()),
+            true,
         );
-        next_protocol.websocket_status(101);
         self.protocol = Some(next_protocol);
         self.received = false;
         self.held.clear();
@@ -3430,24 +3347,8 @@ impl<'a> Session<'a> {
                 .await?
                 {
                     Ok(peer) => self.upstream = Upstream::Native(peer),
-                    Err(failure) => {
-                        self.failover.failure(failure.classification());
-                        let wait_same = failure.capacity
-                            && self.established_capacity_owner.as_deref()
-                                == Some(&self.route.provider.id);
-                        self.owner_capacity_wait = if wait_same {
-                            self.turn.as_ref().map(|admission| CapacitySource {
-                                provider_id: self.route.provider.id.clone(),
-                                reset_generation: admission.reset_generation,
-                            })
-                        } else {
-                            None
-                        };
-                        let mut failure = failure;
-                        if wait_same {
-                            failure.details.wait_seconds =
-                                Some(forward::capacity_delay(self.cfg, failure.retry).as_secs());
-                        }
+                    Err(mut failure) => {
+                        let wait_same = self.prepare_turn_failure(&mut failure);
                         let can_fail_over = !self.manual
                             && !wait_same
                             && !self.unknown_affinity
@@ -3459,53 +3360,36 @@ impl<'a> Session<'a> {
                                 || failure.model_unavailable
                                 || failure.retryable());
                         if can_fail_over {
-                            self.turn_failed.insert(self.route.provider.id.clone());
-                            if failure.hard_rejection() {
-                                self.hard_denied.insert((
-                                    self.route.provider.id.clone(),
-                                    self.route.provider.version.clone(),
-                                ));
-                            }
+                            self.record_failed_provider(failure.hard_rejection());
                         }
                         if let Some(mut admission) = self.turn.take() {
-                            if let Some(u) = self.protocol.as_mut() {
-                                u.finish(
-                                    failure.status,
-                                    if failure.transport_failure() {
-                                        code::NETWORK
-                                    } else {
-                                        code::HTTP
-                                    },
-                                );
-                            }
-                            self.last_error =
-                                Some(self.failover.report_failure(self.protocol.as_ref(), || {
-                                    record_failure(
-                                        &mut admission.permits,
-                                        self.g,
-                                        &self.route,
-                                        self.current_model.as_deref(),
-                                        &failure,
-                                        if wait_same {
-                                            crate::events::Action::RetryingSame
-                                        } else if can_fail_over {
-                                            self.fallback_action(&failure)
-                                        } else if failure.capacity {
-                                            crate::events::Action::Waiting
-                                        } else if !failure.model_unavailable
-                                            && !failure.unsupported
-                                            && !failure.hard_rejection()
-                                            && failure.retryable()
-                                            && self.ordinary_attempts <= self.cfg.max_retries
-                                        {
-                                            crate::events::Action::Reconnecting
-                                        } else {
-                                            crate::events::Action::Returned
-                                        },
-                                        self.attempts,
-                                    )
-                                }));
-                            drop(self.protocol.take());
+                            let action = if wait_same {
+                                crate::events::Action::RetryingSame
+                            } else if can_fail_over {
+                                self.fallback_action(&failure)
+                            } else if failure.capacity {
+                                crate::events::Action::Waiting
+                            } else if !failure.model_unavailable
+                                && !failure.unsupported
+                                && !failure.hard_rejection()
+                                && failure.retryable()
+                                && self.ordinary_attempts <= self.cfg.max_retries
+                            {
+                                crate::events::Action::Reconnecting
+                            } else {
+                                crate::events::Action::Returned
+                            };
+                            self.emit_turn_failure(
+                                &mut admission,
+                                &failure,
+                                failure.status,
+                                if failure.transport_failure() {
+                                    code::NETWORK
+                                } else {
+                                    code::HTTP
+                                },
+                                action,
+                            );
                             if !can_fail_over
                                 && (failure.model_unavailable
                                     || failure.unsupported
@@ -3533,12 +3417,7 @@ impl<'a> Session<'a> {
                                 return Err((1008, "upstream rejected websocket"));
                             }
                         }
-                        if failure.capacity {
-                            self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
-                            self.capacity_protected = true;
-                        }
-                        self.fallback_capacity |= failure.capacity;
-                        self.retry_capacity = self.fallback_capacity;
+                        self.note_capacity_failure(failure.capacity);
                         self.retry_fallback = can_fail_over || wait_same;
                         self.retry_pending = self.ordinary_attempts <= self.cfg.max_retries;
                         if !self.retry_pending {
@@ -3671,48 +3550,55 @@ impl<'a> Session<'a> {
             return Err((1013, "upstream disconnected before completion"));
         }
         let frame = event.unwrap()?;
-        let error_headers = match &self.upstream {
-            Upstream::Native(peer) => peer.response_identifiers.clone(),
-            _ => HeaderMap::new(),
-        };
+        fn upstream_headers(upstream: &Upstream) -> &HeaderMap {
+            static EMPTY_HEADERS: std::sync::LazyLock<HeaderMap> =
+                std::sync::LazyLock::new(HeaderMap::new);
+            match upstream {
+                Upstream::Native(peer) => &peer.response_identifiers,
+                _ => &EMPTY_HEADERS,
+            }
+        }
         if matches!(frame.opcode(), OpCode::Text | OpCode::Binary) {
             if let Some(u) = &mut self.protocol {
                 u.websocket_progress(frame.payload().len());
             }
         }
+        let parsed = value(&frame);
         let mut settled_turn = None;
         let mut failed_whole = false;
-        if let Some(v) = value(&frame) {
-            let mut observed = super::protocol::Observation::default();
-            observed.value(&v);
-            let usage_only = matches!(
-                v.get("type").and_then(|v| v.as_str()),
-                Some("usage" | "usage.updated" | "response.usage" | "response.usage.updated")
-            );
-            let belongs_to_previous = self
-                .protocol
-                .as_ref()
-                .and_then(|u| u.observation.response_id.as_ref())
-                .map_or(usage_only, |id| Some(id) != observed.response_id.as_ref());
-            if let Some((previous, _)) = self.previous_usage.as_mut().filter(|(previous, _)| {
-                belongs_to_previous
-                    && observed.response_id.is_some()
-                    && previous.observation.response_id == observed.response_id
-            }) {
-                previous.value_raw(&v, frame.payload());
-                let sending = tokio::time::Instant::now();
-                if let Err(error) = client.send(frame).await {
-                    cancelled_usage_tail(
-                        &mut self.upstream,
-                        &mut self.protocol,
-                        &client.activity,
-                        true,
-                    )
-                    .await;
-                    return Err(error);
+        if self.previous_usage.is_some() {
+            if let Some(v) = parsed.as_ref() {
+                let mut observed = super::protocol::Observation::default();
+                observed.value(v);
+                let usage_only = matches!(
+                    v.get("type").and_then(|v| v.as_str()),
+                    Some("usage" | "usage.updated" | "response.usage" | "response.usage.updated")
+                );
+                let belongs_to_previous = self
+                    .protocol
+                    .as_ref()
+                    .and_then(|u| u.observation.response_id.as_ref())
+                    .map_or(usage_only, |id| Some(id) != observed.response_id.as_ref());
+                if let Some((previous, _)) = self.previous_usage.as_mut().filter(|(previous, _)| {
+                    belongs_to_previous
+                        && observed.response_id.is_some()
+                        && previous.observation.response_id == observed.response_id
+                }) {
+                    previous.value_raw(v, frame.payload());
+                    let sending = tokio::time::Instant::now();
+                    if let Err(error) = client.send(frame).await {
+                        cancelled_usage_tail(
+                            &mut self.upstream,
+                            &mut self.protocol,
+                            &client.activity,
+                            true,
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                    self.deadline += sending.elapsed();
+                    return Ok(Flow::Again);
                 }
-                self.deadline += sending.elapsed();
-                return Ok(Flow::Again);
             }
         }
         if self.turn.is_some()
@@ -3720,7 +3606,7 @@ impl<'a> Session<'a> {
             && self.ownership.as_ref().is_some_and(|lease| {
                 lease.handoff && lease.owner.as_deref() != Some(&self.route.provider.id)
             })
-            && value(&frame).is_some_and(|v| super::compaction::incompatible(&v))
+            && parsed.as_ref().is_some_and(super::compaction::incompatible)
         {
             if let Some(old) = self
                 .ownership
@@ -3740,16 +3626,15 @@ impl<'a> Session<'a> {
                     .map_err(|_| (1013, code::ENDPOINT_AFFINITY))?;
                 if self.ordinary_attempts <= self.cfg.max_retries {
                     if let Some(u) = self.protocol.as_mut() {
-                        if let Some(v) = value(&frame) {
-                            u.value_raw(&v, frame.payload());
+                        if let Some(v) = parsed.as_ref() {
+                            u.value_raw(v, frame.payload());
                         }
                         u.finish(Some(101), code::CLIENT_ERROR);
                     }
                     if let Some(mut admission) = self.turn.take() {
-                        let details = value(&frame)
-                            .map(|v| {
-                                super::failure_policy::details_with_rules(&v, &self.turn_rules)
-                            })
+                        let details = parsed
+                            .as_ref()
+                            .map(|v| super::failure_policy::details_with_rules(v, &self.turn_rules))
                             .unwrap_or_default();
                         let emit = || {
                             admission.permits.report(
@@ -3787,7 +3672,16 @@ impl<'a> Session<'a> {
         // Re-evaluate the same failure queue used by HTTP, retaining the
         // compaction claim and the exact original response.create frame.
         if self.turn.is_some() && !self.received {
-            if let Some(mut failure) = first_event_failure(&frame, &self.turn_rules, &error_headers)
+            if let Some(mut failure) = parsed
+                .as_ref()
+                .and_then(|v| {
+                    first_event_failure_value(
+                        v,
+                        frame.payload(),
+                        &self.turn_rules,
+                        upstream_headers(&self.upstream),
+                    )
+                })
                 .filter(|f| {
                     f.capacity
                         || f.hard_rejection()
@@ -3795,51 +3689,24 @@ impl<'a> Session<'a> {
                         || f.details.error_basis == Some(crate::events::ErrorBasis::ServiceError)
                 })
             {
-                self.failover.failure(failure.classification());
-                let wait_same = failure.capacity
-                    && self.established_capacity_owner.as_deref() == Some(&self.route.provider.id);
-                self.owner_capacity_wait = if wait_same {
-                    self.turn.as_ref().map(|admission| CapacitySource {
-                        provider_id: self.route.provider.id.clone(),
-                        reset_generation: admission.reset_generation,
-                    })
-                } else {
-                    None
-                };
-                if wait_same {
-                    failure.details.wait_seconds =
-                        Some(forward::capacity_delay(self.cfg, failure.retry).as_secs());
-                }
-                self.turn_failed.insert(self.route.provider.id.clone());
-                if failure.hard_rejection() {
-                    self.hard_denied.insert((
-                        self.route.provider.id.clone(),
-                        self.route.provider.version.clone(),
-                    ));
-                }
-                if let Some(u) = self.protocol.as_mut() {
-                    if let Some(v) = value(&frame) {
-                        u.value_raw(&v, frame.payload());
-                    }
-                    u.finish(Some(101), code::UPSTREAM_ERROR);
+                let wait_same = self.prepare_turn_failure(&mut failure);
+                self.record_failed_provider(failure.hard_rejection());
+                if let (Some(u), Some(v)) = (self.protocol.as_mut(), parsed.as_ref()) {
+                    u.value_raw(v, frame.payload());
                 }
                 if let Some(mut admission) = self.turn.take() {
-                    self.last_error =
-                        Some(self.failover.report_failure(self.protocol.as_ref(), || {
-                            record_failure(
-                                &mut admission.permits,
-                                self.g,
-                                &self.route,
-                                self.current_model.as_deref(),
-                                &failure,
-                                if wait_same {
-                                    crate::events::Action::RetryingSame
-                                } else {
-                                    self.fallback_action(&failure)
-                                },
-                                self.attempts,
-                            )
-                        }));
+                    let action = if wait_same {
+                        crate::events::Action::RetryingSame
+                    } else {
+                        self.fallback_action(&failure)
+                    };
+                    self.emit_turn_failure(
+                        &mut admission,
+                        &failure,
+                        Some(101),
+                        code::UPSTREAM_ERROR,
+                        action,
+                    );
                     if failure.capacity {
                         admission.permits.capacity_limited(self.cfg, failure.retry);
                     } else if failure.model_unavailable {
@@ -3847,16 +3714,12 @@ impl<'a> Session<'a> {
                     } else {
                         admission.permits.failure(self.cfg, failure.retry);
                     }
+                } else {
+                    drop(self.protocol.take());
                 }
-                drop(self.protocol.take());
-                if failure.capacity {
-                    self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
-                    self.capacity_protected = true;
-                }
+                self.note_capacity_failure(failure.capacity);
                 self.held.clear();
                 self.rejected_frame = Some(frame);
-                self.fallback_capacity |= failure.capacity;
-                self.retry_capacity = self.fallback_capacity;
                 self.retry_fallback = true;
                 self.retry_pending = true;
                 self.upstream = Upstream::Disconnected;
@@ -3867,9 +3730,9 @@ impl<'a> Session<'a> {
             self.deadline =
                 tokio::time::Instant::now() + Duration::from_secs(self.cfg.idle_seconds);
         }
-        if let Some(v) = value(&frame) {
+        if let Some(v) = parsed.as_ref() {
             if let Some(u) = &mut self.protocol {
-                u.value_raw(&v, frame.payload());
+                u.value_raw(v, frame.payload());
             }
             if self.request_budget.cancel_requested() {
                 return Err(TURN_CANCELLED);
@@ -3879,9 +3742,15 @@ impl<'a> Session<'a> {
                 .or_else(|| v.get("response_id"))
                 .and_then(|v| v.as_str())
             {
-                self.g.0.endpoints.remember(&self.route.provider, id);
-                self.g
-                    .remember_model(id, &self.route.provider.id, self.current_model.as_deref());
+                if self.remembered_response_id.as_deref() != Some(id) {
+                    self.remembered_response_id = Some(id.to_owned());
+                    self.g.0.endpoints.remember(&self.route.provider, id);
+                    self.g.remember_model(
+                        id,
+                        &self.route.provider.id,
+                        self.current_model.as_deref(),
+                    );
+                }
             }
             let kind = v.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if matches!(
@@ -3920,7 +3789,14 @@ impl<'a> Session<'a> {
                             )
                         );
                         let first_failure = (self.route.client_id == super::ClientId::Codex)
-                            .then(|| first_event_failure(&frame, &self.turn_rules, &error_headers))
+                            .then(|| {
+                                first_event_failure_value(
+                                    v,
+                                    frame.payload(),
+                                    &self.turn_rules,
+                                    upstream_headers(&self.upstream),
+                                )
+                            })
                             .flatten();
                         if let Some(failure) = first_failure.filter(|failure| failure.capacity) {
                             u.report_failure(|| {
@@ -4163,6 +4039,118 @@ impl<'a> Session<'a> {
         self.ownership = None;
         self.failover.detach();
     }
+    fn new_turn_protocol(
+        &self,
+        client: &Peer,
+        hints: Option<&super::replay::RequestHints>,
+        speed: Option<String>,
+        pinned_context: bool,
+        status_101: bool,
+    ) -> super::protocol::Protocol {
+        let mut protocol = attempt_protocol(
+            self.g,
+            self.request_budget,
+            &self.turn_rules,
+            &self.route.provider.id,
+            self.current_model.as_deref(),
+            &self.ownership,
+            &self.failover,
+            &self.headers,
+            self.entry_key,
+            self.turn_received_at,
+            speed,
+            self.usage_trace.as_ref(),
+        );
+        protocol.context(
+            self.conversation.clone(),
+            (!self.manual).then(|| {
+                super::compaction::decision(
+                    self.conversation.as_deref(),
+                    hints,
+                    pinned_context,
+                    self.ownership.as_deref(),
+                    &self.route.provider.id,
+                )
+            }),
+        );
+        if hints.is_some_and(|h| h.compaction_trigger) {
+            protocol.set_operation(crate::usage::model::Operation::Compaction);
+        }
+        if !self.manual {
+            protocol.routing_evidence(hints);
+        }
+        protocol.watch_lifecycle(
+            self.g
+                .request_state()
+                .shutdown
+                .as_ref()
+                .map(|s| s.subscribe()),
+            Some(client.closed.clone()),
+        );
+        if status_101 {
+            protocol.websocket_status(101);
+        }
+        protocol
+    }
+    fn prepare_turn_failure(&mut self, failure: &mut AttemptFailure) -> bool {
+        self.failover.failure(failure.classification());
+        let wait_same = failure.capacity
+            && self.established_capacity_owner.as_deref() == Some(&self.route.provider.id);
+        self.owner_capacity_wait = if wait_same {
+            self.turn.as_ref().map(|admission| CapacitySource {
+                provider_id: self.route.provider.id.clone(),
+                reset_generation: admission.reset_generation,
+            })
+        } else {
+            None
+        };
+        if wait_same {
+            failure.details.wait_seconds =
+                Some(forward::capacity_delay(self.cfg, failure.retry).as_secs());
+        }
+        wait_same
+    }
+    fn emit_turn_failure(
+        &mut self,
+        admission: &mut Admission,
+        failure: &AttemptFailure,
+        finish_status: Option<u16>,
+        finish_reason: &str,
+        action: crate::events::Action,
+    ) {
+        if let Some(u) = self.protocol.as_mut() {
+            u.finish(finish_status, finish_reason);
+        }
+        self.last_error = Some(self.failover.report_failure(self.protocol.as_ref(), || {
+            record_failure(
+                &mut admission.permits,
+                self.g,
+                &self.route,
+                self.current_model.as_deref(),
+                failure,
+                action,
+                self.attempts,
+            )
+        }));
+        drop(self.protocol.take());
+    }
+    fn note_capacity_failure(&mut self, capacity: bool) {
+        if capacity {
+            self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
+            self.capacity_protected = true;
+        }
+        self.fallback_capacity |= capacity;
+        self.retry_capacity = self.fallback_capacity;
+    }
+    fn record_failed_provider(&mut self, hard_rejection: bool) {
+        self.turn_failed.insert(self.route.provider.id.clone());
+        if hard_rejection {
+            self.hard_denied.insert((
+                self.route.provider.id.clone(),
+                self.route.provider.version.clone(),
+            ));
+        }
+    }
     /// The action reported for a failure that may move the turn to another
     /// provider.
     fn fallback_action(&self, failure: &AttemptFailure) -> crate::events::Action {
@@ -4187,8 +4175,9 @@ impl<'a> Session<'a> {
             !self.manual
                 && !self.unknown_affinity
                 && self.pinned.is_none()
-                && value(&self.replay_frame)
-                    .and_then(|v| super::replay::RequestHints::from_value(v, false).ok())
+                && self
+                    .replay_hints
+                    .as_ref()
                     .is_some_and(|h| h.previous_response_id.is_none())
                 && (failure.capacity || self.ordinary_attempts <= self.cfg.max_retries),
         )

@@ -1,10 +1,8 @@
 import ConnectionTestIcon from "./ConnectionTestIcon";
 import Advanced from "./GatewayAdvanced";
-import DshProfile, { connectDsh } from "./DshProfile";
 import { preferredDshProfile } from "./dsh-profile";
 import GatewayKeys from "./GatewayKeys";
 import GatewayModels from "./GatewayModels";
-import GrokImport from "./GrokImport";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
 import { subscriptions } from "./subscriptions";
 import type { GatewayEdit, ProviderAction } from "./bridge-contracts";
@@ -30,11 +28,11 @@ import { QuotaInfo, useProviderQuota } from "./Quota";
 import {
   Suspense,
   lazy,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import {
   Plus,
@@ -51,6 +49,16 @@ import { errorOf, type GatewayState, type Provider } from "./types";
 import "./styles/gateway.css";
 
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
+const DshProfile = lazy(() => import("./DshProfile"));
+const GrokImport = lazy(() => import("./GrokImport"));
+
+function safeUrlHost(raw: string): string {
+  try {
+    return new URL(raw).host || raw;
+  } catch {
+    return raw;
+  }
+}
 
 type Edit = GatewayEdit;
 type Dialog =
@@ -274,6 +282,7 @@ function GatewayContent({
         setDialog({ kind: "dsh" });
         return;
       }
+      const { connectDsh } = await import("./DshProfile");
       setState(await connectDsh(state, preview));
       notify(state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用");
     });
@@ -614,7 +623,7 @@ function GatewayContent({
                   )}
                   <div className="provider-secondary">
                     <span className="provider-domain" title={p.baseUrl}>
-                      {new URL(p.baseUrl).host}
+                      {safeUrlHost(p.baseUrl)}
                     </span>
                     <ProviderControls
                       clientId={clientId}
@@ -808,19 +817,23 @@ function GatewayContent({
         </Modal>
       )}
       {dialog?.kind === "dsh" && (
-        <DshProfile
-          state={state}
-          close={() => setDialog(null)}
-          update={setState}
-          notify={notify}
-        />
+        <Suspense fallback={null}>
+          <DshProfile
+            state={state}
+            close={() => setDialog(null)}
+            update={setState}
+            notify={notify}
+          />
+        </Suspense>
       )}
       {dialog?.kind === "grokImport" && (
-        <GrokImport
-          close={() => setDialog(null)}
-          update={setState}
-          notify={notify}
-        />
+        <Suspense fallback={null}>
+          <GrokImport
+            close={() => setDialog(null)}
+            update={setState}
+            notify={notify}
+          />
+        </Suspense>
       )}
       {dialog?.kind === "testing" && (
         <Suspense fallback={null}>

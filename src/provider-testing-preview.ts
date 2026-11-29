@@ -1,14 +1,15 @@
 import type {
+  CommandParams,
   DetectionPlatform,
-  FingerprintBankState,
   ProviderDetection,
   ProviderTestDetail,
   ProviderTestModels,
-  ProviderTestRequest,
   ProviderTestingState,
 } from "./bridge-contracts";
 import { gatewayPreview } from "./gateway-preview";
 import type { GatewayState } from "./types";
+type FingerprintBankState = ProviderTestingState["banks"]["modelTrace"];
+type ProviderTestRequest = CommandParams<"provider_test_start">[0]["request"];
 let globalPrompt = "Reply with a short greeting.";
 const platforms = new Map<string, DetectionPlatform>();
 const states = new Map<string, ProviderTestingState>();

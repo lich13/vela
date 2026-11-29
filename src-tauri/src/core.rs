@@ -6,7 +6,6 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[path = "account_identity.rs"]
@@ -296,12 +295,7 @@ impl PolledAuth {
         }
     }
 }
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::storage::now_secs as now;
 fn claims(token: &str) -> Option<Value> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?).ok()
 }
@@ -356,8 +350,10 @@ pub(crate) fn auth_info_value(d: &Value) -> Result<AuthInfo> {
             ));
         }
     }
-    let id = claims(tokens["id_token"].as_str().unwrap_or_default()).unwrap_or(Value::Null);
-    let access = claims(tokens["access_token"].as_str().unwrap_or_default()).unwrap_or(Value::Null);
+    let id_claims = tokens["id_token"].as_str().and_then(claims);
+    let access_claims = tokens["access_token"].as_str().and_then(claims);
+    let id = id_claims.as_ref().unwrap_or(&Value::Null);
+    let access = access_claims.as_ref().unwrap_or(&Value::Null);
     let subject = id
         .get("sub")
         .or_else(|| access.get("sub"))
@@ -369,7 +365,11 @@ pub(crate) fn auth_info_value(d: &Value) -> Result<AuthInfo> {
                 "无法识别 ChatGPT 账号身份，请重新登录或导入完整凭据",
             )
         })?;
-    let principal = login_principal_tokens(&d["tokens"])?;
+    let parsed_claims: Vec<&Value> = [id_claims.as_ref(), access_claims.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let principal = login_principal_claims(&parsed_claims)?;
     let mut workspaces: Vec<_> = [
         tokens.get("account_id"),
         id["https://api.openai.com/auth"].get("chatgpt_account_id"),
@@ -418,10 +418,14 @@ fn login_principal(raw: &str) -> Result<LoginPrincipal> {
     login_principal_tokens(&value["tokens"])
 }
 pub(crate) fn login_principal_tokens(tokens: &Value) -> Result<LoginPrincipal> {
-    let claims: Vec<_> = ["id_token", "access_token"]
+    let decoded: Vec<_> = ["id_token", "access_token"]
         .iter()
         .filter_map(|field| tokens[field].as_str().and_then(claims))
         .collect();
+    let refs: Vec<&Value> = decoded.iter().collect();
+    login_principal_claims(&refs)
+}
+fn login_principal_claims(claims: &[&Value]) -> Result<LoginPrincipal> {
     let text = |value: &Value| {
         value
             .as_str()

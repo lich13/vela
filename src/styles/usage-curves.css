@@ -1,4 +1,3 @@
-@layer tokens, base, layout, pages, modifiers;
 @layer pages {
 /*
  * The four failure colours are a checked set: in this order, neighbours in

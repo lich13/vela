@@ -75,33 +75,64 @@ fn state(
     storage_v12::set_state(c, &r, effective)
 }
 
-pub(super) fn prepare_session(c: &Connection, record: &mut Record) -> Result<()> {
+pub(super) fn prepare_session(c: &Connection, record: &mut Record) -> Result<Option<Vec<Record>>> {
     if matches!(record.source.as_str(), "proxy" | "grok") {
-        return Ok(());
+        return Ok(None);
     }
     // A known exact proxy lets the first INSERT use the compact donor body.
     // reconcile below still determines the final state inside the same transaction.
-    if let Some(target) = rows(c, record)?
-        .into_iter()
+    let peers = rows(c, record)?;
+    if let Some(target) = peers
+        .iter()
         .filter(|peer| peer.source == "proxy" && exact(record, peer))
         .min_by(|a, b| a.id.cmp(&b.id))
     {
-        record.duplicate_of = Some(target.id);
+        record.duplicate_of = Some(target.id.clone());
         record.deduplication = "response_id".into();
     }
-    Ok(())
+    Ok(Some(peers))
 }
 pub fn reconcile(c: &Connection, seed: &Record) -> Result<()> {
+    reconcile_with(c, seed, None)
+}
+pub(super) fn reconcile_with(
+    c: &Connection,
+    seed: &Record,
+    prepared: Option<Vec<Record>>,
+) -> Result<()> {
     if seed.source == "grok" {
         return Ok(());
     }
-    let mut all = rows(c, seed)?;
+    let mut peer_cache = std::collections::HashMap::<String, Vec<Record>>::new();
+    let mut all = match prepared {
+        Some(mut peers) => {
+            if let Some(slot) = peers.iter_mut().find(|r| r.id == seed.id) {
+                *slot = seed.clone();
+            } else {
+                peers.push(seed.clone());
+            }
+            peer_cache.insert(seed.id.clone(), peers.clone());
+            peers
+        }
+        None => {
+            let fetched = rows(c, seed)?;
+            peer_cache.insert(seed.id.clone(), fetched.clone());
+            fetched
+        }
+    };
     if seed.source != "proxy" {
         let mut seen: std::collections::BTreeSet<String> =
             all.iter().map(|r| r.id.clone()).collect();
         let mut connected = Vec::new();
         for p in all.iter().filter(|r| r.source == "proxy") {
-            for row in rows(c, p)? {
+            let p_rows = if let Some(cached) = peer_cache.get(&p.id) {
+                cached.clone()
+            } else {
+                let fetched = rows(c, p)?;
+                peer_cache.insert(p.id.clone(), fetched.clone());
+                fetched
+            };
+            for row in p_rows {
                 if seen.insert(row.id.clone()) {
                     connected.push(row);
                 }
@@ -114,7 +145,7 @@ pub fn reconcile(c: &Connection, seed: &Record) -> Result<()> {
         // A receipt holds its identifiers as keys. The order is that of their text.
         // One left of a gateway request is another request to one that came in
         // with another key, as a record of it would be (`exact`).
-        let mut archived_stmt=db(c.prepare("SELECT usage_text(id),usage_text(response) FROM (SELECT id,response FROM receipts WHERE effective=1 AND operation=?8 AND client=?1 AND ?2 IS NOT NULL AND response=usage_key(?2) AND (provider IS NULL OR ?3 IS NULL OR provider=usage_key(?3)) AND (source<>'proxy' OR ?4<>'proxy' OR entry IS usage_key(?10)) UNION SELECT id,response FROM receipts WHERE effective=1 AND operation=?8 AND client=?1 AND ?5 IS NOT NULL AND signature IN (usage_key(?5),usage_key(?9)) AND ended BETWEEN ?6 AND ?7 AND (provider IS NULL OR ?3 IS NULL OR provider=usage_key(?3)) AND source<>'grok' AND source<>?4 AND (source='proxy' OR ?4='proxy') AND (response IS NULL OR ?2 IS NULL)) ORDER BY CASE WHEN response=usage_key(?2) THEN 0 ELSE 1 END,usage_text(id) LIMIT 3"))?;
+        let mut archived_stmt=db(c.prepare_cached("SELECT usage_text(id),usage_text(response) FROM (SELECT id,response FROM receipts WHERE effective=1 AND operation=?8 AND client=?1 AND ?2 IS NOT NULL AND response=usage_key(?2) AND (provider IS NULL OR ?3 IS NULL OR provider=usage_key(?3)) AND (source<>'proxy' OR ?4<>'proxy' OR entry IS usage_key(?10)) UNION SELECT id,response FROM receipts WHERE effective=1 AND operation=?8 AND client=?1 AND ?5 IS NOT NULL AND signature IN (usage_key(?5),usage_key(?9)) AND ended BETWEEN ?6 AND ?7 AND (provider IS NULL OR ?3 IS NULL OR provider=usage_key(?3)) AND source<>'grok' AND source<>?4 AND (source='proxy' OR ?4='proxy') AND (response IS NULL OR ?2 IS NULL)) ORDER BY CASE WHEN response=usage_key(?2) THEN 0 ELSE 1 END,usage_text(id) LIMIT 3"))?;
         let archived = db(archived_stmt.query_map(
             params![
                 r.client,
@@ -149,7 +180,13 @@ pub fn reconcile(c: &Connection, seed: &Record) -> Result<()> {
         }
         // The seed's candidate window may omit a peer's already-linked proxy.
         // Resolve each row against its own IDs before changing its effective state.
-        let peers = rows(c, r)?;
+        let peers = if let Some(cached) = peer_cache.get(&r.id) {
+            cached.clone()
+        } else {
+            let fetched = rows(c, r)?;
+            peer_cache.insert(r.id.clone(), fetched.clone());
+            fetched
+        };
         let mut same: Vec<_> = peers.iter().filter(|b| exact(r, b)).collect();
         same.sort_by(|a, b| (a.source != "proxy", &a.id).cmp(&(b.source != "proxy", &b.id)));
         if let Some(canonical) = same.first().filter(|_| same.len() > 1) {
@@ -182,8 +219,14 @@ pub fn reconcile(c: &Connection, seed: &Record) -> Result<()> {
             let p = candidates[0];
             // Re-evaluate against the complete candidate window, not just live
             // effective rows: a later import can invalidate an earlier pairing.
-            let peers = rows(c, p)?;
-            let reverse = peers
+            let p_peers = if let Some(cached) = peer_cache.get(&p.id) {
+                cached.clone()
+            } else {
+                let fetched = rows(c, p)?;
+                peer_cache.insert(p.id.clone(), fetched.clone());
+                fetched
+            };
+            let reverse = p_peers
                 .iter()
                 .filter(|s| s.source != "proxy" && (fingerprint(p, s) || exact(p, s)))
                 .count();

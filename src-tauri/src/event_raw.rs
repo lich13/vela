@@ -152,7 +152,7 @@ pub struct Capture {
 }
 impl Capture {
     #[cfg(test)]
-    fn with_spill_dir(dir: PathBuf) -> Self {
+    pub(crate) fn with_spill_dir(dir: PathBuf) -> Self {
         Self {
             spill_dir: Some(dir),
             ..Self::default()
@@ -209,6 +209,41 @@ impl Capture {
             &self.prefix
         } else {
             &self.memory[..self.memory.len().min(512)]
+        }
+    }
+    pub fn reset(&mut self) {
+        self.disk = None;
+        self.problem = None;
+        self.prefix.clear();
+        self.memory.clear();
+        if self.memory.capacity() > 64 * 1024 {
+            self.memory.shrink_to(16 * 1024);
+        }
+    }
+    pub fn text(&mut self) -> io::Result<std::borrow::Cow<'_, str>> {
+        if let Some(err) = &self.problem {
+            return Err(io::Error::other(err.clone()));
+        }
+        if let Some(writer) = &mut self.disk {
+            writer.flush()?;
+            let mut text = String::new();
+            io::BufReader::new(writer.get_ref().reopen()?).read_to_string(&mut text)?;
+            Ok(std::borrow::Cow::Owned(text))
+        } else {
+            std::str::from_utf8(&self.memory)
+                .map(std::borrow::Cow::Borrowed)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
+    }
+    pub fn value(&mut self) -> Option<serde_json::Value> {
+        if self.problem.is_some() {
+            return None;
+        }
+        if let Some(writer) = &mut self.disk {
+            writer.flush().ok()?;
+            serde_json::from_reader(io::BufReader::new(writer.get_ref().reopen().ok()?)).ok()
+        } else {
+            serde_json::from_slice(&self.memory).ok()
         }
     }
     pub fn finish(mut self, headers: Vec<Header>, event: Option<String>) -> Raw {
@@ -293,6 +328,7 @@ impl Raw {
     fn copy_to(&self, writer: &mut impl Write) -> io::Result<u64> {
         io::copy(&mut self.reader()?, writer)
     }
+    #[cfg(test)]
     pub fn value(&self) -> Option<serde_json::Value> {
         serde_json::from_reader(self.reader().ok()?).ok()
     }
@@ -345,9 +381,25 @@ impl Raw {
     }
 }
 
+fn reclaim_pages(conn: &Connection) -> Result<(), Failure> {
+    let mode: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+    let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    if free > 0 {
+        if mode == 2 {
+            let mut stmt = conn.prepare("PRAGMA incremental_vacuum")?;
+            let mut rows = stmt.query([])?;
+            while rows.next()?.is_some() {}
+        } else {
+            conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
+        }
+    }
+    Ok(())
+}
+
 pub struct StoreWriter {
     path: PathBuf,
     connection: Option<Connection>,
+    in_tx: bool,
 }
 
 impl StoreWriter {
@@ -355,39 +407,112 @@ impl StoreWriter {
         Self {
             path,
             connection: None,
+            in_tx: false,
         }
     }
     pub fn close(&mut self) {
+        self.in_tx = false;
         self.connection = None;
     }
     fn conn(&mut self, create: bool) -> Result<Option<&mut Connection>, Failure> {
         if !create && !self.path.exists() {
-            self.connection = None;
+            self.close();
             return Ok(None);
         }
         if self.connection.is_none() {
             self.connection = Some(open(&self.path, create)?);
+            self.in_tx = false;
         }
         Ok(self.connection.as_mut())
     }
+    fn begin(&mut self, create: bool) -> Result<Option<&mut Connection>, Failure> {
+        let needs_begin = !self.in_tx;
+        let Some(conn) = self.conn(create)? else {
+            return Ok(None);
+        };
+        if needs_begin {
+            conn.execute_batch("BEGIN IMMEDIATE;")?;
+            self.in_tx = true;
+        }
+        Ok(self.connection.as_mut())
+    }
+    #[cfg(test)]
     pub fn save(&mut self, raw: &Raw, id: &str) -> storage::Result<()> {
         let result = (|| -> Result<(), Failure> {
             let packed = raw.encode_packed()?;
             let conn = self.conn(true)?.expect("created connection");
-            conn.execute(
-                "INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)",
-                (id, packed),
-            )?;
+            conn.prepare_cached("INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)")?
+                .execute((id, packed))?;
             Ok(())
         })();
         if result.is_err() {
-            self.connection = None;
+            self.close();
         }
         result.map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文保存失败"))
     }
-    pub fn retain(&mut self, retained: &HashSet<String>) -> storage::Result<()> {
+    pub fn in_transaction(&self) -> bool {
+        self.in_tx
+    }
+    pub fn save_in_batch(&mut self, raw: &Raw, id: &str) -> storage::Result<()> {
+        let packed = raw
+            .encode_packed()
+            .map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文保存失败"))?;
         let result = (|| -> Result<(), Failure> {
-            let Some(conn) = self.conn(false)? else {
+            let conn = self.begin(true)?.expect("created connection");
+            conn.prepare_cached("INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)")?
+                .execute((id, packed))?;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result.map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文保存失败"))
+    }
+    pub fn commit(&mut self) -> storage::Result<()> {
+        if !self.in_tx {
+            return Ok(());
+        }
+        let result = (|| -> Result<(), Failure> {
+            if let Some(conn) = self.connection.as_mut() {
+                conn.execute_batch("COMMIT;")?;
+            }
+            self.in_tx = false;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result.map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文保存失败"))
+    }
+    pub fn delete_ids(&mut self, ids: &[String]) -> storage::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.commit()?;
+        let result = (|| -> Result<(), Failure> {
+            let Some(conn) = self.begin(false)? else {
+                return Ok(());
+            };
+            {
+                let mut del = conn.prepare_cached("DELETE FROM errors WHERE id=?1")?;
+                for id in ids {
+                    del.execute([id])?;
+                }
+            }
+            conn.execute_batch("COMMIT;")?;
+            reclaim_pages(conn)?;
+            self.in_tx = false;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.close();
+        }
+        result.map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文清理失败"))
+    }
+    pub fn retain(&mut self, retained: &HashSet<String>) -> storage::Result<()> {
+        self.commit()?;
+        let result = (|| -> Result<(), Failure> {
+            let Some(conn) = self.begin(false)? else {
                 return Ok(());
             };
             if retained.is_empty() {
@@ -399,10 +524,13 @@ impl StoreWriter {
                     [ids_json],
                 )?;
             }
+            conn.execute_batch("COMMIT;")?;
+            reclaim_pages(conn)?;
+            self.in_tx = false;
             Ok(())
         })();
         if result.is_err() {
-            self.connection = None;
+            self.close();
         }
         result.map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文清理失败"))
     }
@@ -417,10 +545,10 @@ fn open(store: &Path, create: bool) -> Result<Connection, Failure> {
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     if create {
         storage::protect(store, false)?;
-        // Set before the table exists, this gives the pages of deleted rows
-        // back to the file system as they are freed.
+        // Set before the table exists, incremental vacuum reclaims freed pages
+        // in batches after deletions without shuffling pages on every statement.
         connection.execute_batch(
-            "PRAGMA auto_vacuum=FULL;
+            "PRAGMA auto_vacuum=INCREMENTAL;
              CREATE TABLE IF NOT EXISTS errors(id TEXT PRIMARY KEY,body BLOB NOT NULL);",
         )?;
     }

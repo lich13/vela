@@ -644,14 +644,25 @@ impl Service {
         let at = now();
         let cutoff = query::bucket(at - 30 * 86_400_000, 86_400_000);
         let result = (|| -> Result<()> {
+            let mut progressed = false;
             let mut archived = false;
-            while self.query(|store| store.archive_details_step(at))? {
-                archived = true;
+            loop {
+                let (step, cold) = self.query(|store| store.archive_details_step(at))?;
+                progressed |= step;
+                archived |= cold;
+                if !step {
+                    break;
+                }
                 std::thread::yield_now();
             }
             while self.query(|store| store.archive_daily_step(cutoff))? {
+                progressed = true;
                 archived = true;
                 std::thread::yield_now();
+            }
+            let needs_reclaim = progressed || self.query(|store| store.needs_reclaim())?;
+            if !needs_reclaim {
+                return self.query(|store| store.finish_compact(cutoff, archived));
             }
             self.0.readers.lock().clear();
             self.query(|store| {
@@ -860,6 +871,9 @@ impl sessions::Repository for SessionStore {
     }
     fn cursor(&self, id: &str) -> Result<Option<String>> {
         self.reader.cursor(id)
+    }
+    fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
+        self.reader.cursors(ids)
     }
     fn generation(&self, source: &str) -> Result<u64> {
         self.reader.source_generation(source)

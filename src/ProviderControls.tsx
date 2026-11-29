@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Gauge, LoaderCircle, Plus } from "lucide-react";
 import { errorOf, type Provider, type ClientId } from "./types";
 import type { ProviderCommit } from "./SortableProviders";
 
-export default function ProviderControls({
+function ProviderControls({
   provider,
   clientId,
   revision,
@@ -29,20 +29,25 @@ export default function ProviderControls({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
-  const focusOnClose = useRef(false);
-  const anchor = useRef<HTMLButtonElement>(null),
+  const focusOnClose = useRef<"concurrency" | "rpm" | null>(null);
+  const concurrencyRef = useRef<HTMLButtonElement>(null),
+    rpmRef = useRef<HTMLButtonElement>(null),
     popover = useRef<HTMLDivElement>(null),
     input = useRef<HTMLInputElement>(null);
+  const activeAnchor = () =>
+    draft?.kind === "rpm" ? rpmRef.current : concurrencyRef.current;
   const [position, setPosition] = useState({ top: 0, left: 0 });
   const close = (focus = true) => {
-    focusOnClose.current = focus;
+    focusOnClose.current = focus ? (draft?.kind ?? null) : null;
     setDraft(null);
     setError("");
   };
   useEffect(() => {
     if (!draft && !saving && !disabled && focusOnClose.current) {
-      focusOnClose.current = false;
-      anchor.current?.focus({ preventScroll: true });
+      const target =
+        focusOnClose.current === "rpm" ? rpmRef.current : concurrencyRef.current;
+      focusOnClose.current = null;
+      target?.focus({ preventScroll: true });
     }
   }, [draft, saving, disabled]);
   useEffect(() => {
@@ -62,17 +67,18 @@ export default function ProviderControls({
       if (
         !pending.current &&
         !popover.current?.contains(event.target as Node) &&
-        !anchor.current?.contains(event.target as Node)
+        !concurrencyRef.current?.contains(event.target as Node) &&
+        !rpmRef.current?.contains(event.target as Node)
       )
         close(false);
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [Boolean(draft)]);
+  }, [draft?.kind]);
   useLayoutEffect(() => {
     if (!draft) return;
     const reposition = () => {
-      const a = anchor.current?.getBoundingClientRect(),
+      const a = activeAnchor()?.getBoundingClientRect(),
         p = popover.current?.getBoundingClientRect();
       if (!a || !p) return;
       setPosition({
@@ -98,7 +104,7 @@ export default function ProviderControls({
       window.removeEventListener("resize", reposition);
       window.removeEventListener("scroll", reposition, true);
     };
-  }, [Boolean(draft)]);
+  }, [draft?.kind]);
   const update = async (queue: boolean) => {
     if (pending.current || disabled) return;
     if (
@@ -193,7 +199,7 @@ export default function ProviderControls({
         </>
       )}
       <button
-        ref={anchor}
+        ref={concurrencyRef}
         type="button"
         className="provider-concurrency"
         disabled={disabled || saving}
@@ -202,8 +208,8 @@ export default function ProviderControls({
         aria-haspopup="dialog"
         onClick={() => {
           setError("");
-          setDraft(
-            draft
+          setDraft((prev) =>
+            prev?.kind === "concurrency"
               ? null
               : {
                   kind: "concurrency",
@@ -217,6 +223,7 @@ export default function ProviderControls({
         {provider.maxConcurrency || "∞"}
       </button>
       <button
+        ref={rpmRef}
         type="button"
         className="provider-concurrency provider-rpm"
         disabled={disabled || saving}
@@ -225,8 +232,8 @@ export default function ProviderControls({
         aria-haspopup="dialog"
         onClick={() => {
           setError("");
-          setDraft(
-            draft
+          setDraft((prev) =>
+            prev?.kind === "rpm"
               ? null
               : { kind: "rpm", value: String(provider.maxRpm), revision },
           );
@@ -331,3 +338,5 @@ export default function ProviderControls({
     </div>
   );
 }
+
+export default memo(ProviderControls);

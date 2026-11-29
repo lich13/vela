@@ -29,7 +29,8 @@ import "./styles/config-visual.css";
 export type Editing = {
   guarded: boolean;
   get: (path: Path) => Json | undefined;
-  change: (path: Path, value: Json | undefined) => void;
+  change: (path: Path, value: Json | undefined, debounced?: boolean) => void;
+  flush?: () => void;
   /** Values typed as passwords. Structure trees arrive with credentials already hidden. */
   secret: (path: Path) => boolean;
 };
@@ -144,7 +145,10 @@ export function Scalar({
         min={kind === "integer" ? 0 : field?.min}
         max={field?.max}
         list={kind === "model" ? "claude-models" : undefined}
-        onBlur={() => setDraft(null)}
+        onBlur={() => {
+          setDraft(null);
+          editing.flush?.();
+        }}
         onChange={(e) => {
           const v = e.target.value;
           if (
@@ -155,7 +159,7 @@ export function Scalar({
             return;
           // Only a focused field keeps its own text; anything else shows the file.
           setDraft(document.activeElement === e.target ? v : null);
-          if (!numeric) return editing.change(path, v);
+          if (!numeric) return editing.change(path, v, true);
           // An empty or half-typed number is not written.
           const n = Number(v);
           if (
@@ -167,7 +171,7 @@ export function Scalar({
                 n > (field?.max ?? Infinity)))
           )
             return;
-          editing.change(path, n);
+          editing.change(path, n, true);
         }}
       />
     );

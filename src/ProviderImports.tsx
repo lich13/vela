@@ -43,6 +43,10 @@ export default function ProviderImports({
     };
   }, [refresh]);
   useEffect(() => {
+    if (!queue.length || active || blocked) {
+      setAvailable(false);
+      return;
+    }
     const check = () => setAvailable(!document.querySelector("dialog[open]"));
     const observer = new MutationObserver(check);
     observer.observe(document.body, {
@@ -53,7 +57,7 @@ export default function ProviderImports({
     });
     check();
     return () => observer.disconnect();
-  }, []);
+  }, [queue.length > 0, Boolean(active), blocked]);
   useEffect(() => {
     if (!active && available && !blocked && queue[0]) {
       setRevision("");

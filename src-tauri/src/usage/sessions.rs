@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 #[path = "grok_sessions.rs"]
@@ -69,40 +69,14 @@ fn timestamp(v: &Value) -> Option<i64> {
         .or_else(|| v.as_i64())
 }
 fn identity_meta(m: &std::fs::Metadata) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        safe_id(&format!("{}:{}", m.dev(), m.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        safe_id(&format!("{:?}", m.created().ok()))
-    }
-}
-fn file_modified(m: &std::fs::Metadata) -> String {
-    m.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| format!("{}:{}", d.as_secs(), d.subsec_nanos()))
-        .unwrap_or_default()
-}
-fn file_settled(m: &std::fs::Metadata) -> bool {
-    m.modified()
-        .ok()
-        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
-        .is_some_and(|age| age >= std::time::Duration::from_secs(2))
+    safe_id(&raw_file_identity(m))
 }
 fn identity(file: &File) -> Result<String> {
     let m = file.metadata().map_err(storage::io_error)?;
     Ok(identity_meta(&m))
 }
 fn tail(file: &mut File, offset: u64) -> Result<String> {
-    let start = offset.saturating_sub(4096);
-    file.seek(SeekFrom::Start(start))
-        .map_err(storage::io_error)?;
-    let mut bytes = vec![0; (offset - start) as usize];
-    file.read_exact(&mut bytes).map_err(storage::io_error)?;
-    Ok(storage::digest(&bytes))
+    tail_digest(file, offset)
 }
 fn files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<()> {
     if !dir.exists() {
@@ -261,6 +235,15 @@ pub trait Repository {
         None
     }
     fn cursor(&self, id: &str) -> Result<Option<String>>;
+    fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
+        let mut out = std::collections::HashMap::with_capacity(ids.len());
+        for id in ids {
+            if let Some(raw) = self.cursor(id)? {
+                out.insert(id.clone(), raw);
+            }
+        }
+        Ok(out)
+    }
     fn generation(&self, source: &str) -> Result<u64>;
     fn write_batch(&mut self, rows: &[Record], cursor: Option<(&str, &str)>) -> Result<()>;
     fn write_batch_with_superseded(
@@ -311,17 +294,26 @@ pub fn sync(
         ..Report::default()
     };
     store.progress(&report);
+    let keys: Vec<String> = paths
+        .iter()
+        .map(|p| safe_id(&format!("{client}:{}", p.to_string_lossy())))
+        .collect();
+    let mut prefetched = if rebuild {
+        std::collections::HashMap::new()
+    } else {
+        store.cursors(&keys)?
+    };
     if client == "codex" {
-        for p in &paths {
-            let key = safe_id(&format!("{client}:{}", p.to_string_lossy()));
-            let saved_raw = store.cursor(&key)?;
+        for (p, key) in paths.iter().zip(keys.iter()) {
+            let key = key.clone();
+            let saved_raw = prefetched.remove(&key);
             let saved = saved_raw
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<Cursor>(s).ok())
                 .filter(|c| c.generation == generation);
             let st = std::fs::metadata(p).map_err(storage::io_error)?;
             let id = identity_meta(&st);
-            let modified = file_modified(&st);
+            let modified = file_modified(&st).unwrap_or_default();
             let settled_match = !rebuild
                 && saved.as_ref().is_some_and(|c| {
                     c.meta_loaded
@@ -366,7 +358,7 @@ pub fn sync(
     if rebuild {
         store.begin_rebuild(client)?;
     }
-    for path in paths {
+    for (path, key) in paths.into_iter().zip(keys) {
         let (key, saved_raw, saved, scanned_meta) = match scans.pop_front() {
             Some(None) => {
                 report.files += 1;
@@ -382,8 +374,11 @@ pub fn sync(
                 Some(meta),
             ),
             None => {
-                let key = safe_id(&format!("{client}:{}", path.to_string_lossy()));
-                let raw = if rebuild { None } else { store.cursor(&key)? };
+                let raw = if rebuild {
+                    None
+                } else {
+                    prefetched.remove(&key)
+                };
                 let cursor = raw
                     .as_deref()
                     .and_then(|s| serde_json::from_str::<Cursor>(s).ok())
@@ -393,7 +388,7 @@ pub fn sync(
         };
         if !rebuild {
             if let (Some(st), Some(c)) = (scanned_meta, saved.as_ref()) {
-                let modified = file_modified(&st);
+                let modified = file_modified(&st).unwrap_or_default();
                 if c.complete
                     && !modified.is_empty()
                     && c.identity == identity_meta(&st)
@@ -413,7 +408,7 @@ pub fn sync(
             let mut file = File::open(&path).map_err(storage::io_error)?;
             let file_meta = file.metadata().map_err(storage::io_error)?;
             let file_len = file_meta.len();
-            let modified = file_modified(&file_meta);
+            let modified = file_modified(&file_meta).unwrap_or_default();
             let id = identity_meta(&file_meta);
             let mut c = saved.unwrap_or_default();
             let mut verified_tail = None;

@@ -1,5 +1,12 @@
 /** `agy` is the Antigravity CLI on the gateway; `antigravity` names the app's own files and usage. */
 export type ClientId = "codex" | "claude" | "agy" | "grok" | "dsh";
+export const GATEWAY_CLIENTS: readonly ClientId[] = [
+  "codex",
+  "claude",
+  "agy",
+  "grok",
+  "dsh",
+];
 export type Preferences = {
   codexHome: string;
   claudeHome: string;
@@ -127,7 +134,7 @@ export type GatewaySettings = {
   /** Longest silence of a started response while its endpoint is held offline. */
   holdIdleSeconds: number;
 };
-export type Health = {
+type Health = {
   state: "closed" | "open" | "half_open";
   failures: number;
   retryIn: number;

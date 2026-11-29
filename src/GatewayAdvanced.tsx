@@ -16,6 +16,14 @@ type NumberField = Exclude<
   "customFailureRules" | "networkProbe"
 >;
 
+function sameScalarSettings(a: GatewaySettings, b: GatewaySettings): boolean {
+  for (const key of Object.keys(a) as (keyof GatewaySettings)[]) {
+    if (key === "customFailureRules") continue;
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
 export default function Advanced({
   clientId,
   onDirtyChange,
@@ -35,17 +43,13 @@ export default function Advanced({
   busy: boolean;
   save: (s: GatewaySettings, revision: EditRevision) => Promise<void>;
 }) {
-  const [draft, setDraft] = useState(settings),
+  const [localDraft, setLocalDraft] = useState<GatewaySettings | null>(null),
     [error, setError] = useState("");
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
-  const [editing, setEditing] = useState(false);
+  const editing = localDraft !== null;
+  const draft = localDraft ?? settings;
   const baseRevision = useRef<EditRevision>(revision);
-  useEffect(() => {
-    if (!editing) {
-      setDraft(settings);
-      baseRevision.current = revision;
-    }
-  }, [settings, revision, editing]);
+  if (!editing && !error) baseRevision.current = revision;
   const formId = useId();
   const basic: [NumberField, string][] = [
     ["port", "共享本地端口"],
@@ -99,10 +103,24 @@ export default function Advanced({
       ],
     },
   ];
-  const change = () => {
-    if (!editing) baseRevision.current = revision;
-    setEditing(true);
-    onDirtyChange?.(true);
+  const updateDraft = (patch: Partial<GatewaySettings>) => {
+    const next = { ...(localDraft ?? settings), ...patch };
+    if (
+      !error &&
+      baseRevision.current !== null &&
+      sameScalarSettings(next, settings)
+    ) {
+      if (editing) {
+        setLocalDraft(null);
+        onDirtyChange?.(false);
+      }
+      return;
+    }
+    if (!editing) {
+      baseRevision.current = revision;
+      onDirtyChange?.(true);
+    }
+    setLocalDraft(next);
   };
   const field = ([key, label]: [NumberField, string]) => (
     <label key={key} className="policy-parameter">
@@ -138,10 +156,7 @@ export default function Advanced({
             section = section.parentElement?.closest("details") ?? null;
           }
         }}
-        onChange={(e) => {
-          change();
-          setDraft({ ...draft, [key]: Number(e.target.value) });
-        }}
+        onChange={(e) => updateDraft({ [key]: Number(e.target.value) })}
       />
       <span className="policy-unit">
         {label.includes(" / 秒")
@@ -176,10 +191,7 @@ export default function Advanced({
           type="checkbox"
           disabled={busy}
           checked={draft.networkProbe}
-          onChange={(e) => {
-            change();
-            setDraft({ ...draft, networkProbe: e.target.checked });
-          }}
+          onChange={(e) => updateDraft({ networkProbe: e.target.checked })}
         />
       </label>
       {draft.networkProbe && field(["networkProbeAttempts", "探测次数"])}
@@ -224,10 +236,12 @@ export default function Advanced({
             baseRevision.current,
           )
             .then(() => {
-              setEditing(false);
+              setLocalDraft(null);
               onDirtyChange?.(false);
             })
             .catch((e) => {
+              if (!editing) onDirtyChange?.(true);
+              setLocalDraft((prev) => prev ?? settings);
               baseRevision.current = null;
               setError(errorOf(e).message);
             });

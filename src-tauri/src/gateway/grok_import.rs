@@ -18,10 +18,12 @@ use toml_edit::{value, DocumentMut, Item, Table};
 
 const ENV_FILE: &str = "endpoint.env";
 const FILE_LIMIT: u64 = 2 * 1024 * 1024;
+const PENDING_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 // Three bounded files, before/after images, and JSON string escaping.
 #[derive(Default)]
 pub struct Service(Mutex<Option<Pending>>);
 struct Pending {
+    created_at: std::time::Instant,
     layers: Vec<(PathBuf, String)>,
     overlays: BTreeMap<String, Option<String>>,
     token: String,
@@ -491,6 +493,7 @@ impl Gateway {
                 clear.insert("GROK_AUTH_PREFERRED_METHOD".into());
             }
             Ok(Pending {
+                created_at: std::time::Instant::now(),
                 layers: effective.files.clone(),
                 overlays: super::grok_layers::environment_snapshot(inherited),
                 token: uuid::Uuid::new_v4().to_string(),
@@ -531,6 +534,12 @@ impl Gateway {
         let _mutation = self.0.registry.mutation.lock();
         let mut s = self.0.inner.lock();
         let mut pending = self.0.grok_import.0.lock();
+        if pending
+            .as_ref()
+            .is_some_and(|p| p.created_at.elapsed() >= PENDING_TTL)
+        {
+            *pending = None;
+        }
         let p = pending
             .as_ref()
             .filter(|p| p.token == token)

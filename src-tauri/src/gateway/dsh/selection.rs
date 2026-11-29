@@ -36,6 +36,81 @@ pub struct ProfileCurrent {
     pub profile: String,
     pub current: Current,
 }
+pub(in crate::gateway) fn profile_names(home: &Path) -> Vec<String> {
+    profiles(home).unwrap_or_default()
+}
+
+pub(in crate::gateway) struct WatchedStatus {
+    pub current: Current,
+    pub cacheable: bool,
+    pub profiles: Vec<String>,
+    pub paths: Vec<PathBuf>,
+    pub envs: Vec<(String, Option<String>)>,
+}
+
+pub(in crate::gateway) fn watched_status(
+    home: &Path,
+    store: &Store,
+    ports: &[u16],
+    resolve: &impl Fn(&str) -> Option<String>,
+) -> WatchedStatus {
+    let names = profile_names(home);
+    let mut cacheable = true;
+    let mut paths = vec![
+        home.join(".env"),
+        home.join(".credentials.yaml"),
+        home.join(PATCH),
+        home.join("settings.yaml"),
+    ];
+    let mut envs = Vec::new();
+    let selections: Vec<_> = names
+        .iter()
+        .cloned()
+        .map(|profile| {
+            let dir = home.join("profiles").join(&profile);
+            paths.push(dir.join("package.json"));
+            paths.push(dir.join(PATCH));
+            match effective(home, &profile) {
+                Ok((input, _, _)) => {
+                    for (layer_path, _) in &input.layers {
+                        if !paths.contains(layer_path) {
+                            paths.push(layer_path.clone());
+                        }
+                    }
+                    if let Some(pi) = input
+                        .configs
+                        .get(PI)
+                        .and_then(|c| c.get_mapping("providers"))
+                    {
+                        for (_, node) in pi.iter() {
+                            if let Some(env_key) =
+                                node.as_mapping().and_then(|m| string(m.get("apiKeyEnv")))
+                            {
+                                if !envs.iter().any(|(k, _)| k == &env_key) {
+                                    envs.push((env_key.clone(), resolve(&env_key)));
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(_) => cacheable = false,
+            }
+            let selection = read_current(home, &profile, store, ports, resolve);
+            if selection.is_err() {
+                cacheable = false;
+            }
+            (profile, selection)
+        })
+        .collect();
+    WatchedStatus {
+        current: combined_current(&selections),
+        cacheable,
+        profiles: names,
+        paths,
+        envs,
+    }
+}
+
 pub fn status(
     home: &Path,
     store: &Store,

@@ -11,18 +11,18 @@ import { beforeEach, it, expect, vi } from "vitest";
 import type { ConfigDocument } from "./types";
 import { mock as mocks } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-vi.mock("@uiw/react-codemirror", () => ({
+vi.mock("./CodeMirrorSurface", () => ({
   default: ({
     value,
     onChange,
-    "aria-label": label,
+    ariaLabel,
   }: {
     value: string;
     onChange: (s: string) => void;
-    "aria-label": string;
+    ariaLabel: string;
   }) => (
     <textarea
-      aria-label={label}
+      aria-label={ariaLabel}
       value={value}
       onChange={(e) => onChange(e.target.value)}
     />

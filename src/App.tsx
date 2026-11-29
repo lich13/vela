@@ -44,6 +44,7 @@ import AuthSyncNotice from "./AuthSyncNotice";
 import AccountPlan from "./AccountPlan";
 import ProviderImports from "./ProviderImports";
 import AntigravityAccounts from "./AntigravityAccounts";
+import iconSvg from "../assets/icon.svg";
 import { version } from "../package.json";
 import type { ProviderAction } from "./bridge-contracts";
 import {
@@ -468,7 +469,7 @@ function Shell() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <img src="/icon.svg" alt="" />
+          <img src={iconSvg} alt="" />
           <div>
             <strong>Vela</strong>
           </div>

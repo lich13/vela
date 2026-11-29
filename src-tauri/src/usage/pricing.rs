@@ -306,9 +306,11 @@ impl Pricing {
         let cache = match cached {
             Some(cache) => cache,
             None => {
+                let reader = std::io::BufReader::new(flate2::read::GzDecoder::new(
+                    &include_bytes!(concat!(env!("OUT_DIR"), "/usage-prices.json.gz"))[..],
+                ));
                 let seed_catalog: Catalog =
-                    serde_json::from_slice(include_bytes!("../../resources/usage-prices.json"))
-                        .map_err(|_| failure("初始价格库无效"))?;
+                    serde_json::from_reader(reader).map_err(|_| failure("初始价格库无效"))?;
                 Cache {
                     catalog_hash: catalog_hash(&seed_catalog),
                     catalog: seed_catalog,

@@ -589,4 +589,12 @@
     padding-right: 22px;
   }
 }
+
+@media (max-width: 680px) {
+  .settings-content .setting-row,
+  .json-children .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}
 }

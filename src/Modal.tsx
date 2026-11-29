@@ -8,7 +8,7 @@ import {
 } from "react";
 import { X } from "lucide-react";
 
-export type DialogFocusOptions = {
+type DialogFocusOptions = {
   keepInitialFocus?: boolean;
   busy?: boolean;
   onClose?: () => void;

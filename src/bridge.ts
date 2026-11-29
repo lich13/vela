@@ -33,7 +33,7 @@ export async function command<K extends CommandName>(
       : invoke<CommandResult<K>>("remote_call", { instance, name, args });
   }
   // The preview is one in-memory instance whichever one is selected.
-  if (preview)
+  if (import.meta.env.DEV && !native)
     return (await import("./preview")).run(name, args) as Promise<
       CommandResult<K>
     >;
@@ -53,6 +53,89 @@ export const local = {
       : command(name, ...params);
   },
 };
+
+type ListenerFn = (payload: unknown) => void;
+interface EventSlot {
+  fns: Set<ListenerFn>;
+  unlisten?: () => void;
+  opening?: Promise<void>;
+}
+const desktopSlots = new Map<string, EventSlot>();
+const sharedSlots = new Map<string, EventSlot>();
+let remoteUnlisten: (() => void) | undefined;
+let remoteOpening: Promise<void> | undefined;
+
+function hasActiveSharedSubscribers(): boolean {
+  for (const slot of sharedSlots.values()) {
+    if (slot.fns.size > 0) return true;
+  }
+  return false;
+}
+
+async function ensureSlot(
+  map: Map<string, EventSlot>,
+  event: string,
+  sharedOnly: boolean,
+): Promise<EventSlot> {
+  let slot = map.get(event);
+  if (!slot) {
+    slot = { fns: new Set() };
+    map.set(event, slot);
+  }
+  if (!slot.unlisten) {
+    if (!slot.opening) {
+      const current = slot;
+      current.opening = listen(event, (e) => {
+        if (sharedOnly && currentInstance() !== "local") return;
+        for (const fn of [...current.fns]) fn(e.payload);
+      })
+        .then((off) => {
+          current.opening = undefined;
+          if (current.fns.size === 0 || map.get(event) !== current) {
+            off();
+            if (map.get(event) === current) map.delete(event);
+          } else {
+            current.unlisten = off;
+          }
+        })
+        .catch((err) => {
+          current.opening = undefined;
+          if (current.fns.size === 0 && map.get(event) === current) {
+            map.delete(event);
+          }
+          throw err;
+        });
+    }
+    await slot.opening;
+  }
+  return slot;
+}
+
+async function ensureRemoteListener(): Promise<void> {
+  if (remoteUnlisten) return;
+  if (!remoteOpening) {
+    remoteOpening = listen<RemoteEvent>("remote-event", (e) => {
+      if (e.payload.instance !== currentInstance()) return;
+      const slot = sharedSlots.get(e.payload.event);
+      if (!slot) return;
+      for (const fn of [...slot.fns]) fn(e.payload.payload);
+    })
+      .then((off) => {
+        remoteOpening = undefined;
+        if (!hasActiveSharedSubscribers() || remoteUnlisten) {
+          off();
+        } else {
+          remoteUnlisten = off;
+        }
+      })
+      .catch((err) => {
+        remoteOpening = undefined;
+        throw err;
+      });
+  }
+  await remoteOpening;
+}
+
 /**
  * Shared events arrive from this machine under their own name and from servers
  * as `remote-event`; only the current instance's reach `fn`.
@@ -62,26 +145,80 @@ export async function subscribe<K extends keyof EventMap>(
   fn: (payload: EventMap[K]) => void,
 ): Promise<() => void> {
   if (native) {
-    if (!shared.has(event))
-      return listen<EventMap[K]>(event, (e) => fn(e.payload));
-    const offLocal = await listen<EventMap[K]>(event, (e) => {
-      if (currentInstance() === "local") fn(e.payload);
-    });
-    try {
-      const offRemote = await listen<RemoteEvent>("remote-event", (e) => {
-        if (e.payload.instance === currentInstance() && e.payload.event === event)
-          fn(e.payload.payload as EventMap[K]);
-      });
+    let active = true;
+    const wrapped: ListenerFn = (payload) => {
+      if (active) fn(payload as EventMap[K]);
+    };
+    if (!shared.has(event)) {
+      let slot = desktopSlots.get(event);
+      if (!slot) {
+        slot = { fns: new Set() };
+        desktopSlots.set(event, slot);
+      }
+      slot.fns.add(wrapped);
+      try {
+        await ensureSlot(desktopSlots, event, false);
+      } catch (err) {
+        active = false;
+        slot.fns.delete(wrapped);
+        if (slot.fns.size === 0) {
+          slot.unlisten?.();
+          slot.unlisten = undefined;
+          if (desktopSlots.get(event) === slot) desktopSlots.delete(event);
+        }
+        throw err;
+      }
       return () => {
-        offLocal();
-        offRemote();
+        if (!active) return;
+        active = false;
+        if (!slot.fns.delete(wrapped)) return;
+        if (slot.fns.size === 0) {
+          slot.unlisten?.();
+          slot.unlisten = undefined;
+          if (desktopSlots.get(event) === slot) desktopSlots.delete(event);
+        }
       };
-    } catch (error) {
-      offLocal();
-      throw error;
     }
+    let slot = sharedSlots.get(event);
+    if (!slot) {
+      slot = { fns: new Set() };
+      sharedSlots.set(event, slot);
+    }
+    slot.fns.add(wrapped);
+    try {
+      await ensureSlot(sharedSlots, event, true);
+      await ensureRemoteListener();
+    } catch (err) {
+      active = false;
+      slot.fns.delete(wrapped);
+      if (slot.fns.size === 0) {
+        slot.unlisten?.();
+        slot.unlisten = undefined;
+        if (sharedSlots.get(event) === slot) sharedSlots.delete(event);
+      }
+      if (!hasActiveSharedSubscribers()) {
+        remoteUnlisten?.();
+        remoteUnlisten = undefined;
+      }
+      throw err;
+    }
+    return () => {
+      if (!active) return;
+      active = false;
+      if (!slot.fns.delete(wrapped)) return;
+      if (slot.fns.size === 0) {
+        slot.unlisten?.();
+        slot.unlisten = undefined;
+        if (sharedSlots.get(event) === slot) sharedSlots.delete(event);
+      }
+      if (!hasActiveSharedSubscribers()) {
+        remoteUnlisten?.();
+        remoteUnlisten = undefined;
+      }
+    };
   }
-  if (preview) return (await import("./preview")).subscribe(event, fn);
+  if (import.meta.env.DEV && !native)
+    return (await import("./preview")).subscribe(event, fn);
   return () => {};
 }
 /**

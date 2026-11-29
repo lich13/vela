@@ -115,8 +115,10 @@ export default function QuickWaits({
             <div className="quick-wait-transfer">
               <span>已收 {formatBytes(r.receivedBytes)}</span>
               <span>
-                {(r.silentSeconds ?? 0) >= 5
-                  ? `静默 ${r.silentSeconds} 秒`
+                {(r.silentSeconds != null
+                  ? r.silentSeconds + elapsed(r.phase)
+                  : 0) >= 5
+                  ? `静默 ${(r.silentSeconds ?? 0) + elapsed(r.phase)} 秒`
                   : `${formatBytes(r.bytesPerSecond ?? 0)}/s`}
               </span>
             </div>

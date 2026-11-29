@@ -1,12 +1,12 @@
 use super::*;
 use crate::usage::antigravity::quota::Period;
 
-fn account(id: &str, title: Title, lines: Vec<Line>, note: Option<&str>) -> Account {
+fn account(id: &str, title: Title, tracks: Vec<Track>, note: Option<&str>) -> Account {
     Account {
         id: id.into(),
         title,
         refreshed_at: None,
-        lines,
+        tracks,
         note: note.map(str::to_owned),
     }
 }
@@ -17,8 +17,8 @@ fn titled(client: &'static str) -> Title {
         ..Title::default()
     }
 }
-fn periods(name: Option<&'static str>, periods: &[(&str, Option<f64>)]) -> Line {
-    Line {
+fn periods(name: Option<&'static str>, periods: &[(&str, Option<f64>)]) -> Track {
+    Track {
         name,
         periods: periods
             .iter()
@@ -30,13 +30,23 @@ fn periods(name: Option<&'static str>, periods: &[(&str, Option<f64>)]) -> Line 
             .collect(),
     }
 }
-fn texts(rows: &[Row]) -> Vec<(&str, bool)> {
-    rows.iter()
-        .map(|row| (row.text.as_str(), row.enabled))
+fn texts(entries: &[Entry]) -> Vec<(&str, bool)> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Separator => ("---", false),
+            Entry::Row(row) => (row.text.as_str(), row.enabled),
+        })
         .collect()
 }
-fn styles(rows: &[Row]) -> Vec<&Style> {
-    rows.iter().map(|row| &row.style).collect()
+fn styles(entries: &[Entry]) -> Vec<&Style> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Separator => &Style::Separator,
+            Entry::Row(row) => &row.style,
+        })
+        .collect()
 }
 fn gauge(label: &str, left: Option<(&str, usize, Tone)>) -> Gauge {
     Gauge {
@@ -51,19 +61,19 @@ fn gauge(label: &str, left: Option<(&str, usize, Tone)>) -> Gauge {
 }
 /// Accounts of every kind the menu lists: read, partly read with a failure
 /// beside it, not read yet, and with no period at all.
-fn several() -> Vec<Row> {
-    rows(&[
+fn several() -> Vec<Entry> {
+    entries(&[
         account(
             "work",
             title(ClientId::Codex, Some("work"), Some("Plus"), false),
-            vec![periods(None, &[("5h", Some(72.0)), ("7d", Some(31.0))])],
+            vec![periods(None, &[("5H", Some(72.0)), ("7D", Some(31.0))])],
             None,
         ),
         account(
             "agy",
             title(ClientId::Agy, Some("work"), None, true),
             vec![
-                periods(Some("Gemini"), &[("5h", Some(82.0)), ("7d", None)]),
+                periods(Some("Gemini"), &[("5H", Some(82.0)), ("7D", None)]),
                 periods(Some("Claude / GPT"), &[]),
             ],
             Some("Antigravity 额度查询受限，请稍后重试"),
@@ -136,23 +146,25 @@ fn every_account_has_a_title_that_cannot_be_chosen_and_rows_under_it_that_can() 
         texts(&several()),
         [
             ("Codex · work（Plus）", false),
-            // What a period is called, the number, the bar.
-            (
-                "    5h \u{2007}72% ▰▰▰▰▰▰▱▱   7d \u{2007}31% ▰▰▱▱▱▱▱▱",
-                true
-            ),
+            ("    5H  \u{2007}72% ▰▰▰▰▰▰▱▱", true),
+            ("    7D  \u{2007}31% ▰▰▱▱▱▱▱▱", true),
+            ("---", false),
             ("Antigravity · work ✓", false),
-            // A row without a period is left out; one whose service gave no
-            // number says so.
-            ("    5h \u{2007}82% ▰▰▰▰▰▰▰▱   7d —   Gemini", true),
+            // A track without a period is left out; a present track gets an
+            // unselectable heading, and one whose service gave no number says —.
+            ("  Gemini", false),
+            ("    5H  \u{2007}82% ▰▰▰▰▰▰▰▱", true),
+            ("    7D  —", true),
             ("    Antigravity 额度查询受限，请稍后重试", true),
+            ("---", false),
             ("Codex · new", false),
             ("    读取中…", true),
+            ("---", false),
             ("Grok Build", false),
             ("    —", true),
         ]
     );
-    assert_eq!(texts(&rows(&[])), [(NOBODY, false)]);
+    assert_eq!(texts(&entries(&[])), [(NOBODY, false)]);
 }
 
 #[test]
@@ -161,32 +173,26 @@ fn a_row_is_drawn_as_the_title_or_the_periods_it_is_and_whatever_else_as_its_tex
         styles(&several()),
         [
             &Style::Title(title(ClientId::Codex, Some("work"), Some("Plus"), false)),
-            &Style::Detail {
-                name: None,
-                periods: vec![
-                    gauge("5h", Some(("72%", 9, Tone::Normal))),
-                    gauge("7d", Some(("31%", 4, Tone::Normal))),
-                ],
-            },
+            &Style::Detail(gauge("5H", Some(("72%", 9, Tone::Normal)))),
+            &Style::Detail(gauge("7D", Some(("31%", 4, Tone::Normal)))),
+            &Style::Separator,
             &Style::Title(title(ClientId::Agy, Some("work"), None, true)),
+            &Style::Track { name: "Gemini" },
+            &Style::Detail(gauge("5H", Some(("82%", 10, Tone::Normal)))),
             // A period without a number has neither a bar nor a tone.
-            &Style::Detail {
-                name: Some("Gemini"),
-                periods: vec![
-                    gauge("5h", Some(("82%", 10, Tone::Normal))),
-                    gauge("7d", None)
-                ],
-            },
+            &Style::Detail(gauge("7D", None)),
             // Why the account could not be read, that it is being read, that
             // it has no period.
             &Style::Plain,
+            &Style::Separator,
             &Style::Title(title(ClientId::Codex, Some("new"), None, false)),
             &Style::Plain,
+            &Style::Separator,
             &Style::Title(title(ClientId::Grok, None, None, false)),
             &Style::Plain,
         ]
     );
-    assert_eq!(styles(&rows(&[])), [&Style::Plain]);
+    assert_eq!(styles(&entries(&[])), [&Style::Plain]);
 }
 
 #[test]
@@ -194,50 +200,68 @@ fn a_row_that_turns_from_periods_into_a_failure_is_drawn_as_its_text() {
     // The second row of the menu stays the same item whatever it comes to
     // say, and what the item was drawn as before must not stay with it.
     let second = |account: &Account| {
-        let mut rows = rows(std::slice::from_ref(account));
-        assert_eq!(rows.len(), 2);
-        rows.remove(1)
+        let mut list = entries(std::slice::from_ref(account));
+        assert_eq!(list.len(), 2);
+        match list.remove(1) {
+            Entry::Row(row) => row,
+            Entry::Separator => panic!("unexpected separator"),
+        }
     };
     let mut account = listed(&[], "a".into(), titled("A"));
     assert_eq!(second(&account).text, "    读取中…");
     assert_eq!(second(&account).style, Style::Plain);
 
-    account.lines = vec![periods(None, &[("5h", Some(15.0))])];
+    account.tracks = vec![periods(None, &[("5H", Some(15.0))])];
     account.note = None;
     assert_eq!(
         second(&account).style,
-        Style::Detail {
-            name: None,
-            periods: vec![gauge("5h", Some(("15%", 2, Tone::Orange)))],
-        }
+        Style::Detail(gauge("5H", Some(("15%", 2, Tone::Orange))))
     );
 
     account.failed(codex_quota::OVER.into(), true);
     assert_eq!(second(&account).text, "    登录已过期，请重新登录");
     assert_eq!(second(&account).style, Style::Plain);
 
-    account.lines = vec![periods(None, &[("5h", Some(9.0))])];
+    account.tracks = vec![periods(None, &[("5H", Some(9.0))])];
     account.note = None;
     assert_eq!(
         second(&account).style,
-        Style::Detail {
-            name: None,
-            periods: vec![gauge("5h", Some(("9%", 1, Tone::Red)))],
-        }
+        Style::Detail(gauge("5H", Some(("9%", 1, Tone::Red))))
     );
 }
 
 #[test]
 fn the_menu_is_told_how_each_row_is_drawn_as_json() {
-    let rows = rows(&[account(
-        "agy",
-        title(ClientId::Agy, Some("work"), Some("Pro"), true),
-        vec![periods(Some("Gemini"), &[("5h", Some(8.0)), ("7d", None)])],
-        Some(READING),
-    )]);
+    let list = entries(&[
+        account(
+            "codex",
+            title(ClientId::Codex, Some("work"), None, false),
+            vec![periods(None, &[("5H", Some(50.0))])],
+            None,
+        ),
+        account(
+            "agy",
+            title(ClientId::Agy, Some("work"), Some("Pro"), true),
+            vec![periods(Some("Gemini"), &[("5H", Some(8.0)), ("7D", None)])],
+            Some(READING),
+        ),
+    ]);
     assert_eq!(
-        serde_json::to_value(styles(&rows)).unwrap(),
+        serde_json::to_value(styles(&list)).unwrap(),
         serde_json::json!([
+            {
+                "kind": "title",
+                "client": "Codex",
+                "name": "work",
+                "plan": null,
+                "current": false,
+            },
+            {
+                "kind": "detail",
+                "label": "5H",
+                "left": {"percent": "50%", "filled": 6, "tone": "normal"},
+            },
+            {"kind": "separator"},
             {
                 "kind": "title",
                 "client": "Antigravity",
@@ -245,18 +269,21 @@ fn the_menu_is_told_how_each_row_is_drawn_as_json() {
                 "plan": "Pro",
                 "current": true,
             },
+            {"kind": "track", "name": "Gemini"},
             {
                 "kind": "detail",
-                "name": "Gemini",
-                "periods": [
-                    {"label": "5h", "left": {"percent": "8%", "filled": 1, "tone": "red"}},
-                    {"label": "7d", "left": null},
-                ],
+                "label": "5H",
+                "left": {"percent": "8%", "filled": 1, "tone": "red"},
+            },
+            {
+                "kind": "detail",
+                "label": "7D",
+                "left": null,
             },
             {"kind": "plain"},
         ])
     );
-    // What a title or a row of periods lacks is told as lacking.
+    // What a title or a period row lacks is told as lacking.
     assert_eq!(
         serde_json::to_value(Style::Title(titled("Grok Build"))).unwrap(),
         serde_json::json!({
@@ -268,17 +295,11 @@ fn the_menu_is_told_how_each_row_is_drawn_as_json() {
         })
     );
     assert_eq!(
-        serde_json::to_value(Style::Detail {
-            name: None,
-            periods: vec![gauge("周", Some(("20%", 2, Tone::Orange)))],
-        })
-        .unwrap(),
+        serde_json::to_value(Style::Detail(gauge("周", Some(("20%", 2, Tone::Orange))))).unwrap(),
         serde_json::json!({
             "kind": "detail",
-            "name": null,
-            "periods": [
-                {"label": "周", "left": {"percent": "20%", "filled": 2, "tone": "orange"}},
-            ],
+            "label": "周",
+            "left": {"percent": "20%", "filled": 2, "tone": "orange"},
         })
     );
     assert_eq!(
@@ -289,21 +310,50 @@ fn the_menu_is_told_how_each_row_is_drawn_as_json() {
 
 #[test]
 fn as_many_rows_of_other_accounts_differ_in_which_of_them_can_be_chosen() {
-    // Two accounts of two rows each and three of one: six rows either way.
-    let line = || vec![periods(None, &[("5h", Some(50.0))])];
-    let two = rows(&[
-        account("a", titled("A"), [line(), line()].concat(), None),
-        account("b", titled("B"), [line(), line()].concat(), None),
+    let single = || vec![periods(None, &[("5H", Some(50.0))])];
+    let double = || vec![periods(None, &[("5H", Some(50.0)), ("7D", Some(30.0))])];
+    let two = entries(&[
+        account("a", titled("A"), double(), None),
+        account("b", titled("B"), double(), None),
     ]);
-    let three = rows(&[
-        account("a", titled("A"), line(), None),
-        account("b", titled("B"), line(), None),
-        account("c", titled("C"), line(), None),
+    let three = entries(&[
+        account("a", titled("A"), single(), None),
+        account("b", titled("B"), single(), None),
+        account("c", titled("C"), single(), None),
     ]);
-    assert_eq!(two.len(), three.len());
-    let chosen = |rows: &[Row]| rows.iter().map(|row| row.enabled).collect::<Vec<_>>();
-    assert_eq!(chosen(&two), [false, true, true, false, true, true]);
-    assert_eq!(chosen(&three), [false, true, false, true, false, true]);
+    let chosen = |list: &[Entry]| {
+        list.iter()
+            .map(|e| match e {
+                Entry::Separator => None,
+                Entry::Row(row) => Some(row.enabled),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        chosen(&two),
+        [
+            Some(false),
+            Some(true),
+            Some(true),
+            None,
+            Some(false),
+            Some(true),
+            Some(true),
+        ]
+    );
+    assert_eq!(
+        chosen(&three),
+        [
+            Some(false),
+            Some(true),
+            None,
+            Some(false),
+            Some(true),
+            None,
+            Some(false),
+            Some(true),
+        ]
+    );
 }
 
 #[test]
@@ -333,7 +383,7 @@ fn an_antigravity_account_shows_the_quotas_it_has() {
         without,
         ..Period::default()
     };
-    let lines = antigravity_lines(&Periods::from([
+    let tracks = antigravity_tracks(&Periods::from([
         ("gemini-5h".to_owned(), period(Some(82.0), None)),
         // Untouched: it has no reset yet, and all of it is left.
         (
@@ -344,37 +394,37 @@ fn an_antigravity_account_shows_the_quotas_it_has() {
         ("3p-weekly".to_owned(), period(None, None)),
     ]));
     assert_eq!(
-        lines,
+        tracks,
         [
-            Line {
+            Track {
                 name: Some("Gemini"),
                 periods: vec![
                     PeriodItem {
-                        label: "5h".into(),
+                        label: "5H".into(),
                         bounds: None,
                         remaining: Some(Decimal::from(82)),
                     },
                     PeriodItem {
-                        label: "7d".into(),
+                        label: "7D".into(),
                         bounds: None,
                         remaining: Some(Decimal::from(100)),
                     },
                 ],
             },
-            Line {
+            Track {
                 name: Some("Claude / GPT"),
                 periods: vec![PeriodItem {
-                    label: "7d".into(),
+                    label: "7D".into(),
                     bounds: None,
                     remaining: None,
                 }],
             },
         ]
     );
-    // Nothing saved: neither row has a period, and the menu shows neither.
-    assert!(antigravity_lines(&Periods::new())
+    // Nothing saved: neither track has a period, and the menu shows neither.
+    assert!(antigravity_tracks(&Periods::new())
         .iter()
-        .all(|line| line.periods.is_empty()));
+        .all(|track| track.periods.is_empty()));
 }
 
 #[test]
@@ -383,7 +433,7 @@ fn an_account_listed_again_keeps_what_was_read_of_it_until_it_is_read_again() {
         account(
             "read",
             titled("old title"),
-            vec![periods(None, &[("5h", Some(40.0))])],
+            vec![periods(None, &[("5H", Some(40.0))])],
             Some("查询受限，请稍后重试"),
         ),
         account(
@@ -395,13 +445,13 @@ fn an_account_listed_again_keeps_what_was_read_of_it_until_it_is_read_again() {
     ];
     let read = listed(&earlier, "read".into(), titled("new title"));
     assert_eq!(read.title, titled("new title"));
-    assert_eq!(read.lines, earlier[0].lines);
+    assert_eq!(read.tracks, earlier[0].tracks);
     // Why it could not be read last time stands beside what was read before.
     assert_eq!(read.note.as_deref(), Some("查询受限，请稍后重试"));
     // With nothing to show, the account says that it is being read.
     for id in ["failed", "new"] {
         let account = listed(&earlier, id.into(), titled("title"));
-        assert!(account.lines.is_empty());
+        assert!(account.tracks.is_empty());
         assert_eq!(account.note.as_deref(), Some(READING));
     }
 }
@@ -412,19 +462,19 @@ fn a_failure_is_said_under_what_was_read_before_and_a_login_that_is_over_shows_o
         account(
             "a",
             titled("A"),
-            vec![periods(None, &[("5h", Some(40.0))])],
+            vec![periods(None, &[("5H", Some(40.0))])],
             None,
         )
     };
     let mut limited = read();
     limited.failed("查询受限，请稍后重试".into(), false);
-    assert_eq!(limited.lines, read().lines);
+    assert_eq!(limited.tracks, read().tracks);
     assert_eq!(limited.note.as_deref(), Some("查询受限，请稍后重试"));
 
     let mut over = read();
     over.failed(codex_quota::OVER.into(), true);
     assert_eq!(
-        texts(&rows(&[over])),
+        texts(&entries(&[over])),
         [("A", false), ("    登录已过期，请重新登录", true)]
     );
 }
@@ -455,7 +505,7 @@ fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
     assert_eq!(read.title, title(ClientId::Grok, None, None, false));
     let both = [periods(None, &[("周", Some(66.0)), ("月", Some(88.0))])];
     assert_eq!(
-        (read.lines.as_slice(), read.note.as_deref()),
+        (read.tracks.as_slice(), read.note.as_deref()),
         (&both[..], None)
     );
 
@@ -464,20 +514,20 @@ fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
     let partly = grok("a", Some(50.0), None, Some("额度服务没有应答"));
     let partly = grok_account(Some(read.clone()), Some(partly), None).unwrap();
     assert_eq!(
-        partly.lines,
+        partly.tracks,
         [periods(None, &[("周", Some(50.0)), ("月", Some(88.0))])]
     );
     assert_eq!(partly.note.as_deref(), Some("额度服务没有应答"));
     // Neither was answered: everything stays.
     let limited = grok("a", None, None, Some("查询受限，请稍后重试"));
     let limited = grok_account(Some(partly.clone()), Some(limited), None).unwrap();
-    assert_eq!(limited.lines, partly.lines);
+    assert_eq!(limited.tracks, partly.tracks);
     assert_eq!(limited.note.as_deref(), Some("查询受限，请稍后重试"));
 
     // Both answered and told no month: the plan has none any longer.
     let weekly =
         grok_account(Some(limited), Some(grok("a", Some(40.0), None, None)), None).unwrap();
-    assert_eq!(weekly.lines, [periods(None, &[("周", Some(40.0))])]);
+    assert_eq!(weekly.tracks, [periods(None, &[("周", Some(40.0))])]);
     assert_eq!(weekly.note, None);
     // Both answered and told nothing: there is no period to show.
     let bare = grok_account(
@@ -487,14 +537,14 @@ fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
     )
     .unwrap();
     assert_eq!(
-        texts(&rows(&[bare])),
+        texts(&entries(&[bare])),
         [("Grok Build", false), ("    —", true)]
     );
 
     // A login that is over shows only that.
     let over = grok("a", None, None, Some(grok_quota::OVER));
     let over = grok_account(Some(weekly.clone()), Some(over), None).unwrap();
-    assert!(over.lines.is_empty());
+    assert!(over.tracks.is_empty());
     assert_eq!(over.note.as_deref(), Some(grok_quota::OVER));
     // Signed out, the account is gone.
     assert_eq!(grok_account(Some(weekly), None, None), None);
@@ -507,15 +557,15 @@ fn what_was_read_with_another_grok_login_is_not_shown_under_this_one() {
     let failed = grok("b", None, None, Some("额度服务没有应答"));
     let other = grok_account(read.clone(), Some(failed), None).unwrap();
     assert_eq!(other.id, "b");
-    assert!(other.lines.is_empty());
+    assert!(other.tracks.is_empty());
     assert_eq!(
-        texts(&rows(&[other])),
+        texts(&entries(&[other])),
         [("Grok Build", false), ("    额度服务没有应答", true)]
     );
     // Nor is a period of the other account kept beside one of this one.
     let partly = grok("b", Some(10.0), None, Some("额度服务暂不可用"));
     let other = grok_account(read, Some(partly), None).unwrap();
-    assert_eq!(other.lines, [periods(None, &[("周", Some(10.0))])]);
+    assert_eq!(other.tracks, [periods(None, &[("周", Some(10.0))])]);
 }
 
 #[test]
@@ -525,7 +575,11 @@ fn refreshed_time_and_local_period_ranges_align_with_decimal_percentages() {
         .unwrap()
         .timestamp_millis();
     let yesterday = Local
-        .with_ymd_and_hms(2026, 11, 28, 21, 0, 0)
+        .with_ymd_and_hms(2026, 11, 28, 21, 0, 37)
+        .unwrap()
+        .timestamp_millis();
+    let prev_year = Local
+        .with_ymd_and_hms(2025, 12, 31, 23, 59, 58)
         .unwrap()
         .timestamp_millis();
     assert_eq!(
@@ -534,32 +588,71 @@ fn refreshed_time_and_local_period_ranges_align_with_decimal_percentages() {
     );
     assert_eq!(
         format_refreshed_at(yesterday, day).as_deref(),
-        Some("刷新 11/28 21:00")
+        Some("刷新 11/28 21:00:37")
+    );
+    assert_eq!(
+        format_refreshed_at(prev_year, day).as_deref(),
+        Some("刷新 2025/12/31 23:59:58")
     );
 
     let burst_end = Local
-        .with_ymd_and_hms(2026, 11, 29, 2, 0, 0)
+        .with_ymd_and_hms(2026, 11, 29, 2, 0, 37)
         .unwrap()
         .timestamp_millis();
     assert_eq!(
-        format_bounds(Bounds::Range(yesterday, burst_end)).as_deref(),
-        Some("21:00–02:00")
+        format_bounds(Bounds::Range(yesterday, burst_end), day).as_deref(),
+        Some("21:00:37–02:00:37")
     );
+
+    // Cross-year takes precedence even when the span is under 24 hours.
+    let nye_start = Local
+        .with_ymd_and_hms(2026, 12, 31, 21, 15, 4)
+        .unwrap()
+        .timestamp_millis();
+    let nye_end = Local
+        .with_ymd_and_hms(2027, 1, 1, 2, 15, 4)
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        format_bounds(Bounds::Range(nye_start, nye_end), nye_start).as_deref(),
+        Some("2026/12/31 21:15:04–2027/01/01 02:15:04")
+    );
+
     let week_start = Local
-        .with_ymd_and_hms(2026, 11, 22, 9, 0, 0)
+        .with_ymd_and_hms(2026, 11, 22, 9, 0, 12)
         .unwrap()
         .timestamp_millis();
     let week_end = Local
-        .with_ymd_and_hms(2026, 11, 29, 9, 0, 0)
+        .with_ymd_and_hms(2026, 11, 29, 9, 0, 12)
         .unwrap()
         .timestamp_millis();
     assert_eq!(
-        format_bounds(Bounds::Range(week_start, week_end)).as_deref(),
-        Some("11/22–11/29 09:00")
+        format_bounds(Bounds::Range(week_start, week_end), day).as_deref(),
+        Some("11/22 09:00:12–11/29 09:00:12")
+    );
+    let same_day_until = Local
+        .with_ymd_and_hms(2026, 11, 29, 18, 30, 5)
+        .unwrap()
+        .timestamp_millis();
+    let other_day_until = Local
+        .with_ymd_and_hms(2026, 12, 1, 8, 0, 5)
+        .unwrap()
+        .timestamp_millis();
+    let next_year_until = Local
+        .with_ymd_and_hms(2027, 1, 1, 9, 0, 5)
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        format_bounds(Bounds::Until(same_day_until), day).as_deref(),
+        Some("至 18:30:05")
     );
     assert_eq!(
-        format_bounds(Bounds::Until(week_end)).as_deref(),
-        Some("至 11/29 09:00")
+        format_bounds(Bounds::Until(other_day_until), day).as_deref(),
+        Some("至 12/01 08:00:05")
+    );
+    assert_eq!(
+        format_bounds(Bounds::Until(next_year_until), day).as_deref(),
+        Some("至 2027/01/01 09:00:05")
     );
     assert_eq!(
         Left::from_decimal(Decimal::from_str_exact("99.875").unwrap()).percent,
@@ -601,15 +694,15 @@ fn a_menu_opened_while_the_accounts_are_only_being_listed_is_asked_for_once_they
 fn codex_remaining_windows_keep_millisecond_bounds_without_double_scaling() {
     use chrono::{Local, TimeZone};
     let start = Local
-        .with_ymd_and_hms(2026, 11, 28, 21, 0, 0)
+        .with_ymd_and_hms(2026, 11, 28, 21, 0, 19)
         .unwrap()
         .timestamp_millis();
     let end = Local
-        .with_ymd_and_hms(2026, 11, 29, 2, 0, 0)
+        .with_ymd_and_hms(2026, 11, 29, 2, 0, 19)
         .unwrap()
         .timestamp_millis();
-    let line = Line::of(vec![Remaining {
-        label: "5h".into(),
+    let track = Track::of(vec![Remaining {
+        label: "5H".into(),
         percent: 87.5,
         remaining: Decimal::from_str_exact("87.5").unwrap(),
         window: Some((start, end)),
@@ -622,21 +715,58 @@ fn codex_remaining_windows_keep_millisecond_bounds_without_double_scaling() {
             Some("Pro"),
             false,
         ),
-        vec![line],
+        vec![track],
         None,
     );
-    let rendered = rows_at(&[acc], end);
-    let (periods, plain) = rendered
+    let rendered = entries_at(&[acc], end);
+    let (gauge, plain) = rendered
         .iter()
-        .find_map(|row| match &row.style {
-            Style::Detail { periods, .. } => Some((periods, &row.text)),
-            _ => None,
+        .find_map(|entry| match entry {
+            Entry::Row(row) => match &row.style {
+                Style::Detail(g) => Some((g, &row.text)),
+                _ => None,
+            },
+            Entry::Separator => None,
         })
         .expect("codex detail row");
-    assert_eq!(periods[0].period.as_deref(), Some("21:00–02:00"));
-    assert!(
-        plain.contains("21:00–02:00") && plain.contains("87.5%"),
-        "unexpected plain row: {plain}"
+    assert_eq!(gauge.period.as_deref(), Some("21:00:19–02:00:19"));
+    assert_eq!(plain, "    5H  87.5% ▰▰▰▰▰▰▰▱  21:00:19–02:00:19");
+
+    // When a period has bounds but no remaining percentage, its window column
+    // still aligns with neighbouring percentage+bar rows.
+    let mixed = account(
+        "mixed-fixture",
+        title(ClientId::Agy, Some("work"), None, false),
+        vec![Track {
+            name: Some("Gemini"),
+            periods: vec![
+                PeriodItem {
+                    label: "5H".into(),
+                    bounds: Some(Bounds::Range(start, end)),
+                    remaining: Some(Decimal::from_str_exact("87.5").unwrap()),
+                },
+                PeriodItem {
+                    label: "7D".into(),
+                    bounds: Some(Bounds::Until(end)),
+                    remaining: None,
+                },
+            ],
+        }],
+        None,
+    );
+    let mixed_rows = entries_at(&[mixed], end);
+    let mixed_texts = texts(&mixed_rows);
+    assert_eq!(
+        mixed_texts[2].0,
+        "    5H  87.5% ▰▰▰▰▰▰▰▱  21:00:19–02:00:19"
+    );
+    assert_eq!(
+        mixed_texts[3].0,
+        "    7D  \u{2007}\u{2007}\u{2007}\u{2007}— \u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}\u{2007}  至 02:00:19"
+    );
+    assert_eq!(
+        mixed_texts[2].0.chars().position(|c| c == '2'),
+        mixed_texts[3].0.chars().position(|c| c == '至'),
     );
 }
 
@@ -653,7 +783,7 @@ fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_r
     // Round-trip through JSON (as `usage.sqlite` metadata does) preserves exact Decimal.
     let saved_json = serde_json::to_string(&parsed_ag).unwrap();
     let reloaded_ag: Periods = serde_json::from_str(&saved_json).unwrap();
-    let ag_gauges = build_gauges(&antigravity_lines(&reloaded_ag)[0]);
+    let ag_gauges = build_gauges(&antigravity_tracks(&reloaded_ag)[0], 1_767_848_400_000);
     let near_full = ag_gauges[0].left.as_ref().unwrap();
     let near_zero = ag_gauges[1].left.as_ref().unwrap();
     assert_eq!(near_full.percent, "99.9999999999999999%");
@@ -681,10 +811,13 @@ fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_r
             resets_at: Some(7 * 86_400_000),
         },
     ]);
-    let claude_gauges = build_gauges(&Line {
-        name: None,
-        periods: claude_items,
-    });
+    let claude_gauges = build_gauges(
+        &Track {
+            name: None,
+            periods: claude_items,
+        },
+        7 * 86_400_000,
+    );
     assert_eq!(
         claude_gauges[0].left.as_ref().unwrap().percent,
         "99.9999999999999999%"

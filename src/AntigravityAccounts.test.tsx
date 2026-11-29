@@ -10,8 +10,15 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AntigravityAccounts from "./AntigravityAccounts";
 import { subscribe } from "./bridge";
-import type { AntigravityAuthState } from "./bridge-contracts";
-import { instanceState, setInstanceState } from "./instance";
+import type { AntigravityAuthState, InstanceState } from "./bridge-contracts";
+import { setInstanceState } from "./instance";
+
+const baseInstance: InstanceState = {
+  revision: "",
+  active: "local",
+  machines: [],
+  connection: { status: "local", version: null, error: null, unsupported: [] },
+};
 
 const mockCommand = vi.fn();
 const listeners = new Map<string, (payload: unknown) => void>();
@@ -62,7 +69,7 @@ describe("AntigravityAccounts", () => {
     cleanup();
     mockCommand.mockReset();
     listeners.clear();
-    setInstanceState({ ...instanceState(), active: "local" });
+    setInstanceState(baseInstance);
   });
 
   it("keeps account state on credential read failure and retries manually", async () => {
@@ -348,7 +355,7 @@ describe("AntigravityAccounts", () => {
   });
 
   it("names the instance that is shown to what picks, reads and writes the file here", async () => {
-    setInstanceState({ ...instanceState(), active: "fixture-machine" });
+    setInstanceState({ ...baseInstance, active: "fixture-machine" });
     mockCommand.mockImplementation(async (name: string) =>
       name === "get_antigravity_auth_state" ? initialState : null,
     );

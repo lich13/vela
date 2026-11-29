@@ -837,7 +837,9 @@ fn duration_value(value: &str) -> Option<Duration> {
     }
     if let Ok(at) = chrono::DateTime::parse_from_rfc3339(value) {
         return Some(Duration::from_millis(
-            (at.timestamp_millis() - chrono::Utc::now().timestamp_millis()).max(0) as u64,
+            at.timestamp_millis()
+                .saturating_sub(chrono::Utc::now().timestamp_millis())
+                .max(0) as u64,
         ));
     }
     let mut rest = value;

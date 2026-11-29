@@ -436,6 +436,8 @@ impl Scheduler {
             .map(|(id, _)| id.clone())
             .collect();
         s.limited.retain(|id, _| paces.contains_key(id));
+        s.active.retain(|_, n| *n > 0);
+        s.resets.retain(|id, _| paces.contains_key(id));
         s.paces = paces;
         let now = Instant::now();
         for id in repaced {
@@ -852,7 +854,9 @@ impl Scheduler {
     }
     fn was_reset(state: &State, sources: &[CapacitySource]) -> bool {
         sources.iter().any(|source| {
-            state.resets.get(&source.provider_id).copied().unwrap_or(0) != source.reset_generation
+            !state.paces.contains_key(&source.provider_id)
+                || state.resets.get(&source.provider_id).copied().unwrap_or(0)
+                    != source.reset_generation
         })
     }
     pub fn reset_provider(&self, id: &str, circuits: &[Circuit]) {
@@ -1258,9 +1262,10 @@ impl Scheduler {
             budget.remaining = budget
                 .remaining
                 .saturating_sub(started.elapsed().saturating_sub(paused));
+            drop(waiting);
+        } else if result.is_ok() {
+            let _ = self.0.events.send(());
         }
-        drop(waiting);
-        self.signal();
         result
     }
 }
@@ -1325,6 +1330,9 @@ impl Drop for Slot {
         let mut s = self.scheduler.0.state.lock();
         if let Some(n) = s.active.get_mut(&self.id) {
             *n = n.saturating_sub(1);
+            if *n == 0 {
+                s.active.remove(&self.id);
+            }
         }
         drop(s);
         self.scheduler.signal();

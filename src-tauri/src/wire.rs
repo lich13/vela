@@ -68,24 +68,44 @@ pub(crate) async fn read<T: for<'de> Deserialize<'de>>(
     if length > FRAME_LIMIT {
         return Err(invalid("message too large"));
     }
-    let mut body = vec![0; length];
-    from.read_exact(&mut body).await?;
+    let mut body = Vec::with_capacity(length.min(64 * 1024));
+    let read_bytes = from.take(length as u64).read_to_end(&mut body).await?;
+    if read_bytes < length {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "message ended early",
+        ));
+    }
     serde_json::from_slice(&body)
         .map(Some)
         .map_err(|_| invalid("message is not what was expected"))
+}
+
+pub(crate) fn encode_frame(message: &impl Serialize) -> std::io::Result<std::sync::Arc<[u8]>> {
+    let body = serde_json::to_vec(message).map_err(|_| invalid("message cannot be written"))?;
+    if body.len() > FRAME_LIMIT {
+        return Err(invalid("message too large"));
+    }
+    let mut frame = Vec::with_capacity(4 + body.len());
+    frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&body);
+    Ok(frame.into())
+}
+
+pub(crate) async fn write_encoded(
+    to: &mut (impl AsyncWrite + Unpin),
+    frame: &[u8],
+) -> std::io::Result<()> {
+    to.write_all(frame).await?;
+    to.flush().await
 }
 
 pub(crate) async fn write(
     to: &mut (impl AsyncWrite + Unpin),
     message: &impl Serialize,
 ) -> std::io::Result<()> {
-    let body = serde_json::to_vec(message).map_err(|_| invalid("message cannot be written"))?;
-    if body.len() > FRAME_LIMIT {
-        return Err(invalid("message too large"));
-    }
-    to.write_all(&(body.len() as u32).to_be_bytes()).await?;
-    to.write_all(&body).await?;
-    to.flush().await
+    let frame = encode_frame(message)?;
+    write_encoded(to, &frame).await
 }
 
 fn invalid(reason: &'static str) -> std::io::Error {

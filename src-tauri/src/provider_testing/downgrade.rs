@@ -216,7 +216,7 @@ pub fn lm_verdict(job: &Job, report: &Value) -> LmVerdict {
             group
                 .report
                 .as_ref()
-                .and_then(report_members)
+                .and_then(|r| report_members(r))
                 .is_some_and(|members| {
                     members.iter().all(|model| {
                         family(&normalize(model)).is_some_and(|rank| rank < requested_family)
@@ -345,7 +345,7 @@ mod tests {
             "status":"completed","createdAt":1,"elapsedMs":1,"automatic":false,"canRetry":false,
             "engine":"lmDetector","sampleCount":models.len(),"report":report(aggregate, models.len()),
             "groups":models.iter().enumerate().map(|(index, model)| super::super::types::Group {
-                index, status:"completed".into(), report:Some(report(model, 1)), ..Default::default()
+                index, status:"completed".into(), report:Some(report(model, 1).into()), ..Default::default()
             }).collect::<Vec<_>>()
         })).unwrap()
     }

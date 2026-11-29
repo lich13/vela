@@ -24,12 +24,7 @@ use std::{
 use tokio::sync::{broadcast, oneshot};
 const RETENTION: u64 = 7 * 86400;
 const MERGE: u64 = 300;
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::storage::now_secs as now;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
@@ -330,39 +325,26 @@ impl Record {
         model: Option<&str>,
         raw_error: &str,
     ) -> Self {
-        let lower = raw_error.to_ascii_lowercase();
-        let (reason, status, code_label) = if lower.contains("stream was interrupted")
-            || lower.contains("5m0s")
-            || lower.contains("deadline_exceeded")
-            || lower.contains("context deadline exceeded")
-            || lower.contains("timed out")
-        {
-            (Reason::RequestInterrupted, None, "STREAM_TIMEOUT")
-        } else if lower.contains("unexpected eof") || lower.contains("stream reading error") {
-            // The connection closed while the reply was still being read.
-            (Reason::RequestInterrupted, None, "STREAM_INTERRUPTED")
-        } else if lower.contains("resource_exhausted")
-            || lower.contains("quota")
-            || lower.contains("rate limit")
-            || lower.contains("too many requests")
-            || has_status_token(&lower, "429")
-        {
-            (Reason::RateLimit, Some(429), "RESOURCE_EXHAUSTED")
-        } else if lower.contains("unauthenticated")
-            || lower.contains("permission_denied")
-            || lower.contains("invalid_grant")
-            || has_status_token(&lower, "401")
-            || has_status_token(&lower, "403")
-        {
-            (Reason::Authentication, Some(401), "UNAUTHENTICATED")
-        } else if lower.contains("model")
-            && (lower.contains("not found")
-                || lower.contains("unavailable")
-                || lower.contains("not supported"))
-        {
-            (Reason::ModelUnavailable, Some(404), "MODEL_UNAVAILABLE")
-        } else {
-            (Reason::UpstreamService, Some(502), "ANTIGRAVITY_ERROR")
+        use crate::antigravity::AntigravityErrorKind;
+        let (reason, status, code_label) = match crate::antigravity::classify_error(raw_error) {
+            Some(AntigravityErrorKind::StreamTimeout) => {
+                (Reason::RequestInterrupted, None, "STREAM_TIMEOUT")
+            }
+            Some(AntigravityErrorKind::StreamInterrupted) => {
+                (Reason::RequestInterrupted, None, "STREAM_INTERRUPTED")
+            }
+            Some(AntigravityErrorKind::RateLimit) => {
+                (Reason::RateLimit, Some(429), "RESOURCE_EXHAUSTED")
+            }
+            Some(AntigravityErrorKind::Unauthenticated) => {
+                (Reason::Authentication, Some(401), "UNAUTHENTICATED")
+            }
+            Some(AntigravityErrorKind::ModelUnavailable) => {
+                (Reason::ModelUnavailable, Some(404), "MODEL_UNAVAILABLE")
+            }
+            Some(AntigravityErrorKind::UpstreamError) | None => {
+                (Reason::UpstreamService, Some(502), "ANTIGRAVITY_ERROR")
+            }
         };
         Self::external(
             ExternalClient::Antigravity,
@@ -911,27 +893,7 @@ fn antigravity_files(home: &Path, cutoff: u64) -> (Vec<SourceFile>, [Vec<SourceF
     }
     (transcripts, logs)
 }
-fn has_status_token(lower: &str, code: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let pat = code.as_bytes();
-    for (idx, _) in lower.match_indices(code) {
-        let prev = idx.checked_sub(1).map(|i| bytes[i]);
-        let prev2 = idx.checked_sub(2).map(|i| bytes[i]);
-        let next = bytes.get(idx + pat.len()).copied();
-        let bad_prev = prev.is_some_and(|b| {
-            b.is_ascii_alphanumeric()
-                || b == b'.'
-                || b == b'-'
-                || (b == b':' && prev2.is_some_and(|p| p.is_ascii_digit()))
-        });
-        let bad_next =
-            next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b':' || b == b'-');
-        if !bad_prev && !bad_next {
-            return true;
-        }
-    }
-    false
-}
+use crate::antigravity::has_status_token;
 fn is_actionable_antigravity_log_error(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     lower.contains("[error]")
@@ -1088,6 +1050,7 @@ struct Journal {
     aliases: VecDeque<(String, String)>,
     error: Option<String>,
     dirty: bool,
+    sync_times: SyncTimes,
 }
 impl Journal {
     fn has_older_than(&self, cutoff: u64) -> bool {
@@ -1105,26 +1068,48 @@ impl Journal {
             || self.superseded > self.records.len().max(SUPERSEDED_LINES)
             || self.has_older_than(now().saturating_sub(RETENTION + EXPIRY_BATCH))
     }
-    fn retain_since(&mut self, cutoff: u64) -> bool {
+    fn retain_since_evicted(&mut self, cutoff: u64) -> (bool, Vec<String>) {
+        let mut evicted_raw = Vec::new();
         let before = self.records.len();
-        self.records.retain(|r| r.last_at >= cutoff);
+        self.records.retain(|r| {
+            let keep = r.last_at >= cutoff;
+            if !keep {
+                if let Some(raw) = &r.details.raw_error {
+                    evicted_raw.push(raw.id.clone());
+                }
+            }
+            keep
+        });
         let pruned = self.records.len() != before;
         let retained: HashSet<_> = self.records.iter().map(|r| r.id.as_str()).collect();
         self.aliases
             .retain(|(_, target)| retained.contains(target.as_str()));
-        pruned
+        (pruned, evicted_raw)
     }
-    fn prepare_rewrite(&mut self, path: &Path, force: bool) -> Option<JournalSnapshot> {
+    fn retain_since(&mut self, cutoff: u64) -> bool {
+        self.retain_since_evicted(cutoff).0
+    }
+    fn prepare_rewrite_evicted(
+        &mut self,
+        path: &Path,
+        force: bool,
+    ) -> Option<(JournalSnapshot, Vec<String>)> {
         if !force && !self.needs_write(path) {
             return None;
         }
-        self.retain_since(now().saturating_sub(RETENTION));
+        let (_, evicted_raw) = self.retain_since_evicted(now().saturating_sub(RETENTION));
         self.dirty = false;
         self.superseded = 0;
-        Some(JournalSnapshot {
-            cleared: self.cleared.clone(),
-            records: self.records.iter().cloned().collect(),
-        })
+        Some((
+            JournalSnapshot {
+                cleared: self.cleared.clone(),
+                records: self.records.iter().cloned().collect(),
+            },
+            evicted_raw,
+        ))
+    }
+    fn prepare_rewrite(&mut self, path: &Path, force: bool) -> Option<JournalSnapshot> {
+        self.prepare_rewrite_evicted(path, force).map(|(s, _)| s)
     }
     fn finish_write(&mut self, written: Result<()>, pruned: Result<()>) {
         // A source import can mark the journal dirty while this snapshot is written.
@@ -1164,7 +1149,9 @@ struct FileCursor {
     file: Option<(u64, u64)>,
 }
 type FileCursors = std::collections::HashMap<std::path::PathBuf, FileCursor>;
+type SyncTimes = std::collections::HashMap<(u8, std::path::PathBuf), std::time::Instant>;
 const ANTIGRAVITY_BACKLOG: u64 = 4 * 1024 * 1024;
+const EXTERNAL_SYNC_THROTTLE: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct Service {
@@ -1618,9 +1605,7 @@ impl Service {
                     let result = write_records_stream(&path, &snapshot);
                     let raw_pruned = if result.is_ok() {
                         let res = raw_writer.retain(&HashSet::new());
-                        if res.is_ok() {
-                            raw_dirty = false;
-                        }
+                        raw_dirty = res.is_err();
                         res
                     } else {
                         Ok(())
@@ -1631,6 +1616,7 @@ impl Service {
                         if result.is_ok() {
                             current.cleared = snapshot.cleared;
                             cursors.clear();
+                            current.sync_times.clear();
                             current.records.clear();
                             current.aliases.clear();
                             current.dirty = false;
@@ -1670,6 +1656,33 @@ impl Service {
                 // Lines of this batch that replace one already in the file.
                 let mut superseded = 0;
                 let mut changes = Vec::with_capacity(jobs.len());
+                let mut saved_raw_ids = Vec::new();
+                let mut batch_raw_failed = false;
+                let mark_raw_incomplete =
+                    |ids: &[String],
+                     changes: &mut Vec<(Option<Record>, bool)>,
+                     j: &Mutex<Journal>| {
+                        let failed_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+                        let mut journal = j.lock();
+                        journal.error = Some("错误原文保存失败，请检查文件权限与空间".into());
+                        for rec in &mut journal.records {
+                            if failed_set.contains(rec.id.as_str()) {
+                                let r = Arc::make_mut(rec);
+                                if let Some(reference) = &mut r.details.raw_error {
+                                    reference.incomplete = Some("错误原文保存失败".into());
+                                }
+                            }
+                        }
+                        for (changed, _) in changes.iter_mut() {
+                            if let Some(r) = changed {
+                                if failed_set.contains(r.id.as_str()) {
+                                    if let Some(reference) = &mut r.details.raw_error {
+                                        reference.incomplete = Some("错误原文保存失败".into());
+                                    }
+                                }
+                            }
+                        }
+                    };
                 for job in jobs {
                     let mut changed = None;
                     let mut notify = false;
@@ -1739,13 +1752,19 @@ impl Service {
                                     changed = Some(snapshot);
                                 }
                                 Err(mut r) => {
-                                    let raw_failed = raw
-                                        .as_ref()
-                                        .is_some_and(|raw| raw_writer.save(raw, &r.id).is_err());
+                                    let raw_failed = raw.as_ref().is_some_and(|raw| {
+                                        raw_writer.save_in_batch(raw, &r.id).is_err()
+                                    });
                                     if !raw_failed && raw.is_some() {
-                                        raw_dirty = true;
+                                        saved_raw_ids.push(r.id.clone());
                                     }
                                     if raw_failed {
+                                        batch_raw_failed = true;
+                                        if !raw_writer.in_transaction() && !saved_raw_ids.is_empty()
+                                        {
+                                            let rolled_back = std::mem::take(&mut saved_raw_ids);
+                                            mark_raw_incomplete(&rolled_back, &mut changes, &j);
+                                        }
                                         if let Some(reference) = &mut r.details.raw_error {
                                             reference.incomplete = Some("错误原文保存失败".into());
                                         }
@@ -1774,24 +1793,29 @@ impl Service {
                     }
                     changes.push((changed, notify));
                 }
-                let (snapshot, retained_raw_ids) = {
+                if !saved_raw_ids.is_empty() && raw_writer.commit().is_err() {
+                    batch_raw_failed = true;
+                    let uncommitted = std::mem::take(&mut saved_raw_ids);
+                    mark_raw_incomplete(&uncommitted, &mut changes, &j);
+                }
+                let (snapshot, evicted_raw_ids, retained_raw_ids) = {
                     let mut journal = j.lock();
-                    let before_retention = journal.records.len();
                     journal.superseded += superseded;
-                    let snapshot = if prune_only {
-                        journal.prepare_rewrite(&path, false)
+                    let rewrite = if prune_only {
+                        journal.prepare_rewrite_evicted(&path, false)
                     } else if journal.needs_rewrite(&path) {
-                        journal.prepare_rewrite(&path, true)
+                        journal.prepare_rewrite_evicted(&path, true)
                     } else {
                         None
                     };
-                    let evicted = journal.records.len() != before_retention;
-                    if evicted {
-                        raw_dirty = true;
-                    }
+                    let (snapshot, evicted_raw) = match rewrite {
+                        Some((s, evicted)) => (Some(s), evicted),
+                        None => (None, Vec::new()),
+                    };
                     let retained_raw =
-                        ((cleanup && raw_dirty) || evicted).then(|| journal.retained_raw_ids());
-                    (snapshot, retained_raw)
+                        (!batch_raw_failed && raw_dirty && (snapshot.is_some() || cleanup))
+                            .then(|| journal.retained_raw_ids());
+                    (snapshot, evicted_raw, retained_raw)
                 };
                 // A merged or acknowledged row is written again at the end;
                 // reading keeps the last line of each id.
@@ -1810,10 +1834,19 @@ impl Service {
                             raw_dirty = false;
                         }
                         res
+                    } else if !evicted_raw_ids.is_empty() {
+                        let res = raw_writer.delete_ids(&evicted_raw_ids);
+                        if res.is_err() {
+                            raw_dirty = true;
+                        }
+                        res
                     } else {
                         Ok(())
                     }
                 } else {
+                    if !saved_raw_ids.is_empty() || !evicted_raw_ids.is_empty() {
+                        raw_dirty = true;
+                    }
                     Ok(())
                 };
                 raw_writer.close();
@@ -1940,6 +1973,31 @@ impl Service {
             error: j.error.clone(),
         }
     }
+    fn should_sync_external(&self, source: u8, home: &Path) -> bool {
+        let now_inst = std::time::Instant::now();
+        let mut journal = self.journal.lock();
+        let key = (source, home.to_path_buf());
+        if let Some(prev) = journal.sync_times.get(&key) {
+            if now_inst.duration_since(*prev) < EXTERNAL_SYNC_THROTTLE {
+                return false;
+            }
+        }
+        if journal.sync_times.len() >= 64 && !journal.sync_times.contains_key(&key) {
+            journal.sync_times.clear();
+        }
+        journal.sync_times.insert(key, now_inst);
+        true
+    }
+    pub fn sync_antigravity_logs_throttled(&self, home: &Path) {
+        if self.should_sync_external(1, home) {
+            self.sync_antigravity_logs(home);
+        }
+    }
+    pub fn sync_claude_logs_throttled(&self, claude_home: &Path) {
+        if self.should_sync_external(2, claude_home) {
+            self.sync_claude_logs(claude_home);
+        }
+    }
     pub fn sync_antigravity_logs(&self, home: &Path) {
         let cutoff = now().saturating_sub(RETENTION);
         let mut cursors = self.file_cursors.lock();
@@ -1947,7 +2005,10 @@ impl Service {
         let cleared = self.journal.lock().cleared.clone();
         let cutoff = cutoff.max(cleared.as_ref().map_or(0, |c| c.at));
         let (transcripts, logs) = antigravity_files(home, cutoff);
+        let mut active =
+            HashSet::with_capacity(transcripts.len() + logs.iter().map(Vec::len).sum::<usize>());
         for (file_secs, meta, path) in transcripts {
+            active.insert(path.clone());
             let conv = path
                 .parent()
                 .and_then(Path::parent)
@@ -2004,6 +2065,7 @@ impl Service {
             );
         }
         for (file_secs, meta, path) in logs.into_iter().flatten() {
+            active.insert(path.clone());
             let fname = path.file_name().unwrap_or_default().to_string_lossy();
             scan_new_lines(
                 &path,
@@ -2027,6 +2089,15 @@ impl Service {
                 },
             );
         }
+        let roots = [
+            home.join(".gemini/antigravity/brain"),
+            home.join(".gemini/antigravity-cli/brain"),
+            home.join("Library/Logs/Antigravity"),
+            home.join(".gemini/antigravity/logs"),
+            home.join(".gemini/antigravity-cli/log"),
+        ];
+        cursors
+            .retain(|path, _| !roots.iter().any(|r| path.starts_with(r)) || active.contains(path));
         self.add_external(discovered);
         drop(cursors);
     }
@@ -2038,10 +2109,13 @@ impl Service {
         let mut cursors = self.file_cursors.lock();
         let cleared = self.journal.lock().cleared.clone();
         let cutoff = cutoff.max(cleared.as_ref().map_or(0, |c| c.at));
+        let projects = claude_home.join("projects");
         let mut sessions = Vec::new();
-        session_files(&claude_home.join("projects"), 0, cutoff, &mut sessions);
+        session_files(&projects, 0, cutoff, &mut sessions);
+        let mut active = HashSet::with_capacity(sessions.len());
         let mut discovered = Vec::new();
         for (_, meta, path) in sessions {
+            active.insert(path.clone());
             // The whole week is wanted and a session file can be large, so
             // the first scan reads all of it; later scans read what was added.
             scan_new_lines(
@@ -2061,6 +2135,7 @@ impl Service {
                 },
             );
         }
+        cursors.retain(|path, _| !path.starts_with(&projects) || active.contains(path));
         self.add_external(discovered);
         drop(cursors);
     }

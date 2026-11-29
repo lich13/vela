@@ -20,20 +20,25 @@ use std::{
     time::Duration,
 };
 
-fn pin_snapshot(entries: &HashMap<String, Pin>) -> BTreeMap<String, (String, u64)> {
+fn pin_snapshot(
+    entries: &HashMap<crate::storage::DigestBytes, Pin>,
+) -> BTreeMap<crate::storage::DigestBytes, (crate::storage::DigestBytes, u64)> {
     entries
         .iter()
-        .map(|(key, pin)| (key.clone(), (pin.endpoint.clone(), pin.updated)))
+        .map(|(key, pin)| (*key, (pin.endpoint, pin.updated)))
         .collect()
 }
 
-fn write_entries(path: &Path, entries: &HashMap<String, Pin>) {
+fn write_entries(path: &Path, entries: &HashMap<crate::storage::DigestBytes, Pin>) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, serde_json::to_vec(entries).unwrap()).unwrap();
 }
 
-fn read_snapshot(path: &Path) -> BTreeMap<String, (String, u64)> {
-    let entries: HashMap<String, Pin> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+fn read_snapshot(
+    path: &Path,
+) -> BTreeMap<crate::storage::DigestBytes, (crate::storage::DigestBytes, u64)> {
+    let entries: HashMap<crate::storage::DigestBytes, Pin> =
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     pin_snapshot(&entries)
 }
 

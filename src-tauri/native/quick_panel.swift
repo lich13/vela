@@ -243,6 +243,8 @@ struct QuickPalette {
     var accentViolet: Color { isDark ? Self.hex(0xA78BFA) : Self.hex(0x6D28D9) }
     var accentSoft: Color { isDark ? Self.rgba(56, 189, 248, 0.14) : Self.rgba(2, 132, 199, 0.11) }
     var accentBlueSoft: Color { isDark ? Self.rgba(96, 165, 250, 0.14) : Self.rgba(37, 99, 235, 0.10) }
+    var accentAmberSoft: Color { isDark ? Self.rgba(251, 191, 36, 0.14) : Self.rgba(180, 83, 9, 0.10) }
+    var accentEmeraldSoft: Color { isDark ? Self.rgba(52, 211, 153, 0.14) : Self.rgba(5, 150, 105, 0.10) }
     var accentVioletSoft: Color { isDark ? Self.rgba(167, 139, 250, 0.15) : Self.rgba(109, 40, 217, 0.09) }
 
     var success: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x059669) }
@@ -264,6 +266,16 @@ struct QuickPalette {
         }
     }
 
+    func clientSoftColor(_ id: String) -> Color {
+        switch id {
+        case "claude": return accentBlueSoft
+        case "grok": return accentAmberSoft
+        case "dsh": return accentEmeraldSoft
+        case "agy": return accentVioletSoft
+        default: return accentSoft
+        }
+    }
+
     // A healthy balance wears its client's colour; only trouble changes it.
     func quotaColor(_ tone: String, clientId: String) -> Color {
         switch tone {
@@ -271,6 +283,24 @@ struct QuickPalette {
         case "warn": return warning
         case "critical": return error
         default: return muted
+        }
+    }
+
+    func quotaPillFill(_ tone: String, clientId: String) -> Color {
+        switch tone {
+        case "good", "normal": return clientSoftColor(clientId)
+        case "warn": return warningSoft
+        case "critical": return errorSoft
+        default: return surfaceSubtle
+        }
+    }
+
+    func quotaPillBorder(_ tone: String, clientId: String) -> Color {
+        switch tone {
+        case "good", "normal": return clientColor(clientId).opacity(0.32)
+        case "warn": return warning.opacity(0.34)
+        case "critical": return error.opacity(0.36)
+        default: return line
         }
     }
 
@@ -695,13 +725,17 @@ struct QuickFreezeCardView: View {
 
     private var stageRows: [[FreezeStageModel]] {
         let maxRowWidth: CGFloat = 368.0
+        let nameAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14)]
+        let countAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+        ]
         var rows: [[FreezeStageModel]] = []
         var current: [FreezeStageModel] = []
         var currentWidth: CGFloat = 0
         for stage in freeze.stages {
-            let chipWidth = CGFloat(stage.name.count) * 14.5
-                + CGFloat(String(stage.count).count) * 8.5
-                + 22.0
+            let nameWidth = ceil((stage.name as NSString).size(withAttributes: nameAttrs).width)
+            let countWidth = ceil(("\(stage.count)" as NSString).size(withAttributes: countAttrs).width)
+            let chipWidth = nameWidth + countWidth + 4.0 + 16.0
             let nextWidth = current.isEmpty ? chipWidth : (currentWidth + 6.0 + chipWidth)
             if !current.isEmpty && nextWidth > maxRowWidth {
                 rows.append(current)
@@ -731,47 +765,42 @@ struct QuickInstanceRowView: View {
     var body: some View {
         let active = instances.first(where: { $0.selected })
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 0) {
-                HStack(spacing: 5) {
-                    Image(systemName: active?.id == "local" ? "desktopcomputer" : "server.rack")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(palette.muted)
-                    Text(active?.label ?? "")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(palette.ink)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(palette.muted)
-                }
-                .padding(.vertical, 2)
-                .padding(.horizontal, 4)
-                .contentShape(Rectangle())
-                .overlay(
-                    QuickPopupMenuOverlay(
-                        isEnabled: !busy,
-                        openOnLeftClick: true,
-                        openOnRightClick: false,
-                        accessibilityTitle: "当前实例：\(active?.label ?? "")",
-                        items: {
-                            instances.map { tab in
-                                QuickPopupItemSpec(
-                                    title: tab.label,
-                                    checked: tab.selected,
-                                    enabled: !tab.selected,
-                                    action: { onSelect(tab.id) }
-                                )
-                            }
-                        }
-                    )
-                )
-                .fixedSize()
-                .opacity(busy ? 0.55 : 1.0)
+            HStack(spacing: 5) {
+                Image(systemName: active?.id == "local" ? "desktopcomputer" : "server.rack")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(palette.muted)
+                Text(active?.label ?? "")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(palette.ink)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(palette.muted)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSubtle))
+            .contentShape(Rectangle())
+            .overlay(
+                QuickPopupMenuOverlay(
+                    isEnabled: !busy,
+                    openOnLeftClick: true,
+                    openOnRightClick: false,
+                    accessibilityTitle: "当前实例：\(active?.label ?? "")",
+                    items: {
+                        instances.map { tab in
+                            QuickPopupItemSpec(
+                                title: tab.label,
+                                checked: tab.selected,
+                                enabled: !tab.selected,
+                                action: { onSelect(tab.id) }
+                            )
+                        }
+                    }
+                )
+            )
+            .opacity(busy ? 0.55 : 1.0)
 
             if let status = status, !status.isEmpty {
                 HStack(spacing: 6) {
@@ -1244,7 +1273,8 @@ struct QuickLongWaitsView: View {
     let palette: QuickPalette
     let onCancel: (String) -> Void
 
-    var body: some View {
+    @ViewBuilder
+    private var rowsContent: some View {
         VStack(spacing: 0) {
             ForEach(Array(waits.enumerated()), id: \.element.id) { idx, item in
                 VStack(alignment: .leading, spacing: 5) {
@@ -1302,6 +1332,19 @@ struct QuickLongWaitsView: View {
                 if idx + 1 < waits.count {
                     Rectangle().fill(palette.line).frame(height: 1)
                 }
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if waits.count > 2 {
+                ScrollView(.vertical, showsIndicators: true) {
+                    rowsContent
+                }
+                .frame(maxHeight: 220)
+            } else {
+                rowsContent
             }
         }
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.surface))
@@ -1413,10 +1456,20 @@ struct QuickProviderRowView: View {
                         store.quotaDetailProviderId = provider.id
                     }) {
                         Text(provider.quota.compactValue)
-                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundColor(palette.quotaColor(provider.quota.tone, clientId: clientId))
                             .lineLimit(1)
-                            .padding(.horizontal, 3)
+                            .padding(.horizontal, 6.5)
+                            .frame(height: 22)
+                            .background(
+                                Capsule().fill(palette.quotaPillFill(provider.quota.tone, clientId: clientId))
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    palette.quotaPillBorder(provider.quota.tone, clientId: clientId),
+                                    lineWidth: 1
+                                )
+                            )
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1846,6 +1899,15 @@ struct QuickLimitOverlayView: View {
     @ObservedObject var store: QuickPanelStore
     let draft: LimitPopoverDraft
     let palette: QuickPalette
+    @State private var textValue: String
+    @FocusState private var isFieldFocused: Bool
+
+    init(store: QuickPanelStore, draft: LimitPopoverDraft, palette: QuickPalette) {
+        self.store = store
+        self.draft = draft
+        self.palette = palette
+        self._textValue = State(initialValue: draft.value)
+    }
 
     var body: some View {
         ZStack {
@@ -1867,21 +1929,32 @@ struct QuickLimitOverlayView: View {
                         .font(.system(size: 12))
                         .foregroundColor(palette.muted)
 
-                    TextField(
-                        "0",
-                        text: Binding(
-                            get: { store.limitPopover?.value ?? "" },
-                            set: { store.limitPopover?.value = $0 }
-                        ),
-                        onCommit: { submit() }
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13, weight: .medium).monospacedDigit())
-                    .foregroundColor(palette.ink)
-                    .padding(.horizontal, 9)
-                    .frame(height: 30)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.surfaceSubtle))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.lineStrong, lineWidth: 1))
+                    TextField("0", text: $textValue, onCommit: { submit() })
+                        .focused($isFieldFocused)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundColor(palette.ink)
+                        .padding(.horizontal, 9)
+                        .frame(height: 30)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.surfaceSubtle))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.lineStrong, lineWidth: 1))
+                        .onAppear {
+                            textValue = draft.value
+                            DispatchQueue.main.async {
+                                isFieldFocused = true
+                            }
+                        }
+                        .onChange(of: textValue) { newValue in
+                            if store.limitPopover?.value != newValue {
+                                store.limitPopover?.value = newValue
+                            }
+                        }
+                        .onChange(of: draft.providerId) { _ in
+                            textValue = draft.value
+                        }
+                        .onChange(of: draft.kind) { _ in
+                            textValue = draft.value
+                        }
                 }
 
                 if let err = store.model.limitError, !err.isEmpty {
@@ -1935,7 +2008,7 @@ struct QuickLimitOverlayView: View {
             "op": "saveProviderLimit",
             "id": current.providerId,
             "kind": current.kind,
-            "value": current.value
+            "value": textValue
         ]
         if let rev = current.expectedRevision {
             payload["expectedRevision"] = rev
@@ -2172,7 +2245,7 @@ struct QuickQuotaDetailOverlayView: View {
 
 /// One corner of ice, pre-parsed once in a 180-unit box and scaled on demand.
 private struct IceGlyph: Shape {
-    let unitPath: CGPath
+    let unitPath: Path
 
     static let deep = IceGlyph(unitPath: parse("M0 0H176L142 11 151 28 118 24 123 49 92 38 97 71 69 60 73 96 47 85 50 126 24 110 28 149 10 136 0 176Z"))
     static let facet = IceGlyph(unitPath: parse("M0 0H156L121 9 131 23 99 20 104 42 76 31 82 61 58 51 61 83 39 73 41 111 19 96 23 132 8 120 0 156Z"))
@@ -2182,8 +2255,8 @@ private struct IceGlyph: Shape {
     static let shardB = IceGlyph(unitPath: parse("M144 4 158 8 148 14ZM111 46 125 53 113 59ZM84 80 98 89 86 95ZM52 110 62 125 50 119ZM19 140 27 155 16 148Z"))
     static let glint = IceGlyph(unitPath: parse("M26 14 30 10 34 14 30 18ZM58 26 62 21 66 26 62 31ZM26 58 31 54 36 58 31 62ZM74 52 77 48 80 52 77 56Z"))
 
-    private static func parse(_ d: String) -> CGPath {
-        let path = CGMutablePath()
+    private static func parse(_ d: String) -> Path {
+        var path = Path()
         var command: Character = "M"
         var numbers: [CGFloat] = []
         var token = ""
@@ -2237,12 +2310,9 @@ private struct IceGlyph: Shape {
 
     func path(in rect: CGRect) -> Path {
         let scale = rect.width / 180.0
-        var transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
-            .scaledBy(x: scale, y: scale)
-        if let scaled = unitPath.copy(using: &transform) {
-            return Path(scaled)
-        }
-        return Path()
+        return unitPath.applying(
+            CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale)
+        )
     }
 }
 

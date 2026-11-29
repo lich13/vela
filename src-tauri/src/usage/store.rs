@@ -409,6 +409,22 @@ impl Store {
             maintenance_deferred: Cell::default(),
         })
     }
+    pub(super) fn needs_reclaim(&self) -> Result<bool> {
+        if self.maintenance_deferred.get().is_some() {
+            return Ok(true);
+        }
+        let marked: bool = db(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key IN ('storage_repack','storage_dirty','price_bases_dirty'))",
+            [],
+            |row| row.get(0),
+        ))?;
+        if marked || storage_v12::dead_diagnostics_pending(&self.connection)? {
+            return Ok(true);
+        }
+        Ok(super::maintenance::needs_checkpoint_or_vacuum(
+            &self.connection,
+        ))
+    }
     pub fn reclaim_space(&self) -> Result<()> {
         // Pruning and VACUUM wait for every conversion: what they free only
         // becomes unreferenced once the last batch is in.
@@ -420,7 +436,14 @@ impl Store {
             [],
             |row| row.get(0),
         ))?;
-        let result = super::maintenance::reclaim(&self.connection, !pending, repack)?;
+        let dirty: bool = db(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='storage_dirty')",
+            [],
+            |row| row.get(0),
+        ))?;
+        let dead_diag = storage_v12::dead_diagnostics_pending(&self.connection)?;
+        let result =
+            super::maintenance::reclaim(&self.connection, !pending, repack, dirty, dead_diag)?;
         self.maintenance_deferred.set(match result {
             super::maintenance::Reclaim::Deferred(reason) => Some(reason),
             super::maintenance::Reclaim::CheckpointPending => {
@@ -431,11 +454,18 @@ impl Store {
         if matches!(
             result,
             super::maintenance::Reclaim::Ready | super::maintenance::Reclaim::CheckpointPending
-        ) && repack
+        ) && !pending
         {
-            db(self
-                .connection
-                .execute("DELETE FROM metadata WHERE key='storage_repack'", []))?;
+            if repack {
+                db(self
+                    .connection
+                    .execute("DELETE FROM metadata WHERE key='storage_repack'", []))?;
+            }
+            if dirty {
+                db(self
+                    .connection
+                    .execute("DELETE FROM metadata WHERE key='storage_dirty'", []))?;
+            }
         }
         Ok(())
     }
@@ -668,6 +698,31 @@ impl Store {
             )
             .optional())
     }
+    pub fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let _snapshot = self.read_snapshot()?;
+        let mut out = std::collections::HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut stmt = db(self.connection.prepare(&format!(
+                "SELECT id,body FROM cursors WHERE id IN ({placeholders})"
+            )))?;
+            let mut rows = db(stmt.query(rusqlite::params_from_iter(chunk.iter())))?;
+            while let Some(row) = db(rows.next())? {
+                let id: String = db(row.get(0))?;
+                let raw = db(row.get_ref(1))?
+                    .as_blob()
+                    .map_err(|_| failure("用量查询失败"))?;
+                let text = storage_v12::expand(raw).ok_or_else(|| failure("用量查询失败"))?;
+                out.insert(id, text);
+            }
+        }
+        Ok(out)
+    }
     pub fn source_generation(&self, source: &str) -> Result<u64> {
         db(self.connection.query_row(
             "SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key=?1),0)",
@@ -728,17 +783,47 @@ impl Store {
         // Ambiguous records remain inspectable, but are excluded from aggregates.
         let eligible = query::eligible(f, "r", true);
         let where_sql = format!("{eligible} AND {condition}");
-        let total: u64 = db(self.connection.query_row(
-            &format!("SELECT count(*) FROM records r WHERE {where_sql}"),
-            rusqlite::params_from_iter(args.iter()),
-            |r| r.get(0),
-        ))?;
-        let page = f.page.max(1).min((total.div_ceil(20) as u32).max(1));
-        let mut stmt=db(self.connection.prepare(&format!("SELECT rid FROM records r WHERE {where_sql} ORDER BY time DESC,local_sequence DESC,id DESC LIMIT 20 OFFSET {}",(page-1)*20)))?;
-        let mut rows = db(stmt.query(rusqlite::params_from_iter(args.iter())))?;
-        let mut records = Vec::new();
-        while let Some(row) = db(rows.next())? {
-            let mut r: Record = storage_v12::load_record(&self.connection, db(row.get(0))?)?;
+        let requested_page = f.page.max(1);
+        let offset = u64::from(requested_page - 1) * 20;
+        let query_page = |offset: u64| -> Result<(Vec<i64>, Option<u64>)> {
+            let mut stmt = db(self.connection.prepare(&format!(
+                "SELECT r.rid,COUNT(*) OVER () FROM {} r WHERE {where_sql} ORDER BY time DESC,local_sequence DESC,id DESC LIMIT 20 OFFSET {offset}",
+                query::RECORD_ROWS
+            )))?;
+            let mut rows = db(stmt.query(rusqlite::params_from_iter(args.iter())))?;
+            let mut rids = Vec::new();
+            let mut total = None;
+            while let Some(row) = db(rows.next())? {
+                rids.push(db(row.get(0))?);
+                if total.is_none() {
+                    total = Some(db(row.get(1))?);
+                }
+            }
+            Ok((rids, total))
+        };
+        let (mut rids, counted) = query_page(offset)?;
+        let (total, page) = match counted {
+            Some(total) => (total, requested_page),
+            None if offset == 0 => (0, 1),
+            None => {
+                let total: u64 = db(self.connection.query_row(
+                    &format!(
+                        "SELECT count(*) FROM {} r WHERE {where_sql}",
+                        query::RECORD_ROWS
+                    ),
+                    rusqlite::params_from_iter(args.iter()),
+                    |r| r.get(0),
+                ))?;
+                let clamped = (total.div_ceil(20) as u32).max(1);
+                if total > 0 {
+                    (rids, _) = query_page(u64::from(clamped - 1) * 20)?;
+                }
+                (total, clamped)
+            }
+        };
+        let mut records = Vec::with_capacity(rids.len());
+        for rid in rids {
+            let mut r: Record = storage_v12::load_record(&self.connection, rid)?;
             if f.source.as_deref() == Some("proxy") {
                 r.gateway_only();
             }
@@ -756,11 +841,16 @@ impl Store {
         client: &str,
         at: i64,
     ) -> Result<BTreeMap<String, u64>> {
+        // Verify the logical `records` view is intact before running the indexed base-table scan.
+        let mut guard = db(self
+            .connection
+            .prepare_cached("SELECT 1 FROM records LIMIT 0"))?;
+        db(guard.query_row([], |_| Ok(())).optional())?;
         // A logical gateway record counts once, regardless of retry attempts or
         // correlated client-session records. The existing time index bounds this read.
-        let sql = query::native_sql(
-            "SELECT r.provider,count(*) FROM records r WHERE r.client=? AND r.source='proxy' AND r.effective=1 AND r.time>? AND r.time<=? AND r.provider IS NOT NULL GROUP BY r.provider".into());
-        let mut stmt = db(self.connection.prepare(&sql))?;
+        let mut stmt = db(self.connection.prepare_cached(
+            "SELECT usage_value(p.value),count(*) FROM v12_records r LEFT JOIN v12_attempt_rows a ON a.owner=r.rid AND a.ordinal=r.last LEFT JOIN v12_dimensions dim ON dim.shape=a.shape JOIN v12_dictionary p ON p.id=dim.provider WHERE r.client=usage_label(?1) AND r.source=0 AND r.effective=1 AND r.time>?2 AND r.time<=?3 GROUP BY dim.provider",
+        ))?;
         let rows = db(stmt.query_map(params![client, at - 3_600_000, at], |row| {
             Ok((row.get(0)?, row.get(1)?))
         }))?;
@@ -991,7 +1081,7 @@ impl Store {
             .optional())?;
         Ok(value.and_then(|s| s.parse().ok()).unwrap_or(0))
     }
-    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<bool> {
+    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<(bool, bool)> {
         storage_v12::cold_batch(&mut self.connection, at)
     }
     pub(super) fn archive_daily_step(&mut self, cutoff: i64) -> Result<bool> {
@@ -1034,14 +1124,30 @@ impl Store {
     #[cfg(test)]
     pub fn compact(&mut self, at: i64) -> Result<()> {
         let mut archived = false;
-        while self.archive_details_step(at)? {
-            archived = true;
+        loop {
+            let (progressed, cold) = self.archive_details_step(at)?;
+            archived |= cold;
+            if !progressed {
+                break;
+            }
         }
         let cutoff = query::bucket(at - 30 * DAY, DAY);
         while self.archive_daily_step(cutoff)? {
             archived = true;
         }
         self.finish_compact(cutoff, archived)
+    }
+    fn stage_archive_ids(tx: &Connection, ids: &[String]) -> Result<()> {
+        db(tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS archive_ids(id TEXT PRIMARY KEY,rid INTEGER); DELETE FROM archive_ids;",
+        ))?;
+        let mut selected = db(tx.prepare_cached(
+            "INSERT OR IGNORE INTO archive_ids SELECT usage_text(key),rid FROM v12_rows WHERE usage_hint(key)=usage_hint(usage_key(?1)) AND key=usage_key(?1)",
+        ))?;
+        for id in ids {
+            db(selected.execute([id]))?;
+        }
+        Ok(())
     }
     /// The exact set is selected while holding the writer lock. Each transaction
     /// accounts and deletes the same bounded set; no global age-based deletion.
@@ -1053,14 +1159,7 @@ impl Store {
         ids: &[String],
         mut buckets: Option<&mut Buckets>,
     ) -> Result<()> {
-        db(tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS archive_ids(id TEXT PRIMARY KEY,rid INTEGER); DELETE FROM archive_ids;"))?;
-        let mut selected = db(tx.prepare_cached(
-            "INSERT OR IGNORE INTO archive_ids SELECT usage_text(key),rid FROM v12_rows WHERE usage_hint(key)=usage_hint(usage_key(?1)) AND key=usage_key(?1)",
-        ))?;
-        for id in ids {
-            db(selected.execute([id]))?;
-        }
-        drop(selected);
+        Self::stage_archive_ids(tx, ids)?;
         let scopes = [None, Some("proxy"), Some("sessions"), Some("grok_sessions")];
         let eligible: Vec<_> = scopes
             .iter()
@@ -1160,8 +1259,8 @@ impl Store {
                         row.get(0)
                     })
                     .optional())?;
-                let mut d = if let Some(body) = old {
-                    bodies::decode::<Daily>(tx, &body)?
+                let mut d = if let Some(body) = &old {
+                    bodies::decode::<Daily>(tx, body)?
                 } else {
                     Daily {
                         scope: Some(scope.unwrap_or_else(|| "all".into())),
@@ -1176,7 +1275,11 @@ impl Store {
                     }
                 };
                 d.totals.add(&t);
-                db(tx.execute("INSERT INTO daily(id,day,body) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![key,day,bodies::encode(tx, &d)?]))?;
+                let encoded = bodies::encode(tx, &d)?;
+                if let Some(body) = &old {
+                    bodies::retire(tx, body)?;
+                }
+                db(tx.execute("INSERT INTO daily(id,day,body) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![key,day,encoded]))?;
                 query::project(tx, &key, &d.example, d.totals.requests, &d.totals)?;
             }
         }
@@ -1209,16 +1312,7 @@ impl Store {
             verified_ids.push(id.clone());
         }
         if !verified_ids.is_empty() {
-            db(tx.execute_batch(
-                "CREATE TEMP TABLE IF NOT EXISTS archive_ids(id TEXT PRIMARY KEY,rid INTEGER); DELETE FROM archive_ids;",
-            ))?;
-            let mut selected = db(tx.prepare_cached(
-                "INSERT OR IGNORE INTO archive_ids SELECT usage_text(key),rid FROM v12_rows WHERE usage_hint(key)=usage_hint(usage_key(?1)) AND key=usage_key(?1)",
-            ))?;
-            for id in &verified_ids {
-                db(selected.execute([id]))?;
-            }
-            drop(selected);
+            Self::stage_archive_ids(&tx, &verified_ids)?;
             storage_v12::archive_selected(&tx)?;
             query::changed(&tx)?;
         }
@@ -1234,19 +1328,33 @@ impl Store {
         let window_end = request.end.saturating_add(1_000);
         let mut daily_deleted = 0usize;
         for client in &request.clients {
+            let bodies_to_retire = {
+                let mut stmt = db(tx.prepare_cached(
+                    "SELECT body FROM daily WHERE day>=?1 AND day<=?2 AND usage_day_end(day)<=?2 AND json_extract(body,'$.client')=?3",
+                ))?;
+                let rows = db(
+                    stmt.query_map(params![request.start, window_end, client], |r| {
+                        r.get::<_, String>(0)
+                    }),
+                )?;
+                db(rows.collect::<rusqlite::Result<Vec<_>>>())?
+            };
             db(tx.execute(
-                "DELETE FROM usage_daily_metrics WHERE kind=1 AND owner IN (SELECT id FROM daily WHERE day>=?1 AND day+?3<=?2 AND usage_day_end(day)<=?2 AND json_extract(body,'$.client')=?4)",
-                params![request.start, window_end, DAY, client],
+                "DELETE FROM usage_daily_metrics WHERE kind=1 AND owner IN (SELECT id FROM daily WHERE day>=?1 AND day<=?2 AND usage_day_end(day)<=?2 AND json_extract(body,'$.client')=?3)",
+                params![request.start, window_end, client],
             ))?;
             daily_deleted += db(tx.execute(
-                "DELETE FROM daily WHERE day>=?1 AND day+?3<=?2 AND usage_day_end(day)<=?2 AND json_extract(body,'$.client')=?4",
-                params![request.start, window_end, DAY, client],
+                "DELETE FROM daily WHERE day>=?1 AND day<=?2 AND usage_day_end(day)<=?2 AND json_extract(body,'$.client')=?3",
+                params![request.start, window_end, client],
             ))?;
+            for body in &bodies_to_retire {
+                bodies::retire(&tx, body)?;
+            }
         }
         if daily_deleted > 0 {
-            db(tx.execute(
-                "INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1')",
-                [],
+            db(tx.execute_batch(
+                "INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');
+                 INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');",
             ))?;
             query::changed(&tx)?;
         }
@@ -1259,27 +1367,41 @@ impl Store {
         cursor: &mut BackfillCursor,
     ) -> Result<bool> {
         let tx = db(self.connection.transaction())?;
-        let sql = if cursor.daily {
-            "SELECT id,body FROM daily WHERE id>?1 AND json_extract(body,'$.totals.unpriced')>0 ORDER BY id LIMIT 128"
-        } else {
-            "SELECT cast(r.rid as text),r.rid FROM v12_rows r WHERE r.rid>cast(?1 as integer) AND (EXISTS(SELECT 1 FROM v12_attempts a WHERE a.owner=r.rid AND (a.unpriced>0 OR a.model IN (SELECT id FROM v12_dictionary WHERE lower(cast(value as text)) LIKE '%deepseek/%'))) OR EXISTS(SELECT 1 FROM v12_sessions a WHERE a.owner=r.rid AND a.unpriced>0)) ORDER BY r.rid LIMIT 128"
-        };
-        let rows = {
-            let mut stmt = db(tx.prepare_cached(sql))?;
+        let rows = if cursor.daily {
+            let mut stmt = db(tx.prepare_cached(
+                "SELECT id,body FROM daily WHERE id>?1 AND json_extract(body,'$.totals.unpriced')>0 ORDER BY id LIMIT 128",
+            ))?;
             let rows = db(stmt.query_map([&cursor.after], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    if cursor.daily {
-                        Some(r.get::<_, String>(1)?)
-                    } else {
-                        None
-                    },
-                    if cursor.daily {
-                        None
-                    } else {
-                        Some(r.get::<_, i64>(1)?)
-                    },
-                ))
+                Ok((r.get::<_, String>(0)?, Some(r.get::<_, String>(1)?), None))
+            }))?;
+            db(rows.collect::<rusqlite::Result<Vec<_>>>())?
+        } else {
+            let after_rid: i64 = cursor.after.parse().unwrap_or(0);
+            let deepseek_models: Vec<i64> = {
+                let mut stmt = db(tx.prepare_cached(
+                    "SELECT id FROM v12_dictionary WHERE id IN (SELECT DISTINCT model FROM v12_dimensions WHERE model IS NOT NULL) AND lower(usage_value(value)) LIKE '%deepseek/%'",
+                ))?;
+                let ids = db(stmt.query_map([], |r| r.get::<_, i64>(0)))?;
+                db(ids.collect::<rusqlite::Result<Vec<_>>>())?
+            };
+            let deepseek_branch = if deepseek_models.is_empty() {
+                String::new()
+            } else {
+                let list = deepseek_models
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    " UNION SELECT rid FROM (SELECT DISTINCT a.owner AS rid FROM v12_attempt_rows a WHERE a.owner>?1 AND a.shape IN (SELECT shape FROM v12_dimensions WHERE model IN ({list})) ORDER BY a.owner LIMIT 128)"
+                )
+            };
+            let sql = format!(
+                "SELECT cast(rid as text),rid FROM (SELECT rid FROM (SELECT DISTINCT a.owner AS rid FROM v12_attempt_rows a JOIN v12_measures m ON m.id=a.measure WHERE a.owner>?1 AND m.unpriced>0 ORDER BY a.owner LIMIT 128) UNION SELECT rid FROM (SELECT DISTINCT a.owner AS rid FROM v12_session_rows a JOIN v12_measures m ON m.id=a.measure WHERE a.owner>?1 AND m.unpriced>0 ORDER BY a.owner LIMIT 128){deepseek_branch}) ORDER BY rid LIMIT 128"
+            );
+            let mut stmt = db(tx.prepare(&sql))?;
+            let rows = db(stmt.query_map([after_rid], |r| {
+                Ok((r.get::<_, String>(0)?, None, Some(r.get::<_, i64>(1)?)))
             }))?;
             db(rows.collect::<rusqlite::Result<Vec<_>>>())?
         };
@@ -1304,7 +1426,8 @@ impl Store {
                     changed = true;
                 }
             } else {
-                let mut d: Daily = bodies::decode(&tx, body.as_deref().unwrap())?;
+                let old_body = body.as_deref().unwrap();
+                let mut d: Daily = bodies::decode(&tx, old_body)?;
                 let mut updated = false;
                 for a in &mut d.example.attempts {
                     if a.price.is_none() && a.compacted_unpriced.is_none() {
@@ -1325,10 +1448,9 @@ impl Store {
                         d.totals.unpriced = 0;
                     }
                     query::project(&tx, id, &d.example, d.totals.requests, &d.totals)?;
-                    db(tx.execute(
-                        "UPDATE daily SET body=?2 WHERE id=?1",
-                        params![id, bodies::encode(&tx, &d)?],
-                    ))?;
+                    let encoded = bodies::encode(&tx, &d)?;
+                    bodies::retire(&tx, old_body)?;
+                    db(tx.execute("UPDATE daily SET body=?2 WHERE id=?1", params![id, encoded]))?;
                     changed = true;
                 }
             }
@@ -1338,6 +1460,11 @@ impl Store {
                 db(tx.execute(
                     "INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1')",
                     [],
+                ))?;
+            } else {
+                db(tx.execute_batch(
+                    "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
+                     INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
                 ))?;
             }
             query::changed(&tx)?;
@@ -1545,7 +1672,7 @@ fn insert(tx: &rusqlite::Transaction<'_>, incoming: &Record) -> Result<bool> {
     {
         return Ok(false);
     }
-    dedup::prepare_session(tx, &mut r)?;
+    let mut prepared = dedup::prepare_session(tx, &mut r)?;
     let r = &r;
     db(tx.execute("INSERT INTO metadata(key,value) VALUES('record_sequence','1') ON CONFLICT(key) DO UPDATE SET value=cast(value as integer)+1", []))?;
     let sequence: i64 = db(tx.query_row(
@@ -1557,9 +1684,10 @@ fn insert(tx: &rusqlite::Transaction<'_>, incoming: &Record) -> Result<bool> {
     if let Some(old) = previous {
         if old.signature() != r.signature() {
             dedup::reconcile(tx, &old)?;
+            prepared = None;
         }
     }
-    dedup::reconcile(tx, r)?;
+    dedup::reconcile_with(tx, r, prepared)?;
     Ok(true)
 }
 

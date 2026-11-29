@@ -119,40 +119,26 @@ fn snapshot(
     let tx = db(spool.connection.unchecked_transaction())?;
     let mut pending = 0;
     for client in &request.clients {
-        let mut after = String::new();
-        loop {
-            let rows = {
-                let mut statement = db(store.connection.prepare_cached(
-                    "SELECT rid,effective FROM v12_rows NOT INDEXED WHERE rid>cast(?4 AS INTEGER) AND client=usage_label(?1) AND time BETWEEN ?2 AND ?3 ORDER BY rid LIMIT 128",
-                ))?;
-                let selected = db(statement.query_map(
-                    params![client, request.start, request.end + 999, after],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-                ))?;
-                db(selected.collect::<rusqlite::Result<Vec<_>>>())?
-                    .into_iter()
-                    .map(|(rid, effective)| {
-                        Ok((
-                            rid.to_string(),
-                            super::storage_v12::load_record(&store.connection, rid)?,
-                            effective,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?
-            };
-            if rows.is_empty() {
-                break;
+        let mut selected = {
+            let mut statement = db(store.connection.prepare_cached(
+                "SELECT rid,effective FROM v12_rows WHERE client=usage_label(?1) AND time BETWEEN ?2 AND ?3",
+            ))?;
+            let rows = db(statement
+                .query_map(params![client, request.start, request.end + 999], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                }))?;
+            db(rows.collect::<rusqlite::Result<Vec<_>>>())?
+        };
+        selected.sort_unstable_by_key(|&(rid, _)| rid);
+        for (rid, effective) in selected {
+            let mut r = super::storage_v12::load_record(&store.connection, rid)?;
+            if !finished(&r) {
+                pending += 1;
+                continue;
             }
-            for (id, mut r, effective) in rows {
-                after = id;
-                if !finished(&r) {
-                    pending += 1;
-                    continue;
-                }
-                let digest = storage::digest(encoded(&r)?.as_bytes());
-                estimate_missing(&mut r, pricing, settings);
-                append(&spool.connection, &r, effective, Some(&digest))?;
-            }
+            let digest = storage::digest(encoded(&r)?.as_bytes());
+            estimate_missing(&mut r, pricing, settings);
+            append(&spool.connection, &r, effective, Some(&digest))?;
         }
     }
     db(tx.commit())?;
@@ -1104,5 +1090,91 @@ mod tests {
         let mut bytes = Vec::new();
         let result = write_csv(&spool, &request(), &mut bytes).unwrap();
         assert_eq!((result.requests, result.attempts), (273, 273));
+    }
+
+    #[test]
+    fn clean_exported_bill_daily_cleans_23_hour_dst_spring_forward_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let archived = row("dst-archived", "claude", BASE + 100);
+        store
+            .write_batch(std::slice::from_ref(&archived), None)
+            .unwrap();
+        store
+            .archive_batch(std::slice::from_ref(&archived.id))
+            .unwrap();
+
+        let day: i64 = store
+            .connection
+            .query_row("SELECT day FROM daily", [], |r| r.get(0))
+            .unwrap();
+        const TWENTY_THREE_HOURS: i64 = 23 * 3_600_000;
+        store
+            .connection
+            .create_scalar_function(
+                "usage_day_end",
+                1,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |ctx| {
+                    let at: i64 = ctx.get(0)?;
+                    Ok(if at == day {
+                        at + TWENTY_THREE_HOURS
+                    } else {
+                        at + 86_400_000
+                    })
+                },
+            )
+            .unwrap();
+
+        let counts = |conn: &rusqlite::Connection| -> (i64, i64, i64) {
+            let daily: i64 = conn
+                .query_row("SELECT COUNT(*) FROM daily", [], |r| r.get(0))
+                .unwrap();
+            let metrics: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM usage_daily_metrics WHERE kind=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let archives: i64 = conn
+                .query_row("SELECT COUNT(*) FROM v12_archives", [], |r| r.get(0))
+                .unwrap();
+            (daily, metrics, archives)
+        };
+        assert_eq!(counts(&store.connection), (2, 2, 2));
+
+        // A 22-hour window does not cover the full 23-hour DST day and must retain the rollup.
+        let partial_dst_day = Request {
+            clients: vec!["claude".into()],
+            start: day,
+            end: day + 22 * 3_600_000 - 1_000,
+            timezone: "America/New_York".into(),
+            clean: true,
+        };
+        store.clean_exported_bill_daily(&partial_dst_day).unwrap();
+        assert_eq!(counts(&store.connection), (2, 2, 2));
+
+        // A 23-hour window covering [day, day + 23h) matches `query::selection` and must clean
+        // `daily`, `usage_daily_metrics`, and its retired `v12_archives` body.
+        let full_dst_day = Request {
+            clients: vec!["claude".into()],
+            start: day,
+            end: day + TWENTY_THREE_HOURS - 1_000,
+            timezone: "America/New_York".into(),
+            clean: true,
+        };
+        let shown = store
+            .dashboard(&Filter {
+                client: Some("claude".into()),
+                start: Some(day),
+                end: Some(day + TWENTY_THREE_HOURS - 1),
+                ..Filter::default()
+            })
+            .unwrap();
+        assert_eq!(shown.totals.requests, 1);
+
+        store.clean_exported_bill_daily(&full_dst_day).unwrap();
+        assert_eq!(counts(&store.connection), (0, 0, 0));
     }
 }

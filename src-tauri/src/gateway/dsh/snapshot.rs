@@ -105,6 +105,7 @@ fn projected(change: &Change, project: fn(&str) -> Result<String>) -> Result<Cha
         after: project(&change.after)?,
     })
 }
+
 macro_rules! serializer {
     ($name:ident, $project:ident) => {
         pub(super) fn $name<S: Serializer>(

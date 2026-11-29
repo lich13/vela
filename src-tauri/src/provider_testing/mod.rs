@@ -37,9 +37,7 @@ const MAX_RETAINED_RETRY_CONTEXTS: usize = 16;
 pub(crate) fn failure(message: &str) -> AppError {
     AppError::new(crate::errors::code::PROVIDER_TEST, message)
 }
-fn now() -> i64 {
-    crate::usage::model::now()
-}
+use crate::storage::now_ms as now;
 fn client_key(client: ClientId) -> &'static str {
     match client {
         ClientId::Codex => "codex",
@@ -141,9 +139,17 @@ struct Data {
     bank_updating: bool,
     lm_updating: bool,
     lm_error: Option<String>,
-    lm_status: Value,
+    lm_status: Option<Value>,
 }
 impl Data {
+    pub(super) fn ensure_lm_status(&mut self) -> Value {
+        if let Some(status) = &self.lm_status {
+            return status.clone();
+        }
+        let status = lm_detector::initial_status(&self.directory);
+        self.lm_status = Some(status.clone());
+        status
+    }
     pub(super) fn ensure_bank(&mut self) -> &bank::Resource {
         let dir = self.directory.as_path();
         let saved = &self.saved.bank;
@@ -164,10 +170,8 @@ impl Data {
         if let Some(meta) = &self.modeltrace_metadata {
             return meta.clone();
         }
-        let meta = self.ensure_bank().metadata.clone();
-        if !self.has_active_fingerprint(Some(Engine::ModelTrace)) && !self.bank_updating {
-            self.bank = None;
-        }
+        let meta = bank::Resource::metadata_at(Some(self.directory.as_path()), &self.saved.bank);
+        self.modeltrace_metadata = Some(meta.clone());
         meta
     }
     pub(super) fn has_active_fingerprint(&self, engine: Option<Engine>) -> bool {
@@ -279,7 +283,7 @@ impl Service {
         }
         let mut revision = storage::revision(raw.as_deref());
         if changed {
-            let bytes = serde_json::to_vec_pretty(&saved).map_err(|_| failure("测试状态无效"))?;
+            let bytes = serde_json::to_vec(&saved).map_err(|_| failure("测试状态无效"))?;
             storage::atomic_write_bounded(&path, &bytes, Some(&revision), STATE_LIMIT)?;
             revision = storage::digest(&bytes);
         }
@@ -310,7 +314,7 @@ impl Service {
                 bank_updating: false,
                 lm_updating: false,
                 lm_error: None,
-                lm_status: lm_detector::initial_status(directory),
+                lm_status: None,
             }),
         })))
     }
@@ -341,7 +345,7 @@ impl Service {
         if next.history.len() > 500 {
             next.history.drain(..next.history.len() - 500);
         }
-        let bytes = serde_json::to_vec_pretty(&next).map_err(|_| failure("测试状态无法保存"))?;
+        let bytes = serde_json::to_vec(&next).map_err(|_| failure("测试状态无法保存"))?;
         storage::atomic_write_bounded(&self.0.path, &bytes, Some(&data.revision), STATE_LIMIT)?;
         data.revision = storage::digest(&bytes);
         data.saved = next;
@@ -377,6 +381,7 @@ impl Service {
         let meta = data.ensure_modeltrace_metadata();
         let model_trace_status =
             bank::Resource::format_status(&meta, checked_at, error.as_deref(), updating);
+        let lm_detector_status = lm_detector::status(&mut data);
         let scope = |job: &&Job| job.client_id == client && job.provider_id == provider;
         let key = scope_key(client, provider);
         let detection = data
@@ -417,7 +422,7 @@ impl Service {
                 .get(client_key(client))
                 .cloned()
                 .unwrap_or_else(|| PlatformSettings::for_client(client)),
-            banks: json!({"modelTrace":model_trace_status,"lmDetector":lm_detector::status(&data)}),
+            banks: json!({"modelTrace":model_trace_status,"lmDetector":lm_detector_status}),
             jobs: data
                 .saved
                 .jobs
@@ -559,7 +564,7 @@ impl Service {
             .cloned()
             .unwrap_or_else(|| PlatformSettings::for_client(request.client_id));
         let lm = if request.kind == Kind::Fingerprint && platform.engine == Engine::LmDetector {
-            Some(self.lm_resource()?)
+            Some(self.lm_resource_for(!automatic)?)
         } else {
             None
         };
@@ -958,9 +963,10 @@ impl Service {
             && base_context.engine == Engine::LmDetector
             && base_context.lm.is_none()
         {
-            let mut lm = self.lm_resource()?;
+            let need_tok = base_context.detection_revision.is_none();
+            let mut lm = self.lm_resource_for(need_tok)?;
             if lm.version() != wanted_version {
-                if let Ok(builtin) = Self::lm_builtin_resource() {
+                if let Ok(builtin) = Self::lm_builtin_resource_for(need_tok) {
                     if builtin.version() == wanted_version {
                         lm = builtin;
                     }

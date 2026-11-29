@@ -37,8 +37,92 @@ impl std::error::Error for AppError {}
 pub fn io_error(_: std::io::Error) -> AppError {
     AppError::new(code::IO, "文件操作失败，请检查路径、权限和磁盘空间")
 }
+pub fn digest_bytes(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DigestBytes(pub [u8; 32]);
+
+impl DigestBytes {
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        Self(digest_bytes(bytes))
+    }
+    pub fn parse_hex(text: &str) -> Option<Self> {
+        if text.len() != 64 {
+            return None;
+        }
+        let raw = text.as_bytes();
+        let mut out = [0u8; 32];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let hi = match raw[i * 2] {
+                b @ b'0'..=b'9' => b - b'0',
+                b @ b'a'..=b'f' => b - b'a' + 10,
+                b @ b'A'..=b'F' => b - b'A' + 10,
+                _ => return None,
+            };
+            let lo = match raw[i * 2 + 1] {
+                b @ b'0'..=b'9' => b - b'0',
+                b @ b'a'..=b'f' => b - b'a' + 10,
+                b @ b'A'..=b'F' => b - b'A' + 10,
+                _ => return None,
+            };
+            *slot = (hi << 4) | lo;
+        }
+        Some(Self(out))
+    }
+}
+
+impl Serialize for DigestBytes {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut buf = [0u8; 64];
+        for (i, &byte) in self.0.iter().enumerate() {
+            buf[i * 2] = HEX[(byte >> 4) as usize];
+            buf[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
+        }
+        let s = std::str::from_utf8(&buf).expect("ascii hex");
+        serializer.serialize_str(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for DigestBytes {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = DigestBytes;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("64-character hex digest")
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                DigestBytes::parse_hex(v).ok_or_else(|| E::custom("invalid hex digest"))
+            }
+        }
+        deserializer.deserialize_str(Visitor)
+    }
+}
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 pub fn managed_user_uid(path: &Path) -> Result<Option<u32>> {
     #[cfg(unix)]

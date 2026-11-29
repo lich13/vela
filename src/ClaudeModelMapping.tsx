@@ -27,11 +27,10 @@ type Target = { to: string; manual: boolean };
 type Row = Target & { key: number; from: string };
 
 /**
- * The family of a model a Claude client asks for, judged as the gateway does
- * (`model_family` in src-tauri/src/gateway/model.rs): an alias, or a Claude
- * model ID carrying the family word, with or without a `[1m]` suffix.
+ * Fallback classification for older remote instances whose
+ * `get_claude_requested_models` omits `family`.
  */
-export function modelFamily(model: string): Family | null {
+function fallbackFamily(model: string): Family | null {
   const lower = model.trim().toLowerCase();
   const open = lower.indexOf("[");
   const id = open >= 0 && lower.endsWith("]") ? lower.slice(0, open) : lower;
@@ -111,7 +110,7 @@ export default function ClaudeModelMapping({
   const [known, setKnown] = useState<string[]>([]);
   // What Claude clients did ask for lately; null until that is known.
   const [requested, setRequested] = useState<
-    { model: string; count: number }[] | null
+    { model: string; count: number; family?: string | null }[] | null
   >(null);
   const [catalogError, setCatalogError] = useState("");
   const [error, setError] = useState("");
@@ -232,7 +231,10 @@ export default function ClaudeModelMapping({
         {FAMILIES.map(([family, label]) => {
           const target = families[family];
           const asked = requested?.filter(
-            (entry) => modelFamily(entry.model) === family,
+            (entry) =>
+              (entry.family !== undefined
+                ? entry.family
+                : fallbackFamily(entry.model)) === family,
           );
           return (
             <div className="model-mapping-family" key={family}>

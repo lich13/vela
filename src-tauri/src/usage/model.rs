@@ -8,9 +8,7 @@ use std::str::FromStr;
 fn one() -> String {
     "1".into()
 }
-pub fn now() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+pub use crate::storage::now_ms as now;
 pub fn failure(message: &str) -> AppError {
     AppError::new(code::USAGE, message)
 }
@@ -22,14 +20,22 @@ const LONGEST: i64 = 3_600_000;
 /// asked, in seconds or as a date, a minute where it did not say, and no
 /// longer than an hour.
 pub(crate) fn limited_until(headers: &reqwest::header::HeaderMap) -> i64 {
+    limited_until_with(headers, WAIT, Some(LONGEST))
+}
+pub(super) fn limited_until_with(
+    headers: &reqwest::header::HeaderMap,
+    default_ms: i64,
+    max_ms: Option<i64>,
+) -> i64 {
     let asked = now();
     let wait = headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .and_then(|value| {
-            let seconds = value.parse::<i64>().ok();
-            seconds
+            value
+                .parse::<i64>()
+                .ok()
                 .map(|seconds| seconds.saturating_mul(1000))
                 .or_else(|| {
                     let at = httpdate::parse_http_date(value).ok()?;
@@ -37,8 +43,44 @@ pub(crate) fn limited_until(headers: &reqwest::header::HeaderMap) -> i64 {
                     Some(i64::try_from(at).ok()?.saturating_sub(asked))
                 })
         })
-        .unwrap_or(WAIT);
-    asked.saturating_add(wait.clamp(1000, LONGEST))
+        .unwrap_or(default_ms);
+    let clamped = match max_ms {
+        Some(limit) => wait.clamp(1000, limit),
+        None => wait.max(1000),
+    };
+    asked.saturating_add(clamped)
+}
+pub(super) fn raw_file_identity(meta: &std::fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{:?}", meta.created().ok())
+    }
+}
+pub(super) fn file_modified(meta: &std::fs::Metadata) -> Option<String> {
+    let modified = meta.modified().ok()?;
+    let d = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}:{}", d.as_secs(), d.subsec_nanos()))
+}
+pub(super) fn file_settled(meta: &std::fs::Metadata) -> bool {
+    meta.modified()
+        .ok()
+        .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
+        .is_some_and(|age| age >= std::time::Duration::from_secs(2))
+}
+pub(super) fn tail_digest(file: &mut std::fs::File, offset: u64) -> Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let start = offset.saturating_sub(4096);
+    file.seek(SeekFrom::Start(start))
+        .map_err(crate::storage::io_error)?;
+    let mut bytes = vec![0; (offset - start) as usize];
+    file.read_exact(&mut bytes)
+        .map_err(crate::storage::io_error)?;
+    Ok(crate::storage::digest(&bytes))
 }
 pub fn decimal(value: &str) -> Option<Decimal> {
     Decimal::from_str(value)

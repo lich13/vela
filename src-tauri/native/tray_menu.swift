@@ -1,27 +1,24 @@
 import AppKit
 
 // The rows of the tray menu's quota, drawn. `tray_quota.rs` says what each
-// row is. A title and a row of periods get an attributed title made of that
-// here; whatever else a row says is left as its text. The text Rust gave an
-// item stays its title, which is what is read out and searched.
+// row is. A title, a track heading, and a single period row get an attributed
+// title made of that here; whatever else a row says is left as its text. The
+// text Rust gave an item stays its title, which is what is read out and
+// searched.
 
 /// A row as Rust tells it.
 private struct TrayRow: Decodable {
-    /// `title`, `detail` or `plain`.
+    /// `separator`, `title`, `track`, `detail` or `plain`.
     let kind: String
     let client: String?
-    /// Whose account a title is of, or what the periods of a detail are of.
+    /// Whose account a title is of, or the track heading when `kind == "track"`.
     let name: String?
     let plan: String?
     let current: Bool?
     let refreshedAt: String?
-    let periods: [TrayPeriod]?
-}
-
-private struct TrayPeriod: Decodable {
-    let label: String
+    /// Present when `kind == "detail"`.
+    let label: String?
     let period: String?
-    /// What is left of it, where the service said.
     let left: TrayLeft?
 }
 
@@ -37,8 +34,8 @@ private struct TrayLeft: Decodable {
 /// are as wide: a filled one and an empty one differ in colour alone.
 private let trayCells = 12
 private let trayCell = "▰"
-/// What every row under a title starts with.
-private let trayIndent = "    "
+private let trayTrackIndent: CGFloat = 10
+private let trayDetailIndent: CGFloat = 18
 
 private func trayWidth(_ text: String, _ font: NSFont) -> CGFloat {
     NSAttributedString(string: text, attributes: [.font: font]).size().width
@@ -48,67 +45,62 @@ private struct TrayLayout {
     /// The menu's own font, in its own size.
     let font: NSFont
     let bold: NSFont
+    let trackFont: NSFont
+    let labelFont: NSFont
     /// Digits that are all as wide, for the numbers.
     let digits: NSFont
+    let barFont: NSFont
     /// Smaller monospaced-digit font for period windows and refresh stamps.
     let smallDigits: NSFont
     let columns: NSParagraphStyle
+    let trackStyle: NSParagraphStyle
     let titleStyle: NSParagraphStyle
-    let slotHasPeriod: [Bool]
-    /// How many periods a row that says what they are of has at most. What
-    /// they are of is said after as many, in every such row.
-    let named: Int
+    let hasAnyPeriod: Bool
 
     init(_ rows: [TrayRow]) {
         let font = NSFont.menuFont(ofSize: 0)
         let bold = NSFont.boldSystemFont(ofSize: font.pointSize)
+        let trackFont = NSFont.systemFont(ofSize: max(11.5, font.pointSize - 1.5), weight: .medium)
+        let labelFont = NSFont.monospacedDigitSystemFont(
+            ofSize: max(12, font.pointSize - 1), weight: .medium)
         let digits = NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular)
+        let barFont = NSFont.systemFont(ofSize: 10.5, weight: .regular)
         let smallSize = max(11, font.pointSize - 2)
         let smallDigits = NSFont.monospacedDigitSystemFont(ofSize: smallSize, weight: .regular)
-        let details = rows.filter { $0.kind == "detail" }
-        let titles = rows.filter { $0.kind == "title" }
-        let space = trayWidth(" ", font)
-        let bar = trayWidth(String(repeating: trayCell, count: trayCells), font)
-        let maxSlots = details.map { $0.periods?.count ?? 0 }.max() ?? 0
 
-        var hasPeriod: [Bool] = []
-        var stops: [NSTextTab] = []
-        var start = trayWidth(trayIndent, font)
-        var detailRightEdge = start
-        for slot in 0..<maxSlots {
-            let slotItems: [TrayPeriod] = details.compactMap { row in
-                guard let periods = row.periods, slot < periods.count else { return nil }
-                return periods[slot]
-            }
-            let labelW = slotItems.map { trayWidth($0.label, font) }.max() ?? 0
-            let periodW = slotItems.compactMap { $0.period }.map { trayWidth($0, smallDigits) }.max() ?? 0
-            let hasRange = periodW > 0
-            hasPeriod.append(hasRange)
-            let numberW = max(
-                trayWidth("100%", digits),
-                slotItems.map { trayWidth($0.left?.percent ?? "—", digits) }.max() ?? 0
-            )
-            let periodStarts = ceil(start + labelW)
-            let afterPeriod = hasRange ? ceil(periodStarts + space + periodW) : periodStarts
-            let numberEnds = ceil(afterPeriod + space + numberW) + 1
-            let barStarts = ceil(numberEnds + space)
-            let nextStarts = ceil(barStarts + space + bar + space)
+        let details = rows.filter { $0.kind == "detail" }
+        let tracks = rows.filter { $0.kind == "track" }
+        let titles = rows.filter { $0.kind == "title" }
+
+        let labelMaxW = details.compactMap { $0.label }.map { trayWidth($0, labelFont) }.max() ?? 0
+        let numberMaxW = max(
+            trayWidth("100%", digits),
+            details.map { trayWidth($0.left?.percent ?? "—", digits) }.max() ?? 0
+        )
+        let barW = trayWidth(String(repeating: trayCell, count: trayCells), barFont)
+        let periodMaxW = details.compactMap { $0.period }.map { trayWidth($0, smallDigits) }.max() ?? 0
+        let hasPeriod = periodMaxW > 0
+
+        let percentEnds = ceil(trayDetailIndent + labelMaxW + 10 + numberMaxW) + 1
+        let barStarts = ceil(percentEnds + 8)
+        let periodStarts = ceil(barStarts + barW + 10)
+
+        var stops: [NSTextTab] = [
+            NSTextTab(textAlignment: .right, location: percentEnds),
+            NSTextTab(textAlignment: .left, location: barStarts),
+        ]
+        if hasPeriod {
             stops.append(NSTextTab(textAlignment: .left, location: periodStarts))
-            stops.append(NSTextTab(textAlignment: .right, location: numberEnds))
-            stops.append(NSTextTab(textAlignment: .left, location: barStarts))
-            stops.append(NSTextTab(textAlignment: .left, location: nextStarts))
-            detailRightEdge = max(detailRightEdge, barStarts + space + bar)
-            start = nextStarts + 3 * space
         }
-        let named = details.filter { $0.name != nil }.map { $0.periods?.count ?? 0 }.max() ?? 0
-        if named > 0 {
-            let trackMaxW = details.compactMap { $0.name }.map { trayWidth($0, font) }.max() ?? 0
-            if named <= maxSlots {
-                let trackStart = stops[4 * named - 1].location + 3 * space
-                detailRightEdge = max(detailRightEdge, trackStart + trackMaxW)
-            }
-        }
-        var titleMaxRight = detailRightEdge
+
+        let detailRightEdge = hasPeriod
+            ? ceil(periodStarts + periodMaxW)
+            : ceil(barStarts + barW)
+        let trackRightEdge = tracks.compactMap { $0.name }.map {
+            ceil(trayTrackIndent + trayWidth($0, trackFont))
+        }.max() ?? 0
+
+        var titleMaxRight = max(detailRightEdge, trackRightEdge)
         for t in titles {
             var leftW = trayWidth(t.client ?? "", bold)
             if let name = t.name { leftW += trayWidth(" · " + name, font) }
@@ -116,34 +108,45 @@ private struct TrayLayout {
             if t.current == true { leftW += trayWidth(" ✓", font) }
             if let refreshed = t.refreshedAt {
                 let refW = trayWidth(refreshed, smallDigits)
-                titleMaxRight = max(titleMaxRight, leftW + 3 * space + refW)
+                titleMaxRight = max(titleMaxRight, ceil(leftW + 20 + refW))
             } else {
-                titleMaxRight = max(titleMaxRight, leftW)
+                titleMaxRight = max(titleMaxRight, ceil(leftW))
             }
         }
 
-        let style = NSMutableParagraphStyle()
-        style.tabStops = stops
-        style.lineBreakMode = .byClipping
+        let colStyle = NSMutableParagraphStyle()
+        colStyle.firstLineHeadIndent = trayDetailIndent
+        colStyle.headIndent = trayDetailIndent
+        colStyle.tabStops = stops
+        colStyle.lineBreakMode = .byClipping
 
-        let tStyle = NSMutableParagraphStyle()
-        tStyle.tabStops = [NSTextTab(textAlignment: .right, location: titleMaxRight)]
-        tStyle.lineBreakMode = .byClipping
+        let trkStyle = NSMutableParagraphStyle()
+        trkStyle.firstLineHeadIndent = trayTrackIndent
+        trkStyle.headIndent = trayTrackIndent
+        trkStyle.lineBreakMode = .byClipping
+
+        let ttlStyle = NSMutableParagraphStyle()
+        ttlStyle.tabStops = [NSTextTab(textAlignment: .right, location: titleMaxRight)]
+        ttlStyle.lineBreakMode = .byClipping
 
         self.font = font
         self.bold = bold
+        self.trackFont = trackFont
+        self.labelFont = labelFont
         self.digits = digits
+        self.barFont = barFont
         self.smallDigits = smallDigits
-        self.columns = style
-        self.titleStyle = tStyle
-        self.slotHasPeriod = hasPeriod
-        self.named = named
+        self.columns = colStyle
+        self.trackStyle = trkStyle
+        self.titleStyle = ttlStyle
+        self.hasAnyPeriod = hasPeriod
     }
 
     /// What `row` is drawn as, nothing where it is drawn as its text.
     func drawn(_ row: TrayRow) -> NSAttributedString? {
         switch row.kind {
         case "title": return title(row)
+        case "track": return track(row)
         case "detail": return detail(row)
         default: return nil
         }
@@ -174,46 +177,49 @@ private struct TrayLayout {
         return text
     }
 
+    private func track(_ row: TrayRow) -> NSAttributedString {
+        let text = NSMutableAttributedString(
+            string: row.name ?? "",
+            attributes: [
+                .font: trackFont,
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: trackStyle,
+            ]
+        )
+        return text
+    }
+
     private func detail(_ row: TrayRow) -> NSAttributedString {
         let text = NSMutableAttributedString()
         func add(_ string: String, _ font: NSFont, _ color: NSColor? = nil) {
             var attributes: [NSAttributedString.Key: Any] = [.font: font]
-            attributes[.foregroundColor] = color
+            if let color = color {
+                attributes[.foregroundColor] = color
+            }
             text.append(NSAttributedString(string: string, attributes: attributes))
         }
-        var next = 0
-        func tab(to stop: Int, _ spaces: String = "") {
-            add(String(repeating: "\t", count: max(0, stop - next + 1)) + spaces, font)
-            next = max(next, stop + 1)
-        }
-        add(trayIndent, font)
-        for (slot, period) in (row.periods ?? []).enumerated() {
-            if slot > 0 {
-                tab(to: 4 * slot - 1, "   ")
-            }
-            add(period.label, font, .secondaryLabelColor)
-            if slot < slotHasPeriod.count && slotHasPeriod[slot] {
-                tab(to: 4 * slot, " ")
-                if let range = period.period {
-                    add(range, smallDigits, .secondaryLabelColor)
-                }
-            }
-            tab(to: 4 * slot + 1, " ")
-            guard let left = period.left else {
-                add("—", digits, .secondaryLabelColor)
-                continue
-            }
-            add(left.percent, digits)
-            tab(to: 4 * slot + 2, " ")
+        add(row.label ?? "", labelFont, .secondaryLabelColor)
+        add("\t", font)
+        if let left = row.left {
+            // Leave normal percentage and normal filled bar foregroundColor unset (`nil`)
+            // so AppKit natively inverts them to white when the menu row is highlighted.
+            add(left.percent, digits, nil)
+            add("\t", font)
             let filled = min(max(left.filled, 0), trayCells)
             let tone: NSColor? =
                 left.tone == "red" ? .systemRed : left.tone == "orange" ? .systemOrange : nil
-            add(String(repeating: trayCell, count: filled), font, tone)
-            add(String(repeating: trayCell, count: trayCells - filled), font, .tertiaryLabelColor)
-        }
-        if let name = row.name, named > 0 {
-            tab(to: 4 * named - 1, "   ")
-            add(name, font, .secondaryLabelColor)
+            add(String(repeating: trayCell, count: filled), barFont, tone)
+            add(String(repeating: trayCell, count: trayCells - filled), barFont, .tertiaryLabelColor)
+            if let range = row.period, hasAnyPeriod {
+                add("\t", font)
+                add(range, smallDigits, .secondaryLabelColor)
+            }
+        } else {
+            add("—", digits, .secondaryLabelColor)
+            if let range = row.period, hasAnyPeriod {
+                add("\t\t", font)
+                add(range, smallDigits, .secondaryLabelColor)
+            }
         }
         text.addAttribute(
             .paragraphStyle, value: columns, range: NSRange(location: 0, length: text.length))
@@ -237,6 +243,9 @@ public func vela_tray_menu_style(
     for (offset, row) in rows.enumerated() {
         guard first + offset < items.numberOfItems, let item = items.item(at: first + offset)
         else { return }
+        if row.kind == "separator" || item.isSeparatorItem {
+            continue
+        }
         let drawn = layout.drawn(row)
         // An item that is drawn as it is to be is left alone, so that a menu
         // that is open draws only what changed.

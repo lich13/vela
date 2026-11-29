@@ -59,8 +59,7 @@ pub(super) fn merge_extensions(target: &mut Value, source: &Value) -> Result<()>
     }
 }
 
-fn extensions(raw: &str) -> Result<Value> {
-    let mut value: Value = serde_json::from_str(raw).map_err(|_| conflict())?;
+fn strip_owned_credentials(mut value: Value) -> Result<Value> {
     let root = value.as_object_mut().ok_or_else(conflict)?;
     for key in ["auth_mode", "OPENAI_API_KEY", "last_refresh"] {
         root.remove(key);
@@ -78,21 +77,27 @@ fn extensions(raw: &str) -> Result<Value> {
 
 /// Replace all credential-owned fields as a unit; preserve only compatible
 /// unknown fields. Never combine new tokens with an old workspace or API key.
-pub(super) fn replace_auth(previous: &str, next: &str) -> Result<String> {
-    let mut extra = extensions(previous)?;
-    merge_extensions(&mut extra, &extensions(next)?)?;
-    let mut value: Value = serde_json::from_str(next).map_err(|_| conflict())?;
-    merge_extensions(&mut value, &extra)?;
-    if value == serde_json::from_str::<Value>(next).map_err(|_| conflict())? {
-        Ok(next.into())
+fn replace_auth_value(previous: &str, next_raw: &str, next_value: Value) -> Result<String> {
+    let prev_value: Value = serde_json::from_str(previous).map_err(|_| conflict())?;
+    let mut extra = strip_owned_credentials(prev_value)?;
+    merge_extensions(&mut extra, &strip_owned_credentials(next_value.clone())?)?;
+    let mut merged = next_value.clone();
+    merge_extensions(&mut merged, &extra)?;
+    if merged == next_value {
+        Ok(next_raw.into())
     } else {
-        serde_json::to_string_pretty(&value).map_err(|_| conflict())
+        serde_json::to_string_pretty(&merged).map_err(|_| conflict())
     }
 }
 
 pub(super) fn replace_profile(profile: &mut Profile, raw: &str) -> Result<()> {
-    let info = auth_info(raw)?;
-    let auth = replace_auth(&profile.auth, raw)?;
+    if raw.len() > 2 * 1024 * 1024 {
+        return Err(AppError::new(code::AUTH, "凭据文件超过 2 MiB"));
+    }
+    let next_value: Value =
+        serde_json::from_str(raw).map_err(|_| AppError::new(code::AUTH, "凭据不是有效的 JSON"))?;
+    let info = auth_info_value(&next_value)?;
+    let auth = replace_auth_value(&profile.auth, raw, next_value)?;
     let mut exchange = profile.exchange.clone();
     exchange::rebind_sources(&mut exchange, &profile.identity, &info.identity)?;
     profile.auth = auth;

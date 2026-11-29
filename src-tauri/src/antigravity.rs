@@ -46,6 +46,82 @@ pub mod auth;
 #[path = "antigravity_cli.rs"]
 pub mod cli;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AntigravityErrorKind {
+    StreamTimeout,
+    StreamInterrupted,
+    RateLimit,
+    Unauthenticated,
+    ModelUnavailable,
+    UpstreamError,
+}
+
+pub(crate) fn has_status_token(lower: &str, code: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let pat = code.as_bytes();
+    for (idx, _) in lower.match_indices(code) {
+        let prev = idx.checked_sub(1).map(|i| bytes[i]);
+        let prev2 = idx.checked_sub(2).map(|i| bytes[i]);
+        let next = bytes.get(idx + pat.len()).copied();
+        let bad_prev = prev.is_some_and(|b| {
+            b.is_ascii_alphanumeric()
+                || b == b'.'
+                || b == b'-'
+                || (b == b':' && prev2.is_some_and(|p| p.is_ascii_digit()))
+        });
+        let bad_next =
+            next.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b':' || b == b'-');
+        if !bad_prev && !bad_next {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn classify_error(raw: &str) -> Option<AntigravityErrorKind> {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("stream was interrupted")
+        || lower.contains("5m0s")
+        || lower.contains("deadline_exceeded")
+        || lower.contains("context deadline exceeded")
+        || lower.contains("timed out")
+    {
+        Some(AntigravityErrorKind::StreamTimeout)
+    } else if lower.contains("unexpected eof") || lower.contains("stream reading error") {
+        Some(AntigravityErrorKind::StreamInterrupted)
+    } else if lower.contains("resource_exhausted")
+        || lower.contains("quota")
+        || lower.contains("rate limit")
+        || lower.contains("too many requests")
+        || has_status_token(&lower, "429")
+    {
+        Some(AntigravityErrorKind::RateLimit)
+    } else if lower.contains("unauthenticated")
+        || lower.contains("permission_denied")
+        || lower.contains("invalid_grant")
+        || has_status_token(&lower, "401")
+        || has_status_token(&lower, "403")
+    {
+        Some(AntigravityErrorKind::Unauthenticated)
+    } else if lower.contains("model")
+        && (lower.contains("not found")
+            || lower.contains("unavailable")
+            || lower.contains("not supported"))
+    {
+        Some(AntigravityErrorKind::ModelUnavailable)
+    } else if lower.contains("unavailable")
+        || lower.contains("internal")
+        || has_status_token(&lower, "500")
+        || has_status_token(&lower, "502")
+        || has_status_token(&lower, "503")
+        || has_status_token(&lower, "504")
+    {
+        Some(AntigravityErrorKind::UpstreamError)
+    } else {
+        None
+    }
+}
+
 pub fn home() -> Result<PathBuf> {
     dirs::home_dir()
         .map(|p| p.join(".gemini"))

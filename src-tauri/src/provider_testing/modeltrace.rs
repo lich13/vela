@@ -41,14 +41,20 @@ pub struct Bank {
     pub version: Value,
 }
 
+const BUNDLED_BANK_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/unified_bank.json.gz"));
+const BUILTIN_META: &str = include_str!(concat!(env!("OUT_DIR"), "/modeltrace_meta.json"));
+
 pub fn manifest() -> Value {
     serde_json::from_str(include_str!("../../resources/modeltrace/manifest.json"))
         .expect("bundled manifest")
 }
+pub fn builtin_metadata() -> Value {
+    serde_json::from_str(BUILTIN_META).expect("bundled modeltrace metadata")
+}
 pub fn bundled() -> Result<(Value, Value)> {
     let manifest = manifest();
-    let raw = include_str!("../../resources/modeltrace/unified_bank.json");
-    let data: Value = serde_json::from_str(raw).map_err(|_| failure("内置指纹库数据无效"))?;
+    let reader = std::io::BufReader::new(flate2::read::GzDecoder::new(BUNDLED_BANK_GZ));
+    let data: Value = serde_json::from_reader(reader).map_err(|_| failure("内置指纹库数据无效"))?;
     let version = json!({"revision":manifest["revision"],"sha256":manifest["files"]["bank"]["sha256"],"built_at":data["built_at"],"analyzer_version":manifest["analyzerVersion"]});
     Ok((data, version))
 }

@@ -191,3 +191,60 @@ test("desktop events are delivered directly and never read from remote-event", a
   off();
   expect(listening("login-state")).toBe(0);
 });
+
+test("multiple shared subscriptions multiplex onto one per-event and one remote-event listener", async () => {
+  const { subscribe, ready } = await load(instances("m1"));
+  await ready;
+  const a = vi.fn();
+  const b = vi.fn();
+  const c = vi.fn();
+  const [offA, offB, offC] = await Promise.all([
+    subscribe("gateway-freeze", a),
+    subscribe("gateway-freeze", b),
+    subscribe("switch-notice", c),
+  ]);
+  expect(listening("gateway-freeze")).toBe(1);
+  expect(listening("switch-notice")).toBe(1);
+  expect(listening("remote-event")).toBe(1);
+
+  emit("remote-event", { instance: "m1", event: "gateway-freeze", payload: { frozen: true } });
+  expect(a).toHaveBeenCalledWith({ frozen: true });
+  expect(b).toHaveBeenCalledWith({ frozen: true });
+  expect(c).not.toHaveBeenCalled();
+
+  offA();
+  expect(listening("gateway-freeze")).toBe(1);
+  expect(listening("remote-event")).toBe(1);
+
+  offB();
+  expect(listening("gateway-freeze")).toBe(0);
+  expect(listening("remote-event")).toBe(1);
+
+  offC();
+  expect(listening("switch-notice")).toBe(0);
+  expect(listening("remote-event")).toBe(0);
+});
+
+test("subscribing the same listener reference twice keeps it active until both unsubscribe", async () => {
+  const { subscribe, ready } = await load(instances("local"));
+  await ready;
+  const shared = vi.fn();
+  const off1 = await subscribe("gateway-freeze", shared);
+  const off2 = await subscribe("gateway-freeze", shared);
+  expect(listening("gateway-freeze")).toBe(1);
+  expect(listening("remote-event")).toBe(1);
+
+  emit("gateway-freeze", { round: 1 });
+  expect(shared).toHaveBeenCalledTimes(2);
+
+  off1();
+  expect(listening("gateway-freeze")).toBe(1);
+  expect(listening("remote-event")).toBe(1);
+
+  emit("gateway-freeze", { round: 2 });
+  expect(shared).toHaveBeenCalledTimes(3);
+
+  off2();
+  expect(listening("gateway-freeze")).toBe(0);
+  expect(listening("remote-event")).toBe(0);
+});

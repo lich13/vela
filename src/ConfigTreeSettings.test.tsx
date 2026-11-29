@@ -13,7 +13,7 @@ import { codexTables, type NamedTables } from "./config-fields";
 import type { ConfigTreeNode } from "./config-tree";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import ConfigTreeSettings from "./ConfigTreeSettings";
+import ConfigTreeSettings, { type ConfigTreeControl } from "./ConfigTreeSettings";
 
 // Synthetic drafts: the fixture maps each draft text to the tree Rust would read.
 let trees: Record<string, ConfigTreeNode>;
@@ -448,4 +448,238 @@ it("嵌套的表不需要点击就能看到字段", async () => {
   ).toHaveValue("1");
   expect(screen.getByLabelText("model_providers.spare.base_url")).toBeVisible();
   expect(container.querySelector("details")).toBeNull();
+});
+
+it("文本标量连续输入在 180ms 内合并为一次补丁，失焦立即刷写", async () => {
+  const user = userEvent.setup();
+  render(<Host />);
+  const input = await screen.findByLabelText("名称");
+  fireEvent.change(input, { target: { value: "f1" } });
+  fireEvent.change(input, { target: { value: "f12" } });
+  fireEvent.change(input, { target: { value: "f123" } });
+  expect(patches()).toEqual([]);
+  fireEvent.blur(input);
+  await waitFor(() => expect(patches()).toEqual([[["name"], "f123"]]));
+  void user;
+});
+
+it("controlRef 丢弃或组件卸载不会补发待刷写草稿，显式 flush 失败时上抛错误并保留输入", async () => {
+  const controlRef: { current: ConfigTreeControl } = {
+    current: { flush: async () => "", discard: () => {} },
+  };
+  function ControlledHost() {
+    const [text, setText] = useState("base");
+    return (
+      <ConfigTreeSettings
+        format="toml"
+        text={text}
+        fields={fields}
+        controlRef={controlRef}
+        onChange={(next) => {
+          changed(next);
+          setText(next);
+        }}
+      />
+    );
+  }
+  const { unmount } = render(<ControlledHost />);
+  const input = await screen.findByLabelText("名称");
+  fireEvent.change(input, { target: { value: "discarded" } });
+  controlRef.current.discard();
+  await new Promise((r) => setTimeout(r, 220));
+  expect(patches()).toEqual([]);
+
+  mock.command.mockImplementation(async (name) => {
+    if (name === "read_config_tree") return base;
+    throw { code: "CONFIG", message: "写入冲突" };
+  });
+  fireEvent.change(input, { target: { value: "keep-on-error" } });
+  await expect(controlRef.current.flush()).rejects.toMatchObject({
+    message: "写入冲突",
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent("写入冲突");
+  expect(input).toHaveValue("keep-on-error");
+
+  fireEvent.change(input, { target: { value: "unmounted-edit" } });
+  unmount();
+  await new Promise((r) => setTimeout(r, 220));
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it("字段 A 补丁失败后编辑字段 B 不会掩盖或丢弃字段 A，修复后按序一并刷写", async () => {
+  const controlRef: { current: ConfigTreeControl } = {
+    current: { flush: async () => "", discard: () => {} },
+  };
+  let rejectBadA = true;
+  mock.command.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree") return trees[args.text] ?? base;
+    if (name === "patch_config_tree") {
+      if (
+        rejectBadA &&
+        JSON.stringify(args.path) === '["name"]' &&
+        args.value === "bad-a"
+      ) {
+        throw { code: "CONFIG", message: "字段 A 校验失败" };
+      }
+      return `${args.text}+[${args.path.join(".")}=${JSON.stringify(args.value)}]`;
+    }
+    throw Error("unexpected fixture command");
+  });
+  function ControlledHost() {
+    const [text, setText] = useState("base");
+    return (
+      <>
+        <output data-testid="draft">{text}</output>
+        <ConfigTreeSettings
+          format="toml"
+          text={text}
+          fields={fields}
+          controlRef={controlRef}
+          onChange={(next) => {
+            changed(next);
+            setText(next);
+          }}
+        />
+      </>
+    );
+  }
+  const user = userEvent.setup();
+  render(<ControlledHost />);
+  const nameInput = await screen.findByLabelText("名称");
+  const searchSwitch = screen.getByRole("switch", { name: "网页搜索" });
+
+  // 1. Field A fails patch_config_tree.
+  fireEvent.change(nameInput, { target: { value: "bad-a" } });
+  await expect(controlRef.current.flush()).rejects.toMatchObject({
+    message: "字段 A 校验失败",
+  });
+  expect(await screen.findByRole("alert")).toHaveTextContent("字段 A 校验失败");
+  expect(nameInput).toHaveValue("bad-a");
+  expect(changed).not.toHaveBeenCalled();
+
+  // 2. User edits Field B while Field A is still failing: flush/save must still retry A and reject instead of dropping A.
+  await user.click(searchSwitch);
+  await expect(controlRef.current.flush()).rejects.toMatchObject({
+    message: "字段 A 校验失败",
+  });
+  expect(changed).not.toHaveBeenCalled();
+  expect(screen.getByTestId("draft")).toHaveTextContent("base");
+  expect(nameInput).toHaveValue("bad-a");
+  expect(searchSwitch).toBeChecked();
+  expect(
+    patches().filter(([p, v]) => JSON.stringify(p) === '["name"]' && v === "bad-a")
+      .length,
+  ).toBeGreaterThanOrEqual(2);
+
+  // 3. User fixes Field A to a valid value: flush replays coalesced A and queued B in order.
+  fireEvent.change(nameInput, { target: { value: "good-a" } });
+  const flushed = await controlRef.current.flush();
+  expect(flushed).toBe('base+[name="good-a"]+[features.web_search=true]');
+  expect(changed).toHaveBeenCalledWith(
+    'base+[name="good-a"]+[features.web_search=true]',
+  );
+  rejectBadA = false;
+});
+
+it("不可视化修改的字段报错后还原回已提交原值可解除阻塞，同批前缀成功与在途覆盖互不污染", async () => {
+  const controlRef: { current: ConfigTreeControl } = {
+    current: { flush: async () => "", discard: () => {} },
+  };
+  const pendingStates: boolean[] = [];
+  let releaseInFlight: ((err: unknown) => void) | null = null;
+  trees = {
+    base,
+    'base+[hosts.0=null]': table([
+      ["enabled", { kind: "boolean", value: false }],
+      ["name", { kind: "string", value: "fixture" }],
+      ["hosts", { kind: "array", items: [] }],
+    ]),
+  };
+  mock.command.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree") return trees[args.text] ?? base;
+    if (name === "patch_config_tree") {
+      // Simulate an inline-table / alias path that `patch_config_tree` always rejects.
+      if (JSON.stringify(args.path) === '["enabled"]') {
+        throw {
+          code: "CONFIG",
+          message: "这个字段的结构无法在可视化中修改，请在原文中编辑",
+        };
+      }
+      if (
+        JSON.stringify(args.path) === '["name"]' &&
+        args.value === "slow-bad"
+      ) {
+        return await new Promise<string>((_, reject) => {
+          releaseInFlight = reject;
+        });
+      }
+      return `${args.text}+[${args.path.join(".")}=${JSON.stringify(args.value)}]`;
+    }
+    throw Error("unexpected fixture command");
+  });
+  function ControlledHost() {
+    const [text, setText] = useState("base");
+    return (
+      <>
+        <output data-testid="draft">{text}</output>
+        <ConfigTreeSettings
+          format="toml"
+          text={text}
+          fields={fields}
+          controlRef={controlRef}
+          onPendingChange={(p) => pendingStates.push(p)}
+          onChange={(next) => {
+            changed(next);
+            setText(next);
+          }}
+        />
+      </>
+    );
+  }
+  const user = userEvent.setup();
+  render(<ControlledHost />);
+  await user.click(await screen.findByRole("button", { name: "全部设置" }));
+
+  // 1. Toggling `enabled` (`false -> true`) rejects; toggling back (`true -> false`) cancels without re-calling RPC and unblocks flush().
+  const enabledSwitch = screen.getByRole("switch", { name: "enabled" });
+  await user.click(enabledSwitch);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "请在原文中编辑",
+  );
+  const callsAfterFail = patches().length;
+  await user.click(enabledSwitch);
+  expect(patches().length).toBe(callsAfterFail);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(pendingStates.at(-1)).toBe(false);
+  await expect(controlRef.current.flush()).resolves.toBe("base");
+
+  // 2. Partial batch: queued valid edit (`name = "before-hosts"`) + failing edit (`enabled = true`) commits succeeded prefix while rejecting on `enabled`.
+  await user.click(screen.getByRole("button", { name: "功能" }));
+  const nameInput = screen.getByLabelText("名称");
+  fireEvent.change(nameInput, { target: { value: "before-fail" } });
+  await user.click(screen.getByRole("button", { name: "全部设置" }));
+  await user.click(screen.getByRole("switch", { name: "enabled" }));
+  await expect(controlRef.current.flush()).rejects.toMatchObject({
+    message: "这个字段的结构无法在可视化中修改，请在原文中编辑",
+  });
+  expect(changed).toHaveBeenCalledWith('base+[name="before-fail"]');
+  // Reverting `enabled` back to committed `false` clears the remaining failed patch.
+  await user.click(screen.getByRole("switch", { name: "enabled" }));
+  await expect(controlRef.current.flush()).resolves.toBe(
+    'base+[name="before-fail"]',
+  );
+
+  // 3. In-flight failing patch (`slow-bad`) superseded during flight by `fast-good` does not block or flash stale error.
+  await user.click(screen.getByRole("button", { name: "功能" }));
+  const nameInputAgain = screen.getByLabelText("名称");
+  fireEvent.change(nameInputAgain, { target: { value: "slow-bad" } });
+  const firstFlush = controlRef.current.flush();
+  await waitFor(() => expect(releaseInFlight).not.toBeNull());
+  fireEvent.change(nameInputAgain, { target: { value: "fast-good" } });
+  releaseInFlight!({ code: "CONFIG", message: "过期在途错误" });
+  await expect(firstFlush).rejects.toMatchObject({ message: "过期在途错误" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  await expect(controlRef.current.flush()).resolves.toBe(
+    'base+[name="before-fail"]+[name="fast-good"]',
+  );
 });

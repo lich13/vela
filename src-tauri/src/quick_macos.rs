@@ -2688,6 +2688,63 @@ mod tests {
         );
         assert_eq!(card.detail.usage_rows.len(), 1);
         assert_eq!(card.detail.usage_rows[0].tokens, "87.5K");
+
+        // Cycle reset and updated timestamps include seconds (with cross-year prefix when needed),
+        // while subscription and key expiries stay date-only.
+        let now_dt = chrono::Local
+            .with_ymd_and_hms(2026, 11, 29, 14, 5, 9)
+            .unwrap();
+        let refresh_dt = chrono::Local
+            .with_ymd_and_hms(2026, 11, 29, 14, 5, 7)
+            .unwrap();
+        let reset_same = chrono::Local
+            .with_ymd_and_hms(2026, 11, 29, 19, 15, 37)
+            .unwrap();
+        let reset_next = chrono::Local
+            .with_ymd_and_hms(2027, 1, 1, 8, 30, 5)
+            .unwrap();
+        let mut q2 = q.clone();
+        q2.success_at = Some(refresh_dt.timestamp() as u64);
+        q2.expires_at = Some(reset_next.to_rfc3339());
+        q2.subscriptions[0].expires_at = Some(reset_next.to_rfc3339());
+        q2.subscriptions[0].plans = vec![
+            Plan {
+                name: "5H".into(),
+                remaining: Some(5.0),
+                used: Some(5.0),
+                total: Some(10.0),
+                unit: "USD".into(),
+                unlimited: false,
+                reset_at: Some(reset_same.to_rfc3339()),
+            },
+            Plan {
+                name: "跨年".into(),
+                remaining: Some(5.0),
+                used: Some(5.0),
+                total: Some(10.0),
+                unit: "USD".into(),
+                unlimited: false,
+                reset_at: Some(reset_next.to_rfc3339()),
+            },
+        ];
+        let card2 = derive_quota_card(Some(&q2), now_dt.timestamp() as u64);
+        assert_eq!(card2.detail.updated_time.as_deref(), Some("14:05:07"));
+        assert_eq!(
+            card2.detail.subscriptions[0].plans[0].reset_text.as_deref(),
+            Some("重置 11/29 19:15:37")
+        );
+        assert_eq!(
+            card2.detail.subscriptions[0].plans[1].reset_text.as_deref(),
+            Some("重置 2027/01/01 08:30:05")
+        );
+        assert_eq!(
+            card2.detail.subscriptions[0].expires_text.as_deref(),
+            Some("到期 2027/01/01")
+        );
+        assert_eq!(
+            card2.detail.expiry_text.as_deref(),
+            Some("Key 到期 2027/01/01")
+        );
     }
 
     #[test]

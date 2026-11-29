@@ -24,8 +24,8 @@ pub fn truthy(value: &Value) -> bool {
         Value::Object(v) => !v.is_empty(),
     }
 }
-pub fn clean(value: &Value, limit: usize) -> String {
-    text(value)
+pub fn clean_str(value: &str, limit: usize) -> String {
+    value
         .chars()
         .filter(|c| !c.is_control())
         .take(limit)

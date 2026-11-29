@@ -142,13 +142,15 @@ pub(super) fn register(c: &Connection) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     db(c.create_scalar_function("usage_hint", 1, flags, |ctx| {
-        Ok(ctx.get::<Option<Vec<u8>>>(0)?.map(|b| hint(&b)))
+        Ok(ctx.get_raw(0).as_blob_or_null()?.map(hint))
     }))?;
     db(c.create_scalar_function("usage_label", 1, flags, |ctx| label(ctx.get(0)?)))?;
+    let sig_models =
+        parking_lot::Mutex::new(std::collections::HashMap::<[u8; 32], Box<str>>::new());
     db(
-        c.create_scalar_function("usage_signature", 7, flags, |ctx| {
+        c.create_scalar_function("usage_signature", 7, flags, move |ctx| {
             let client = label_text(ctx.get(0)?).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let shape: Option<Vec<u8>> = ctx.get(1)?;
+            let shape = ctx.get_raw(1).as_blob_or_null()?;
             let input: Option<u64> = ctx.get(2)?;
             let output: Option<u64> = ctx.get(3)?;
             let read: Option<u64> = ctx.get(4)?;
@@ -168,54 +170,69 @@ pub(super) fn register(c: &Connection) -> Result<()> {
             {
                 return Ok(None);
             }
-            let shape = shared_value(&shape).ok_or(rusqlite::Error::InvalidQuery)?;
-            let model = ["responseModel", "requestedModel", "pricingModel"]
-                .into_iter()
-                .find_map(|key| shape[key].as_str());
-            Ok(model.map(|model| {
-                let write = if client == "codex" { None } else { write };
-                safe_id(&format!(
-                    "{client}:{model}:{input}:{output}:{read:?}:{write:?}"
-                ))
-            }))
+            let Some(digest) = shape.first_chunk::<32>() else {
+                return Err(rusqlite::Error::InvalidQuery);
+            };
+            let mut models = sig_models.lock();
+            if !models.contains_key(digest) {
+                if models.len() >= 4096 {
+                    models.clear();
+                }
+                let parsed = shared_value(shape).ok_or(rusqlite::Error::InvalidQuery)?;
+                let model = ["responseModel", "requestedModel", "pricingModel"]
+                    .into_iter()
+                    .find_map(|key| parsed[key].as_str().map(Box::from))
+                    .unwrap_or_default();
+                models.insert(*digest, model);
+            }
+            let model = &models[digest];
+            if model.is_empty() {
+                return Ok(None);
+            }
+            let write = if client == "codex" { None } else { write };
+            Ok(Some(safe_id(&format!(
+                "{client}:{model}:{input}:{output}:{read:?}:{write:?}"
+            ))))
         }),
     )?;
     db(c.create_scalar_function("usage_template", 1, flags, |ctx| {
-        let body = match ctx.get::<rusqlite::types::Value>(0)? {
-            rusqlite::types::Value::Blob(bytes) => Some(bytes),
-            _ => None,
+        let rusqlite::types::ValueRef::Blob(body) = ctx.get_raw(0) else {
+            return Ok(None::<i64>);
         };
-        body.filter(|b| b.first() == Some(&4))
-            .map(|body| {
-                unpack(&body)
-                    .ok()
-                    .and_then(|v| v.as_array().and_then(|a| a.first()).and_then(Value::as_i64))
-                    .ok_or(rusqlite::Error::InvalidQuery)
-            })
-            .transpose()
+        if body.first() != Some(&4) {
+            return Ok(None);
+        }
+        unpack(body)
+            .ok()
+            .and_then(|v| v.as_array().and_then(|a| a.first()).and_then(Value::as_i64))
+            .ok_or(rusqlite::Error::InvalidQuery)
+            .map(Some)
     }))?;
     db(c.create_scalar_function("usage_key", 1, flags, |ctx| {
-        Ok(ctx.get::<Option<String>>(0)?.map(|s| key(&s)))
+        Ok(ctx.get_raw(0).as_str_or_null()?.map(key))
     }))?;
     db(c.create_scalar_function("usage_text", 1, flags, |ctx| {
-        let b: Option<Vec<u8>> = ctx.get(0)?;
-        b.map(|b| text(&b).ok_or(rusqlite::Error::InvalidQuery))
+        ctx.get_raw(0)
+            .as_blob_or_null()?
+            .map(|b| text(b).ok_or(rusqlite::Error::InvalidQuery))
             .transpose()
     }))?;
     // A cursor is kept compressed; these two are its way in and out.
     db(c.create_scalar_function("usage_compress", 1, flags, |ctx| {
-        ctx.get::<Option<String>>(0)?
+        ctx.get_raw(0)
+            .as_str_or_null()?
             .map(|s| zstd::encode_all(s.as_bytes(), zstd::DEFAULT_COMPRESSION_LEVEL))
             .transpose()
             .map_err(|_| rusqlite::Error::InvalidQuery)
     }))?;
     db(c.create_scalar_function("usage_expand", 1, flags, |ctx| {
-        let b: Option<Vec<u8>> = ctx.get(0)?;
-        b.map(|b| expand(&b).ok_or(rusqlite::Error::InvalidQuery))
+        ctx.get_raw(0)
+            .as_blob_or_null()?
+            .map(|b| expand(b).ok_or(rusqlite::Error::InvalidQuery))
             .transpose()
     }))
 }
-fn expand(bytes: &[u8]) -> Option<String> {
+pub(super) fn expand(bytes: &[u8]) -> Option<String> {
     let mut plain = Vec::new();
     zstd::stream::read::Decoder::new(bytes)
         .ok()?
@@ -716,13 +733,17 @@ pub(super) fn scan_direct_attempts(
     Ok(())
 }
 
-fn intern(c: &Connection, v: &Value) -> Result<i64> {
+pub(super) fn dictionary_blob(v: &Value) -> Result<Vec<u8>> {
     let payload = wire::encode_v13(v);
     if payload.len() > LIMIT {
         return Err(failure("用量共享元数据超过安全上限"));
     }
     let mut bytes = Sha256::digest(&payload).to_vec();
     bytes.extend(payload);
+    Ok(bytes)
+}
+fn intern(c: &Connection, v: &Value) -> Result<i64> {
+    let bytes = dictionary_blob(v)?;
     intern_blob(c, "v12_dictionary", "value", &bytes)
 }
 fn intern_blob(c: &Connection, table: &str, column: &str, bytes: &[u8]) -> Result<i64> {
@@ -1023,8 +1044,13 @@ fn save_attempt(
     if a.response_id == r.final_attempt().and_then(|v| v.response_id.clone()) {
         fields.remove("responseId");
     }
-    if let Some(price) = fields.get_mut("price").and_then(Value::as_object_mut) {
-        price.remove("cost");
+    if let Some(price) = fields.get_mut("price") {
+        if let Some(price_obj) = price.as_object_mut() {
+            price_obj.remove("cost");
+        }
+        if price.is_object() {
+            super::bodies::detach_price_basis(c, price)?;
+        }
     }
     let mut diagnostic = serde_json::Map::new();
     // Optional counters belong to the extensible diagnostic body. Do not extend
@@ -1312,11 +1338,16 @@ fn load_attempt(c: &Connection, table: &str, owner: i64, ordinal: i64, r: &Value
     }
     obj.insert("tokens".into(), Value::Object(tokens));
     let cost: Option<String> = db(row.get(15))?;
-    if let Some(price) = obj.get_mut("price").and_then(Value::as_object_mut) {
-        price.insert(
-            "cost".into(),
-            json!(cost.ok_or_else(|| failure("用量价格缺失"))?),
-        );
+    if let Some(price) = obj.get_mut("price") {
+        if let Some(price_obj) = price.as_object_mut() {
+            price_obj.insert(
+                "cost".into(),
+                json!(cost.ok_or_else(|| failure("用量价格缺失"))?),
+            );
+        }
+        if price.is_object() {
+            super::bodies::attach_price_basis(c, price)?;
+        }
     }
     obj.insert("durationMs".into(), json!(db(row.get::<_, u64>(17))?));
     obj.insert(
@@ -1545,18 +1576,37 @@ pub(super) fn register_values(c: &Connection) -> Result<()> {
             Ok(verdict(&source, status, outcome, completed).map(i64::from))
         },
     ))?;
+    let values =
+        parking_lot::Mutex::new(std::collections::HashMap::<[u8; 32], Option<Box<str>>>::new());
     db(c.create_scalar_function(
         "usage_value",
         1,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-        |ctx| {
-            let b: Option<Vec<u8>> = ctx.get(0)?;
-            b.map(|b| {
-                shared_value(&b)
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .ok_or(rusqlite::Error::InvalidQuery)
-            })
-            .transpose()
+        move |ctx| {
+            let Some(bytes) = ctx.get_raw(0).as_blob_or_null()? else {
+                return Ok(None::<String>);
+            };
+            let Some(digest) = bytes.first_chunk::<32>() else {
+                return Err(rusqlite::Error::InvalidQuery);
+            };
+            let mut values = values.lock();
+            if !values.contains_key(digest) {
+                if values.len() >= 4096 {
+                    values.clear();
+                }
+                if bytes.len() > LIMIT + 32 {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                let decoded = if let Some(s) = wire::decode_str(&bytes[32..]) {
+                    Some(s)
+                } else if shared_value(bytes).is_some() {
+                    None
+                } else {
+                    return Err(rusqlite::Error::InvalidQuery);
+                };
+                values.insert(*digest, decoded);
+            }
+            Ok(values[digest].as_deref().map(str::to_owned))
         },
     ))
 }
@@ -1589,7 +1639,7 @@ pub(super) fn candidates(c: &Connection, seed: &Record) -> Result<Vec<Record>> {
     } else {
         "source=0"
     };
-    let mut s=db(c.prepare(&format!("SELECT rid FROM v12_records WHERE usage_hint(key)=usage_hint(?1) AND key=?1 UNION SELECT rid FROM v12_records WHERE ?3 IS NOT NULL AND client=usage_label(?2) AND response IS NOT NULL AND usage_hint(response)=usage_hint(?3) AND response=?3 UNION SELECT rid FROM v12_records WHERE ?4 IS NOT NULL AND client=usage_label(?2) AND signature IN (?4,?8) AND {sources} AND source<>usage_label(?5) AND time BETWEEN ?6 AND ?7")))?;
+    let mut s=db(c.prepare_cached(&format!("SELECT rid FROM v12_records WHERE usage_hint(key)=usage_hint(?1) AND key=?1 UNION SELECT rid FROM v12_records WHERE ?3 IS NOT NULL AND client=usage_label(?2) AND response IS NOT NULL AND usage_hint(response)=usage_hint(?3) AND response=?3 UNION SELECT rid FROM v12_records WHERE ?4 IS NOT NULL AND client=usage_label(?2) AND signature IN (?4,?8) AND {sources} AND source<>usage_label(?5) AND time BETWEEN ?6 AND ?7")))?;
     let rows = db(s.query_map(
         params![
             key(&seed.id),
@@ -1650,10 +1700,16 @@ pub(super) fn archive_selected(c: &Connection) -> Result<()> {
         ))?;
     }
     db(c.execute("UPDATE v12_records SET archived_duplicate=(SELECT usage_text(target.key) FROM v12_records target WHERE target.rid=v12_records.duplicate),duplicate=NULL WHERE duplicate IN (SELECT rid FROM archive_ids)",[]))?;
-    db(c.execute(
+    let deleted = db(c.execute(
         "DELETE FROM v12_records WHERE rid IN (SELECT rid FROM archive_ids)",
         [],
     ))?;
+    if deleted > 0 {
+        db(c.execute_batch(
+            "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
+             INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
+        ))?;
+    }
     Ok(())
 }
 pub(super) fn prune(c: &Connection) -> Result<()> {
@@ -1665,8 +1721,14 @@ pub(super) fn prune(c: &Connection) -> Result<()> {
     super::bodies::prune_orphan_price_bases(c)?;
     Ok(())
 }
+pub(super) fn prune_dead_diagnostics(c: &Connection) -> Result<()> {
+    diagnostics::prune(c)
+}
+pub(super) fn dead_diagnostics_pending(c: &Connection) -> Result<bool> {
+    diagnostics::dead_pending(c)
+}
 pub(super) fn compact_diagnostics(c: &Connection) -> Result<bool> {
-    diagnostics::compact(c)
+    diagnostics::compact(c).map(|n| n > 0)
 }
 pub(super) fn packing_pending(c: &Connection) -> Result<bool> {
     diagnostics::pending(c)
@@ -1980,6 +2042,10 @@ pub(super) fn remove_record(c: &Connection, id: &str) -> Result<()> {
         [rid],
     ))?;
     db(c.execute("DELETE FROM v12_records WHERE rid=?1", [rid]))?;
+    db(c.execute(
+        "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1')",
+        [],
+    ))?;
     Ok(())
 }
 pub(super) fn remove_source(c: &Connection, source: &str) -> Result<()> {
@@ -1991,14 +2057,20 @@ pub(super) fn remove_source(c: &Connection, source: &str) -> Result<()> {
             [source],
         ))?;
     }
-    db(c.execute(
+    let deleted = db(c.execute(
         "DELETE FROM v12_records WHERE source=usage_label(?1)",
         [source],
     ))?;
     db(c.execute("UPDATE v12_records SET effective=1,duplicate=NULL,archived_duplicate=NULL WHERE duplicate IS NOT NULL AND duplicate NOT IN (SELECT rid FROM v12_records)",[]))?;
+    if deleted > 0 {
+        db(c.execute(
+            "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1')",
+            [],
+        ))?;
+    }
     Ok(())
 }
-pub(super) fn cold_batch(c: &mut Connection, at: i64) -> Result<bool> {
+pub(super) fn cold_batch(c: &mut Connection, at: i64) -> Result<(bool, bool)> {
     let tx = db(c.transaction())?;
     let after: i64 = db(tx.query_row(
         "SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='cold_after'),0)",
@@ -2093,6 +2165,6 @@ pub(super) fn cold_batch(c: &mut Connection, at: i64) -> Result<bool> {
         query::changed(&tx)?;
     }
     db(tx.commit())?;
-    compact_diagnostics(c)?;
-    Ok(!ids.is_empty())
+    let packed = diagnostics::compact(c)?;
+    Ok((!ids.is_empty() || packed > 0, !ids.is_empty()))
 }

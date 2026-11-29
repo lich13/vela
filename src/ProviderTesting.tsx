@@ -22,7 +22,7 @@ import type {
   ProviderTestError,
   FingerprintReport,
 } from "./bridge-contracts";
-import "./provider-testing.css";
+import "./styles/provider-testing.css";
 
 const DEFAULT_DEGRADED_MODEL = "gpt-5.6-luna";
 const engineNames = { modelTrace: "ModelTrace", lmDetector: "LM Detector" };
@@ -86,6 +86,24 @@ const date = (at: number | null | undefined) =>
 const duration = (job: ProviderTestJob, now: number) =>
   `${((active(job) && job.startedAt ? Math.max(0, now - job.startedAt) : job.elapsedMs) / 1000).toFixed(2)} s`;
 
+function JobDuration({
+  job,
+  visible,
+}: {
+  job: ProviderTestJob;
+  visible: boolean;
+}) {
+  const isActive = active(job);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!visible || !isActive) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [visible, isActive, job.startedAt]);
+  return <>{duration(job, now)}</>;
+}
+
 export default function ProviderTesting({
   gateway,
   provider,
@@ -128,19 +146,17 @@ export default function ProviderTesting({
   const [detection, setDetection] = useState<ProviderDetection | null>(null);
   const [detectionSaved, setDetectionSaved] = useState("");
   const [detectionRevision, setDetectionRevision] = useState("");
-  const [now, setNow] = useState(Date.now());
   const degradedListId = useId();
   const kind: ProviderTestKind =
     tab === "fingerprint" ? "fingerprint" : "connection";
   const testing = tab === "connection" || tab === "fingerprint";
   const platform = state?.platform;
   const verdictMode: VerdictMode = platform?.verdictMode ?? "strict";
-  const [degradedModelDraft, setDegradedModelDraft] = useState(
-    DEFAULT_DEGRADED_MODEL,
+  const [degradedModelEdit, setDegradedModelEdit] = useState<string | null>(
+    null,
   );
-  useEffect(() => {
-    setDegradedModelDraft(platform?.degradedModelId ?? DEFAULT_DEGRADED_MODEL);
-  }, [platform?.degradedModelId]);
+  const degradedModelDraft =
+    degradedModelEdit ?? platform?.degradedModelId ?? DEFAULT_DEGRADED_MODEL;
   const sampleCount =
     platform?.engine === "lmDetector"
       ? platform.lmDetectorSamples
@@ -227,6 +243,12 @@ export default function ProviderTesting({
         : (jobs.find(active)?.id ?? jobs[0]?.id ?? null),
     );
   }, [state, testing, kind, gateway.clientId, provider.id]);
+  const selectedJob = state?.jobs.find((j) => j.id === detailId);
+  const detailJobKey = selectedJob
+    ? `${selectedJob.id}:${selectedJob.status}:${selectedJob.completedAt ?? ""}:${selectedJob.canRetry}`
+    : "";
+  const activeDetailState =
+    selectedJob && active(selectedJob) ? state : null;
   useEffect(() => {
     if (!visible) return;
     if (!detailId) {
@@ -249,14 +271,15 @@ export default function ProviderTesting({
     return () => {
       disposed = true;
     };
-  }, [detailId, state, gateway.clientId, provider.id, fail, visible]);
-  const hasActiveJobs = state?.jobs.some(active) ?? false;
-  useEffect(() => {
-    if (!visible || !hasActiveJobs) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [visible, hasActiveJobs]);
+  }, [
+    detailId,
+    detailJobKey,
+    activeDetailState,
+    gateway.clientId,
+    provider.id,
+    fail,
+    visible,
+  ]);
   const loadCatalog = useCallback(
     async (reload: boolean) => {
       const request = ++catalogRequest.current;
@@ -498,11 +521,13 @@ export default function ProviderTesting({
     if (!platform || verdictMode !== "relaxed") return Promise.resolve(true);
     const next = raw.trim();
     if (!next) {
-      setDegradedModelDraft(platform.degradedModelId ?? DEFAULT_DEGRADED_MODEL);
+      setDegradedModelEdit(null);
       return Promise.resolve(true);
     }
-    if (next === (platform.degradedModelId ?? DEFAULT_DEGRADED_MODEL))
+    if (next === (platform.degradedModelId ?? DEFAULT_DEGRADED_MODEL)) {
+      setDegradedModelEdit(null);
       return Promise.resolve(true);
+    }
     const work = (async () => {
       try {
         setError("");
@@ -514,6 +539,7 @@ export default function ProviderTesting({
             degradedModelId: next,
           },
         });
+        setDegradedModelEdit(null);
         await refresh();
         return true;
       } catch (e) {
@@ -581,7 +607,7 @@ export default function ProviderTesting({
                 degradedModelDraft.trim() ||
                 platform.degradedModelId ||
                 DEFAULT_DEGRADED_MODEL;
-              setDegradedModelDraft(nextModel);
+              setDegradedModelEdit(null);
               void savePlatform({
                 ...platform,
                 verdictMode: nextMode,
@@ -602,7 +628,7 @@ export default function ProviderTesting({
               value={degradedModelDraft}
               placeholder={DEFAULT_DEGRADED_MODEL}
               disabled={busy || (manual && !!running.length)}
-              onChange={(e) => setDegradedModelDraft(e.target.value)}
+              onChange={(e) => setDegradedModelEdit(e.target.value)}
               onBlur={(e) => commitDegradedModel(e.currentTarget.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
@@ -821,7 +847,7 @@ export default function ProviderTesting({
                         {statuses[job.status] ?? job.status}
                       </span>
                       <span className="provider-test-number">
-                        {duration(job, now)}
+                        <JobDuration job={job} visible={visible} />
                       </span>
                     </button>
                     {active(job) ? (
@@ -850,7 +876,7 @@ export default function ProviderTesting({
               (tab === "history" || currentDetail.job.kind === kind) && (
                 <TestResult
                   detail={currentDetail}
-                  now={now}
+                  visible={visible}
                   showReply={tab === "history"}
                 />
               )}
@@ -1343,11 +1369,11 @@ function ConnectionReply({
 
 function TestResult({
   detail: { job, output },
-  now,
+  visible,
   showReply,
 }: {
   detail: ProviderTestDetail;
-  now: number;
+  visible: boolean;
   showReply: boolean;
 }) {
   return (
@@ -1431,7 +1457,7 @@ function TestResult({
         <div>
           <dt>耗时</dt>
           <dd>
-            {duration(job, now)}
+            <JobDuration job={job} visible={visible} />
             <span className="provider-test-inline-meta">
               首字节{" "}
               {job.firstByteMs == null

@@ -734,12 +734,10 @@ it("shows long waits immediately on reopen when background elapsed time crosses 
   const original = mock.command.getMockImplementation()!;
   mock.command.mockImplementation((name, args) =>
     name === "get_gateway_directory"
-      ? Promise.reject({ code: "INTERNAL", message: "此实例不支持该操作" })
+      ? Promise.reject({ code: "UNSUPPORTED", message: "此实例不支持该操作" })
       : original(name, args),
   );
-  const directory = await readGatewayDirectory({
-    supports: () => true,
-  });
+  const directory = await readGatewayDirectory();
   expect(directory).toHaveLength(5);
   expect(directory[0].clientId).toBe("codex");
 });

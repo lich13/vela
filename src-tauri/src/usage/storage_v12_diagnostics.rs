@@ -194,9 +194,9 @@ fn write(c: &Connection, entries: &[Pending]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn compact(c: &Connection) -> Result<bool> {
+pub(super) fn compact(c: &Connection) -> Result<usize> {
     if !pending(c)? {
-        return Ok(false);
+        return Ok(0);
     }
     if !has_room(c)? {
         return Err(failure("用量诊断整理等待可用磁盘空间，原数据已保留"));
@@ -252,12 +252,18 @@ pub(super) fn compact(c: &Connection) -> Result<bool> {
     write(&tx, &pending)?;
     if count > 0 {
         db(tx.execute(
-            "INSERT OR REPLACE INTO metadata VALUES('storage_repack','1')",
+            "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1')",
             [],
         ))?;
     }
     db(tx.commit())?;
-    Ok(count > 0)
+    Ok(count)
+}
+
+pub(super) fn dead_pending(c: &Connection) -> Result<bool> {
+    let mut stmt =
+        db(c.prepare_cached("SELECT EXISTS(SELECT 1 FROM v12_dead_diagnostics LIMIT 1)"))?;
+    db(stmt.query_row([], |r| r.get::<_, bool>(0)))
 }
 
 pub(super) fn pending(c: &Connection) -> Result<bool> {

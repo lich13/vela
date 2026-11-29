@@ -5,15 +5,15 @@ import { claudeGatewayDemo } from "./gateway-preview";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: vi.fn(async () => true) }));
-import ClaudeModelMapping, { modelFamily } from "./ClaudeModelMapping";
+import ClaudeModelMapping from "./ClaudeModelMapping";
 let catalog: { models: string[]; error: string | null; stale: boolean };
-let asked: { model: string; count: number }[];
+let asked: { model: string; count: number; family?: string | null }[];
 beforeEach(() => {
   asked = [
-    { model: "claude-opus-4-8", count: 12 },
-    { model: "claude-opus-4-8[1m]", count: 3 },
-    { model: "claude-haiku-4-5-20251001", count: 2 },
-    { model: "gpt-fixture", count: 1 },
+    { model: "claude-opus-4-8", count: 12, family: "opus" },
+    { model: "claude-opus-4-8[1m]", count: 3, family: "opus" },
+    { model: "claude-haiku-4-5-20251001", count: 2, family: "haiku" },
+    { model: "gpt-fixture", count: 1, family: null },
   ];
   catalog = {
     models: ["upstream-opus", "upstream-sonnet"],
@@ -52,26 +52,28 @@ const requested = (row: number) =>
 const family = (name: string) =>
   screen.getByRole("combobox", { name: `${name} 上游模型` });
 
-it("judges a model's family as the gateway does", () => {
-  for (const [model, expected] of [
-    ["claude-fable-5-2", "fable"],
-    ["claude-opus-4-1-20250805", "opus"],
-    ["claude-3-opus-20240229", "opus"],
-    ["claude-sonnet-4-5-20250929[1m]", "sonnet"],
-    ["claude-3-5-sonnet-20241022", "sonnet"],
-    ["claude-haiku-4-5-20251001", "haiku"],
-    ["us.anthropic.claude-3-5-haiku-20241022-v1:0", "haiku"],
-    [" Claude-Opus-4-1 ", "opus"],
-    ["opus", "opus"],
-    ["opusplan", "opus"],
-    ["sonnet[1m]", "sonnet"],
-    ["claude-opusx-4", null],
-    ["claude-fixture", null],
-    ["gpt-5-opus", null],
-    ["notclaude-opus-4", null],
-    ["", null],
-  ] as const)
-    expect(modelFamily(model), model).toBe(expected);
+it("renders family groupings from backend family metadata and falls back for legacy entries", async () => {
+  asked = [
+    { model: "claude-fable-5-2", count: 4, family: "fable" },
+    { model: "opusplan", count: 5, family: "opus" },
+    { model: "claude-sonnet-4-5-20250929[1m]", count: 7 },
+    { model: "us.anthropic.claude-3-5-haiku-20241022-v1:0", count: 1 },
+    { model: "claude-opusx-4", count: 2, family: null },
+    { model: "gpt-5-opus", count: 3 },
+  ];
+  mount();
+  expect(await screen.findByTestId("asked-fable")).toHaveTextContent(
+    "Claude Code 近期实际请求：claude-fable-5-2 ×4",
+  );
+  expect(screen.getByTestId("asked-opus")).toHaveTextContent(
+    "Claude Code 近期实际请求：opusplan ×5",
+  );
+  expect(screen.getByTestId("asked-sonnet")).toHaveTextContent(
+    "Claude Code 近期实际请求：claude-sonnet-4-5-20250929[1m] ×7",
+  );
+  expect(screen.getByTestId("asked-haiku")).toHaveTextContent(
+    "Claude Code 近期实际请求：us.anthropic.claude-3-5-haiku-20241022-v1:0 ×1",
+  );
 });
 
 it("maps whole families, shows what each was asked for, and restores a saved mapping", async () => {

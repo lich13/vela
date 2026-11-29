@@ -576,10 +576,10 @@ impl Service {
                         .map(|e| e.message);
                     if cache_error.is_none() && platform.verdict_mode == VerdictMode::Relaxed {
                         let recognized = match platform.engine {
-                            Engine::LmDetector => downgrade::bank_contains(
-                                &data.lm_status,
-                                &platform.degraded_model_id,
-                            ),
+                            Engine::LmDetector => {
+                                let meta = data.ensure_lm_status();
+                                downgrade::bank_contains(&meta, &platform.degraded_model_id)
+                            }
                             Engine::ModelTrace => {
                                 let meta = data.ensure_modeltrace_metadata();
                                 downgrade::bank_contains(&meta, &platform.degraded_model_id)

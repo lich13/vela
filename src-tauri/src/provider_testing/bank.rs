@@ -149,12 +149,19 @@ pub(super) struct Resource {
     pub metadata: Value,
 }
 impl Resource {
-    pub fn load_at(directory: Option<&Path>, saved: &super::types::SavedBank) -> Self {
+    fn load_cached(
+        directory: Option<&Path>,
+        saved: &super::types::SavedBank,
+    ) -> (Option<super::modeltrace::Bank>, bool, bool) {
         let superseded = superseded(saved);
-        let (cached, had_cache) = if superseded {
-            (None, saved.data.is_some() || saved.version.is_some())
+        if superseded {
+            (
+                None,
+                saved.data.is_some() || saved.version.is_some(),
+                superseded,
+            )
         } else if let Some(data) = saved.data.as_ref() {
-            (cached_data(data, saved), true)
+            (cached_data(data, saved), true, false)
         } else if saved.version.is_some() && saved.provenance.is_some() {
             if let Some(dir) = directory {
                 let loaded = storage::read_bounded(&cache_path(dir), CACHE_LIMIT)
@@ -162,13 +169,34 @@ impl Resource {
                     .flatten()
                     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                     .and_then(|data| cached_data(&data, saved));
-                (loaded, true)
+                (loaded, true, false)
             } else {
-                (None, false)
+                (None, false, false)
             }
         } else {
-            (None, false)
-        };
+            (None, false, false)
+        }
+    }
+
+    pub fn metadata_at(directory: Option<&Path>, saved: &super::types::SavedBank) -> Value {
+        let (cached, had_cache, superseded) = Self::load_cached(directory, saved);
+        if let Some(snapshot) = cached {
+            return json!({
+                "version": snapshot.version,
+                "source": "cache",
+                "models": snapshot.models.iter().map(|m| json!({"id":m.id,"name":m.display_name})).collect::<Vec<_>>(),
+                "error": Value::Null,
+            });
+        }
+        let mut meta = super::modeltrace::builtin_metadata();
+        if had_cache && !superseded {
+            meta["error"] = json!("指纹缓存校验失败，已使用内置库");
+        }
+        meta
+    }
+
+    pub fn load_at(directory: Option<&Path>, saved: &super::types::SavedBank) -> Self {
+        let (cached, had_cache, superseded) = Self::load_cached(directory, saved);
         let from_cache = cached.is_some();
         let snapshot = cached
             .map(Ok)
@@ -235,13 +263,7 @@ async fn read(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
     .map_err(failure)
 }
 pub(super) async fn update() -> Result<(super::types::SavedBank, Vec<u8>, Resource)> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("vela fingerprint-bank")
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
+    let client = crate::download::direct_client(10, Some(60), "vela fingerprint-bank")
         .map_err(|_| failure("无法创建指纹库连接"))?;
     let manifest = super::modeltrace::manifest();
     let commit: Value = serde_json::from_slice(

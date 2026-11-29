@@ -108,6 +108,9 @@ fn classify_failure(status: u16, payload: &Value) -> Failure {
     Failure::new("upstream_error", true)
 }
 pub fn isolated_answer(text: &str) -> String {
+    if !text.contains('<') {
+        return text.to_owned();
+    }
     let mut stack = vec![];
     let mut parts = String::new();
     let mut cursor = 0;
@@ -144,6 +147,8 @@ pub struct Collector {
     input_tokens: Option<i64>,
     cache_read: i64,
     cache_creation: i64,
+    total_bytes: usize,
+    last_emit: Option<Instant>,
     parts: BTreeMap<(i64, i64), String>,
     channels: BTreeMap<(i64, i64), bool>,
     pub completed: bool,
@@ -161,6 +166,8 @@ impl Collector {
             input_tokens: None,
             cache_read: 0,
             cache_creation: 0,
+            total_bytes: 0,
+            last_emit: None,
             parts: BTreeMap::new(),
             channels: BTreeMap::new(),
             completed: false,
@@ -258,26 +265,21 @@ impl Collector {
         let Some(value) = value.as_str() else {
             return Ok(());
         };
-        let text = if snapshot {
-            value.to_owned()
+        let prev_len = self.parts.get(&key).map_or(0, String::len);
+        let next_total = if snapshot {
+            self.total_bytes - prev_len + value.len()
         } else {
-            format!(
-                "{}{value}",
-                self.parts.get(&key).map(String::as_str).unwrap_or("")
-            )
+            self.total_bytes + value.len()
         };
-        if self
-            .parts
-            .iter()
-            .filter(|(k, _)| **k != key)
-            .map(|(_, v)| v.len())
-            .sum::<usize>()
-            + text.len()
-            > MAX_TEXT
-        {
+        if next_total > MAX_TEXT {
             return Err(Failure::new("output_limit", true));
         }
-        self.parts.insert(key, text);
+        let slot = self.parts.entry(key).or_default();
+        if snapshot {
+            slot.clear();
+        }
+        slot.push_str(value);
+        self.total_bytes = next_total;
         self.channels.insert(key, reasoning);
         if guard && self.expected > 0 && !snapshot && !reasoning {
             let answer = isolated_answer(&self.text());
@@ -617,11 +619,7 @@ pub struct Target {
 }
 impl Target {
     pub fn client(&self) -> TransportResult<reqwest::Client> {
-        reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .build()
+        crate::download::direct_client(10, None, "")
             .map_err(|_| Failure::new("network_error", false))
     }
     pub fn lm_payload(&self, prompt: &str) -> TransportResult<Value> {
@@ -695,7 +693,7 @@ fn received(
     } else {
         "unknown"
     };
-    let event_type = super::compat::clean(&json!(event_type), 80);
+    let event_type = super::compat::clean_str(event_type, 80);
     if diag.get("first_event_type").is_none() {
         diag["first_event_type"] = event_type.clone().into();
         diag["first_event_ms"] = json!(started.elapsed().as_millis());
@@ -711,9 +709,18 @@ fn received(
     });
     if result.is_ok() {
         if let Some(callback) = callback {
-            callback(
-                json!({"text":collector.text(),"returned_model":collector.returned_model,"diagnostics":diag}),
-            );
+            let now_inst = Instant::now();
+            let should_emit = whole
+                || collector.completed
+                || collector
+                    .last_emit
+                    .is_none_or(|prev| now_inst.duration_since(prev) >= Duration::from_millis(150));
+            if should_emit {
+                collector.last_emit = Some(now_inst);
+                callback(
+                    json!({"text":collector.text(),"returned_model":collector.returned_model,"diagnostics":diag}),
+                );
+            }
         }
     }
     diag.as_object_mut()
@@ -721,7 +728,7 @@ fn received(
         .extend(collector.metadata.as_object().unwrap().clone());
     diag["response_protocol"] = json!(collector.protocol);
     result?;
-    if !isolated_answer(&collector.text()).is_empty() && diag.get("ttft_ms").is_none() {
+    if diag.get("ttft_ms").is_none() && !isolated_answer(&collector.text()).is_empty() {
         diag["ttft_ms"] = json!(started.elapsed().as_millis());
         if let Some(callback) = callback {
             callback(json!({"ttft_ms":diag["ttft_ms"],"diagnostics":diag}));
@@ -807,18 +814,18 @@ pub async fn execute_body(
             .map_err(network_failure)?;
         let status = response.status().as_u16();
         diag["http_status"] = status.into();
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(80)
-            .collect::<String>();
-        diag["content_type"] = super::compat::clean(&json!(content_type), 80).into();
+        let content_type = super::compat::clean_str(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or(""),
+            80,
+        );
+        diag["content_type"] = content_type.clone().into();
         diag["headers_ms"] = json!(started.elapsed().as_millis());
         if let Some(callback) = &callback {
             callback(json!({"status":"receiving","diagnostics":diag}));

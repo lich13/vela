@@ -40,7 +40,8 @@ export function useProviderQuota(
     let disposed = false;
     let version = 0;
     const accept = (state: GatewayFreeze) => {
-      const frozen = state.clients.find((c) => c.clientId === clientId)!.frozen;
+      const frozen =
+        state.clients.find((c) => c.clientId === clientId)?.frozen ?? false;
       setFreeze((previous) =>
         previous?.clientId === clientId && previous.frozen === frozen
           ? previous
@@ -253,6 +254,7 @@ const isWalletPlaceholderName = (name?: string | null) =>
   /^(钱包余额|账户余额|余额|钱包|未识别套餐|订阅|wallet(\s*balance)?|account\s*balance|balance)$/i.test(
     name.trim(),
   );
+const pad2 = (n: number) => String(n).padStart(2, "0");
 const date = (value: string | number) => {
   const d = new Date(value);
   return Number.isNaN(d.valueOf()) ? "" : d.toLocaleString();
@@ -260,6 +262,31 @@ const date = (value: string | number) => {
 const shortDate = (value: string | number) => {
   const d = new Date(value);
   return Number.isNaN(d.valueOf()) ? "" : d.toLocaleDateString();
+};
+const resetTime = (value: string | number) => {
+  const d = new Date(value);
+  if (Number.isNaN(d.valueOf())) return "";
+  const md = `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  return d.getFullYear() === new Date().getFullYear()
+    ? md
+    : `${d.getFullYear()}/${md}`;
+};
+const refreshedTime = (unixSecs: number) => {
+  const d = new Date(unixSecs * 1000);
+  if (Number.isNaN(d.valueOf())) return "";
+  const now = new Date();
+  const hms = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  if (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  ) {
+    return hms;
+  }
+  const md = `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${hms}`;
+  return d.getFullYear() === now.getFullYear()
+    ? md
+    : `${d.getFullYear()}/${md}`;
 };
 const samePlan = (a: QuotaPlan, b: QuotaPlan) =>
   a.name === b.name && a.unit === b.unit && a.remaining === b.remaining &&
@@ -320,7 +347,7 @@ function QuotaPlans({ plans, label = "周期" }: { plans: QuotaPlan[]; label?: s
   return <table className="quota-plan-table">
     <thead><tr><th scope="col">{label}{unit && <span className="quota-unit">{unit}</span>}</th><th scope="col">剩余</th><th scope="col">已用 / 上限</th></tr></thead>
     <tbody>{plans.map((p, i) => <tr key={i}>
-      <th scope="row"><span>{p.name}</span>{p.resetAt && <time title={date(p.resetAt) || p.resetAt}>重置 {shortDate(p.resetAt) || p.resetAt}</time>}</th>
+      <th scope="row"><span>{p.name}</span>{p.resetAt && <time title={date(p.resetAt) || p.resetAt}>重置 {resetTime(p.resetAt) || p.resetAt}</time>}</th>
       <td>{p.unlimited ? "无限制" : value(p.remaining, p)}</td>
       <td>{value(p.used, p)}<span className="quota-separator"> / </span>{p.unlimited ? "∞" : value(p.total, p)}</td>
     </tr>)}</tbody>
@@ -384,6 +411,11 @@ export function QuotaInfo({
         ? "New API"
         : "";
   const expiry = quota?.expiresAtUnix
+    ? shortDate(quota.expiresAtUnix * 1000)
+    : quota?.expiresAt
+      ? shortDate(quota.expiresAt)
+      : "";
+  const expiryTitle = quota?.expiresAtUnix
     ? date(quota.expiresAtUnix * 1000)
     : quota?.expiresAt
       ? date(quota.expiresAt)
@@ -432,9 +464,15 @@ export function QuotaInfo({
           <RefreshCw size={13} className={loading ? "quota-spin" : ""} />
         </button>
       </div>
-      {showDetails && <Modal compact title={`${provider.name} 额度`} close={() => setShowDetails(false)}>
-        <QuotaInfo provider={provider} quota={quota} refresh={refresh} />
-      </Modal>}
+      {showDetails && (
+        <Modal
+          compact
+          title={`${provider.name} 额度`}
+          close={() => setShowDetails(false)}
+        >
+          <QuotaInfo provider={provider} quota={quota} refresh={refresh} />
+        </Modal>
+      )}
       </>
     );
   return (
@@ -446,7 +484,7 @@ export function QuotaInfo({
         {source && <span>{source}</span>}
         {quota?.successAt != null && (
           <time dateTime={new Date(quota.successAt * 1000).toISOString()} title={`更新于 ${date(quota.successAt * 1000)}`}>
-            {new Date(quota.successAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+            {refreshedTime(quota.successAt)}
           </time>
         )}
         <button
@@ -478,7 +516,7 @@ export function QuotaInfo({
         <QuotaPlans plans={subscription.plans} />
       </section>)}
       {standalonePlans.length > 0 && <section className="quota-subscription-detail" aria-label="额度窗口"><QuotaPlans plans={standalonePlans} label="额度" /></section>}
-      {expiry && <div className="quota-key-expiry">Key 到期 <time>{expiry}</time></div>}
+      {expiry && <div className="quota-key-expiry">Key 到期 <time title={expiryTitle || undefined}>{expiry}</time></div>}
       {quota && (quota.today || quota.totalUsage) && <details className="quota-usage">
         <summary tabIndex={0}>用量统计</summary>
         <table><thead><tr><th scope="col">时间</th><th scope="col">请求</th><th scope="col">Token</th><th scope="col">费用</th></tr></thead>

@@ -9,11 +9,11 @@ const ENDED_AT_TERMINAL: &str = "ENDED_AT_TERMINAL";
 
 #[derive(Default, Clone, Debug)]
 pub struct Observation {
-    pub failure_rules: Vec<super::failure_rules::Rule>,
+    pub failure_rules: std::sync::Arc<[super::failure_rules::Rule]>,
     pub meter: crate::usage::model::Meter,
     pub error: crate::events::Details,
-    limit_headers: hyper::HeaderMap,
-    pub(super) raw_headers: Vec<crate::event_raw::Header>,
+    limit_headers: std::sync::Arc<hyper::HeaderMap>,
+    pub(super) raw_headers: std::sync::Arc<[crate::event_raw::Header]>,
     http_status: Option<u16>,
     pub response_id: Option<String>,
     pub model: Option<String>,
@@ -110,7 +110,7 @@ impl Observation {
         if self.fault_sequence != sequence {
             self.error.raw = Some(std::sync::Arc::new(crate::event_raw::Raw::bytes(
                 &serde_json::to_vec(outer).unwrap_or_default(),
-                self.raw_headers.clone(),
+                self.raw_headers.to_vec(),
                 None,
             )));
         }
@@ -408,6 +408,7 @@ struct Sink {
     event: String,
     data_prefix: Vec<u8>,
     data_len: usize,
+    event_count: u64,
     skip_space: bool,
     after_cr: bool,
     raw: crate::event_raw::Capture,
@@ -424,6 +425,7 @@ impl Sink {
             event: String::new(),
             data_prefix: vec![],
             data_len: 0,
+            event_count: 0,
             skip_space: false,
             after_cr: false,
             raw: crate::event_raw::Capture::default(),
@@ -443,61 +445,68 @@ impl Sink {
     fn event(&mut self) {
         if self.data_len == 0 {
             self.event.clear();
-            self.raw_wire = crate::event_raw::Capture::default();
+            self.raw_wire.reset();
             return;
         }
-        let json = std::mem::take(&mut self.json);
-        let raw = std::mem::take(&mut self.raw).finish(
-            self.observation.raw_headers.clone(),
-            (!self.event.is_empty()).then(|| self.event.clone()),
-        );
-        let wire = std::mem::take(&mut self.raw_wire).finish(
-            self.observation.raw_headers.clone(),
-            Some(self.event.clone()),
-        );
+        self.event_count = self.event_count.saturating_add(1);
+        let mut faulted = false;
         if self.data_len <= 16 && self.data_prefix.trim_ascii() == b"[DONE]" {
             self.observation.done();
-        } else if let Some(mut v) = json.finish().or_else(|| {
-            raw.text()
-                .ok()
-                .filter(|text| {
-                    matches!(self.event.as_str(), "error" | "response.failed")
-                        || super::failure_policy::bare_capacity(text)
-                })
-                .map(|text| serde_json::json!({"type":"error", "message":text}))
-        }) {
-            if matches!(self.event.as_str(), "error" | "response.failed")
-                || super::failure_policy::has_error(&v)
-            {
-                if let Some(full) = raw.value() {
-                    v = full;
-                }
-            }
-            if v.get("type").is_none() && !self.event.is_empty() {
-                if let Some(map) = v.as_object_mut() {
-                    map.insert("type".into(), Value::String(self.event.clone()));
-                }
-            }
-            let sequence = self.observation.fault_sequence;
-            self.observation.value_projected(&v, true);
-            if self.observation.fault_sequence != sequence {
-                self.observation.error.raw = Some(std::sync::Arc::new(wire));
-            }
         } else {
-            self.observation.incomplete = true;
-            // Unknown nonempty data is still opaque application output. Named
-            // initialization/heartbeat events remain behind the pre-output gate.
-            self.observation.opaque_output |=
-                self.data_prefix.iter().any(|b| !b.is_ascii_whitespace())
-                    && !matches!(
-                        self.event.as_str(),
-                        "ping"
-                            | "heartbeat"
-                            | "keepalive"
-                            | "message_start"
-                            | "response.created"
-                            | "response.in_progress"
+            let projected = self.json.take_value().or_else(|| {
+                let event_name = self.event.as_str();
+                self.raw
+                    .text()
+                    .ok()
+                    .filter(|text| {
+                        matches!(event_name, "error" | "response.failed")
+                            || super::failure_policy::bare_capacity(text)
+                    })
+                    .map(|text| serde_json::json!({"type":"error", "message":text.as_ref()}))
+            });
+            if let Some(mut v) = projected {
+                if matches!(self.event.as_str(), "error" | "response.failed")
+                    || super::failure_policy::has_error(&v)
+                {
+                    if let Some(full) = self.raw.value() {
+                        v = full;
+                    }
+                }
+                if v.get("type").is_none() && !self.event.is_empty() {
+                    if let Some(map) = v.as_object_mut() {
+                        map.insert("type".into(), Value::String(self.event.clone()));
+                    }
+                }
+                let sequence = self.observation.fault_sequence;
+                self.observation.value_projected(&v, true);
+                if self.observation.fault_sequence != sequence {
+                    faulted = true;
+                    let wire = std::mem::take(&mut self.raw_wire).finish(
+                        self.observation.raw_headers.to_vec(),
+                        Some(self.event.clone()),
                     );
+                    self.observation.error.raw = Some(std::sync::Arc::new(wire));
+                }
+            } else {
+                self.observation.incomplete = true;
+                // Unknown nonempty data is still opaque application output. Named
+                // initialization/heartbeat events remain behind the pre-output gate.
+                self.observation.opaque_output |=
+                    self.data_prefix.iter().any(|b| !b.is_ascii_whitespace())
+                        && !matches!(
+                            self.event.as_str(),
+                            "ping"
+                                | "heartbeat"
+                                | "keepalive"
+                                | "message_start"
+                                | "response.created"
+                                | "response.in_progress"
+                        );
+            }
+        }
+        self.raw.reset();
+        if !faulted {
+            self.raw_wire.reset();
         }
         self.data_len = 0;
         self.data_prefix.clear();
@@ -535,38 +544,47 @@ impl Sink {
                 }
             }
         } else {
-            let raw =
-                std::mem::take(&mut self.raw).finish(self.observation.raw_headers.clone(), None);
-            let projected = std::mem::take(&mut self.json).finish();
-            let value = if self.observation.http_status.is_some_and(|s| s >= 400) {
-                raw.value().or_else(|| raw.text().ok().map(Value::String))
+            self.event_count = self.event_count.saturating_add(1);
+            let projected = self.json.take_value();
+            let http_err = self.observation.http_status.is_some_and(|s| s >= 400);
+            let value = if http_err {
+                self.raw
+                    .value()
+                    .or_else(|| self.raw.text().ok().map(|s| Value::String(s.into_owned())))
             } else {
                 projected
-                    .and_then(|v| {
+                    .map(|v| {
                         if super::failure_policy::has_error(&v) {
-                            raw.value().or(Some(v))
+                            self.raw.value().unwrap_or(v)
                         } else {
-                            Some(v)
+                            v
                         }
                     })
                     .or_else(|| {
-                        raw.text()
+                        self.raw
+                            .text()
                             .ok()
                             .filter(|s| super::failure_policy::bare_capacity(s))
-                            .map(Value::String)
+                            .map(|s| Value::String(s.into_owned()))
                     })
             };
             if let Some(v) = value {
                 self.observation.value_projected(&v, true);
-                if self.observation.http_status.is_some_and(|s| s >= 400)
-                    || super::failure_policy::has_error(&v)
-                {
+                if http_err || super::failure_policy::has_error(&v) {
+                    let raw = std::mem::take(&mut self.raw)
+                        .finish(self.observation.raw_headers.to_vec(), None);
                     self.observation.error.raw = Some(std::sync::Arc::new(raw));
+                } else {
+                    self.raw.reset();
                 }
             } else {
                 self.observation.incomplete = true;
-                if self.observation.http_status.is_some_and(|s| s >= 400) {
+                if http_err {
+                    let raw = std::mem::take(&mut self.raw)
+                        .finish(self.observation.raw_headers.to_vec(), None);
                     self.observation.error.raw = Some(std::sync::Arc::new(raw));
+                } else {
+                    self.raw.reset();
                 }
             }
         }
@@ -808,6 +826,7 @@ pub struct Protocol {
     execution: Option<super::wait_budget::Execution>,
     traffic: Option<super::freeze::Ticket>,
     observer: Option<Observer>,
+    last_event_count: u64,
     transfer: crate::usage::model::TransferMetadata,
     delivery: std::sync::Arc<Delivery>,
     last_progress: std::time::Instant,
@@ -855,6 +874,7 @@ impl Protocol {
             execution: None,
             traffic: None,
             observer: None,
+            last_event_count: 0,
             transfer: crate::usage::model::TransferMetadata {
                 sent_at: crate::usage::model::now(),
                 ..Default::default()
@@ -890,9 +910,10 @@ impl Protocol {
         }
     }
     pub(super) fn attach_failure_rules(&mut self, rules: &[super::failure_rules::Rule]) {
-        self.observation.failure_rules = rules.to_vec();
+        let shared: std::sync::Arc<[super::failure_rules::Rule]> = rules.into();
+        self.observation.failure_rules = shared.clone();
         if let Some(observer) = &mut self.observer {
-            observer.sink().observation.failure_rules = rules.to_vec();
+            observer.sink().observation.failure_rules = shared;
         }
     }
     pub(super) fn attach_wait_budget(&mut self, budget: &super::wait_budget::WaitBudget) {
@@ -1088,8 +1109,9 @@ impl Protocol {
         }
     }
     pub fn response_headers(&mut self, headers: &hyper::HeaderMap) {
-        self.observation.limit_headers = super::failure_policy::limit_headers(headers);
-        self.observation.raw_headers = crate::event_raw::headers(headers);
+        self.observation.limit_headers =
+            std::sync::Arc::new(super::failure_policy::limit_headers(headers));
+        self.observation.raw_headers = crate::event_raw::headers(headers).into();
         if let Some(observer) = &mut self.observer {
             observer.sink().observation.limit_headers = self.observation.limit_headers.clone();
             observer.sink().observation.raw_headers = self.observation.raw_headers.clone();
@@ -1387,6 +1409,7 @@ impl Protocol {
     pub fn response(&mut self, status: u16, stream: bool, encoding: &str) {
         self.status = Some(status);
         self.stream = stream;
+        self.last_event_count = 0;
         let mut observer = Observer::new(stream, encoding);
         observer.sink().observation.http_status = Some(status);
         observer.sink().observation.raw_headers = self.observation.raw_headers.clone();
@@ -1399,12 +1422,21 @@ impl Protocol {
     }
     pub fn feed(&mut self, bytes: &[u8]) {
         self.progress(bytes.len());
+        let mut changed = false;
         if let Some(o) = &mut self.observer {
+            let prev_failed = o.failed;
             o.feed(bytes);
-            self.observation = o.snapshot(false);
+            let current_events = o.sink().event_count;
+            if current_events != self.last_event_count || o.failed != prev_failed {
+                self.last_event_count = current_events;
+                self.observation = o.snapshot(false);
+                changed = true;
+            }
         }
-        self.terminal_received |= self.observation.terminal.is_some();
-        self.record_usage();
+        if changed {
+            self.terminal_received |= self.observation.terminal.is_some();
+            self.record_usage();
+        }
     }
     pub fn possible_bare_capacity(&mut self) -> bool {
         let Some(observer) = &mut self.observer else {
@@ -1428,7 +1460,7 @@ impl Protocol {
         if self.observation.fault_sequence != sequence {
             self.observation.error.raw = Some(std::sync::Arc::new(crate::event_raw::Raw::bytes(
                 bytes,
-                self.observation.raw_headers.clone(),
+                self.observation.raw_headers.to_vec(),
                 None,
             )));
         }
@@ -1936,7 +1968,8 @@ impl Observer {
         if self.failed {
             if finish {
                 if let Some(encoded) = self.encoded.take() {
-                    let mut raw = encoded.finish(self.sink().observation.raw_headers.clone(), None);
+                    let mut raw =
+                        encoded.finish(self.sink().observation.raw_headers.to_vec(), None);
                     raw.incomplete = Some("响应解码失败，保存已收到的原始响应".into());
                     result.error.raw = Some(std::sync::Arc::new(raw));
                 }

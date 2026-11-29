@@ -1019,12 +1019,7 @@ async fn plan(
     let continuation = match &hints {
         Ok(hints) if hints.previous_response_id.is_some() => {
             let previous = hints.previous_response_id.as_ref().unwrap();
-            let owner = gateway
-                .request_state()
-                .affinity
-                .get(previous)
-                .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(3600))
-                .cloned();
+            let owner = gateway.remembered_affinity(previous);
             if let Some((owner, previous_model, _)) = owner {
                 if !eligible_ids.contains(&owner) {
                     return Err(Box::new(error(

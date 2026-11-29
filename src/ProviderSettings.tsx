@@ -1,6 +1,6 @@
 import DshModelMapping from "./DshModelMapping";
 import type { GatewayEdit } from "./bridge-contracts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import type { EditRevision } from "./gateway-edit";
 import { confirmAction } from "./confirmation";
@@ -29,8 +29,10 @@ function StandardProviderSettings({
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
 }) {
-  const [limited, setLimited] = useState(provider.allowedModels != null);
-  const [selected, setSelected] = useState(provider.allowedModels ?? []);
+  const [draft, setDraft] = useState<{
+    limited: boolean;
+    selected: string[];
+  } | null>(null);
   const [custom, setCustom] = useState("");
   const [query, setQuery] = useState("");
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
@@ -40,17 +42,30 @@ function StandardProviderSettings({
   const [catalogError, setCatalogError] = useState("");
   const baseline = useRef<EditRevision>(revision);
   const snapshot = (models: string[] | null) => JSON.stringify(models);
-  const [saved, setSaved] = useState(snapshot(provider.allowedModels));
-  const dirty = !!custom || saved !== snapshot(limited ? selected : null);
-  const generation = useRef(0);
-  useEffect(() => {
-    if (!dirty && !saving && !error) {
-      setLimited(runtime.allowedModels != null);
-      setSelected(runtime.allowedModels ?? []);
-      setSaved(snapshot(runtime.allowedModels));
-      baseline.current = revision;
+  const savedBaseRef = useRef(snapshot(provider.allowedModels));
+  if (!draft && !custom && !saving && !error) {
+    savedBaseRef.current = snapshot(runtime.allowedModels);
+    baseline.current = revision;
+  }
+  const limited = draft ? draft.limited : runtime.allowedModels != null;
+  const selected = draft ? draft.selected : (runtime.allowedModels ?? []);
+  const dirty =
+    !!custom || savedBaseRef.current !== snapshot(limited ? selected : null);
+  const applyDraft = (
+    next: { limited: boolean; selected: string[] },
+    nextCustom = custom,
+  ) => {
+    if (
+      !nextCustom &&
+      snapshot(next.limited ? next.selected : null) === savedBaseRef.current
+    ) {
+      setDraft(null);
+    } else {
+      setDraft(next);
     }
-  }, [JSON.stringify(runtime.allowedModels), revision, dirty, saving, error]);
+  };
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const generation = useRef(0);
   useDirtyReport(dirty, onDirtyChange);
   useBusyReport(saving, onBusyChange);
   const load = async (force: boolean) => {
@@ -98,8 +113,13 @@ function StandardProviderSettings({
       setError("请输入完整模型 ID，不支持通配符");
       return;
     }
-    setSelected((old) => [...new Set([...old, ...values])]);
-    setLimited(true);
+    applyDraft(
+      {
+        limited: true,
+        selected: [...new Set([...selected, ...values])],
+      },
+      "",
+    );
     setCustom("");
     setError("");
   };
@@ -130,10 +150,12 @@ function StandardProviderSettings({
           baseline.current,
         )
           .then(() => {
-            setSaved(snapshot(limited ? selected : null));
+            savedBaseRef.current = snapshot(limited ? selected : null);
+            setDraft(null);
             close();
           })
           .catch((e) => {
+            setDraft((prev) => prev ?? { limited, selected });
             baseline.current = null;
             setError(errorOf(e).message);
           })
@@ -146,7 +168,7 @@ function StandardProviderSettings({
           aria-pressed={!limited}
           className={!limited ? "active" : ""}
           disabled={saving}
-          onClick={() => setLimited(false)}
+          onClick={() => applyDraft({ limited: false, selected })}
         >
           不限模型
         </button>
@@ -155,7 +177,7 @@ function StandardProviderSettings({
           aria-pressed={limited}
           className={limited ? "active" : ""}
           disabled={saving}
-          onClick={() => setLimited(true)}
+          onClick={() => applyDraft({ limited: true, selected })}
         >
           白名单
         </button>
@@ -224,14 +246,14 @@ function StandardProviderSettings({
             <input
               type="checkbox"
               disabled={saving}
-              checked={selected.includes(model)}
+              checked={selectedSet.has(model)}
               onChange={(e) => {
-                setLimited(true);
-                setSelected(
-                  e.target.checked
+                applyDraft({
+                  limited: true,
+                  selected: e.target.checked
                     ? [...selected, model]
                     : selected.filter((v) => v !== model),
-                );
+                });
               }}
             />
             <span title={model}>{model}</span>
@@ -244,7 +266,20 @@ function StandardProviderSettings({
           rows={2}
           value={custom}
           disabled={saving}
-          onChange={(e) => setCustom(e.target.value)}
+          onChange={(e) => {
+            const nextCustom = e.target.value;
+            setCustom(nextCustom);
+            if (nextCustom && !draft) {
+              setDraft({ limited, selected });
+            } else if (
+              !nextCustom &&
+              draft &&
+              snapshot(draft.limited ? draft.selected : null) ===
+                savedBaseRef.current
+            ) {
+              setDraft(null);
+            }
+          }}
         />
       </label>
       <button

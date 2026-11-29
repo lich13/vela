@@ -462,6 +462,19 @@ export default function EventLog({
       items: { id: string; name: string }[],
     ) =>
       setProviders((old) => {
+        let existingCount = 0;
+        for (const key of Object.keys(old)) {
+          if (old[key].clientId === clientId) existingCount++;
+        }
+        if (
+          existingCount === items.length &&
+          items.every((p) => {
+            const cur = old[clientId + ":" + p.id];
+            return cur?.clientId === clientId && cur.name === displayName(p.name, p.id);
+          })
+        ) {
+          return old;
+        }
         const next = { ...old };
         for (const key of Object.keys(next))
           if (next[key].clientId === clientId) delete next[key];
@@ -528,17 +541,15 @@ export default function EventLog({
         "供应商 " + r.providerId.slice(0, 8)
       : "系统";
 
-  const providerOptions = Object.entries(providers)
-    .filter(
-      ([, provider]) =>
-        !filters.clientId || provider.clientId === filters.clientId,
-    )
-    .reduce<{ id: string; name: string }[]>((items, [key, provider]) => {
-      const id = key.split(":").slice(1).join(":");
-      if (!items.some((item) => item.id === id))
-        items.push({ id, name: provider.name });
-      return items;
-    }, []);
+  const providerOptions = (() => {
+    const map = new Map<string, string>();
+    for (const [key, provider] of Object.entries(providers)) {
+      if (filters.clientId && provider.clientId !== filters.clientId) continue;
+      const id = key.slice(key.indexOf(":") + 1);
+      if (!map.has(id)) map.set(id, provider.name);
+    }
+    return Array.from(map, ([id, name]) => ({ id, name }));
+  })();
 
   const knownProviderIds = new Set(
     providerOptions.map((provider) => provider.id),

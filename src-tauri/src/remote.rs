@@ -280,6 +280,17 @@ impl Link {
             Waiting::Open(waiting) => waiting.insert(id, answer),
             Waiting::Closed(error) => return Err(error.clone()),
         };
+        struct WaitGuard<'a>(&'a Mutex<Waiting>, u64, bool);
+        impl Drop for WaitGuard<'_> {
+            fn drop(&mut self) {
+                if !self.2 {
+                    if let Waiting::Open(waiting) = &mut *self.0.lock() {
+                        waiting.remove(&self.1);
+                    }
+                }
+            }
+        }
+        let mut guard = WaitGuard(&self.waiting, id, false);
         // The writer task only stops with the link, which answers `answered`.
         let _ = self.requests.send(wire::Request {
             id,
@@ -288,12 +299,15 @@ impl Link {
             internal,
         });
         match tokio::time::timeout(limit, answered).await {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => Err(self.lost("")),
+            Ok(Ok(answer)) => {
+                guard.2 = true;
+                answer
+            }
+            Ok(Err(_)) => {
+                guard.2 = true;
+                Err(self.lost(""))
+            }
             Err(_) => {
-                if let Waiting::Open(waiting) = &mut *self.waiting.lock() {
-                    waiting.remove(&id);
-                }
                 let waited = format!("{} 在 {} 秒内没有应答", self.alias, limit.as_secs());
                 Err(failure(&if self.online.load(Ordering::SeqCst) {
                     // The request was sent and may still be carried out.

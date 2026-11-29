@@ -353,6 +353,7 @@ impl Runtime {
             let mut freeze_events = freeze.subscribe();
             let sink = self.sink.clone();
             tokio::spawn(async move {
+                let mut was_frozen = false;
                 loop {
                     let next = freeze.next_resume();
                     tokio::select! {
@@ -365,7 +366,11 @@ impl Runtime {
                         } => {},
                     }
                     freeze.resume_due(usage::model::now());
-                    sink.emit(Event::Freeze(&freeze.view()));
+                    let has_frozen = freeze.has_frozen();
+                    if sink.attentive() || has_frozen || was_frozen {
+                        sink.emit(Event::Freeze(&freeze.view()));
+                    }
+                    was_frozen = has_frozen;
                 }
             });
         }
@@ -519,7 +524,8 @@ impl Runtime {
                 let paths = runtime.antigravity_paths();
                 let mut stamp = agy_auth_stamp.take();
                 let polled = tokio::task::spawn_blocking(move || {
-                    let result = antigravity::auth::poll_state(&paths, &mut stamp);
+                    let result =
+                        antigravity::auth::poll_state_attentive(&paths, &mut stamp, attentive);
                     (stamp, result)
                 })
                 .await;

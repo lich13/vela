@@ -14,15 +14,19 @@ impl Service {
             .collect();
         let concurrency = context.request.concurrency;
         let permits = Arc::new(Semaphore::new(concurrency));
+        let client = target(context)?
+            .client()
+            .map_err(|_| failure("模型测试连接初始化失败"))?;
         let mut running = FuturesUnordered::new();
         for index in pending {
             let permits = permits.clone();
+            let client = client.clone();
             running.push(async move {
                 let _permit = permits
                     .acquire_owned()
                     .await
                     .map_err(|_| failure("测试已停止"))?;
-                self.fingerprint_group(id, context, index).await?;
+                self.fingerprint_group(id, context, index, &client).await?;
                 Ok::<_, AppError>(index)
             });
         }
@@ -79,7 +83,7 @@ impl Service {
                     json!(context.engine == Engine::LmDetector && context.sample_count == 1);
             }
             self.progress_checked(id, |job, _| {
-                job.report = (!report.is_null()).then_some(report);
+                job.report = (!report.is_null()).then(|| report.into());
             })?;
         }
         if context.request.tokenizer && self.detail(id)?.job.tokenizer_result.is_none() {
@@ -93,7 +97,7 @@ impl Service {
         if detail
             .job
             .report
-            .as_ref()
+            .as_deref()
             .is_some_and(downgrade::valid_report)
         {
             Ok(())
@@ -101,7 +105,13 @@ impl Service {
             Err(failure("没有足够的有效指纹样本，请查看逐组诊断"))
         }
     }
-    async fn fingerprint_group(&self, id: &str, context: &Context, index: usize) -> Result<()> {
+    async fn fingerprint_group(
+        &self,
+        id: &str,
+        context: &Context,
+        index: usize,
+        client: &reqwest::Client,
+    ) -> Result<()> {
         let (expected, prompt) = &context.challenges[index];
         let target = target(context)?;
         let body = if context.engine == Engine::LmDetector {
@@ -111,9 +121,6 @@ impl Service {
         } else {
             target.payload(prompt)
         };
-        let client = target
-            .client()
-            .map_err(|_| failure("模型测试连接初始化失败"))?;
         for attempt in 0..3 {
             if let Some(expected_rev) = context.detection_revision.as_deref() {
                 let queued = self
@@ -182,7 +189,7 @@ impl Service {
                     } else {
                         0
                     },
-                    &client,
+                    client,
                     Some(callback),
                     &mut diagnostics,
                     false,
@@ -201,7 +208,7 @@ impl Service {
                         group.elapsed_ms = elapsed;
                         group.returned_model = returned.clone();
                         group.diagnostics = diagnostics;
-                        group.report = (!report.is_null()).then_some(report);
+                        group.report = (!report.is_null()).then(|| report.into());
                         group.retryable = !valid;
                         group.uncertain = false;
                         group.error = (!valid).then(|| {

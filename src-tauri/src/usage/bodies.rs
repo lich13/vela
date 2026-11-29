@@ -144,26 +144,49 @@ pub(super) fn encode(connection: &Connection, value: &impl Serialize) -> Result<
     pack(connection, &value)
 }
 
+pub(super) fn detach_price_basis(connection: &Connection, price: &mut Value) -> Result<()> {
+    let Some(basis) = price.get("basis").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let body = serde_json::to_string(basis).map_err(|_| failure("价格快照无效"))?;
+    let hash = storage::digest(body.as_bytes());
+    connection
+        .prepare_cached("INSERT OR IGNORE INTO price_bases(hash,body) VALUES(?1,?2)")
+        .and_then(|mut stmt| stmt.execute(params![hash, body]))
+        .map_err(|_| failure("价格快照保存失败"))?;
+    let object = price
+        .as_object_mut()
+        .ok_or_else(|| failure("价格快照无效"))?;
+    object.remove("basis");
+    object.insert("basisRef".into(), Value::String(hash));
+    Ok(())
+}
+
+pub(super) fn attach_price_basis(connection: &Connection, price: &mut Value) -> Result<()> {
+    let Some(reference) = price.get("basisRef") else {
+        return Ok(());
+    };
+    let reference = reference
+        .as_str()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| failure("价格快照引用无效，记录已保留"))?;
+    let basis: String = connection
+        .prepare_cached("SELECT body FROM price_bases WHERE hash=?1")
+        .and_then(|mut statement| statement.query_row([reference], |row| row.get(0)))
+        .map_err(|_| failure("价格快照缺失，记录已保留"))?;
+    let basis = serde_json::from_str(&basis).map_err(|_| failure("价格快照无效"))?;
+    let object = price
+        .as_object_mut()
+        .ok_or_else(|| failure("价格快照无效"))?;
+    object.remove("basisRef");
+    object.insert("basis".into(), basis);
+    Ok(())
+}
+
 /// Keeps each price basis once; the price refers to it by its hash. A value
 /// already holding references is left as it is.
 pub(super) fn detach_bases(connection: &Connection, value: &mut Value) -> Result<()> {
-    prices(value, &mut |price| {
-        let Some(basis) = price.get("basis").filter(|v| !v.is_null()) else {
-            return Ok(());
-        };
-        let body = serde_json::to_string(basis).map_err(|_| failure("价格快照无效"))?;
-        let hash = storage::digest(body.as_bytes());
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO price_bases(hash,body) VALUES(?1,?2)",
-                params![hash, body],
-            )
-            .map_err(|_| failure("价格快照保存失败"))?;
-        let object = price.as_object_mut().expect("price object checked");
-        object.remove("basis");
-        object.insert("basisRef".into(), Value::String(hash));
-        Ok(())
-    })
+    prices(value, &mut |price| detach_price_basis(connection, price))
 }
 
 /// Deletes the archived payload of a stored daily body that is going away.
@@ -181,22 +204,7 @@ pub(super) fn retire(connection: &Connection, body: &str) -> Result<()> {
 pub(super) fn decode<T: DeserializeOwned>(connection: &Connection, body: &str) -> Result<T> {
     let mut value = unpack(connection, body)?;
     prices(&mut value, &mut |price| {
-        let Some(reference) = price.get("basisRef") else {
-            return Ok(());
-        };
-        let reference = reference
-            .as_str()
-            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or_else(|| failure("价格快照引用无效，记录已保留"))?;
-        let basis: String = connection
-            .prepare_cached("SELECT body FROM price_bases WHERE hash=?1")
-            .and_then(|mut statement| statement.query_row([reference], |row| row.get(0)))
-            .map_err(|_| failure("价格快照缺失，记录已保留"))?;
-        let basis = serde_json::from_str(&basis).map_err(|_| failure("价格快照无效"))?;
-        let object = price.as_object_mut().expect("price object checked");
-        object.remove("basisRef");
-        object.insert("basis".into(), basis);
-        Ok(())
+        attach_price_basis(connection, price)
     })?;
     serde_json::from_value(value).map_err(|_| failure("用量记录无效"))
 }
@@ -236,6 +244,35 @@ pub(super) fn prune_orphan_price_bases(connection: &Connection) -> Result<()> {
             }
             Ok(())
         });
+    }
+    {
+        let mut stmt = connection
+            .prepare(
+                "SELECT value FROM v12_dictionary WHERE id IN (
+                    SELECT shape FROM v12_attempt_rows
+                    UNION SELECT shape FROM v12_session_rows
+                    UNION SELECT shape FROM v12_original WHERE shape IS NOT NULL
+                )",
+            )
+            .map_err(|_| failure("价格快照读取失败"))?;
+        let mut rows = stmt.query([]).map_err(|_| failure("价格快照读取失败"))?;
+        while let Some(row) = rows.next().map_err(|_| failure("价格快照读取失败"))? {
+            let Ok(Ok(bytes)) = row.get_ref(0).map(|v| v.as_blob()) else {
+                return Ok(());
+            };
+            let Some(mut shape) = super::storage_v12::shared_value(bytes) else {
+                return Ok(());
+            };
+            if let Some(hash) = shape.pointer("/price/basisRef").and_then(Value::as_str) {
+                referenced.insert(hash.to_owned());
+            }
+            let _ = prices(&mut shape, &mut |price| {
+                if let Some(hash) = price.get("basisRef").and_then(Value::as_str) {
+                    referenced.insert(hash.to_owned());
+                }
+                Ok(())
+            });
+        }
     }
     let hashes = {
         let mut stmt = connection

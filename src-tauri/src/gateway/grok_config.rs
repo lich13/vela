@@ -715,6 +715,7 @@ fn append(table: &mut Table, last: &mut isize) {
 /// only copies the connection again, as after the gateway stops.
 pub(super) fn catalog(text: &str, models: Option<&[CatalogModel]>) -> Result<String> {
     let mut doc = parse(text)?;
+    let orig = doc.clone();
     let offered: Vec<String> = doc
         .get("model")
         .and_then(Item::as_table_like)
@@ -800,9 +801,62 @@ pub(super) fn catalog(text: &str, models: Option<&[CatalogModel]>) -> Result<Str
             }
         }
     }
-    let output = doc.to_string();
-    let same = toml_doc_json(text).ok() == toml_doc_json(&output).ok();
-    Ok(if same { text.to_owned() } else { output })
+    if toml_item_eq(orig.as_item(), doc.as_item()) {
+        Ok(text.to_owned())
+    } else {
+        Ok(doc.to_string())
+    }
+}
+
+fn toml_scalar_eq(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
+    use toml_edit::Value as V;
+    match (a, b) {
+        (V::String(x), V::String(y)) => x.value() == y.value(),
+        (V::Integer(x), V::Integer(y)) => x.value() == y.value(),
+        (V::Float(x), V::Float(y)) => x.value().to_bits() == y.value().to_bits(),
+        (V::Boolean(x), V::Boolean(y)) => x.value() == y.value(),
+        (V::Datetime(x), V::Datetime(y)) => x.value() == y.value(),
+        (V::Array(x), V::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| toml_scalar_eq(u, v))
+        }
+        (V::InlineTable(x), V::InlineTable(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, u)| y.get(k).is_some_and(|v| toml_scalar_eq(u, v)))
+        }
+        _ => false,
+    }
+}
+
+fn toml_table_eq(a: &toml_edit::Table, b: &toml_edit::Table) -> bool {
+    let count_non_none = |t: &toml_edit::Table| t.iter().filter(|(_, v)| !v.is_none()).count();
+    count_non_none(a) == count_non_none(b)
+        && a.iter()
+            .filter(|(_, v)| !v.is_none())
+            .all(|(k, u)| b.get(k).is_some_and(|v| toml_item_eq(u, v)))
+}
+
+fn toml_item_eq(a: &toml_edit::Item, b: &toml_edit::Item) -> bool {
+    use toml_edit::Item as I;
+    match (a, b) {
+        (I::None, I::None) => true,
+        (I::Value(x), I::Value(y)) => toml_scalar_eq(x, y),
+        (I::Table(x), I::Table(y)) => toml_table_eq(x, y),
+        (I::Value(toml_edit::Value::InlineTable(x)), I::Table(y))
+        | (I::Table(y), I::Value(toml_edit::Value::InlineTable(x))) => {
+            let count_non_none = y.iter().filter(|(_, v)| !v.is_none()).count();
+            x.len() == count_non_none
+                && x.iter().all(|(k, u)| {
+                    y.get(k)
+                        .and_then(I::as_value)
+                        .is_some_and(|v| toml_scalar_eq(u, v))
+                })
+        }
+        (I::ArrayOfTables(x), I::ArrayOfTables(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| toml_table_eq(u, v))
+        }
+        _ => false,
+    }
 }
 
 /// Returns whether the file was rewritten.

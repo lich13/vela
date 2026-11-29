@@ -8,13 +8,17 @@ import {
 import { gatewayPreview } from "./gateway-preview";
 import { instanceCommands, instancePreview } from "./instance-preview";
 import { providerTestingPreview } from "./provider-testing-preview";
-import type { ViewState, ConfigDocument, LoginState } from "./types";
+import {
+  GATEWAY_CLIENTS,
+  type ViewState,
+  type ConfigDocument,
+  type LoginState,
+} from "./types";
 import { densePreview } from "./preview-fixtures";
 const previewParams = new URLSearchParams(location.search);
 const previewTheme = previewParams.get("theme");
 const freezePreview = previewParams.get("freeze");
-const freezeScopes = ["codex", "claude", "agy", "grok", "dsh"].map(
-  (clientId, i) => ({
+const freezeScopes = GATEWAY_CLIENTS.map((clientId, i) => ({
     clientId,
     frozen:
       freezePreview === "frozen" ||
@@ -216,7 +220,7 @@ let quick = {
   visible: true,
   hiddenClients:
     previewParams.get("hiddenClients") === "all"
-      ? ["codex", "claude", "agy", "grok", "dsh"]
+      ? [...GATEWAY_CLIENTS]
       : [],
 };
 const importPreview = previewParams.get("importPreview");

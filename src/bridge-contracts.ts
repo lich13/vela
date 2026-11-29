@@ -129,7 +129,7 @@ export type DetectionPlatform = {
 };
 export type ProviderTestKind = "connection" | "fingerprint";
 export type ProviderAction = "settings" | "testing" | "edit";
-export type ProviderTestRequest = {
+type ProviderTestRequest = {
   clientId: ClientId;
   providerId: string;
   expectedRevision: string;
@@ -264,7 +264,7 @@ type ProviderDegradation = {
   queueRemoved: boolean;
   error: string | null;
 };
-export type FingerprintBankState = {
+type FingerprintBankState = {
   version?: Record<string, unknown>;
   source?: string;
   models: { id: string; name: string }[];
@@ -372,7 +372,7 @@ export type GatewayDirectoryClient = {
   providers: { id: string; name: string }[];
   entryKeys: { id: string; name: string }[];
 };
-export type GatewayDirectory = Record<ClientId, GatewayDirectoryClient>;
+type GatewayDirectory = Record<ClientId, GatewayDirectoryClient>;
 export type GatewayModels = {
   clientId: ClientId;
   passthrough: boolean;
@@ -981,7 +981,10 @@ export type SharedCommands = {
   calculate_usage_cost: Call<{ input: CostCalculatorInput }, CostCalculation>;
   get_usage_calculator_models: Call<{ client: string }, CalculatorModel[]>;
   /** Model IDs Claude clients asked the gateway for over the last 7 days. */
-  get_claude_requested_models: Call<None, { model: string; count: number }[]>;
+  get_claude_requested_models: Call<
+    None,
+    { model: string; count: number; family?: string | null }[]
+  >;
   get_usage_calculator_totals: Call<{ filter: UsageFilter }, Totals>;
   search_pricing: Call<
     { query: string; offset: number; limit: number },
@@ -1253,7 +1256,7 @@ export const sharedEvents = names<SharedEvents>()([
   "antigravity-quota",
   "app-event",
 ]);
-export const desktopEvents = names<DesktopEvents>()([
+const desktopEvents = names<DesktopEvents>()([
   "instance-state",
   "login-state",
   "clamshell-state",
@@ -1269,6 +1272,7 @@ export const desktopEvents = names<DesktopEvents>()([
   "main-close-requested",
   "navigate",
 ]);
+void desktopEvents;
 export type EventMap = SharedEvents & DesktopEvents;
 /** How the desktop app forwards a shared event of a remote instance. */
 export type RemoteEvent = { instance: string; event: string; payload: unknown };

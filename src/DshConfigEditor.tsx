@@ -6,7 +6,9 @@ import { useDirtyReport } from "./draft-report";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
 import ClientSelection from "./ClientSelection";
 import { configClients, dshFields } from "./config-fields";
-import ConfigTreeSettings from "./ConfigTreeSettings";
+import ConfigTreeSettings, {
+  type ConfigTreeControl,
+} from "./ConfigTreeSettings";
 import { errorOf, type ConfigClientId } from "./types";
 import { confirmAction } from "./confirmation";
 import Modal from "./Modal";
@@ -54,7 +56,9 @@ export default function DshConfigEditor({
     [],
   );
   const Surface = useCodeMirrorSurface(true, handleEditorLoadError);
-  const dirty = !!doc && !doc.readOnly && text !== doc.text;
+  const treeControlRef = useRef<ConfigTreeControl | null>(null);
+  const [treePending, setTreePending] = useState(false);
+  const dirty = !!doc && !doc.readOnly && (treePending || text !== doc.text);
   const [visual, setVisual] = useState(true);
   // The YAML files have a visual form; `.env` and the credentials file do not.
   const yaml =
@@ -75,6 +79,13 @@ export default function DshConfigEditor({
     };
   }, [doc, yaml]);
   async function switchMode(next: boolean) {
+    if (!next && treeControlRef.current) {
+      try {
+        await treeControlRef.current.flush();
+      } catch {
+        return;
+      }
+    }
     if (next)
       try {
         await command("read_config_tree", { format: "yaml", text });
@@ -135,6 +146,7 @@ export default function DshConfigEditor({
       !(await confirmAction("切换文件或 profile 会丢弃未保存的修改。"))
     )
       return;
+    treeControlRef.current?.discard();
     setDoc(null);
     setText("");
     setPrevious(null);
@@ -144,11 +156,22 @@ export default function DshConfigEditor({
   }
   async function save(restore = false) {
     if (!doc || busy || loading || doc.readOnly) return;
+    let currentText = text;
+    if (!restore && treeControlRef.current) {
+      try {
+        currentText = await treeControlRef.current.flush();
+      } catch {
+        return;
+      }
+    }
     if (
       restore &&
       !(await confirmAction("恢复上一版会替换当前文件和未保存草稿，是否继续？"))
     )
       return;
+    if (restore) {
+      treeControlRef.current?.discard();
+    }
     setBusy(true);
     setError("");
     try {
@@ -159,7 +182,7 @@ export default function DshConfigEditor({
       };
       const next = restore
         ? await command("restore_dsh_file", args)
-        : await command("save_dsh_file", { ...args, text });
+        : await command("save_dsh_file", { ...args, text: currentText });
       setDoc(next);
       setChoices(next);
       setText(next.text);
@@ -173,6 +196,7 @@ export default function DshConfigEditor({
   }
   async function reload() {
     if (dirty && !(await confirmAction("重新读取会丢弃未保存草稿。"))) return;
+    treeControlRef.current?.discard();
     setBusy(true);
     setError("");
     try {
@@ -319,6 +343,8 @@ export default function DshConfigEditor({
             text={text}
             onChange={setText}
             fields={key === "settings" ? {} : dshFields}
+            controlRef={treeControlRef}
+            onPendingChange={setTreePending}
           />
         ) : Surface ? (
           <Surface

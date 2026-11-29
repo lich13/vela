@@ -1,6 +1,9 @@
 import {
   memo,
+  useEffect,
+  useId,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent,
@@ -16,7 +19,7 @@ import {
   type CurveProvider,
   type UsageCurves,
 } from "./usage-types";
-import "./usage-curves.css";
+import "./styles/usage-curves.css";
 
 /**
  * The kinds of failure in the order they are stacked. Their colours were
@@ -499,7 +502,23 @@ const Stage = memo(function Stage({
   failuresSince: number;
   table: boolean;
 }) {
+  const uid = useId();
+  const rateMaskId = `${uid}-sure-rate`;
+  const timeMaskId = `${uid}-sure-time`;
+  const washId = `${uid}-wash`;
   const [active, setActive] = useState<number | null>(null);
+  const rectCache = useRef<{
+    el: EventTarget | null;
+    left: number;
+    width: number;
+  }>({ el: null, left: 0, width: 0 });
+  useEffect(() => {
+    const invalidate = () => {
+      rectCache.current.el = null;
+    };
+    window.addEventListener("resize", invalidate);
+    return () => window.removeEventListener("resize", invalidate);
+  }, []);
   const drawn = useMemo(
     () => draw(curves, points, summedUntil, failuresSince),
     [curves, points, summedUntil, failuresSince],
@@ -553,14 +572,35 @@ const Stage = memo(function Stage({
       </div>
     );
   const shown = active == null ? null : (points[active] ?? null);
-  const move = (event: PointerEvent<HTMLDivElement>) => {
+  const captureRect = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
-    if (!box.width || !points.length) return;
-    const at = (event.clientX - box.left) / box.width;
-    let nearest = 0;
-    points.forEach((p, i) => {
-      if (Math.abs(p.x - at) < Math.abs(points[nearest].x - at)) nearest = i;
-    });
+    rectCache.current = {
+      el: event.currentTarget,
+      left: box.left,
+      width: box.width,
+    };
+  };
+  const move = (event: PointerEvent<HTMLDivElement>) => {
+    if (
+      rectCache.current.el !== event.currentTarget ||
+      !rectCache.current.width
+    ) {
+      captureRect(event);
+    }
+    const { left, width } = rectCache.current;
+    if (!width || !points.length) return;
+    const at = (event.clientX - left) / width;
+    let lo = 0,
+      hi = points.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (points[mid].x < at) lo = mid + 1;
+      else hi = mid;
+    }
+    const nearest =
+      lo > 0 && Math.abs(points[lo - 1].x - at) <= Math.abs(points[lo].x - at)
+        ? lo - 1
+        : lo;
     // Only the buckets in which something ended are drawn. Over the time
     // between them the nearest is not what is pointed at: nothing is read.
     setActive(Math.abs(points[nearest].x - at) > drawn.near ? null : nearest);
@@ -588,10 +628,10 @@ const Stage = memo(function Stage({
     <i className="curve-cross" style={{ left: left(shown.x) }} />
   );
   const rateSure = drawn.rateStops.some(thinRate)
-    ? "url(#curve-sure-rate)"
+    ? `url(#${rateMaskId})`
     : undefined;
   const timeSure = drawn.timeStops.some(thinTime)
-    ? "url(#curve-sure-time)"
+    ? `url(#${timeMaskId})`
     : undefined;
   const scale = (top: number, label: (value: number) => string) =>
     [1, 0.5, 0].map((share) => (
@@ -617,7 +657,10 @@ const Stage = memo(function Stage({
       aria-label="逐格读数，按左右方向键移动"
       onKeyDown={keys}
       onBlur={() => setActive(null)}
-      onPointerLeave={() => setActive(null)}
+      onPointerLeave={() => {
+        rectCache.current.el = null;
+        setActive(null);
+      }}
     >
       <div className="curve-caption">
         <h3>错误率</h3>
@@ -626,12 +669,17 @@ const Stage = memo(function Stage({
           合计
         </span>
       </div>
-      <div className="curve-plot" data-plot="rate" onPointerMove={move}>
+      <div
+        className="curve-plot"
+        data-plot="rate"
+        onPointerEnter={captureRect}
+        onPointerMove={move}
+      >
         {scale(drawn.rateTop, percent)}
         <svg className="curve-ink" {...ink}>
           {rateSure && (
             <Sure
-              id="curve-sure-rate"
+              id={rateMaskId}
               points={drawn.rateStops}
               weak={thinRate}
             />
@@ -689,7 +737,12 @@ const Stage = memo(function Stage({
           />
         )}
       </div>
-      <div className="curve-plot" data-plot="volume" onPointerMove={move}>
+      <div
+        className="curve-plot"
+        data-plot="volume"
+        onPointerEnter={captureRect}
+        onPointerMove={move}
+      >
         <span className="curve-tick-y" style={{ top: "50%" }}>
           请求量
         </span>
@@ -716,12 +769,17 @@ const Stage = memo(function Stage({
           P90
         </span>
       </div>
-      <div className="curve-plot" data-plot="time" onPointerMove={move}>
+      <div
+        className="curve-plot"
+        data-plot="time"
+        onPointerEnter={captureRect}
+        onPointerMove={move}
+      >
         {scale(drawn.timeTop, seconds)}
         <svg className="curve-ink" {...ink}>
           <defs>
             <linearGradient
-              id="curve-wash"
+              id={washId}
               gradientUnits="userSpaceOnUse"
               x1="0"
               y1="0"
@@ -734,7 +792,7 @@ const Stage = memo(function Stage({
           </defs>
           {timeSure && (
             <Sure
-              id="curve-sure-time"
+              id={timeMaskId}
               points={drawn.timeStops}
               weak={thinTime}
             />
@@ -743,7 +801,7 @@ const Stage = memo(function Stage({
           <g mask={timeSure}>
             <path
               className="curve-wash"
-              fill="url(#curve-wash)"
+              fill={`url(#${washId})`}
               d={drawn.wash}
             />
             <path className="curve-reach" d={drawn.reach} />
@@ -911,6 +969,17 @@ export default function UsageCurvesPanel({
     () => (curves && chosen ? pointsOf(chosen, curves) : []),
     [curves, chosen],
   );
+  // One scale for every row, so that the rows compare.
+  const sparkTop = useMemo(
+    () =>
+      series
+        ? Math.max(
+            0.02,
+            ...series.flatMap((row) => row.trend.map((share) => share ?? 0)),
+          )
+        : 0.02,
+    [series],
+  );
   if (!curves || !series)
     return unread ? (
       <div className="usage-empty" role="alert">
@@ -935,14 +1004,13 @@ export default function UsageCurvesPanel({
       : label(row);
   // A host is found by the name of any provider it stands for.
   const wanted = find.trim().toLowerCase();
-  const listed = series.filter((row) =>
-    [label(row), hint(row)].some((text) => text.toLowerCase().includes(wanted)),
-  );
-  // One scale for every row, so that the rows compare.
-  const sparkTop = Math.max(
-    0.02,
-    ...series.flatMap((row) => row.trend.map((share) => share ?? 0)),
-  );
+  const listed = !wanted
+    ? series
+    : series.filter((row) =>
+        [label(row), hint(row)].some((text) =>
+          text.toLowerCase().includes(wanted),
+        ),
+      );
   const failed = chosen ? failedOf(chosen.failures) : 0;
   const attempts = chosen ? chosen.ok + failed : 0;
   const daily = curves.step >= day;

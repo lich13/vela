@@ -1129,10 +1129,20 @@ it("opens the model mapping tab for DSH model rules on request", async () => {
 });
 
 it("asks where a copy goes once there is another instance, and names only the provider", async () => {
-  const { instanceState, setInstanceState } = await import("./instance");
-  const before = instanceState();
+  const { setInstanceState } = await import("./instance");
+  const local = {
+    revision: "",
+    active: "local",
+    machines: [],
+    connection: {
+      status: "local" as const,
+      version: null,
+      error: null,
+      unsupported: [],
+    },
+  };
   setInstanceState({
-    ...before,
+    ...local,
     machines: [
       {
         id: "m1",
@@ -1176,7 +1186,7 @@ it("asks where a copy goes once there is another instance, and names only the pr
       expectedRevision: state.revision,
     });
   } finally {
-    setInstanceState(before);
+    setInstanceState(local);
   }
 });
 

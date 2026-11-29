@@ -3,16 +3,17 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { gatewayDemo } from "./gateway-preview";
 import type {
-  FingerprintBankState,
+  CommandParams,
   ProviderTestingState,
   ProviderTestJob,
-  ProviderTestRequest,
   ProviderTestModels,
   ProviderTestError,
 } from "./bridge-contracts";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import ProviderTesting from "./ProviderTesting";
+type FingerprintBankState = ProviderTestingState["banks"]["modelTrace"];
+type ProviderTestRequest = CommandParams<"provider_test_start">[0]["request"];
 let gateway: typeof gatewayDemo;
 let states: Record<string, ProviderTestingState>;
 let catalogs: Record<string, ProviderTestModels>;

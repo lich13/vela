@@ -128,9 +128,11 @@ fn nearest(delta: i64, values: &[i64]) -> i64 {
         .unwrap_or(delta)
 }
 impl Bank {
-    pub fn from_value(value: Value) -> Result<Self> {
-        let raw: RawBank =
-            serde_json::from_value(value).map_err(|_| failure("分词器库格式无效"))?;
+    pub fn from_json_str(text: &str) -> Result<Self> {
+        let raw: RawBank = serde_json::from_str(text).map_err(|_| failure("分词器库格式无效"))?;
+        Self::from_raw(raw)
+    }
+    fn from_raw(raw: RawBank) -> Result<Self> {
         if raw.schema != "tokenizer-bank-v1"
             || !(1..=256).contains(&raw.probes.len())
             || !(2..=256).contains(&raw.classes.len())
@@ -497,6 +499,10 @@ impl Service {
             .as_ref()
             .ok_or_else(|| failure("分词器库不可用"))?
             .clone();
+        let tokenizer = resource
+            .tokenizer
+            .as_ref()
+            .ok_or_else(|| failure("分词器库不可用"))?;
         let target = fingerprint::target(context)?;
         let client = target
             .client()
@@ -512,13 +518,13 @@ impl Service {
                 .verify_test_version(&context.target.provider_id, &context.target.version)?;
             self.gateway(context.target.client_id)
                 .test_endpoint(&context.target.provider_id, Some(&context.target.base_url))?;
-            let probe = next.map(|j| resource.tokenizer.raw.probes[j].id.clone());
+            let probe = next.map(|j| tokenizer.raw.probes[j].id.clone());
             steps.push(json!({"probe":probe,"state":"requesting"}));
             self.progress_checked(id, |job, _| {
                 job.tokenizer_result = Some(json!({"status":"running","steps":steps}))
             })?;
             let mut body = target
-                .lm_payload(&resource.tokenizer.prompt(next))
+                .lm_payload(&tokenizer.prompt(next))
                 .map_err(|_| failure("分词器请求构造失败"))?;
             if target.protocol == "messages" {
                 body["max_tokens"] = 16.into();
@@ -542,7 +548,7 @@ impl Service {
                     |e| fingerprint::error_message(e.code).into(),
                 );
                 *steps.last_mut().unwrap() = json!({"probe":probe,"state":"failed","error":error});
-                self.progress_checked(id,|job,_|job.tokenizer_result=Some(json!({"status":"failed","steps":steps,"error":error,"verdict":posterior.as_ref().filter(|p:&&Posterior|p.answered>0).map(|p|resource.tokenizer.verdict(p,&target.model))})))?;
+                self.progress_checked(id,|job,_|job.tokenizer_result=Some(json!({"status":"failed","steps":steps,"error":error,"verdict":posterior.as_ref().filter(|p:&&Posterior|p.answered>0).map(|p|tokenizer.verdict(p,&target.model))})))?;
                 return Ok(());
             };
             *steps.last_mut().unwrap() = json!({"probe":probe,"state":"done","tokens":tokens,"responseModel":result.ok().and_then(|r|r.1)});
@@ -557,7 +563,7 @@ impl Service {
             let observations = rows.clone();
             let seen = asked.clone();
             let (p, chosen) = tokio::task::spawn_blocking(move || {
-                let bank = &resource2.tokenizer;
+                let bank = resource2.tokenizer.as_ref().expect("tokenizer loaded");
                 let p = bank.posterior(&observations);
                 let chosen = p
                     .as_ref()
@@ -579,7 +585,7 @@ impl Service {
         let verdict = posterior
             .as_ref()
             .filter(|p| p.answered > 0)
-            .map(|p| resource.tokenizer.verdict(p, &target.model));
+            .map(|p| tokenizer.verdict(p, &target.model));
         let baseline: Vec<_> = rows
             .iter()
             .filter(|r| r.probe.is_none())
@@ -597,7 +603,7 @@ mod tests {
     fn serial_planning_and_posteriors_match_fixed_upstream() {
         let (_dir, service) = super::super::tests::fixture();
         let resource = service.lm_resource().unwrap();
-        let bank = &resource.tokenizer;
+        let bank = resource.tokenizer.as_ref().unwrap();
         let fixture: Value = serde_json::from_str(include_str!("fixtures/tokenizer.json")).unwrap();
         for case in fixture["cases"].as_array().unwrap() {
             for round in case["rounds"].as_array().unwrap() {

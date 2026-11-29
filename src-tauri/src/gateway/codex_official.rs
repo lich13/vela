@@ -18,12 +18,16 @@ fn failure(message: &str) -> AppError {
 pub(super) fn path(data: &Path) -> PathBuf {
     data.join("codex-models.json")
 }
+fn read_verified(data: &Path) -> Option<(Vec<u8>, usize)> {
+    let bytes = storage::read_bounded(&path(data), LIMIT as u64)
+        .ok()
+        .flatten()?;
+    let len = super::catalog::codex_models(&bytes)?.len();
+    Some((bytes, len))
+}
 /// The catalog downloaded last, exactly as OpenAI published it.
 pub(super) fn cached(data: &Path) -> Option<Vec<u8>> {
-    storage::read_bounded(&path(data), LIMIT as u64)
-        .ok()
-        .flatten()
-        .filter(|bytes| super::catalog::codex_models(bytes).is_some())
+    read_verified(data).map(|(bytes, _)| bytes)
 }
 /// What the downloaded catalog holds, and since when.
 #[derive(Clone, PartialEq, serde::Serialize)]
@@ -36,7 +40,7 @@ pub struct Status {
     pub updated_at: u64,
 }
 pub(super) fn status(data: &Path) -> Option<Status> {
-    let bytes = cached(data)?;
+    let (bytes, models) = read_verified(data)?;
     let updated_at = std::fs::metadata(path(data))
         .and_then(|m| m.modified())
         .ok()?
@@ -44,7 +48,7 @@ pub(super) fn status(data: &Path) -> Option<Status> {
         .ok()?
         .as_millis() as u64;
     Some(Status {
-        models: super::catalog::codex_models(&bytes)?.len(),
+        models,
         version: Sha256::digest(&bytes)[..4]
             .iter()
             .map(|byte| format!("{byte:02x}"))

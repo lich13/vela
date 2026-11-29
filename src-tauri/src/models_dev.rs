@@ -21,6 +21,28 @@ use std::{
 const SOURCE: &str = "https://models.dev/api.json";
 const DOWNLOAD_LIMIT: usize = 16 * 1024 * 1024;
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CompactJson(Box<serde_json::value::RawValue>);
+
+impl CompactJson {
+    pub fn to_value(&self) -> Value {
+        serde_json::from_str(self.0.get()).unwrap_or(Value::Null)
+    }
+    fn from_value(value: &Value) -> Option<Self> {
+        serde_json::to_string(value)
+            .ok()
+            .and_then(|s| serde_json::value::RawValue::from_string(s).ok())
+            .map(Self)
+    }
+}
+
+impl PartialEq for CompactJson {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get() || self.to_value() == other.to_value()
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Model {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,13 +52,13 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reasoning_options: Vec<Value>,
+    pub reasoning_options: Vec<CompactJson>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<Limit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost: Option<Value>,
+    pub cost: Option<CompactJson>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fast_cost: Option<Value>,
+    pub fast_cost: Option<CompactJson>,
 }
 /// The two sizes kept of what models.dev says about a model's limits. The
 /// index holds one per model, so it is two numbers and not a tree.
@@ -265,7 +287,8 @@ impl<'de> Visitor<'de> for Models<'_> {
     ) -> std::result::Result<Self::Value, A::Error> {
         let mut models = BTreeMap::new();
         while let Some(key) = map.next_key::<String>()? {
-            match cropped(&key, map.next_value()?) {
+            let raw = map.next_value::<Box<serde_json::value::RawValue>>()?;
+            match cropped(&key, raw.get()) {
                 Ok((id, model)) => models.insert(id, model),
                 Err(reason) => {
                     *self.refused = Some(reason);
@@ -277,24 +300,77 @@ impl<'de> Visitor<'de> for Models<'_> {
     }
 }
 
+#[derive(Deserialize)]
+struct ListedInput {
+    #[serde(default)]
+    canonical_model_id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    reasoning: Option<bool>,
+    #[serde(default)]
+    reasoning_options: Vec<CompactJson>,
+    #[serde(default)]
+    limit: Option<Value>,
+    #[serde(default)]
+    cost: Option<CompactJson>,
+    #[serde(default)]
+    experimental: Option<Value>,
+}
+
 /// A listed model as the index keeps it, under the id it gives itself or,
 /// without one, the key it is listed under.
-fn cropped(key: &str, listed: Value) -> std::result::Result<(String, Model), &'static str> {
-    let id = listed["id"].as_str().unwrap_or(key).to_owned();
-    if !valid_id(&id) || !listed.is_object() {
+fn cropped(key: &str, raw_json: &str) -> std::result::Result<(String, Model), &'static str> {
+    if !raw_json.trim_start().starts_with('{') {
         return Err("models.dev 模型 ID 无效");
     }
-    if !matches!(listed["limit"], Value::Null | Value::Object(_)) {
+    #[derive(Deserialize)]
+    struct IdPeek {
+        #[serde(default)]
+        id: Option<Value>,
+        #[serde(default)]
+        limit: Option<Value>,
+    }
+    let peek: IdPeek = serde_json::from_str(raw_json).map_err(|_| "models.dev 元数据无效")?;
+    let id = match &peek.id {
+        Some(Value::String(s)) => s.clone(),
+        None | Some(Value::Null) => key.to_owned(),
+        _ => return Err("models.dev 模型 ID 无效"),
+    };
+    if !valid_id(&id) {
+        return Err("models.dev 模型 ID 无效");
+    }
+    if peek
+        .limit
+        .as_ref()
+        .is_some_and(|v| !matches!(v, Value::Null | Value::Object(_)))
+    {
         return Err("models.dev 限额格式无效");
     }
+    let listed: ListedInput =
+        serde_json::from_str(raw_json).map_err(|_| "models.dev 元数据无效")?;
+    let limit = match listed.limit {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value::<Limit>(v).map_err(|_| "models.dev 限额格式无效")?),
+    };
     // A mode named fast can instead mean OpenAI priority. Only the
     // explicit Anthropic speed contract is a fast tariff here.
-    let fast = &listed["experimental"]["modes"]["fast"];
-    let fast_cost = (fast["provider"]["body"]["speed"] == "fast")
-        .then(|| fast["cost"].clone())
-        .filter(Value::is_object);
-    let mut model: Model = serde_json::from_value(listed).map_err(|_| "models.dev 元数据无效")?;
-    model.fast_cost = fast_cost;
+    let fast_cost = listed.experimental.as_ref().and_then(|exp| {
+        let fast = &exp["modes"]["fast"];
+        (fast["provider"]["body"]["speed"] == "fast")
+            .then(|| &fast["cost"])
+            .filter(|v| v.is_object())
+            .and_then(CompactJson::from_value)
+    });
+    let model = Model {
+        canonical_model_id: listed.canonical_model_id,
+        name: listed.name,
+        reasoning: listed.reasoning,
+        reasoning_options: listed.reasoning_options,
+        limit,
+        cost: listed.cost,
+        fast_cost,
+    };
     if model
         .name
         .as_ref()
@@ -451,7 +527,8 @@ impl Catalog {
             return None;
         }
         let mut efforts = BTreeMap::new();
-        for option in &first.reasoning_options {
+        for raw_option in &first.reasoning_options {
+            let option = raw_option.to_value();
             if option["type"] != "effort" {
                 continue;
             }
@@ -552,7 +629,7 @@ impl Catalog {
                         name: model.name.clone(),
                         context: model.limit.and_then(|limit| limit.context),
                         output: model.limit.and_then(|limit| limit.output),
-                        cost: model.cost.clone(),
+                        cost: model.cost.as_ref().map(CompactJson::to_value),
                     })
             })
             .take(limit.min(50))
@@ -756,7 +833,11 @@ fn resolve_candidates<'a>(
                     let found = if canonical {
                         m.canonical_model_id.as_deref() == Some(needle)
                     } else {
-                        key == needle || format!("{provider}/{key}") == needle
+                        key == needle
+                            || needle
+                                .strip_prefix(provider.as_str())
+                                .and_then(|rest| rest.strip_prefix('/'))
+                                .is_some_and(|rest| rest == key)
                     };
                     found.then_some((provider.as_str(), key.as_str(), m))
                 })
@@ -793,11 +874,11 @@ fn resolve_candidates<'a>(
     for (provider, p) in &index.providers {
         for (key, m) in &p.models {
             if variants.iter().any(|name| {
-                name == &key.to_ascii_lowercase()
+                name.eq_ignore_ascii_case(key)
                     || (!pricing
                         && m.canonical_model_id
                             .as_ref()
-                            .is_some_and(|id| name == &id.to_ascii_lowercase()))
+                            .is_some_and(|id| name.eq_ignore_ascii_case(id)))
             }) {
                 found.push((provider.as_str(), key.as_str(), m));
             }
@@ -950,7 +1031,10 @@ mod tests {
         let limit = serde_json::to_value(provider.models["own-id"].limit).unwrap();
         assert_eq!(limit, json!({"context": 8, "output": 2}));
         assert_eq!(
-            provider.models["keyed"].fast_cost,
+            provider.models["keyed"]
+                .fast_cost
+                .as_ref()
+                .map(CompactJson::to_value),
             Some(json!({"input": 3}))
         );
     }

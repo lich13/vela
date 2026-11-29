@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf } from "./types";
@@ -280,7 +286,7 @@ function TreeNode({
     return (
       <Row path={path}>
         <Scalar
-          value={node.value}
+          value={editing.get(path)}
           path={path}
           editing={editing}
           label={path.join(".")}
@@ -529,6 +535,52 @@ function Everything({
   );
 }
 
+export type ConfigTreeControl = {
+  flush: () => Promise<string>;
+  discard: () => void;
+};
+
+type PendingPatch = {
+  id: number;
+  key: string;
+  path: Path;
+  value: ConfigTreeValue | null;
+  display: ConfigTreeValue | undefined;
+};
+
+function isArrayRemoval(path: Path, value: ConfigTreeValue | null): boolean {
+  return typeof path.at(-1) === "number" && value === null;
+}
+
+function pathsOverlap(a: Path, b: Path): boolean {
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function coalescePatches(items: PendingPatch[]): PendingPatch[] {
+  const merged: PendingPatch[] = [];
+  for (const item of items) {
+    if (!isArrayRemoval(item.path, item.value)) {
+      const existing = merged.find(
+        (prev) =>
+          prev.key === item.key && !isArrayRemoval(prev.path, prev.value),
+      );
+      if (existing) {
+        existing.id = item.id;
+        existing.path = item.path;
+        existing.value = item.value;
+        existing.display = item.display;
+        continue;
+      }
+    }
+    merged.push({ ...item });
+  }
+  return merged;
+}
+
 /** The visual form over a TOML or YAML draft; Rust reads and patches the text. */
 export default function ConfigTreeSettings({
   format,
@@ -537,6 +589,8 @@ export default function ConfigTreeSettings({
   fields,
   tables = [],
   guarded = false,
+  controlRef,
+  onPendingChange,
 }: {
   format: ConfigTreeFormat;
   text: string;
@@ -546,6 +600,8 @@ export default function ConfigTreeSettings({
   /** Tabs that list the named sub-tables of one table. */
   tables?: NamedTables[];
   guarded?: boolean;
+  controlRef?: MutableRefObject<ConfigTreeControl | null>;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const groups = [
     ...Object.keys(fields),
@@ -555,20 +611,188 @@ export default function ConfigTreeSettings({
   const [group, setGroup] = useState(groups[0]),
     [tree, setTree] = useState<ConfigTreeNode | null>(null),
     [unreadable, setUnreadable] = useState(""),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [pendingValues, setPendingValues] = useState<
+      Record<string, ConfigTreeValue | undefined>
+    >({});
   const shown = groups.includes(group) ? group : groups[0];
   // Patches run one after another, each on the text the one before it produced.
   const latest = useRef(text),
     seen = useRef(text),
+    textPropRef = useRef(text),
+    treeTextRef = useRef<string | null>(null),
+    epochRef = useRef(0),
+    patchSeq = useRef(0),
+    inFlightIds = useRef<Set<number>>(new Set()),
+    externalResetRef = useRef(false),
+    lastFlushError = useRef<unknown>(null),
     queue = useRef(Promise.resolve()),
-    changed = useRef(onChange);
+    changed = useRef(onChange),
+    pendingCb = useRef(onPendingChange),
+    pendingList = useRef<PendingPatch[]>([]),
+    timerRef = useRef<number | undefined>(undefined);
+  textPropRef.current = text;
   changed.current = onChange;
-  if (seen.current !== text) seen.current = latest.current = text;
+  pendingCb.current = onPendingChange;
+  if (seen.current !== text) {
+    if (seen.current.replace(/\r?\n/g, "\r\n") === text) {
+      seen.current = latest.current = text;
+    } else {
+      epochRef.current += 1;
+      if (timerRef.current !== undefined) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = undefined;
+      }
+      pendingList.current = [];
+      inFlightIds.current.clear();
+      lastFlushError.current = null;
+      externalResetRef.current = true;
+      seen.current = latest.current = text;
+    }
+  }
+  const discardPending = useCallback(() => {
+    epochRef.current += 1;
+    if (timerRef.current !== undefined) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = undefined;
+    }
+    pendingList.current = [];
+    inFlightIds.current.clear();
+    externalResetRef.current = false;
+    lastFlushError.current = null;
+    seen.current = latest.current = textPropRef.current;
+    setPendingValues({});
+    setError("");
+    pendingCb.current?.(false);
+  }, []);
+  const flushPending = useCallback((): Promise<string> => {
+    if (timerRef.current !== undefined) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = undefined;
+    }
+    const epoch = epochRef.current;
+    const run = queue.current.then(async () => {
+      if (epoch !== epochRef.current) return latest.current;
+      if (pendingList.current.length === 0) {
+        if (lastFlushError.current !== null) {
+          throw lastFlushError.current;
+        }
+        return latest.current;
+      }
+      const snapshot = coalescePatches(pendingList.current);
+      pendingList.current = snapshot.map((item) => ({ ...item }));
+      const activeIds = new Set(snapshot.map((item) => item.id));
+      inFlightIds.current = activeIds;
+      let cur = latest.current;
+      const appliedIds = new Set<number>();
+      let failedItem: PendingPatch | null = null;
+      const syncApplied = () => {
+        if (appliedIds.size === 0) return;
+        pendingList.current = pendingList.current.filter(
+          (item) => !appliedIds.has(item.id),
+        );
+        latest.current = cur;
+        seen.current = cur;
+        setPendingValues((prev) => {
+          const next = { ...prev };
+          for (const item of snapshot) {
+            if (
+              appliedIds.has(item.id) &&
+              !pendingList.current.some((p) => p.key === item.key)
+            ) {
+              delete next[item.key];
+            }
+          }
+          return next;
+        });
+        changed.current(cur);
+      };
+      try {
+        for (const item of snapshot) {
+          if (epoch !== epochRef.current) return latest.current;
+          failedItem = item;
+          cur = await command("patch_config_tree", {
+            format,
+            text: cur,
+            path: item.path,
+            value: item.value,
+          });
+          failedItem = null;
+          appliedIds.add(item.id);
+        }
+        if (epoch !== epochRef.current) return latest.current;
+        syncApplied();
+        lastFlushError.current = null;
+        if (pendingList.current.length === 0) {
+          pendingCb.current?.(false);
+        }
+        setError("");
+        return cur;
+      } catch (e) {
+        if (epoch === epochRef.current) {
+          syncApplied();
+          const superseded =
+            failedItem !== null &&
+            !isArrayRemoval(failedItem.path, failedItem.value) &&
+            pendingList.current.some(
+              (p) =>
+                p.id > failedItem!.id &&
+                p.key === failedItem!.key &&
+                !isArrayRemoval(p.path, p.value),
+            );
+          if (superseded && failedItem !== null) {
+            pendingList.current = pendingList.current.filter(
+              (p) => p.id !== failedItem!.id,
+            );
+          } else {
+            lastFlushError.current = e;
+            setError(errorOf(e).message);
+          }
+        }
+        throw e;
+      } finally {
+        if (inFlightIds.current === activeIds) {
+          inFlightIds.current = new Set();
+        }
+      }
+    });
+    queue.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }, [format]);
+
   useEffect(() => {
+    const ctrl: ConfigTreeControl = {
+      flush: flushPending,
+      discard: discardPending,
+    };
+    if (controlRef) controlRef.current = ctrl;
+    return () => {
+      if (controlRef?.current === ctrl) controlRef.current = null;
+      epochRef.current += 1;
+      pendingList.current = [];
+      inFlightIds.current.clear();
+      if (timerRef.current !== undefined) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = undefined;
+      }
+    };
+  }, [controlRef, flushPending, discardPending]);
+
+  useEffect(() => {
+    if (externalResetRef.current) {
+      externalResetRef.current = false;
+      setPendingValues((prev) => (Object.keys(prev).length ? {} : prev));
+      setError("");
+      pendingCb.current?.(false);
+    }
     let stale = false;
     command("read_config_tree", { format, text }).then(
       (next) => {
         if (stale) return;
+        treeTextRef.current = text;
         setTree(next);
         setUnreadable("");
       },
@@ -582,27 +806,107 @@ export default function ConfigTreeSettings({
   const editing: Editing = {
     guarded,
     get: (path) => {
+      const key = JSON.stringify(path);
+      if (Object.prototype.hasOwnProperty.call(pendingValues, key)) {
+        return pendingValues[key];
+      }
       const node = tree && nodeAt(tree, path);
       return node ? plain(node) : undefined;
     },
     secret: (path) => (tree && nodeAt(tree, path))?.kind === "secret",
-    change: (path, value) => {
-      queue.current = queue.current.then(async () => {
-        try {
-          const next = await command("patch_config_tree", {
-            format,
-            text: latest.current,
-            path,
-            value:
-              value === undefined ? null : (value as ConfigTreeValue | null),
+    flush: () => {
+      void flushPending().catch(() => {});
+    },
+    change: (path, value, debounced) => {
+      const key = JSON.stringify(path);
+      const normalized =
+        value === undefined ? null : (value as ConfigTreeValue | null);
+      const display = value as ConfigTreeValue | undefined;
+      const list = pendingList.current;
+      const removable = isArrayRemoval(path, normalized);
+      const existing = !removable
+        ? list.find(
+            (prev) =>
+              !inFlightIds.current.has(prev.id) &&
+              prev.key === key &&
+              !isArrayRemoval(prev.path, prev.value),
+          )
+        : undefined;
+      const checkPath =
+        typeof path.at(-1) === "number" ? path.slice(0, -1) : path;
+      if (
+        existing &&
+        !removable &&
+        inFlightIds.current.size === 0 &&
+        tree !== null &&
+        treeTextRef.current === latest.current &&
+        !list.some((p) => p.key !== key && pathsOverlap(p.path, checkPath))
+      ) {
+        const committedNode = nodeAt(tree, path);
+        const matchesCommitted =
+          committedNode === undefined
+            ? display === undefined
+            : leaf(committedNode) &&
+              display !== undefined &&
+              typeof display !== "object" &&
+              Object.is(committedNode.value, display);
+        if (matchesCommitted) {
+          pendingList.current = list.filter((p) => p.id !== existing.id);
+          setPendingValues((prev) => {
+            if (!Object.prototype.hasOwnProperty.call(prev, key)) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
           });
-          latest.current = next;
+          lastFlushError.current = null;
           setError("");
-          changed.current(next);
-        } catch (e) {
-          setError(errorOf(e).message);
+          if (pendingList.current.length === 0) {
+            if (timerRef.current !== undefined) {
+              window.clearTimeout(timerRef.current);
+              timerRef.current = undefined;
+            }
+            pendingCb.current?.(false);
+          } else if (debounced) {
+            if (timerRef.current !== undefined) {
+              window.clearTimeout(timerRef.current);
+            }
+            timerRef.current = window.setTimeout(() => {
+              timerRef.current = undefined;
+              void flushPending().catch(() => {});
+            }, 180);
+          } else {
+            void flushPending().catch(() => {});
+          }
+          return;
         }
-      });
+      }
+      const nextId = ++patchSeq.current;
+      if (existing) {
+        existing.id = nextId;
+        existing.path = path;
+        existing.value = normalized;
+        existing.display = display;
+      } else {
+        list.push({ id: nextId, key, path, value: normalized, display });
+      }
+      if (!removable) {
+        setPendingValues((prev) => ({
+          ...prev,
+          [key]: display,
+        }));
+      }
+      pendingCb.current?.(true);
+      if (debounced) {
+        if (timerRef.current !== undefined) {
+          window.clearTimeout(timerRef.current);
+        }
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = undefined;
+          void flushPending().catch(() => {});
+        }, 180);
+      } else {
+        void flushPending().catch(() => {});
+      }
     },
   };
   return (

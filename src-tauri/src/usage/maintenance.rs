@@ -132,10 +132,37 @@ pub(super) enum Reclaim {
     Deferred(&'static str),
 }
 
+pub(super) fn needs_checkpoint_or_vacuum(connection: &Connection) -> bool {
+    let mode: i64 = connection
+        .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+        .unwrap_or(0);
+    if mode == 0 {
+        return true;
+    }
+    let freelist: i64 = connection
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap_or(0);
+    if freelist > 0 {
+        return true;
+    }
+    if let Some(path) = connection.path().filter(|p| !p.is_empty()) {
+        let wal = std::path::Path::new(path).with_extension("sqlite-wal");
+        if std::fs::metadata(wal)
+            .map(|m| m.len() >= WAL_LIMIT as u64)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn reclaim(
     connection: &Connection,
     migration_ready: bool,
     repack: bool,
+    dirty: bool,
+    dead_diag: bool,
 ) -> Result<Reclaim> {
     // A live read snapshot may pin WAL pages. Never wait for it or delete WAL;
     // leave SQLite in charge and retry during the next maintenance cycle.
@@ -149,17 +176,27 @@ pub(super) fn reclaim(
         } else {
             Reclaim::Pending
         };
-        if migration_ready && (mode == 0 || repack) {
-            if vacuum_has_room(connection, 2)? {
-                if repack {
-                    super::storage_v12::prune(connection).map_err(|_| Error::InvalidQuery)?;
+        if migration_ready {
+            if mode == 0 || repack {
+                if vacuum_has_room(connection, 2)? {
+                    if repack || dirty {
+                        super::storage_v12::prune(connection).map_err(|_| Error::InvalidQuery)?;
+                    } else if dead_diag {
+                        super::storage_v12::prune_dead_diagnostics(connection)
+                            .map_err(|_| Error::InvalidQuery)?;
+                    }
+                    // VACUUM is atomic, including disk-full or interruption. It runs
+                    // off the forwarding path and never replaces a live database file.
+                    connection.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
+                } else {
+                    // Preserve the repack marker so a later maintenance cycle retries.
+                    ready = Reclaim::Deferred("用量空间回收等待可用磁盘空间，记录已保留");
                 }
-                // VACUUM is atomic, including disk-full or interruption. It runs
-                // off the forwarding path and never replaces a live database file.
-                connection.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
-            } else {
-                // Preserve the repack marker so a later maintenance cycle retries.
-                ready = Reclaim::Deferred("用量空间回收等待可用磁盘空间，记录已保留");
+            } else if dirty {
+                super::storage_v12::prune(connection).map_err(|_| Error::InvalidQuery)?;
+            } else if dead_diag {
+                super::storage_v12::prune_dead_diagnostics(connection)
+                    .map_err(|_| Error::InvalidQuery)?;
             }
         }
         let started = Instant::now();

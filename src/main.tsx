@@ -6,11 +6,17 @@ const root = createRoot(document.getElementById("root")!);
 const isQuickPanel =
   new URLSearchParams(location.search).get("panel") === "quick";
 
+function loadQuickEntry() {
+  return import("./QuickEntry");
+}
+
+function loadAppEntry() {
+  return import("./AppEntry");
+}
+
 // The first render already knows the current instance, so pages read once.
-void Promise.all([
-  isQuickPanel ? import("./QuickEntry") : import("./AppEntry"),
-  ready,
-]).then(([{ default: Entry }]) => {
+const entryPromise = isQuickPanel ? loadQuickEntry() : loadAppEntry();
+void Promise.all([entryPromise, ready]).then(([{ default: Entry }]) => {
   root.render(
     <React.StrictMode>
       <Entry />

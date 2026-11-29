@@ -10,12 +10,35 @@ use std::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+pub(crate) struct Stamp {
     len: u64,
     modified: Option<SystemTime>,
     /// Which file it is: a replacement of the same length can carry the same
     /// time where the clock behind it is coarse, as on Linux and Windows.
     file: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathState {
+    Missing,
+    File(Stamp),
+}
+
+pub(crate) fn user_path_state(path: &Path) -> Option<PathState> {
+    if storage::managed_user_uid(path).ok()?.is_some() {
+        return None;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(m) => {
+            if m.file_type().is_symlink() {
+                let resolved = storage::resolve_user_path(path).ok()?;
+                return stamp(&resolved).map(PathState::File);
+            }
+            stamp(path).map(PathState::File)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(PathState::Missing),
+        Err(_) => None,
+    }
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {

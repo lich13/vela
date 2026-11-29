@@ -16,6 +16,7 @@ RuntimeDirectory=vela
 RuntimeDirectoryMode=0700
 Restart=on-failure
 RestartSec=3
+LimitNOFILE=65536
 # Stopping hands every client's settings back before the listener goes away.
 TimeoutStopSec=30
 

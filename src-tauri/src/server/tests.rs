@@ -769,5 +769,76 @@ fn the_relay_carries_bytes_both_ways_until_one_way_ends() {
     assert_eq!(&returned, b"back\0again");
 
     drop(typed);
+    assert_eq!(far.read(&mut [0; 1]).unwrap(), 0);
+    drop(far);
     relaying.join().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_relay_waits_past_input_eof_for_a_slow_server_reply() {
+    let fixture = fixture().await;
+    let held = fixture.server.runtime.official_tx.lock().await;
+    let socket = BlockingStream::connect(&fixture.socket).unwrap();
+    let (input, mut typed) = BlockingStream::pair().unwrap();
+    let (output, shown) = BlockingStream::pair().unwrap();
+    let relaying = std::thread::spawn(move || relay(socket, input, output));
+
+    let handshake = Request {
+        id: 1,
+        command: wire::CAPABILITIES.into(),
+        args: Value::Null,
+        internal: false,
+    };
+    let request = Request {
+        id: 42,
+        command: "disable_official_account".into(),
+        args: json!({}),
+        internal: false,
+    };
+    typed
+        .write_all(&wire::encode_frame(&handshake).unwrap())
+        .unwrap();
+    typed
+        .write_all(&wire::encode_frame(&request).unwrap())
+        .unwrap();
+    typed.flush().unwrap();
+    drop(typed);
+
+    // Hold the in-flight RPC past 250ms after stdin hit EOF so any premature
+    // inactivity timeout in `relay` would sever the reply, even after the
+    // connection registered in `hub.listeners`.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(held);
+
+    shown.set_nonblocking(true).unwrap();
+    let mut reader = UnixStream::from_std(shown).unwrap();
+    let first: Option<Reply> =
+        tokio::time::timeout(Duration::from_secs(5), wire::read(&mut reader))
+            .await
+            .expect("handshake reply arrives before timeout")
+            .unwrap();
+    assert!(matches!(
+        first,
+        Some(Reply::Answer {
+            id: 1,
+            error: None,
+            ..
+        })
+    ));
+    let reply: Option<Reply> =
+        tokio::time::timeout(Duration::from_secs(5), wire::read(&mut reader))
+            .await
+            .expect("slow server reply arrives before timeout")
+            .unwrap();
+    match reply.expect("full reply frame arrives before server EOF") {
+        Reply::Answer { id, error, .. } => {
+            assert_eq!(id, 42);
+            assert_eq!(error.unwrap().code, code::OFFICIAL_MODE);
+        }
+        other => panic!("unexpected reply: {other:?}"),
+    }
+    assert!(wire::read::<Reply>(&mut reader).await.unwrap().is_none());
+    tokio::task::spawn_blocking(move || relaying.join().unwrap().unwrap())
+        .await
+        .unwrap();
 }

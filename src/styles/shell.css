@@ -1,4 +1,3 @@
-@layer tokens, base, layout, pages, modifiers;
 @layer layout {
 /* Main application shell, navigation sidebar, accounts page & shared dialogs */
 .app-shell {
@@ -11,7 +10,7 @@
 }
 
 .sidebar {
-  width: 190px;
+  width: 184px;
   flex-shrink: 0;
   background:
     radial-gradient(
@@ -28,6 +27,7 @@
 
 .brand {
   display: flex;
+  flex-shrink: 0;
   gap: 10px;
   align-items: center;
   padding: 0 4px 28px;
@@ -56,6 +56,7 @@
 
 /* Instance switch — which Vela the pages show */
 .instance-switch {
+  flex-shrink: 0;
   margin: -14px 0 14px;
 }
 
@@ -164,8 +165,18 @@
   background: linear-gradient(180deg, var(--nav-tone), var(--nav-tone-end));
 }
 
+.sidebar nav {
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .sidebar-bottom {
+  flex-shrink: 0;
   margin-top: auto;
+}
+
+.sidebar-bottom > .nav-item:last-child {
+  margin-bottom: 0;
 }
 
 .version {
@@ -286,13 +297,11 @@ label.search input:focus-visible {
   transition:
     border-color 120ms ease,
     background 120ms ease,
-    box-shadow 120ms ease,
-    transform 120ms ease;
+    box-shadow 120ms ease;
 }
 
 .account-row:hover {
   border-color: var(--line-strong);
-  transform: translateY(-1px);
   box-shadow:
     0 6px 18px rgba(3, 8, 20, 0.18),
     var(--shadow-sm);
@@ -489,7 +498,7 @@ button.exchange-button {
   height: 36px;
   padding: 0 12px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
   font-size: 12px;
@@ -539,7 +548,7 @@ button.exchange-button[aria-pressed="true"] {
 .exchange-list {
   max-height: 360px;
   overflow: auto;
-  border-block: 1px solid var(--border);
+  border-block: 1px solid var(--line);
 }
 
 .exchange-row {
@@ -547,7 +556,7 @@ button.exchange-button[aria-pressed="true"] {
   align-items: center;
   gap: 10px;
   padding: 12px 0;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line);
 }
 
 .exchange-row > span:first-of-type {
@@ -931,6 +940,7 @@ button.exchange-button[aria-pressed="true"] {
 
   .brand img {
     width: 32px;
+    height: 32px;
   }
 
   .brand span {
@@ -943,7 +953,7 @@ button.exchange-button[aria-pressed="true"] {
   }
 
   .page-heading h1 {
-    font-size: 23px;
+    font-size: 18px;
   }
 
   .account-row {
@@ -961,6 +971,29 @@ button.exchange-button[aria-pressed="true"] {
 
   .quota-area {
     margin-left: 0;
+  }
+}
+
+@media (max-height: 600px) {
+  .sidebar {
+    padding-block: 16px 10px;
+  }
+
+  .brand {
+    padding-bottom: 18px;
+  }
+
+  .instance-switch {
+    margin: -10px 0 10px;
+  }
+
+  .sidebar .nav-item {
+    height: 36px;
+    margin-bottom: 3px;
+  }
+
+  .quick-freeze-compact {
+    margin-bottom: 8px;
   }
 }
 

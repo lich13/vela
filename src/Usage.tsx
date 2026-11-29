@@ -1,4 +1,3 @@
-import UsageBill from "./UsageBill";
 import { currentInstance, useInstance } from "./instance";
 import Detail from "./UsageDetail";
 import Sources from "./UsageSources";
@@ -60,13 +59,38 @@ import {
   type UsageRecord,
   type UsageState,
 } from "./usage-types";
-import "./usage.css";
+import "./styles/usage.css";
 
 const Pricing = lazy(() => import("./UsagePricing"));
 const UsageAntigravity = lazy(() => import("./UsageAntigravity"));
 const UsageClaudeQuota = lazy(() => import("./UsageClaudeQuota"));
 const UsageCurvesPanel = lazy(() => import("./UsageCurves"));
-export function syncStatus(state: UsageState | null, client: string) {
+const UsageBill = lazy(() => import("./UsageBill"));
+
+function sameStringMap(
+  a: Record<string, string> | undefined,
+  b: Record<string, string>,
+): boolean {
+  if (!a) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysB) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function sameEntryKeys(a: EntryKey[] | undefined, b: EntryKey[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < b.length; i++) {
+    if (a[i].id !== b[i].id || a[i].name !== b[i].name) {
+      return false;
+    }
+  }
+  return true;
+}
+function syncStatus(state: UsageState | null, client: string) {
   if (!state) return "";
   if (state.maintenance) return state.maintenance;
   const reports = client
@@ -581,6 +605,7 @@ export default function Usage({
   }
   const replaceSourceProviders = useCallback(
     (source: string, map: Record<string, string>) => {
+      if (sameStringMap(providersBySource.current[source], map)) return;
       providersBySource.current[source] = map;
       setProviders(Object.assign({}, ...Object.values(providersBySource.current)));
     },
@@ -590,7 +615,11 @@ export default function Usage({
     (at: number, clientId: string, entryKeys: EntryKey[] = []) => {
       if ((keysAsOf.current[clientId] ?? 0) > at) return;
       keysAsOf.current[clientId] = at;
-      setHandedOut((previous) => ({ ...previous, [clientId]: entryKeys }));
+      setHandedOut((previous) =>
+        sameEntryKeys(previous[clientId], entryKeys)
+          ? previous
+          : { ...previous, [clientId]: entryKeys },
+      );
     },
     [],
   );
@@ -603,7 +632,9 @@ export default function Usage({
       if ((providersAsOf.current[clientId] ?? 0) > at) return;
       providersAsOf.current[clientId] = at;
       const map = Object.fromEntries(items.map((p) => [p.id, p.name]));
-      if (clientId === "claude") setClaudeProviders(map);
+      if (clientId === "claude") {
+        setClaudeProviders((prev) => (sameStringMap(prev, map) ? prev : map));
+      }
       replaceSourceProviders(clientId, map);
     },
     [replaceSourceProviders],
@@ -642,7 +673,7 @@ export default function Usage({
       const names = Object.fromEntries(
         (ag?.accounts ?? []).map((a) => [a.id, a.name]),
       );
-      setAgProviders(names);
+      setAgProviders((prev) => (sameStringMap(prev, names) ? prev : names));
       replaceSourceProviders("antigravity", names);
     };
     void Promise.all([
@@ -1131,20 +1162,22 @@ export default function Usage({
         />
       )}
       {billOpen && (
-        <UsageBill
-          start={query().start ?? (data?.detailSince || undefined)}
-          end={query().end}
-          close={() => setBillOpen(false)}
-          saved={(result) => {
-            setBillOpen(false);
-            setBillResult(
-              result.cleaned || result.retained || result.cleanupError
-                ? `已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试，清理 ${numeric(result.cleaned)} 条已导出记录与对应统计${result.retained ? `，保留 ${numeric(result.retained)} 条更新记录` : ""}。${result.cleanupError ?? ""}`
-                : `已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试。`,
-            );
-            void load(true);
-          }}
-        />
+        <Suspense fallback={null}>
+          <UsageBill
+            start={query().start ?? (data?.detailSince || undefined)}
+            end={query().end}
+            close={() => setBillOpen(false)}
+            saved={(result) => {
+              setBillOpen(false);
+              setBillResult(
+                result.cleaned || result.retained || result.cleanupError
+                  ? `已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试，清理 ${numeric(result.cleaned)} 条已导出记录与对应统计${result.retained ? `，保留 ${numeric(result.retained)} 条更新记录` : ""}。${result.cleanupError ?? ""}`
+                  : `已导出 ${numeric(result.requests)} 个请求、${numeric(result.attempts)} 次尝试。`,
+              );
+              void load(true);
+            }}
+          />
+        </Suspense>
       )}
       {sheet && state && (
         <Sources

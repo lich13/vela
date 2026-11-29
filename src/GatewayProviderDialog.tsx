@@ -344,7 +344,7 @@ function ProviderApiForm({
     if (!endlessMode || clientId === "grok") return;
     if (!providerId && !seenAddress) return;
     let gone = false;
-    void (async () => {
+    const run = async () => {
       try {
         const seen = await command(
           "get_provider_seen_statuses",
@@ -379,9 +379,12 @@ function ProviderApiForm({
       } catch {
         // The codes stay typeable without the list.
       }
-    })();
+    };
+    const timer = providerId ? undefined : window.setTimeout(() => void run(), 250);
+    if (providerId) void run();
     return () => {
       gone = true;
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [clientId, providerId, seenAddress, endlessMode]);
 

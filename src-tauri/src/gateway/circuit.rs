@@ -126,6 +126,15 @@ impl State {
         }
         if changed {
             self.recount_samples();
+            if self.phase == CircuitState::Closed
+                && self.until.is_none()
+                && self.retry_until.is_none()
+                && !self.probe
+                && !self.retry_probe
+                && self.failures == 0
+            {
+                self.cause = None;
+            }
         }
     }
     fn recount_samples(&mut self) {
@@ -193,8 +202,22 @@ impl Circuit {
         if Arc::strong_count(&self.0) != 1 {
             return false;
         }
-        let h = self.health();
-        h.available && h.failures == 0 && h.cause.is_none()
+        let mut s = self.0.lock();
+        s.refresh_samples(Instant::now());
+        s.phase == CircuitState::Closed
+            && s.until.is_none()
+            && s.retry_until.is_none()
+            && !s.probe
+            && !s.retry_probe
+            && s.failures == 0
+            && s.cause.is_none()
+    }
+    #[cfg(test)]
+    pub(super) fn backdate_samples_for_test(&self, age: Duration) {
+        let mut s = self.0.lock();
+        for (at, _) in &mut s.samples {
+            *at -= age;
+        }
     }
     pub fn take_open_event(&self) -> Option<crate::events::Record> {
         self.0.lock().open_event.take()

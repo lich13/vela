@@ -1,16 +1,9 @@
 use super::*;
-use std::time::Duration;
 
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const TEXT_LIMIT: usize = 256 * 1024;
 fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(180))
-        .build()
-        .map_err(|_| failure("无法创建测试连接"))
+    crate::download::direct_client(10, Some(180), "").map_err(|_| failure("无法创建测试连接"))
 }
 async fn bounded(
     mut response: reqwest::Response,

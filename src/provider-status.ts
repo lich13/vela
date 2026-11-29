@@ -76,7 +76,7 @@ function causeText(p: Provider): string {
     )[c.reason] ?? ""
   );
 }
-export function providerStatus(p: Provider): string {
+function providerStatus(p: Provider): string {
   const h = p.health;
   const reason = causeText(p);
   if (h.available && h.state === "closed" && !h.cooldownReason) {

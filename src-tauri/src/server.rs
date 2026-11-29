@@ -39,6 +39,8 @@ const EVENT_BACKLOG: usize = 256;
 /// The requests of one connection that run at once. The next is read when one
 /// of them is answered.
 const REQUESTS_AT_ONCE: usize = 64;
+const MAX_CONNECTIONS: usize = 64;
+const HANDSHAKE_PATIENCE: Duration = Duration::from_secs(60);
 const HEALTH_PATIENCE: Duration = Duration::from_secs(5);
 
 /// What a subcommand ends with: nothing, or the reason it failed, for stderr.
@@ -166,25 +168,24 @@ fn rpc_stdio(path: &Path) -> Outcome {
     relay(socket, std::io::stdin(), std::io::stdout()).map_err(|error| unreachable(path, &error))
 }
 
-/// Copies `input` to the socket and the socket to `output` until either way
-/// ends.
+/// Copies `input` to the socket, half-closes the write side at EOF, and drains
+/// the socket to `output` until the server closes or `output` fails.
 fn relay(
     socket: BlockingStream,
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
 ) -> std::io::Result<()> {
     let outward = socket.try_clone()?;
-    let (ended, either) = std::sync::mpsc::channel();
-    let inward_ended = ended.clone();
+    let shutdown_handle = socket.try_clone()?;
     std::thread::spawn(move || {
-        pump(input, outward);
-        let _ = ended.send(());
+        pump(input, &outward);
+        let _ = outward.shutdown(std::net::Shutdown::Write);
     });
-    std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || {
         pump(socket, output);
-        let _ = inward_ended.send(());
     });
-    let _ = either.recv();
+    let _ = reader.join();
+    let _ = shutdown_handle.shutdown(std::net::Shutdown::Both);
     Ok(())
 }
 
@@ -240,7 +241,7 @@ async fn health(path: PathBuf) -> Outcome {
 
 /// A connection that has shaken hands and is told every event.
 struct Listener {
-    events: mpsc::Sender<Arc<Reply>>,
+    events: mpsc::Sender<Arc<[u8]>>,
     /// Told when the connection is given up on.
     dropped: Arc<Notify>,
 }
@@ -259,15 +260,18 @@ impl Hub {
         let Ok(payload) = serde_json::to_value(event) else {
             return;
         };
-        let message = Arc::new(Reply::Event {
+        let reply = Reply::Event {
             event: event.name().into(),
             payload,
-        });
+        };
+        let Ok(encoded) = wire::encode_frame(&reply) else {
+            return;
+        };
         // A connection that reads too slowly is closed rather than told less:
         // what it shows would be stale with nothing to say so, and one that
         // connects again reads everything afresh.
         listeners.retain(|listener| {
-            let kept = listener.events.try_send(message.clone()).is_ok();
+            let kept = listener.events.try_send(encoded.clone()).is_ok();
             if !kept {
                 listener.dropped.notify_one();
             }
@@ -380,13 +384,20 @@ impl Server {
         stop: impl Future<Output = ()>,
     ) -> JoinSet<()> {
         let mut connections = JoinSet::new();
+        let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         tokio::pin!(stop);
         loop {
             tokio::select! {
                 _ = &mut stop => break,
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
-                        connections.spawn(self.clone().connection(stream));
+                        if let Ok(permit) = permits.clone().try_acquire_owned() {
+                            let srv = self.clone();
+                            connections.spawn(async move {
+                                srv.connection(stream).await;
+                                drop(permit);
+                            });
+                        }
                     }
                     // Most likely out of descriptors, which the open
                     // connections give back as they end.
@@ -419,7 +430,7 @@ impl Server {
                         Some(answer) => wire::write(&mut to, &answer).await,
                         None => break,
                     },
-                    Some(event) = told.recv() => wire::write(&mut to, &*event).await,
+                    Some(event) = told.recv() => wire::write_encoded(&mut to, &event).await,
                 };
                 if written.is_err() {
                     break;
@@ -428,7 +439,20 @@ impl Server {
         };
         let reading = async move {
             let running = Arc::new(Semaphore::new(REQUESTS_AT_ONCE));
-            while let Ok(Some(request)) = wire::read::<Request>(&mut from).await {
+            loop {
+                let next = if listener.is_some() {
+                    match tokio::time::timeout(HANDSHAKE_PATIENCE, wire::read::<Request>(&mut from))
+                        .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => break,
+                    }
+                } else {
+                    wire::read::<Request>(&mut from).await
+                };
+                let Ok(Some(request)) = next else {
+                    break;
+                };
                 if request.command == wire::CAPABILITIES {
                     let reply = self.reply(request).await;
                     let Ok(slot) = answers.reserve().await else {

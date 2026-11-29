@@ -318,12 +318,7 @@ impl AppLifecycle for SystemAppLifecycle {
 fn epoch_dur(t: SystemTime) -> Duration {
     t.duration_since(UNIX_EPOCH).unwrap_or_default()
 }
-fn now_secs() -> u64 {
-    epoch_dur(SystemTime::now()).as_secs()
-}
-fn now_ms() -> i64 {
-    epoch_dur(SystemTime::now()).as_millis() as i64
-}
+use crate::storage::{now_ms, now_secs};
 fn file_mtime_ms(path: &Path) -> Option<i64> {
     Some(epoch_dur(fs::metadata(path).ok()?.modified().ok()?).as_millis() as i64)
 }
@@ -390,7 +385,19 @@ const KEYCHAIN_COMMAND_LIMIT: usize = 4096;
 #[cfg(any(target_os = "macos", test))]
 type KeychainFingerprint = (u64, u64, u128);
 #[cfg(target_os = "macos")]
-static KEYCHAIN_CACHE: Mutex<Option<(KeychainFingerprint, Option<String>)>> = Mutex::new(None);
+static KEYCHAIN_CACHE: Mutex<Option<(KeychainFingerprint, std::time::Instant, Option<String>)>> =
+    Mutex::new(None);
+#[cfg(windows)]
+static WINDOWS_CRED_CACHE: Mutex<Option<(std::time::Instant, Option<String>)>> = Mutex::new(None);
+type VaultFingerprint = (PathBuf, Option<(u64, Option<SystemTime>)>);
+static VAULT_CACHE: Mutex<Option<(VaultFingerprint, Vault, String)>> = Mutex::new(None);
+
+fn vault_fingerprint(path: &Path) -> VaultFingerprint {
+    let stamp = fs::metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()));
+    (path.to_path_buf(), stamp)
+}
 
 /// The credential inside a value written by Antigravity's keyring library,
 /// which on macOS prefixes the encoding it used.
@@ -416,6 +423,33 @@ fn encode_keyring(raw: &str) -> String {
     format!("{KEYRING_BASE64}{}", STANDARD.encode(raw))
 }
 #[cfg(any(target_os = "macos", test))]
+fn cached_keychain_read_with_ttl<F>(
+    fp: Option<KeychainFingerprint>,
+    min_interval: Option<Duration>,
+    cache: &Mutex<Option<(KeychainFingerprint, std::time::Instant, Option<String>)>>,
+    fetch: F,
+) -> Result<Option<String>>
+where
+    F: FnOnce() -> Result<Option<String>>,
+{
+    let now_inst = std::time::Instant::now();
+    {
+        let guard = cache.lock();
+        if let Some((cached_fp, read_at, value)) = guard.as_ref() {
+            if fp == Some(*cached_fp)
+                || min_interval.is_some_and(|ttl| now_inst.duration_since(*read_at) < ttl)
+            {
+                return Ok(value.clone());
+            }
+        }
+    }
+    let value = fetch()?;
+    if let Some(fp) = fp {
+        *cache.lock() = Some((fp, now_inst, value.clone()));
+    }
+    Ok(value)
+}
+#[cfg(test)]
 fn cached_keychain_read<F>(
     fp: Option<KeychainFingerprint>,
     cache: &Mutex<Option<(KeychainFingerprint, Option<String>)>>,
@@ -466,13 +500,16 @@ fn security(args: &[&str], input: Option<&str>, timeout: Duration) -> Result<std
         stdin.write_all(input.as_bytes()).map_err(|_| fail())?;
     }
     let deadline = std::time::Instant::now() + timeout;
+    let mut wait_ms = 1u64;
     while child.try_wait().map_err(|_| fail())?.is_none() {
-        if std::time::Instant::now() >= deadline {
+        let now_inst = std::time::Instant::now();
+        if now_inst >= deadline {
             let _ = child.kill();
             let _ = child.wait();
             return Err(fail());
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(wait_ms).min(deadline - now_inst));
+        wait_ms = (wait_ms * 2).min(10);
     }
     child.wait_with_output().map_err(|_| fail())
 }
@@ -495,9 +532,17 @@ fn keychain_oauth_uncached(interactive: bool) -> Result<Option<String>> {
 }
 #[cfg(target_os = "macos")]
 fn keychain_oauth(interactive: bool) -> Result<Option<String>> {
-    cached_keychain_read(keychain_fingerprint(), &KEYCHAIN_CACHE, || {
-        keychain_oauth_uncached(interactive)
-    })
+    keychain_oauth_mode(interactive, false)
+}
+#[cfg(target_os = "macos")]
+fn keychain_oauth_mode(interactive: bool, background_poll: bool) -> Result<Option<String>> {
+    let min_interval = background_poll.then_some(Duration::from_secs(30));
+    cached_keychain_read_with_ttl(
+        keychain_fingerprint(),
+        min_interval,
+        &KEYCHAIN_CACHE,
+        || keychain_oauth_uncached(interactive),
+    )
 }
 #[cfg(any(target_os = "macos", test))]
 fn build_keychain_write_command(raw: &str) -> Result<String> {
@@ -703,14 +748,34 @@ mod credential_manager {
 #[cfg(windows)]
 use credential_manager::CredentialManager;
 /// The current login source; macOS never consults the legacy token file.
-fn read_oauth(paths: &Paths, _interactive: bool) -> Result<Option<String>> {
+fn read_oauth(paths: &Paths, interactive: bool) -> Result<Option<String>> {
+    read_oauth_mode(paths, interactive, false)
+}
+fn read_oauth_mode(
+    paths: &Paths,
+    _interactive: bool,
+    _background_poll: bool,
+) -> Result<Option<String>> {
     #[cfg(target_os = "macos")]
     if paths.system_store() {
-        return keychain_oauth(_interactive);
+        return keychain_oauth_mode(_interactive, _background_poll);
     }
     #[cfg(windows)]
     if paths.system_store() {
-        return read_windows_oauth(paths, &CredentialManager);
+        if _background_poll {
+            let now_inst = std::time::Instant::now();
+            if let Some((read_at, cached)) = WINDOWS_CRED_CACHE.lock().as_ref() {
+                if now_inst.duration_since(*read_at) < Duration::from_secs(30) {
+                    return Ok(cached.clone());
+                }
+            }
+            let value = read_windows_oauth(paths, &CredentialManager)?;
+            *WINDOWS_CRED_CACHE.lock() = Some((now_inst, value.clone()));
+            return Ok(value);
+        }
+        let value = read_windows_oauth(paths, &CredentialManager)?;
+        *WINDOWS_CRED_CACHE.lock() = Some((std::time::Instant::now(), value.clone()));
+        return Ok(value);
     }
     read_text_optional(&paths.oauth_file())
 }
@@ -725,6 +790,7 @@ fn write_oauth(paths: &Paths, raw: &str) -> Result<()> {
     }
     #[cfg(windows)]
     if paths.system_store() {
+        *WINDOWS_CRED_CACHE.lock() = None;
         return write_windows_oauth(paths, &CredentialManager, raw);
     }
     write_private_file(&paths.oauth_file(), raw.as_bytes())
@@ -736,12 +802,10 @@ fn parse_vault(bytes: &[u8]) -> Option<Vault> {
     vault.entries.retain(|e| e.kind == OAUTH_KIND);
     Some(vault)
 }
-fn load_vault(paths: &Paths) -> Result<(Vault, String)> {
-    storage::private_dir(&paths.data_dir)?;
-    let loaded = storage::read_optional(&paths.vault_file())?;
-    let rev = storage::revision(loaded.as_deref());
-    let mut vault = match loaded {
-        Some(b) => parse_vault(&b)
+fn decode_vault_bytes(bytes: Option<&[u8]>) -> Result<(Vault, String)> {
+    let rev = storage::revision(bytes);
+    let mut vault = match bytes {
+        Some(b) => parse_vault(b)
             .ok_or_else(|| err(code::STORE, "Antigravity 凭据库无法读取，原文件已保留"))?,
         None => Vault::default(),
     };
@@ -755,12 +819,31 @@ fn load_vault(paths: &Paths) -> Result<(Vault, String)> {
     }
     Ok((vault, rev))
 }
+fn load_vault(paths: &Paths) -> Result<(Vault, String)> {
+    storage::private_dir(&paths.data_dir)?;
+    let vault_path = paths.vault_file();
+    let fp = vault_fingerprint(&vault_path);
+    if let Some((cached_fp, cached_vault, cached_rev)) = VAULT_CACHE.lock().as_ref() {
+        if *cached_fp == fp {
+            return Ok((cached_vault.clone(), cached_rev.clone()));
+        }
+    }
+    let loaded = storage::read_optional(&vault_path)?;
+    let (vault, rev) = decode_vault_bytes(loaded.as_deref())?;
+    let fp = vault_fingerprint(&vault_path);
+    *VAULT_CACHE.lock() = Some((fp, vault.clone(), rev.clone()));
+    Ok((vault, rev))
+}
 fn save_vault(paths: &Paths, vault: &Vault) -> Result<String> {
     storage::private_dir(&paths.data_dir)?;
-    let bytes = serde_json::to_vec_pretty(vault)
-        .map_err(|_| err(code::STORE, "无法序列化 Antigravity 凭据库"))?;
-    storage::atomic_write(&paths.vault_file(), &bytes, None)?;
-    Ok(storage::revision(Some(&bytes)))
+    let bytes =
+        serde_json::to_vec(vault).map_err(|_| err(code::STORE, "无法序列化 Antigravity 凭据库"))?;
+    let vault_path = paths.vault_file();
+    storage::atomic_write(&vault_path, &bytes, None)?;
+    let rev = storage::revision(Some(&bytes));
+    let fp = vault_fingerprint(&vault_path);
+    *VAULT_CACHE.lock() = Some((fp, vault.clone(), rev.clone()));
+    Ok(rev)
 }
 fn decode_jwt_email(token: &str) -> Option<String> {
     let bytes = URL_SAFE_NO_PAD
@@ -1386,8 +1469,15 @@ pub fn poll_state(
     paths: &Paths,
     last_stamp: &mut Option<String>,
 ) -> Result<Option<AntigravityAuthState>> {
+    poll_state_attentive(paths, last_stamp, true)
+}
+pub(crate) fn poll_state_attentive(
+    paths: &Paths,
+    last_stamp: &mut Option<String>,
+    attentive: bool,
+) -> Result<Option<AntigravityAuthState>> {
     with_lock(|| {
-        let oauth = read_oauth(paths, false)?;
+        let oauth = read_oauth_mode(paths, false, !attentive)?;
         let oauth_revision = storage::revision(oauth.as_deref().map(str::as_bytes));
         let stamp = auth_stamp(paths, &oauth_revision);
         if last_stamp.as_ref() == Some(&stamp) {
@@ -1476,18 +1566,25 @@ mod retired {
     /// vault was rewritten; a migrated vault is left untouched.
     pub(crate) fn migrate(paths: &Paths) -> Result<bool> {
         with_lock(|| {
-            let Some(bytes) = storage::read_optional(&paths.vault_file())? else {
+            let vault_path = paths.vault_file();
+            let Some(bytes) = storage::read_optional(&vault_path)? else {
                 return Ok(false);
             };
-            let raw: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-            let selection = raw.get("gateway").filter(|v| !v.is_null());
+            let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
+                return Ok(false);
+            };
+            let selection = raw.get("gateway").filter(|v| !v.is_null()).cloned();
             let retired_entries = raw["entries"]
                 .as_array()
                 .is_some_and(|entries| entries.iter().any(|e| e["kind"] != OAUTH_KIND));
             if selection.is_none() && !retired_entries {
+                if let Ok((vault, rev)) = decode_vault_bytes(Some(&bytes)) {
+                    let fp = vault_fingerprint(&vault_path);
+                    *VAULT_CACHE.lock() = Some((fp, vault, rev));
+                }
                 return Ok(false);
             }
-            let (vault, _) = load_vault(paths)?;
+            let (vault, _) = decode_vault_bytes(Some(&bytes))?;
             if let Some(selection) = selection.and_then(|v| Selection::deserialize(v).ok()) {
                 restore_app_settings(paths, selection)?;
             }

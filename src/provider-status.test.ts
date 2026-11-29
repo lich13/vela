@@ -3,9 +3,8 @@ import { gatewayDemo } from "./gateway-preview";
 import {
   providerHandoffStatus,
   providerRuntimeStatus,
-  providerStatus,
 } from "./provider-status";
-import type { GatewayState } from "./types";
+import type { GatewayState, Provider } from "./types";
 
 // Each case works on its own copy of the shared preview object.
 function provider() {
@@ -15,6 +14,8 @@ function provider() {
 function state(overrides: Partial<GatewayState> = {}): GatewayState {
   return { ...structuredClone(gatewayDemo), ...overrides };
 }
+
+const providerStatus = (p: Provider) => providerRuntimeStatus(p, state());
 
 it("turns a concrete transport cause into a short circuit status", () => {
   const p = provider();

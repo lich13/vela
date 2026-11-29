@@ -820,3 +820,83 @@ fn source_counts_uses_partial_covering_index_and_caches_by_data_version() {
         "expected v12_time index seek for overview_key max(time), got: {latest_details:?}"
     );
 }
+
+#[test]
+fn backfill_handles_nul_digest_deepseek_models_and_incremental_pack_skips_repack_vacuum() {
+    use super::super::model::PriceSnapshot;
+    use super::super::pricing::Pricing;
+    use std::collections::BTreeMap;
+
+    let nul_model = (0..10_000u32)
+        .map(|n| format!("deepseek/deepseek-chat-{n:04}"))
+        .find(|m| {
+            let blob = storage_v12::dictionary_blob(&serde_json::json!(m)).unwrap();
+            blob[..32].contains(&0)
+        })
+        .expect("a deepseek model with 0x00 in its 32-byte digest prefix");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let pricing = Pricing::new(dir.path()).unwrap();
+    let basis = serde_json::json!({
+        "billing_engine": "models_dev_fixture",
+        "models_dev_match": {"providers": ["deepseek"], "model": "deepseek-chat", "matchedBy": "alias"}
+    });
+    let mut rec = logical_record("fixture-deepseek-nul", "proxy", "resp-ds-nul", 1_000, BASE);
+    rec.attempts[0].requested_model = Some(nul_model.clone());
+    rec.attempts[0].response_model = Some(nul_model.clone());
+    rec.attempts[0].pricing_model = Some(nul_model.clone());
+    rec.attempts[0].price = Some(PriceSnapshot {
+        version: "v-old".into(),
+        source: "models.dev".into(),
+        model: "deepseek/deepseek-chat".into(),
+        multiplier: "1".into(),
+        rates: BTreeMap::from([("input".into(), "0.000009".into())]),
+        cost: "0.009".into(),
+        basis: Some(basis.clone()),
+    });
+    store.write_batch(&[rec], None).unwrap();
+
+    let basis_rows: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM price_bases", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        basis_rows, 1,
+        "attempt shape detaches price.basis into price_bases"
+    );
+    assert_eq!(
+        store.detail("fixture-deepseek-nul").unwrap().attempts[0]
+            .price
+            .as_ref()
+            .and_then(|p| p.basis.clone()),
+        Some(basis),
+        "loading restores detached price.basis losslessly"
+    );
+
+    let (progressed, _) = store.archive_details_step(BASE + 1_000).unwrap();
+    assert!(progressed);
+    let repack_set: bool = store
+        .connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='storage_repack')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        !repack_set,
+        "incremental diagnostic packing must not set storage_repack full VACUUM"
+    );
+
+    store.backfill(&pricing).unwrap();
+    let upgraded = store.detail("fixture-deepseek-nul").unwrap();
+    assert_ne!(
+        upgraded.attempts[0]
+            .price
+            .as_ref()
+            .map(|p| p.source.as_str()),
+        Some("models.dev"),
+        "0x00 digest prefix must not truncate deepseek model lookup during backfill"
+    );
+}

@@ -9,25 +9,49 @@ export default function QuotaRefreshSettings({
   seconds: number;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const [enabled, setEnabled] = useState(seconds !== 0);
-  const [input, setInput] = useState(String(seconds || 60));
-  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<{
+    enabled: boolean;
+    input: string;
+  } | null>(null);
+  const [committed, setCommitted] = useState<{
+    seq: number;
+    value: number;
+  } | null>(null);
+  const prevSeconds = useRef(seconds);
+  const propSeq = useRef(0);
+  if (prevSeconds.current !== seconds) {
+    prevSeconds.current = seconds;
+    propSeq.current += 1;
+  }
+  const savedSeconds =
+    committed && committed.seq === propSeq.current ? committed.value : seconds;
+  const editing = draft !== null;
+  const enabled = draft ? draft.enabled : savedSeconds !== 0;
+  const input = draft ? draft.input : String(savedSeconds || 60);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(false);
-  const baseline = useRef(seconds);
-  useEffect(() => {
-    if (!editing) {
-      setEnabled(seconds !== 0);
-      setInput(String(seconds || 60));
-      baseline.current = seconds;
-    }
-  }, [seconds, editing]);
+  const baseline = useRef(savedSeconds);
+  if (!editing && !busy && !retry && !error) baseline.current = savedSeconds;
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
-  const change = () => {
-    if (!editing) baseline.current = seconds;
-    setEditing(true);
-    onDirtyChange?.(true);
+  const updateDraft = (next: { enabled: boolean; input: string }) => {
+    if (!retry && error) setError("");
+    if (
+      !retry &&
+      next.enabled === (savedSeconds !== 0) &&
+      (!next.enabled || next.input === String(savedSeconds))
+    ) {
+      if (editing) {
+        setDraft(null);
+        onDirtyChange?.(false);
+      }
+      return;
+    }
+    if (!editing) {
+      baseline.current = savedSeconds;
+      onDirtyChange?.(true);
+    }
+    setDraft(next);
   };
   const save = async () => {
     const value = enabled ? Number(input) : 0;
@@ -35,18 +59,22 @@ export default function QuotaRefreshSettings({
       setError("额度刷新间隔需为 10–86400 秒");
       return;
     }
+    const submitSeq = propSeq.current;
     setBusy(true);
     setError("");
     try {
       await command("set_quota_refresh", {
         seconds: value,
-        expectedSeconds: retry ? seconds : baseline.current,
+        expectedSeconds: retry ? savedSeconds : baseline.current,
       });
       baseline.current = value;
+      setCommitted({ seq: submitSeq, value });
       setRetry(false);
-      setEditing(false);
+      setDraft(null);
       onDirtyChange?.(false);
     } catch (e) {
+      if (!editing) onDirtyChange?.(true);
+      setDraft((prev) => prev ?? { enabled, input });
       setError(errorOf(e).message);
       setRetry(true);
     } finally {
@@ -67,10 +95,7 @@ export default function QuotaRefreshSettings({
           type="checkbox"
           checked={enabled}
           disabled={busy}
-          onChange={(e) => {
-            change();
-            setEnabled(e.target.checked);
-          }}
+          onChange={(e) => updateDraft({ enabled: e.target.checked, input })}
         />
       </label>
       {enabled && (
@@ -84,10 +109,7 @@ export default function QuotaRefreshSettings({
             step={1}
             value={input}
             disabled={busy}
-            onChange={(e) => {
-              change();
-              setInput(e.target.value);
-            }}
+            onChange={(e) => updateDraft({ enabled, input: e.target.value })}
           />
         </label>
       )}

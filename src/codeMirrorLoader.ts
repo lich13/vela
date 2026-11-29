@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import type { CodeMirrorSurfaceProps } from "./CodeMirrorSurface";
 
 type CodeMirrorSurfaceComponent = ComponentType<CodeMirrorSurfaceProps>;
@@ -10,6 +10,9 @@ function loadCodeMirrorSurface(): Promise<CodeMirrorSurfaceComponent> {
   pending ??= import("./CodeMirrorSurface").then((mod) => {
     cached = mod.default;
     return cached;
+  }).catch((error) => {
+    pending = null;
+    throw error;
   });
   return pending;
 }
@@ -21,6 +24,9 @@ export function useCodeMirrorSurface(
   const [Surface, setSurface] = useState<CodeMirrorSurfaceComponent | null>(
     () => (enabled ? cached : null),
   );
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
   useEffect(() => {
     if (!enabled) return;
     if (cached) {
@@ -33,11 +39,11 @@ export function useCodeMirrorSurface(
         if (active) setSurface(() => Loaded);
       })
       .catch((error) => {
-        if (active) onError?.(error);
+        if (active) onErrorRef.current?.(error);
       });
     return () => {
       active = false;
     };
-  }, [enabled, Surface, onError]);
+  }, [enabled, Surface]);
   return enabled ? Surface ?? cached : Surface;
 }

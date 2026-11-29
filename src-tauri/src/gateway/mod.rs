@@ -80,6 +80,7 @@ mod health_settlement_tests;
 mod interruption_tests;
 pub(crate) mod metadata;
 mod model;
+pub(crate) use model::model_family;
 pub(crate) mod model_health;
 #[cfg(test)]
 mod model_isolation_tests;
@@ -253,12 +254,12 @@ pub struct DirectoryClientView {
     pub entry_keys: Vec<EntryKeyView>,
 }
 mod inner_state {
-    use super::{model, model_health, storage, AppError, Circuit, ClientId, Store};
+    use super::{model, model_health, storage, AppError, Circuit, ClientId, Route, Store};
     use std::{
         collections::HashMap,
         ops::Deref,
         path::{Path, PathBuf},
-        sync::OnceLock,
+        sync::{Arc, OnceLock},
         time::Instant,
     };
     use tokio::sync::watch;
@@ -273,12 +274,13 @@ mod inner_state {
     pub(in crate::gateway) struct Inner {
         editable: EditableState,
         editable_digest: OnceLock<String>,
+        pub(in crate::gateway) routes_cache: Option<(u16, Arc<HashMap<String, Route>>)>,
         pub(in crate::gateway) revision: String,
         pub(in crate::gateway) shutdown: Option<watch::Sender<bool>>,
         pub(in crate::gateway) error: Option<String>,
         pub(in crate::gateway) circuits: HashMap<String, Circuit>,
         pub(in crate::gateway) model_circuits: HashMap<String, model_health::Models>,
-        pub(in crate::gateway) affinity: HashMap<String, (String, Option<String>, Instant)>,
+        pub(in crate::gateway) affinity: HashMap<[u8; 32], (String, Option<String>, Instant)>,
         pub(in crate::gateway) last_successful: Option<String>,
     }
 
@@ -304,6 +306,7 @@ mod inner_state {
                     home: None,
                 },
                 editable_digest: OnceLock::new(),
+                routes_cache: None,
                 revision,
                 shutdown: None,
                 error,
@@ -345,7 +348,12 @@ mod inner_state {
 
         pub(in crate::gateway) fn editable_mut(&mut self) -> &mut EditableState {
             self.editable_digest.take();
+            self.routes_cache = None;
             &mut self.editable
+        }
+
+        pub(in crate::gateway) fn invalidate_routes(&mut self) {
+            self.routes_cache = None;
         }
 
         // Auto-routing checkpoints only record the recovery target on disk; they do
@@ -385,6 +393,26 @@ use inner_state::Inner;
 
 type CachedConfigPair = Result<(String, takeover::Pair)>;
 
+struct GrokStatusCache {
+    home: PathBuf,
+    ports: [u16; 2],
+    store_key: String,
+    stamps: Vec<(PathBuf, crate::auth_cache::PathState)>,
+    envs: Vec<(String, Option<String>)>,
+    config_revision: Option<String>,
+    current: current::Current,
+}
+
+struct DshStatusCache {
+    home: PathBuf,
+    ports: [u16; 2],
+    store_key: String,
+    profiles: Vec<String>,
+    stamps: Vec<(PathBuf, crate::auth_cache::PathState)>,
+    envs: Vec<(String, Option<String>)>,
+    current: current::Current,
+}
+
 #[derive(Default)]
 struct ViewConfigCache {
     claude: crate::auth_cache::Cache<(CachedConfigPair, Option<String>)>,
@@ -393,6 +421,8 @@ struct ViewConfigCache {
     codex_api_toml: (String, crate::auth_cache::Cache<codex_api::CachedToml>),
     codex_api_auth: crate::auth_cache::Cache<codex_api::CachedAuth>,
     grok: crate::auth_cache::Cache<(Option<Vec<u8>>, CachedConfigPair)>,
+    grok_status: Option<GrokStatusCache>,
+    dsh_status: Option<DshStatusCache>,
 }
 struct Shared {
     // Scripted routing fixtures have no discovery endpoint. Catalog tests opt in
@@ -408,6 +438,7 @@ struct Shared {
     view_config_cache: Mutex<ViewConfigCache>,
     lifecycle: tokio::sync::Mutex<()>,
     catalog_sync: tokio::sync::Mutex<()>,
+    official_refresh: tokio::sync::Mutex<()>,
     catalog_pending: std::sync::atomic::AtomicBool,
     catalog_error: Mutex<Option<String>>,
     /// OpenAI's catalog as downloaded, and the last download's error.
@@ -751,6 +782,7 @@ impl Gateway {
             view_config_cache: Mutex::new(ViewConfigCache::default()),
             lifecycle: tokio::sync::Mutex::new(()),
             catalog_sync: tokio::sync::Mutex::new(()),
+            official_refresh: tokio::sync::Mutex::new(()),
             catalog_pending: std::sync::atomic::AtomicBool::new(false),
             catalog_error: Mutex::new(None),
             official: Mutex::new((None, None)),
@@ -1176,19 +1208,188 @@ impl Gateway {
                 .collect(),
         };
         // Selection readers need only connection identity and provider matching data.
-        let config = Store {
-            connection: s.store.connection.clone(),
-            providers: s.store.providers.clone(),
-            local_token: s.store.local_token.clone(),
-            settings: s.store.settings.clone(),
-            ..Store::default()
-        };
+        let config = Store::view_skeleton(
+            s.store.connection.clone(),
+            s.store.providers.clone(),
+            s.store.local_token.clone(),
+            s.store.settings.clone(),
+        );
         Ok((view, s.home.clone(), config))
+    }
+    fn collect_path_stamps(
+        paths: &[PathBuf],
+    ) -> Option<Vec<(PathBuf, crate::auth_cache::PathState)>> {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            out.push((path.clone(), crate::auth_cache::user_path_state(path)?));
+        }
+        Some(out)
     }
     fn read_view_config(&self, view: &mut View, home: Option<&Path>, store: &Store) {
         let resolve = |name: &str| std::env::var(name).ok();
+        let ports = [view.listener.port, store.settings.port];
+        if let (ClientId::Grok, Some(home)) = (self.0.client, home) {
+            let mut grok_paths = vec![
+                home.join("config.toml"),
+                home.join("endpoint.env"),
+                home.join("managed_config.toml"),
+                home.join("requirements.toml"),
+            ];
+            if cfg!(all(unix, not(test))) {
+                let sys = Path::new("/etc/grok");
+                grok_paths.push(sys.join("managed_config.toml"));
+                grok_paths.push(sys.join("requirements.toml"));
+            }
+            let before_stamps = Self::collect_path_stamps(&grok_paths);
+            if let Some(stamps) = &before_stamps {
+                let cache_guard = self.0.view_config_cache.lock();
+                if let Some(hit) = cache_guard.grok_status.as_ref().filter(|c| {
+                    c.home == home
+                        && c.ports == ports
+                        && c.store_key == view.revision
+                        && c.stamps == *stamps
+                        && c.envs
+                            .iter()
+                            .all(|(k, v)| resolve(k).as_ref() == v.as_ref())
+                }) {
+                    view.config_revision = hit.config_revision.clone();
+                    let current = hit.current.clone();
+                    drop(cache_guard);
+                    view.config_provider = match &current.state {
+                        current::Kind::Provider { id, .. } => Some(id.clone()),
+                        _ => None,
+                    };
+                    view.config_error = match &current.state {
+                        current::Kind::Unknown { reason } => Some(reason.clone()),
+                        _ => None,
+                    };
+                    view.config_warning = current.warning.clone();
+                    view.current = current;
+                    view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
+                    return;
+                }
+            }
+            let tracked_envs = std::cell::RefCell::new(Vec::<(String, Option<String>)>::new());
+            let tracking_resolve = |name: &str| {
+                let val = resolve(name);
+                let mut log = tracked_envs.borrow_mut();
+                if !log.iter().any(|(k, _)| k == name) {
+                    log.push((name.to_owned(), val.clone()));
+                }
+                val
+            };
+            let grok_raw = {
+                let mut cache_guard = self.0.view_config_cache.lock();
+                cache_guard
+                    .grok
+                    .read_user(&self.0.client.config(home), |bytes| {
+                        let parsed = takeover::read_raw(ClientId::Grok, bytes.as_deref());
+                        (bytes, parsed)
+                    })
+            };
+            view.config_revision = grok_raw
+                .as_ref()
+                .ok()
+                .and_then(|entry| entry.1.as_ref().ok())
+                .map(|(r, _)| r.clone());
+            let effective = grok_raw
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|entry| grok_layers::read_with_config(home, &tracking_resolve, &entry.0));
+            let current = match effective {
+                Ok(effective) => {
+                    current::grok_effective(&effective, store, &ports, &tracking_resolve)
+                }
+                Err(error) => current::Current::unknown(&error.message),
+            };
+            if let Some(before) = before_stamps {
+                if Self::collect_path_stamps(&grok_paths).as_ref() == Some(&before) {
+                    self.0.view_config_cache.lock().grok_status = Some(GrokStatusCache {
+                        home: home.to_owned(),
+                        ports,
+                        store_key: view.revision.clone(),
+                        stamps: before,
+                        envs: tracked_envs.into_inner(),
+                        config_revision: view.config_revision.clone(),
+                        current: current.clone(),
+                    });
+                }
+            }
+            view.config_provider = match &current.state {
+                current::Kind::Provider { id, .. } => Some(id.clone()),
+                _ => None,
+            };
+            view.config_error = match &current.state {
+                current::Kind::Unknown { reason } => Some(reason.clone()),
+                _ => None,
+            };
+            view.config_warning = current.warning.clone();
+            view.current = current;
+            view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
+            return;
+        }
+        if let (ClientId::Dsh, Some(home)) = (self.0.client, home) {
+            let names = dsh::profile_names(home);
+            {
+                let cache_guard = self.0.view_config_cache.lock();
+                if let Some(hit) = cache_guard.dsh_status.as_ref().filter(|c| {
+                    c.home == home
+                        && c.ports == ports
+                        && c.store_key == view.revision
+                        && c.profiles == names
+                        && c.stamps
+                            .iter()
+                            .all(|(p, saved)| crate::auth_cache::user_path_state(p) == Some(*saved))
+                        && c.envs
+                            .iter()
+                            .all(|(k, v)| resolve(k).as_ref() == v.as_ref())
+                }) {
+                    let current = hit.current.clone();
+                    drop(cache_guard);
+                    view.config_provider = match &current.state {
+                        current::Kind::Provider { id, .. } => Some(id.clone()),
+                        _ => None,
+                    };
+                    view.config_error = match &current.state {
+                        current::Kind::Unknown { reason } => Some(reason.clone()),
+                        _ => None,
+                    };
+                    view.config_warning = current.warning.clone();
+                    view.current = current;
+                    view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
+                    return;
+                }
+            }
+            let watched = dsh::watched_status(home, store, &ports, &resolve);
+            if watched.cacheable {
+                if let Some(stamps) = Self::collect_path_stamps(&watched.paths) {
+                    self.0.view_config_cache.lock().dsh_status = Some(DshStatusCache {
+                        home: home.to_owned(),
+                        ports,
+                        store_key: view.revision.clone(),
+                        profiles: watched.profiles,
+                        stamps,
+                        envs: watched.envs,
+                        current: watched.current.clone(),
+                    });
+                }
+            }
+            let current = watched.current;
+            view.config_provider = match &current.state {
+                current::Kind::Provider { id, .. } => Some(id.clone()),
+                _ => None,
+            };
+            view.config_error = match &current.state {
+                current::Kind::Unknown { reason } => Some(reason.clone()),
+                _ => None,
+            };
+            view.config_warning = current.warning.clone();
+            view.current = current;
+            view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
+            return;
+        }
         let mut lacks_custom = false;
-        let (grok_raw, config, claude_warning) = {
+        let (config, claude_warning) = {
             let mut cache_guard = self.0.view_config_cache.lock();
             let cache = &mut *cache_guard;
             match (self.0.client, home) {
@@ -1201,17 +1402,8 @@ impl Gateway {
                                 bytes.as_deref().and_then(claude_config::warning),
                             )
                         }) {
-                        Ok(entry) => (None, Some(entry.0.clone()), entry.1.clone()),
-                        Err(e) => (None, Some(Err(e)), None),
-                    }
-                }
-                (ClientId::Grok, Some(home)) => {
-                    match cache.grok.read_user(&self.0.client.config(home), |bytes| {
-                        let parsed = takeover::read_raw(ClientId::Grok, bytes.as_deref());
-                        (bytes, parsed)
-                    }) {
-                        Ok(entry) => (Some(Ok(entry.clone())), Some(entry.1.clone()), None),
-                        Err(e) => (Some(Err(e.clone())), Some(Err(e)), None),
+                        Ok(entry) => (Some(entry.0.clone()), entry.1.clone()),
+                        Err(e) => (Some(Err(e)), None),
                     }
                 }
                 (ClientId::Codex, Some(home)) => {
@@ -1240,31 +1432,17 @@ impl Gateway {
                             }
                         }
                     };
-                    (None, Some(parsed), None)
+                    (Some(parsed), None)
                 }
-                _ => (None, None, None),
+                _ => (None, None),
             }
         };
         view.config_revision = config
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map(|(r, _)| r.clone());
-        let ports = [view.listener.port, store.settings.port];
         let mut current = match (self.0.client, home) {
             (ClientId::Agy, _) => agy::current(view.running),
-            (ClientId::Grok, Some(home)) => {
-                let effective = grok_raw
-                    .as_ref()
-                    .expect("Grok config snapshot")
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|entry| grok_layers::read_with_config(home, &resolve, &entry.0));
-                match effective {
-                    Ok(effective) => current::grok_effective(&effective, store, &ports, &resolve),
-                    Err(error) => current::Current::unknown(&error.message),
-                }
-            }
-            (ClientId::Dsh, Some(home)) => dsh::status(home, store, &ports, &resolve).0,
             // Without a `custom` connection Codex talks to its built-in provider.
             // While the gateway runs that means its values were removed, which
             // stays an error.
@@ -1889,6 +2067,7 @@ impl Gateway {
         let keys: std::collections::HashSet<_> = s.store.providers.iter().map(pkey).collect();
         s.circuits.retain(|key, _| keys.contains(key));
         s.model_circuits.retain(|key, _| keys.contains(key));
+        s.invalidate_routes();
         s.revision = revision;
         s.editable_mut().home = Some(home.to_owned());
         self.sync_single_protection(&s);
@@ -1906,10 +2085,26 @@ impl Gateway {
         // the connections kept to the providers and the list of models in the
         // client's own file stay as they are.
         let catalog = !key_edit && (catalog_edit || s.store.model_catalog);
+        let connect_seconds = s.store.settings.connect_seconds;
+        let mut valid_client_keys = std::collections::HashSet::with_capacity(keys.len() + 2);
+        for key in &keys {
+            valid_client_keys.insert(format!("{key}:{connect_seconds}"));
+        }
         drop(s);
         self.0.registry.update_ports()?;
         if !key_edit {
-            self.0.clients.lock().clear();
+            if port_change.is_some() {
+                self.0.clients.lock().clear();
+            } else {
+                if let Ok(listener) = self.try_listener_view() {
+                    valid_client_keys.insert(format!("query:{}", listener.port));
+                    valid_client_keys.insert(format!("probe:{}", listener.port));
+                }
+                self.0
+                    .clients
+                    .lock()
+                    .retain(|key, _| valid_client_keys.contains(key));
+            }
         }
         self.0.registry.changed();
         if catalog {
@@ -2273,6 +2468,9 @@ impl Gateway {
         };
         let stopped = self.0.registry.listener.deactivate(self.0.client).await;
         self.0.clients.lock().clear();
+        if self.0.client == ClientId::Codex {
+            catalog::prune_codex_upstream();
+        }
         self.0.registry.changed();
         self.schedule_catalog_sync_if_enabled();
         stopped?;
@@ -2638,6 +2836,7 @@ impl Gateway {
                 Ok(false)
             };
         }
+        let _refresh = self.0.official_refresh.lock().await;
         // A failed download keeps the catalog fetched before; the next round retries.
         let result = codex_official::refresh(&self.0.data, &self.official_source(), force).await;
         self.official_observed(Some(&result));
@@ -2662,6 +2861,13 @@ impl Gateway {
     }
     /// OpenAI's catalog as last downloaded, fetched now when there is none yet.
     async fn official_catalog(&self) -> Result<Vec<u8>> {
+        if let Some(catalog) = codex_official::cached(&self.0.data) {
+            if self.0.official.lock().0.is_none() {
+                self.official_observed(None);
+            }
+            return Ok(catalog);
+        }
+        let _refresh = self.0.official_refresh.lock().await;
         if let Some(catalog) = codex_official::cached(&self.0.data) {
             if self.0.official.lock().0.is_none() {
                 self.official_observed(None);
@@ -2898,19 +3104,16 @@ impl Gateway {
             }
         }
     }
-    fn routes_snapshot(&self, only: Option<&[String]>) -> HashMap<String, Route> {
+    fn all_routes_arc(&self) -> Option<Arc<HashMap<String, Route>>> {
         let mut s = self.request_state();
-        let Ok(port) = self.0.registry.listener.request_port() else {
-            return HashMap::new();
-        };
+        let port = self.0.registry.listener.request_port().ok()?;
+        if let Some((cached_port, cached)) = &s.routes_cache {
+            if *cached_port == port {
+                return Some(cached.clone());
+            }
+        }
         let connect_seconds = s.store.settings.connect_seconds;
-        let selected: Vec<_> = s
-            .store
-            .providers
-            .iter()
-            .filter(|p| only.is_none_or(|ids| ids.iter().any(|id| id == &p.id)))
-            .cloned()
-            .collect();
+        let selected = s.store.providers.clone();
         for provider in &selected {
             let key = pkey(provider);
             s.circuits.entry(key.clone()).or_default();
@@ -2976,31 +3179,65 @@ impl Gateway {
                 },
             );
         }
-        out
+        drop(clients);
+        let shared = Arc::new(out);
+        s.routes_cache = Some((port, shared.clone()));
+        Some(shared)
+    }
+    fn routes_snapshot(&self, only: Option<&[String]>) -> HashMap<String, Route> {
+        let Some(all) = self.all_routes_arc() else {
+            return HashMap::new();
+        };
+        match only {
+            None => (*all).clone(),
+            Some(ids) => {
+                let mut out = HashMap::with_capacity(ids.len());
+                for id in ids {
+                    if let Some(route) = all.get(id) {
+                        out.insert(id.clone(), route.clone());
+                    }
+                }
+                out
+            }
+        }
     }
     fn route(&self, id: &str) -> Option<Route> {
-        let ids = [id.to_owned()];
-        self.routes_snapshot(Some(&ids)).remove(id)
+        self.all_routes_arc()?.get(id).cloned()
+    }
+    pub(super) fn remembered_affinity(
+        &self,
+        id: &str,
+    ) -> Option<(String, Option<String>, Instant)> {
+        if id.is_empty() || id.len() > 1024 {
+            return None;
+        }
+        let key = storage::digest_bytes(id.as_bytes());
+        self.request_state()
+            .affinity
+            .get(&key)
+            .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(3600))
+            .cloned()
     }
     fn remember_model(&self, id: &str, provider: &str, model: Option<&str>) {
         if id.is_empty() || id.len() > 1024 {
             return;
         }
+        let key = storage::digest_bytes(id.as_bytes());
         let mut s = self.request_state();
         s.affinity
             .retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(3600));
-        if s.affinity.len() >= 4096 {
+        if !s.affinity.contains_key(&key) && s.affinity.len() >= 4096 {
             if let Some(old) = s
                 .affinity
                 .iter()
                 .min_by_key(|(_, (_, _, at))| *at)
-                .map(|(id, _)| id.clone())
+                .map(|(k, _)| *k)
             {
                 s.affinity.remove(&old);
             }
         }
         s.affinity.insert(
-            id.into(),
+            key,
             (provider.into(), model.map(str::to_owned), Instant::now()),
         );
     }

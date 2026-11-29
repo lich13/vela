@@ -56,7 +56,7 @@ pub fn queued(gateway: &super::Gateway) -> storage::Result<Vec<super::model::Pro
 }
 
 fn now() -> u64 {
-    crate::usage::model::now().max(0) as u64
+    crate::storage::now_ms().max(0) as u64
 }
 fn digest_valid(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())

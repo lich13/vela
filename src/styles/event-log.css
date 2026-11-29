@@ -283,7 +283,7 @@
 }
 
 .event-code.error .event-primary-code {
-  color: var(--danger);
+  color: var(--error);
 }
 
 .event-code.warning .event-primary-code {
@@ -377,23 +377,26 @@
 }
 
 .event-drawer::backdrop {
-  background: rgba(3, 8, 20, 0.56);
+  background: var(--backdrop);
   backdrop-filter: blur(4px);
 }
 
 .event-drawer-inner {
   height: 100%;
-  overflow: auto;
-  padding: 24px;
+  overflow-y: auto;
+  padding: 18px 24px 24px;
 }
 
 .event-drawer header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 14px 16px;
-  margin: -6px -6px 18px;
+  margin: 0 -6px 18px;
   border-radius: var(--radius-md);
   border: 1px solid var(--line);
   background: linear-gradient(
@@ -401,7 +404,7 @@
     color-mix(in srgb, var(--accent-teal-soft) 58%, var(--surface-subtle)) 0%,
     var(--surface) 100%
   );
-  box-shadow: var(--surface-highlight);
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
 }
 
 .event-drawer[data-category="ordinary_error"] header {
@@ -518,9 +521,9 @@
   }
 
   .event-status.server {
-    color: var(--danger);
+    color: var(--error);
     background: var(--error-soft);
-    border-color: color-mix(in srgb, var(--danger) 42%, var(--line));
+    border-color: color-mix(in srgb, var(--error) 42%, var(--line));
   }
 
   .event-status.other,
@@ -547,12 +550,12 @@
 
   .event-code.error,
   .event-table .event-code.error {
-    color: var(--danger);
+    color: var(--error);
   }
 
   .event-code.error .event-count {
-    color: var(--danger);
+    color: var(--error);
     background: var(--error-soft);
-    border-color: color-mix(in srgb, var(--danger) 34%, var(--line));
+    border-color: color-mix(in srgb, var(--error) 34%, var(--line));
   }
 }

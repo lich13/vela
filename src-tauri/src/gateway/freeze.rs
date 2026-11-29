@@ -188,6 +188,14 @@ impl Gate {
     pub fn is_frozen(&self, client: ClientId) -> bool {
         self.0.state.lock().scopes[Scope::Client(client).index()].frozen
     }
+    pub fn has_frozen(&self) -> bool {
+        self.0
+            .state
+            .lock()
+            .scopes
+            .iter()
+            .any(|v| v.frozen || v.resume_at.is_some())
+    }
     pub fn subscribe(&self) -> watch::Receiver<()> {
         self.0.changes.subscribe()
     }
@@ -307,8 +315,10 @@ struct Entry {
 }
 impl Drop for Entry {
     fn drop(&mut self) {
-        self.gate.0.state.lock().requests.remove(&self.id);
-        self.gate.0.changes.send_replace(());
+        let removed = self.gate.0.state.lock().requests.remove(&self.id);
+        if removed.is_some_and(|r| r.phase != Phase::Done) {
+            self.gate.0.changes.send_replace(());
+        }
     }
 }
 #[derive(Clone)]

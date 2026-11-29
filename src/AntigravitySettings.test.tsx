@@ -3,10 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import AntigravitySettings, {
-  antigravityFields,
-  antigravityGroups,
-} from "./AntigravitySettings";
+import AntigravitySettings from "./AntigravitySettings";
 
 let draft = "";
 function Host({ initial }: { initial: object }) {
@@ -18,11 +15,14 @@ function Host({ initial }: { initial: object }) {
 it("每个布尔字段都是开关，键不存在时也是", async () => {
   const user = userEvent.setup();
   render(<Host initial={{ userSettings: { enableTerminalSandbox: false } }} />);
-  for (const group of antigravityGroups.slice(0, -1)) {
+  for (const [group, switches] of [
+    ["外观与交互", ["特殊事件提示音"]],
+    ["执行与安全", ["终端沙盒"]],
+    ["远程与插件", ["远程控制"]],
+  ] as const) {
     await user.click(screen.getByRole("button", { name: group }));
-    for (const field of antigravityFields[group])
-      if (field.kind === "boolean")
-        expect(screen.getByRole("switch", { name: field.label })).toBeVisible();
+    for (const label of switches)
+      expect(screen.getByRole("switch", { name: label })).toBeVisible();
   }
   await user.click(screen.getByRole("button", { name: "执行与安全" }));
   await user.click(screen.getByRole("switch", { name: "终端沙盒" }));

@@ -184,11 +184,7 @@ async fn request_catalog(
     version: Option<semver::Version>,
     token: &str,
 ) -> Result<Vec<Value>> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
+    let client = crate::download::direct_client(5, Some(5), "")
         .map_err(|_| error("无法查询官方模型目录"))?;
     let mut response = client
         .get(url)

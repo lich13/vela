@@ -112,9 +112,8 @@ function QuickContent({
     });
     let frozen: boolean | null = null;
     watch("gateway-freeze", (state) => {
-      const selectedFrozen = state.clients.find(
-        (c) => c.clientId === clientId,
-      )!.frozen;
+      const selectedFrozen =
+        state.clients.find((c) => c.clientId === clientId)?.frozen ?? false;
       if (frozen === selectedFrozen) return;
       frozen = selectedFrozen;
       const request = ++gatewaySequence;

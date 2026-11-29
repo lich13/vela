@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { gatewayDemo } from "./gateway-preview";
-import { providerRuntimeStatus, providerStatus } from "./provider-status";
+import { providerRuntimeStatus } from "./provider-status";
 import { limitLabel, quotaCheckLabel } from "./limit-labels";
 
 it.each([
@@ -22,8 +22,7 @@ it.each([
   p.rpmRetryIn = 6;
   p.rpmUsed = 3;
   p.rpmWaitReason = reason;
-  expect(providerStatus(p)).toBe(`${label} · 等待6秒`);
-  expect(providerRuntimeStatus(p, state)).toBe(providerStatus(p));
+  expect(providerRuntimeStatus(p, state)).toBe(`${label} · 等待6秒`);
   expect(p.rpmUsed).toBe(3);
 });
 

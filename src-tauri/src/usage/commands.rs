@@ -40,6 +40,8 @@ pub async fn get_usage_calculator_models(
 pub struct RequestedModel {
     pub model: String,
     pub count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<&'static str>,
 }
 /// The model IDs Claude clients asked the gateway for over the last 7 days.
 pub async fn get_claude_requested_models(r: &Runtime) -> Result<Vec<RequestedModel>> {
@@ -50,7 +52,14 @@ pub async fn get_claude_requested_models(r: &Runtime) -> Result<Vec<RequestedMod
             .read(|db| super::storage_v12::requested_models(&db.connection, "claude", since, 50))?;
         Ok(models
             .into_iter()
-            .map(|(model, count)| RequestedModel { model, count })
+            .map(|(model, count)| {
+                let family = crate::gateway::model_family(&model);
+                RequestedModel {
+                    model,
+                    count,
+                    family,
+                }
+            })
             .collect())
     })
     .await

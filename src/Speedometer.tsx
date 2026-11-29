@@ -1,4 +1,4 @@
-import "./speedometer.css";
+import "./styles/speedometer.css";
 import { useId } from "react";
 import { speedLabel } from "./usage-speed";
 import type { UsageRate, UsageSpeed } from "./usage-types";
@@ -62,6 +62,7 @@ export default function Speedometer({
   const lit = {
     className: "speedometer-lit",
     d: arc(radius, 0, 1),
+    fill: "none" as const,
     // The paint is named on the element: a fragment in a stylesheet is not
     // everywhere taken to be of the page.
     stroke: color ?? `url(#${gradient})`,
@@ -111,6 +112,7 @@ export default function Speedometer({
           <path
             className="speedometer-track"
             d={arc(radius, 0, 1)}
+            fill="none"
             strokeWidth={stroke}
           />
           {/* From the last mark to the top of the scale the track is red; a
@@ -119,6 +121,7 @@ export default function Speedometer({
             <path
               className="speedometer-zone"
               d={arc(radius, last.level + cap, 1)}
+              fill="none"
               strokeWidth={stroke}
             />
           )}
@@ -130,6 +133,7 @@ export default function Speedometer({
                 className={`speedometer-mark${mark === last ? " is-last" : ""}`}
               >
                 <path
+                  fill="none"
                   d={`M${point(inner - 1.5, mark.level).join(" ")}L${point(inner - 4.5, mark.level).join(" ")}`}
                 />
                 <text x={x} y={y}>

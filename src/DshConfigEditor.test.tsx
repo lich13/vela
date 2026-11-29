@@ -5,23 +5,23 @@ import type { DshFileView } from "./bridge-contracts";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
-vi.mock("@uiw/react-codemirror", () => ({
+vi.mock("./CodeMirrorSurface", () => ({
   default: ({
     value,
     onChange,
     editable,
-    "aria-label": label,
+    ariaLabel,
   }: {
     value: string;
     onChange: (value: string) => void;
     editable: boolean;
-    "aria-label": string;
+    ariaLabel: string;
   }) => (
     <textarea
       value={value}
       onChange={(e) => onChange(e.target.value)}
       readOnly={!editable}
-      aria-label={label}
+      aria-label={ariaLabel}
     />
   ),
 }));

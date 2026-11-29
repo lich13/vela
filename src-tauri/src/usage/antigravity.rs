@@ -54,28 +54,7 @@ struct FileCursor {
     purged_covered: usize,
     reading: u32,
 }
-fn file_identity(meta: &std::fs::Metadata) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        format!("{}:{}", meta.dev(), meta.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        format!("{:?}", meta.created().ok())
-    }
-}
-fn file_modified(meta: &std::fs::Metadata) -> Option<String> {
-    let modified = meta.modified().ok()?;
-    let d = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(format!("{}:{}", d.as_secs(), d.subsec_nanos()))
-}
-fn file_settled(meta: &std::fs::Metadata) -> bool {
-    meta.modified()
-        .ok()
-        .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
-        .is_some_and(|age| age >= std::time::Duration::from_secs(2))
-}
+use super::model::{file_modified, file_settled, raw_file_identity as file_identity, tail_digest};
 fn local_file_stamp(path: &Path) -> String {
     match std::fs::metadata(path) {
         Ok(meta) => format!(
@@ -769,40 +748,15 @@ fn response_id(u: &Value) -> Option<&str> {
     text(u, &["responseId", "messageId"])
 }
 fn classify_error_text(raw: &str) -> Option<&'static str> {
-    let lower = raw.to_ascii_lowercase();
-    if lower.contains("stream was interrupted")
-        || lower.contains("5m0s")
-        || lower.contains("deadline_exceeded")
-        || lower.contains("context deadline exceeded")
-        || lower.contains("timed out")
-    {
-        Some("STREAM_TIMEOUT")
-    } else if lower.contains("unexpected eof") || lower.contains("stream reading error") {
-        // The connection closed while the reply was still being read.
-        Some("STREAM_INTERRUPTED")
-    } else if lower.contains("resource_exhausted")
-        || lower.contains("quota")
-        || lower.contains("rate limit")
-        || lower.contains("too many requests")
-        || lower.contains("429")
-    {
-        Some("RESOURCE_EXHAUSTED")
-    } else if lower.contains("unauthenticated")
-        || lower.contains("permission_denied")
-        || lower.contains("invalid_grant")
-        || lower.contains("401")
-        || lower.contains("403")
-    {
-        Some("UNAUTHENTICATED")
-    } else if lower.contains("unavailable")
-        || lower.contains("internal")
-        || lower.contains("500")
-        || lower.contains("502")
-        || lower.contains("503")
-    {
-        Some("UPSTREAM_ERROR")
-    } else {
-        None
+    use crate::antigravity::AntigravityErrorKind;
+    match crate::antigravity::classify_error(raw)? {
+        AntigravityErrorKind::StreamTimeout => Some("STREAM_TIMEOUT"),
+        AntigravityErrorKind::StreamInterrupted => Some("STREAM_INTERRUPTED"),
+        AntigravityErrorKind::RateLimit => Some("RESOURCE_EXHAUSTED"),
+        AntigravityErrorKind::Unauthenticated => Some("UNAUTHENTICATED"),
+        AntigravityErrorKind::ModelUnavailable | AntigravityErrorKind::UpstreamError => {
+            Some("UPSTREAM_ERROR")
+        }
     }
 }
 fn has_error(v: &Value) -> bool {
@@ -2079,17 +2033,9 @@ fn scan_file(
     let meta = file.metadata().map_err(storage::io_error)?;
     let identity = file_identity(&meta);
     let modified = file_modified(&meta).unwrap_or_default();
-    let tail = |file: &mut File, offset: u64| -> Result<String> {
-        use std::io::Read;
-        file.seek(SeekFrom::Start(offset.saturating_sub(4096)))
-            .map_err(storage::io_error)?;
-        let mut b = vec![0; offset.min(4096) as usize];
-        file.read_exact(&mut b).map_err(storage::io_error)?;
-        Ok(storage::digest(&b))
-    };
     let mut verified_tail = None;
     let valid_prefix = !needs_rpc_model && c.identity == identity && meta.len() >= c.offset && {
-        let digest = tail(&mut file, c.offset)?;
+        let digest = tail_digest(&mut file, c.offset)?;
         let ok = digest == c.tail;
         if ok {
             verified_tail = Some(digest);
@@ -2284,7 +2230,7 @@ fn scan_file(
     report.imported += rows.len() as u64;
     c.tail = match verified_tail.filter(|_| c.offset == start_offset) {
         Some(digest) => digest,
-        None => tail(reader.get_mut(), c.offset)?,
+        None => tail_digest(reader.get_mut(), c.offset)?,
     };
     let need_purge = !rpc.covered.is_empty() && c.purged_covered != rpc.covered.len();
     if c.model.is_none() && !c.model_invalid {

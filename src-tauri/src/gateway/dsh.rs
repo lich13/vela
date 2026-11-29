@@ -16,6 +16,7 @@ pub mod models;
 pub mod official;
 mod selection;
 pub use models::ModelMapping;
+pub(in crate::gateway) use selection::{profile_names, watched_status};
 pub use selection::{status, ProfileCurrent};
 mod batch;
 pub mod editor;

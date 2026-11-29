@@ -1005,3 +1005,37 @@ it("ignores a stale initial freeze read after a newer event", async () => {
   await act(async () => mock.listeners.get("gateway-freeze")!(state(false)));
   expect(mock.command).toHaveBeenCalledTimes(1);
 });
+
+it("formats cycle reset and refresh timestamps to the second and tolerates older freeze payloads without agy", async () => {
+  vi.useFakeTimers();
+  const now = new Date(2026, 10, 29, 14, 5, 9);
+  vi.setSystemTime(now);
+  const sameYearReset = new Date(2026, 10, 29, 19, 15, 37).toISOString();
+  const crossYearReset = new Date(2027, 0, 1, 8, 30, 5).toISOString();
+  const q = quotaFixture(provider, {
+    successAt: Math.floor(new Date(2026, 10, 29, 14, 5, 7).getTime() / 1000),
+    plans: [
+      quotaPlan({ name: "5H", resetAt: sameYearReset }),
+      quotaPlan({ name: "跨年", resetAt: crossYearReset }),
+    ],
+  });
+  render(<QuotaInfo provider={provider} quota={q} refresh={() => {}} />);
+  expect(screen.getByText("14:05:07")).toBeInTheDocument();
+  expect(screen.getByText("重置 11/29 19:15:37")).toBeInTheDocument();
+  expect(screen.getByText("重置 2027/01/01 08:30:05")).toBeInTheDocument();
+
+  // Older servers whose `gateway-freeze` lacks `"agy"` default `agy` to unfrozen without throwing.
+  mock.freeze.mockResolvedValue({
+    clients: ["codex", "claude", "grok", "dsh"].map((clientId) => ({
+      clientId,
+      frozen: false,
+    })),
+  });
+  render(<Harness clientId="agy" />);
+  await flush();
+  expect(mock.command).toHaveBeenCalledWith("query_provider_quota", {
+    clientId: "agy",
+    providerId: provider.id,
+    force: false,
+  });
+});

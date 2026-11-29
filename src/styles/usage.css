@@ -1,4 +1,3 @@
-@layer tokens, base, layout, pages, modifiers;
 @layer pages {
 .usage-page {
   height: 100%;
@@ -89,8 +88,8 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   transition:
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
+    border-color 120ms ease,
+    box-shadow 120ms ease;
 }
 .usage-filters input:hover:not(:disabled),
 .usage-filters select:hover:not(:disabled) {
@@ -117,43 +116,31 @@
 .usage-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 0;
   margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
 }
 .usage-metric {
-  --metric-tone: var(--accent);
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   min-width: 0;
-  min-height: 78px;
+  min-height: 76px;
   gap: 4px;
   padding: 10px 10px 9px;
-  border: 1px solid color-mix(in srgb, var(--metric-tone) 26%, var(--line));
-  border-radius: var(--radius-md);
-  background:
-    var(--stardust-overlay),
-    radial-gradient(
-      120% 96% at 50% 0%,
-      color-mix(in srgb, var(--metric-tone) 16%, transparent),
-      transparent 70%
-    ),
-    var(--surface);
-  box-shadow: var(--surface-highlight), var(--shadow-sm);
+  border: 0;
+  background: transparent;
   color: var(--ink);
   font: inherit;
   text-align: center;
 }
-.usage-metric:nth-child(2) {
-  --metric-tone: var(--accent-blue);
-}
-.usage-metric:nth-child(3) {
-  --metric-tone: var(--accent-violet);
-}
-.usage-metric:nth-child(4) {
-  --metric-tone: var(--success);
+.usage-metric + .usage-metric {
+  border-left: 1px solid var(--line);
 }
 .usage-metric > span,
 .usage-metric em {
@@ -172,7 +159,7 @@
   position: absolute;
   right: 8px;
   top: 8px;
-  color: color-mix(in srgb, var(--metric-tone) 72%, var(--muted));
+  color: var(--muted);
 }
 .usage-metric > .usage-exact-value {
   position: absolute;
@@ -213,7 +200,12 @@
   flex: 1;
   min-width: 0;
   flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 4px;
+}
+.usage-tabs::-webkit-scrollbar {
+  display: none;
 }
 .usage-navigation > .usage-log-controls { flex: 0 0 auto; }
 .usage-tabs > button {
@@ -332,7 +324,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--danger, #f7738b);
+  background: var(--error, #f7738b);
   flex-shrink: 0;
 }
 .usage-multiplier {
@@ -806,8 +798,7 @@
   display: block;
   height: 100%;
   border-radius: var(--radius-pill);
-  background: var(--nebula-gradient);
-  box-shadow: var(--star-corona);
+  background: var(--accent);
 }
 .usage-ranking th button {
   border: 0;
@@ -848,8 +839,8 @@
   cursor: pointer;
   font-size: 13px;
   transition:
-    border-color 0.15s ease,
-    background 0.15s ease;
+    border-color 120ms ease,
+    background 120ms ease;
 }
 .usage-import:hover {
   border-color: var(--line-strong);
@@ -2001,7 +1992,7 @@
 }
 .usage-claude-windows {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 .usage-claude-window {
@@ -2089,7 +2080,7 @@
 .usage-quota-remaining-pill.is-danger,
 .usage-ag-window.is-danger,
 .usage-quota-dual-bar.is-danger {
-  --quota-tone: var(--danger);
+  --quota-tone: var(--error);
 }
 .usage-quota-dual-bar {
   height: 6px;

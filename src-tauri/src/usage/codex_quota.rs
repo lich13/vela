@@ -188,11 +188,11 @@ fn label(seconds: i64) -> String {
     // Codex counts a period in minutes, rounded up.
     let minutes = seconds.saturating_add(59) / 60;
     if minutes % 1440 == 0 {
-        format!("{}d", minutes / 1440)
+        format!("{}D", minutes / 1440)
     } else if minutes % 60 == 0 {
-        format!("{}h", minutes / 60)
+        format!("{}H", minutes / 60)
     } else {
-        format!("{minutes}m")
+        format!("{minutes}M")
     }
 }
 

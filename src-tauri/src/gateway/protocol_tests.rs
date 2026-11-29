@@ -517,3 +517,44 @@ fn opened_reasoning_block_starts_the_first_token_clock_without_closing_the_repla
     assert!(protocol.business_observed());
     assert!(protocol.search_content_observed());
 }
+
+#[test]
+fn sse_multibyte_split_escaped_error_key_after_large_stream_captures_terminal_error_and_usage() {
+    let large_delta = format!(
+        "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{}\"}}\n\n",
+        "中".repeat(24_000)
+    );
+    let usage_event = "data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp-split\",\"model\":\"gpt-fixture\",\"usage\":{\"input_tokens\":42,\"output_tokens\":17}}}\n\n";
+    let terminal_error = "event: response.failed\ndata: {\"\\u0065rror\":{\"code\":\"server_error\",\"message\":\"上游中断：连接重置\"}}\n\n";
+    let wire = format!("{large_delta}{usage_event}{terminal_error}");
+    assert!(wire.len() > 64 * 1024);
+
+    for chunk_size in [1usize, 5, 31] {
+        let mut protocol = Protocol::new(true);
+        protocol.response(200, true, "identity");
+        for chunk in wire.as_bytes().chunks(chunk_size) {
+            protocol.feed(chunk);
+        }
+        protocol.finish(Some(200), "OK");
+        assert_eq!(
+            protocol.observation.response_id.as_deref(),
+            Some("resp-split")
+        );
+        assert_eq!(protocol.observation.meter.tokens.input, Some(42));
+        assert_eq!(protocol.observation.meter.tokens.output, Some(17));
+        assert_eq!(protocol.observation.terminal, Some(Terminal::Failure));
+        assert_eq!(
+            protocol.observation.error.message.as_deref(),
+            Some("上游中断：连接重置")
+        );
+        let raw_text = protocol
+            .observation
+            .error
+            .raw
+            .as_ref()
+            .expect("terminal error event captures exact wire")
+            .text()
+            .unwrap();
+        assert_eq!(raw_text, terminal_error);
+    }
+}

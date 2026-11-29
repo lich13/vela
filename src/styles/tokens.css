@@ -1,5 +1,3 @@
-@layer tokens, base, layout, pages, modifiers;
-
 @layer tokens {
   :root {
     font-family:
@@ -35,6 +33,7 @@
     --muted: #8ea1c2;
     --line: rgba(148, 174, 219, 0.145);
     --line-strong: rgba(148, 174, 219, 0.26);
+    --backdrop: rgba(3, 8, 20, 0.62);
 
     /* Multi-tone accents: Cyan + Cobalt + Indigo/Violet + Amber + Emerald + Rose + Teal */
     --accent: #38bdf8;
@@ -54,7 +53,6 @@
     --accent-teal-soft: rgba(45, 212, 191, 0.13);
     --accent-slate-soft: rgba(148, 163, 184, 0.13);
     --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-    --primary: #38bdf8;
     --primary-gradient: linear-gradient(
       135deg,
       #38bdf8 0%,
@@ -72,8 +70,6 @@
     --warning-soft: rgba(251, 191, 36, 0.15);
     --error: #fb7185;
     --error-soft: rgba(251, 113, 133, 0.15);
-    --danger: var(--error);
-    --border: var(--line);
 
     --latency-fast: #22d3ee;
     --latency-good: #34d399;
@@ -81,7 +77,6 @@
     --latency-warn: #fbbf24;
     --latency-slow: #fb923c;
     --latency-critical: #fb7185;
-    --latency-bad: #fb7185;
     --tps: #cbd5e1;
 
     /* Rounded radius & soft elevation tokens */
@@ -95,38 +90,6 @@
     --shadow-sm: 0 2px 8px rgba(3, 8, 20, 0.24);
     --shadow-md: 0 10px 28px rgba(3, 8, 20, 0.38);
     --shadow-lg: 0 24px 60px rgba(2, 6, 17, 0.58);
-
-    /* Vela starry nebula chart & bar tokens */
-    --nebula-cyan: #38bdf8;
-    --nebula-indigo: #6366f1;
-    --nebula-violet: #a855f7;
-    --nebula-aurora: #f472b6;
-    --nebula-gradient: linear-gradient(
-      90deg,
-      #38bdf8 0%,
-      #6366f1 46%,
-      #a855f7 78%,
-      #f472b6 100%
-    );
-    --stardust-overlay:
-      radial-gradient(
-        circle at 18% 34%,
-        rgba(224, 242, 254, 0.22) 0.75px,
-        transparent 1.45px
-      ),
-      radial-gradient(
-        circle at 62% 68%,
-        rgba(192, 132, 252, 0.2) 0.85px,
-        transparent 1.55px
-      ),
-      radial-gradient(
-        circle at 86% 28%,
-        rgba(125, 211, 252, 0.24) 0.7px,
-        transparent 1.35px
-      );
-    --star-corona:
-      0 0 12px rgba(56, 189, 248, 0.28),
-      inset 0 1px 0 rgba(255, 255, 255, 0.22);
 
     color: var(--ink);
     background: var(--canvas);
@@ -159,6 +122,7 @@
     --muted: #526480;
     --line: rgba(15, 23, 42, 0.095);
     --line-strong: rgba(15, 23, 42, 0.18);
+    --backdrop: rgba(15, 23, 42, 0.36);
 
     --accent: #0284c7;
     --accent-blue: #2563eb;
@@ -177,7 +141,6 @@
     --accent-teal-soft: rgba(13, 148, 136, 0.1);
     --accent-slate-soft: rgba(71, 85, 105, 0.1);
     --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.78);
-    --primary: #0284c7;
     --primary-gradient: linear-gradient(
       135deg,
       #0284c7 0%,
@@ -194,8 +157,6 @@
     --warning-soft: rgba(217, 119, 6, 0.12);
     --error: #e11d48;
     --error-soft: rgba(225, 29, 72, 0.11);
-    --danger: var(--error);
-    --border: var(--line);
 
     --latency-fast: #0891b2;
     --latency-good: #059669;
@@ -203,43 +164,11 @@
     --latency-warn: #d97706;
     --latency-slow: #ea580c;
     --latency-critical: #dc2626;
-    --latency-bad: #e11d48;
     --tps: #334155;
 
     --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.045);
     --shadow-md: 0 10px 26px rgba(15, 23, 42, 0.085);
     --shadow-lg: 0 24px 56px rgba(15, 23, 42, 0.16);
-
-    --nebula-cyan: #0284c7;
-    --nebula-indigo: #4f46e5;
-    --nebula-violet: #7c3aed;
-    --nebula-aurora: #db2777;
-    --nebula-gradient: linear-gradient(
-      90deg,
-      #0284c7 0%,
-      #4f46e5 48%,
-      #7c3aed 80%,
-      #db2777 100%
-    );
-    --stardust-overlay:
-      radial-gradient(
-        circle at 18% 34%,
-        rgba(2, 132, 199, 0.16) 0.75px,
-        transparent 1.45px
-      ),
-      radial-gradient(
-        circle at 62% 68%,
-        rgba(124, 58, 237, 0.14) 0.85px,
-        transparent 1.55px
-      ),
-      radial-gradient(
-        circle at 86% 28%,
-        rgba(79, 70, 229, 0.16) 0.7px,
-        transparent 1.35px
-      );
-    --star-corona:
-      0 0 10px rgba(79, 70, 229, 0.18),
-      inset 0 1px 0 rgba(255, 255, 255, 0.52);
 
     color: var(--ink);
     background: var(--canvas);

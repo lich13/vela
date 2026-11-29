@@ -8,7 +8,6 @@ import type {
   GatewayState,
   GatewaySettings,
   GrokProtocol,
-  Health,
   Provider,
   ProviderQuota,
 } from "./types";
@@ -21,7 +20,7 @@ import {
   DEFAULT_UPSTREAM_RETRY_SECONDS,
 } from "./types";
 import { densePreview, previewKeys } from "./preview-fixtures";
-const healthy: Health = {
+const healthy: Provider["health"] = {
   state: "closed",
   failures: 0,
   retryIn: 0,

@@ -18,7 +18,10 @@ use chrono::{Datelike, Local, TimeZone, Timelike};
 use parking_lot::Mutex;
 use rust_decimal::Decimal;
 use serde::Serialize;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     AppHandle, Wry,
@@ -39,7 +42,9 @@ const CELLS: usize = 8;
 const DRAWN: usize = 12;
 const READING: &str = "读取中…";
 const NOBODY: &str = "没有已登录的官方账号";
-/// What every row under a title starts with.
+/// What a named track heading starts with in plain text.
+const TRACK_INDENT: &str = "  ";
+/// What every period or note row under a title starts with.
 const INDENT: &str = "    ";
 
 /// The clients, in the order the menu lists them.
@@ -94,8 +99,8 @@ struct Account {
     title: Title,
     /// When its quota was last successfully fetched (Unix ms).
     refreshed_at: Option<i64>,
-    /// The periods each row under the title shows.
-    lines: Vec<Line>,
+    /// The tracks under the title; each period in a track gets its own row.
+    tracks: Vec<Track>,
     /// What is said under them: that the account is being read, or why it
     /// could not be.
     note: Option<String>,
@@ -146,13 +151,13 @@ struct PeriodItem {
     remaining: Option<Decimal>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Line {
-    /// What the periods are of, where an account has more than one row.
+struct Track {
+    /// Named track heading (e.g. Antigravity's "Gemini", "Claude / GPT"); `None` for single-track clients.
     name: Option<&'static str>,
     /// What each period is called, its local bounds, and the percentage left.
     periods: Vec<PeriodItem>,
 }
-impl Line {
+impl Track {
     fn of(periods: Vec<Remaining>) -> Self {
         Self {
             name: None,
@@ -173,12 +178,17 @@ impl Account {
     /// only that is said of it.
     fn failed(&mut self, why: String, over: bool) {
         if over {
-            self.lines.clear();
+            self.tracks.clear();
             self.refreshed_at = None;
             self.title.refreshed_at = None;
         }
         self.note = Some(why);
     }
+}
+#[derive(Clone, Debug, PartialEq)]
+enum Entry {
+    Separator,
+    Row(Row),
 }
 /// A row of the menu.
 #[derive(Clone, Debug, PartialEq)]
@@ -187,22 +197,23 @@ struct Row {
     /// it draws the row from `style`, this is still what is read out and
     /// searched.
     text: String,
-    /// A title only says whose the rows under it are, and cannot be chosen.
+    /// A title or track heading only says whose the rows under it are, and
+    /// cannot be chosen.
     enabled: bool,
     style: Style,
 }
-/// How a row is drawn where the menu draws more than text. The menu is told
+/// How an entry is drawn where the menu draws more than text. The menu is told
 /// as JSON: see `native/tray_menu.swift`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Style {
+    Separator,
     Title(Title),
-    /// The periods of an account, and what they are of where the account has
-    /// more than one row of them.
-    Detail {
-        name: Option<&'static str>,
-        periods: Vec<Gauge>,
+    Track {
+        name: &'static str,
     },
+    /// One period of an account: its label, percentage, bar, and optional window.
+    Detail(Gauge),
     /// Whatever else is said: that an account is being read, why it could
     /// not be, that nobody is signed in. It is drawn as the text it is.
     Plain,
@@ -306,30 +317,62 @@ fn format_refreshed_at(at_ms: i64, current_ms: i64) -> Option<String> {
             at.minute(),
             at.second()
         ))
-    } else {
+    } else if at.year() == cur.year() {
         Some(format!(
-            "刷新 {:02}/{:02} {:02}:{:02}",
+            "刷新 {:02}/{:02} {:02}:{:02}:{:02}",
             at.month(),
             at.day(),
             at.hour(),
-            at.minute()
+            at.minute(),
+            at.second()
+        ))
+    } else {
+        Some(format!(
+            "刷新 {:04}/{:02}/{:02} {:02}:{:02}:{:02}",
+            at.year(),
+            at.month(),
+            at.day(),
+            at.hour(),
+            at.minute(),
+            at.second()
         ))
     }
 }
-fn format_bounds(bounds: Bounds) -> Option<String> {
+fn format_bounds(bounds: Bounds, current_ms: i64) -> Option<String> {
     match bounds {
         Bounds::Until(end_ms) => {
             if end_ms <= 0 {
                 return None;
             }
             let end = Local.timestamp_millis_opt(end_ms).single()?;
-            Some(format!(
-                "至 {:02}/{:02} {:02}:{:02}",
-                end.month(),
-                end.day(),
-                end.hour(),
-                end.minute()
-            ))
+            let cur = Local.timestamp_millis_opt(current_ms).single()?;
+            if end.year() == cur.year() && end.ordinal() == cur.ordinal() {
+                Some(format!(
+                    "至 {:02}:{:02}:{:02}",
+                    end.hour(),
+                    end.minute(),
+                    end.second()
+                ))
+            } else if end.year() == cur.year() {
+                Some(format!(
+                    "至 {:02}/{:02} {:02}:{:02}:{:02}",
+                    end.month(),
+                    end.day(),
+                    end.hour(),
+                    end.minute(),
+                    end.second()
+                ))
+            } else {
+                Some(format!(
+                    "至 {:04}/{:02}/{:02} {:02}:{:02}:{:02}",
+                    end.year(),
+                    end.month(),
+                    end.day(),
+                    end.hour(),
+                    end.minute(),
+                    end.second()
+                ))
+            }
         }
         Bounds::Range(start_ms, end_ms) => {
             if end_ms <= 0 || start_ms >= end_ms {
@@ -337,177 +380,167 @@ fn format_bounds(bounds: Bounds) -> Option<String> {
             }
             let start = Local.timestamp_millis_opt(start_ms).single()?;
             let end = Local.timestamp_millis_opt(end_ms).single()?;
-            if end_ms - start_ms < 86_400_000
-                || (start.year() == end.year() && start.ordinal() == end.ordinal())
-            {
+            if start.year() != end.year() {
                 Some(format!(
-                    "{:02}:{:02}–{:02}:{:02}",
-                    start.hour(),
-                    start.minute(),
-                    end.hour(),
-                    end.minute()
-                ))
-            } else if start.hour() == end.hour() && start.minute() == end.minute() {
-                Some(format!(
-                    "{:02}/{:02}–{:02}/{:02} {:02}:{:02}",
+                    "{:04}/{:02}/{:02} {:02}:{:02}:{:02}–{:04}/{:02}/{:02} {:02}:{:02}:{:02}",
+                    start.year(),
                     start.month(),
                     start.day(),
+                    start.hour(),
+                    start.minute(),
+                    start.second(),
+                    end.year(),
                     end.month(),
                     end.day(),
                     end.hour(),
-                    end.minute()
+                    end.minute(),
+                    end.second()
+                ))
+            } else if end_ms - start_ms < 86_400_000 || start.ordinal() == end.ordinal() {
+                Some(format!(
+                    "{:02}:{:02}:{:02}–{:02}:{:02}:{:02}",
+                    start.hour(),
+                    start.minute(),
+                    start.second(),
+                    end.hour(),
+                    end.minute(),
+                    end.second()
                 ))
             } else {
                 Some(format!(
-                    "{:02}/{:02} {:02}:{:02}–{:02}/{:02} {:02}:{:02}",
+                    "{:02}/{:02} {:02}:{:02}:{:02}–{:02}/{:02} {:02}:{:02}:{:02}",
                     start.month(),
                     start.day(),
                     start.hour(),
                     start.minute(),
+                    start.second(),
                     end.month(),
                     end.day(),
                     end.hour(),
-                    end.minute()
+                    end.minute(),
+                    end.second()
                 ))
             }
         }
     }
 }
-#[derive(Default, Clone, Copy)]
-struct SlotWidth {
-    label: usize,
-    period: usize,
-    percent: usize,
-}
-fn build_gauges(line: &Line) -> Vec<Gauge> {
-    line.periods
+fn build_gauges(track: &Track, current_ms: i64) -> Vec<Gauge> {
+    track
+        .periods
         .iter()
         .map(|item| Gauge {
             label: item.label.clone(),
-            period: item.bounds.and_then(format_bounds),
+            period: item.bounds.and_then(|b| format_bounds(b, current_ms)),
             left: item.remaining.map(Left::from_decimal),
         })
         .collect()
 }
-fn format_detail_text(
-    name: Option<&'static str>,
-    gauges: &[Gauge],
-    widths: &[SlotWidth],
-) -> String {
-    let mut text = gauges
-        .iter()
-        .enumerate()
-        .map(|(slot, period)| {
-            let w = widths.get(slot).copied().unwrap_or(SlotWidth {
-                label: period.label.chars().count(),
-                period: period.period.as_ref().map_or(0, |s| s.chars().count()),
-                percent: 4,
-            });
-            let mut part = format!(
-                "{}{}",
-                period.label,
-                "\u{2007}".repeat(w.label.saturating_sub(period.label.chars().count()))
-            );
-            if w.period > 0 {
-                let p = period.period.as_deref().unwrap_or("");
-                part.push(' ');
-                part.push_str(p);
-                part.push_str(&"\u{2007}".repeat(w.period.saturating_sub(p.chars().count())));
-            }
-            part.push(' ');
-            match &period.left {
-                Some(left) => part.push_str(&left.text_with_width(w.percent.max(4))),
-                None => part.push('—'),
-            }
-            part
-        })
-        .collect::<Vec<_>>()
-        .join("   ");
-    if let Some(name) = name {
-        text.push_str("   ");
-        text.push_str(name);
+fn format_detail_text(gauge: &Gauge, label_width: usize, percent_width: usize) -> String {
+    let w = percent_width.max(4);
+    let label_pad = "\u{2007}".repeat(label_width.saturating_sub(gauge.label.chars().count()));
+    let mut text = format!("{INDENT}{}{label_pad}  ", gauge.label);
+    match &gauge.left {
+        Some(left) => text.push_str(&left.text_with_width(w)),
+        None if gauge.period.is_some() => {
+            text.push_str(&"\u{2007}".repeat(w.saturating_sub(1)));
+            text.push('—');
+            text.push(' ');
+            text.push_str(&"\u{2007}".repeat(CELLS));
+        }
+        None => text.push('—'),
+    }
+    if let Some(period) = &gauge.period {
+        text.push_str("  ");
+        text.push_str(period);
     }
     text
 }
-fn rows_at(accounts: &[Account], current_ms: i64) -> Vec<Row> {
+fn entries_at(accounts: &[Account], current_ms: i64) -> Vec<Entry> {
     if accounts.is_empty() {
-        return vec![Row {
+        return vec![Entry::Row(Row {
             text: NOBODY.into(),
             enabled: false,
             style: Style::Plain,
-        }];
+        })];
     }
     let prepared: Vec<Vec<(Option<&'static str>, Vec<Gauge>)>> = accounts
         .iter()
         .map(|account| {
             account
-                .lines
+                .tracks
                 .iter()
-                .filter(|line| !line.periods.is_empty())
-                .map(|line| (line.name, build_gauges(line)))
+                .filter(|track| !track.periods.is_empty())
+                .map(|track| (track.name, build_gauges(track, current_ms)))
                 .collect()
         })
         .collect();
-    let max_slots = prepared
-        .iter()
-        .flat_map(|lines| lines.iter().map(|(_, g)| g.len()))
-        .max()
-        .unwrap_or(0);
-    let mut widths = vec![
-        SlotWidth {
-            label: 0,
-            period: 0,
-            percent: 4,
-        };
-        max_slots
-    ];
-    for lines in &prepared {
-        for (_, gauges) in lines {
-            for (slot, g) in gauges.iter().enumerate() {
-                widths[slot].label = widths[slot].label.max(g.label.chars().count());
-                if let Some(p) = &g.period {
-                    widths[slot].period = widths[slot].period.max(p.chars().count());
-                }
+    let mut label_width = 0usize;
+    let mut percent_width = 4usize;
+    for tracks in &prepared {
+        for (_, gauges) in tracks {
+            for g in gauges {
+                label_width = label_width.max(g.label.chars().count());
                 if let Some(left) = &g.left {
-                    widths[slot].percent = widths[slot].percent.max(left.percent.chars().count());
+                    percent_width = percent_width.max(left.percent.chars().count());
                 }
             }
         }
     }
-    let mut rows = Vec::new();
-    for (account, account_lines) in accounts.iter().zip(prepared) {
+    let mut entries = Vec::new();
+    for (idx, (account, account_tracks)) in accounts.iter().zip(prepared).enumerate() {
+        if idx > 0 {
+            entries.push(Entry::Separator);
+        }
         let mut row_title = account.title.clone();
         if row_title.refreshed_at.is_none() {
             row_title.refreshed_at = account
                 .refreshed_at
                 .and_then(|at| format_refreshed_at(at, current_ms));
         }
-        rows.push(Row {
+        entries.push(Entry::Row(Row {
             text: row_title.text(),
             enabled: false,
             style: Style::Title(row_title),
-        });
-        let mut under: Vec<(String, Style)> = account_lines
-            .into_iter()
-            .map(|(name, periods)| {
-                let text = format_detail_text(name, &periods, &widths);
-                (text, Style::Detail { name, periods })
-            })
-            .collect();
-        under.extend(account.note.clone().map(|note| (note, Style::Plain)));
-        if under.is_empty() {
-            under.push(("—".into(), Style::Plain));
-        }
-        rows.extend(under.into_iter().map(|(text, style)| Row {
-            text: format!("{INDENT}{text}"),
-            enabled: true,
-            style,
         }));
+        let mut has_body = false;
+        for (name, gauges) in account_tracks {
+            if let Some(name) = name {
+                entries.push(Entry::Row(Row {
+                    text: format!("{TRACK_INDENT}{name}"),
+                    enabled: false,
+                    style: Style::Track { name },
+                }));
+            }
+            for gauge in gauges {
+                has_body = true;
+                let text = format_detail_text(&gauge, label_width, percent_width);
+                entries.push(Entry::Row(Row {
+                    text,
+                    enabled: true,
+                    style: Style::Detail(gauge),
+                }));
+            }
+        }
+        if let Some(note) = &account.note {
+            has_body = true;
+            entries.push(Entry::Row(Row {
+                text: format!("{INDENT}{note}"),
+                enabled: true,
+                style: Style::Plain,
+            }));
+        }
+        if !has_body {
+            entries.push(Entry::Row(Row {
+                text: format!("{INDENT}—"),
+                enabled: true,
+                style: Style::Plain,
+            }));
+        }
     }
-    rows
+    entries
 }
-fn rows(accounts: &[Account]) -> Vec<Row> {
-    rows_at(accounts, now_ms())
+fn entries(accounts: &[Account]) -> Vec<Entry> {
+    entries_at(accounts, now_ms())
 }
 /// The title of an account of `client`, with a mark on the account signed in
 /// to where the client lists more than one.
@@ -528,17 +561,17 @@ fn capitalized(plan: &str) -> String {
         .map(|first| first.to_uppercase().chain(letters).collect())
         .unwrap_or_default()
 }
-/// The rows of an Antigravity account. A quota the account does not have is
+/// The tracks of an Antigravity account. A quota the account does not have is
 /// left out.
-fn antigravity_lines(periods: &Periods) -> Vec<Line> {
+fn antigravity_tracks(periods: &Periods) -> Vec<Track> {
     [
         ("Gemini", "gemini-5h", "gemini-weekly"),
         ("Claude / GPT", "3p-5h", "3p-weekly"),
     ]
     .into_iter()
-    .map(|(name, burst, weekly)| Line {
+    .map(|(name, burst, weekly)| Track {
         name: Some(name),
-        periods: [("5h", burst), ("7d", weekly)]
+        periods: [("5H", burst), ("7D", weekly)]
             .into_iter()
             .filter_map(|(label, key)| {
                 let period = periods
@@ -593,9 +626,9 @@ fn grok_account(
         account.refreshed_at = fetched_at;
     }
     let read = account
-        .lines
+        .tracks
         .pop()
-        .map(|line| line.periods)
+        .map(|track| track.periods)
         .unwrap_or_default();
     let week_bounds = quota.week_period.map(|(s, e)| Bounds::Range(s, e));
     let month_bounds = quota.month_end.map(Bounds::Until);
@@ -617,7 +650,7 @@ fn grok_account(
         None => None,
     })
     .collect();
-    account.lines = vec![Line {
+    account.tracks = vec![Track {
         name: None,
         periods,
     }];
@@ -629,11 +662,11 @@ fn grok_account(
 /// not go blank first.
 fn listed(earlier: &[Account], id: String, title: Title) -> Account {
     let earlier = earlier.iter().find(|account| account.id == id);
-    let lines = earlier
-        .map(|account| account.lines.clone())
+    let tracks = earlier
+        .map(|account| account.tracks.clone())
         .unwrap_or_default();
     let refreshed_at = earlier.and_then(|account| account.refreshed_at);
-    let note = if lines.iter().all(|line| line.periods.is_empty()) {
+    let note = if tracks.iter().all(|track| track.periods.is_empty()) {
         Some(READING.to_owned())
     } else {
         earlier.and_then(|account| account.note.clone())
@@ -642,8 +675,21 @@ fn listed(earlier: &[Account], id: String, title: Title) -> Account {
         id,
         title,
         refreshed_at,
-        lines,
+        tracks,
         note,
+    }
+}
+
+enum ShownItem {
+    Separator(PredefinedMenuItem<Wry>),
+    Row { row: Row, item: MenuItem<Wry> },
+}
+impl ShownItem {
+    fn style(&self) -> &Style {
+        match self {
+            Self::Separator(_) => &Style::Separator,
+            Self::Row { row, .. } => &row.style,
+        }
     }
 }
 
@@ -653,9 +699,10 @@ pub(crate) struct Tray {
     menu: Menu<Wry>,
     /// Each client's accounts, the clients in the order they are listed.
     accounts: Mutex<[Vec<Account>; 4]>,
-    /// The rows as the menu has them, above its separator. They are touched
-    /// on the main thread alone.
-    shown: Mutex<Vec<(Row, MenuItem<Wry>)>>,
+    /// The entries as the menu has them, above its Quit separator. They are
+    /// touched on the main thread alone.
+    shown: Mutex<Vec<ShownItem>>,
+    next_id: AtomicU64,
     /// What is being done about each client's accounts.
     reading: Mutex<[Reading; 4]>,
     /// What the last asking of the Antigravity accounts came to.
@@ -667,8 +714,8 @@ pub(crate) struct Tray {
 
 fn claude_periods(windows: &[claude_quota::Window]) -> Vec<PeriodItem> {
     [
-        ("five_hour", "5h", 5 * 3_600_000_i64),
-        ("seven_day", "7d", 7 * 86_400_000_i64),
+        ("five_hour", "5H", 5 * 3_600_000_i64),
+        ("seven_day", "7D", 7 * 86_400_000_i64),
     ]
     .into_iter()
     .filter_map(|(id, label, duration_ms)| {
@@ -708,6 +755,7 @@ impl Tray {
             menu,
             accounts: Mutex::default(),
             shown: Mutex::default(),
+            next_id: AtomicU64::new(0),
             reading: Mutex::default(),
             antigravity: Mutex::default(),
             listing: Default::default(),
@@ -788,38 +836,73 @@ impl Tray {
         });
     }
 
+    fn build_item(&self, entry: &Entry) -> tauri::Result<ShownItem> {
+        match entry {
+            Entry::Separator => Ok(ShownItem::Separator(PredefinedMenuItem::separator(
+                &self.app,
+            )?)),
+            Entry::Row(row) => {
+                let id = format!("{ROW}{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+                let item = MenuItem::with_id(&self.app, id, &row.text, row.enabled, None::<&str>)?;
+                Ok(ShownItem::Row {
+                    row: row.clone(),
+                    item,
+                })
+            }
+        }
+    }
+
+    fn insert_shown(&self, shown: &ShownItem, position: usize) -> tauri::Result<()> {
+        match shown {
+            ShownItem::Separator(sep) => self.menu.insert(sep, position),
+            ShownItem::Row { item, .. } => self.menu.insert(item, position),
+        }
+    }
+
+    fn remove_shown(&self, shown: &ShownItem) -> tauri::Result<()> {
+        match shown {
+            ShownItem::Separator(sep) => self.menu.remove(sep),
+            ShownItem::Row { item, .. } => self.menu.remove(item),
+        }
+    }
+
     /// Makes the menu's rows what the accounts are now. An item stays where
-    /// there is one, so a menu that is open changes in place. Called on the
-    /// main thread.
+    /// there is one of the same kind, so a menu that is open changes in place.
+    /// Called on the main thread.
     pub(crate) fn draw(&self) -> tauri::Result<()> {
-        let rows = rows(&self.accounts.lock().concat());
+        let current = entries(&self.accounts.lock().concat());
         let mut shown = self.shown.lock();
-        for (index, row) in rows.iter().enumerate() {
-            let Some((was, item)) = shown.get_mut(index) else {
-                let item = MenuItem::with_id(
-                    &self.app,
-                    format!("{ROW}{index}"),
-                    &row.text,
-                    row.enabled,
-                    None::<&str>,
-                )?;
-                self.menu.insert(&item, FIRST + index)?;
-                shown.push((row.clone(), item));
+        for (index, entry) in current.iter().enumerate() {
+            let Some(existing) = shown.get_mut(index) else {
+                let next = self.build_item(entry)?;
+                self.insert_shown(&next, FIRST + index)?;
+                shown.push(next);
                 continue;
             };
-            if was.text != row.text {
-                item.set_text(&row.text)?;
-                was.text.clone_from(&row.text);
+            match (existing, entry) {
+                (ShownItem::Separator(_), Entry::Separator) => {}
+                (ShownItem::Row { row: was, item }, Entry::Row(row)) => {
+                    if was.text != row.text {
+                        item.set_text(&row.text)?;
+                        was.text.clone_from(&row.text);
+                    }
+                    if was.enabled != row.enabled {
+                        item.set_enabled(row.enabled)?;
+                        was.enabled = row.enabled;
+                    }
+                    was.style.clone_from(&row.style);
+                }
+                (slot, entry) => {
+                    self.remove_shown(slot)?;
+                    let next = self.build_item(entry)?;
+                    self.insert_shown(&next, FIRST + index)?;
+                    *slot = next;
+                }
             }
-            if was.enabled != row.enabled {
-                item.set_enabled(row.enabled)?;
-                was.enabled = row.enabled;
-            }
-            was.style.clone_from(&row.style);
         }
-        while shown.len() > rows.len() {
-            let Some((_, item)) = shown.pop() else { break };
-            self.menu.remove(&item)?;
+        while shown.len() > current.len() {
+            let Some(removed) = shown.pop() else { break };
+            self.remove_shown(&removed)?;
         }
         // Every row is drawn the way it is styled now, or as its text where
         // it has come to be plain. Setting an item's text leaves what the
@@ -828,7 +911,7 @@ impl Tray {
         #[cfg(target_os = "macos")]
         crate::tray_macos::style(
             FIRST,
-            &shown.iter().map(|(row, _)| &row.style).collect::<Vec<_>>(),
+            &shown.iter().map(ShownItem::style).collect::<Vec<_>>(),
         );
         Ok(())
     }
@@ -872,7 +955,7 @@ impl Tray {
                     Ok(quota) => {
                         account.title = named(login, quota.plan.as_deref());
                         account.refreshed_at = Some(fetched_at);
-                        account.lines = vec![Line::of(quota.periods)];
+                        account.tracks = vec![Track::of(quota.periods)];
                         account.note = None;
                     }
                     Err(error) => {
@@ -904,7 +987,7 @@ impl Tray {
                     false,
                 ),
                 refreshed_at: view.updated_at,
-                lines: vec![Line {
+                tracks: vec![Track {
                     name: None,
                     periods,
                 }],
@@ -938,13 +1021,13 @@ impl Tray {
             *accounts = saved
                 .into_iter()
                 .map(|(account, periods, refreshed_at)| {
-                    let lines = antigravity_lines(&periods);
+                    let tracks = antigravity_tracks(&periods);
                     let current = matches!(
                         &round,
                         Some(Ok(round)) if round.current.as_deref() == Some(account.id.as_str())
                     );
                     let note = match &round {
-                        None if lines.iter().all(|line| line.periods.is_empty()) => {
+                        None if tracks.iter().all(|track| track.periods.is_empty()) => {
                             Some(READING.to_owned())
                         }
                         None => None,
@@ -955,7 +1038,7 @@ impl Tray {
                         title: title(ClientId::Agy, Some(&account.name), None, current && several),
                         id: account.id,
                         refreshed_at,
-                        lines,
+                        tracks,
                         note,
                     }
                 })

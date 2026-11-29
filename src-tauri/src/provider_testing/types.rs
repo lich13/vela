@@ -103,6 +103,94 @@ pub struct Request {
 fn one() -> usize {
     1
 }
+#[derive(Clone)]
+pub enum ReportValue {
+    Raw(
+        std::sync::Arc<Box<serde_json::value::RawValue>>,
+        std::sync::Arc<std::sync::OnceLock<Value>>,
+    ),
+    Mutated(Value),
+}
+impl ReportValue {
+    pub fn as_value(&self) -> &Value {
+        match self {
+            Self::Raw(raw, parsed) => {
+                parsed.get_or_init(|| serde_json::from_str(raw.get()).unwrap_or(Value::Null))
+            }
+            Self::Mutated(value) => value,
+        }
+    }
+}
+impl std::ops::Deref for ReportValue {
+    type Target = Value;
+    fn deref(&self) -> &Self::Target {
+        self.as_value()
+    }
+}
+impl std::ops::DerefMut for ReportValue {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        if let Self::Raw(..) = self {
+            *self = Self::Mutated(self.as_value().clone());
+        }
+        match self {
+            Self::Mutated(value) => value,
+            Self::Raw(..) => unreachable!(),
+        }
+    }
+}
+impl From<Value> for ReportValue {
+    fn from(value: Value) -> Self {
+        match serde_json::to_string(&value)
+            .ok()
+            .and_then(|s| serde_json::value::RawValue::from_string(s).ok())
+        {
+            Some(raw) => {
+                let lock = std::sync::OnceLock::new();
+                let _ = lock.set(value);
+                Self::Raw(std::sync::Arc::new(raw), std::sync::Arc::new(lock))
+            }
+            None => Self::Mutated(value),
+        }
+    }
+}
+impl std::fmt::Debug for ReportValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_value(), f)
+    }
+}
+impl PartialEq for ReportValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_value() == other.as_value()
+    }
+}
+impl PartialEq<Value> for ReportValue {
+    fn eq(&self, other: &Value) -> bool {
+        self.as_value() == other
+    }
+}
+impl Serialize for ReportValue {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Raw(raw, _) => raw.serialize(serializer),
+            Self::Mutated(value) => value.serialize(serializer),
+        }
+    }
+}
+impl<'de> Deserialize<'de> for ReportValue {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        Ok(Self::Raw(
+            std::sync::Arc::new(raw),
+            std::sync::Arc::new(std::sync::OnceLock::new()),
+        ))
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Group {
@@ -112,7 +200,7 @@ pub struct Group {
     pub attempts: usize,
     pub elapsed_ms: u64,
     pub returned_model: Option<String>,
-    pub report: Option<Value>,
+    pub report: Option<ReportValue>,
     pub diagnostics: Value,
     pub error: Option<String>,
     pub retryable: bool,
@@ -140,7 +228,7 @@ pub struct Job {
     pub elapsed_ms: u64,
     pub first_byte_ms: Option<u64>,
     pub error: Option<String>,
-    pub report: Option<Value>,
+    pub report: Option<ReportValue>,
     pub groups: Vec<Group>,
     pub automatic: bool,
     pub can_retry: bool,

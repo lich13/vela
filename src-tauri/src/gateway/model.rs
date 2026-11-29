@@ -629,15 +629,20 @@ pub(super) fn new_local_token() -> String {
         uuid::Uuid::new_v4().simple()
     )
 }
-impl Default for Store {
-    fn default() -> Self {
+impl Store {
+    pub(super) fn view_skeleton(
+        connection: super::codex_api::Connection,
+        providers: Vec<Provider>,
+        local_token: String,
+        settings: Settings,
+    ) -> Self {
         Self {
             schema: 2,
             successful_user_agent: None,
             successful_codex_identity: None,
             initialized: false,
-            connection: Default::default(),
-            providers: vec![],
+            connection,
+            providers,
             quota_access_tokens: BTreeMap::new(),
             provider_endpoints: BTreeMap::new(),
             grok_connections: BTreeMap::new(),
@@ -650,13 +655,23 @@ impl Default for Store {
             model_catalog: false,
             model_catalog_official: false,
             dsh: None,
-            settings: Settings::default(),
+            settings,
             mode: "manual".into(),
             selected: None,
             resume: None,
-            local_token: new_local_token(),
+            local_token,
             entry_keys: vec![],
         }
+    }
+}
+impl Default for Store {
+    fn default() -> Self {
+        Self::view_skeleton(
+            Default::default(),
+            vec![],
+            new_local_token(),
+            Settings::default(),
+        )
     }
 }
 #[derive(Deserialize, Serialize)]

@@ -66,7 +66,7 @@ async fn periods_are_named_by_how_long_they_last_and_the_shorter_comes_first() {
     ))
     .await
     .unwrap();
-    assert_eq!(left(&quota), [("5h", 72.0), ("7d", 31.0)]);
+    assert_eq!(left(&quota), [("5H", 72.0), ("7D", 31.0)]);
 
     // A plan may count over other lengths, and name the longer one first.
     let quota = told(answer(
@@ -75,20 +75,20 @@ async fn periods_are_named_by_how_long_they_last_and_the_shorter_comes_first() {
     ))
     .await
     .unwrap();
-    assert_eq!(left(&quota), [("90m", 59.5), ("30d", 90.0)]);
+    assert_eq!(left(&quota), [("90M", 59.5), ("30D", 90.0)]);
 
     // A length is counted in minutes, rounded up.
     let quota = told(answer(window(0.0, Some(86_341)), Value::Null))
         .await
         .unwrap();
-    assert_eq!(left(&quota), [("1d", 100.0)]);
+    assert_eq!(left(&quota), [("1D", 100.0)]);
 
     // Without a length each is taken for what it usually is, and what is
     // left is never less than nothing or more than all of it.
     let quota = told(answer(window(130.0, None), window(-5.0, None)))
         .await
         .unwrap();
-    assert_eq!(left(&quota), [("5h", 0.0), ("7d", 100.0)]);
+    assert_eq!(left(&quota), [("5H", 0.0), ("7D", 100.0)]);
 }
 
 #[tokio::test]
@@ -96,13 +96,13 @@ async fn a_period_the_answer_lacks_is_left_out_and_an_answer_without_any_is_no_f
     let quota = told(answer(window(12.0, Some(604_800)), Value::Null))
         .await
         .unwrap();
-    assert_eq!(left(&quota), [("7d", 88.0)]);
+    assert_eq!(left(&quota), [("7D", 88.0)]);
     let quota = told(json!({
         "rate_limit": {"allowed": true, "secondary_window": window(50.0, Some(18_000))},
     }))
     .await
     .unwrap();
-    assert_eq!(left(&quota), [("5h", 50.0)]);
+    assert_eq!(left(&quota), [("5H", 50.0)]);
     // A period that does not say how much of it was used cannot be shown.
     let quota = told(answer(
         json!({"limit_window_seconds": 18_000}),
@@ -110,7 +110,7 @@ async fn a_period_the_answer_lacks_is_left_out_and_an_answer_without_any_is_no_f
     ))
     .await
     .unwrap();
-    assert_eq!(left(&quota), [("7d", 99.0)]);
+    assert_eq!(left(&quota), [("7D", 99.0)]);
 
     for body in [
         answer(Value::Null, Value::Null),

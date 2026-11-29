@@ -32,8 +32,9 @@ pub struct View {
     pub error: Option<String>,
     pub retry_at: Option<u64>,
 }
+#[derive(Default)]
 struct Entry {
-    view: View,
+    in_flight: Option<View>,
     completed: Option<Instant>,
 }
 pub struct Service {
@@ -99,15 +100,30 @@ impl Service {
     }
     /// Called only while the gateway holds its current provider/configuration lock.
     pub fn commit(&self, view: &View) -> Result<()> {
-        let mut disk = self.disk.lock();
-        if disk.1 && view.error.is_some() {
-            return Ok(());
+        {
+            let mut disk = self.disk.lock();
+            if disk.1 && view.error.is_some() {
+                return Ok(());
+            }
+            let mut next = disk.0.clone();
+            next.providers
+                .insert(view.provider_id.clone(), view.clone());
+            self.write(&next)?;
+            *disk = (next, false);
         }
-        let mut next = disk.0.clone();
-        next.providers
-            .insert(view.provider_id.clone(), view.clone());
-        self.write(&next)?;
-        *disk = (next, false);
+        let prefix = format!("{}:", view.provider_id);
+        let entries: Vec<_> = self
+            .entries
+            .lock()
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        for entry in entries {
+            if let Ok(mut guard) = entry.try_lock() {
+                guard.in_flight = None;
+            }
+        }
         Ok(())
     }
     fn write(&self, file: &File) -> Result<()> {
@@ -157,19 +173,18 @@ impl Service {
             entries.retain(|k, _| !k.starts_with(&format!("{}:", input.id)) || k == &key);
             entries
                 .entry(key)
-                .or_insert_with(|| {
-                    Arc::new(AsyncMutex::new(Entry {
-                        view: self.cached(&input.id, &input.version),
-                        completed: None,
-                    }))
-                })
+                .or_insert_with(|| Arc::new(AsyncMutex::new(Entry::default())))
                 .clone()
         };
         let mut entry = entry.lock().await;
+        let current = entry
+            .in_flight
+            .clone()
+            .unwrap_or_else(|| self.cached(&input.id, &input.version));
         if entry.completed.is_some_and(|t| t >= began)
-            || entry.view.retry_at.is_some_and(|t| t > now())
+            || current.retry_at.is_some_and(|t| t > now())
         {
-            return Ok(entry.view.clone());
+            return Ok(current);
         }
         let _permit = self
             .permits
@@ -177,27 +192,29 @@ impl Service {
             .await
             .map_err(|_| AppError::new(code::MODELS, "模型查询已停止"))?;
         let result = tokio::time::timeout(Duration::from_secs(10), fetch(&input, connection)).await;
-        entry.view.checked_at = Some(now());
-        entry.view.retry_at = None;
+        let mut next_view = self.cached(&input.id, &input.version);
+        next_view.checked_at = Some(now());
+        next_view.retry_at = None;
         match result {
             Ok(Ok(models)) => {
-                entry.view.version = input.version.clone();
-                entry.view.models = models;
-                entry.view.stale = false;
-                entry.view.error = None;
+                next_view.version = input.version.clone();
+                next_view.models = models;
+                next_view.stale = false;
+                next_view.error = None;
             }
             failure => {
                 let (message, retry) = match failure {
                     Ok(Err(e)) => e,
                     _ => ("模型列表查询超时".into(), None),
                 };
-                entry.view.stale = entry.view.version != input.version;
-                entry.view.error = Some(message);
-                entry.view.retry_at = retry;
+                next_view.stale = next_view.version != input.version;
+                next_view.error = Some(message);
+                next_view.retry_at = retry;
             }
         }
         entry.completed = Some(Instant::now());
-        Ok(entry.view.clone())
+        entry.in_flight = Some(next_view.clone());
+        Ok(next_view)
     }
 }
 type Failure = (String, Option<u64>);
@@ -402,6 +419,34 @@ pub(super) fn effort_rank(effort: &str) -> usize {
 type CodexCache = Mutex<HashMap<String, (Instant, Arc<Vec<serde_json::Value>>)>>;
 static CODEX_UPSTREAM: std::sync::LazyLock<CodexCache> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+const MAX_CODEX_UPSTREAM: usize = 8;
+
+pub(super) fn prune_codex_upstream() {
+    CODEX_UPSTREAM
+        .lock()
+        .retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
+}
+
+fn normalized_codex_query(raw: &str) -> Option<String> {
+    let mut version: Option<String> = None;
+    for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+        if key == "client_version" {
+            if value.is_empty()
+                || value.len() > 64
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+            {
+                return None;
+            }
+            if version.as_deref().is_some_and(|prev| prev != value) {
+                return None;
+            }
+            version = Some(value.into_owned());
+        }
+    }
+    version.map(|ver| format!("client_version={ver}"))
+}
 
 /// Codex's own instructions for a model its catalog does not list
 /// (openai/codex rust-v0.169.0, models-manager/prompt.md, Apache-2.0).
@@ -420,20 +465,19 @@ pub(super) async fn codex_catalog(
     uri: &hyper::Uri,
     headers: &hyper::HeaderMap,
 ) -> Option<hyper::Response<replay::WireBody>> {
-    let query = uri.query().unwrap_or("");
     if gateway.client_id() != super::ClientId::Codex
         || !matches!(uri.path(), "/models" | "/v1/models")
-        || !url::form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "client_version")
     {
         return None;
     }
+    let query = normalized_codex_query(uri.query().unwrap_or(""))?;
     let models = gateway.model_union(None).ok().filter(|m| !m.is_empty())?;
     let live = gateway.routing_ids(None);
     let template_id = providers
         .iter()
         .find(|id| live.contains(id))
         .or_else(|| live.first());
-    let upstream = codex_template(gateway, template_id, query, headers)
+    let upstream = codex_template(gateway, template_id, &query, headers)
         .await
         .ok()?;
     let body = codex_body(gateway, &models, &upstream);
@@ -536,6 +580,15 @@ async fn codex_template(
     let entries = Arc::new(entries);
     let mut cache = CODEX_UPSTREAM.lock();
     cache.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
+    if cache.len() >= MAX_CODEX_UPSTREAM && !cache.contains_key(&key) {
+        if let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, (at, _))| *at)
+            .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest);
+        }
+    }
     cache.insert(key, (Instant::now(), entries.clone()));
     Ok(entries)
 }
@@ -999,10 +1052,7 @@ mod tests {
     fn deleting_provider_evicts_all_versions_and_late_stale_query_cannot_keep_an_entry() {
         let dir = tempfile::tempdir().unwrap();
         let service = Service::new(dir.path().join("models.json"));
-        let entry = Arc::new(AsyncMutex::new(Entry {
-            view: service.cached("fixture", "v1"),
-            completed: None,
-        }));
+        let entry = Arc::new(AsyncMutex::new(Entry::default()));
         let stale = Arc::downgrade(&entry);
         service
             .entries
@@ -1014,10 +1064,7 @@ mod tests {
             .insert("fixture:v2".into(), entry.clone());
         service.entries.lock().insert(
             "fixture-other:v1".into(),
-            Arc::new(AsyncMutex::new(Entry {
-                view: service.cached("fixture-other", "v1"),
-                completed: None,
-            })),
+            Arc::new(AsyncMutex::new(Entry::default())),
         );
         service.remove(&["fixture".into()]).unwrap();
         assert_eq!(service.entries.lock().len(), 1);
@@ -1030,6 +1077,31 @@ mod tests {
         drop(entry);
         assert!(stale.upgrade().is_none());
         assert_eq!(service.entries.lock().len(), 1);
+    }
+    #[tokio::test]
+    async fn commit_clears_inflight_marker_when_failed_refresh_preserves_previous_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path().join("models.json"));
+        let mut initial = service.cached("fixture", "v1");
+        initial.stale = false;
+        initial.models = vec!["fixture-model".into()];
+        initial.checked_at = Some(1);
+        service.commit(&initial).unwrap();
+
+        let v2_entry = Arc::new(AsyncMutex::new(Entry {
+            in_flight: Some(initial.clone()),
+            completed: None,
+        }));
+        service
+            .entries
+            .lock()
+            .insert("fixture:v2".into(), v2_entry.clone());
+
+        let mut failed_refresh = service.cached("fixture", "v2");
+        assert_eq!(failed_refresh.version, "v1");
+        failed_refresh.error = Some(UNAVAILABLE.into());
+        service.commit(&failed_refresh).unwrap();
+        assert!(v2_entry.lock().await.in_flight.is_none());
     }
     #[test]
     fn corrupt_and_oversized_cache_is_preserved_until_success_and_reopens() {

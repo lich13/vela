@@ -1,13 +1,17 @@
 //! Native login items for installed bundles and hidden launches.
 use crate::errors::code;
 use crate::storage::{self, AppError, Result};
-#[cfg(not(target_os = "macos"))]
-use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use parking_lot::Mutex;
 use serde::Serialize;
 #[cfg(any(target_os = "macos", test))]
 use std::path::{Path, PathBuf};
+
 pub const LOGIN_ARG: &str = "--vela-login-startup";
+#[cfg(windows)]
+const RUN_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(windows)]
+const RUN_VALUE: &str = "Vela";
+
 pub fn is_login_argument(arg: &str) -> bool {
     arg == LOGIN_ARG
 }
@@ -48,25 +52,20 @@ fn registered() -> Result<bool> {
     {
         crate::startup_macos::actual(&executable()?)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
-        let launch = auto_launch()?;
-        let enabled = launch.is_enabled().map_err(system_error)?;
-        #[cfg(windows)]
-        if enabled {
-            use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-            let actual: String = RegKey::predef(HKEY_CURRENT_USER)
-                .open_subkey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run")
-                .and_then(|key| key.get_value("Vela"))
-                .map_err(storage::io_error)?;
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        let expected = windows_command()?;
+        match RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(RUN_KEY)
+            .and_then(|key| key.get_value::<String, _>(RUN_VALUE))
+        {
             // A value another install path left is not this app's login
             // item; enabling it again writes the current path.
-            let expected = format!("{} {LOGIN_ARG}", launch.get_app_path());
-            if actual.to_lowercase() != expected.to_lowercase() {
-                return Ok(false);
-            }
+            Ok(actual) => Ok(matches_windows_command(&actual, &expected)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(storage::io_error(e)),
         }
-        Ok(enabled)
     }
 }
 fn register(enabled: bool) -> Result<()> {
@@ -81,15 +80,41 @@ fn register(enabled: bool) -> Result<()> {
         }
         crate::startup_macos::set(enabled, &exe)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
-        let launch = auto_launch()?;
+        use winreg::{
+            enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE},
+            RegKey,
+        };
+        let expected = windows_command()?;
         if enabled {
-            launch.enable()
+            let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+                .create_subkey(RUN_KEY)
+                .map_err(system_error)?;
+            key.set_value(RUN_VALUE, &expected).map_err(system_error)?;
         } else {
-            launch.disable()
+            let key = match RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey_with_flags(RUN_KEY, KEY_QUERY_VALUE | KEY_SET_VALUE)
+            {
+                Ok(key) => Some(key),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(system_error(e)),
+            };
+            if let Some(key) = key {
+                let actual = match key.get_value::<String, _>(RUN_VALUE) {
+                    Ok(value) => Some(value),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(system_error(e)),
+                };
+                if should_delete_windows_command(actual.as_deref(), &expected) {
+                    match key.delete_value(RUN_VALUE) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(system_error(e)),
+                    }
+                }
+            }
         }
-        .map_err(system_error)?;
         if registered()? != enabled {
             return Err(AppError::new(code::STARTUP, "启动注册状态不匹配"));
         }
@@ -97,8 +122,18 @@ fn register(enabled: bool) -> Result<()> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn system_error(_: auto_launch::Error) -> AppError {
+#[cfg(any(windows, test))]
+fn matches_windows_command(actual: &str, expected: &str) -> bool {
+    actual.to_lowercase() == expected.to_lowercase()
+}
+
+#[cfg(any(windows, test))]
+fn should_delete_windows_command(actual: Option<&str>, expected: &str) -> bool {
+    actual.is_some_and(|value| matches_windows_command(value, expected))
+}
+
+#[cfg(windows)]
+fn system_error(_: std::io::Error) -> AppError {
     AppError::new(
         code::STARTUP,
         "系统登录项操作失败，请检查系统的登录项与自动化权限",
@@ -112,35 +147,23 @@ fn bundle_path(executable: &Path) -> PathBuf {
         .unwrap_or(executable)
         .to_owned()
 }
-#[cfg(not(target_os = "macos"))]
-fn auto_launch() -> Result<AutoLaunch> {
+#[cfg(windows)]
+fn windows_command() -> Result<String> {
     let executable = std::env::current_exe().map_err(storage::io_error)?;
     let path = executable
         .to_str()
         .ok_or_else(|| AppError::new(code::STARTUP, "安装路径无法读取"))?;
+    format_windows_command(path)
+}
+#[cfg(any(windows, test))]
+fn format_windows_command(path: &str) -> Result<String> {
     if path.contains(['"', '\n', '\r']) {
         return Err(AppError::new(
             code::STARTUP,
             "安装路径含不支持的字符，请移动到标准应用目录",
         ));
     }
-    // auto-launch writes its Windows path verbatim into the Run command.
-    let path = registration_path(path, cfg!(target_os = "windows"));
-    AutoLaunchBuilder::new()
-        .set_app_name("Vela")
-        .set_app_path(&path)
-        .set_use_launch_agent(false)
-        .set_args(&[LOGIN_ARG])
-        .build()
-        .map_err(system_error)
-}
-#[cfg(any(not(target_os = "macos"), test))]
-fn registration_path(path: &str, windows: bool) -> String {
-    if windows {
-        format!("\"{path}\"")
-    } else {
-        path.to_owned()
-    }
+    Ok(format!("\"{path}\" {LOGIN_ARG}"))
 }
 pub fn login_source(args: &[String]) -> bool {
     args.iter().any(|a| is_login_argument(a)) || hidden_launch()
@@ -201,9 +224,22 @@ mod tests {
         ));
         assert!(!is_login_event(u32::from_be_bytes(*b"oapp"), None));
         assert_eq!(
-            registration_path(r"C:\Program Files\Vela\vela.exe", true),
-            r#""C:\Program Files\Vela\vela.exe""#
+            format_windows_command(r"C:\Program Files\Vela\vela.exe").unwrap(),
+            format!(r#""C:\Program Files\Vela\vela.exe" {LOGIN_ARG}"#)
         );
+        assert!(format_windows_command("C:\\bad\"path\\vela.exe").is_err());
+
+        let expected = format_windows_command(r"C:\Program Files\Vela\vela.exe").unwrap();
+        assert!(should_delete_windows_command(Some(&expected), &expected));
+        assert!(should_delete_windows_command(
+            Some(&format!(r#""c:\program files\vela\vela.exe" {LOGIN_ARG}"#)),
+            &expected
+        ));
+        assert!(!should_delete_windows_command(
+            Some(&format!(r#""D:\Other\Vela\vela.exe" {LOGIN_ARG}"#)),
+            &expected
+        ));
+        assert!(!should_delete_windows_command(None, &expected));
     }
 }
 

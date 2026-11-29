@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { GATEWAY_CLIENTS } from "./types";
 
 /** What a test drives: the stubs and the listeners the page registered. */
 export const mock = {
@@ -14,23 +15,59 @@ export const mock = {
  * Stands in for `./bridge`:
  * `vi.mock("./bridge", async () => (await import("./test-bridge")).bridge)`.
  */
+const wrapCommandImpl = (impl?: (...args: any[]) => any) =>
+  async (name: string, ...rest: unknown[]) => {
+    try {
+      const result = await impl?.(name, ...rest);
+      if (result === undefined && name === "get_gateway_directory") {
+        throw { code: "UNSUPPORTED", message: "此实例不支持该操作" };
+      }
+      return result;
+    } catch (err) {
+      if (
+        name === "get_gateway_directory" &&
+        err instanceof Error &&
+        /^Unexpected (?:fixture )?command: get_gateway_directory$/.test(
+          err.message,
+        )
+      ) {
+        throw { code: "UNSUPPORTED", message: "此实例不支持该操作" };
+      }
+      throw err;
+    }
+  };
+
+const rawMockImpl = mock.command.mockImplementation.bind(mock.command);
+const rawMockReset = mock.command.mockReset.bind(mock.command);
+const defaultCommandImpl = wrapCommandImpl();
+rawMockImpl(defaultCommandImpl);
+mock.command.mockImplementation = ((fn?: (...args: any[]) => any) =>
+  rawMockImpl(fn ? wrapCommandImpl(fn) : defaultCommandImpl)) as typeof mock.command.mockImplementation;
+mock.command.mockReset = (() => {
+  rawMockReset();
+  rawMockImpl(defaultCommandImpl);
+  return mock.command;
+}) as typeof mock.command.mockReset;
+
 export const bridge = {
   preview: false,
   command: mock.command,
   local: { command: mock.local },
-  subscribe: vi.fn(async (name: string, listener: (value: unknown) => void) => {
-    mock.listeners.set(name, listener);
-    return () => mock.listeners.delete(name);
-  }),
+  subscribe: vi.fn(
+    async (name: string, listener: (value: unknown) => void) => {
+      mock.listeners.set(name, listener);
+      return () => mock.listeners.delete(name);
+    },
+  ),
 };
 
 /** `bridge` for pages that also read the freeze state: no client is frozen. */
 export const unfrozenBridge = {
   ...bridge,
-  command: (name: string, args: unknown) =>
+  command: (name: string, args?: unknown) =>
     name === "get_gateway_freeze"
       ? Promise.resolve({
-          clients: ["codex", "claude", "grok", "dsh"].map((clientId) => ({
+          clients: GATEWAY_CLIENTS.map((clientId) => ({
             clientId,
             frozen: false,
           })),

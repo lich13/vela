@@ -98,6 +98,45 @@ fn metadata_size(value: &Value) -> usize {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum KeyRole {
+    #[default]
+    Other,
+    Retained,
+    EncryptedContent,
+    Input,
+    Output,
+    Messages,
+    Tools,
+    ModelUsage,
+    ContentLike,
+}
+
+impl KeyRole {
+    fn of(key: &str) -> Self {
+        match key {
+            "encrypted_content" => Self::EncryptedContent,
+            "input" => Self::Input,
+            "output" => Self::Output,
+            "messages" => Self::Messages,
+            "tools" => Self::Tools,
+            "modelUsage" => Self::ModelUsage,
+            "content" | "text" | "thinking" | "partial_json" | "reasoning_content"
+            | "reasoning" | "arguments" | "delta" | "conversation" | "conversation_id" => {
+                Self::ContentLike
+            }
+            _ if retained(key) => Self::Retained,
+            _ => Self::Other,
+        }
+    }
+    fn is_retained(self) -> bool {
+        self != Self::Other
+    }
+    fn is_content_or_id(self) -> bool {
+        matches!(self, Self::ContentLike | Self::Input)
+    }
+}
+
 enum Container {
     Object(Map<String, Value>),
     Array(Vec<Value>),
@@ -105,24 +144,26 @@ enum Container {
 struct Frame {
     value: Container,
     key: Option<String>,
+    key_role: KeyRole,
     state: u8,
-    role: String,
+    role: KeyRole,
     keep: bool,
 }
 enum Lex {
     None,
     String {
-        bytes: Vec<u8>,
         escaped: bool,
         large: bool,
         digest: Option<StringDigest>,
         nonempty: bool,
     },
-    Atom(Vec<u8>),
+    Atom,
 }
 pub struct Projector {
     stack: Vec<Frame>,
     lex: Lex,
+    str_buf: Vec<u8>,
+    atom_buf: Vec<u8>,
     root: Option<Value>,
     failed: bool,
     retained_bytes: usize,
@@ -132,6 +173,8 @@ impl Default for Projector {
         Self {
             stack: vec![],
             lex: Lex::None,
+            str_buf: Vec::new(),
+            atom_buf: Vec::new(),
             root: None,
             failed: false,
             retained_bytes: 0,
@@ -284,35 +327,29 @@ fn retained(key: &str) -> bool {
             | "apiErrorStatus"
     )
 }
-fn content(key: &str) -> bool {
-    matches!(
-        key,
-        "content"
-            | "text"
-            | "thinking"
-            | "partial_json"
-            | "reasoning_content"
-            | "reasoning"
-            | "arguments"
-            | "delta"
-    )
-}
 impl Projector {
-    fn target(&self) -> (String, bool) {
+    fn target(&self) -> (KeyRole, bool) {
         self.stack
             .last()
             .map(|f| {
-                let key = f.key.as_deref().unwrap_or(&f.role);
+                let role = if matches!(f.value, Container::Object(_)) {
+                    f.key_role
+                } else {
+                    f.role
+                };
                 (
-                    key.to_owned(),
+                    role,
                     f.keep
                         && match &f.value {
                             Container::Array(items) => {
-                                matches!(f.role.as_str(), "input" | "output" | "messages")
-                                    || items.len() < ITEMS
+                                matches!(
+                                    f.role,
+                                    KeyRole::Input | KeyRole::Output | KeyRole::Messages
+                                ) || items.len() < ITEMS
                             }
                             Container::Object(map) => {
-                                map.len() < ITEMS && (retained(key) || f.role == "modelUsage")
+                                map.len() < ITEMS
+                                    && (role.is_retained() || f.role == KeyRole::ModelUsage)
                             }
                         },
                 )
@@ -342,9 +379,11 @@ impl Projector {
                     self.failed = true;
                     return;
                 }
+                let key_role = frame.key_role;
+                frame.key_role = KeyRole::Other;
                 if let Some(key) = frame.key.take() {
                     if frame.keep
-                        && (retained(&key) || frame.role == "modelUsage")
+                        && (key_role.is_retained() || frame.role == KeyRole::ModelUsage)
                         && map.len() < ITEMS
                     {
                         if map.contains_key(&key) {
@@ -380,7 +419,7 @@ impl Projector {
                     )
                 });
                 let before = metadata_size(&value);
-                let value = if frame.role == "input" && !compact {
+                let value = if frame.role == KeyRole::Input && !compact {
                     let kind = match value.get("type") {
                         None => "message",
                         Some(Value::String(kind))
@@ -407,7 +446,7 @@ impl Projector {
                         _ => "unknown",
                     };
                     serde_json::json!({"type":kind,"role":role})
-                } else if frame.role == "messages" {
+                } else if frame.role == KeyRole::Messages {
                     // A Messages conversation is told from its first turn by
                     // who spoke, so a message is kept as its role alone.
                     let role = match value.get("role").and_then(Value::as_str) {
@@ -420,10 +459,13 @@ impl Projector {
                 } else {
                     value
                 };
-                if matches!(frame.role.as_str(), "input" | "output" | "messages") {
+                if matches!(
+                    frame.role,
+                    KeyRole::Input | KeyRole::Output | KeyRole::Messages
+                ) {
                     self.retained_bytes = self.retained_bytes.saturating_sub(before);
                     if !frame.keep
-                        || (frame.role == "output" && !compact && items.len() >= ITEMS - 1)
+                        || (frame.role == KeyRole::Output && !compact && items.len() >= ITEMS - 1)
                     {
                         return;
                     }
@@ -438,7 +480,7 @@ impl Projector {
                             }
                             keep
                         });
-                    } else if frame.role != "output" && items.contains(&value) {
+                    } else if frame.role != KeyRole::Output && items.contains(&value) {
                         return;
                     }
                     if items.len() >= ITEMS {
@@ -459,7 +501,7 @@ impl Projector {
                     }
                     self.retained_bytes = self.retained_bytes.saturating_add(metadata_size(&value));
                     items.push(value);
-                } else if frame.role == "tools" {
+                } else if frame.role == KeyRole::Tools {
                     // What a request may call tells what it is for, however
                     // many tools it declares: a declaration is kept as its
                     // type alone, and each type once.
@@ -491,23 +533,40 @@ impl Projector {
             }
         }
     }
-    fn string(
-        &mut self,
-        bytes: Vec<u8>,
-        large: bool,
-        digest: Option<StringDigest>,
-        nonempty: bool,
-    ) {
+    fn string(&mut self, large: bool, digest: Option<StringDigest>, nonempty: bool) {
         if self.stack.last().is_some_and(|f| {
             (f.state == 0 || f.state == 4) && matches!(f.value, Container::Object(_))
         }) {
-            let key = if large {
-                String::new()
+            let (key, key_role) = if large {
+                (String::new(), KeyRole::Other)
+            } else if self.str_buf.len() >= 2
+                && !self.str_buf[1..self.str_buf.len() - 1].contains(&b'\\')
+            {
+                match std::str::from_utf8(&self.str_buf[1..self.str_buf.len() - 1]) {
+                    Ok(plain) => {
+                        let role = KeyRole::of(plain);
+                        let frame = self.stack.last().unwrap();
+                        let keep_key =
+                            frame.keep && (role.is_retained() || frame.role == KeyRole::ModelUsage);
+                        (
+                            if keep_key {
+                                plain.to_owned()
+                            } else {
+                                String::new()
+                            },
+                            role,
+                        )
+                    }
+                    Err(_) => (String::new(), KeyRole::Other),
+                }
             } else {
-                serde_json::from_slice::<String>(&bytes).unwrap_or_default()
+                let decoded = serde_json::from_slice::<String>(&self.str_buf).unwrap_or_default();
+                let role = KeyRole::of(&decoded);
+                (decoded, role)
             };
             let frame = self.stack.last_mut().unwrap();
             frame.key = Some(key);
+            frame.key_role = key_role;
             frame.state = 1;
             return;
         }
@@ -516,10 +575,10 @@ impl Projector {
             return;
         }
         let (role, _) = self.target();
-        let v = if role == "encrypted_content" {
+        let v = if role == KeyRole::EncryptedContent {
             // The opaque blob is only compared within the current routing boundary.
             if !large {
-                serde_json::from_slice::<String>(&bytes)
+                serde_json::from_slice::<String>(&self.str_buf)
                     .ok()
                     .map(|text| {
                         Value::String(format!(
@@ -536,74 +595,122 @@ impl Projector {
             } else {
                 Value::Null
             }
-        } else if content(&role)
-            || matches!(role.as_str(), "input" | "conversation" | "conversation_id")
-        {
+        } else if role.is_content_or_id() {
             Value::String(if nonempty { "x" } else { "" }.into())
         } else if large {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+            serde_json::from_slice(&self.str_buf).unwrap_or(Value::Null)
         };
         self.accept(v);
     }
     pub fn feed(&mut self, bytes: &[u8]) {
-        for &b in bytes {
+        let mut idx = 0;
+        while idx < bytes.len() {
             if self.failed {
                 return;
             }
             let lex = std::mem::replace(&mut self.lex, Lex::None);
             match lex {
                 Lex::String {
-                    mut bytes,
-                    escaped,
+                    mut escaped,
                     mut large,
                     mut digest,
                     mut nonempty,
                 } => {
+                    if !escaped {
+                        let rest = &bytes[idx..];
+                        let plain_len = rest
+                            .iter()
+                            .position(|&c| c < 0x20 || c == b'"' || c == b'\\')
+                            .unwrap_or(rest.len());
+                        if plain_len > 0 {
+                            let plain = &rest[..plain_len];
+                            if let Some(d) = &mut digest {
+                                if !d.invalid {
+                                    if d.escape.is_empty() && d.high.is_none() {
+                                        d.hash.update(plain);
+                                    } else {
+                                        for &c in plain {
+                                            d.push(c);
+                                        }
+                                    }
+                                }
+                            }
+                            nonempty = true;
+                            if !large {
+                                if self.str_buf.len() + plain.len() <= FIELD {
+                                    self.str_buf.extend_from_slice(plain);
+                                } else {
+                                    large = true;
+                                }
+                            }
+                            idx += plain_len;
+                            if idx >= bytes.len() {
+                                self.lex = Lex::String {
+                                    escaped: false,
+                                    large,
+                                    digest,
+                                    nonempty,
+                                };
+                                break;
+                            }
+                        }
+                    }
+                    let b = bytes[idx];
+                    idx += 1;
                     if b < 0x20 {
                         self.failed = true;
                         return;
                     }
                     if b == b'"' && !escaped {
                         if !large {
-                            bytes.push(b);
+                            self.str_buf.push(b);
                         }
-                        self.string(bytes, large, digest, nonempty);
+                        self.string(large, digest, nonempty);
                         continue;
                     }
-                    if let Some(digest) = &mut digest {
-                        digest.push(b);
+                    if let Some(d) = &mut digest {
+                        d.push(b);
                     }
                     nonempty = true;
-                    if bytes.len() < FIELD {
-                        bytes.push(b);
-                    } else {
-                        large = true;
+                    if !large {
+                        if self.str_buf.len() < FIELD {
+                            self.str_buf.push(b);
+                        } else {
+                            large = true;
+                        }
                     }
+                    escaped = b == b'\\' && !escaped;
                     self.lex = Lex::String {
-                        bytes,
-                        escaped: b == b'\\' && !escaped,
+                        escaped,
                         large,
                         digest,
                         nonempty,
                     };
                     continue;
                 }
-                Lex::Atom(mut atom) => {
+                Lex::Atom => {
+                    let b = bytes[idx];
                     if !b.is_ascii_whitespace() && !matches!(b, b',' | b']' | b'}') {
-                        if atom.len() >= 64 {
+                        if self.atom_buf.len() >= 64 {
                             self.failed = true;
                             return;
                         }
-                        atom.push(b);
-                        self.lex = Lex::Atom(atom);
+                        self.atom_buf.push(b);
+                        self.lex = Lex::Atom;
+                        idx += 1;
                         continue;
                     }
-                    self.atom(&atom);
+                    self.finish_atom();
+                    if self.failed {
+                        return;
+                    }
                 }
                 Lex::None => {}
             }
+            let b = bytes[idx];
+            idx += 1;
             match b {
                 b'{' | b'[' => {
                     if !self.value_allowed() {
@@ -622,6 +729,7 @@ impl Projector {
                             Container::Array(vec![])
                         },
                         key: None,
+                        key_role: KeyRole::Other,
                         state: 0,
                         role,
                         keep: self.stack.is_empty() || keep,
@@ -647,14 +755,15 @@ impl Projector {
                     }
                 }
                 b'"' => {
+                    self.str_buf.clear();
+                    self.str_buf.push(b'"');
                     self.lex = Lex::String {
-                        bytes: vec![b'"'],
                         escaped: false,
                         large: false,
-                        digest: (self.target().0 == "encrypted_content")
+                        digest: (self.target().0 == KeyRole::EncryptedContent)
                             .then(StringDigest::default),
                         nonempty: false,
-                    }
+                    };
                 }
                 b':' => match self.stack.last_mut() {
                     Some(f) if matches!(f.value, Container::Object(_)) && f.state == 1 => {
@@ -667,20 +776,24 @@ impl Projector {
                     _ => self.failed = true,
                 },
                 b if b.is_ascii_whitespace() => {}
-                b => self.lex = Lex::Atom(vec![b]),
+                b => {
+                    self.atom_buf.clear();
+                    self.atom_buf.push(b);
+                    self.lex = Lex::Atom;
+                }
             }
         }
     }
-    fn atom(&mut self, bytes: &[u8]) {
+    fn finish_atom(&mut self) {
         if !self.value_allowed() {
             self.failed = true;
             return;
         }
-        let value = match bytes {
+        let value = match self.atom_buf.as_slice() {
             b"true" => Value::Bool(true),
             b"false" => Value::Bool(false),
             b"null" => Value::Null,
-            _ => match std::str::from_utf8(bytes)
+            bytes => match std::str::from_utf8(bytes)
                 .ok()
                 .and_then(|s| s.parse::<Number>().ok())
             {
@@ -693,17 +806,27 @@ impl Projector {
         };
         self.accept(value);
     }
-    pub fn finish(mut self) -> Option<Value> {
+    pub fn take_value(&mut self) -> Option<Value> {
         match std::mem::replace(&mut self.lex, Lex::None) {
-            Lex::Atom(bytes) => self.atom(&bytes),
+            Lex::Atom => self.finish_atom(),
             Lex::String { .. } => self.failed = true,
             Lex::None => {}
         }
-        if self.failed || !self.stack.is_empty() {
+        let out = if self.failed || !self.stack.is_empty() {
             None
         } else {
-            self.root
-        }
+            self.root.take()
+        };
+        self.stack.clear();
+        self.str_buf.clear();
+        self.atom_buf.clear();
+        self.root = None;
+        self.failed = false;
+        self.retained_bytes = 0;
+        out
+    }
+    pub fn finish(mut self) -> Option<Value> {
+        self.take_value()
     }
 }
 

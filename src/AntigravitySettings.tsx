@@ -2,14 +2,14 @@ import { useState } from "react";
 import { get, type Field, type Json } from "./claude-settings";
 import { JsonRoot, Settings, jsonEditing } from "./ClaudeSettings";
 
-export const antigravityGroups = [
+const antigravityGroups = [
   "外观与交互",
   "执行与安全",
   "远程与插件",
   "高级",
 ] as const;
 
-export const antigravityFields: Record<string, Field[]> = {
+const antigravityFields: Record<string, Field[]> = {
   外观与交互: [
     {
       path: ["userSettings", "themeMode"],

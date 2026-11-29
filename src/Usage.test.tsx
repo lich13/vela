@@ -26,7 +26,7 @@ import { usageAttempt, usageRecord } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
-import Usage, { syncStatus } from "./Usage";
+import Usage from "./Usage";
 import Pricing from "./UsagePricing";
 import App from "./App";
 
@@ -1592,7 +1592,7 @@ it("accepts only the latest detail selection and invalidates pending reads on cl
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
-it("reports the selected source's latest outcome and exposes mixed failures", () => {
+it("reports the selected source's latest outcome and exposes mixed failures", async () => {
   const report = {
     files: 1,
     imported: 1,
@@ -1602,23 +1602,44 @@ it("reports the selected source's latest outcome and exposes mixed failures", ()
     completedAt: 100,
     phase: "done",
   };
-  const value = {
-    settings: {} as UsageSettings,
+  state = {
+    ...state,
     syncing: false,
-    error: null,
     reports: {
       claude: report,
       antigravity: { ...report, phase: "failed", errors: 1 },
     },
   };
-  expect(syncStatus(value, "")).toBe("部分未同步");
-  expect(syncStatus(value, "antigravity")).toBe("同步失败");
-  expect(syncStatus(value, "claude")).toBe("已同步");
-  value.reports.antigravity.phase = "partial";
-  expect(syncStatus(value, "antigravity")).toBe("部分未同步");
-  value.reports.antigravity.phase = "syncing";
-  expect(syncStatus(value, "antigravity")).toBe("同步中…");
-  expect(syncStatus(value, "codex")).toBe("");
+  const user = userEvent.setup();
+  const { container } = render(<Usage />);
+  const badge = () => container.querySelector(".usage-sync-status")?.textContent;
+  const clientSelect = () => screen.getByLabelText("用量客户端");
+  await waitFor(() => expect(badge()).toBe("部分未同步"));
+  await user.selectOptions(clientSelect(), "antigravity");
+  await waitFor(() => expect(badge()).toBe("同步失败"));
+  await user.selectOptions(clientSelect(), "claude");
+  await waitFor(() => expect(badge()).toBe("已同步"));
+  await user.selectOptions(clientSelect(), "codex");
+  await waitFor(() => expect(badge()).toBe(""));
+  state = {
+    ...state,
+    reports: {
+      ...state.reports,
+      antigravity: { ...report, phase: "partial", errors: 0 },
+    },
+  };
+  await user.selectOptions(clientSelect(), "antigravity");
+  await act(async () => mock.listeners.get("usage-state")!(null));
+  await waitFor(() => expect(badge()).toBe("部分未同步"));
+  state = {
+    ...state,
+    reports: {
+      ...state.reports,
+      antigravity: { ...report, phase: "syncing", errors: 0 },
+    },
+  };
+  await act(async () => mock.listeners.get("usage-state")!(null));
+  await waitFor(() => expect(badge()).toBe("同步中…"));
 });
 
 it("requests fresh state after showing and ignores an older hidden response", async () => {

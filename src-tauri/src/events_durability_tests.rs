@@ -523,16 +523,20 @@ async fn worker_closes_raw_store_after_startup_append_prune_and_clear() {
         "fixture batch 2"
     );
 
-    // 3. `Append` batch with eviction rewrite (`save` + batch `retain`) closed `raw_writer` before `Change`.
+    // 3. `Append` batch with eviction rewrite (`save` + incremental `delete_ids`) closed `raw_writer` before `Change`.
     crate::event_raw::Raw::bytes(b"fixture rewrite orphan", vec![], None)
         .save(&raw_path, "rewrite-orphan")
         .unwrap();
     {
         let mut journal = service.journal.lock();
         let expired = super::now() - super::RETENTION - super::EXPIRY_BATCH - 1;
-        let row = Arc::make_mut(&mut journal.records[0]);
-        row.first_at = expired;
-        row.last_at = expired;
+        for row in &mut journal.records {
+            if row.id == batch_first_id {
+                let r = Arc::make_mut(row);
+                r.first_at = expired;
+                r.last_at = expired;
+            }
+        }
     }
     let after_evict = make("fixture-after-evict", b"fixture after evict");
     let after_evict_id = after_evict.id.clone();
@@ -540,24 +544,61 @@ async fn worker_closes_raw_store_after_startup_append_prune_and_clear() {
     assert!(changes.recv().await.unwrap().error.is_none());
     #[cfg(unix)]
     assert!(!has_open_fd(&raw_path));
+    assert!(service.raw(&batch_first_id).unwrap().is_none());
+    assert!(crate::event_raw::read(&raw_path, &batch_first_id).is_err());
+    assert!(crate::event_raw::read(&raw_path, "rewrite-orphan").is_ok());
     assert_eq!(crate::event_raw::stored(&raw_path), 3);
     assert_eq!(
         service.raw(&after_evict_id).unwrap().unwrap().body,
         "fixture after evict"
     );
 
-    // 4. `Job::Prune` fast path (`!needs_write && raw_dirty`) closed `raw_writer` before `Change`.
+    // 4. `Job::Prune` fast path (`!needs_write && raw_dirty`) after `delete_ids` failure closed `raw_writer` before `Change`.
     assert_store_closed_and_remove(&raw_path, &moved_path);
+    let doomed_prune = make("fixture-doomed-prune", b"fixture doomed prune");
+    let doomed_prune_id = doomed_prune.id.clone();
+    service.emit(doomed_prune);
+    assert!(changes.recv().await.unwrap().error.is_none());
+    {
+        let conn = rusqlite::Connection::open(&raw_path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER abort_delete_ids BEFORE DELETE ON errors BEGIN SELECT RAISE(ABORT, 'simulated delete_ids failure'); END;",
+        )
+        .unwrap();
+    }
+    {
+        let mut journal = service.journal.lock();
+        let expired = super::now() - super::RETENTION - super::EXPIRY_BATCH - 1;
+        for row in &mut journal.records {
+            if row.id == doomed_prune_id {
+                let r = Arc::make_mut(row);
+                r.first_at = expired;
+                r.last_at = expired;
+            }
+        }
+    }
     let seed_prune = make("fixture-seed-prune", b"fixture seed prune");
     let seed_prune_id = seed_prune.id.clone();
     service.emit(seed_prune);
-    assert!(changes.recv().await.unwrap().error.is_none());
+    assert!(changes
+        .recv()
+        .await
+        .unwrap()
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("原文清理失败"));
     #[cfg(unix)]
     assert!(!has_open_fd(&raw_path));
+    {
+        let conn = rusqlite::Connection::open(&raw_path).unwrap();
+        conn.execute_batch("DROP TRIGGER abort_delete_ids").unwrap();
+    }
     crate::event_raw::Raw::bytes(b"fixture prune orphan", vec![], None)
         .save(&raw_path, "prune-orphan")
         .unwrap();
-    assert_eq!(crate::event_raw::stored(&raw_path), 2);
+    assert_eq!(crate::event_raw::stored(&raw_path), 3);
+    service.journal.lock().error = None;
     service.sender.send(super::Job::Prune).unwrap();
     let pruned = changes.recv().await.unwrap();
     #[cfg(unix)]
@@ -599,6 +640,175 @@ async fn worker_closes_raw_store_after_startup_append_prune_and_clear() {
     assert_eq!(
         service.raw(&after_clear_id).unwrap().unwrap().body,
         "fixture after clear"
+    );
+}
+
+#[tokio::test]
+async fn batch_raw_rollback_marks_uncommitted_rows_incomplete_and_clean_eviction_deletes_exact_ids()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let raw_path = dir.path().join("diagnostic-errors.sqlite");
+    let make = |model: &str, body: &[u8]| {
+        let mut record = Record::new(
+            Some(ClientId::Codex),
+            Some(PROVIDER),
+            Some(model),
+            Reason::ProtocolError,
+            Action::Returned,
+            Some(502),
+            Some(1),
+        );
+        record.details.raw = Some(Arc::new(crate::event_raw::Raw::bytes(body, vec![], None)));
+        record
+    };
+
+    let service = Service::new(dir.path());
+    let mut changes = service.subscribe();
+
+    // 1. Pre-SQLite `encode_packed` failure (missing spill file) fails before `BEGIN` and must NOT roll back earlier batch items.
+    let spill_dir = dir.path().join("broken-spill-test");
+    let mut spilled = crate::event_raw::Capture::with_spill_dir(spill_dir.clone());
+    spilled.feed(&vec![b's'; 2 * 1024 * 1024 + 64]);
+    let broken_raw = spilled.finish(vec![], None);
+    for entry in std::fs::read_dir(&spill_dir).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    let pre_ok = make("fixture-pre-ok", b"fixture pre ok");
+    let pre_ok_id = pre_ok.id.clone();
+    let mut pre_bad = make("fixture-pre-bad", b"placeholder");
+    let pre_bad_id = pre_bad.id.clone();
+    pre_bad.details.raw = Some(Arc::new(broken_raw));
+    {
+        let _hold = service.journal.lock();
+        service.emit(pre_ok);
+        service.emit(pre_bad);
+    }
+    let _ = changes.recv().await.unwrap();
+    let _ = changes.recv().await.unwrap();
+    assert_eq!(
+        service.raw(&pre_ok_id).unwrap().unwrap().body,
+        "fixture pre ok"
+    );
+    assert!(service
+        .detail(&pre_bad_id)
+        .unwrap()
+        .details
+        .raw_error
+        .as_ref()
+        .unwrap()
+        .incomplete
+        .is_some());
+
+    // 2. Mid-batch SQLite failure inside an active transaction rolls back all uncommitted batch items and marks both `incomplete`.
+    let rollback_first = make("fixture-rb-1", b"fixture rb 1");
+    let rollback_first_id = rollback_first.id.clone();
+    let rollback_second = make("fixture-rb-2", b"fixture rb 2");
+    let rollback_second_id = rollback_second.id.clone();
+    {
+        let conn = rusqlite::Connection::open(&raw_path).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER abort_second_raw BEFORE INSERT ON errors WHEN NEW.id = '{rollback_second_id}' BEGIN SELECT RAISE(ABORT, 'simulated batch failure'); END;"
+        ))
+        .unwrap();
+    }
+    {
+        let _hold = service.journal.lock();
+        service.emit(rollback_first);
+        service.emit(rollback_second);
+    }
+    let c1 = changes.recv().await.unwrap();
+    let c2 = changes.recv().await.unwrap();
+    assert!(c1
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("原文保存失败"));
+    assert!(c2
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("原文保存失败"));
+    for id in [&rollback_first_id, &rollback_second_id] {
+        assert_eq!(
+            service
+                .detail(id)
+                .unwrap()
+                .details
+                .raw_error
+                .as_ref()
+                .unwrap()
+                .incomplete
+                .as_deref(),
+            Some("错误原文保存失败")
+        );
+        assert!(service.raw(id).is_err());
+    }
+    {
+        let conn = rusqlite::Connection::open(&raw_path).unwrap();
+        conn.execute_batch("DROP TRIGGER abort_second_raw").unwrap();
+    }
+    // Clear raw_dirty via Prune so the next eviction takes the clean `!raw_dirty` path.
+    service.sender.send(super::Job::Prune).unwrap();
+    let _ = changes.recv().await.unwrap();
+    service.journal.lock().error = None;
+
+    // 3. Appending new raw errors keeps `!raw_dirty`, so 7-day eviction runs `delete_ids` instead of full-table `retain`.
+    let fresh_raw = make("fixture-fresh-raw", b"fixture fresh raw");
+    let fresh_raw_id = fresh_raw.id.clone();
+    service.emit(fresh_raw);
+    assert!(changes.recv().await.unwrap().error.is_none());
+    crate::event_raw::Raw::bytes(b"sentinel untouched by delete_ids", vec![], None)
+        .save(&raw_path, "sentinel-delete-ids")
+        .unwrap();
+    assert_eq!(crate::event_raw::stored(&raw_path), 3);
+    {
+        let mut journal = service.journal.lock();
+        let expired = super::now() - super::RETENTION - super::EXPIRY_BATCH - 1;
+        for row in &mut journal.records {
+            if row.id == pre_ok_id {
+                let r = Arc::make_mut(row);
+                r.first_at = expired;
+                r.last_at = expired;
+            }
+        }
+    }
+    let trigger_evict = make("fixture-evict-with-raw", b"fixture evict with raw");
+    let trigger_evict_id = trigger_evict.id.clone();
+    service.emit(trigger_evict);
+    assert!(changes.recv().await.unwrap().error.is_none());
+    assert!(service.raw(&pre_ok_id).unwrap().is_none());
+    assert!(crate::event_raw::read(&raw_path, &pre_ok_id).is_err());
+    assert_eq!(
+        service.raw(&fresh_raw_id).unwrap().unwrap().body,
+        "fixture fresh raw"
+    );
+    assert_eq!(
+        service.raw(&trigger_evict_id).unwrap().unwrap().body,
+        "fixture evict with raw"
+    );
+    assert!(
+        crate::event_raw::read(&raw_path, "sentinel-delete-ids").is_ok(),
+        "clean 7-day eviction must use exact delete_ids rather than full-table retain"
+    );
+    assert_eq!(crate::event_raw::stored(&raw_path), 3);
+
+    // 4. Journal write failure after SQLite batch commit marks `raw_dirty = true` so subsequent rewrite reconciles orphans.
+    let journal_path = dir.path().join("diagnostics.jsonl");
+    let saved_journal = dir.path().join("diagnostics-saved.jsonl");
+    std::fs::rename(&journal_path, &saved_journal).unwrap();
+    std::fs::create_dir(&journal_path).unwrap();
+    let failed_journal_raw = make("fixture-journal-fail-raw", b"fixture journal fail raw");
+    let failed_journal_raw_id = failed_journal_raw.id.clone();
+    service.emit(failed_journal_raw);
+    assert!(changes.recv().await.unwrap().error.is_some());
+    std::fs::remove_dir(&journal_path).unwrap();
+    std::fs::rename(&saved_journal, &journal_path).unwrap();
+    service.sender.send(super::Job::Prune).unwrap();
+    let _ = changes.recv().await.unwrap();
+    assert!(crate::event_raw::read(&raw_path, "sentinel-delete-ids").is_err());
+    assert_eq!(
+        service.raw(&failed_journal_raw_id).unwrap().unwrap().body,
+        "fixture journal fail raw"
     );
 }
 

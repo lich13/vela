@@ -126,6 +126,46 @@ describe("gateway advanced settings", () => {
       ),
     );
   });
+
+  it("offers retry with null revision when saving an unedited form hits a conflict", async () => {
+    const user = userEvent.setup();
+    const dirty = vi.fn();
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("版本冲突"))
+      .mockResolvedValueOnce(undefined);
+    render(
+      <Advanced
+        clientId="codex"
+        onDirtyChange={dirty}
+        settings={codexState.settings}
+        listener={codexState.listener}
+        revision="clean-rev"
+        busy={false}
+        save={save}
+      />,
+    );
+    await user.click(screen.getByText("故障策略"));
+    const cooldown = screen.getByRole("spinbutton", {
+      name: "额度／认证冷却 / 秒",
+    });
+    await user.clear(cooldown);
+    await user.type(cooldown, "420");
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    await user.clear(cooldown);
+    await user.type(cooldown, "300");
+    expect(dirty).toHaveBeenLastCalledWith(false);
+
+    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("版本冲突");
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(save).toHaveBeenLastCalledWith(codexState.settings, "clean-rev");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(save).toHaveBeenLastCalledWith(codexState.settings, null),
+    );
+    expect(dirty).toHaveBeenLastCalledWith(false);
+  });
   it("shows the Codex WebSocket retry default and persists edits", async () => {
     localStorage.setItem("vela.main.client", "codex");
     const user = userEvent.setup();
@@ -326,6 +366,17 @@ describe("quota refresh settings", () => {
       });
     });
     expect(mock.command).toHaveBeenCalledTimes(1);
+    expect(interval).toHaveValue(120);
+
+    await user.clear(interval);
+    await user.type(interval, "180");
+    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+    await waitFor(() => {
+      expect(mock.command).toHaveBeenLastCalledWith("set_quota_refresh", {
+        seconds: 180,
+        expectedSeconds: 120,
+      });
+    });
   });
 
   it("disables automatic refresh using zero seconds", async () => {
@@ -359,4 +410,103 @@ describe("quota refresh settings", () => {
       expect(mock.command).not.toHaveBeenCalled();
     },
   );
+
+  it("pins unedited input on save failure across external prop updates until retry succeeds", async () => {
+    const user = userEvent.setup();
+    const dirty = vi.fn();
+    mock.command
+      .mockRejectedValueOnce(new Error("额度刷新设置已变化，请重试"))
+      .mockResolvedValueOnce({
+        preferences: { quotaRefreshSeconds: 60 },
+      } as ViewState);
+
+    const { rerender } = render(
+      <QuotaRefreshSettings seconds={60} onDirtyChange={dirty} />,
+    );
+    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "额度刷新设置已变化，请重试",
+    );
+    expect(dirty).toHaveBeenLastCalledWith(true);
+
+    rerender(<QuotaRefreshSettings seconds={180} onDirtyChange={dirty} />);
+    const interval = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
+    expect(interval).toHaveValue(60);
+
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => {
+      expect(mock.command).toHaveBeenLastCalledWith("set_quota_refresh", {
+        seconds: 60,
+        expectedSeconds: 180,
+      });
+    });
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(interval).toHaveValue(60);
+
+    rerender(<QuotaRefreshSettings seconds={240} onDirtyChange={dirty} />);
+    expect(
+      screen.getByRole("spinbutton", { name: "额度刷新间隔" }),
+    ).toHaveValue(240);
+  });
+
+  it("clears draft and dirty state when edits revert to the saved seconds, unless retry is pending", async () => {
+    const user = userEvent.setup();
+    const dirty = vi.fn();
+    const { rerender } = render(
+      <QuotaRefreshSettings seconds={60} onDirtyChange={dirty} />,
+    );
+
+    const interval = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
+    await user.clear(interval);
+    await user.type(interval, "120");
+    expect(dirty).toHaveBeenLastCalledWith(true);
+
+    await user.clear(interval);
+    await user.type(interval, "60");
+    expect(dirty).toHaveBeenLastCalledWith(false);
+
+    rerender(<QuotaRefreshSettings seconds={90} onDirtyChange={dirty} />);
+    expect(interval).toHaveValue(90);
+
+    const toggle = screen.getByRole("checkbox", { name: "额度自动刷新" });
+    await user.click(toggle);
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    await user.click(toggle);
+    expect(dirty).toHaveBeenLastCalledWith(false);
+
+    rerender(<QuotaRefreshSettings seconds={0} onDirtyChange={dirty} />);
+    await user.click(toggle);
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    const reopened = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
+    await user.clear(reopened);
+    await user.type(reopened, "120");
+    await user.click(toggle);
+    expect(dirty).toHaveBeenLastCalledWith(false);
+
+    rerender(<QuotaRefreshSettings seconds={90} onDirtyChange={dirty} />);
+    const restored = screen.getByRole("spinbutton", { name: "额度刷新间隔" });
+    expect(restored).toHaveValue(90);
+
+    await user.clear(restored);
+    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "额度刷新间隔需为 10–86400 秒",
+    );
+    await user.type(restored, "90");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(dirty).toHaveBeenLastCalledWith(false);
+
+    mock.command.mockRejectedValueOnce(new Error("版本冲突"));
+    await user.clear(restored);
+    await user.type(restored, "150");
+    await user.click(screen.getByRole("button", { name: "保存刷新设置" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("版本冲突");
+
+    dirty.mockClear();
+    await user.clear(restored);
+    await user.type(restored, "90");
+    expect(dirty).not.toHaveBeenCalledWith(false);
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  });
 });

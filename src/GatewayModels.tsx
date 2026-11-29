@@ -422,10 +422,6 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
               恢复默认
             </button>
           </div>
-          <p className="muted">
-            留空的一项沿用自动识别的值。保存后覆盖 models.dev
-            与供应商目录；接管模型列表时随列表写入客户端。
-          </p>
         </form>
       )}
       {(adding || picker) && (

@@ -146,3 +146,39 @@ it("saves Claude model restrictions without exposing transport controls", async 
   await act(async () => finish());
   expect(p.close).toHaveBeenCalledOnce();
 });
+
+it("reverting a model selection back to saved state clears the draft and resumes syncing external updates", async () => {
+  const user = userEvent.setup();
+  const p = props();
+  p.provider.allowedModels = ["fixture-listed"];
+  p.runtime = { ...p.provider };
+  const { rerender } = render(<ProviderSettings {...p} />);
+
+  const other = await screen.findByRole("checkbox", { name: "fixture-other" });
+  await user.click(other);
+  expect(other).toBeChecked();
+
+  await user.click(other);
+  expect(other).not.toBeChecked();
+
+  rerender(
+    <ProviderSettings
+      {...p}
+      runtime={{ ...p.provider, allowedModels: ["fixture-other"] }}
+      revision="fixture-synced-revision"
+    />,
+  );
+  expect(screen.getByRole("checkbox", { name: "fixture-other" })).toBeChecked();
+  expect(
+    screen.getByRole("checkbox", { name: "fixture-listed" }),
+  ).not.toBeChecked();
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  expect(p.save).toHaveBeenCalledWith(
+    {
+      op: "policyProvider",
+      id: p.provider.id,
+      allowedModels: ["fixture-other"],
+    },
+    "fixture-synced-revision",
+  );
+});

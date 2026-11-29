@@ -33,7 +33,7 @@ const script = (key: "statusLine" | "title", section: string): Field[] => [
  * From the published settings schema. `enableTelemetry` and `hooks` are not
  * read from this file, so they are not offered.
  */
-export const antigravityCliFields: Record<string, Field[]> = {
+const antigravityCliFields: Record<string, Field[]> = {
   外观与交互: [
     {
       path: ["colorScheme"],

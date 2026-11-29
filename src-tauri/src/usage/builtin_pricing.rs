@@ -10,8 +10,10 @@ pub const VERSION: &str = "sub2api-a3298b4";
 pub fn catalog() -> &'static BTreeMap<String, Value> {
     static CARDS: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
     CARDS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../resources/usage-builtin-prices.json"))
-            .expect("bundled Token prices")
+        let reader = std::io::BufReader::new(flate2::read::GzDecoder::new(
+            &include_bytes!(concat!(env!("OUT_DIR"), "/usage-builtin-prices.json.gz"))[..],
+        ));
+        serde_json::from_reader(reader).expect("bundled Token prices")
     })
 }
 

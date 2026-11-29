@@ -18,7 +18,7 @@ struct Bundle {
 }
 pub(super) struct Resource {
     pub detector: lmfpd::Detector,
-    pub tokenizer: tokenizer::Bank,
+    pub tokenizer: Option<tokenizer::Bank>,
     metadata: Value,
 }
 impl Resource {
@@ -38,7 +38,30 @@ impl Resource {
         Ok(value)
     }
 }
+#[cfg(test)]
 fn unpack(raw: &[u8]) -> Result<Bundle> {
+    let bytes = decompress_bounded(raw)?;
+    let bundle: Bundle =
+        serde_json::from_slice(&bytes).map_err(|_| failure("指纹资源包格式无效"))?;
+    validate(&bundle.revision, &bundle.algorithm)?;
+    Ok(bundle)
+}
+#[cfg(test)]
+fn metadata(bundle: &Bundle, updated: bool) -> Value {
+    json!({
+        "version": {"revision": bundle.revision, "built_at": bundle.bank["built_at"]},
+        "source": if updated { "cache" } else { "builtin" },
+        "models": bundle.bank["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| json!({"id": m["id"], "name": m["display_name"]}))
+            .collect::<Vec<_>>(),
+        "updating": false,
+        "error": null,
+    })
+}
+fn decompress_bounded(raw: &[u8]) -> Result<Vec<u8>> {
     if raw.len() as u64 > LIMIT {
         return Err(failure("指纹资源包过大"));
     }
@@ -50,10 +73,7 @@ fn unpack(raw: &[u8]) -> Result<Bundle> {
     if bytes.len() as u64 > LIMIT {
         return Err(failure("指纹资源包过大"));
     }
-    let bundle: Bundle =
-        serde_json::from_slice(&bytes).map_err(|_| failure("指纹资源包格式无效"))?;
-    validate(&bundle.revision, &bundle.algorithm)?;
-    Ok(bundle)
+    Ok(bytes)
 }
 fn validate(revision: &str, algorithm: &Value) -> Result<()> {
     let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
@@ -71,17 +91,36 @@ fn validate(revision: &str, algorithm: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn metadata(bundle: &Bundle, updated: bool) -> Value {
-    metadata_fields(&bundle.revision, &bundle.bank, updated)
+#[derive(serde::Deserialize)]
+struct BankModelSummary {
+    #[serde(default)]
+    id: Value,
+    #[serde(default)]
+    display_name: Value,
 }
-fn metadata_fields(revision: &str, bank: &Value, updated: bool) -> Value {
-    json!({"version":{"revision":revision,"built_at":bank["built_at"]},"source":if updated {"cache"} else {"builtin"},"models":bank["models"].as_array().into_iter().flatten().map(|m|json!({"id":m["id"],"name":m["display_name"]})).collect::<Vec<_>>(),"updating":false,"error":null})
+#[derive(serde::Deserialize)]
+struct BankHeaderSummary {
+    #[serde(default)]
+    built_at: Value,
+    #[serde(default)]
+    models: Vec<BankModelSummary>,
+}
+fn metadata_from_bank_raw(revision: &str, bank_raw: &str, updated: bool) -> Result<Value> {
+    let header: BankHeaderSummary =
+        serde_json::from_str(bank_raw).map_err(|_| failure("指纹资源包格式无效"))?;
+    Ok(json!({
+        "version": {"revision": revision, "built_at": header.built_at},
+        "source": if updated { "cache" } else { "builtin" },
+        "models": header.models.into_iter().map(|m| json!({"id": m.id, "name": m.display_name})).collect::<Vec<_>>(),
+        "updating": false,
+        "error": null,
+    }))
 }
 fn unpack_metadata(raw: &[u8], updated: bool) -> Result<Value> {
     #[derive(serde::Deserialize)]
     struct Metadata {
         revision: String,
-        bank: Value,
+        bank: Box<serde_json::value::RawValue>,
         algorithm: Value,
         // Full detector/tokenizer validation remains in the detection loader.
         #[serde(rename = "detector")]
@@ -111,7 +150,7 @@ fn unpack_metadata(raw: &[u8], updated: bool) -> Result<Value> {
         })
     })?;
     validate(&revision, &algorithm)?;
-    Ok(metadata_fields(&revision, &bank, updated))
+    metadata_from_bank_raw(&revision, bank.get(), updated)
 }
 fn builtin_metadata() -> Value {
     let manifest: Value = serde_json::from_str(MANIFEST).expect("bundled lm-detector manifest");
@@ -148,8 +187,8 @@ pub fn initial_status(directory: &Path) -> Value {
     }
     builtin_metadata()
 }
-pub(super) fn status(data: &Data) -> Value {
-    let mut value = data.lm_status.clone();
+pub(super) fn status(data: &mut Data) -> Value {
+    let mut value = data.ensure_lm_status();
     let saved = &data.saved.lm_bank;
     value["checkedAt"] = json!(saved.checked_at);
     value["updatedAt"] = json!(saved.updated_at);
@@ -167,43 +206,91 @@ pub(super) fn status(data: &Data) -> Value {
     }
     value
 }
+fn load_with(raw: &[u8], updated: bool, need_tokenizer: bool) -> Result<Resource> {
+    let bytes = decompress_bounded(raw)?;
+    if need_tokenizer {
+        #[derive(serde::Deserialize)]
+        struct RawBundle<'a> {
+            revision: String,
+            #[serde(borrow)]
+            bank: &'a serde_json::value::RawValue,
+            detector: String,
+            #[serde(borrow)]
+            tokenizer: &'a serde_json::value::RawValue,
+            algorithm: Value,
+        }
+        let bundle: RawBundle<'_> =
+            serde_json::from_slice(&bytes).map_err(|_| failure("指纹资源包格式无效"))?;
+        validate(&bundle.revision, &bundle.algorithm)?;
+        let metadata = metadata_from_bank_raw(&bundle.revision, bundle.bank.get(), updated)?;
+        let tokenizer = Some(tokenizer::Bank::from_json_str(bundle.tokenizer.get())?);
+        let detector = STANDARD
+            .decode(&bundle.detector)
+            .map_err(|_| failure("评分参数格式无效"))?;
+        let detector = lmfpd::Detector::load_bytes(bundle.bank.get().as_bytes(), &detector)
+            .map_err(|_| failure("指纹库与评分参数不匹配"))?;
+        Ok(Resource {
+            detector,
+            tokenizer,
+            metadata,
+        })
+    } else {
+        #[derive(serde::Deserialize)]
+        struct RawBundleNoTok<'a> {
+            revision: String,
+            #[serde(borrow)]
+            bank: &'a serde_json::value::RawValue,
+            detector: String,
+            #[serde(rename = "tokenizer")]
+            _tokenizer: serde::de::IgnoredAny,
+            algorithm: Value,
+        }
+        let bundle: RawBundleNoTok<'_> =
+            serde_json::from_slice(&bytes).map_err(|_| failure("指纹资源包格式无效"))?;
+        validate(&bundle.revision, &bundle.algorithm)?;
+        let metadata = metadata_from_bank_raw(&bundle.revision, bundle.bank.get(), updated)?;
+        let detector = STANDARD
+            .decode(&bundle.detector)
+            .map_err(|_| failure("评分参数格式无效"))?;
+        let detector = lmfpd::Detector::load_bytes(bundle.bank.get().as_bytes(), &detector)
+            .map_err(|_| failure("指纹库与评分参数不匹配"))?;
+        Ok(Resource {
+            detector,
+            tokenizer: None,
+            metadata,
+        })
+    }
+}
+#[cfg(test)]
 fn load(raw: &[u8], updated: bool) -> Result<Resource> {
-    let bundle = unpack(raw)?;
-    let metadata = metadata(&bundle, updated);
-    let tokenizer = tokenizer::Bank::from_value(bundle.tokenizer)?;
-    let detector = STANDARD
-        .decode(&bundle.detector)
-        .map_err(|_| failure("评分参数格式无效"))?;
-    let detector = lmfpd::Detector::load_bytes(bundle.bank.to_string().as_bytes(), &detector)
-        .map_err(|_| failure("指纹库与评分参数不匹配"))?;
-    Ok(Resource {
-        detector,
-        tokenizer,
-        metadata,
-    })
+    load_with(raw, updated, true)
 }
 impl Service {
-    pub(super) fn lm_builtin_resource() -> Result<Arc<Resource>> {
-        load(BUNDLE, false).map(Arc::new)
+    pub(super) fn lm_builtin_resource_for(need_tokenizer: bool) -> Result<Arc<Resource>> {
+        load_with(BUNDLE, false, need_tokenizer).map(Arc::new)
     }
+    #[cfg(test)]
     pub(super) fn lm_resource(&self) -> Result<Arc<Resource>> {
+        self.lm_resource_for(true)
+    }
+    pub(super) fn lm_resource_for(&self, need_tokenizer: bool) -> Result<Arc<Resource>> {
         let mut cached = lock(&self.0.lm);
         if let Some(resource) = cached.as_ref() {
-            return Ok(resource.clone());
+            if !need_tokenizer || resource.tokenizer.is_some() {
+                return Ok(resource.clone());
+            }
         }
         let dir = self.0.path.parent().unwrap();
-        let resource = Arc::new(load_or_fallback(dir, load)?);
+        let resource = Arc::new(load_or_fallback(dir, |raw, updated| {
+            load_with(raw, updated, need_tokenizer)
+        })?);
         *cached = Some(resource.clone());
         Ok(resource)
     }
     fn install_lm_bundle(&self, raw: Vec<u8>) -> Result<Arc<Resource>> {
-        let resource = Arc::new(load(&raw, true)?);
-        storage::atomic_write_bounded(
-            &self.0.path.parent().unwrap().join(CACHE),
-            &raw,
-            None,
-            LIMIT,
-        )?;
+        let resource = Arc::new(load_with(&raw, true, true)?);
+        let cache = self.0.path.parent().unwrap().join(CACHE);
+        storage::atomic_write_bounded(&cache, &raw, None, LIMIT)?;
         Ok(resource)
     }
     pub async fn update_lm_bank(&self) -> Result<Value> {
@@ -226,7 +313,7 @@ impl Service {
         let result = async {
             let service = self.clone();
             let has_cache = self.0.path.parent().unwrap().join(CACHE).exists();
-            let current = tokio::task::spawn_blocking(move || service.lm_resource().ok())
+            let current = tokio::task::spawn_blocking(move || service.lm_resource_for(false).ok())
                 .await
                 .map_err(|_| failure("指纹资源加载失败"))?;
             let revision = current
@@ -264,7 +351,7 @@ impl Service {
         next.lm_bank.checked_at = Some(self.now());
         match result {
             Ok((resource, updated)) => {
-                data.lm_status = resource.metadata.clone();
+                data.lm_status = Some(resource.metadata.clone());
                 next.lm_bank.error = None;
                 next.lm_bank.result = Some(if updated { "updated" } else { "up-to-date" }.into());
                 if updated {
@@ -277,7 +364,7 @@ impl Service {
             }
         }
         let result = match self.save(&mut data, next) {
-            Ok(()) => Ok(status(&data)),
+            Ok(()) => Ok(status(&mut data)),
             Err(_) => {
                 let error = failure("检测库更新状态无法保存，请重试");
                 data.lm_error = Some(error.message.clone());
@@ -329,13 +416,7 @@ async fn download(
     api: &str,
     raw_source: &str,
 ) -> Result<Option<Vec<u8>>> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("vela fingerprint-bank")
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(90))
-        .build()
+    let client = crate::download::direct_client(10, Some(90), "vela fingerprint-bank")
         .map_err(|_| failure("无法创建指纹更新连接"))?;
     let commit: Value =
         serde_json::from_slice(&read(&client, &format!("{api}/commits/main")).await?)
@@ -517,7 +598,7 @@ mod tests {
         assert_eq!(*lock(&requests), vec!["/commits/main"]);
         assert!(!dir.path().join(CACHE).exists());
         let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
-        assert_eq!(status(&lock(&restarted.0.data)), first);
+        assert_eq!(status(&mut lock(&restarted.0.data)), first);
 
         mode.store(1, Ordering::SeqCst);
         service.0.clock.fetch_add(1000, Ordering::SeqCst);
@@ -538,7 +619,7 @@ mod tests {
         assert_eq!(original.version()["revision"], bundle.revision);
         let saved = std::fs::read(dir.path().join(CACHE)).unwrap();
         let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
-        assert_eq!(status(&lock(&restarted.0.data)), updated);
+        assert_eq!(status(&mut lock(&restarted.0.data)), updated);
 
         lock(&requests).clear();
         service.0.clock.fetch_add(1000, Ordering::SeqCst);
@@ -556,7 +637,7 @@ mod tests {
             assert!(failed["error"].is_string());
             assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), saved);
             let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
-            assert_eq!(status(&lock(&restarted.0.data)), failed);
+            assert_eq!(status(&mut lock(&restarted.0.data)), failed);
         }
 
         // An unusable local bundle is dropped without a copy, so the built-in
@@ -610,7 +691,7 @@ mod tests {
             .await
             .is_err());
         assert_eq!(std::fs::read(&repaired.0.path).unwrap(), external);
-        let failed = status(&lock(&repaired.0.data));
+        let failed = status(&mut lock(&repaired.0.data));
         assert_eq!(failed["updating"], false);
         assert_eq!(failed["checkedAt"], repair["checkedAt"]);
         assert_eq!(failed["error"], "检测库更新状态无法保存，请重试");
@@ -643,11 +724,11 @@ mod tests {
             .await
             .unwrap();
         assert!(service.update_lm_bank_from(&source, &source).await.is_err());
-        assert!(status(&lock(&service.0.data))["checkedAt"].is_null());
-        assert_eq!(status(&lock(&service.0.data))["updating"], true);
+        assert!(status(&mut lock(&service.0.data))["checkedAt"].is_null());
+        assert_eq!(status(&mut lock(&service.0.data))["updating"], true);
         release.notify_one();
         assert_eq!(task.await.unwrap().unwrap()["result"], "up-to-date");
-        assert_eq!(status(&lock(&service.0.data))["updating"], false);
+        assert_eq!(status(&mut lock(&service.0.data))["updating"], false);
     }
 
     #[test]

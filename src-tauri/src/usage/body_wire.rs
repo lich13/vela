@@ -302,6 +302,31 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Value> {
     reader.bytes.is_empty().then_some(value)
 }
 
+pub(super) fn decode_str(bytes: &[u8]) -> Option<Box<str>> {
+    let mut reader = Reader { bytes };
+    let out: Box<str> = match reader.take(1)?[0] {
+        6 => {
+            let n = reader.count()?;
+            std::str::from_utf8(reader.take(n)?).ok()?.into()
+        }
+        7 => {
+            const HEX: &[u8] = b"0123456789abcdef";
+            let mut s = String::with_capacity(64);
+            for b in reader.take(32)? {
+                s.push(HEX[(b >> 4) as usize] as char);
+                s.push(HEX[(b & 15) as usize] as char);
+            }
+            s.into_boxed_str()
+        }
+        10 => uuid::Uuid::from_slice(reader.take(16)?)
+            .ok()?
+            .to_string()
+            .into_boxed_str(),
+        _ => return None,
+    };
+    reader.bytes.is_empty().then_some(out)
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;

@@ -12,7 +12,7 @@ use crate::{
     },
     runtime::Runtime,
 };
-use chrono::{Local, TimeZone};
+use chrono::{Datelike, Local, TimeZone};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -697,6 +697,31 @@ fn format_str_short_date(raw: &str) -> String {
         .unwrap_or_else(|| raw.to_owned())
 }
 
+fn format_unix_short_date(secs: i64) -> String {
+    Local
+        .timestamp_opt(secs, 0)
+        .single()
+        .map(|dt| dt.format("%Y/%m/%d").to_string())
+        .unwrap_or_default()
+}
+
+fn format_str_reset_time(raw: &str, now_secs: u64) -> String {
+    let cur_year = Local
+        .timestamp_opt(now_secs as i64, 0)
+        .single()
+        .map(|dt| dt.year());
+    parse_iso_unix(raw)
+        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+        .map(|dt| {
+            if Some(dt.year()) == cur_year {
+                dt.format("%m/%d %H:%M:%S").to_string()
+            } else {
+                dt.format("%Y/%m/%d %H:%M:%S").to_string()
+            }
+        })
+        .unwrap_or_else(|| raw.to_owned())
+}
+
 fn is_quota_expired(quota: &QuotaView, now_secs: u64) -> bool {
     if let Some(unix) = quota.expires_at_unix.filter(|&u| u > 0) {
         return unix <= now_secs as i64;
@@ -783,7 +808,7 @@ pub(crate) fn capsule_amount(p: &Plan) -> String {
     }
 }
 
-fn build_plan_rows(plans: &[Plan]) -> (Option<String>, Vec<QuotaPlanRowModel>) {
+fn build_plan_rows(plans: &[Plan], now_secs: u64) -> (Option<String>, Vec<QuotaPlanRowModel>) {
     if plans.is_empty() {
         return (None, Vec::new());
     }
@@ -810,7 +835,7 @@ fn build_plan_rows(plans: &[Plan]) -> (Option<String>, Vec<QuotaPlanRowModel>) {
             reset_text: p
                 .reset_at
                 .as_deref()
-                .map(|r| format!("重置 {}", format_str_short_date(r))),
+                .map(|r| format!("重置 {}", format_str_reset_time(r, now_secs))),
             reset_title: p.reset_at.as_deref().map(format_str_full_date),
             remaining_text: if p.unlimited {
                 "无限制".into()
@@ -909,13 +934,13 @@ pub fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> QuotaCardM
                 .collect()
         })
         .unwrap_or_default();
-    let (standalone_unit, standalone_plans) = build_plan_rows(&standalone_src);
+    let (standalone_unit, standalone_plans) = build_plan_rows(&standalone_src, now_secs);
 
     let sub_details = subs
         .iter()
         .enumerate()
         .map(|(id, s)| {
-            let (unit_badge, plans) = build_plan_rows(&s.plans);
+            let (unit_badge, plans) = build_plan_rows(&s.plans, now_secs);
             let status_badge =
                 s.status
                     .as_deref()
@@ -945,12 +970,20 @@ pub fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> QuotaCardM
         Some("newapi") => Some("New API".into()),
         _ => None,
     };
+    let cur_dt = Local.timestamp_opt(now_secs as i64, 0).single();
     let (updated_time, updated_title) = quota
         .and_then(|q| q.success_at)
         .and_then(|ts| Local.timestamp_opt(ts as i64, 0).single())
         .map(|dt| {
+            let time_str = match cur_dt {
+                Some(cur) if dt.year() == cur.year() && dt.ordinal() == cur.ordinal() => {
+                    dt.format("%H:%M:%S").to_string()
+                }
+                Some(cur) if dt.year() == cur.year() => dt.format("%m/%d %H:%M:%S").to_string(),
+                _ => dt.format("%Y/%m/%d %H:%M:%S").to_string(),
+            };
             (
-                Some(dt.format("%H:%M").to_string()),
+                Some(time_str),
                 Some(format!("更新于 {}", dt.format("%Y-%m-%d %H:%M:%S"))),
             )
         })
@@ -965,8 +998,8 @@ pub fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> QuotaCardM
     let expiry_text = quota
         .and_then(|q| {
             q.expires_at_unix
-                .map(format_unix_full)
-                .or_else(|| q.expires_at.as_deref().map(format_str_full_date))
+                .map(format_unix_short_date)
+                .or_else(|| q.expires_at.as_deref().map(format_str_short_date))
         })
         .filter(|s| !s.is_empty())
         .map(|s| format!("Key 到期 {s}"));

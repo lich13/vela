@@ -45,31 +45,40 @@ struct Batch {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Pin {
-    endpoint: String,
+    endpoint: storage::DigestBytes,
     updated: u64,
 }
 pub struct Service {
     samples: Mutex<HashMap<String, Batch>>,
     flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     permits: tokio::sync::Semaphore,
-    pins: Mutex<HashMap<String, Pin>>,
+    pins: Mutex<HashMap<storage::DigestBytes, Pin>>,
     diagnostics: Mutex<Option<(super::ClientId, crate::events::Service)>>,
-    responses: Mutex<HashMap<String, Pin>>,
+    responses: Mutex<HashMap<storage::DigestBytes, Pin>>,
     path: PathBuf,
 }
 fn now() -> u64 {
-    crate::usage::model::now().max(0) as u64
+    crate::storage::now_ms().max(0) as u64
 }
-fn digest(value: &str) -> String {
+fn digest(value: &str) -> storage::DigestBytes {
     let normalized = url::Url::parse(value.trim())
         .map(|url| url.to_string())
         .unwrap_or_else(|_| value.trim().to_owned());
-    storage::digest(normalized.trim_end_matches('/').as_bytes())
+    storage::DigestBytes::from_bytes(normalized.trim_end_matches('/').as_bytes())
 }
-fn pin_key(provider: &Provider, kind: &str, id: &str) -> String {
-    storage::digest(format!("{}\0{}\0{kind}\0{id}", provider.id, provider.version).as_bytes())
+fn pin_key(provider: &Provider, kind: &str, id: &str) -> storage::DigestBytes {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(provider.id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(provider.version.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(kind.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(id.as_bytes());
+    storage::DigestBytes(hasher.finalize().into())
 }
-fn trim_pins(entries: &mut HashMap<String, Pin>, retention: u64) {
+fn trim_pins(entries: &mut HashMap<storage::DigestBytes, Pin>, retention: u64) {
     let time = now();
     entries.retain(|_, p| {
         time.saturating_sub(p.updated) < retention && p.updated <= time.saturating_add(60_000)
@@ -78,7 +87,7 @@ fn trim_pins(entries: &mut HashMap<String, Pin>, retention: u64) {
         if let Some(key) = entries
             .iter()
             .min_by_key(|(_, p)| p.updated)
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| *k)
         {
             entries.remove(&key);
         } else {
@@ -91,7 +100,7 @@ impl Service {
         let mut pins = storage::read_optional(&path)
             .ok()
             .flatten()
-            .and_then(|raw| serde_json::from_slice::<HashMap<String, Pin>>(&raw).ok())
+            .and_then(|raw| serde_json::from_slice::<HashMap<storage::DigestBytes, Pin>>(&raw).ok())
             .unwrap_or_default();
         trim_pins(&mut pins, PIN_RETENTION_MS);
         Self {
@@ -182,6 +191,50 @@ impl Service {
             events.emit(event);
         }
     }
+    fn resolve_url(urls: &[String], hash: storage::DigestBytes) -> Result<String> {
+        urls.iter()
+            .find(|url| digest(url) == hash)
+            .cloned()
+            .ok_or_else(|| {
+                AppError::new(
+                    code::ENDPOINT_REMOVED,
+                    "线程使用的端点已移除，请恢复该端点或重新开启线程",
+                )
+            })
+    }
+    /// Pure in-memory fast path when no on-disk pin write or refresh is needed.
+    fn select_fast(
+        &self,
+        provider: &Provider,
+        urls: &[String],
+        thread: Option<&str>,
+        previous: Option<&str>,
+    ) -> Option<Result<String>> {
+        if let Some(previous) = previous {
+            let responses = self.responses.lock();
+            if let Some(pin) = responses
+                .get(&pin_key(provider, "response", previous))
+                .filter(|pin| now().saturating_sub(pin.updated) < 60 * 60 * 1000)
+            {
+                return Some(Self::resolve_url(urls, pin.endpoint));
+            }
+        }
+        if let Some(thread) = thread {
+            let key = pin_key(provider, "thread", thread);
+            let pins = self.pins.lock();
+            if let Some(pin) = pins.get(&key) {
+                if now().saturating_sub(pin.updated) < PIN_REFRESH.as_millis() as u64 {
+                    return Some(Self::resolve_url(urls, pin.endpoint));
+                }
+            }
+            return None;
+        }
+        Some(Ok(if previous.is_none() {
+            self.preferred(provider, urls)
+        } else {
+            provider.base_url.clone()
+        }))
+    }
     // Called on a blocking worker only when choosing a connection, never per frame.
     fn select(
         &self,
@@ -191,31 +244,20 @@ impl Service {
         previous: Option<&str>,
         fresh: bool,
     ) -> Result<String> {
-        let resolve = |hash: &str| {
-            urls.iter()
-                .find(|url| digest(url) == hash)
-                .cloned()
-                .ok_or_else(|| {
-                    AppError::new(
-                        code::ENDPOINT_REMOVED,
-                        "线程使用的端点已移除，请恢复该端点或重新开启线程",
-                    )
-                })
-        };
         if let Some(previous) = previous {
             let responses = self.responses.lock();
             if let Some(pin) = responses
                 .get(&pin_key(provider, "response", previous))
                 .filter(|pin| now().saturating_sub(pin.updated) < 60 * 60 * 1000)
             {
-                return resolve(&pin.endpoint);
+                return Self::resolve_url(urls, pin.endpoint);
             }
         }
         if let Some(thread) = thread {
             let key = pin_key(provider, "thread", thread);
             let mut pins = self.pins.lock();
             if let Some(pin) = pins.get_mut(&key) {
-                let url = resolve(&pin.endpoint)?;
+                let url = Self::resolve_url(urls, pin.endpoint)?;
                 let time = now();
                 if time.saturating_sub(pin.updated) >= PIN_REFRESH.as_millis() as u64 {
                     pin.updated = time;
@@ -235,8 +277,8 @@ impl Service {
                 endpoint: digest(&url),
                 updated: now(),
             };
-            let url = resolve(&pin.endpoint)?;
-            Self::persist_pin(&self.path, &mut pins, &key, pin)?;
+            let url = Self::resolve_url(urls, pin.endpoint)?;
+            Self::persist_pin(&self.path, &mut pins, key, pin)?;
             return Ok(url);
         }
         Ok(if previous.is_none() {
@@ -245,7 +287,10 @@ impl Service {
             provider.base_url.clone()
         })
     }
-    fn write_pins(path: &std::path::Path, entries: &HashMap<String, Pin>) -> Result<()> {
+    fn write_pins(
+        path: &std::path::Path,
+        entries: &HashMap<storage::DigestBytes, Pin>,
+    ) -> Result<()> {
         let raw = serde_json::to_vec(entries)
             .map_err(|_| AppError::new(code::ENDPOINT_AFFINITY, "端点归属记录无法保存"))?;
         storage::atomic_write(path, &raw, None)
@@ -253,8 +298,8 @@ impl Service {
     }
     fn persist_pin(
         path: &std::path::Path,
-        pins: &mut HashMap<String, Pin>,
-        key: &str,
+        pins: &mut HashMap<storage::DigestBytes, Pin>,
+        key: storage::DigestBytes,
         pin: Pin,
     ) -> Result<()> {
         let time = now();
@@ -267,12 +312,12 @@ impl Service {
         if needs_trim {
             trim_pins(pins, PIN_RETENTION_MS);
         }
-        pins.insert(key.to_owned(), pin);
+        pins.insert(key, pin);
         if let Err(err) = Self::write_pins(path, pins) {
             if let Some(backup) = backup {
                 *pins = backup;
             } else {
-                pins.remove(key);
+                pins.remove(&key);
             }
             return Err(err);
         }
@@ -391,10 +436,17 @@ impl Gateway {
                 .providers
                 .iter()
                 .find(|p| p.id == route.provider.id && p.version == route.provider.version)
-                .ok_or_else(|| AppError::new(code::PROVIDER, "供应商配置已变化"))?
-                .clone();
-            let urls = Self::endpoint_urls(&s.store, &provider);
-            (provider, urls)
+                .ok_or_else(|| AppError::new(code::PROVIDER, "供应商配置已变化"))?;
+            let urls = Self::endpoint_urls(&s.store, provider);
+            if let Some(fast) = self
+                .0
+                .endpoints
+                .select_fast(provider, &urls, thread, previous)
+            {
+                route.provider.base_url = fast?;
+                return Ok(route);
+            }
+            (provider.clone(), urls)
         };
         let gateway = self.clone();
         let thread = thread.map(str::to_owned);
@@ -459,12 +511,22 @@ impl Gateway {
         {
             return self.try_view();
         }
-        let client = Client::builder(TokioExecutor::new())
-            .pool_max_idle_per_host(1)
-            .retry_canceled_requests(false)
-            .build(
-                Connector::new(PROBE_TIMEOUT, port).with_shared_port(self.0.registry.port.clone()),
-            );
+        let client = self
+            .0
+            .clients
+            .lock()
+            .entry(format!("probe:{port}"))
+            .or_insert_with(|| {
+                Client::builder(TokioExecutor::new())
+                    .pool_idle_timeout(Duration::from_secs(60))
+                    .pool_max_idle_per_host(1)
+                    .retry_canceled_requests(false)
+                    .build(
+                        Connector::new(PROBE_TIMEOUT, port)
+                            .with_shared_port(self.0.registry.port.clone()),
+                    )
+            })
+            .clone();
         let probes = stream::iter(urls.iter().cloned())
             .map(|url| {
                 let client = client.clone();

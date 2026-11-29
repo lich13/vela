@@ -1,24 +1,30 @@
 import type { Attempt, Tokens } from "./usage-types";
+
+const DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
+const PRECISE_DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  fractionalSecondDigits: 3,
+  hour12: false,
+});
+
+const validTime = (n: number) => Number.isFinite(n) && Math.abs(n) <= 8.64e15;
 export const date = (n: number) =>
-  new Date(n).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
+  validTime(n) ? DATE_FORMAT.format(n) : "Invalid Date";
 export const preciseDate = (n: number) =>
-  new Date(n).toLocaleString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    fractionalSecondDigits: 3,
-    hour12: false,
-  });
+  validTime(n) ? PRECISE_DATE_FORMAT.format(n) : "Invalid Date";
 export const seconds = (ms: number, digits: 2 | 3) =>
   `${(ms / 1000).toFixed(digits)}s`;
 // 1024 to a step, one decimal from KB up: 718.6 KB.

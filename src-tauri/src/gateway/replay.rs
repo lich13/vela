@@ -91,7 +91,7 @@ impl SearchTools {
         }
     }
 }
-#[derive(serde::Deserialize, Default)]
+#[derive(Clone, serde::Deserialize, Default)]
 pub struct RequestHints {
     pub previous_response_id: Option<String>,
     pub model: Option<String>,
@@ -283,19 +283,19 @@ impl RequestHints {
 /// What the roles of a Messages conversation tell: only the user and the
 /// system have spoken in a first turn, and an assistant's message is history.
 /// Anything else proves neither.
+fn message_role(message: &serde_json::Value) -> &str {
+    message
+        .get("role")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown")
+}
 fn messages_turn(messages: &[serde_json::Value]) -> TurnEvidence {
-    let role = |message: &serde_json::Value| {
-        message
-            .get("role")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown")
-            .to_owned()
-    };
-    let roles: Vec<_> = messages.iter().map(role).collect();
-    if roles.iter().any(|role| role == "assistant") {
+    if messages.iter().any(|m| message_role(m) == "assistant") {
         TurnEvidence::History
-    } else if roles.iter().any(|role| role == "user")
-        && roles.iter().all(|role| role == "user" || role == "system")
+    } else if messages.iter().any(|m| message_role(m) == "user")
+        && messages
+            .iter()
+            .all(|m| matches!(message_role(m), "user" | "system"))
     {
         TurnEvidence::First
     } else {
@@ -442,6 +442,11 @@ impl Replay {
         })
     }
     pub fn body(&self) -> WireBody {
+        if self.trailers.is_none() {
+            if let Payload::Memory(bytes) = &self.payload {
+                return full(bytes.clone());
+            }
+        }
         let trailers = self.trailers.clone();
         let body = match &self.payload {
             Payload::Memory(bytes) => {
@@ -466,11 +471,49 @@ impl Replay {
         };
         body
     }
+    fn validate_hints(hints: RequestHints) -> Result<RequestHints, BoxError> {
+        if hints
+            .model
+            .as_ref()
+            .is_some_and(|m| m.is_empty() || m.len() > 256 || m.chars().any(char::is_control))
+        {
+            return Err(io::Error::other("invalid model").into());
+        }
+        if hints
+            .previous_response_id
+            .as_ref()
+            .is_some_and(|id| id.len() > 1024)
+        {
+            return Err(io::Error::other("invalid response cursor").into());
+        }
+        Ok(hints)
+    }
     pub async fn inspect(
         &self,
         encoding: &str,
         content_type: &str,
     ) -> Result<RequestHints, BoxError> {
+        let trimmed_enc = encoding.trim();
+        let is_identity = trimmed_enc.is_empty() || trimmed_enc.eq_ignore_ascii_case("identity");
+        let is_multipart = content_type
+            .parse::<mime::Mime>()
+            .ok()
+            .is_some_and(|m| m.type_() == mime::MULTIPART && m.subtype() == mime::FORM_DATA);
+        if is_identity && !is_multipart {
+            if let Payload::Memory(bytes) = &self.payload {
+                if bytes.len() <= 128 * 1024 {
+                    let mut projection = super::metadata::Projector::default();
+                    projection.feed(bytes);
+                    let hints = RequestHints::from_value(
+                        projection
+                            .finish()
+                            .ok_or_else(|| io::Error::other("invalid request metadata"))?,
+                        true,
+                    )?;
+                    return Self::validate_hints(hints);
+                }
+            }
+        }
         let reader: Box<dyn std::io::Read + Send> = match &self.payload {
             Payload::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.clone())),
             Payload::Disk(file) => Box::new(file.reopen()?),
@@ -559,21 +602,7 @@ impl Replay {
                     true,
                 )?
             };
-            if hints
-                .model
-                .as_ref()
-                .is_some_and(|m| m.is_empty() || m.len() > 256 || m.chars().any(char::is_control))
-            {
-                return Err(io::Error::other("invalid model").into());
-            }
-            if hints
-                .previous_response_id
-                .as_ref()
-                .is_some_and(|id| id.len() > 1024)
-            {
-                return Err(io::Error::other("invalid response cursor").into());
-            }
-            Ok(hints)
+            Self::validate_hints(hints)
         })
         .await
         .map_err(|_| io::Error::other("request inspection interrupted"))?
@@ -637,11 +666,33 @@ impl Replay {
     /// The request without one top-level member, or `None` to send it as it
     /// came: when it has no such member, or is not a JSON object at all.
     pub async fn without(&self, encoding: &str, member: &'static str) -> Option<Bytes> {
+        let trimmed_enc = encoding.trim();
+        let is_identity = trimmed_enc.is_empty() || trimmed_enc.eq_ignore_ascii_case("identity");
+        let needle = format!("\"{member}\"");
+        if is_identity {
+            if let Payload::Memory(bytes) = &self.payload {
+                if bytes.len() as u64 > MAX_BODY
+                    || !bytes
+                        .windows(needle.len())
+                        .any(|window| window == needle.as_bytes())
+                {
+                    return None;
+                }
+                let bytes = bytes.clone();
+                return tokio::task::spawn_blocking(move || {
+                    let mut value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+                    value.as_object_mut()?.remove(member)?;
+                    serde_json::to_vec(&value).ok().map(Bytes::from)
+                })
+                .await
+                .ok()
+                .flatten();
+            }
+        }
         let bytes = self.prefix(MAX_BODY as usize).await.ok()?;
         let encoding = encoding.to_owned();
         tokio::task::spawn_blocking(move || {
             let decoded = decode_prefix(&bytes, &encoding, MAX_BODY as usize + 1).ok()?;
-            let needle = format!("\"{member}\"");
             if decoded.len() as u64 > MAX_BODY
                 || !decoded
                     .windows(needle.len())

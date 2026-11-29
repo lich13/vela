@@ -2334,7 +2334,7 @@ async fn aggregate_downgrade_is_guarded_and_marked_providers_never_recheck() {
             for group in &mut job.groups {
                 group.status = "completed".into();
             }
-            job.report = Some(report);
+            job.report = Some(report.into());
         })
         .unwrap();
     service.apply_degradation(&job.id);
@@ -2665,19 +2665,22 @@ async fn lm_mixed_evidence_only_dequeues_automatic_jobs_in_their_own_platform() 
             let report = |model: &str, count| json!({"prediction":model,"prediction_name":model,"used_outputs":count,"probability":null,"decision":if count == 1 {"partial"} else {"scored"}});
             service
                 .update(&job.id, |job, _| {
-                    job.report = Some(report("gpt-6-sol", 3));
+                    job.report = Some(report("gpt-6-sol", 3).into());
                     for group in &mut job.groups {
                         group.status = "completed".into();
-                        group.report = Some(report(
-                            if group.index == 1 {
-                                "grok-4.7"
-                            } else {
-                                "gpt-6-sol"
-                            },
-                            1,
-                        ));
+                        group.report = Some(
+                            report(
+                                if group.index == 1 {
+                                    "grok-4.7"
+                                } else {
+                                    "gpt-6-sol"
+                                },
+                                1,
+                            )
+                            .into(),
+                        );
                     }
-                    job.groups[0].report = Some(report("fixture-unknown", 1));
+                    job.groups[0].report = Some(report("fixture-unknown", 1).into());
                 })
                 .unwrap();
             service.apply_degradation(&job.id);
@@ -2685,7 +2688,7 @@ async fn lm_mixed_evidence_only_dequeues_automatic_jobs_in_their_own_platform() 
             assert!(gateway.test_candidates().unwrap()[0].queued);
             service
                 .update(&job.id, |job, _| {
-                    job.groups[0].report = Some(report("gpt-6-sol", 1))
+                    job.groups[0].report = Some(report("gpt-6-sol", 1).into())
                 })
                 .unwrap();
             service.apply_degradation(&job.id);
@@ -2823,7 +2826,7 @@ async fn automatic_identity_change_prevents_disposition_and_dequeue_failure_keep
             for group in &mut job.groups {
                 group.status = "completed".into();
             }
-            job.report = Some(report);
+            job.report = Some(report.into());
         })
         .unwrap();
     identity(

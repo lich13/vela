@@ -685,11 +685,11 @@ pub(crate) async fn get_app_events(
                     .is_none_or(|c| c == JournalClient::External(client))
         };
         if wanted(Origin::Antigravity, ExternalClient::Antigravity) {
-            r.diagnostics.sync_antigravity_logs(&r.user_home);
+            r.diagnostics.sync_antigravity_logs_throttled(&r.user_home);
         }
         if wanted(Origin::ClaudeCode, ExternalClient::ClaudeCode) {
             if let Ok(home) = r.home(ClientId::Claude) {
-                r.diagnostics.sync_claude_logs(&home);
+                r.diagnostics.sync_claude_logs_throttled(&home);
             }
         }
         r.diagnostics.query(filter)

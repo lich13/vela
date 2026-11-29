@@ -4,7 +4,7 @@ use super::{
     store::{Dashboard, Group},
 };
 use crate::storage::Result;
-use chrono::{Datelike, TimeZone};
+use chrono::TimeZone;
 use rusqlite::{
     functions::{Aggregate, Context, FunctionFlags},
     params,
@@ -48,14 +48,24 @@ impl Aggregate<Decimal, String> for DecimalSum {
         })
     }
 }
+fn local_day_start(date: chrono::NaiveDate) -> Option<chrono::DateTime<chrono::Local>> {
+    for minutes in (0..=180).step_by(15) {
+        let Some(naive) = date.and_hms_opt(minutes / 60, minutes % 60, 0) else {
+            continue;
+        };
+        let mapped = chrono::Local.from_local_datetime(&naive);
+        if let Some(dt) = mapped.earliest().or_else(|| mapped.latest()) {
+            return Some(dt);
+        }
+    }
+    None
+}
 pub fn bucket(at: i64, step: i64) -> i64 {
     let Some(local) = chrono::Local.timestamp_millis_opt(at).single() else {
         return at.div_euclid(step) * step;
     };
     if step == DAY {
-        return chrono::Local
-            .with_ymd_and_hms(local.year(), local.month(), local.day(), 0, 0, 0)
-            .earliest()
+        return local_day_start(local.date_naive())
             .map(|t| t.timestamp_millis())
             .unwrap_or(at);
     }
@@ -78,15 +88,15 @@ pub fn register(c: &Connection) -> Result<()> {
                 .timestamp_millis_opt(at)
                 .single()
                 .and_then(|v| v.date_naive().succ_opt())
-                .and_then(|date| date.and_hms_opt(0, 0, 0))
-                .and_then(|t| chrono::Local.from_local_datetime(&t).earliest())
+                .and_then(local_day_start)
                 .map(|t| t.timestamp_millis())
                 .unwrap_or(at.saturating_add(DAY));
             Ok(next)
         }),
     )
 }
-/// Identical expression for the index and its filters; aliases only qualify columns.
+pub(super) const RECORD_ROWS: &str = "(SELECT r.rid,usage_text(r.key) id,r.client client_code,r.source source_code,usage_label(r.source) source,r.time,r.effective,r.duplicate,r.archived_duplicate,r.sequence local_sequence,r.session,r.entry,r.compaction,dim.provider provider_id,dim.model model_id,dim.status status,dim.operation op_code FROM v12_records r LEFT JOIN v12_attempt_rows a ON a.owner=r.rid AND a.ordinal=r.last LEFT JOIN v12_session_rows b ON b.owner=r.rid AND b.ordinal=r.last LEFT JOIN v12_dimensions dim ON dim.shape=coalesce(a.shape,b.shape))";
+/// Identical expression for daily JSON rollups; live records filter directly on `op_code` and `compaction`.
 fn operation_expression(body: &str, root: &str) -> String {
     format!("CASE WHEN json_extract({body},'{root}.attempts[#-1].operation')='web_search' THEN 'web_search' WHEN json_extract({body},'{root}.attempts[#-1].operation')='compaction' OR json_extract({body},'{root}.attempts[#-1].compactionKind') IS NOT NULL THEN 'compaction' ELSE 'model' END")
 }
@@ -281,19 +291,41 @@ pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>)
         ("model", &f.model),
     ] {
         if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
-            if column == "provider" && value == "session" {
-                terms.push(format!(
-                    "({alias}.provider IS NULL OR {alias}.provider='session')"
-                ));
+            if column == "client" {
+                terms.push(format!("{alias}.client_code=usage_label(?)"));
+                args.push(Value::Text(value.clone()));
+            } else if column == "provider" && value == "session" {
+                if let Ok(blob) = super::storage_v12::dictionary_blob(&serde_json::json!("session"))
+                {
+                    terms.push(format!(
+                        "({alias}.provider_id IS NULL OR {alias}.provider_id=(SELECT id FROM v12_dictionary WHERE usage_hint(value)=usage_hint(?) AND value=?))"
+                    ));
+                    args.push(Value::Blob(blob.clone()));
+                    args.push(Value::Blob(blob));
+                } else {
+                    terms.push(format!("{alias}.provider_id IS NULL"));
+                }
             } else if column == "model" && f.source.as_deref() == Some("proxy") {
-                terms.push(format!("EXISTS(SELECT 1 FROM usage_metrics original WHERE original.kind=({}) AND original.owner={alias}.id AND original.requests>0 AND original.model=?)", gateway_kind(alias)));
+                terms.push(format!("EXISTS(SELECT 1 FROM usage_metrics original WHERE original.kind=({}) AND original.owner={alias}.rid AND original.requests>0 AND original.model=?)", gateway_kind(alias)));
                 args.push(Value::Text(value.clone()));
             } else if column == "model" && grok_model_filter(f).is_some() {
-                terms.push(format!("EXISTS(SELECT 1 FROM usage_metrics native WHERE native.kind=0 AND native.owner={alias}.id AND native.model=?)"));
+                terms.push(format!("EXISTS(SELECT 1 FROM usage_metrics native WHERE native.kind=0 AND native.owner={alias}.rid AND native.model=?)"));
                 args.push(Value::Text(value.clone()));
             } else {
-                terms.push(format!("{alias}.{column}=?"));
-                args.push(Value::Text(value.clone()));
+                let id_col = if column == "provider" {
+                    "provider_id"
+                } else {
+                    "model_id"
+                };
+                if let Ok(blob) = super::storage_v12::dictionary_blob(&serde_json::json!(value)) {
+                    terms.push(format!(
+                        "{alias}.{id_col}=(SELECT id FROM v12_dictionary WHERE usage_hint(value)=usage_hint(?) AND value=?)"
+                    ));
+                    args.push(Value::Blob(blob.clone()));
+                    args.push(Value::Blob(blob));
+                } else {
+                    terms.push("0=1".into());
+                }
             }
         }
     }
@@ -307,13 +339,12 @@ pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>)
         None => (),
     }
     if let Some(session_id) = f.session_id.as_deref().filter(|v| !v.is_empty()) {
-        terms.push(format!("usage_v11_session({alias}.body)=?"));
+        terms.push(format!("{alias}.session=usage_key(?)"));
         args.push(Value::Text(session_id.into()));
     }
     if let Some(operation) = f.operation.as_deref().filter(|v| !v.is_empty()) {
         terms.push(format!(
-            "{}=?",
-            operation_expression(&format!("{alias}.body"), "$")
+            "(CASE WHEN {alias}.op_code=2 THEN 'web_search' WHEN {alias}.op_code=1 OR {alias}.compaction<>0 THEN 'compaction' ELSE 'model' END)=?"
         ));
         args.push(Value::Text(operation.into()));
     }
@@ -435,8 +466,8 @@ pub(super) fn selection(f: &Filter, extra: &str) -> (String, Vec<Value>) {
         ("", "")
     };
     // The key goes along as text, so that one key's records and rollups make
-    // one group. It stands before `id owner`, which `native_sql` rewrites.
-    let cte=format!("WITH selected AS (SELECT {kind} kind,usage_text(r.entry) entry_key,id owner,time,source FROM records r WHERE {eligible} AND {condition} UNION ALL SELECT 1,json_extract(d.body,'$.entryKey'),d.id,d.day,json_extract(d.body,'$.source') FROM daily d WHERE {}), m AS (SELECT s.time,s.source,s.entry_key,x.*{round_count}{extra} FROM selected s JOIN usage_metrics x ON x.kind=s.kind AND x.owner=s.owner{subset}) ",daily.join(" AND "));
+    // one group.
+    let cte=format!("WITH selected AS (SELECT {kind} kind,usage_text(r.entry) entry_key,r.rid owner,r.time,r.source FROM {RECORD_ROWS} r WHERE {eligible} AND {condition} UNION ALL SELECT 1,json_extract(d.body,'$.entryKey'),d.id,d.day,json_extract(d.body,'$.source') FROM daily d WHERE {}), m AS (SELECT s.time,s.source,s.entry_key,x.*{round_count}{extra} FROM selected s JOIN usage_metrics x ON x.kind=s.kind AND x.owner=s.owner{subset}) ",daily.join(" AND "));
     (cte, args)
 }
 fn grok_model_filter(f: &Filter) -> Option<&str> {

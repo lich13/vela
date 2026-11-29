@@ -1,9 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import AntigravityCliSettings, {
-  antigravityCliFields,
-} from "./AntigravityCliSettings";
+import AntigravityCliSettings from "./AntigravityCliSettings";
 
 const source = `{
   "agentMode": "auto",
@@ -79,15 +77,18 @@ describe("Antigravity CLI 配置表单", () => {
 
   it("不提供 CLI 不读取的字段，其余未知字段在高级里", () => {
     render(<Form />);
-    const offered = Object.values(antigravityCliFields)
-      .flat()
-      .map((field) => field.path[0]);
-    expect(offered).not.toContain("enableTelemetry");
-    expect(offered).not.toContain("hooks");
-    tab("高级");
+    for (const group of [
+      "外观与交互",
+      "执行与安全",
+      "模型",
+      "状态栏与标题",
+      "高级",
+    ]) {
+      tab(group);
+      expect(screen.queryByText("enableTelemetry")).not.toBeInTheDocument();
+      expect(screen.queryByText("hooks")).not.toBeInTheDocument();
+    }
     expect(screen.getByText("futureKey")).toBeInTheDocument();
-    expect(screen.queryByText("enableTelemetry")).not.toBeInTheDocument();
-    expect(screen.queryByText("hooks")).not.toBeInTheDocument();
   });
 
   it("JSON 无效时提示改用 JSON 编辑器", () => {

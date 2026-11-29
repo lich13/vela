@@ -360,12 +360,12 @@ export type CurveFailures = {
   broken: number;
 };
 /** Times to the first token in milliseconds, by nearest rank. */
-export type CurveFirstToken = {
+type CurveFirstToken = {
   samples: number;
   p50: number | null;
   p90: number | null;
 };
-export type CurveBucket = {
+type CurveBucket = {
   at: number;
   /**
    * Requests the provider completed. In the bucket the journal begins in,

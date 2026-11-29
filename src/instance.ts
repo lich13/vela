@@ -24,7 +24,6 @@ const watch = (fn: () => void) => {
     listeners.delete(fn);
   };
 };
-export const instanceState = () => snapshot.state;
 export const currentInstance = () => snapshot.state.active;
 export function setInstanceState(state: InstanceState) {
   const before = snapshot.state;

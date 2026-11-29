@@ -1,14 +1,46 @@
 //! Pieces shared by the modules that download a whole response into memory.
-use std::time::Duration;
+use parking_lot::Mutex;
+use std::{collections::HashMap, sync::LazyLock, time::Duration};
+
+type ClientKey = (u64, Option<u64>, &'static str);
+
+static CLIENTS: LazyLock<Mutex<HashMap<ClientKey, reqwest::Client>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Shared direct HTTP client (no proxy, no redirects) reusing parsed system TLS roots.
+pub fn direct_client(
+    connect_secs: u64,
+    timeout_secs: Option<u64>,
+    user_agent: &'static str,
+) -> reqwest::Result<reqwest::Client> {
+    let key = (connect_secs, timeout_secs, user_agent);
+    if let Some(client) = CLIENTS.lock().get(&key).cloned() {
+        return Ok(client);
+    }
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(Duration::from_secs(30));
+    if !user_agent.is_empty() {
+        builder = builder.user_agent(user_agent);
+    }
+    if let Some(secs) = timeout_secs {
+        builder = builder.timeout(Duration::from_secs(secs));
+    }
+    let client = builder.build()?;
+    let mut guard = CLIENTS.lock();
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    guard.insert(key, client.clone());
+    Ok(client)
+}
 
 /// Client for the public catalogs: direct, no redirects, 30 seconds in all.
 pub fn catalog_client() -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .user_agent(concat!("vela/", env!("CARGO_PKG_VERSION")))
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .build()
+    direct_client(10, Some(30), concat!("vela/", env!("CARGO_PKG_VERSION")))
 }
 
 /// Reads the whole body, refusing one longer than `limit` bytes. The error is

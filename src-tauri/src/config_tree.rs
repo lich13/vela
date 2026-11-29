@@ -226,20 +226,6 @@ pub fn tree(format: Format, text: &str) -> Result<Node> {
 /// Whether a key names a credential. Words that ordinary settings share
 /// (`token_limit`, `credentials_store`, `apiKeyEnv`) count only at the end of the key.
 fn sensitive(key: &str) -> bool {
-    let mut words = vec![String::new()];
-    let mut lower = false;
-    for c in key.chars() {
-        if !c.is_ascii_alphanumeric() || (lower && c.is_ascii_uppercase()) {
-            words.push(String::new());
-        }
-        if c.is_ascii_alphanumeric() {
-            let last = words.len() - 1;
-            words[last].push(c.to_ascii_lowercase());
-        }
-        lower = c.is_ascii_lowercase() || c.is_ascii_digit();
-    }
-    words.retain(|word| !word.is_empty());
-    let last = words.last().map_or("", String::as_str);
     const ANYWHERE: &[&str] = &[
         "secret",
         "secrets",
@@ -260,9 +246,43 @@ fn sensitive(key: &str) -> bool {
         "header",
         "headers",
     ];
-    words.iter().any(|word| ANYWHERE.contains(&word.as_str()))
-        || LAST.contains(&last)
-        || (matches!(last, "key" | "keys") && words.len() > 1)
+    let bytes = key.as_bytes();
+    let mut start = None;
+    let mut prev_lower = false;
+    let mut count = 0usize;
+    let mut last_range = 0..0;
+    let mut visit = |range: std::ops::Range<usize>| -> bool {
+        let word = &key[range.clone()];
+        count += 1;
+        last_range = range;
+        ANYWHERE.iter().any(|w| word.eq_ignore_ascii_case(w))
+    };
+    for (i, &b) in bytes.iter().enumerate() {
+        let alnum = b.is_ascii_alphanumeric();
+        let camel_split = prev_lower && b.is_ascii_uppercase();
+        if !alnum || camel_split {
+            if let Some(s) = start.take() {
+                if visit(s..i) {
+                    return true;
+                }
+            }
+        }
+        if alnum && start.is_none() {
+            start = Some(i);
+        }
+        prev_lower = b.is_ascii_lowercase() || b.is_ascii_digit();
+    }
+    if let Some(s) = start {
+        if visit(s..bytes.len()) {
+            return true;
+        }
+    }
+    if count == 0 {
+        return false;
+    }
+    let last = &key[last_range];
+    LAST.iter().any(|w| last.eq_ignore_ascii_case(w))
+        || (count > 1 && (last.eq_ignore_ascii_case("key") || last.eq_ignore_ascii_case("keys")))
 }
 
 /// Hide every value below a credential key.

@@ -6,7 +6,7 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 import InstanceSwitch, { QuickInstances } from "./InstanceSwitch";
 import type { InstanceState, Machine } from "./bridge-contracts";
-import { instanceState, setInstanceState } from "./instance";
+import { currentInstance, setInstanceState } from "./instance";
 
 const tokyo: Machine = {
   id: "m1",
@@ -425,7 +425,11 @@ it("reads the list again when it changed elsewhere", async () => {
   await user.click(
     await dialog.findByRole("button", { name: "删除 东京二号" }),
   );
-  await waitFor(() => expect(instanceState().machines).toEqual([]));
+  await waitFor(() =>
+    expect(
+      dialog.queryByRole("button", { name: "删除 东京二号" }),
+    ).not.toBeInTheDocument(),
+  );
 });
 
 it("asks before it deletes the server in use", async () => {
@@ -446,7 +450,7 @@ it("asks before it deletes the server in use", async () => {
 
   mock.confirm.mockResolvedValueOnce(true);
   await user.click(dialog.getByRole("button", { name: "删除 东京" }));
-  await waitFor(() => expect(instanceState().active).toBe("local"));
+  await waitFor(() => expect(currentInstance()).toBe("local"));
   expect(calls("delete_instance")).toEqual([
     ["delete_instance", { id: "m1", expectedRevision: "r1" }],
   ]);
@@ -457,7 +461,11 @@ it("deletes an unused server without asking", async () => {
   const user = userEvent.setup();
   const dialog = await manage(user);
   await user.click(dialog.getByRole("button", { name: "删除 东京" }));
-  await waitFor(() => expect(instanceState().machines).toEqual([]));
+  await waitFor(() =>
+    expect(
+      dialog.queryByRole("button", { name: "删除 东京" }),
+    ).not.toBeInTheDocument(),
+  );
   expect(mock.confirm).not.toHaveBeenCalled();
 });
 
@@ -472,7 +480,7 @@ it("switches to a server and back, showing its connection", async () => {
     ["select_instance", { id: "m1", expectedRevision: "r1" }],
   ]);
   expect(confirm).toHaveBeenCalledTimes(1);
-  expect(instanceState().active).toBe("m1");
+  expect(currentInstance()).toBe("m1");
   expect(screen.getByLabelText("当前实例：东京")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "东京" })).toHaveAttribute(
     "aria-pressed",
@@ -480,7 +488,7 @@ it("switches to a server and back, showing its connection", async () => {
   );
 
   await user.click(screen.getByRole("button", { name: "本机" }));
-  await waitFor(() => expect(instanceState().active).toBe("local"));
+  await waitFor(() => expect(currentInstance()).toBe("local"));
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
 
@@ -493,7 +501,7 @@ it("stays where it is when the drafts are kept", async () => {
   await user.click(screen.getByRole("button", { name: "东京" }));
   expect(confirm).toHaveBeenCalled();
   expect(calls("select_instance")).toHaveLength(0);
-  expect(instanceState().active).toBe("local");
+  expect(currentInstance()).toBe("local");
 });
 
 it("shows connecting while the server answers and the reason when it does not", async () => {
@@ -516,7 +524,7 @@ it("shows connecting while the server answers and the reason when it does not", 
     "握手失败：服务器版本过旧",
   );
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  expect(instanceState().active).toBe("local");
+  expect(currentInstance()).toBe("local");
 });
 
 it("retries an offline server", async () => {
@@ -606,5 +614,5 @@ it("the quick panel reports an offline server and retries it", async () => {
   await waitFor(() =>
     expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
   );
-  expect(instanceState().connection.status).toBe("connected");
+  expect(server.connection.status).toBe("connected");
 });

@@ -8,7 +8,15 @@ import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import AccountExchange from "./AccountExchange";
-import { instanceState, setInstanceState } from "./instance";
+import { setInstanceState } from "./instance";
+import type { InstanceState } from "./bridge-contracts";
+
+const localInstance = (active = "local"): InstanceState => ({
+  revision: "",
+  active,
+  machines: [],
+  connection: { status: "local", version: null, error: null, unsupported: [] },
+});
 
 const importPreview = {
   token: "fixture-import-token",
@@ -121,7 +129,7 @@ async function defaultCommand(name: string) {
 beforeEach(() => {
   mock.command.mockReset();
   mock.command.mockImplementation(defaultCommand);
-  setInstanceState({ ...instanceState(), active: "local" });
+  setInstanceState(localInstance());
 });
 
 function mount(mode: "import" | "export") {
@@ -693,7 +701,7 @@ it("refreshes export eligibility and revision after a conflict before exporting 
 
 it("names the instance that is shown to what picks, reads and writes the files here", async () => {
   const user = userEvent.setup();
-  setInstanceState({ ...instanceState(), active: "fixture-machine" });
+  setInstanceState(localInstance("fixture-machine"));
   const importing = mount("import");
   await screen.findByRole("checkbox", { name: /Fixture new Codex/ });
   expect(calls("preview_account_import")).toEqual([

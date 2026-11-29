@@ -6,6 +6,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import iconSvg from "../assets/icon.svg";
 import {
   ArrowLeftRight,
   Check,
@@ -169,7 +170,7 @@ export function AddAccount({
       {tab === "login" ? (
         <>
           <div className="login-illustration">
-            <img src="/icon.svg" alt="" />
+            <img src={iconSvg} alt="" />
             <ArrowLeftRight size={20} />
             <div>
               <UserRound size={24} />

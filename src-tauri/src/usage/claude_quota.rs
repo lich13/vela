@@ -260,33 +260,11 @@ impl Service {
                 .map_err(|_| fail("Claude 额度查询失败，请重试"))?;
             let status = response.status();
             if status.as_u16() == 429 {
-                let received = super::model::now();
-                retry_at = Some(
-                    response
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| {
-                            v.parse::<u64>()
-                                .ok()
-                                .map(|seconds| {
-                                    received.saturating_add(
-                                        i64::try_from(seconds)
-                                            .unwrap_or(i64::MAX)
-                                            .saturating_mul(1000),
-                                    )
-                                })
-                                .or_else(|| {
-                                    httpdate::parse_http_date(v)
-                                        .ok()?
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .ok()
-                                        .and_then(|time| i64::try_from(time.as_millis()).ok())
-                                })
-                        })
-                        .unwrap_or_else(|| received.saturating_add(300_000))
-                        .max(received.saturating_add(1000)),
-                );
+                retry_at = Some(super::model::limited_until_with(
+                    response.headers(),
+                    300_000,
+                    None,
+                ));
                 return Err(fail("Claude 额度查询受限，请稍后重试"));
             }
             if !status.is_success() {

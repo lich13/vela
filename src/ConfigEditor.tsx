@@ -25,7 +25,9 @@ import ClientSelection, {
 import ClaudeSettings from "./ClaudeSettings";
 import AntigravitySettings from "./AntigravitySettings";
 import AntigravityCliSettings from "./AntigravityCliSettings";
-import ConfigTreeSettings from "./ConfigTreeSettings";
+import ConfigTreeSettings, {
+  type ConfigTreeControl,
+} from "./ConfigTreeSettings";
 import { changes, get } from "./claude-settings";
 import {
   codexFields,
@@ -124,18 +126,23 @@ function EditorContent({
   const Surface = useCodeMirrorSurface(!visual, handleEditorLoadError);
   const docRef = useRef(doc),
     textRef = useRef(text),
+    treeControlRef = useRef<ConfigTreeControl | null>(null),
+    [treePending, setTreePending] = useState(false),
+    treePendingRef = useRef(false),
     saveRef = useRef(() => {}),
     loadSeq = useRef(0),
     saving = useRef(false);
   docRef.current = doc;
   textRef.current = text;
-  const dirty = !!doc && text !== doc.text;
+  treePendingRef.current = treePending;
+  const dirty = !!doc && (treePending || text !== doc.text);
   useEffect(() => {
     onDirty(dirty);
     return () => onDirty(false);
   }, [dirty, onDirty]);
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
+    treeControlRef.current?.discard();
     try {
       const d = await (cli
         ? command("read_antigravity_cli_config")
@@ -152,6 +159,7 @@ function EditorContent({
         unreadable = jsonDualMode ? { code: "JSON", message: "" } : errorOf(e);
       }
       if (seq !== loadSeq.current) return;
+      treeControlRef.current?.discard();
       setDoc(d);
       setText(d.text);
       setError(unreadable?.message ? unreadable : null);
@@ -173,7 +181,8 @@ function EditorContent({
       if (s.clientId !== clientId) return;
       setDoc((d) => (d ? { ...d, guarded: s.guarded } : d));
       if (docRef.current && s.revision !== docRef.current.revision) {
-        if (textRef.current !== docRef.current.text) setConflict(true);
+        if (treePendingRef.current || textRef.current !== docRef.current.text)
+          setConflict(true);
         else void load();
       }
     });
@@ -187,13 +196,25 @@ function EditorContent({
       docRef.current &&
       revision !== docRef.current.revision
     ) {
-      if (textRef.current !== docRef.current.text) setConflict(true);
+      if (treePendingRef.current || textRef.current !== docRef.current.text)
+        setConflict(true);
       else void load();
     }
   }, [revision, clientId, load]);
   const save = useCallback(async () => {
     const current = docRef.current;
-    if (!current || saving.current || textRef.current === current.text) return;
+    if (!current || saving.current) return;
+    if (treeControlRef.current) {
+      try {
+        const flushed = await treeControlRef.current.flush();
+        textRef.current = current.text.includes("\r\n")
+          ? flushed.replace(/\r?\n/g, "\r\n")
+          : flushed;
+      } catch {
+        return;
+      }
+    }
+    if (textRef.current === current.text) return;
     saving.current = true;
     const submitted = textRef.current;
     setBusy(true);
@@ -270,6 +291,13 @@ function EditorContent({
     [clientId, cli],
   );
   const switchMode = async (next: boolean) => {
+    if (!next && treeControlRef.current) {
+      try {
+        await treeControlRef.current.flush();
+      } catch {
+        return;
+      }
+    }
     if (next) {
       try {
         if (jsonDualMode) {
@@ -446,6 +474,7 @@ function EditorContent({
                 !(await confirmAction("恢复上次配置会替换当前草稿。", "恢复"))
               )
                 return;
+              treeControlRef.current?.discard();
               void (
                 cli
                   ? command("read_previous_antigravity_cli_config")
@@ -509,6 +538,8 @@ function EditorContent({
           fields={clientId === "codex" ? codexFields : grokFields}
           tables={clientId === "codex" ? codexTables : undefined}
           guarded={doc.guarded}
+          controlRef={treeControlRef}
+          onPendingChange={setTreePending}
         />
       )}
       {diff && (

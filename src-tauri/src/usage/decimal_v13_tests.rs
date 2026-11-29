@@ -276,12 +276,19 @@ fn replace_price_shape_with_v12(path: &Path) -> bool {
         if stored.len() < 32 || Sha256::digest(&stored[32..])[..] != stored[..32] {
             continue;
         }
-        let Some(value) = body_wire::decode(&stored[32..]) else {
+        let Some(mut value) = body_wire::decode(&stored[32..]) else {
             continue;
         };
+        if let Some(price) = value
+            .get_mut("price")
+            .filter(|p| p.get("basisRef").is_some())
+        {
+            super::bodies::attach_price_basis(&c, price).unwrap();
+        }
         if !has_price_basis(&value) {
             continue;
         }
+        c.execute("DELETE FROM price_bases", []).unwrap();
         let legacy = body_wire::tests::encode_v12(&value);
         let mut replacement = Sha256::digest(&legacy).to_vec();
         replacement.extend(legacy);
@@ -332,4 +339,140 @@ fn future_database_versions_remain_rejected() {
     drop(c);
     assert!(Store::open(dir.path()).is_err());
     assert_eq!(user_version(dir.path()), 16);
+}
+
+#[test]
+fn mixed_legacy_inline_and_detached_price_bases_survive_backfill_archive_and_corrupt_shape_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let pricing = super::pricing::Pricing::new(dir.path()).unwrap();
+
+    // 1. Legacy inline v12 record (older than 7 days so cold archive exercises it).
+    let mut legacy = priced_record("fixture-mixed-legacy");
+    legacy.started_at = 1_700_000_000_000;
+    legacy.finished_at = Some(1_700_000_000_100);
+    store
+        .write_batch(std::slice::from_ref(&legacy), None)
+        .unwrap();
+    drop(store);
+    assert!(replace_price_shape_with_v12(dir.path()));
+
+    // 2. Active detached `basisRef` record with `models.dev` DeepSeek pricing that `backfill_batch` upgrades to `builtin`.
+    let mut store = Store::open(dir.path()).unwrap();
+    let superseded_basis = serde_json::json!({
+        "input_cost_per_token": 0.000999,
+        "output_cost_per_token": 0.001999,
+    });
+    let mut upgradable = record(
+        "fixture-mixed-deepseek",
+        Some(PriceSnapshot {
+            version: "fixture-models-dev".into(),
+            source: "models.dev".into(),
+            model: "deepseek/deepseek-chat".into(),
+            multiplier: "1".into(),
+            rates: BTreeMap::from([("input".into(), "0.000999".into())]),
+            cost: "0.01".into(),
+            basis: Some(superseded_basis),
+        }),
+    );
+    upgradable.started_at = 1_700_900_000_000;
+    upgradable.finished_at = Some(1_700_900_000_100);
+    upgradable.attempts[0].requested_model = Some("deepseek/deepseek-chat".into());
+    upgradable.attempts[0].response_model = Some("deepseek/deepseek-chat".into());
+    upgradable.attempts[0].pricing_model = Some("deepseek/deepseek-chat".into());
+    store
+        .write_batch(std::slice::from_ref(&upgradable), None)
+        .unwrap();
+
+    let count_bases = |s: &Store| -> i64 {
+        s.connection
+            .query_row("SELECT count(*) FROM price_bases", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count_bases(&store), 1);
+
+    // Upgrade `models.dev` -> `builtin` via `backfill_batch`, then archive old details and reclaim space.
+    store.backfill(&pricing).unwrap();
+    assert_eq!(
+        count_bases(&store),
+        2,
+        "before reclaim, both superseded models.dev basis and new builtin basis exist"
+    );
+    while store.archive_details_step(1_700_900_000_000).unwrap().0 {}
+    while store.compact_storage_batch().unwrap() {}
+    store.reclaim_space().unwrap();
+    assert_eq!(
+        count_bases(&store),
+        1,
+        "superseded models.dev basis is pruned while active builtin basisRef remains"
+    );
+
+    let loaded_legacy = store.detail(&legacy.id).unwrap();
+    assert_eq!(
+        loaded_legacy.attempts[0].price.as_ref().unwrap().cost,
+        legacy.attempts[0].price.as_ref().unwrap().cost
+    );
+    assert!(loaded_legacy.attempts[0]
+        .price
+        .as_ref()
+        .unwrap()
+        .basis
+        .is_some());
+
+    let loaded_upgraded = store.detail(&upgradable.id).unwrap();
+    assert_eq!(
+        loaded_upgraded.attempts[0].price.as_ref().unwrap().source,
+        "sub2api"
+    );
+    assert!(loaded_upgraded.attempts[0]
+        .price
+        .as_ref()
+        .unwrap()
+        .basis
+        .is_some());
+
+    // 3. Corrupting a live referenced shape blob makes `prune_orphan_price_bases` abort conservatively without deleting `price_bases`.
+    store
+        .connection
+        .execute(
+            "INSERT INTO price_bases(hash,body) VALUES('extra-live-guard','{\"guard\":1}')",
+            [],
+        )
+        .unwrap();
+    let live_shape_id: i64 = store
+        .connection
+        .query_row("SELECT shape FROM v12_attempt_rows LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let saved_blob: Vec<u8> = store
+        .connection
+        .query_row(
+            "SELECT value FROM v12_dictionary WHERE id=?1",
+            [live_shape_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE v12_dictionary SET value=X'00010203' WHERE id=?1",
+            [live_shape_id],
+        )
+        .unwrap();
+    super::bodies::prune_orphan_price_bases(&store.connection).unwrap();
+    assert_eq!(
+        count_bases(&store),
+        2,
+        "corrupt live shape blob must prevent deleting any price_bases rows"
+    );
+    store
+        .connection
+        .execute(
+            "UPDATE v12_dictionary SET value=?2 WHERE id=?1",
+            rusqlite::params![live_shape_id, saved_blob],
+        )
+        .unwrap();
+    super::bodies::prune_orphan_price_bases(&store.connection).unwrap();
+    assert_eq!(count_bases(&store), 1);
 }
