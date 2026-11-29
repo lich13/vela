@@ -449,28 +449,6 @@ where
     }
     Ok(value)
 }
-#[cfg(test)]
-fn cached_keychain_read<F>(
-    fp: Option<KeychainFingerprint>,
-    cache: &Mutex<Option<(KeychainFingerprint, Option<String>)>>,
-    fetch: F,
-) -> Result<Option<String>>
-where
-    F: FnOnce() -> Result<Option<String>>,
-{
-    if let Some(fp) = fp {
-        if let Some((cached_fp, value)) = cache.lock().as_ref() {
-            if *cached_fp == fp {
-                return Ok(value.clone());
-            }
-        }
-    }
-    let value = fetch()?;
-    if let Some(fp) = fp {
-        *cache.lock() = Some((fp, value.clone()));
-    }
-    Ok(value)
-}
 #[cfg(target_os = "macos")]
 fn keychain_fingerprint() -> Option<KeychainFingerprint> {
     use std::os::unix::fs::MetadataExt;

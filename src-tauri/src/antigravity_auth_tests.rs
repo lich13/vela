@@ -774,13 +774,13 @@ fn keychain_stdin_command_enforces_4096_limit_and_fingerprint_cache_skips_repeat
 
     let cache = Mutex::new(None);
     let calls = std::sync::atomic::AtomicUsize::new(0);
-    let first = cached_keychain_read(Some((1, 100, 999)), &cache, || {
+    let first = cached_keychain_read_with_ttl(Some((1, 100, 999)), None, &cache, || {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Some("cached-token".into()))
     })
     .unwrap();
     assert_eq!(first.as_deref(), Some("cached-token"));
-    let second = cached_keychain_read(Some((1, 100, 999)), &cache, || {
+    let second = cached_keychain_read_with_ttl(Some((1, 100, 999)), None, &cache, || {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Some("different".into()))
     })
@@ -788,15 +788,31 @@ fn keychain_stdin_command_enforces_4096_limit_and_fingerprint_cache_skips_repeat
     assert_eq!(second.as_deref(), Some("cached-token"));
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-    // Errors are never cached; changed fingerprint refreshes.
+    // Background polling TTL keeps the cached value even when fingerprint changes.
+    let ttl_hit = cached_keychain_read_with_ttl(
+        Some((1, 104, 1000)),
+        Some(Duration::from_secs(30)),
+        &cache,
+        || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some("skipped".into()))
+        },
+    )
+    .unwrap();
+    assert_eq!(ttl_hit.as_deref(), Some("cached-token"));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Errors are never cached; changed fingerprint without TTL refreshes.
     let err_cache = Mutex::new(None);
-    assert!(cached_keychain_read(Some((1, 100, 999)), &err_cache, || {
-        Err(super::err(code::AUTH, "locked"))
-    })
-    .is_err());
+    assert!(
+        cached_keychain_read_with_ttl(Some((1, 100, 999)), None, &err_cache, || {
+            Err(super::err(code::AUTH, "locked"))
+        })
+        .is_err()
+    );
     assert!(err_cache.lock().is_none());
 
-    let third = cached_keychain_read(Some((1, 104, 1000)), &cache, || {
+    let third = cached_keychain_read_with_ttl(Some((1, 104, 1000)), None, &cache, || {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(None)
     })

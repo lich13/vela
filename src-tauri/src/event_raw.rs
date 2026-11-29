@@ -274,6 +274,11 @@ impl Capture {
 enum Body {
     Memory(Arc<Vec<u8>>),
     Disk(Arc<tempfile::NamedTempFile>),
+    #[cfg(test)]
+    FailOnPack {
+        bytes: Arc<Vec<u8>>,
+        read_once: Arc<std::sync::atomic::AtomicBool>,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct Raw {
@@ -319,10 +324,34 @@ impl Raw {
         capture.feed(bytes);
         capture.finish(headers, event)
     }
+    #[cfg(test)]
+    pub(crate) fn fail_on_pack_for_test(bytes: &[u8]) -> Self {
+        Self {
+            headers: Vec::new(),
+            event: None,
+            incomplete: None,
+            body: Body::FailOnPack {
+                bytes: Arc::new(bytes.to_vec()),
+                read_once: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            },
+            digest: Arc::new(OnceLock::new()),
+        }
+    }
     fn reader(&self) -> io::Result<Box<dyn Read + '_>> {
         match &self.body {
             Body::Memory(bytes) => Ok(Box::new(io::Cursor::new(bytes.as_slice()))),
             Body::Disk(file) => Ok(Box::new(io::BufReader::new(file.reopen()?))),
+            #[cfg(test)]
+            Body::FailOnPack { bytes, read_once } => {
+                if read_once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "simulated missing spill file",
+                    ))
+                } else {
+                    Ok(Box::new(io::Cursor::new(bytes.as_slice())))
+                }
+            }
         }
     }
     fn copy_to(&self, writer: &mut impl Write) -> io::Result<u64> {

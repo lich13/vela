@@ -665,14 +665,10 @@ async fn batch_raw_rollback_marks_uncommitted_rows_incomplete_and_clean_eviction
     let service = Service::new(dir.path());
     let mut changes = service.subscribe();
 
-    // 1. Pre-SQLite `encode_packed` failure (missing spill file) fails before `BEGIN` and must NOT roll back earlier batch items.
-    let spill_dir = dir.path().join("broken-spill-test");
-    let mut spilled = crate::event_raw::Capture::with_spill_dir(spill_dir.clone());
-    spilled.feed(&vec![b's'; 2 * 1024 * 1024 + 64]);
-    let broken_raw = spilled.finish(vec![], None);
-    for entry in std::fs::read_dir(&spill_dir).unwrap() {
-        std::fs::remove_file(entry.unwrap().path()).unwrap();
-    }
+    // 1. Pre-SQLite `encode_packed` failure (unreadable spill body on pack) fails before `BEGIN` and must NOT roll back earlier batch items.
+    // Note: On Windows `NamedTempFile::reopen()` calls Win32 `ReOpenFile(handle)` so `remove_file` does not fail `reopen()`;
+    // `Raw::fail_on_pack_for_test` succeeds on initial digest calculation and fails deterministically on `encode_packed` across all platforms.
+    let broken_raw = crate::event_raw::Raw::fail_on_pack_for_test(b"broken spill payload");
     let pre_ok = make("fixture-pre-ok", b"fixture pre ok");
     let pre_ok_id = pre_ok.id.clone();
     let mut pre_bad = make("fixture-pre-bad", b"placeholder");
@@ -680,9 +676,12 @@ async fn batch_raw_rollback_marks_uncommitted_rows_incomplete_and_clean_eviction
     pre_bad.details.raw = Some(Arc::new(broken_raw));
     {
         let _hold = service.journal.lock();
+        service.sender.send(super::Job::Prune).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
         service.emit(pre_ok);
         service.emit(pre_bad);
     }
+    let _ = changes.recv().await.unwrap(); // Prune barrier
     let _ = changes.recv().await.unwrap();
     let _ = changes.recv().await.unwrap();
     assert_eq!(
@@ -713,9 +712,12 @@ async fn batch_raw_rollback_marks_uncommitted_rows_incomplete_and_clean_eviction
     }
     {
         let _hold = service.journal.lock();
+        service.sender.send(super::Job::Prune).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
         service.emit(rollback_first);
         service.emit(rollback_second);
     }
+    let _ = changes.recv().await.unwrap(); // Prune barrier
     let c1 = changes.recv().await.unwrap();
     let c2 = changes.recv().await.unwrap();
     assert!(c1
