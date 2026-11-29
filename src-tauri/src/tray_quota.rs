@@ -207,6 +207,7 @@ struct Row {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Style {
+    #[cfg(any(target_os = "macos", test))]
     Separator,
     Title(Title),
     Track {
@@ -684,6 +685,7 @@ enum ShownItem {
     Separator(PredefinedMenuItem<Wry>),
     Row { row: Row, item: MenuItem<Wry> },
 }
+#[cfg(target_os = "macos")]
 impl ShownItem {
     fn style(&self) -> &Style {
         match self {
