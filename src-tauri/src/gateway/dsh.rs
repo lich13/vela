@@ -48,6 +48,11 @@ fn conflict() -> AppError {
     AppError::new(code::CONFLICT, "DSH 受管条目已被外部修改，已保留当前文件")
 }
 fn text(path: &Path) -> Result<Option<String>> {
+    storage::read_user_bounded(path, LIMIT)?
+        .map(|v| String::from_utf8(v).map_err(|_| error("DSH 配置不是 UTF-8")))
+        .transpose()
+}
+fn data_text(path: &Path) -> Result<Option<String>> {
     storage::read_bounded(path, LIMIT)?
         .map(|v| String::from_utf8(v).map_err(|_| error("DSH 配置不是 UTF-8")))
         .transpose()
@@ -948,8 +953,16 @@ impl Transaction {
     }
     fn write(&self, data: &Path) -> Result<()> {
         let files = self.files(data)?;
+        let store_path = data.join("gateway.json");
+        let read_entry = |path: &Path| {
+            if path == store_path {
+                data_text(path)
+            } else {
+                text(path)
+            }
+        };
         for (path, change) in &files {
-            let current = text(path)?;
+            let current = read_entry(path)?;
             if current != change.before && current.as_deref() != Some(&change.after) {
                 return Err(conflict());
             }
@@ -958,16 +971,17 @@ impl Transaction {
             }
         }
         for (path, change) in files {
-            let current = text(&path)?;
+            let current = read_entry(&path)?;
             if current != change.before && current.as_deref() != Some(&change.after) {
                 return Err(conflict());
             }
             if current.as_deref() != Some(change.after.as_str()) {
-                storage::atomic_write(
-                    &path,
-                    change.after.as_bytes(),
-                    Some(&storage::revision(current.as_deref().map(str::as_bytes))),
-                )?;
+                let expected = storage::revision(current.as_deref().map(str::as_bytes));
+                if path == store_path {
+                    storage::atomic_write(&path, change.after.as_bytes(), Some(&expected))?;
+                } else {
+                    storage::atomic_write_user(&path, change.after.as_bytes(), Some(&expected))?;
+                }
             }
         }
         Ok(())
@@ -975,20 +989,28 @@ impl Transaction {
     /// Puts back the files this change already wrote. A file that no longer
     /// holds what was written was changed externally and is left alone.
     fn restore(&self, data: &Path) -> Result<()> {
+        let store_path = data.join("gateway.json");
         for (path, change) in self.files(data)?.into_iter().rev() {
-            let current = text(&path)?;
+            let current = if path == store_path {
+                data_text(&path)?
+            } else {
+                text(&path)?
+            };
             if current.as_deref() != Some(change.after.as_str()) || current == change.before {
                 continue;
             }
             if let Some(raw) = change.before.as_deref() {
-                storage::atomic_write(
-                    &path,
-                    raw.as_bytes(),
-                    Some(&storage::revision(current.as_deref().map(str::as_bytes))),
-                )?;
-            } else {
+                let expected = storage::revision(current.as_deref().map(str::as_bytes));
+                if path == store_path {
+                    storage::atomic_write(&path, raw.as_bytes(), Some(&expected))?;
+                } else {
+                    storage::atomic_write_user(&path, raw.as_bytes(), Some(&expected))?;
+                }
+            } else if path == store_path {
                 std::fs::remove_file(&path).map_err(storage::io_error)?;
                 storage::sync_parent(&path)?;
+            } else {
+                storage::remove_user_file(&path)?;
             }
         }
         Ok(())
@@ -1012,7 +1034,7 @@ fn commit_patches(
     patches: BTreeMap<String, Change>,
 ) -> Result<String> {
     input.unchanged_layers()?;
-    let before = text(&data.join("gateway.json"))?;
+    let before = data_text(&data.join("gateway.json"))?;
     if storage::revision(before.as_deref().map(str::as_bytes)) != expected {
         return Err(conflict());
     }
@@ -1314,7 +1336,7 @@ impl Gateway {
                     editable.home = Some(home.to_owned());
                 }
                 s.error = None;
-                self.0.admission.configure(&s.store.providers, true);
+                self.0.admission.configure_store(&s.store, true);
                 self.0.compaction.provider_names(&s.store.providers);
                 self.wake_endpoint_prober();
                 Ok(())
@@ -1378,7 +1400,7 @@ impl Gateway {
             }
             s.editable_mut().running = false;
             s.error = None;
-            self.0.admission.configure(&s.store.providers, false);
+            self.0.admission.configure_store(&s.store, false);
             self.wake_endpoint_prober();
         }
         self.0.registry.listener.deactivate(self.0.client).await?;

@@ -27,7 +27,13 @@ fn heir(directory: &Path) -> io::Result<Option<(u32, u32)>> {
     if unsafe { libc::geteuid() } != 0 {
         return Ok(None);
     }
-    let owner = fs::metadata(directory)?;
+    let owner = fs::symlink_metadata(directory)?;
+    if owner.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "managed user directory is a symlink",
+        ));
+    }
     Ok((owner.uid() != 0).then(|| (owner.uid(), owner.gid())))
 }
 
@@ -50,15 +56,24 @@ pub(super) fn create_tree(path: &Path) -> io::Result<()> {
 }
 
 pub fn private_tempfile(parent: &Path) -> Result<tempfile::NamedTempFile> {
+    private_tempfile_prefix(parent, ".tmp")
+}
+
+pub fn private_tempfile_prefix(parent: &Path, prefix: &str) -> Result<tempfile::NamedTempFile> {
     #[cfg(unix)]
-    let file = tempfile::NamedTempFile::new_in(parent).and_then(|file| {
-        if let Some((uid, gid)) = heir(parent)? {
-            std::os::unix::fs::fchown(file.as_file(), Some(uid), Some(gid))?;
-        }
-        Ok(file)
-    });
+    let file = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempfile_in(parent)
+        .and_then(|file| {
+            if let Some((uid, gid)) = heir(parent)? {
+                std::os::unix::fs::fchown(file.as_file(), Some(uid), Some(gid))?;
+            }
+            Ok(file)
+        });
     #[cfg(windows)]
-    let file = tempfile::Builder::new().make_in(parent, windows::create_file);
+    let file = tempfile::Builder::new()
+        .prefix(prefix)
+        .make_in(parent, windows::create_file);
     file.map_err(io_error)
 }
 
@@ -68,10 +83,462 @@ pub fn private_tempfile(parent: &Path) -> Result<tempfile::NamedTempFile> {
 pub struct PrivateTempDir {
     path: Option<PathBuf>,
 }
+
+#[cfg(unix)]
+pub(super) mod unix_user {
+    use std::{
+        ffi::{CString, OsStr},
+        fs, io,
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::ffi::OsStrExt,
+        },
+        path::{Component, Path},
+    };
+
+    #[cfg(test)]
+    #[derive(Default, Clone)]
+    struct SimRoot {
+        active: bool,
+        euid: u32,
+        owners: std::collections::HashMap<(libc::dev_t, libc::ino_t), (u32, u32)>,
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static SIM_ROOT: std::cell::RefCell<SimRoot> = std::cell::RefCell::new(SimRoot::default());
+    }
+
+    pub(in crate::storage) fn effective_euid() -> u32 {
+        #[cfg(test)]
+        if let Some(euid) = SIM_ROOT.with(|sim| {
+            let sim = sim.borrow();
+            sim.active.then_some(sim.euid)
+        }) {
+            return euid;
+        }
+        // SAFETY: geteuid takes no arguments and cannot fail.
+        unsafe { libc::geteuid() }
+    }
+
+    fn stat_owner(st: &libc::stat) -> (u32, u32) {
+        #[cfg(test)]
+        if let Some(owner) = SIM_ROOT.with(|sim| {
+            let sim = sim.borrow();
+            if !sim.active {
+                return None;
+            }
+            Some(
+                sim.owners
+                    .get(&(st.st_dev, st.st_ino))
+                    .copied()
+                    .unwrap_or((0, 0)),
+            )
+        }) {
+            return owner;
+        }
+        (st.st_uid, st.st_gid)
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn with_simulated_euid<T>(
+        euid: u32,
+        owners: &[(&Path, u32, u32)],
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let mut map = std::collections::HashMap::new();
+        for &(path, uid, gid) in owners {
+            // SAFETY: geteuid takes no arguments and cannot fail.
+            if unsafe { libc::geteuid() } == 0 && uid != 0 {
+                let _ = std::os::unix::fs::lchown(path, Some(uid), Some(gid));
+            }
+            if let Ok(cpath) = c_name(path.as_os_str()) {
+                let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+                // SAFETY: cpath is NUL-terminated and st points to valid writable storage.
+                if unsafe { libc::lstat(cpath.as_ptr(), st.as_mut_ptr()) } == 0 {
+                    let st = unsafe { st.assume_init() };
+                    map.insert((st.st_dev, st.st_ino), (uid, gid));
+                }
+            }
+        }
+        struct Reset(SimRoot);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SIM_ROOT.with(|sim| *sim.borrow_mut() = std::mem::take(&mut self.0));
+            }
+        }
+        let prev = SIM_ROOT.with(|sim| {
+            std::mem::replace(
+                &mut *sim.borrow_mut(),
+                SimRoot {
+                    active: true,
+                    euid,
+                    owners: map,
+                },
+            )
+        });
+        let _reset = Reset(prev);
+        f()
+    }
+
+    pub(in crate::storage) fn c_name(os: &OsStr) -> io::Result<CString> {
+        CString::new(os.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))
+    }
+
+    pub(in crate::storage) fn fstat_fd(fd: i32) -> io::Result<libc::stat> {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: fd is a valid open descriptor and st points to writable storage.
+        if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { st.assume_init() })
+    }
+
+    pub(in crate::storage) fn fstatat_nofollow(
+        dir_fd: i32,
+        name: &CString,
+    ) -> io::Result<libc::stat> {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: dir_fd is open, name is NUL-terminated, and st is writable.
+        if unsafe {
+            libc::fstatat(
+                dir_fd,
+                name.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { st.assume_init() })
+    }
+
+    fn fstatat_follow(dir_fd: i32, name: &CString) -> io::Result<libc::stat> {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: dir_fd is open, name is NUL-terminated, and st is writable.
+        if unsafe { libc::fstatat(dir_fd, name.as_ptr(), st.as_mut_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { st.assume_init() })
+    }
+
+    fn open_root_dir() -> io::Result<OwnedFd> {
+        let root = CString::new("/").unwrap();
+        // SAFETY: "/" is valid and O_CLOEXEC prevents descriptor leaks.
+        let fd = unsafe {
+            libc::open(
+                root.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    fn openat_dir(dir_fd: i32, name: &CString, nofollow: bool) -> io::Result<OwnedFd> {
+        let mut flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        if nofollow {
+            flags |= libc::O_NOFOLLOW;
+        }
+        // SAFETY: dir_fd is open and name is NUL-terminated.
+        let fd = unsafe { libc::openat(dir_fd, name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    pub(in crate::storage) fn fchown_file(fd: i32, uid: u32, gid: u32) -> io::Result<()> {
+        #[cfg(test)]
+        if SIM_ROOT.with(|sim| sim.borrow().active) {
+            let st = fstat_fd(fd)?;
+            SIM_ROOT.with(|sim| {
+                sim.borrow_mut()
+                    .owners
+                    .insert((st.st_dev, st.st_ino), (uid, gid));
+            });
+            // SAFETY: geteuid cannot fail.
+            if unsafe { libc::geteuid() } != 0 {
+                return Ok(());
+            }
+            let rc = unsafe { libc::fchown(fd, uid, gid) };
+            if rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+                return Ok(());
+            }
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fd is a valid open file descriptor.
+        if unsafe { libc::fchown(fd, uid, gid) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn symlink_error() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "managed user path contains symlink",
+        )
+    }
+
+    fn owner_mismatch_error() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "managed user path owner mismatch",
+        )
+    }
+
+    fn update_owner(managed: &mut Option<(u32, u32)>, st: &libc::stat) -> io::Result<()> {
+        let (uid, gid) = stat_owner(st);
+        if let Some((expected_uid, _)) = *managed {
+            if uid != expected_uid {
+                return Err(owner_mismatch_error());
+            }
+            *managed = Some((expected_uid, gid));
+        } else if uid != 0 {
+            *managed = Some((uid, gid));
+        }
+        Ok(())
+    }
+
+    fn split_components(path: &Path) -> io::Result<Vec<CString>> {
+        if !path.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "managed user path must be absolute",
+            ));
+        }
+        let mut names = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(os) => names.push(c_name(os)?),
+                Component::ParentDir | Component::Prefix(_) => return Err(symlink_error()),
+            }
+        }
+        Ok(names)
+    }
+
+    pub(in crate::storage) fn walk_heir_uid(path: &Path, euid: u32) -> io::Result<Option<u32>> {
+        if euid != 0 {
+            return Ok(None);
+        }
+        let parts = split_components(path)?;
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let mut dir_fd = open_root_dir()?;
+        let mut managed: Option<(u32, u32)> = None;
+        for (idx, name) in parts.iter().enumerate() {
+            let is_last = idx + 1 == parts.len();
+            if is_last {
+                match fstatat_nofollow(dir_fd.as_raw_fd(), name) {
+                    Ok(lst) => {
+                        if (lst.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                            if managed.is_some() || stat_owner(&lst).0 != 0 {
+                                return Err(symlink_error());
+                            }
+                            let target = fstatat_follow(dir_fd.as_raw_fd(), name)?;
+                            update_owner(&mut managed, &target)?;
+                        } else {
+                            update_owner(&mut managed, &lst)?;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                    Err(e) => return Err(e),
+                }
+                break;
+            }
+            match openat_dir(dir_fd.as_raw_fd(), name, true) {
+                Ok(next_fd) => {
+                    let st = fstat_fd(next_fd.as_raw_fd())?;
+                    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                        return Err(io::Error::other("not a directory"));
+                    }
+                    update_owner(&mut managed, &st)?;
+                    dir_fd = next_fd;
+                }
+                Err(open_err) => match fstatat_nofollow(dir_fd.as_raw_fd(), name) {
+                    Ok(lst) if (lst.st_mode & libc::S_IFMT) == libc::S_IFLNK => {
+                        if managed.is_some() || stat_owner(&lst).0 != 0 {
+                            return Err(symlink_error());
+                        }
+                        let next_fd = openat_dir(dir_fd.as_raw_fd(), name, false)?;
+                        let st = fstat_fd(next_fd.as_raw_fd())?;
+                        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                            return Err(io::Error::other("not a directory"));
+                        }
+                        update_owner(&mut managed, &st)?;
+                        dir_fd = next_fd;
+                    }
+                    Ok(_) => return Err(open_err),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                    Err(e) => return Err(e),
+                },
+            }
+        }
+        Ok(managed.map(|(uid, _)| uid))
+    }
+
+    pub(in crate::storage) struct ParentDir {
+        pub(in crate::storage) dir_fd: Option<OwnedFd>,
+        pub(in crate::storage) managed: Option<(u32, u32)>,
+        pub(in crate::storage) leaf: CString,
+    }
+
+    pub(in crate::storage) fn open_parent_dir(
+        path: &Path,
+        create_missing: bool,
+    ) -> io::Result<ParentDir> {
+        let mut parts = split_components(path)?;
+        let leaf = parts.pop().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "path has no leaf component")
+        })?;
+        let mut dir_fd = open_root_dir()?;
+        let mut managed: Option<(u32, u32)> = None;
+        for name in &parts {
+            match openat_dir(dir_fd.as_raw_fd(), name, true) {
+                Ok(next_fd) => {
+                    let st = fstat_fd(next_fd.as_raw_fd())?;
+                    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                        return Err(io::Error::other("not a directory"));
+                    }
+                    update_owner(&mut managed, &st)?;
+                    dir_fd = next_fd;
+                }
+                Err(open_err) => match fstatat_nofollow(dir_fd.as_raw_fd(), name) {
+                    Ok(lst) if (lst.st_mode & libc::S_IFMT) == libc::S_IFLNK => {
+                        if managed.is_some() || stat_owner(&lst).0 != 0 {
+                            return Err(symlink_error());
+                        }
+                        let next_fd = openat_dir(dir_fd.as_raw_fd(), name, false)?;
+                        let st = fstat_fd(next_fd.as_raw_fd())?;
+                        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                            return Err(io::Error::other("not a directory"));
+                        }
+                        update_owner(&mut managed, &st)?;
+                        dir_fd = next_fd;
+                    }
+                    Ok(_) => return Err(open_err),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        let Some((uid, gid)) = managed.filter(|_| create_missing) else {
+                            return Ok(ParentDir {
+                                dir_fd: None,
+                                managed,
+                                leaf,
+                            });
+                        };
+                        // SAFETY: dir_fd is open and name is NUL-terminated.
+                        let created =
+                            unsafe { libc::mkdirat(dir_fd.as_raw_fd(), name.as_ptr(), 0o700) };
+                        if created != 0 {
+                            let err = io::Error::last_os_error();
+                            if err.kind() != io::ErrorKind::AlreadyExists {
+                                return Err(err);
+                            }
+                        }
+                        // Open with O_DIRECTORY | O_NOFOLLOW BEFORE chown so a concurrent
+                        // swap to a non-directory hardlink in a user-writable parent can
+                        // never be chowned by euid == 0.
+                        let next_fd = openat_dir(dir_fd.as_raw_fd(), name, true)?;
+                        let mut st = fstat_fd(next_fd.as_raw_fd())?;
+                        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                            return Err(io::Error::other("not a directory"));
+                        }
+                        if created == 0 && stat_owner(&st).0 == 0 {
+                            if let Err(chown_err) = fchown_file(next_fd.as_raw_fd(), uid, gid) {
+                                unsafe {
+                                    libc::unlinkat(
+                                        dir_fd.as_raw_fd(),
+                                        name.as_ptr(),
+                                        libc::AT_REMOVEDIR,
+                                    );
+                                }
+                                return Err(chown_err);
+                            }
+                            st = fstat_fd(next_fd.as_raw_fd())?;
+                        }
+                        update_owner(&mut managed, &st)?;
+                        dir_fd = next_fd;
+                    }
+                    Err(e) => return Err(e),
+                },
+            }
+        }
+        Ok(ParentDir {
+            dir_fd: Some(dir_fd),
+            managed,
+            leaf,
+        })
+    }
+
+    pub(in crate::storage) fn check_leaf_owner(
+        st: &libc::stat,
+        expected_uid: u32,
+    ) -> io::Result<()> {
+        if stat_owner(st).0 != expected_uid {
+            return Err(owner_mismatch_error());
+        }
+        Ok(())
+    }
+
+    pub(in crate::storage) fn open_existing_dir(path: &Path) -> io::Result<bool> {
+        let parts = split_components(path)?;
+        let mut dir_fd = open_root_dir()?;
+        let mut managed: Option<(u32, u32)> = None;
+        for name in &parts {
+            match openat_dir(dir_fd.as_raw_fd(), name, true) {
+                Ok(next_fd) => {
+                    let st = fstat_fd(next_fd.as_raw_fd())?;
+                    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                        return Ok(false);
+                    }
+                    update_owner(&mut managed, &st)?;
+                    dir_fd = next_fd;
+                }
+                Err(_) => match fstatat_nofollow(dir_fd.as_raw_fd(), name) {
+                    Ok(lst) if (lst.st_mode & libc::S_IFMT) == libc::S_IFLNK => {
+                        if managed.is_some() || stat_owner(&lst).0 != 0 {
+                            return Err(symlink_error());
+                        }
+                        let next_fd = openat_dir(dir_fd.as_raw_fd(), name, false)?;
+                        let st = fstat_fd(next_fd.as_raw_fd())?;
+                        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                            return Ok(false);
+                        }
+                        update_owner(&mut managed, &st)?;
+                        dir_fd = next_fd;
+                    }
+                    Ok(_) => return Ok(false),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                    Err(e) => return Err(e),
+                },
+            }
+        }
+        let _ = fs::File::from(dir_fd);
+        Ok(true)
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn heir_uid(path: &Path) -> io::Result<Option<u32>> {
+    unix_user::walk_heir_uid(path, unix_user::effective_euid())
+}
+
+#[cfg(all(unix, test))]
+pub(super) fn heir_uid_for_euid(path: &Path, euid: u32) -> io::Result<Option<u32>> {
+    unix_user::walk_heir_uid(path, euid)
+}
+
 impl PrivateTempDir {
     pub fn path(&self) -> &Path {
         self.path.as_deref().expect("live temporary directory")
     }
+    #[cfg(any(feature = "desktop", test))]
     pub fn close(mut self) -> io::Result<()> {
         fs::remove_dir_all(self.path.take().expect("live temporary directory"))
     }

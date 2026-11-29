@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Speedometer from "./Speedometer";
 import { date } from "./usage-format";
 import { idleRate, speedColors } from "./usage-speed";
 import { formatRemainingPercent, quotaTone } from "./UsageClaudeQuota";
 import {
+  clientName as formatClientName,
   compact,
   money,
   numeric,
@@ -149,25 +150,27 @@ export default function UsageAntigravity({
   providerName?: (id: string | null) => string;
   onSelectProvider?: (providerId: string) => void;
 }) {
-  const [accountId, setAccountId] = useState(currentAccountId ?? "");
-  useEffect(() => setAccountId(currentAccountId ?? ""), [currentAccountId]);
-  useEffect(() => {
-    if (stats) {
-      setAccountId((selected) =>
-        stats.accounts.some((a) => a.id === selected)
-          ? selected
-          : currentAccountId &&
-              stats.accounts.some((a) => a.id === currentAccountId)
-            ? currentAccountId
-            : "",
-      );
-    }
-  }, [stats, currentAccountId]);
-  const clientName = client === "claude" ? "Claude Code" : "Antigravity";
+  const [pickedAccount, setPickedAccount] = useState<{
+    current: string | null;
+    id: string;
+  }>({ current: currentAccountId, id: currentAccountId ?? "" });
+  const rawAccountId =
+    pickedAccount.current === currentAccountId
+      ? pickedAccount.id
+      : (currentAccountId ?? "");
+  const accountId = stats
+    ? stats.accounts.some((a) => a.id === rawAccountId)
+      ? rawAccountId
+      : currentAccountId &&
+          stats.accounts.some((a) => a.id === currentAccountId)
+        ? currentAccountId
+        : ""
+    : rawAccountId;
+  const label = formatClientName(client);
   if (!stats) {
     return (
       <p className="usage-empty">
-        {busy ? `正在加载 ${clientName} 统计…` : `暂无 ${clientName} 用量数据`}
+        {busy ? `正在加载 ${label} 统计…` : `暂无 ${label} 用量数据`}
       </p>
     );
   }
@@ -277,7 +280,12 @@ export default function UsageAntigravity({
               aria-label="Antigravity 用量账号"
               value={accountId}
               disabled={!stats.accounts.length}
-              onChange={(e) => setAccountId(e.target.value)}
+              onChange={(e) =>
+                setPickedAccount({
+                  current: currentAccountId,
+                  id: e.target.value,
+                })
+              }
             >
               <option value="" disabled>
                 {stats.accounts.length ? "选择账号" : "暂无账号"}

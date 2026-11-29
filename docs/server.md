@@ -39,7 +39,7 @@ sudo vela-server health
 CLAUDE_CONFIG_DIR=/home/ubuntu/.claude
 ```
 
-- Vela 以 root 写进别人目录的文件和新建的子目录，属主沿用所在目录的属主，那个用户仍能读写。
+- Vela 以 root 读写其他用户目录时校验祖先路径符号链接边界，写入的文件和新建的父目录属主均沿用目标用户目录的属主，那个用户仍能正常读写。
 - Claude 的全局文件 `.claude.json`：目录名为 `.claude` 且目录内没有这个文件、而上一层有时，使用上一层那份（即该用户不设 `CLAUDE_CONFIG_DIR` 时 Claude Code 自己使用的位置）；否则使用目录内的。
 - 每个客户端只管理一个目录。同一台机器上其他用户下的多余副本不会被读取或修改。
 

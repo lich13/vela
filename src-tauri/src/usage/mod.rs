@@ -70,7 +70,9 @@ pub struct Service(Arc<Inner>);
 struct Inner {
     claude_quota: claude_quota::Service,
     store: Mutex<Option<store::Store>>,
+    readers: Mutex<Vec<store::Store>>,
     overview_cache: store::OverviewCache,
+    source_counts_cache: store::SourceCountsCache,
     pub prices: Option<Pricing>,
     settings: RwLock<Settings>,
     path: PathBuf,
@@ -97,8 +99,8 @@ struct Inner {
     sessions_read: Mutex<std::collections::BTreeMap<String, i64>>,
     events: broadcast::Sender<()>,
     antigravity_quota: OneAtATime<Result<QuotaRound>>,
-    /// Told whenever an Antigravity account's saved quota periods change.
-    antigravity_quota_events: broadcast::Sender<()>,
+    /// Told whenever an Antigravity account's quota is saved or refreshed (`true` when periods changed).
+    antigravity_quota_events: broadcast::Sender<bool>,
 }
 /// What asking every saved Antigravity account for its quota came to.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -111,12 +113,14 @@ pub(crate) struct QuotaRound {
     pub failed: std::collections::BTreeMap<String, String>,
 }
 /// One period of an account's quota as the tray menu shows it: what the
-/// period is called and the percentage of it that is left.
+/// period is called, its remaining percentage and its observed bounds.
 #[cfg(feature = "desktop")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Remaining {
     pub label: String,
     pub percent: f64,
+    pub remaining: rust_decimal::Decimal,
+    pub window: Option<(i64, i64)>,
 }
 /// One question at a time. Whoever arrives while it is being asked waits and
 /// takes its answer instead of asking again.
@@ -297,10 +301,18 @@ impl Service {
         let (antigravity_quota_events, _) = broadcast::channel(8);
         let _ = std::fs::remove_dir(dir.join("pending"));
         let initial_pending = dir.join("pending").exists();
+        let overview_cache: store::OverviewCache = Default::default();
+        let source_counts_cache: store::SourceCountsCache = Default::default();
         let inner = Arc::new(Inner {
             claude_quota: claude_quota::Service::default(),
-            store: Mutex::new(opened.ok()),
-            overview_cache: Default::default(),
+            store: Mutex::new(
+                opened
+                    .ok()
+                    .map(|db| db.with_caches(overview_cache.clone(), source_counts_cache.clone())),
+            ),
+            readers: Mutex::new(Vec::with_capacity(2)),
+            overview_cache,
+            source_counts_cache,
             prices: prices.ok(),
             settings: RwLock::new(settings),
             path,
@@ -394,7 +406,10 @@ impl Service {
                 let result = (|| {
                     let mut store = inner.store.lock();
                     if store.is_none() {
-                        *store = Some(store::Store::open(&inner.directory)?);
+                        *store = Some(store::Store::open(&inner.directory)?.with_caches(
+                            inner.overview_cache.clone(),
+                            inner.source_counts_cache.clone(),
+                        ));
                         inner.repairs_active.store(true, Ordering::Release);
                     }
                     store
@@ -482,8 +497,8 @@ impl Service {
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.0.events.subscribe()
     }
-    /// Hears of every change to an Antigravity account's saved quota periods.
-    pub(crate) fn subscribe_antigravity_quota(&self) -> broadcast::Receiver<()> {
+    /// Hears of every Antigravity quota save or refresh (`true` when periods changed).
+    pub(crate) fn subscribe_antigravity_quota(&self) -> broadcast::Receiver<bool> {
         self.0.antigravity_quota_events.subscribe()
     }
     pub fn settings(&self) -> Settings {
@@ -537,9 +552,22 @@ impl Service {
     /// Queries never hold the writer mutex. WAL provides a consistent snapshot
     /// while session parsing and short write batches continue independently.
     pub fn read<T>(&self, f: impl FnOnce(&store::Store) -> Result<T>) -> Result<T> {
-        let reader =
-            store::Store::reader_with_cache(&self.0.directory, self.0.overview_cache.clone())?;
-        reader.snapshot(|db| f(db))
+        let reader = match self.0.readers.lock().pop() {
+            Some(reader) => reader,
+            None => store::Store::reader_with_caches(
+                &self.0.directory,
+                self.0.overview_cache.clone(),
+                self.0.source_counts_cache.clone(),
+            )?,
+        };
+        let result = reader.snapshot(|db| f(db));
+        if result.is_ok() && reader.connection.is_autocommit() {
+            let mut pool = self.0.readers.lock();
+            if pool.len() < 2 {
+                pool.push(reader);
+            }
+        }
+        result
     }
     /// Asks for the quota of every saved Antigravity account. Each account
     /// is saved, and told of, as soon as it has answered.
@@ -550,7 +578,7 @@ impl Service {
                 let settled = antigravity::quota::observe_all(&self.0.data_dir, |asked| {
                     let saved = asked
                         .answer
-                        .and_then(|periods| self.save_antigravity_quota(&asked.id, &periods));
+                        .and_then(|periods| self.save_antigravity_quota(&asked.id, &periods, true));
                     (asked.id, asked.current, saved)
                 })
                 .await?;
@@ -570,25 +598,33 @@ impl Service {
             })
             .await
     }
-    /// Saves the quota periods read for an Antigravity account and tells of
-    /// them where they are not the saved ones; true where they are not.
+    /// Saves the quota periods read for an Antigravity account, optionally records
+    /// an explicit refresh timestamp, and notifies listeners.
     fn save_antigravity_quota(
         &self,
         id: &str,
         periods: &antigravity::quota::Periods,
+        record_refresh: bool,
     ) -> Result<bool> {
-        let changed = self.query(|db| db.save_antigravity_quota(id, periods))?;
-        if changed {
-            let _ = self.0.antigravity_quota_events.send(());
+        let refreshed_at = record_refresh.then(now);
+        let changed = self.query(|db| db.save_antigravity_quota_at(id, periods, refreshed_at))?;
+        if changed || record_refresh {
+            let _ = self.0.antigravity_quota_events.send(changed);
         }
         Ok(changed)
     }
     /// The saved accounts in their order, each with the quota periods last
-    /// read for it that are still running.
+    /// read for it that are still running and when it was last refreshed.
     #[cfg(feature = "desktop")]
     pub(crate) fn antigravity_quotas(
         &self,
-    ) -> Result<Vec<(antigravity::quota::Account, antigravity::quota::Periods)>> {
+    ) -> Result<
+        Vec<(
+            antigravity::quota::Account,
+            antigravity::quota::Periods,
+            Option<i64>,
+        )>,
+    > {
         self.read(|db| db.antigravity_quotas(now()))
     }
     pub(crate) fn recent_gateway_requests(
@@ -605,10 +641,24 @@ impl Service {
         self.read(|store| store.speed(now(), &sessions))
     }
     pub fn maintain(&self) -> Result<()> {
-        let result = self.query(|store| {
-            store.compact(now())?;
-            store.reclaim_space()
-        });
+        let at = now();
+        let cutoff = query::bucket(at - 30 * 86_400_000, 86_400_000);
+        let result = (|| -> Result<()> {
+            let mut archived = false;
+            while self.query(|store| store.archive_details_step(at))? {
+                archived = true;
+                std::thread::yield_now();
+            }
+            while self.query(|store| store.archive_daily_step(cutoff))? {
+                archived = true;
+                std::thread::yield_now();
+            }
+            self.0.readers.lock().clear();
+            self.query(|store| {
+                store.finish_compact(cutoff, archived)?;
+                store.reclaim_space()
+            })
+        })();
         if let Err(error) = &result {
             *self.0.error.lock() = Some(error.message.clone());
             let _ = self.0.events.send(());
@@ -654,7 +704,14 @@ impl Service {
                 let began = now();
                 let outcome = (|| {
                     let root = root?;
-                    let reader = store::Store::reader(&self.0.directory)?;
+                    let reader = match self.0.readers.lock().pop() {
+                        Some(reader) => reader,
+                        None => store::Store::reader_with_caches(
+                            &self.0.directory,
+                            self.0.overview_cache.clone(),
+                            self.0.source_counts_cache.clone(),
+                        )?,
+                    };
                     let repair = rebuild.is_some();
                     let mut sink = SessionStore {
                         service: self.clone(),
@@ -667,6 +724,12 @@ impl Service {
                         sessions::sync(&mut sink, pricing, &settings, &client, &root, repair)?
                     };
                     let (merged, pending, historical) = sink.reader.source_counts(&client)?;
+                    if sink.reader.connection.is_autocommit() {
+                        let mut pool = self.0.readers.lock();
+                        if pool.len() < 2 {
+                            pool.push(sink.reader);
+                        }
+                    }
                     report.merged = merged;
                     report.pending = pending;
                     report.historical_before = historical;
@@ -704,6 +767,22 @@ impl Service {
             .map(|e: &crate::storage::AppError| e.message.clone());
         let _ = self.0.events.send(());
         result.map(|_| self.state())
+    }
+    pub async fn refresh_prices_background(&self) -> Result<bool> {
+        let prices = self.prices()?;
+        let before = prices.content_version();
+        prices
+            .sync_only(false, pricing::SOURCE_URL, pricing::HASH_URL)
+            .await?;
+        if before == prices.content_version() {
+            return Ok(false);
+        }
+        let s = self.clone();
+        tokio::task::spawn_blocking(move || s.backfill_prices())
+            .await
+            .map_err(|_| failure("价格补算中断"))??;
+        let _ = self.0.events.send(());
+        Ok(true)
     }
     pub async fn update_prices(&self, force: bool) -> Result<pricing::View> {
         let before = self.prices()?.content_version();
@@ -766,7 +845,9 @@ impl sessions::Repository for SessionStore {
         id: &str,
         periods: &antigravity::quota::Periods,
     ) -> Result<()> {
-        self.service.save_antigravity_quota(id, periods).map(|_| ())
+        self.service
+            .save_antigravity_quota(id, periods, false)
+            .map(|_| ())
     }
     fn antigravity_models(&self) -> Result<Option<String>> {
         self.reader.antigravity_models()

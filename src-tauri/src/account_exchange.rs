@@ -570,6 +570,7 @@ impl Core {
                     updated_at: now(),
                     exchange: BTreeMap::new(),
                     extensions: BTreeMap::new(),
+                    cache: std::sync::OnceLock::new(),
                 });
                 next.profiles.last_mut().unwrap()
             };
@@ -606,6 +607,7 @@ impl Core {
             VAULT_LIMIT,
         )?;
         self.store = next;
+        self.revision = self.revision.wrapping_add(1);
         self.exchange.pending.take();
         Ok(selected.len())
     }

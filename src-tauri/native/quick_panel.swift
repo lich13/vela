@@ -179,7 +179,6 @@ struct QuickPanelViewModel: Codable, Equatable {
     let controls: ControlsCardModel
     let limitError: String?
     let limitCloseSeq: UInt64
-    let renameCloseSeq: UInt64
     let instances: [InstanceTabModel]
     let instanceStatus: String?
     let instanceRetry: Bool
@@ -215,7 +214,6 @@ struct QuickPanelViewModel: Codable, Equatable {
         ),
         limitError: nil,
         limitCloseSeq: 0,
-        renameCloseSeq: 0,
         instances: [],
         instanceStatus: nil,
         instanceRetry: false,
@@ -244,6 +242,8 @@ struct QuickPalette {
     var accentEmerald: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x059669) }
     var accentViolet: Color { isDark ? Self.hex(0xA78BFA) : Self.hex(0x6D28D9) }
     var accentSoft: Color { isDark ? Self.rgba(56, 189, 248, 0.14) : Self.rgba(2, 132, 199, 0.11) }
+    var accentBlueSoft: Color { isDark ? Self.rgba(96, 165, 250, 0.14) : Self.rgba(37, 99, 235, 0.10) }
+    var accentVioletSoft: Color { isDark ? Self.rgba(167, 139, 250, 0.15) : Self.rgba(109, 40, 217, 0.09) }
 
     var success: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x059669) }
     var warning: Color { isDark ? Self.hex(0xFBBF24) : Self.hex(0xB45309) }
@@ -288,6 +288,17 @@ struct QuickPalette {
 
 // MARK: - Observable Store & Ephemeral Overlay State
 
+private struct QuickPanelVisibleKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+extension EnvironmentValues {
+    var quickPanelVisible: Bool {
+        get { self[QuickPanelVisibleKey.self] }
+        set { self[QuickPanelVisibleKey.self] = newValue }
+    }
+}
+
 struct LimitPopoverDraft: Equatable {
     let providerId: String
     let providerName: String
@@ -301,7 +312,6 @@ struct DragSession: Equatable {
     let initialIds: [String]
     let expectedRevision: String
     var currentIds: [String]
-    var offsetY: CGFloat
 }
 
 /// Row heights as laid out, keyed by provider id, for drag targets.
@@ -315,13 +325,9 @@ struct ProviderRowHeightKey: PreferenceKey {
 final class QuickPanelStore: ObservableObject {
     /// Not published: a height change must not redraw the list by itself.
     var rowHeights: [String: CGFloat] = [:]
-    /// A rename was sent and its outcome has not arrived yet.
-    var renamePending: Bool = false
+    @Published var isVisible: Bool = false
     @Published var decodeFailed: Bool = false
     @Published var model: QuickPanelViewModel = .placeholder
-    @Published var editingProviderId: String? = nil
-    @Published var editingNameDraft: String = ""
-    @Published var editingRevision: String? = nil
     @Published var limitPopover: LimitPopoverDraft? = nil
     @Published var quotaDetailProviderId: String? = nil
     @Published var quotaUsageExpanded: Bool = false
@@ -332,14 +338,11 @@ final class QuickPanelStore: ObservableObject {
     func apply(_ next: QuickPanelViewModel) {
         let clientChanged = model.selectedClient != next.selectedClient
         let prevLimitClose = model.limitCloseSeq
-        let prevRenameClose = model.renameCloseSeq
         let prevError = model.limitError
-        let prevBanner = model.errorBanner
 
         model = next
 
         if clientChanged {
-            editingProviderId = nil
             limitPopover = nil
             quotaDetailProviderId = nil
             activeDrag = nil
@@ -348,15 +351,6 @@ final class QuickPanelStore: ObservableObject {
             limitPopover = nil
         } else if limitPopover != nil && next.limitError != nil && next.limitError != prevError {
             limitPopover?.expectedRevision = nil
-        }
-        if next.renameCloseSeq != prevRenameClose {
-            editingProviderId = nil
-            renamePending = false
-        } else if renamePending && editingProviderId != nil
-            && next.errorBanner != nil && next.errorBanner != prevBanner {
-            // Only a failed submit drops the baseline, so a retry uses the new revision.
-            editingRevision = nil
-            renamePending = false
         }
         if let drag = activeDrag, let gw = next.gateway, drag.expectedRevision != gw.revision {
             activeDrag = nil
@@ -381,10 +375,6 @@ final class QuickPanelStore: ObservableObject {
             sendAction?(["op": "clearLimitError"])
             return true
         }
-        if editingProviderId != nil {
-            editingProviderId = nil
-            return true
-        }
         return false
     }
 
@@ -392,11 +382,140 @@ final class QuickPanelStore: ObservableObject {
         activeDrag = nil
         quotaDetailProviderId = nil
         limitPopover = nil
-        editingProviderId = nil
     }
 
     func dispatch(_ payload: [String: Any]) {
         sendAction?(payload)
+    }
+}
+
+struct QuickPopupItemSpec {
+    let title: String
+    let checked: Bool
+    let enabled: Bool
+    let action: () -> Void
+}
+
+private final class QuickPopupActionTarget: NSObject {
+    let handler: () -> Void
+
+    init(_ handler: @escaping () -> Void) {
+        self.handler = handler
+    }
+
+    @objc func invoke(_ sender: NSMenuItem) {
+        handler()
+    }
+}
+
+final class QuickMenuHostView: NSView {
+    var isEnabled: Bool = true
+    var openOnLeftClick: Bool = false
+    var openOnRightClick: Bool = false
+    var accessibilityTitle: String = ""
+    var items: () -> [QuickPopupItemSpec] = { [] }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let superview = superview, isEnabled else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        if openOnLeftClick {
+            return self
+        }
+        if openOnRightClick, let event = NSApp.currentEvent {
+            if event.type == .rightMouseDown
+                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
+                return self
+            }
+        }
+        return nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if openOnRightClick && event.modifierFlags.contains(.control) {
+            presentMenu(at: convert(event.locationInWindow, from: nil))
+            return
+        }
+        guard openOnLeftClick else {
+            super.mouseDown(with: event)
+            return
+        }
+        let anchor = NSPoint(x: 0, y: isFlipped ? bounds.maxY + 4 : -4)
+        presentMenu(at: anchor)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard openOnRightClick else {
+            super.rightMouseDown(with: event)
+            return
+        }
+        presentMenu(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        openOnLeftClick
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        openOnLeftClick ? .popUpButton : nil
+    }
+
+    override func accessibilityLabel() -> String? {
+        openOnLeftClick ? accessibilityTitle : nil
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard openOnLeftClick, isEnabled else { return false }
+        let anchor = NSPoint(x: 0, y: isFlipped ? bounds.maxY + 4 : -4)
+        presentMenu(at: anchor)
+        return true
+    }
+
+    private func presentMenu(at point: NSPoint) {
+        guard isEnabled else { return }
+        let specs = items()
+        guard !specs.isEmpty else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.appearance = window?.effectiveAppearance
+        for spec in specs {
+            let target = QuickPopupActionTarget(spec.action)
+            let item = NSMenuItem(
+                title: spec.title,
+                action: #selector(QuickPopupActionTarget.invoke(_:)),
+                keyEquivalent: ""
+            )
+            item.target = target
+            item.representedObject = target
+            item.state = spec.checked ? .on : .off
+            item.isEnabled = spec.enabled
+            menu.addItem(item)
+        }
+        QuickPanelController.shared.beginMenuTracking()
+        defer { QuickPanelController.shared.endMenuTracking() }
+        menu.popUp(positioning: nil, at: point, in: self)
+    }
+}
+
+struct QuickPopupMenuOverlay: NSViewRepresentable {
+    let isEnabled: Bool
+    let openOnLeftClick: Bool
+    let openOnRightClick: Bool
+    let accessibilityTitle: String
+    let items: () -> [QuickPopupItemSpec]
+
+    func makeNSView(context: Context) -> QuickMenuHostView {
+        let view = QuickMenuHostView()
+        updateNSView(view, context: context)
+        return view
+    }
+
+    func updateNSView(_ view: QuickMenuHostView, context: Context) {
+        view.isEnabled = isEnabled
+        view.openOnLeftClick = openOnLeftClick
+        view.openOnRightClick = openOnRightClick
+        view.accessibilityTitle = accessibilityTitle
+        view.items = items
     }
 }
 
@@ -478,7 +597,7 @@ struct QuickFreezeCardView: View {
                         .frame(width: 9, height: 9)
                         .shadow(color: toneColor.opacity(0.55), radius: 4, x: 0, y: 0)
                     Text(freeze.label)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(toneColor)
                         .lineLimit(1)
                 }
@@ -486,13 +605,13 @@ struct QuickFreezeCardView: View {
                 Button(action: onToggle) {
                     HStack(spacing: 5) {
                         Image(systemName: freeze.frozen ? "play.fill" : "pause.fill")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                         Text(freeze.buttonLabel)
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                     }
                     .foregroundColor(freeze.frozen ? palette.onPrimary : palette.ink)
-                    .padding(.horizontal, 13)
-                    .frame(minWidth: 96, minHeight: 31)
+                    .padding(.horizontal, 14)
+                    .frame(minWidth: 100, minHeight: 36)
                     .background(
                         Capsule()
                             .fill(freeze.frozen ? palette.accent : palette.surfaceSubtle)
@@ -501,6 +620,7 @@ struct QuickFreezeCardView: View {
                         Capsule()
                             .strokeBorder(freeze.frozen ? Color.clear : palette.lineStrong, lineWidth: 1)
                     )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(freeze.disabled)
@@ -517,11 +637,11 @@ struct QuickFreezeCardView: View {
                                         .foregroundColor(palette.muted)
                                         .lineLimit(1)
                                     Text("\(stage.count)")
-                                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
                                         .foregroundColor(palette.ink)
                                         .lineLimit(1)
                                 }
-                                .font(.system(size: 12))
+                                .font(.system(size: 14))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
                                 .background(Capsule().fill(palette.surfaceSubtle))
@@ -579,8 +699,8 @@ struct QuickFreezeCardView: View {
         var current: [FreezeStageModel] = []
         var currentWidth: CGFloat = 0
         for stage in freeze.stages {
-            let chipWidth = CGFloat(stage.name.count) * 12.5
-                + CGFloat(String(stage.count).count) * 7.5
+            let chipWidth = CGFloat(stage.name.count) * 14.5
+                + CGFloat(String(stage.count).count) * 8.5
                 + 22.0
             let nextWidth = current.isEmpty ? chipWidth : (currentWidth + 6.0 + chipWidth)
             if !current.isEmpty && nextWidth > maxRowWidth {
@@ -612,28 +732,41 @@ struct QuickInstanceRowView: View {
         let active = instances.first(where: { $0.selected })
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 0) {
-                Menu {
-                    ForEach(instances) { tab in
-                        Button(action: { onSelect(tab.id) }) {
-                            if tab.selected {
-                                Label(tab.label, systemImage: "checkmark")
-                            } else {
-                                Text(tab.label)
+                HStack(spacing: 5) {
+                    Image(systemName: active?.id == "local" ? "desktopcomputer" : "server.rack")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(palette.muted)
+                    Text(active?.label ?? "")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(palette.ink)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(palette.muted)
+                }
+                .padding(.vertical, 2)
+                .padding(.horizontal, 4)
+                .contentShape(Rectangle())
+                .overlay(
+                    QuickPopupMenuOverlay(
+                        isEnabled: !busy,
+                        openOnLeftClick: true,
+                        openOnRightClick: false,
+                        accessibilityTitle: "当前实例：\(active?.label ?? "")",
+                        items: {
+                            instances.map { tab in
+                                QuickPopupItemSpec(
+                                    title: tab.label,
+                                    checked: tab.selected,
+                                    enabled: !tab.selected,
+                                    action: { onSelect(tab.id) }
+                                )
                             }
                         }
-                        .disabled(tab.selected)
-                    }
-                } label: {
-                    Label(
-                        active?.label ?? "",
-                        systemImage: active?.id == "local" ? "desktopcomputer" : "server.rack"
                     )
-                    .font(.system(size: 12, weight: .medium))
-                }
-                .menuStyle(.borderlessButton)
+                )
                 .fixedSize()
-                .disabled(busy)
-                .accessibilityLabel("当前实例：\(active?.label ?? "")")
+                .opacity(busy ? 0.55 : 1.0)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
@@ -747,20 +880,37 @@ private struct DialNeedle: Shape {
     }
 }
 
-/// The glow of a needle that is off its rest, breathing while it is shown.
+/// The glow of a needle that is off its rest, breathing while the panel is shown.
 private struct DialGlow: View {
     let needle: DialNeedle
     let color: Color
     let still: Bool
+    @Environment(\.quickPanelVisible) private var panelVisible
+
+    var body: some View {
+        if still || !panelVisible {
+            needle
+                .fill(color)
+                .blur(radius: 3)
+                .opacity(0.6)
+        } else {
+            DialGlowPulse(needle: needle, color: color)
+        }
+    }
+}
+
+private struct DialGlowPulse: View {
+    let needle: DialNeedle
+    let color: Color
     @State private var bright = false
 
     var body: some View {
         needle
             .fill(color)
             .blur(radius: 3)
-            .opacity(still ? 0.6 : (bright ? 0.95 : 0.3))
+            .opacity(bright ? 0.95 : 0.3)
             .animation(
-                still ? nil : .easeInOut(duration: 1.25).repeatForever(autoreverses: true),
+                .easeInOut(duration: 1.25).repeatForever(autoreverses: true),
                 value: bright
             )
             .onAppear { bright = true }
@@ -1063,6 +1213,7 @@ struct QuickGatewayBarView: View {
                         Capsule()
                             .strokeBorder(gateway.mode == "auto" ? palette.accent.opacity(0.34) : palette.line, lineWidth: 1)
                     )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(busy)
@@ -1074,6 +1225,7 @@ struct QuickGatewayBarView: View {
                     .frame(width: 28, height: 28)
                     .background(Capsule().fill(palette.surfaceSubtle))
                     .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(busy)
@@ -1116,6 +1268,7 @@ struct QuickLongWaitsView: View {
                                 .frame(height: 28)
                                 .background(Capsule().fill(palette.surfaceSubtle))
                                 .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(item.cancelling)
@@ -1168,13 +1321,6 @@ struct QuickProviderRowView: View {
     let onDragEnded: () -> Void
     let onMoveByStep: (Int) -> Void
 
-    @State private var nameHovered: Bool = false
-    @FocusState private var nameFocused: Bool
-
-    private var isEditingName: Bool {
-        store.editingProviderId == provider.id
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Row 1: Main controls
@@ -1185,7 +1331,7 @@ struct QuickProviderRowView: View {
                     .frame(width: 18, height: 24)
                     .contentShape(Rectangle())
                     .gesture(
-                        DragGesture(minimumDistance: 4, coordinateSpace: .named("providerList"))
+                        DragGesture(minimumDistance: 8, coordinateSpace: .named("providerList"))
                             .onChanged { value in
                                 if !rowDisabled {
                                     onDragChanged(value.translation.height)
@@ -1195,94 +1341,68 @@ struct QuickProviderRowView: View {
                                 onDragEnded()
                             }
                     )
-                    .contextMenu {
-                        Button("上移") { onMoveByStep(-1) }
-                            .disabled(rowDisabled || !provider.canMoveUp)
-                        Button("下移") { onMoveByStep(1) }
-                            .disabled(rowDisabled || !provider.canMoveDown)
-                    }
+                    .overlay(
+                        QuickPopupMenuOverlay(
+                            isEnabled: !rowDisabled,
+                            openOnLeftClick: false,
+                            openOnRightClick: true,
+                            accessibilityTitle: "",
+                            items: {
+                                [
+                                    QuickPopupItemSpec(
+                                        title: "上移",
+                                        checked: false,
+                                        enabled: !rowDisabled && provider.canMoveUp,
+                                        action: { onMoveByStep(-1) }
+                                    ),
+                                    QuickPopupItemSpec(
+                                        title: "下移",
+                                        checked: false,
+                                        enabled: !rowDisabled && provider.canMoveDown,
+                                        action: { onMoveByStep(1) }
+                                    )
+                                ]
+                            }
+                        )
+                    )
                     .help("拖动排序（右键可上移/下移）")
 
                 if let priority = provider.priority {
                     Text(priority)
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundColor(palette.accentBlue)
+                        .foregroundColor(provider.selected ? palette.accent : palette.accentBlue)
                         .padding(.horizontal, 5)
                         .frame(minWidth: 23, minHeight: 20)
-                        .background(Capsule().fill(palette.surfaceSubtle))
+                        .background(
+                            Capsule().fill(
+                                provider.selected
+                                    ? AnyShapeStyle(
+                                        LinearGradient(
+                                            colors: [palette.accentSoft, palette.accentBlueSoft],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    : AnyShapeStyle(palette.surfaceSubtle)
+                            )
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    provider.selected ? palette.accent.opacity(0.34) : palette.line,
+                                    lineWidth: 1
+                                )
+                        )
                         .fixedSize(horizontal: true, vertical: false)
                 }
 
-                if isEditingName {
-                    HStack(spacing: 3) {
-                        TextField(
-                            "名称",
-                            text: $store.editingNameDraft,
-                            onCommit: { submitRename() }
-                        )
-                        .textFieldStyle(.plain)
-                        .focused($nameFocused)
-                        .onAppear { DispatchQueue.main.async { nameFocused = true } }
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(palette.ink)
-                        .padding(.horizontal, 6)
-                        .frame(height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(palette.surfaceSubtle)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(palette.accent, lineWidth: 1)
-                        )
-
-                        Button(action: { submitRename() }) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(palette.success)
-                                .frame(width: 22, height: 22)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("保存名称")
-
-                        Button(action: { store.editingProviderId = nil }) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(palette.muted)
-                                .frame(width: 22, height: 22)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("取消重命名")
-                    }
+                Text(provider.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    HStack(spacing: 3) {
-                        Text(provider.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(palette.ink)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if nameHovered {
-                            Image(systemName: "pencil")
-                                .font(.system(size: 10))
-                                .foregroundColor(palette.muted.opacity(0.65))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onHover { nameHovered = $0 }
-                    .onTapGesture(count: 2) {
-                        if !rowDisabled {
-                            store.editingProviderId = provider.id
-                            store.renamePending = false
-                            store.editingNameDraft = provider.name
-                            store.editingRevision = gatewayRevision
-                        }
-                    }
-                    .help("\(provider.name)（双击重命名）")
-                }
+                    .help(provider.name)
 
                 // Compact Quota Pill: the amount with its unit, never cut short (the
                 // name gives way); the subscription title stays in the tooltip and
@@ -1343,6 +1463,7 @@ struct QuickProviderRowView: View {
                         Capsule()
                             .strokeBorder(provider.selected ? palette.accent.opacity(0.42) : palette.line, lineWidth: 1)
                     )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(rowDisabled)
@@ -1377,6 +1498,7 @@ struct QuickProviderRowView: View {
                     ConnectionTestPulseIcon(color: palette.muted)
                         .frame(width: 24, height: 24)
                         .background(Capsule().fill(palette.surfaceSubtle.opacity(0.6)))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(rowDisabled)
@@ -1420,6 +1542,7 @@ struct QuickProviderRowView: View {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(palette.warningSoft)
                         )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 5)
@@ -1468,10 +1591,9 @@ struct QuickProviderRowView: View {
 
                 Spacer(minLength: 0)
 
-                secondaryChip(
+                queueChip(
                     title: provider.queueLabel,
-                    icon: provider.queued ? "checkmark" : "plus",
-                    active: provider.queued
+                    queued: provider.queued
                 ) {
                     store.dispatch(["op": "toggleProviderQueue", "id": provider.id])
                 }
@@ -1480,36 +1602,35 @@ struct QuickProviderRowView: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(provider.selected ? palette.elevated.opacity(0.65) : palette.surface)
-                .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.surface)
+                if provider.selected {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(palette.surface)
-                )
+                        .fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: palette.accentSoft, location: 0.0),
+                                    .init(color: palette.accentBlueSoft, location: 0.64),
+                                    .init(color: palette.accentVioletSoft, location: 1.0)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                }
+            }
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(
                     isDragging
                         ? palette.accent
-                        : (provider.selected ? palette.accent.opacity(0.45) : palette.line),
+                        : (provider.selected ? palette.accent.opacity(0.50) : palette.line),
                     lineWidth: isDragging ? 1.4 : 1.0
                 )
         )
         .opacity(isDragging ? 0.92 : 1.0)
-    }
-
-    private func submitRename() {
-        var payload: [String: Any] = [
-            "op": "renameProvider",
-            "id": provider.id,
-            "name": store.editingNameDraft
-        ]
-        if let rev = store.editingRevision {
-            payload["expectedRevision"] = rev
-        }
-        store.renamePending = true
-        store.dispatch(payload)
     }
 
     private func openLimit(_ kind: String, initial: UInt32) {
@@ -1535,6 +1656,7 @@ struct QuickProviderRowView: View {
                 .foregroundColor(palette.muted)
                 .frame(width: 24, height: 24)
                 .background(Capsule().fill(palette.surfaceSubtle.opacity(0.6)))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(rowDisabled)
@@ -1556,6 +1678,7 @@ struct QuickProviderRowView: View {
             .frame(height: 24)
             .background(Capsule().fill(active ? palette.accentSoft : palette.surfaceSubtle))
             .overlay(Capsule().strokeBorder(active ? palette.accent.opacity(0.35) : palette.line, lineWidth: 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(rowDisabled)
@@ -1578,6 +1701,40 @@ struct QuickProviderRowView: View {
             .frame(height: 24)
             .background(Capsule().fill(active ? palette.accentSoft : palette.surfaceSubtle))
             .overlay(Capsule().strokeBorder(active ? palette.accent.opacity(0.38) : palette.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(rowDisabled)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func queueChip(title: String, queued: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("加入队列")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
+                }
+                .hidden()
+                .accessibilityHidden(true)
+
+                HStack(spacing: 3.5) {
+                    Image(systemName: queued ? "checkmark" : "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundColor(queued ? palette.accent : palette.ink)
+            .padding(.horizontal, 6.5)
+            .frame(height: 24)
+            .background(Capsule().fill(queued ? palette.accentSoft : palette.surfaceSubtle))
+            .overlay(Capsule().strokeBorder(queued ? palette.accent.opacity(0.38) : palette.line, lineWidth: 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(rowDisabled)
@@ -1677,6 +1834,7 @@ struct QuickControlsDockView: View {
             .padding(.horizontal, 6)
             .background(Capsule().fill(palette.surfaceSubtle))
             .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(anyBusy)
@@ -1746,6 +1904,7 @@ struct QuickLimitOverlayView: View {
                             .frame(height: 28)
                             .background(Capsule().fill(palette.surfaceSubtle))
                             .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
@@ -1756,6 +1915,7 @@ struct QuickLimitOverlayView: View {
                             .padding(.horizontal, 14)
                             .frame(height: 28)
                             .background(Capsule().fill(palette.accent))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(store.model.busy)
@@ -2010,29 +2170,25 @@ struct QuickQuotaDetailOverlayView: View {
 
 // MARK: - Freeze overlay
 
-/// One corner of ice, drawn for the top-left corner in a 180-unit box.
+/// One corner of ice, pre-parsed once in a 180-unit box and scaled on demand.
 private struct IceGlyph: Shape {
-    let d: String
+    let unitPath: CGPath
 
-    static let deep = "M0 0H176L142 11 151 28 118 24 123 49 92 38 97 71 69 60 73 96 47 85 50 126 24 110 28 149 10 136 0 176Z"
-    static let facet = "M0 0H156L121 9 131 23 99 20 104 42 76 31 82 61 58 51 61 83 39 73 41 111 19 96 23 132 8 120 0 156Z"
-    static let inner = "M0 0H112L74 12 92 27 54 23 65 48 38 36 47 66 24 55 30 90 12 74 0 112Z"
-    static let vein = "M2 2 92 90M18 18 58 16 78 8M34 34 78 32 106 19M50 50 86 55 114 47M68 68 98 73 121 66M18 18 16 58 8 82M34 34 31 79 18 105M50 50 54 88 46 115M68 68 72 99 65 123M0 10 24 10 42 0M10 0 10 24 0 42M6 48 19 34M48 6 34 19M84 82 98 73M82 84 73 98"
-    static let shardA = "M118 7 136 12 124 20ZM96 28 114 35 101 44ZM68 58 86 67 73 76ZM32 95 45 112 29 107ZM8 118 17 137 6 129Z"
-    static let shardB = "M144 4 158 8 148 14ZM111 46 125 53 113 59ZM84 80 98 89 86 95ZM52 110 62 125 50 119ZM19 140 27 155 16 148Z"
-    static let glint = "M26 14 30 10 34 14 30 18ZM58 26 62 21 66 26 62 31ZM26 58 31 54 36 58 31 62ZM74 52 77 48 80 52 77 56Z"
+    static let deep = IceGlyph(unitPath: parse("M0 0H176L142 11 151 28 118 24 123 49 92 38 97 71 69 60 73 96 47 85 50 126 24 110 28 149 10 136 0 176Z"))
+    static let facet = IceGlyph(unitPath: parse("M0 0H156L121 9 131 23 99 20 104 42 76 31 82 61 58 51 61 83 39 73 41 111 19 96 23 132 8 120 0 156Z"))
+    static let inner = IceGlyph(unitPath: parse("M0 0H112L74 12 92 27 54 23 65 48 38 36 47 66 24 55 30 90 12 74 0 112Z"))
+    static let vein = IceGlyph(unitPath: parse("M2 2 92 90M18 18 58 16 78 8M34 34 78 32 106 19M50 50 86 55 114 47M68 68 98 73 121 66M18 18 16 58 8 82M34 34 31 79 18 105M50 50 54 88 46 115M68 68 72 99 65 123M0 10 24 10 42 0M10 0 10 24 0 42M6 48 19 34M48 6 34 19M84 82 98 73M82 84 73 98"))
+    static let shardA = IceGlyph(unitPath: parse("M118 7 136 12 124 20ZM96 28 114 35 101 44ZM68 58 86 67 73 76ZM32 95 45 112 29 107ZM8 118 17 137 6 129Z"))
+    static let shardB = IceGlyph(unitPath: parse("M144 4 158 8 148 14ZM111 46 125 53 113 59ZM84 80 98 89 86 95ZM52 110 62 125 50 119ZM19 140 27 155 16 148Z"))
+    static let glint = IceGlyph(unitPath: parse("M26 14 30 10 34 14 30 18ZM58 26 62 21 66 26 62 31ZM26 58 31 54 36 58 31 62ZM74 52 77 48 80 52 77 56Z"))
 
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let scale = rect.width / 180
+    private static func parse(_ d: String) -> CGPath {
+        let path = CGMutablePath()
         var command: Character = "M"
         var numbers: [CGFloat] = []
         var token = ""
         var point = CGPoint.zero
         var started = false
-        func scaled(_ p: CGPoint) -> CGPoint {
-            CGPoint(x: rect.minX + p.x * scale, y: rect.minY + p.y * scale)
-        }
         func number() {
             if let value = Double(token) { numbers.append(CGFloat(value)) }
             token = ""
@@ -2041,17 +2197,17 @@ private struct IceGlyph: Shape {
             if command == "H" {
                 for x in numbers {
                     point.x = x
-                    path.addLine(to: scaled(point))
+                    path.addLine(to: point)
                 }
             } else {
                 var index = 0
                 while index + 1 < numbers.count {
                     point = CGPoint(x: numbers[index], y: numbers[index + 1])
                     if command == "M" && index == 0 || !started {
-                        path.move(to: scaled(point))
+                        path.move(to: point)
                         started = true
                     } else {
-                        path.addLine(to: scaled(point))
+                        path.addLine(to: point)
                     }
                     index += 2
                 }
@@ -2077,6 +2233,16 @@ private struct IceGlyph: Shape {
         number()
         draw()
         return path
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let scale = rect.width / 180.0
+        var transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
+            .scaledBy(x: scale, y: scale)
+        if let scaled = unitPath.copy(using: &transform) {
+            return Path(scaled)
+        }
+        return Path()
     }
 }
 
@@ -2138,15 +2304,15 @@ private struct IceCrystalView: View {
 
     var body: some View {
         ZStack {
-            IceGlyph(d: IceGlyph.deep)
+            IceGlyph.deep
                 .fill(colors.deep)
-                .overlay(IceGlyph(d: IceGlyph.deep).stroke(colors.line.opacity(0.55), lineWidth: 0.5))
+                .overlay(IceGlyph.deep.stroke(colors.line.opacity(0.55), lineWidth: 0.5))
                 .scaleEffect(1 + 0.05 * drift, anchor: .topLeading)
-            IceGlyph(d: IceGlyph.facet)
+            IceGlyph.facet
                 .fill(colors.fill)
-                .overlay(IceGlyph(d: IceGlyph.facet).stroke(colors.line, lineWidth: 0.6))
+                .overlay(IceGlyph.facet.stroke(colors.line, lineWidth: 0.6))
                 .scaleEffect(1 + 0.03 * drift, anchor: .topLeading)
-            IceGlyph(d: IceGlyph.inner)
+            IceGlyph.inner
                 .fill(
                     LinearGradient(
                         colors: [colors.inner, colors.fill],
@@ -2154,21 +2320,21 @@ private struct IceCrystalView: View {
                         endPoint: .bottomTrailing
                     )
                 )
-                .overlay(IceGlyph(d: IceGlyph.inner).stroke(colors.bright.opacity(0.8), lineWidth: 0.5))
-            IceGlyph(d: IceGlyph.vein)
+                .overlay(IceGlyph.inner.stroke(colors.bright.opacity(0.8), lineWidth: 0.5))
+            IceGlyph.vein
                 .trim(from: 0, to: vein)
                 .stroke(colors.line, style: StrokeStyle(lineWidth: 0.7, lineCap: .round))
-            IceGlyph(d: IceGlyph.shardA)
+            IceGlyph.shardA
                 .fill(colors.inner)
-                .overlay(IceGlyph(d: IceGlyph.shardA).stroke(colors.line, lineWidth: 0.4))
+                .overlay(IceGlyph.shardA.stroke(colors.line, lineWidth: 0.4))
                 .offset(x: 9 * drift, y: 13 * drift)
                 .opacity(Double(1 - drift))
-            IceGlyph(d: IceGlyph.shardB)
+            IceGlyph.shardB
                 .fill(colors.inner)
-                .overlay(IceGlyph(d: IceGlyph.shardB).stroke(colors.line, lineWidth: 0.4))
+                .overlay(IceGlyph.shardB.stroke(colors.line, lineWidth: 0.4))
                 .offset(x: 14 * drift, y: 8 * drift)
                 .opacity(Double(1 - drift))
-            IceGlyph(d: IceGlyph.glint)
+            IceGlyph.glint
                 .fill(colors.bright)
                 .opacity(0.72 * Double(vein))
         }
@@ -2216,12 +2382,12 @@ struct QuickIceOverlayView: View {
                         .opacity(Double(1 - pulse))
                         .animation(.easeOut(duration: active ? 1.12 : 0.76), value: pulse)
                 }
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(colors.glow, lineWidth: 7)
                     .blur(radius: 6)
                     .opacity(Double(grown))
                     .animation(ease(1.42), value: grown)
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(colors.line, lineWidth: 1.5)
                     .opacity(Double(grown))
                     .animation(ease(1.42), value: grown)
@@ -2524,12 +2690,13 @@ struct QuickPanelRootView: View {
                 QuickQuotaDetailOverlayView(store: store, provider: provider, palette: palette)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(palette.lineStrong, lineWidth: 1)
         )
         .environment(\.colorScheme, palette.isDark ? .dark : .light)
+        .environment(\.quickPanelVisible, store.isVisible)
     }
 
     private func emptyCard(title: String, buttonTitle: String, action: @escaping () -> Void) -> some View {
@@ -2545,6 +2712,7 @@ struct QuickPanelRootView: View {
                     .padding(.vertical, 5)
                     .background(Capsule().fill(palette.accentSoft))
                     .overlay(Capsule().strokeBorder(palette.accent.opacity(0.32), lineWidth: 1))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -2586,8 +2754,7 @@ struct QuickPanelRootView: View {
                                 id: provider.id,
                                 initialIds: ids,
                                 expectedRevision: gateway.revision,
-                                currentIds: ids,
-                                offsetY: translationY
+                                currentIds: ids
                             )
                         }
                         var targetIdx = startIdx
@@ -2604,8 +2771,9 @@ struct QuickPanelRootView: View {
                         var reordered = ids
                         let item = reordered.remove(at: startIdx)
                         reordered.insert(item, at: targetIdx)
-                        store.activeDrag?.currentIds = reordered
-                        store.activeDrag?.offsetY = translationY
+                        if store.activeDrag?.currentIds != reordered {
+                            store.activeDrag?.currentIds = reordered
+                        }
                     },
                     onDragEnded: {
                         guard let drag = store.activeDrag else { return }
@@ -2665,6 +2833,7 @@ final class QuickPanelController: NSObject {
     private var globalMouseMonitor: Any?
     private var localKeyMonitor: Any?
     private var resignObserver: NSObjectProtocol?
+    private var menuTrackingDepth: Int = 0
 
     private override init() {
         super.init()
@@ -2684,6 +2853,27 @@ final class QuickPanelController: NSObject {
 
     var isVisible: Bool {
         panel?.isVisible ?? false
+    }
+
+    func beginMenuTracking() {
+        menuTrackingDepth += 1
+    }
+
+    func endMenuTracking() {
+        menuTrackingDepth = max(0, menuTrackingDepth - 1)
+        if menuTrackingDepth == 0, let p = panel, p.isVisible {
+            p.makeKey()
+        }
+    }
+
+    private var isTrackingPopupOrChild: Bool {
+        if menuTrackingDepth > 0 { return true }
+        if RunLoop.current.currentMode == .eventTracking { return true }
+        if let p = panel {
+            if !(p.childWindows ?? []).isEmpty { return true }
+            if NSApp.keyWindow?.parent === p { return true }
+        }
+        return false
     }
 
     func updateJson(_ jsonPtr: UnsafePointer<CChar>?) {
@@ -2713,6 +2903,7 @@ final class QuickPanelController: NSObject {
         let p = ensurePanel()
         applyPanelAppearance(store.model.appearanceMode)
         positionPanel(p)
+        store.isVisible = true
         installMonitors()
         p.orderFrontRegardless()
         p.makeKey()
@@ -2720,6 +2911,8 @@ final class QuickPanelController: NSObject {
 
     func hide(notifyRust: Bool) {
         removeMonitors()
+        menuTrackingDepth = 0
+        store.isVisible = false
         store.resetTransient()
         panel?.orderOut(nil)
         if notifyRust {
@@ -2825,7 +3018,7 @@ final class QuickPanelController: NSObject {
 
     private func handleDidResignKey() {
         guard let p = panel, p.isVisible, !store.model.pinned else { return }
-        if NSApp.keyWindow?.parent === p { return }
+        if isTrackingPopupOrChild { return }
         if isMouseInsideTrayButton() { return }
         hide(notifyRust: true)
     }
@@ -2839,8 +3032,11 @@ final class QuickPanelController: NSObject {
                   let p = self.panel,
                   p.isVisible,
                   !self.store.model.pinned else { return }
+            if self.isTrackingPopupOrChild { return }
             let mouse = NSEvent.mouseLocation
-            if p.frame.contains(mouse) || self.isMouseInsideTrayButton() {
+            if p.frame.contains(mouse)
+                || (p.childWindows ?? []).contains(where: { $0.isVisible && $0.frame.contains(mouse) })
+                || self.isMouseInsideTrayButton() {
                 return
             }
             self.hide(notifyRust: true)

@@ -244,6 +244,142 @@ fn assert_only_fixture_files_remain(directory: &Path, expected: &[&str]) {
     assert_eq!(names, expected, "unexpected temporary files remain");
 }
 
+#[cfg(unix)]
+#[test]
+fn root_managed_user_path_rejects_ancestor_symlinks_to_root_owned_directories() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let alice = temp.path().join("alice");
+    fs::create_dir_all(&alice).unwrap();
+    // Point inside a real root-owned directory (`/usr/lib` or `/etc`) so a
+    // bottom-up lstat on the existing subdirectory would see uid == 0 and
+    // is_symlink() == false if intermediate components were not walked top-down.
+    let root_dir = if Path::new("/usr/lib").is_dir() {
+        Path::new("/usr")
+    } else {
+        Path::new("/")
+    };
+    let sub = if root_dir == Path::new("/usr") {
+        "lib"
+    } else {
+        "tmp"
+    };
+    let link = alice.join(".codex");
+    symlink(root_dir, &link).unwrap();
+    let escaped = link.join(sub).join("config.toml");
+
+    // Inject non-root UID 1000 for `alice` (and chown on real euid == 0) so the
+    // boundary holds whether `cargo test` runs unprivileged or as root.
+    with_simulated_euid(0, &[(&alice, 1000, 1000)], || {
+        let err = resolve_user_path_for_euid(&escaped, 0).unwrap_err();
+        assert_eq!(err.code, code::SYMLINK);
+        assert_eq!(
+            read_user_optional(&escaped).unwrap_err().code,
+            code::SYMLINK
+        );
+        assert_eq!(
+            atomic_write_user(&escaped, b"blocked", None)
+                .unwrap_err()
+                .code,
+            code::SYMLINK
+        );
+
+        // Direct regular directory beneath the user tree resolves cleanly under euid == 0,
+        // creates missing subdirectories via mkdirat + fchownat, and writes/reads via parent fd.
+        let clean = alice.join(".claude").join("nested").join("settings.json");
+        assert_eq!(resolve_user_path_for_euid(&clean, 0).unwrap(), clean);
+        assert!(read_user_optional(&clean).unwrap().is_none());
+
+        atomic_write_user(&clean, b"{\"ok\":true}", None).unwrap();
+        assert_eq!(
+            read_user_optional(&clean).unwrap().as_deref(),
+            Some(&b"{\"ok\":true}"[..])
+        );
+        assert_eq!(
+            fs::metadata(&clean).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(alice.join(".claude"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            atomic_write_user(&clean, b"stale", Some("wrong-rev"))
+                .unwrap_err()
+                .code,
+            code::CONFLICT
+        );
+        atomic_write_user(&clean, b"{\"ok\":false}", Some(&digest(b"{\"ok\":true}"))).unwrap();
+        assert_eq!(
+            read_user_optional(&clean).unwrap().as_deref(),
+            Some(&b"{\"ok\":false}"[..])
+        );
+
+        // Leaf symlink inside the managed non-root tree is rejected.
+        let leaf_link = alice.join(".claude").join("linked.json");
+        symlink(&clean, &leaf_link).unwrap();
+        assert_eq!(
+            read_user_optional(&leaf_link).unwrap_err().code,
+            code::SYMLINK
+        );
+        assert_eq!(
+            atomic_write_user(&leaf_link, b"nope", None)
+                .unwrap_err()
+                .code,
+            code::SYMLINK
+        );
+
+        // A file inside the managed non-root tree whose owner does not match `alice` (uid 0 vs 1000)
+        // is rejected on both read and write.
+        let foreign = alice.join("foreign.json");
+        fs::write(&foreign, b"foreign").unwrap();
+        assert_eq!(
+            read_user_optional(&foreign).unwrap_err().code,
+            code::PERMISSIONS
+        );
+        assert_eq!(
+            atomic_write_user(&foreign, b"overwrite", None)
+                .unwrap_err()
+                .code,
+            code::PERMISSIONS
+        );
+        assert_eq!(
+            remove_user_file(&foreign).unwrap_err().code,
+            code::PERMISSIONS
+        );
+        assert_eq!(
+            remove_user_file(&leaf_link).unwrap_err().code,
+            code::SYMLINK
+        );
+        // A non-directory hardlink placed at an intermediate component in a managed user tree
+        // is rejected without chowning the target inode.
+        let root_victim = temp.path().join("root-victim.txt");
+        fs::write(&root_victim, b"secret").unwrap();
+        let hardlinked_dir = alice.join("hardlinked-dir");
+        fs::hard_link(&root_victim, &hardlinked_dir).unwrap();
+        assert!(
+            atomic_write_user(&hardlinked_dir.join("settings.json"), b"nope", None).is_err(),
+            "non-directory hardlink at intermediate component must be rejected"
+        );
+        assert_eq!(
+            read_user_optional(&alice.join("still-foreign-check.txt"))
+                .unwrap()
+                .as_deref(),
+            None
+        );
+
+        remove_user_file(&leaf_link).unwrap_err();
+        std::fs::remove_file(&leaf_link).unwrap();
+        remove_user_file(&clean).unwrap();
+        assert!(!clean.exists());
+    });
+}
+
 #[cfg(windows)]
 #[test]
 fn atomic_write_fails_when_target_is_open_without_windows_sharing() {

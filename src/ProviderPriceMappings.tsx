@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import { command } from "./bridge";
 import { Drawer } from "./Drawer";
-import { errorOf, type ClientId } from "./types";
+import { readGatewayDirectory } from "./gateway-directory";
+import { currentInstance, useInstance } from "./instance";
+import { errorOf } from "./types";
 import type {
   PricingConfig,
   PricingView,
   ProviderPriceMapping,
 } from "./usage-types";
 import { confirmAction } from "./confirmation";
+import "./styles/gateway.css";
 export default function ProviderPriceMappings({
   view,
   busy,
@@ -27,33 +29,32 @@ export default function ProviderPriceMappings({
   const baseline = useRef(view.revision);
   const [retry, setRetry] = useState(false),
     [error, setError] = useState("");
+  const { key: instanceKey } = useInstance();
   const [providers, setProviders] = useState<
     Record<ProviderPriceMapping["client"], { id: string; name: string }[]>
   >({ codex: [], claude: [], antigravity: [], grok: [], dsh: [] });
   useEffect(() => {
     let disposed = false;
-    void Promise.all(
-      (["codex", "claude", "agy", "grok", "dsh"] as const).map(
-        async (clientId) => {
-          const state = await command("get_gateway", { clientId });
-          return [
-            clientId === "agy" ? "antigravity" : clientId,
-            state.providers.map(({ id, name }) => ({ id, name })),
-          ] as const;
-        },
-      ),
-    )
-      .then((values) => {
-        if (!disposed)
-          setProviders(Object.fromEntries(values) as typeof providers);
+    const instance = currentInstance();
+    void readGatewayDirectory()
+      .then((items) => {
+        if (disposed || currentInstance() !== instance) return;
+        const mapped = Object.fromEntries(
+          items.map((item) => [
+            item.clientId === "agy" ? "antigravity" : item.clientId,
+            item.providers.map(({ id, name }) => ({ id, name })),
+          ]),
+        );
+        setProviders((prev) => ({ ...prev, ...mapped }));
       })
       .catch((e) => {
-        if (!disposed) setError(errorOf(e).message);
+        if (!disposed && currentInstance() === instance)
+          setError(errorOf(e).message);
       });
     return () => {
       disposed = true;
     };
-  }, []);
+  }, [instanceKey]);
   const change = (index: number, patch: Partial<ProviderPriceMapping>) =>
     setDraft(
       draft.map((rule, i) => (i === index ? { ...rule, ...patch } : rule)),

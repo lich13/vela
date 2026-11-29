@@ -386,10 +386,13 @@ async fn disconnected_persistence_sender_rejects_pending_receipt_as_save_failed(
     let generation = completion.begin_save();
     let (persist, receiver) = std::sync::mpsc::sync_channel(1);
     drop(receiver);
-    let registry = Arc::new(Registry {
+    let persist_cell = std::sync::OnceLock::new();
+    let _ = persist_cell.set(Some(persist));
+    let registry = Arc::new_cyclic(|weak| Registry {
         path: dir.path().join("owners.json"),
         state: Mutex::new(State::default()),
-        persist,
+        persist: persist_cell,
+        weak: weak.clone().into(),
         notifications: Mutex::new(None),
         names: Mutex::new(std::collections::HashMap::new()),
     });

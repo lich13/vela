@@ -405,7 +405,7 @@ async fn codex_model_catalog_switch_follows_the_gateway_into_and_out_of_config()
     let file = t.path().join("vela-models.json");
     let named = || {
         let text = std::fs::read_to_string(&config).unwrap();
-        toml::from_str::<toml::Value>(&text)
+        text.parse::<toml_edit::DocumentMut>()
             .unwrap()
             .get("model_catalog_json")
             .and_then(|v| v.as_str().map(str::to_owned))

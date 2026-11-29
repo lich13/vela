@@ -18,17 +18,23 @@ use tokio::{
 pub struct Tcp {
     read: Arc<tokio::net::tcp::OwnedReadHalf>,
     write: tokio::net::tcp::OwnedWriteHalf,
+    drained: Arc<tokio::sync::Notify>,
 }
 pub fn observed_tcp(
     socket: tokio::net::TcpStream,
     activity: Arc<Activity>,
 ) -> (Tcp, impl std::future::Future<Output = std::io::Error>) {
+    const MIN_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
+    const MAX_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
     let (read, write) = socket.into_split();
     let read = Arc::new(read);
+    let drained = Arc::new(tokio::sync::Notify::new());
     let monitor = read.clone();
+    let monitor_drained = drained.clone();
     let failed = async move {
         let socket = monitor.as_ref().as_ref();
         let mut byte = [0];
+        let mut delay = MIN_DELAY;
         loop {
             // The async readiness waiter is independent of Hyper's poll_read
             // waker. Peeking never removes data that Hyper still needs to read.
@@ -42,11 +48,22 @@ pub fn observed_tcp(
                 Ok(None) => {}
             }
             // Buffered data and FIN remain readable until Hyper consumes them
-            // or the connection ends. Neither establishes response cancellation.
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            // or the connection ends. Wake immediately when `poll_read` drains
+            // bytes, and back off when unread bytes or FIN sit idle.
+            tokio::select! {
+                _ = monitor_drained.notified() => delay = MIN_DELAY,
+                _ = tokio::time::sleep(delay) => delay = (delay * 2).min(MAX_DELAY),
+            }
         }
     };
-    (Tcp { read, write }, failed)
+    (
+        Tcp {
+            read,
+            write,
+            drained,
+        },
+        failed,
+    )
 }
 impl AsyncRead for Tcp {
     fn poll_read(
@@ -63,6 +80,9 @@ impl AsyncRead for Tcp {
             match socket.try_read(buf.initialize_unfilled()) {
                 Ok(size) => {
                     buf.advance(size);
+                    if size > 0 {
+                        self.drained.notify_one();
+                    }
                     return Poll::Ready(Ok(()));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}

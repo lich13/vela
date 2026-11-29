@@ -876,3 +876,30 @@ fn model_list_references_keep_fixed_and_seed_priority_without_changing_quotes() 
         .reference("fixture-ambiguous", Some("maker-b/fixture-ambiguous"))
         .is_none());
 }
+
+#[tokio::test]
+async fn pre_enabled_config_wake_notified_catches_notify_waiters_before_await() {
+    let dir = tempfile::tempdir().unwrap();
+    let prices = Pricing::new(dir.path()).unwrap();
+    let initial = prices.view();
+    let mut disabled = initial.config.clone();
+    disabled.auto_update = false;
+    let saved = prices.configure(disabled, &initial.revision).unwrap();
+
+    // Mirror `Runtime::keep_usage`: enable `notified` BEFORE reading `auto_update_enabled`.
+    let wake = prices.config_wake();
+    let notified = wake.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    assert!(!prices.auto_update_enabled());
+
+    // Concurrent `configure` fires `notify_waiters()` BEFORE `notified.await` is polled.
+    let mut enabled = saved.config;
+    enabled.auto_update = true;
+    prices.configure(enabled, &saved.revision).unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_millis(200), notified)
+        .await
+        .expect("enabled Notified must not miss notify_waiters()");
+    assert!(prices.auto_update_enabled());
+}

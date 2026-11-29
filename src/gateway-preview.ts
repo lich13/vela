@@ -302,6 +302,23 @@ const modelIndex = {
   error: null,
 };
 export function gatewayPreview(name: string, args: Record<string, unknown>) {
+  if (name === "get_gateway_directory") {
+    return Object.fromEntries(
+      [
+        gatewayDemo,
+        claudeGatewayDemo,
+        agyGatewayDemo,
+        grokGatewayDemo,
+        dshGatewayDemo,
+      ].map((gw) => [
+        gw.clientId,
+        {
+          providers: gw.providers.map(({ id, name }) => ({ id, name })),
+          entryKeys: structuredClone(gw.entryKeys ?? []),
+        },
+      ]),
+    );
+  }
   const s =
     args.clientId === "dsh"
       ? dshGatewayDemo

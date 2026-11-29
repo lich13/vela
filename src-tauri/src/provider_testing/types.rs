@@ -269,6 +269,7 @@ pub struct LastModels {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SavedBank {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
     pub version: Option<Value>,
     pub checked_at: Option<i64>,

@@ -2,17 +2,10 @@ import { flushTestPrompt } from "./provider-test-prompt";
 import { useCallback, useState } from "react";
 import type { ClientId, ConfigClientId } from "./types";
 import { confirmAction } from "./confirmation";
+import { clientName } from "./usage-types";
 
+export { clientName };
 export const clients: ClientId[] = ["codex", "claude", "agy", "grok", "dsh"];
-export const clientName = (client: ConfigClientId) =>
-  ({
-    codex: "Codex",
-    claude: "Claude Code",
-    agy: "Antigravity",
-    grok: "Grok Build",
-    dsh: "DSH",
-    antigravity: "Antigravity",
-  })[client];
 export const quickClientName = (client: ConfigClientId) =>
   ({
     codex: "Codex",

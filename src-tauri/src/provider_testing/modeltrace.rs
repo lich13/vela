@@ -15,6 +15,32 @@ pub static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[+-]?\d+").u
 static FENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\A```(?:text|txt|json|csv)?[ \t]*\r?\n([\s\S]*?)\r?\n?```\z").unwrap()
 });
+pub struct ModelMeta {
+    pub id: String,
+    pub display_name: String,
+}
+
+struct FeatureArtifact {
+    feature_mean: Vec<f64>,
+    feature_scale: Vec<f64>,
+    nuisance_basis: Vec<Vec<f64>>,
+    centroids: Vec<Vec<f64>>,
+}
+
+struct OrderedArtifact {
+    weight: f64,
+    feature: FeatureArtifact,
+    environment_centroids: Vec<Vec<Vec<f64>>>,
+}
+
+pub struct Bank {
+    pub models: Vec<ModelMeta>,
+    hellinger: FeatureArtifact,
+    ordered: OrderedArtifact,
+    betas: [f64; 3],
+    pub version: Value,
+}
+
 pub fn manifest() -> Value {
     serde_json::from_str(include_str!("../../resources/modeltrace/manifest.json"))
         .expect("bundled manifest")
@@ -25,6 +51,58 @@ pub fn bundled() -> Result<(Value, Value)> {
     let data: Value = serde_json::from_str(raw).map_err(|_| failure("内置指纹库数据无效"))?;
     let version = json!({"revision":manifest["revision"],"sha256":manifest["files"]["bank"]["sha256"],"built_at":data["built_at"],"analyzer_version":manifest["analyzerVersion"]});
     Ok((data, version))
+}
+pub fn bundled_bank() -> Result<Bank> {
+    let (data, version) = bundled()?;
+    Bank::from_value(&data, version)
+}
+
+impl Bank {
+    pub fn from_value(data: &Value, version: Value) -> Result<Self> {
+        super::bank::validate(data)?;
+        let invalid = || failure("指纹库数据无效");
+        let models = data["models"]
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .map(|m| {
+                Ok(ModelMeta {
+                    id: m["id"].as_str().ok_or_else(invalid)?.to_owned(),
+                    display_name: m["display_name"].as_str().ok_or_else(invalid)?.to_owned(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let parse_feature = |artifact: &Value| FeatureArtifact {
+            feature_mean: vector(&artifact["feature_mean"]),
+            feature_scale: vector(&artifact["feature_scale"]),
+            nuisance_basis: matrix(&artifact["nuisance_basis"]),
+            centroids: matrix(&artifact["centroids"]),
+        };
+        let ordered_raw = &data["robust"]["ordered_blocks"];
+        let ordered = OrderedArtifact {
+            weight: ordered_raw["weight"].as_f64().unwrap_or(0.0),
+            feature: parse_feature(ordered_raw),
+            environment_centroids: ordered_raw["environment_centroids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(matrix)
+                .collect(),
+        };
+        let mut betas = [0.0; 3];
+        for (idx, key) in ["1", "2", "3"].into_iter().enumerate() {
+            betas[idx] = data["calibration"][key]["beta"]
+                .as_f64()
+                .ok_or_else(invalid)?;
+        }
+        Ok(Self {
+            models,
+            hellinger: parse_feature(&data["robust"]["hellinger"]),
+            ordered,
+            betas,
+            version,
+        })
+    }
 }
 fn choose(n: usize) -> usize {
     let range = usize::MAX - usize::MAX % n;
@@ -147,6 +225,9 @@ fn vector(value: &Value) -> Vec<f64> {
         .map(|v| v.as_f64().unwrap_or(0.0))
         .collect()
 }
+fn matrix(value: &Value) -> Vec<Vec<f64>> {
+    value.as_array().into_iter().flatten().map(vector).collect()
+}
 fn mean(v: &[f64]) -> f64 {
     v.iter().sum::<f64>() / v.len().max(1) as f64
 }
@@ -163,10 +244,9 @@ fn normalized(v: Vec<f64>) -> Vec<f64> {
     let scale = dot(&v, &v).sqrt().max(1e-12);
     v.into_iter().map(|x| x / scale).collect()
 }
-fn subtract_basis(mut v: Vec<f64>, basis: &Value) -> Vec<f64> {
-    for row in basis.as_array().into_iter().flatten() {
-        let row = vector(row);
-        let projection = dot(&v, &row);
+fn subtract_basis(mut v: Vec<f64>, basis: &[Vec<f64>]) -> Vec<f64> {
+    for row in basis {
+        let projection = dot(&v, row);
         v = v
             .into_iter()
             .zip(row)
@@ -175,23 +255,17 @@ fn subtract_basis(mut v: Vec<f64>, basis: &Value) -> Vec<f64> {
     }
     v
 }
-fn scaled(feature: &[f64], artifact: &Value) -> Vec<f64> {
-    let center = vector(&artifact["feature_mean"]);
-    let scale = vector(&artifact["feature_scale"]);
+fn scaled(feature: &[f64], artifact: &FeatureArtifact) -> Vec<f64> {
     feature
         .iter()
         .enumerate()
-        .map(|(i, x)| (x - center[i]) / scale[i])
+        .map(|(i, x)| (x - artifact.feature_mean[i]) / artifact.feature_scale[i])
         .collect()
 }
-fn similarities(unit: &[f64], rows: &Value) -> Vec<f64> {
-    rows.as_array()
-        .into_iter()
-        .flatten()
-        .map(|row| dot(unit, &vector(row)))
-        .collect()
+fn similarities(unit: &[f64], rows: &[Vec<f64>]) -> Vec<f64> {
+    rows.iter().map(|row| dot(unit, row)).collect()
 }
-pub fn scores(numbers: &[usize], data: &Value) -> Vec<f64> {
+pub fn scores_bank(numbers: &[usize], bank: &Bank) -> Vec<f64> {
     let mut marginal = vec![0f64; 355];
     for n in numbers {
         marginal[n - 1] += 1.0;
@@ -201,14 +275,12 @@ pub fn scores(numbers: &[usize], data: &Value) -> Vec<f64> {
         .iter()
         .map(|n| ((n + 0.5) / total).sqrt())
         .collect::<Vec<_>>();
-    let artifact = &data["robust"]["hellinger"];
     let unit = normalized(subtract_basis(
-        scaled(&feature, artifact),
-        &artifact["nuisance_basis"],
+        scaled(&feature, &bank.hellinger),
+        &bank.hellinger.nuisance_basis,
     ));
-    let marginal = standardize(similarities(&unit, &artifact["centroids"]));
-    let artifact = &data["robust"]["ordered_blocks"];
-    let weight = artifact["weight"].as_f64().unwrap_or(0.0);
+    let marginal = standardize(similarities(&unit, &bank.hellinger.centroids));
+    let weight = bank.ordered.weight;
     let mut feature = vec![];
     let mut start = 0;
     for i in 0..4 {
@@ -227,12 +299,12 @@ pub fn scores(numbers: &[usize], data: &Value) -> Vec<f64> {
     }
     let total = bins.iter().sum::<f64>();
     feature.extend(bins.into_iter().map(|x| (x / total).sqrt()));
-    let standardized = scaled(&feature, artifact);
+    let standardized = scaled(&feature, &bank.ordered.feature);
     let unit = normalized(standardized.clone());
-    let environment = artifact["environment_centroids"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let environment = bank
+        .ordered
+        .environment_centroids
+        .iter()
         .map(|rows| similarities(&unit, rows))
         .collect::<Vec<_>>();
     let template = standardize(
@@ -245,8 +317,11 @@ pub fn scores(numbers: &[usize], data: &Value) -> Vec<f64> {
             })
             .collect(),
     );
-    let projected = normalized(subtract_basis(standardized, &artifact["nuisance_basis"]));
-    let nuisance = standardize(similarities(&projected, &artifact["centroids"]));
+    let projected = normalized(subtract_basis(
+        standardized,
+        &bank.ordered.feature.nuisance_basis,
+    ));
+    let nuisance = standardize(similarities(&projected, &bank.ordered.feature.centroids));
     let ordered = standardize(
         template
             .into_iter()
@@ -260,11 +335,15 @@ pub fn scores(numbers: &[usize], data: &Value) -> Vec<f64> {
         .map(|(x, y)| (1.0 - weight) * x + weight * y)
         .collect()
 }
-pub fn analyze(outputs: &[String], snapshot: &(Value, Value)) -> Result<Value> {
+#[cfg(test)]
+pub fn scores(numbers: &[usize], data: &Value) -> Vec<f64> {
+    let bank = Bank::from_value(data, Value::Null).expect("valid scoring fixture");
+    scores_bank(numbers, &bank)
+}
+pub fn analyze_bank(outputs: &[String], bank: &Bank) -> Result<Value> {
     if outputs.len() > 3 {
         return Err(failure("最多分析三组样本"));
     }
-    let (data, version) = snapshot;
     let valid = outputs
         .iter()
         .map(|text| validate(text))
@@ -273,27 +352,21 @@ pub fn analyze(outputs: &[String], snapshot: &(Value, Value)) -> Result<Value> {
     if valid.is_empty() {
         return Ok(Value::Null);
     }
-    // Snapshots are normally validated when installed, but analysis must also
-    // reject malformed dimensions and finite inputs that overflow arithmetic.
-    super::bank::validate(data)?;
     let invalid = || failure("指纹库数据无效");
-    let models = data["models"].as_array().ok_or_else(invalid)?;
     let rows = valid
         .iter()
-        .map(|nums| scores(nums, data))
+        .map(|nums| scores_bank(nums, bank))
         .collect::<Vec<_>>();
     if rows
         .iter()
-        .any(|row| row.len() != models.len() || row.iter().any(|v| !v.is_finite()))
+        .any(|row| row.len() != bank.models.len() || row.iter().any(|v| !v.is_finite()))
     {
         return Err(invalid());
     }
     let combined = (0..rows[0].len())
         .map(|i| mean(&rows.iter().map(|row| row[i]).collect::<Vec<_>>()))
         .collect::<Vec<_>>();
-    let beta = data["calibration"][valid.len().to_string()]["beta"]
-        .as_f64()
-        .ok_or_else(invalid)?;
+    let beta = bank.betas[valid.len() - 1];
     let logits = combined.iter().map(|x| x * beta).collect::<Vec<_>>();
     if logits.iter().any(|v| !v.is_finite()) {
         return Err(invalid());
@@ -304,16 +377,46 @@ pub fn analyze(outputs: &[String], snapshot: &(Value, Value)) -> Result<Value> {
     if !total.is_finite() || total <= 0.0 {
         return Err(invalid());
     }
-    let mut ranked = models.iter().enumerate().map(|(i, model)| {
-        let probability = weights[i] / total;
-        (probability, json!({"model":model["id"],"display_name":model["display_name"],"probability":probability,"score":combined[i]}))
-    }).collect::<Vec<_>>();
+    let mut ranked = bank
+        .models
+        .iter()
+        .enumerate()
+        .map(|(i, model)| {
+            let probability = weights[i] / total;
+            (
+                probability,
+                json!({
+                    "model": model.id,
+                    "display_name": model.display_name,
+                    "probability": probability,
+                    "score": combined[i],
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
     let results = ranked
         .into_iter()
         .map(|(_, value)| value)
         .collect::<Vec<_>>();
-    Ok(
-        json!({"prediction":results[0]["model"],"prediction_name":results[0]["display_name"],"probability":results[0]["probability"],"used_outputs":valid.len(),"results":results,"bank_version":version}),
-    )
+    Ok(json!({
+        "prediction": results[0]["model"],
+        "prediction_name": results[0]["display_name"],
+        "probability": results[0]["probability"],
+        "used_outputs": valid.len(),
+        "results": results,
+        "bank_version": bank.version,
+    }))
+}
+#[cfg(test)]
+pub fn analyze(outputs: &[String], snapshot: &(Value, Value)) -> Result<Value> {
+    if outputs.len() > 3 {
+        return Err(failure("最多分析三组样本"));
+    }
+    let valid_any = outputs.iter().any(|text| validate(text).len() >= 80);
+    if !valid_any {
+        return Ok(Value::Null);
+    }
+    let bank = Bank::from_value(&snapshot.0, snapshot.1.clone())?;
+    analyze_bank(outputs, &bank)
 }

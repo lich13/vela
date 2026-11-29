@@ -18,7 +18,7 @@ pub async fn switch_claude_profile(
     if r.sign_ins().claude {
         return Err(fail("请先完成或取消 Claude 登录"));
     }
-    if login::running_sessions()? {
+    if login::running_sessions(&home)? {
         return Err(AppError::new(
             code::CLAUDE_RUNNING,
             "请先退出正在运行的 Claude Code 会话",
@@ -67,13 +67,13 @@ pub async fn switch_claude_profile(
 }
 pub async fn recover_claude_profile(r: &Runtime) -> Result<View> {
     let _guard = r.official_tx.lock().await;
-    if login::running_sessions()? {
+    let home = r.home(ClientId::Claude)?;
+    if login::running_sessions(&home)? {
         return Err(AppError::new(
             code::CLAUDE_RUNNING,
             "请先退出正在运行的 Claude Code 会话",
         ));
     }
-    let home = r.home(ClientId::Claude)?;
     recover(&r.data, &home, &r.user_home)?;
     let result = view(&r.data, &home, &r.user_home)?;
     r.emit(Event::ClaudeProfile(&result));
@@ -125,7 +125,7 @@ mod desktop {
         ) {
             return Err(fail("Claude 登录正在进行"));
         }
-        if login::running_sessions()? {
+        if login::running_sessions(&home)? {
             return Err(AppError::new(
                 code::CLAUDE_RUNNING,
                 "请先退出正在运行的 Claude Code 会话",

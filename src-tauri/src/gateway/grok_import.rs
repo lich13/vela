@@ -380,7 +380,8 @@ impl Transaction {
                 let written = storage::revision(Some(change.after.as_bytes()));
                 restored &= match &change.before {
                     Some(before) => write(path, before.as_bytes(), &written).is_ok(),
-                    None => std::fs::remove_file(path).is_ok(),
+                    None if *path == store_path => std::fs::remove_file(path).is_ok(),
+                    None => storage::remove_user_file(path).is_ok(),
                 };
             }
             return Err(if restored {
@@ -551,7 +552,7 @@ impl Gateway {
             || super::grok_layers::environment_snapshot(&|name| std::env::var(name).ok())
                 != p.overlays
             || (p.environment.is_some()
-                && storage::read_optional(&home.join(ENV_FILE))?.as_deref()
+                && storage::read_user_optional(&home.join(ENV_FILE))?.as_deref()
                     != p.environment.as_deref().map(str::as_bytes))
         {
             return Err(AppError::new(
@@ -658,7 +659,7 @@ impl Gateway {
         self.replace_store(&mut s, next);
         s.revision = storage::digest(after.as_bytes());
         s.editable_mut().home = Some(home.to_owned());
-        self.0.admission.configure(&s.store.providers, false);
+        self.0.admission.configure_store(&s.store, false);
         *pending = None;
         drop(pending);
         drop(s);

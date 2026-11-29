@@ -514,7 +514,7 @@ impl Service {
                 .test_endpoint(&context.target.provider_id, Some(&context.target.base_url))?;
             let probe = next.map(|j| resource.tokenizer.raw.probes[j].id.clone());
             steps.push(json!({"probe":probe,"state":"requesting"}));
-            self.update(id, |job, _| {
+            self.progress_checked(id, |job, _| {
                 job.tokenizer_result = Some(json!({"status":"running","steps":steps}))
             })?;
             let mut body = target
@@ -542,7 +542,7 @@ impl Service {
                     |e| fingerprint::error_message(e.code).into(),
                 );
                 *steps.last_mut().unwrap() = json!({"probe":probe,"state":"failed","error":error});
-                self.update(id,|job,_|job.tokenizer_result=Some(json!({"status":"failed","steps":steps,"error":error,"verdict":posterior.as_ref().filter(|p:&&Posterior|p.answered>0).map(|p|resource.tokenizer.verdict(p,&target.model))})))?;
+                self.progress_checked(id,|job,_|job.tokenizer_result=Some(json!({"status":"failed","steps":steps,"error":error,"verdict":posterior.as_ref().filter(|p:&&Posterior|p.answered>0).map(|p|resource.tokenizer.verdict(p,&target.model))})))?;
                 return Ok(());
             };
             *steps.last_mut().unwrap() = json!({"probe":probe,"state":"done","tokens":tokens,"responseModel":result.ok().and_then(|r|r.1)});
@@ -585,7 +585,7 @@ impl Service {
             .filter(|r| r.probe.is_none())
             .map(|r| r.tokens)
             .collect();
-        self.update(id,|job,_|job.tokenizer_result=Some(json!({"status":"completed","steps":steps,"verdict":verdict,"baselineDrift":baseline.first()!=baseline.last()})))?;
+        self.progress_checked(id,|job,_|job.tokenizer_result=Some(json!({"status":"completed","steps":steps,"verdict":verdict,"baselineDrift":baseline.first()!=baseline.last()})))?;
         Ok(())
     }
 }

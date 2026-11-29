@@ -428,7 +428,12 @@ pub(super) async fn codex_catalog(
         return None;
     }
     let models = gateway.model_union(None).ok().filter(|m| !m.is_empty())?;
-    let upstream = codex_template(gateway, providers.first(), query, headers)
+    let live = gateway.routing_ids(None);
+    let template_id = providers
+        .iter()
+        .find(|id| live.contains(id))
+        .or_else(|| live.first());
+    let upstream = codex_template(gateway, template_id, query, headers)
         .await
         .ok()?;
     let body = codex_body(gateway, &models, &upstream);
@@ -519,6 +524,9 @@ async fn codex_template(
         return Ok(entries);
     }
     // Codex gives a catalog request five seconds; answer inside them.
+    if !gateway.routing_ids(None).iter().any(|id| id == &input.id) {
+        return Ok(Arc::default());
+    }
     let entries = tokio::time::timeout(
         Duration::from_secs(3),
         codex_upstream(&input, query, headers),

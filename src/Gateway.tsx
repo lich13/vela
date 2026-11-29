@@ -48,6 +48,7 @@ import {
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
+import "./styles/gateway.css";
 
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
 

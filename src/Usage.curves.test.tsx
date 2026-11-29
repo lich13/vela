@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
+import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageCurves, UsageFilter } from "./usage-types";
 
@@ -199,10 +200,10 @@ describe("provider curves", () => {
     expect(figures().getByText("3.00s").closest("dd")).toHaveTextContent(
       /^3\.00s$/,
     );
-    // Two buckets side by side are one stretch of line and the one an hour
-    // later another: no line is drawn across the time nothing ended in.
+    // Empty buckets in between are bridged by a single continuous straight-line
+    // path without fabricating 0% buckets.
     const total = container.querySelector('.curve-line[data-line="total"]');
-    expect(total?.getAttribute("d")?.match(/M/g)).toHaveLength(2);
+    expect(total?.getAttribute("d")?.match(/M/g)).toHaveLength(1);
   });
 
   it("shows another provider when the page names it", async () => {
@@ -883,5 +884,180 @@ describe("the curves tab of the usage page", () => {
     render(<Usage />);
     await user.click(await screen.findByRole("tab", { name: "曲线" }));
     expect(await screen.findByRole("note")).toHaveTextContent("网关记录已关闭");
+  });
+
+  it("clips continuous curves cleanly at the blind-zone boundary and softens low-sample mask stops to 0.56", () => {
+    // Bucket 0 ends after failuresSince (start + 0.8 * half < start + half),
+    // while its unclipped center (start + 0.5 * half -> x = 10.42) lies inside
+    // the blind zone (x = 16.67).
+    const curves = fixture({
+      failuresSince: start + Math.round(half * 0.8),
+    });
+    const { container } = panel(curves);
+    const blindDiv = container.querySelector<HTMLElement>(".curve-blind");
+    expect(blindDiv).not.toBeNull();
+    const blindWidthPct = Number.parseFloat(blindDiv!.style.width);
+    expect(blindWidthPct).toBeGreaterThan(1.5);
+    const blindEndSvgX = (blindWidthPct / 100) * 1000;
+
+    const total = container.querySelector('.curve-line[data-line="total"]');
+    const d = total?.getAttribute("d") ?? "";
+    expect(d.match(/M/g)).toHaveLength(1);
+    const firstX = Number(/^M([0-9.]+)\s/.exec(d)?.[1]);
+    expect(firstX).toBeGreaterThan(15);
+    expect(firstX).toBeCloseTo(blindEndSvgX, 1);
+
+    const lowSampleStops = [...container.querySelectorAll("stop")].filter(
+      (stop) =>
+        (stop.getAttribute("stop-opacity") ??
+          stop.getAttribute("stopOpacity")) === "0.56",
+    );
+    expect(lowSampleStops.length).toBeGreaterThan(0);
+
+    const sparkLine = container.querySelector(".curve-spark-line");
+    expect(sparkLine?.getAttribute("d")?.match(/M/g)).toHaveLength(1);
+  });
+
+  it("rasterizes non-blank continuous curve pixels across empty gaps and clips blind zones in dark and light themes", async () => {
+    const curves = fixture({
+      failuresSince: start + Math.round(half * 0.8),
+    });
+    curves.providers[0].buckets.push({
+      at: start + 6 * half,
+      ok: 6,
+      failures: { ...none, server: 2 },
+      firstToken: { samples: 6, p50: 1400, p90: 2400 },
+    });
+    const { container } = panel(curves);
+    const rateSvg = container.querySelector<SVGSVGElement>(
+      '.curve-plot[data-plot="rate"] svg.curve-ink',
+    );
+    const timeSvg = container.querySelector<SVGSVGElement>(
+      '.curve-plot[data-plot="time"] svg.curve-ink',
+    );
+    const sparkSvg = container.querySelector<SVGSVGElement>("svg.curve-spark");
+    expect(rateSvg).not.toBeNull();
+    expect(timeSvg).not.toBeNull();
+    expect(sparkSvg).not.toBeNull();
+
+    const styleFor = (theme: "dark" | "light") =>
+      theme === "dark"
+        ? `
+          .curve-grid { fill: none; stroke: none; }
+          .curve-band { fill-opacity: 0.5; }
+          .curve-band[data-kind="limited"] { fill: #f43f5e; }
+          .curve-band[data-kind="server"] { fill: #8b5cf6; }
+          .curve-band[data-kind="rejected"] { fill: #d97706; }
+          .curve-band[data-kind="broken"] { fill: #3b82f6; }
+          .curve-line { fill: none; stroke-width: 2.5; }
+          .curve-line[data-line="total"] { stroke: #f8fafc; }
+          .curve-line[data-line="p50"] { stroke: #38bdf8; }
+          .curve-line[data-line="p90"] { stroke: #38bdf8; stroke-opacity: 0.6; stroke-width: 1.5; }
+          .curve-reach { fill: #38bdf8; fill-opacity: 0.16; }
+          .curve-wash-from { stop-color: #38bdf8; stop-opacity: 0.16; }
+          .curve-wash-to { stop-color: #38bdf8; stop-opacity: 0; }
+          .curve-spark-area { fill: #f43f5e; fill-opacity: 0.22; }
+          .curve-spark-line { fill: none; stroke: #f43f5e; stroke-width: 1.5; }
+        `
+        : `
+          .curve-grid { fill: none; stroke: none; }
+          .curve-band { fill-opacity: 0.4; }
+          .curve-band[data-kind="limited"] { fill: #e11d48; }
+          .curve-band[data-kind="server"] { fill: #7c3aed; }
+          .curve-band[data-kind="rejected"] { fill: #d97706; }
+          .curve-band[data-kind="broken"] { fill: #2563eb; }
+          .curve-line { fill: none; stroke-width: 2.5; }
+          .curve-line[data-line="total"] { stroke: #0f172a; }
+          .curve-line[data-line="p50"] { stroke: #0284c7; }
+          .curve-line[data-line="p90"] { stroke: #0284c7; stroke-opacity: 0.6; stroke-width: 1.5; }
+          .curve-reach { fill: #0284c7; fill-opacity: 0.16; }
+          .curve-wash-from { stop-color: #0284c7; stop-opacity: 0.16; }
+          .curve-wash-to { stop-color: #0284c7; stop-opacity: 0; }
+          .curve-spark-area { fill: #e11d48; fill-opacity: 0.2; }
+          .curve-spark-line { fill: none; stroke: #e11d48; stroke-width: 1.5; }
+        `;
+
+    const rasterize = async (
+      svg: SVGSVGElement,
+      theme: "dark" | "light",
+      width: number,
+      height: number,
+    ) => {
+      const clone = svg.cloneNode(true) as SVGSVGElement;
+      clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      clone.setAttribute("width", String(width));
+      clone.setAttribute("height", String(height));
+      const style = svg.ownerDocument.createElementNS(
+        "http://www.w3.org/2000/svg",
+        "style",
+      );
+      style.textContent = styleFor(theme);
+      clone.insertBefore(style, clone.firstChild);
+      const bg = theme === "dark" ? "#0f172a" : "#f6f8fc";
+      return sharp(Buffer.from(clone.outerHTML))
+        .flatten({ background: bg })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+    };
+
+    const countColumnInk = (
+      data: Buffer,
+      width: number,
+      height: number,
+      colStart: number,
+      colEnd: number,
+      bg: [number, number, number],
+    ) => {
+      let count = 0;
+      for (let y = 0; y < height; y++) {
+        for (let x = colStart; x <= colEnd; x++) {
+          const idx = (y * width + x) * 4;
+          const dr = Math.abs(data[idx] - bg[0]);
+          const dg = Math.abs(data[idx + 1] - bg[1]);
+          const db = Math.abs(data[idx + 2] - bg[2]);
+          if (dr + dg + db > 18) count++;
+        }
+      }
+      return count;
+    };
+
+    const darkBg: [number, number, number] = [0x0f, 0x17, 0x2a];
+    const lightBg: [number, number, number] = [0xf6, 0xf8, 0xfc];
+
+    const darkRate = await rasterize(rateSvg!, "dark", 1000, 148);
+    const lightRate = await rasterize(rateSvg!, "light", 1000, 148);
+    expect(Buffer.compare(darkRate.data, lightRate.data)).not.toBe(0);
+
+    // Blind zone ends at ~16.67 in the 1000px viewBox; columns 0..13 must stay clear.
+    expect(countColumnInk(darkRate.data, 1000, 148, 0, 13, darkBg)).toBe(0);
+    expect(countColumnInk(lightRate.data, 1000, 148, 0, 13, lightBg)).toBe(0);
+
+    // Column 62 sits in the empty gap between bucket 1 (x=31.25) and bucket 2 (x=93.75).
+    expect(
+      countColumnInk(darkRate.data, 1000, 148, 60, 64, darkBg),
+    ).toBeGreaterThan(20);
+    expect(
+      countColumnInk(lightRate.data, 1000, 148, 60, 64, lightBg),
+    ).toBeGreaterThan(20);
+
+    const darkTime = await rasterize(timeSvg!, "dark", 1000, 124);
+    const lightTime = await rasterize(timeSvg!, "light", 1000, 124);
+    expect(
+      countColumnInk(darkTime.data, 1000, 124, 60, 64, darkBg),
+    ).toBeGreaterThan(10);
+    expect(
+      countColumnInk(lightTime.data, 1000, 124, 60, 64, lightBg),
+    ).toBeGreaterThan(10);
+
+    const darkSpark = await rasterize(sparkSvg!, "dark", 112, 32);
+    const lightSpark = await rasterize(sparkSvg!, "light", 112, 32);
+    // Trend indices 2..3 are null; x=14..18 bridges them continuously.
+    expect(
+      countColumnInk(darkSpark.data, 112, 32, 14, 18, darkBg),
+    ).toBeGreaterThan(5);
+    expect(
+      countColumnInk(lightSpark.data, 112, 32, 14, 18, lightBg),
+    ).toBeGreaterThan(5);
   });
 });

@@ -1,0 +1,826 @@
+@layer layout {
+/* Freeze status card & sleep/freeze crystallization surface */
+.quick-freeze {
+  position: relative;
+  flex: 0 0 auto;
+  padding: 11px 13px;
+  border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--freeze-color) 28%, var(--line));
+  background:
+    radial-gradient(
+      120% 130% at 0% 0%,
+      color-mix(in srgb, var(--freeze-color) 13%, transparent),
+      transparent 65%
+    ),
+    var(--surface);
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
+  transition:
+    border-color 0.28s ease,
+    background 0.28s ease,
+    box-shadow 0.28s ease;
+  --freeze-color: var(--error);
+}
+
+.quick-freeze-neutral {
+  --freeze-color: var(--muted);
+  border-color: var(--line);
+}
+
+.quick-freeze-ice {
+  --freeze-color: #0284c7;
+  border-color: rgba(56, 189, 248, 0.48);
+  background:
+    radial-gradient(
+      125% 135% at 0% 0%,
+      rgba(56, 189, 248, 0.2),
+      transparent 62%
+    ),
+    radial-gradient(
+      110% 120% at 100% 100%,
+      rgba(129, 140, 248, 0.14),
+      transparent 60%
+    ),
+    var(--surface);
+  box-shadow:
+    inset 0 1px 0 rgba(224, 242, 254, 0.24),
+    0 4px 18px rgba(14, 165, 233, 0.15),
+    var(--shadow-sm);
+}
+
+[data-theme="dark"] .quick-freeze-ice {
+  --freeze-color: #7dd3fc;
+  border-color: rgba(125, 211, 252, 0.44);
+  box-shadow:
+    inset 0 1px 0 rgba(224, 242, 254, 0.2),
+    0 6px 22px rgba(56, 189, 248, 0.16),
+    var(--shadow-sm);
+}
+
+.quick-freeze-yellow {
+  --freeze-color: var(--warning);
+}
+
+.quick-freeze-yellow .quick-freeze-light {
+  animation: freeze-drain-pulse 1.6s ease-in-out infinite;
+}
+
+.quick-freeze-green {
+  --freeze-color: var(--latency-good);
+}
+
+.freeze-effect-thaw ~ .quick-freeze-green {
+  animation: freeze-card-thaw 840ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.freeze-effect-thaw ~ .quick-freeze-green .quick-freeze-light {
+  animation: freeze-light-thaw 840ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.quick-freeze-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quick-freeze-main strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+  font-weight: 640;
+  line-height: 22px;
+  color: var(--freeze-color);
+}
+
+.quick-freeze-light {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 10px color-mix(in srgb, currentColor 60%, transparent);
+  flex: 0 0 auto;
+}
+
+.quick-freeze-main button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 98px;
+  height: 33px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.quick-freeze-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 9px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.quick-freeze-stages span {
+  display: inline-flex;
+  gap: 5px;
+  align-items: baseline;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+}
+
+.quick-freeze-stages b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-freeze-error {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--error);
+}
+
+.quick-freeze-compact {
+  margin: 0 0 10px;
+  padding: 11px;
+  border-radius: var(--radius-md);
+}
+
+.quick-freeze-compact .quick-freeze-main {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+}
+
+.quick-freeze-compact .quick-freeze-main strong {
+  font-size: 13.5px;
+  line-height: 19px;
+}
+
+.quick-freeze-compact .quick-freeze-light {
+  width: 9px;
+  height: 9px;
+}
+
+.quick-freeze-compact .quick-freeze-main button {
+  width: 100%;
+}
+
+/* Sleep/freeze multi-stage crystallization & dynamic thermal-shatter thaw */
+.freeze-effect {
+  position: fixed;
+  inset: 0;
+  z-index: 7;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: inherit;
+  --ice-deep: rgba(56, 189, 248, 0.14);
+  --ice-fill: rgba(148, 224, 252, 0.24);
+  --ice-inner: rgba(224, 248, 255, 0.56);
+  --ice-line: rgba(56, 189, 248, 0.74);
+  --ice-bright: rgba(240, 253, 255, 0.94);
+  --ice-glow: rgba(125, 211, 252, 0.32);
+  --thaw-glow: rgba(52, 211, 153, 0.26);
+}
+
+.app-shell:has(.freeze-effect) .brand,
+.app-shell:has(.freeze-effect) .sidebar-bottom > .nav-item,
+.quick-freeze-main,
+.quick-freeze-stages,
+.quick-panel:has(.freeze-effect) .quick-footer {
+  position: relative;
+  z-index: 8;
+}
+
+[data-theme="dark"] .freeze-effect {
+  --ice-deep: rgba(37, 99, 235, 0.18);
+  --ice-fill: rgba(114, 209, 250, 0.2);
+  --ice-inner: rgba(196, 243, 255, 0.34);
+  --ice-line: rgba(154, 228, 255, 0.78);
+  --ice-bright: rgba(236, 254, 255, 0.95);
+  --ice-glow: rgba(56, 189, 248, 0.3);
+  --thaw-glow: rgba(52, 211, 153, 0.24);
+}
+
+.freeze-effect::before,
+.freeze-effect::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.freeze-effect::before {
+  border: 1.5px solid var(--ice-line);
+  box-shadow:
+    inset 0 0 12px var(--ice-glow),
+    inset 0 0 34px var(--ice-glow);
+  background: repeating-linear-gradient(
+    122deg,
+    transparent 0 12px,
+    var(--ice-inner) 13px,
+    transparent 14px 28px
+  );
+  mask-image:
+    linear-gradient(
+      to bottom,
+      #000,
+      transparent 17px,
+      transparent calc(100% - 17px),
+      #000
+    ),
+    linear-gradient(
+      to right,
+      #000,
+      transparent 14px,
+      transparent calc(100% - 14px),
+      #000
+    );
+}
+
+.freeze-effect::after {
+  opacity: 0;
+  background: linear-gradient(
+    112deg,
+    transparent 34%,
+    rgba(125, 211, 252, 0.24) 45%,
+    rgba(236, 254, 255, 0.58) 50%,
+    rgba(167, 139, 250, 0.2) 55%,
+    transparent 66%
+  );
+}
+
+.freeze-pulse {
+  position: absolute;
+  inset: -12%;
+  opacity: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    transparent 36%,
+    var(--ice-glow) 52%,
+    rgba(224, 248, 255, 0.42) 55%,
+    transparent 66%
+  );
+}
+
+.freeze-rime {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  height: 10px;
+  opacity: 0.82;
+  background:
+    radial-gradient(
+      8px 10px at 14px 0,
+      var(--ice-inner) 45%,
+      transparent 52%
+    )
+    repeat-x,
+    linear-gradient(
+      90deg,
+      transparent,
+      var(--ice-fill) 18%,
+      var(--ice-inner) 50%,
+      var(--ice-fill) 82%,
+      transparent
+    );
+  background-size:
+    28px 10px,
+    100% 3px;
+  background-repeat: repeat-x, no-repeat;
+}
+
+.freeze-rime-top {
+  top: 0;
+}
+
+.freeze-rime-bottom {
+  bottom: 0;
+  transform: scaleY(-1);
+}
+
+.freeze-crystal {
+  --stagger: calc(var(--corner-index, 0) * 45ms);
+  position: absolute;
+  width: clamp(86px, 14.5vw, 146px);
+  height: auto;
+  opacity: 0.94;
+  transform: rotate(var(--crystal-angle));
+}
+
+.quick-panel .freeze-crystal {
+  width: 96px;
+}
+
+.freeze-crystal-nw {
+  top: 0;
+  left: 0;
+  --crystal-angle: 0deg;
+}
+
+.freeze-crystal-ne {
+  top: 0;
+  right: 0;
+  --crystal-angle: 90deg;
+}
+
+.freeze-crystal-se {
+  bottom: 0;
+  right: 0;
+  --crystal-angle: 180deg;
+}
+
+.freeze-crystal-sw {
+  bottom: 0;
+  left: 0;
+  --crystal-angle: 270deg;
+}
+
+.freeze-facet {
+  fill: var(--ice-fill);
+  stroke: var(--ice-line);
+  stroke-width: 0.65;
+}
+
+.freeze-facet-deep {
+  fill: var(--ice-deep);
+  stroke: color-mix(in srgb, var(--ice-line) 55%, transparent);
+  stroke-width: 0.45;
+}
+
+.freeze-facet-inner {
+  fill: var(--ice-inner);
+  stroke: var(--ice-bright);
+  stroke-width: 0.45;
+}
+
+.freeze-vein {
+  stroke: var(--ice-line);
+  stroke-width: 0.85;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 0;
+}
+
+.freeze-shard {
+  fill: var(--ice-inner);
+  stroke: var(--ice-line);
+  stroke-width: 0.4;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.freeze-glint {
+  fill: var(--ice-bright);
+  opacity: 0.72;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.freeze-effect-freeze::before {
+  animation: ice-rim 1420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.freeze-effect-freeze::after {
+  animation: ice-sweep 1320ms 60ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.freeze-effect-freeze .freeze-pulse {
+  animation: ice-pulse-in 1120ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.freeze-effect-freeze .freeze-rime-top {
+  animation: ice-rime-top-in 1180ms 90ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.freeze-effect-freeze .freeze-rime-bottom {
+  animation: ice-rime-bottom-in 1180ms 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.freeze-effect-freeze .freeze-crystal {
+  animation: ice-grow 1260ms var(--stagger) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.freeze-effect-freeze .freeze-vein {
+  animation: ice-vein-draw 1120ms calc(var(--stagger) + 80ms)
+    cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.freeze-effect-freeze .freeze-shard-a,
+.freeze-effect-freeze .freeze-shard-b {
+  animation: ice-shard-lock 1060ms calc(var(--stagger) + 160ms)
+    cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.freeze-effect-freeze .freeze-glint {
+  animation: ice-glint-flash 1240ms calc(var(--stagger) + 210ms) ease-out both;
+}
+
+.freeze-effect-thaw::before {
+  animation: ice-rim-thaw 840ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.freeze-effect-thaw::after {
+  background: linear-gradient(
+    116deg,
+    transparent 32%,
+    rgba(56, 189, 248, 0.22) 45%,
+    rgba(236, 254, 255, 0.48) 50%,
+    var(--thaw-glow) 56%,
+    transparent 68%
+  );
+  animation: ice-thaw-sweep 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.freeze-effect-thaw .freeze-pulse {
+  background: radial-gradient(
+    circle,
+    transparent 24%,
+    var(--thaw-glow) 44%,
+    rgba(125, 211, 252, 0.36) 50%,
+    transparent 64%
+  );
+  animation: ice-pulse-thaw 760ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.freeze-effect-thaw .freeze-rime-top {
+  animation: ice-rime-top-thaw 680ms ease-out both;
+}
+
+.freeze-effect-thaw .freeze-rime-bottom {
+  animation: ice-rime-bottom-thaw 680ms 35ms ease-out both;
+}
+
+.freeze-effect-thaw .freeze-vein {
+  animation: ice-vein-fracture 700ms var(--stagger) ease-out both;
+}
+
+.freeze-effect-thaw .freeze-facet-inner {
+  animation: ice-core-melt 640ms var(--stagger) cubic-bezier(0.32, 0, 0.67, 0)
+    both;
+}
+
+.freeze-effect-thaw .freeze-facet:not(.freeze-facet-inner) {
+  animation: ice-shelf-break 780ms calc(var(--stagger) + 35ms)
+    cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.freeze-effect-thaw .freeze-shard-a {
+  animation: ice-shard-drift-a 790ms calc(var(--stagger) + 45ms)
+    cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.freeze-effect-thaw .freeze-shard-b {
+  animation: ice-shard-drift-b 820ms calc(var(--stagger) + 80ms)
+    cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.freeze-effect-thaw .freeze-glint {
+  animation: ice-glint-thaw 540ms var(--stagger) ease-out both;
+}
+
+@keyframes freeze-drain-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.52;
+    transform: scale(0.86);
+  }
+}
+
+@keyframes freeze-card-thaw {
+  0% {
+    border-color: color-mix(in srgb, var(--accent) 56%, var(--line));
+    background:
+      radial-gradient(
+        125% 135% at 0% 0%,
+        color-mix(in srgb, var(--accent) 22%, transparent),
+        transparent 62%
+      ),
+      radial-gradient(
+        115% 125% at 100% 100%,
+        color-mix(in srgb, var(--accent-teal) 18%, transparent),
+        transparent 64%
+      ),
+      var(--surface);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
+      0 0 24px color-mix(in srgb, var(--accent-teal) 26%, transparent),
+      var(--surface-highlight),
+      var(--shadow-sm);
+  }
+  45% {
+    border-color: color-mix(in srgb, var(--accent-teal) 44%, var(--line));
+    box-shadow:
+      0 0 16px color-mix(in srgb, var(--accent-teal) 20%, transparent),
+      var(--surface-highlight),
+      var(--shadow-sm);
+  }
+  100% {
+    box-shadow: var(--surface-highlight), var(--shadow-sm);
+  }
+}
+
+@keyframes freeze-light-thaw {
+  0% {
+    background: var(--accent);
+    box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 85%, transparent);
+    transform: scale(1.22);
+  }
+  50% {
+    background: var(--accent-teal);
+    box-shadow: 0 0 14px color-mix(in srgb, var(--accent-teal) 72%, transparent);
+  }
+  100% {
+    background: currentColor;
+    box-shadow: 0 0 10px color-mix(in srgb, currentColor 60%, transparent);
+    transform: scale(1);
+  }
+}
+
+@keyframes ice-pulse-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.42);
+  }
+  28% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes ice-rime-top-in {
+  from {
+    opacity: 0;
+    transform: scaleX(0.35) translateY(-6px);
+  }
+  to {
+    opacity: 0.82;
+    transform: scaleX(1) translateY(0);
+  }
+}
+
+@keyframes ice-rime-bottom-in {
+  from {
+    opacity: 0;
+    transform: scaleX(0.35) scaleY(-1) translateY(-6px);
+  }
+  to {
+    opacity: 0.82;
+    transform: scaleX(1) scaleY(-1) translateY(0);
+  }
+}
+
+@keyframes ice-grow {
+  0% {
+    opacity: 0;
+    clip-path: polygon(0 0, 6% 0, 0 6%);
+  }
+  48% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.94;
+    clip-path: polygon(0 0, 210% 0, 0 210%);
+  }
+}
+
+@keyframes ice-vein-draw {
+  0% {
+    stroke-dashoffset: 100;
+    opacity: 0.25;
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes ice-shard-lock {
+  0% {
+    opacity: 0;
+    transform: translate(10px, 8px) scale(0.45);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-1px, -1px) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+@keyframes ice-glint-flash {
+  0% {
+    opacity: 0;
+    transform: scale(0.3) rotate(-25deg);
+  }
+  52% {
+    opacity: 1;
+    transform: scale(1.3) rotate(0deg);
+  }
+  100% {
+    opacity: 0.72;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes ice-rim {
+  0% {
+    opacity: 0;
+  }
+  42% {
+    opacity: 1;
+    box-shadow:
+      inset 0 0 24px var(--ice-glow),
+      inset 0 0 52px var(--ice-glow);
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes ice-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-90%);
+  }
+  28% {
+    opacity: 0.88;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(90%);
+  }
+}
+
+@keyframes ice-rim-thaw {
+  0% {
+    opacity: 1;
+  }
+  20% {
+    opacity: 1;
+    border-color: var(--ice-bright);
+    box-shadow:
+      inset 0 0 22px var(--ice-glow),
+      inset 0 0 42px var(--thaw-glow);
+  }
+  100% {
+    opacity: 0;
+    box-shadow: inset 0 0 0 transparent;
+  }
+}
+
+@keyframes ice-thaw-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-75%);
+  }
+  32% {
+    opacity: 0.82;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(85%);
+  }
+}
+
+@keyframes ice-pulse-thaw {
+  0% {
+    opacity: 0.88;
+    transform: scale(0.32);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.25);
+  }
+}
+
+@keyframes ice-rime-top-thaw {
+  0% {
+    opacity: 0.82;
+    transform: scaleX(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1.08) translateY(-8px);
+  }
+}
+
+@keyframes ice-rime-bottom-thaw {
+  0% {
+    opacity: 0.82;
+    transform: scaleX(1) scaleY(-1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1.08) scaleY(-1) translateY(-8px);
+  }
+}
+
+@keyframes ice-vein-fracture {
+  0% {
+    stroke: var(--ice-line);
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  24% {
+    stroke: var(--ice-bright);
+    stroke-width: 1.35;
+    opacity: 1;
+  }
+  100% {
+    stroke: var(--ice-bright);
+    stroke-dashoffset: 72;
+    opacity: 0;
+  }
+}
+
+@keyframes ice-core-melt {
+  0% {
+    opacity: 1;
+    clip-path: polygon(0 0, 180% 0, 0 180%);
+  }
+  100% {
+    opacity: 0;
+    clip-path: polygon(0 0, 12% 0, 0 12%);
+  }
+}
+
+@keyframes ice-shelf-break {
+  0% {
+    opacity: 0.94;
+    transform: translate(0, 0) scale(1);
+  }
+  22% {
+    opacity: 1;
+    transform: translate(3px, 3px) scale(1.015);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-6px, -6px) scale(0.84);
+  }
+}
+
+@keyframes ice-shard-drift-a {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg) scale(1);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(5px, 4px) rotate(3deg) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(20px, 15px) rotate(11deg) scale(0.55);
+  }
+}
+
+@keyframes ice-shard-drift-b {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg) scale(1);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(7px, 2px) rotate(-4deg) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(30px, 10px) rotate(-14deg) scale(0.46);
+  }
+}
+
+@keyframes ice-glint-thaw {
+  0% {
+    opacity: 0.72;
+    transform: scale(1) rotate(0deg);
+  }
+  30% {
+    opacity: 1;
+    transform: scale(1.45) rotate(22deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.2) rotate(55deg);
+  }
+}
+}

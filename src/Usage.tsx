@@ -3,6 +3,7 @@ import { currentInstance, useInstance } from "./instance";
 import Detail from "./UsageDetail";
 import Sources from "./UsageSources";
 import UsageLogTable, { UsageLogControls } from "./UsageLogTable";
+import { readGatewayDirectory } from "./gateway-directory";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import { useUsageSpeed } from "./usage-speed";
@@ -13,9 +14,13 @@ import type {
   CommandResult,
 } from "./bridge-contracts";
 import {
+  Suspense,
+  lazy,
+  memo,
   useCallback,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -33,10 +38,6 @@ import {
 import { command } from "./bridge";
 import { errorOf, type EntryKey } from "./types";
 import { confirmAction } from "./confirmation";
-import Pricing from "./UsagePricing";
-import UsageAntigravity from "./UsageAntigravity";
-import UsageClaudeQuota from "./UsageClaudeQuota";
-import UsageCurvesPanel from "./UsageCurves";
 import {
   type AntigravityUsageStats,
   type ClaudeUsageQuota,
@@ -60,6 +61,11 @@ import {
   type UsageState,
 } from "./usage-types";
 import "./usage.css";
+
+const Pricing = lazy(() => import("./UsagePricing"));
+const UsageAntigravity = lazy(() => import("./UsageAntigravity"));
+const UsageClaudeQuota = lazy(() => import("./UsageClaudeQuota"));
+const UsageCurvesPanel = lazy(() => import("./UsageCurves"));
 export function syncStatus(state: UsageState | null, client: string) {
   if (!state) return "";
   if (state.maintenance) return state.maintenance;
@@ -137,7 +143,7 @@ export default function Usage({
 }: {
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const { remote, supports } = useInstance();
+  const { remote, supports, key: instanceKey } = useInstance();
   // A server from before the quota had a command of its own still asks for it
   // while it reads the statistics, and reports the failure with them.
   const quotaApart = supports("refresh_antigravity_usage_quota");
@@ -563,7 +569,23 @@ export default function Usage({
   // or in the answer to a reading: an answer that set out before what is on
   // the page does not replace it.
   const keyClock = useRef(0),
-    keysAsOf = useRef<Record<string, number>>({});
+    keysAsOf = useRef<Record<string, number>>({}),
+    providersAsOf = useRef<Record<string, number>>({}),
+    providersBySource = useRef<Record<string, Record<string, string>>>({}),
+    lastInstanceKey = useRef(instanceKey);
+  if (lastInstanceKey.current !== instanceKey) {
+    lastInstanceKey.current = instanceKey;
+    keysAsOf.current = {};
+    providersAsOf.current = {};
+    providersBySource.current = {};
+  }
+  const replaceSourceProviders = useCallback(
+    (source: string, map: Record<string, string>) => {
+      providersBySource.current[source] = map;
+      setProviders(Object.assign({}, ...Object.values(providersBySource.current)));
+    },
+    [],
+  );
   const acceptKeys = useCallback(
     (at: number, clientId: string, entryKeys: EntryKey[] = []) => {
       if ((keysAsOf.current[clientId] ?? 0) > at) return;
@@ -572,18 +594,43 @@ export default function Usage({
     },
     [],
   );
+  const acceptGatewayProviders = useCallback(
+    (
+      at: number,
+      clientId: string,
+      items: { id: string; name: string }[] = [],
+    ) => {
+      if ((providersAsOf.current[clientId] ?? 0) > at) return;
+      providersAsOf.current[clientId] = at;
+      const map = Object.fromEntries(items.map((p) => [p.id, p.name]));
+      if (clientId === "claude") setClaudeProviders(map);
+      replaceSourceProviders(clientId, map);
+    },
+    [replaceSourceProviders],
+  );
   /** Reads the keys again: another window may have changed them since. */
   const loadKeys = useCallback(() => {
+    const instance = currentInstance();
     const began = ++keyClock.current;
-    for (const clientId of keyGateways)
-      void command("get_gateway", { clientId })
-        .then((gateway) => acceptKeys(began, clientId, gateway.entryKeys))
-        // The names on the page stay as they are.
-        .catch(() => {});
+    void readGatewayDirectory({ allowPartial: true })
+      .then((items) => {
+        if (currentInstance() !== instance) return;
+        for (const item of items)
+          acceptKeys(began, item.clientId, item.entryKeys);
+      })
+      // The names on the page stay as they are.
+      .catch(() => {});
   }, [acceptKeys]);
+  useEffect(() => {
+    setProviders({});
+    setClaudeProviders({});
+    setAgProviders({});
+    setHandedOut({});
+  }, [instanceKey]);
   useEffect(() => {
     if (!visible) return;
     let gone = false;
+    const instance = currentInstance();
     const began = ++keyClock.current;
     const seenAgKeyRef = { current: null as string | null };
     const agSignature = (ag: AntigravityAuthState | null) =>
@@ -596,63 +643,45 @@ export default function Usage({
         (ag?.accounts ?? []).map((a) => [a.id, a.name]),
       );
       setAgProviders(names);
-      return names;
+      replaceSourceProviders("antigravity", names);
     };
     void Promise.all([
-      command("get_gateway", { clientId: "codex" }),
-      command("get_gateway", { clientId: "claude" }),
-      command("get_gateway", { clientId: "grok" }),
-      command("get_gateway", { clientId: "dsh" }),
-      command("get_gateway", { clientId: "agy" }),
+      readGatewayDirectory({ allowPartial: true }),
       command("get_antigravity_auth_state").catch(() => null),
     ])
-      .then(([codex, claude, grok, dsh, agy, ag]) => {
-        if (gone) return;
-        const gw = Object.fromEntries(
-          [codex, claude, grok, dsh, agy].flatMap((s) =>
-            s.providers.map((p) => [p.id, p.name]),
-          ),
-        );
-        setClaudeProviders(
-          Object.fromEntries(claude.providers.map((p) => [p.id, p.name])),
-        );
-        for (const [clientId, gateway] of Object.entries({
-          codex,
-          claude,
-          grok,
-          dsh,
-          agy,
-        }))
-          acceptKeys(began, clientId, gateway.entryKeys);
+      .then(([directory, ag]) => {
+        if (gone || currentInstance() !== instance) return;
+        for (const item of directory) {
+          acceptGatewayProviders(began, item.clientId, item.providers);
+          acceptKeys(began, item.clientId, item.entryKeys);
+        }
         if (seenAgKeyRef.current === null) {
           seenAgKeyRef.current = agSignature(ag);
-          const agMap = updateAccounts(ag);
-          setProviders({ ...gw, ...agMap });
-        } else {
-          setProviders((prev) => ({ ...gw, ...prev }));
+          updateAccounts(ag);
         }
       })
       .catch(() => {});
     const events = subscriptions((e) => setError(errorOf(e).message));
     events.watch("antigravity-auth-state", (ag) => {
-      if (gone) return;
+      if (gone || currentInstance() !== instance) return;
       const sig = agSignature(ag);
       const changed =
         seenAgKeyRef.current !== null && seenAgKeyRef.current !== sig;
       seenAgKeyRef.current = sig;
-      const agMap = updateAccounts(ag);
-      setProviders((prev) => ({ ...prev, ...agMap }));
+      updateAccounts(ag);
       if (changed) reloadAccountStats();
     });
-    events.watch("gateway-state", (gateway) =>
-      acceptKeys(++keyClock.current, gateway.clientId, gateway.entryKeys),
-    );
+    events.watch("gateway-state", (gateway) => {
+      if (gone || currentInstance() !== instance) return;
+      const at = ++keyClock.current;
+      acceptGatewayProviders(at, gateway.clientId, gateway.providers);
+      acceptKeys(at, gateway.clientId, gateway.entryKeys);
+    });
     return () => {
       gone = true;
-      sequence.current++;
       events.dispose();
     };
-  }, [visible, acceptKeys]);
+  }, [visible, instanceKey, acceptGatewayProviders, acceptKeys]);
   useEffect(() => {
     if (!visible || !state?.settings.refreshSeconds) return;
     const t = setInterval(
@@ -998,7 +1027,7 @@ export default function Usage({
           <Pagination page={logs.page} total={logs.total} onChange={setPage} />
         </>
       ) : independent ? (
-        <>
+        <Suspense fallback={null}>
           {tab === "claude" && <UsageClaudeQuota quota={claudeQuota} />}
           <UsageAntigravity
             client={tab as "claude" | "antigravity"}
@@ -1016,41 +1045,45 @@ export default function Usage({
               resetPages();
             }}
           />
-        </>
+        </Suspense>
       ) : curved ? (
-        <UsageCurvesPanel
-          curves={curvesGone ? null : (curves?.data ?? null)}
-          stale={curves != null && !curvesRead && !curvesGone}
-          unread={curvesGone}
-          unrecorded={state?.settings.recording === false}
-          selected={provider}
-          picked={curvePick}
-          split={state?.settings.curveSplit ?? unsplit}
-          name={(id) => name(id === "session" ? null : id)}
-          onSelect={(id, filter) => {
-            setCurvePick(id);
-            choose(setProvider, filter);
-          }}
-          onPart={(split, id, filter) => {
-            // The rows change once the instance has kept the choice, and the
-            // row to go to is among them only then.
-            if (state)
-              void command("set_usage_settings", {
-                settings: { ...state.settings, curveSplit: split },
-              })
-                .then((next) => {
-                  setState(next);
-                  setCurvePick(id);
-                  choose(setProvider, filter);
+        <Suspense fallback={null}>
+          <UsageCurvesPanel
+            curves={curvesGone ? null : (curves?.data ?? null)}
+            stale={curves != null && !curvesRead && !curvesGone}
+            unread={curvesGone}
+            unrecorded={state?.settings.recording === false}
+            selected={provider}
+            picked={curvePick}
+            split={state?.settings.curveSplit ?? unsplit}
+            name={(id) => name(id === "session" ? null : id)}
+            onSelect={(id, filter) => {
+              setCurvePick(id);
+              choose(setProvider, filter);
+            }}
+            onPart={(split, id, filter) => {
+              // The rows change once the instance has kept the choice, and the
+              // row to go to is among them only then.
+              if (state)
+                void command("set_usage_settings", {
+                  settings: { ...state.settings, curveSplit: split },
                 })
-                .catch((e) => setError(errorOf(e).message));
-          }}
-        />
+                  .then((next) => {
+                    setState(next);
+                    setCurvePick(id);
+                    choose(setProvider, filter);
+                  })
+                  .catch((e) => setError(errorOf(e).message));
+            }}
+          />
+        </Suspense>
       ) : tab === "pricing" ? (
-        <Pricing
-          onDirtyChange={priceDirty}
-          filter={{ ...query(), client: client || keyOwner }}
-        />
+        <Suspense fallback={null}>
+          <Pricing
+            onDirtyChange={priceDirty}
+            filter={{ ...query(), client: client || keyOwner }}
+          />
+        </Suspense>
       ) : (
         <Ranking
           groups={
@@ -1391,7 +1424,7 @@ function Pagination({
     </div>
   );
 }
-function Ranking({
+const Ranking = memo(function Ranking({
   groups,
   name,
   kind,
@@ -1404,21 +1437,33 @@ function Ranking({
   view: RankingView;
   onChange: (view: RankingView) => void;
 }) {
-  const sorted = [...groups].sort((a, b) => {
-    const value = (g: Group) =>
+  const { sorted, maxMetric } = useMemo(() => {
+    const metricOf = (g: Group) =>
       view.sort === "cost"
         ? Number(g.totals.cost)
         : view.sort === "tokens"
-          ? tokenTotal(g.totals.tokens)
+          ? (tokenTotal(g.totals.tokens) ?? 0)
           : view.sort === "firstToken"
-            ? averageFirstToken(g.totals)
+            ? (averageFirstToken(g.totals) ?? 0)
             : g.totals.requests;
-    const av = value(a),
-      bv = value(b);
-    if (av == null || bv == null)
-      return av == null ? (bv == null ? a.id.localeCompare(b.id) : 1) : -1;
-    return (av - bv) * (view.asc ? 1 : -1) || a.id.localeCompare(b.id);
-  });
+    const list = [...groups].sort((a, b) => {
+      const value = (g: Group) =>
+        view.sort === "cost"
+          ? Number(g.totals.cost)
+          : view.sort === "tokens"
+            ? tokenTotal(g.totals.tokens)
+            : view.sort === "firstToken"
+              ? averageFirstToken(g.totals)
+              : g.totals.requests;
+      const av = value(a),
+        bv = value(b);
+      if (av == null || bv == null)
+        return av == null ? (bv == null ? a.id.localeCompare(b.id) : 1) : -1;
+      return (av - bv) * (view.asc ? 1 : -1) || a.id.localeCompare(b.id);
+    });
+    const max = list.reduce((acc, g) => Math.max(acc, metricOf(g) || 0), 0);
+    return { sorted: list, maxMetric: max };
+  }, [groups, view.sort, view.asc]);
   const metricOf = (g: Group) =>
     view.sort === "cost"
       ? Number(g.totals.cost)
@@ -1427,10 +1472,6 @@ function Ranking({
         : view.sort === "firstToken"
           ? (averageFirstToken(g.totals) ?? 0)
           : g.totals.requests;
-  const maxMetric = sorted.reduce(
-    (max, g) => Math.max(max, metricOf(g) || 0),
-    0,
-  );
   const page = Math.min(view.page, Math.max(1, Math.ceil(sorted.length / 20)));
   return (
     <>
@@ -1535,7 +1576,7 @@ function Ranking({
       />
     </>
   );
-}
+});
 // Those that succeeded out of those that succeeded or failed: a request cut
 // short, or one whose end was never told, counts as neither. How many stand
 // on each side is told on hover and on focus.

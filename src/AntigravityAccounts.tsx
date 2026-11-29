@@ -252,7 +252,6 @@ export default function AntigravityAccounts({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          <kbd>⌕</kbd>
         </label>
       </div>
 

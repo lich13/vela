@@ -112,7 +112,7 @@ impl Gateway {
                     s.last_successful = None;
                     s.shutdown = Some(watch::channel(false).0);
                     s.error = None;
-                    self.0.admission.configure(&s.store.providers, true);
+                    self.0.admission.configure_store(&s.store, true);
                     self.0.compaction.provider_names(&s.store.providers);
                     self.wake_endpoint_prober();
                     Ok(())
@@ -153,7 +153,7 @@ impl Gateway {
             }
             s.editable_mut().running = false;
             s.error = None;
-            self.0.admission.configure(&s.store.providers, false);
+            self.0.admission.configure_store(&s.store, false);
             self.wake_endpoint_prober();
             s.home
                 .clone()

@@ -290,3 +290,23 @@ async fn a_service_that_fails_or_cannot_be_read_is_told_from_one_that_gives_no_a
         assert_eq!(service.paths(), [PATH]);
     }
 }
+
+#[tokio::test]
+async fn periods_extract_observed_reset_window_and_exact_decimal_percent() {
+    let quota = told(answer(
+        json!({
+            "used_percent": 0.125,
+            "limit_window_seconds": 18_000,
+            "reset_at": 4_102_444_800_i64,
+        }),
+        Value::Null,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(quota.periods.len(), 1);
+    assert_eq!(quota.periods[0].remaining.to_string(), "99.875");
+    assert_eq!(
+        quota.periods[0].window,
+        Some((4_102_426_800_000, 4_102_444_800_000))
+    );
+}

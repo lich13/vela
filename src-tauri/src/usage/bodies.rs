@@ -200,3 +200,62 @@ pub(super) fn decode<T: DeserializeOwned>(connection: &Connection, body: &str) -
     })?;
     serde_json::from_value(value).map_err(|_| failure("用量记录无效"))
 }
+
+pub(super) fn prune_orphan_price_bases(connection: &Connection) -> Result<()> {
+    let any: bool = connection
+        .query_row("SELECT EXISTS(SELECT 1 FROM price_bases)", [], |row| {
+            row.get(0)
+        })
+        .map_err(|_| failure("价格快照检查失败"))?;
+    if !any {
+        return Ok(());
+    }
+    let mut rollups = {
+        let mut stmt = connection
+            .prepare("SELECT body FROM daily")
+            .map_err(|_| failure("用量汇总读取失败"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|_| failure("用量汇总读取失败"))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| failure("用量汇总读取失败"))?
+    };
+    rollups.sort_by_cached_key(|body| {
+        serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|stored| stored["_usageArchive"].as_i64())
+    });
+    let mut referenced = std::collections::HashSet::new();
+    for body in rollups {
+        let Ok(mut payload) = unpack(connection, &body) else {
+            return Ok(());
+        };
+        let _ = prices(&mut payload, &mut |price| {
+            if let Some(hash) = price.get("basisRef").and_then(Value::as_str) {
+                referenced.insert(hash.to_owned());
+            }
+            Ok(())
+        });
+    }
+    let hashes = {
+        let mut stmt = connection
+            .prepare("SELECT hash FROM price_bases")
+            .map_err(|_| failure("价格快照读取失败"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|_| failure("价格快照读取失败"))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| failure("价格快照读取失败"))?
+    };
+    let mut delete = connection
+        .prepare_cached("DELETE FROM price_bases WHERE hash=?1")
+        .map_err(|_| failure("价格快照清理失败"))?;
+    for hash in hashes {
+        if !referenced.contains(&hash) {
+            delete
+                .execute([hash])
+                .map_err(|_| failure("价格快照清理失败"))?;
+        }
+    }
+    Ok(())
+}

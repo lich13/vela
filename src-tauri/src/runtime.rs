@@ -189,13 +189,7 @@ impl Runtime {
         let antigravity_paths = antigravity::auth::Paths::from_roots(&user_home, &data);
         let antigravity_migration_error =
             migrations::antigravity_accounts(&antigravity_paths).err();
-        // The first look at the Antigravity login may wait on the system
-        // credential store, so it runs off the calling thread.
-        std::thread::scope(|scope| {
-            let _ = scope
-                .spawn(|| antigravity::auth::poll_state(&antigravity_paths, &mut None))
-                .join();
-        });
+        let _ = antigravity::auth::poll_state(&antigravity_paths, &mut None);
         let usage = usage::Service::new(&data);
         gateway.set_usage(usage.clone());
         claude.set_usage(usage.clone());
@@ -206,7 +200,7 @@ impl Runtime {
         let claude_import_error = {
             let home = PathBuf::from(core.preferences().claude_home);
             let recovery = if claude_profile::recovery_pending(&data)
-                && claude_profile::login::running_sessions()?
+                && claude_profile::login::running_sessions(&home)?
             {
                 Err(AppError::new(
                     code::CLAUDE_RUNNING,
@@ -480,28 +474,20 @@ impl Runtime {
                     }
                     PollStateUpdate::Unchanged => {}
                 }
-                if should_poll_editor_configs(
-                    attentive,
-                    [
-                        &runtime.gateway,
-                        &runtime.claude,
-                        &runtime.agy,
-                        &runtime.grok,
-                        &runtime.dsh,
-                    ]
-                    .into_iter()
-                    .any(gateway::Gateway::is_running)
-                        || {
-                            let sign_ins = runtime.sink.sign_ins();
-                            sign_ins.codex || sign_ins.claude
-                        },
-                ) {
+                let sign_ins = runtime.sink.sign_ins();
+                if should_poll_editor_configs(attentive, sign_ins.codex || sign_ins.claude) {
                     for client in [
                         gateway::ClientId::Codex,
                         gateway::ClientId::Claude,
                         gateway::ClientId::Grok,
                         gateway::ClientId::Dsh,
                     ] {
+                        if !attentive
+                            && !((client == gateway::ClientId::Codex && sign_ins.codex)
+                                || (client == gateway::ClientId::Claude && sign_ins.claude))
+                        {
+                            continue;
+                        }
                         if let Ok(stamp) = runtime.home(client).and_then(|home| {
                             runtime
                                 .gateway(client)
@@ -516,13 +502,15 @@ impl Runtime {
                             }
                         }
                     }
-                    if let Ok(rev) = antigravity::config_stamp(
-                        &runtime.antigravity_home(),
-                        &mut agy_config_cache,
-                    ) {
-                        if agy_config_version.as_ref() != Some(&rev) {
-                            runtime.sink.emit(Event::Config(&serde_json::json!({"clientId":"antigravity","revision":rev,"guarded":false})));
-                            agy_config_version = Some(rev);
+                    if attentive {
+                        if let Ok(rev) = antigravity::config_stamp(
+                            &runtime.antigravity_home(),
+                            &mut agy_config_cache,
+                        ) {
+                            if agy_config_version.as_ref() != Some(&rev) {
+                                runtime.sink.emit(Event::Config(&serde_json::json!({"clientId":"antigravity","revision":rev,"guarded":false})));
+                                agy_config_version = Some(rev);
+                            }
                         }
                     }
                 }
@@ -617,8 +605,12 @@ impl Runtime {
         let mut quota = self.usage.subscribe_antigravity_quota();
         let sink = self.sink.clone();
         tokio::spawn(async move {
-            while let Ok(()) | Err(RecvError::Lagged(_)) = quota.recv().await {
-                sink.emit(Event::AntigravityQuota);
+            loop {
+                match quota.recv().await {
+                    Ok(true) | Err(RecvError::Lagged(_)) => sink.emit(Event::AntigravityQuota),
+                    Ok(false) => {}
+                    Err(RecvError::Closed) => break,
+                }
             }
         });
     }
@@ -631,10 +623,46 @@ impl Runtime {
         self.usage.schedule_price_backfill();
         let runtime = Arc::downgrade(self);
         tokio::spawn(async move {
-            let mut scheduled = tokio::time::interval(std::time::Duration::from_secs(600));
-            scheduled.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            scheduled.tick().await;
-            // An unpriced row asks models.dev for newer prices sooner than the timer.
+            loop {
+                let Some(runtime) = runtime.upgrade() else {
+                    break;
+                };
+                let usage = runtime.usage.clone();
+                let wake_pricing = usage
+                    .prices()
+                    .ok()
+                    .map(|p| p.config_wake())
+                    .unwrap_or_else(|| Arc::new(tokio::sync::Notify::new()));
+                let notified = wake_pricing.notified();
+                tokio::pin!(notified);
+                // Enable waiter registration before reading `auto_update_enabled` so
+                // a concurrent `Pricing::configure -> notify_waiters()` cannot be lost.
+                notified.as_mut().enable();
+                let mut auto_enabled = false;
+                if let Ok(prices) = usage.prices() {
+                    auto_enabled = prices.auto_update_enabled();
+                    if auto_enabled {
+                        let before = prices.sync_stamp();
+                        let _ = usage.refresh_prices_background().await;
+                        let after = prices.sync_stamp();
+                        if before.1 != after.1 {
+                            runtime.emit(Event::Pricing);
+                        }
+                    }
+                }
+                drop(runtime);
+                if auto_enabled {
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(600)) => {},
+                        _ = &mut notified => {},
+                    }
+                } else {
+                    notified.await;
+                }
+            }
+        });
+        let runtime = Arc::downgrade(self);
+        tokio::spawn(async move {
             let mut hinted = false;
             loop {
                 let Some(runtime) = runtime.upgrade() else {
@@ -642,9 +670,6 @@ impl Runtime {
                 };
                 let usage = runtime.usage.clone();
                 if let Ok(prices) = usage.prices() {
-                    let before = prices.sync_stamp();
-                    let _ = usage.update_prices(false).await;
-                    let after = prices.sync_stamp();
                     let index = prices.models_dev.view().version;
                     let max_age =
                         std::time::Duration::from_secs(if hinted { 3_600 } else { 21_600 });
@@ -655,8 +680,6 @@ impl Runtime {
                         .is_ok_and(|view| view.version != index);
                     if refreshed {
                         usage.schedule_price_backfill();
-                    }
-                    if before.1 != after.1 || refreshed {
                         runtime.emit(Event::Pricing);
                     }
                 }
@@ -664,7 +687,7 @@ impl Runtime {
                 // Coalesce hints from unpriced requests, including high-volume streams.
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 hinted = tokio::select! {
-                    _ = scheduled.tick() => false,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(21_540)) => false,
                     _ = usage.wait_price_hint() => true,
                 };
             }

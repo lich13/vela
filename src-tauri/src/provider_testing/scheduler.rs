@@ -156,6 +156,7 @@ impl Service {
         Self::cancel_automatic(&data, client, provider, false);
         data.detection_status.remove(&scope_key(client, provider));
         drop(data);
+        self.0.scheduler_wake.notify_one();
         self.changed();
         Ok(())
     }
@@ -173,6 +174,7 @@ impl Service {
         self.save(&mut data, next)?;
         Self::cancel_automatic(&data, client, provider, false);
         drop(data);
+        self.0.scheduler_wake.notify_one();
         self.changed();
         Ok(())
     }
@@ -302,30 +304,66 @@ impl Service {
             .freeze_gate()
             .subscribe_control();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(5));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut last_wall = now();
             loop {
-                tokio::select! {
-                    _ = interval.tick() => {},
-                    changed = freeze.changed() => if changed.is_err() { break; },
+                let Some(shared) = weak.upgrade() else {
+                    break;
+                };
+                let service = Self(shared.clone());
+                if service.sync_disabled_if_idle() {
+                    tokio::select! {
+                        _ = shared.scheduler_wake.notified() => {},
+                        changed = freeze.changed() => if changed.is_err() { break; },
+                    }
+                } else {
+                    let sleep_dur = Duration::from_secs(5);
+                    let sleep_ms = sleep_dur.as_millis() as i64;
+                    let before_sleep = now();
+                    let expected_wake = before_sleep.saturating_add(sleep_ms);
+                    let mut timer_fired = false;
+                    tokio::select! {
+                        _ = tokio::time::sleep(sleep_dur) => { timer_fired = true; },
+                        _ = shared.scheduler_wake.notified() => {},
+                        changed = freeze.changed() => if changed.is_err() { break; },
+                    }
+                    let Some(shared) = weak.upgrade() else {
+                        break;
+                    };
+                    let service = Self(shared);
+                    let wall = now();
+                    let suspended = wall < before_sleep
+                        || (timer_fired && wall.saturating_sub(expected_wake) > 90_000);
+                    if !suspended && service.sync_disabled_if_idle() {
+                        continue;
+                    }
+                    let tick_service = service.clone();
+                    let result =
+                        tokio::task::spawn_blocking(move || tick_service.tick(wall, suspended))
+                            .await
+                            .map_err(|_| failure("定时检测调度失败"))
+                            .and_then(|r| r);
+                    if let Err(error) = result {
+                        let mut data = lock(&service.0.data);
+                        if data.error.as_ref() != Some(&error.message) {
+                            data.error = Some(error.message);
+                            drop(data);
+                            service.changed();
+                        }
+                    }
+                    continue;
                 }
                 let Some(shared) = weak.upgrade() else {
                     break;
                 };
                 let service = Self(shared);
-                let wall = now();
-                let suspended = wall - last_wall > 90_000 || wall < last_wall;
-                last_wall = wall;
-                if !suspended && service.sync_disabled_if_idle() {
+                if service.sync_disabled_if_idle() {
                     continue;
                 }
+                let wall = now();
                 let tick_service = service.clone();
-                let result =
-                    tokio::task::spawn_blocking(move || tick_service.tick(wall, suspended))
-                        .await
-                        .map_err(|_| failure("定时检测调度失败"))
-                        .and_then(|r| r);
+                let result = tokio::task::spawn_blocking(move || tick_service.tick(wall, false))
+                    .await
+                    .map_err(|_| failure("定时检测调度失败"))
+                    .and_then(|r| r);
                 if let Err(error) = result {
                     let mut data = lock(&service.0.data);
                     if data.error.as_ref() != Some(&error.message) {
@@ -542,17 +580,10 @@ impl Service {
                                 &data.lm_status,
                                 &platform.degraded_model_id,
                             ),
-                            Engine::ModelTrace => data
-                                .ensure_bank()
-                                .snapshot
-                                .as_ref()
-                                .ok()
-                                .is_some_and(|snapshot| {
-                                    downgrade::bank_contains(
-                                        &snapshot.0,
-                                        &platform.degraded_model_id,
-                                    )
-                                }),
+                            Engine::ModelTrace => {
+                                let meta = data.ensure_modeltrace_metadata();
+                                downgrade::bank_contains(&meta, &platform.degraded_model_id)
+                            }
                         };
                         if !recognized {
                             cache_error = Some("当前指纹库缺少降智判定模型".into());

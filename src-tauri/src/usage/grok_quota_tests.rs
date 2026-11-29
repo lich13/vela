@@ -269,3 +269,37 @@ async fn the_login_is_not_carried_to_wherever_the_service_points() {
     paths.sort();
     assert_eq!(paths, [MONTH, WEEK]);
 }
+
+#[tokio::test]
+async fn periods_and_decimal_precision_keep_finite_fractions_and_round_repeating_to_four_places() {
+    let service = serve(|request| match request.path.as_str() {
+        WEEK => (
+            200,
+            "",
+            json!({"config": {
+                "creditUsagePercent": "0.125",
+                "currentPeriod": {
+                    "start": "2098-12-25T00:00:00Z",
+                    "end": "2099-01-01T00:00:00Z",
+                },
+            }}),
+        ),
+        MONTH => (
+            200,
+            "",
+            json!({"config": {
+                "monthlyLimit": {"val": "300"},
+                "used": {"val": "100"},
+                "billingPeriodEnd": "2099-01-01T00:00:00Z",
+            }}),
+        ),
+        _ => (404, "", json!({})),
+    })
+    .await;
+    let home = signed_in("fixture-key");
+    let quota = service.billing().quota(home.path()).await.unwrap();
+    assert_eq!(quota.week_remaining.unwrap().to_string(), "99.875");
+    assert_eq!(quota.month_remaining.unwrap().to_string(), "66.6667");
+    assert!(quota.week_period.is_some());
+    assert!(quota.month_end.is_some());
+}

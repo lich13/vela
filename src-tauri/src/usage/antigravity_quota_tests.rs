@@ -332,6 +332,7 @@ fn a_period_saved_as_ending_at_the_unix_epoch_reads_as_one_without_a_reset_time(
             end: 1_768_003_200_000,
             remaining_percent: Some(68.5),
             without: None,
+            ..Period::default()
         }
     );
 
@@ -666,4 +667,108 @@ async fn whoever_asks_while_a_question_is_out_takes_its_answer() {
     // Once it is answered, the next one asks for itself.
     gate.notify_one();
     assert_eq!(one.ask(ask).await, 2);
+}
+
+#[test]
+fn remaining_percent_keeps_full_decimal_precision_without_tenth_truncation() {
+    let p = parse(&json!({"response":{"groups":[{"buckets":[
+        {"bucketId":"gemini-5h","resetTime":"2026-01-08T05:00:00Z","remainingFraction":0.99875},
+        {"bucketId":"gemini-weekly","resetTime":"2026-01-09T00:00:00Z","remainingPercent":12.34567}
+    ]}]}}));
+    assert_eq!(p["gemini-5h"].remaining_percent, Some(99.875));
+    assert_eq!(p["gemini-weekly"].remaining_percent, Some(12.34567));
+}
+
+#[test]
+fn antigravity_quota_refresh_timestamp_persists_in_sqlite_metadata_without_side_files_or_query_invalidation(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    std::fs::write(
+        dir.path().join("antigravity-accounts.json"),
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "entries": [{"id":"acc-1","name":"Account 1","kind":"oauth","sourceType":"fixture","payload":"{}","updatedAt":0}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let periods = parse(&summary());
+    let now = periods["gemini-5h"].start + 60_000;
+    let ver_before = crate::usage::query::version(&store.connection).unwrap();
+
+    assert!(store
+        .save_antigravity_quota_at("acc-1", &periods, Some(1_767_800_001_000))
+        .unwrap());
+    assert!(!store
+        .save_antigravity_quota_at("acc-1", &periods, Some(1_767_800_009_000))
+        .unwrap());
+    assert_eq!(
+        crate::usage::query::version(&store.connection).unwrap(),
+        ver_before,
+        "saving Antigravity quota metadata must not bump query::version"
+    );
+    assert!(!dir.path().join("antigravity-refreshed.json").exists());
+
+    let listed = store.antigravity_quotas(now).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].0.id, "acc-1");
+    assert_eq!(listed[0].2, Some(1_767_800_009_000));
+
+    // Reopen reader to verify atomic SQLite persistence across connections.
+    let reader = Store::reader(dir.path()).unwrap();
+    let from_reader = reader.antigravity_quotas(now).unwrap();
+    assert_eq!(from_reader[0].2, Some(1_767_800_009_000));
+
+    // Service event payload distinguishes period changes (`true`) from refresh-only updates (`false`).
+    let svc_dir = tempfile::tempdir().unwrap();
+    let svc = crate::usage::Service::new(svc_dir.path());
+    let mut rx = svc.subscribe_antigravity_quota();
+    assert!(svc.save_antigravity_quota("acc-1", &periods, true).unwrap());
+    assert!(rx.try_recv().unwrap());
+    assert!(!svc.save_antigravity_quota("acc-1", &periods, true).unwrap());
+    assert!(!rx.try_recv().unwrap());
+}
+
+#[test]
+fn idle_finish_compact_skips_price_base_scan_until_archive_or_conversion_marks_dirty() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    while store.compact_storage_batch().unwrap() {}
+    // Clear initial conversion dirty flag once.
+    store.finish_compact(1_000, false).unwrap();
+
+    // Plant an unreferenced row in `price_bases`: an idle `finish_compact(cutoff, false)`
+    // must NOT scan `daily` or delete it, whereas `archived == true` prunes it.
+    store
+        .connection
+        .execute(
+            "INSERT INTO price_bases(hash,body) VALUES('orphan-hash','{}')",
+            [],
+        )
+        .unwrap();
+    store.finish_compact(2_000, false).unwrap();
+    let still_there: i64 = store
+        .connection
+        .query_row(
+            "SELECT count(*) FROM price_bases WHERE hash='orphan-hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        still_there, 1,
+        "idle maintenance must skip scanning daily.body"
+    );
+
+    store.finish_compact(3_000, true).unwrap();
+    let after_archive: i64 = store
+        .connection
+        .query_row(
+            "SELECT count(*) FROM price_bases WHERE hash='orphan-hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(after_archive, 0);
 }

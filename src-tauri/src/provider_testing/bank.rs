@@ -1,8 +1,22 @@
 use super::{compat::string, failure};
-use crate::storage::Result;
+use crate::storage::{self, Result};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+pub const CACHE_FILE: &str = "modeltrace-bank.json";
+const CACHE_LIMIT: u64 = 16 * 1024 * 1024;
+
+pub fn cache_path(directory: &Path) -> PathBuf {
+    directory.join(CACHE_FILE)
+}
+
+pub fn write_cache(directory: &Path, raw: &[u8]) -> Result<()> {
+    storage::atomic_write_bounded(&cache_path(directory), raw, None, CACHE_LIMIT)
+}
 
 fn vector(value: &Value, n: usize, predicate: impl Fn(f64) -> bool) -> bool {
     value.as_array().is_some_and(|v| {
@@ -107,21 +121,20 @@ fn compatible_blob(manifest: &Value, name: &str, blob: &Value) -> bool {
             .is_some_and(|known| known.contains(blob))
 }
 
-fn cached(saved: &super::types::SavedBank) -> Option<(Value, Value)> {
-    if let (Some(data), Some(version), Some(provenance)) =
-        (&saved.data, &saved.version, &saved.provenance)
-    {
-        let manifest = super::modeltrace::manifest();
-        let valid = validate(data).is_ok()
-            && version["analyzer_version"] == manifest["analyzerVersion"]
-            && ["core", "challenge"]
-                .iter()
-                .all(|key| compatible_blob(&manifest, key, &provenance[format!("{key}_blob")]));
-        if valid {
-            return Some((data.clone(), version.clone()));
-        }
+fn cached_data(data: &Value, saved: &super::types::SavedBank) -> Option<super::modeltrace::Bank> {
+    let (Some(version), Some(provenance)) = (&saved.version, &saved.provenance) else {
+        return None;
+    };
+    let manifest = super::modeltrace::manifest();
+    let valid = version["analyzer_version"] == manifest["analyzerVersion"]
+        && ["core", "challenge"]
+            .iter()
+            .all(|key| compatible_blob(&manifest, key, &provenance[format!("{key}_blob")]));
+    if valid {
+        super::modeltrace::Bank::from_value(data, version.clone()).ok()
+    } else {
+        None
     }
-    None
 }
 /// Whether the bank bundled with this build was built after the downloaded one.
 fn superseded(saved: &super::types::SavedBank) -> bool {
@@ -132,39 +145,69 @@ fn superseded(saved: &super::types::SavedBank) -> bool {
         .is_some_and(|(bundled, cached)| bundled > cached)
 }
 pub(super) struct Resource {
-    pub snapshot: Result<std::sync::Arc<(Value, Value)>>,
-    metadata: Value,
+    pub snapshot: Result<std::sync::Arc<super::modeltrace::Bank>>,
+    pub metadata: Value,
 }
 impl Resource {
-    pub fn load(saved: &super::types::SavedBank) -> Self {
+    pub fn load_at(directory: Option<&Path>, saved: &super::types::SavedBank) -> Self {
         let superseded = superseded(saved);
-        let cached = if superseded { None } else { cached(saved) };
+        let (cached, had_cache) = if superseded {
+            (None, saved.data.is_some() || saved.version.is_some())
+        } else if let Some(data) = saved.data.as_ref() {
+            (cached_data(data, saved), true)
+        } else if saved.version.is_some() && saved.provenance.is_some() {
+            if let Some(dir) = directory {
+                let loaded = storage::read_bounded(&cache_path(dir), CACHE_LIMIT)
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|data| cached_data(&data, saved));
+                (loaded, true)
+            } else {
+                (None, false)
+            }
+        } else {
+            (None, false)
+        };
         let from_cache = cached.is_some();
         let snapshot = cached
             .map(Ok)
-            .unwrap_or_else(super::modeltrace::bundled)
+            .unwrap_or_else(super::modeltrace::bundled_bank)
             .map(std::sync::Arc::new);
         let metadata = match &snapshot {
             Ok(snapshot) => json!({
-                "version": snapshot.1,
+                "version": snapshot.version,
                 "source": if from_cache { "cache" } else { "builtin" },
-                "models": snapshot.0["models"].as_array().map(|models| models.iter().map(|m| json!({"id":m["id"],"name":m["display_name"]})).collect::<Vec<_>>()).unwrap_or_default(),
-                "error": (saved.data.is_some() && !from_cache && !superseded).then_some("指纹缓存校验失败，已使用内置库"),
+                "models": snapshot.models.iter().map(|m| json!({"id":m.id,"name":m.display_name})).collect::<Vec<_>>(),
+                "error": (had_cache && !from_cache && !superseded).then_some("指纹缓存校验失败，已使用内置库"),
             }),
             Err(error) => json!({"error":error.message,"models":[]}),
         };
         Self { snapshot, metadata }
     }
-    pub fn status(&self, checked_at: Option<i64>, error: Option<&str>, updating: bool) -> Value {
-        let mut status = self.metadata.clone();
+    #[cfg(test)]
+    pub fn load(saved: &super::types::SavedBank) -> Self {
+        Self::load_at(None, saved)
+    }
+    pub fn format_status(
+        metadata: &Value,
+        checked_at: Option<i64>,
+        error: Option<&str>,
+        updating: bool,
+    ) -> Value {
+        let mut status = metadata.clone();
         status["updating"] = updating.into();
-        if self.snapshot.is_ok() {
+        if status.get("version").is_some() {
             status["checkedAt"] = checked_at.into();
             if let Some(error) = error {
                 status["error"] = error.into();
             }
         }
         status
+    }
+    #[cfg(test)]
+    pub fn status(&self, checked_at: Option<i64>, error: Option<&str>, updating: bool) -> Value {
+        Self::format_status(&self.metadata, checked_at, error, updating)
     }
 }
 async fn read(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
@@ -191,7 +234,7 @@ async fn read(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
     .await
     .map_err(failure)
 }
-pub async fn update() -> Result<super::types::SavedBank> {
+pub(super) async fn update() -> Result<(super::types::SavedBank, Vec<u8>, Resource)> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -247,11 +290,14 @@ pub async fn update() -> Result<super::types::SavedBank> {
     let data: Value = serde_json::from_slice(&raw).map_err(|_| failure("指纹库 JSON 无效"))?;
     validate(&data)?;
     let version = json!({"revision":revision,"sha256":crate::storage::digest(&raw),"built_at":data["built_at"],"analyzer_version":manifest["analyzerVersion"]});
-    Ok(super::types::SavedBank {
+    let mut saved = super::types::SavedBank {
         data: Some(data),
         version: Some(version),
         checked_at: Some(crate::usage::model::now()),
         error: None,
         provenance: Some(provenance),
-    })
+    };
+    let resource = Resource::load_at(None, &saved);
+    saved.data = None;
+    Ok((saved, raw, resource))
 }

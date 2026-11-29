@@ -5,20 +5,119 @@
 //! and the body after it.
 use crate::{errors::code, storage};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use parking_lot::RwLock;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    io::{self, Read, Write},
-    path::Path,
+    io::{self, BufRead, BufReader, Read, Seek, Write},
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
 
 const MEMORY: usize = 2 * 1024 * 1024;
+const META_LIMIT: u64 = 16 * 1024 * 1024;
+const READ_SAFETY_LIMIT: usize = 1024 * 1024 * 1024;
+const SPILL_DIR_NAME: &str = "event-raw-spill";
+const SPILL_PREFIX: &str = "vela-error-raw.";
 /// Rows written in one transaction when the files of an earlier version move in.
 const ADOPTED: usize = 512;
 type Failure = Box<dyn std::error::Error>;
+
+static SPILL_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+fn clean_spill_dir(dir: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let matches_prefix = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(SPILL_PREFIX));
+            if matches_prefix
+                && entry
+                    .file_type()
+                    .is_ok_and(|t| !t.is_symlink() && t.is_file())
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+pub fn set_spill_dir(data_dir: &Path) {
+    let dir = data_dir.join(SPILL_DIR_NAME);
+    clean_spill_dir(&dir);
+    #[cfg(not(test))]
+    {
+        *SPILL_DIR.write() = Some(dir);
+    }
+}
+
+fn open_spill_tempfile_in(spill_dir: Option<&Path>) -> io::Result<tempfile::NamedTempFile> {
+    if let Some(dir) = spill_dir {
+        let Some(parent) = dir.parent() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid spill directory",
+            ));
+        };
+        if !parent.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "spill parent directory unavailable",
+            ));
+        }
+        match std::fs::symlink_metadata(dir) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "spill directory is a symlink or non-directory",
+                ));
+            }
+            Ok(meta) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if meta.permissions().mode() & 0o777 != 0o700 {
+                        storage::protect(dir, true).map_err(|e| io::Error::other(e.message))?;
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = meta;
+                    storage::protect(dir, true).map_err(|e| io::Error::other(e.message))?;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                storage::private_dir(dir).map_err(|e| io::Error::other(e.message))?;
+            }
+            Err(e) => return Err(e),
+        }
+        return storage::private_tempfile_prefix(dir, SPILL_PREFIX)
+            .map_err(|e| io::Error::other(e.message));
+    }
+    #[cfg(test)]
+    {
+        storage::private_tempfile_prefix(&std::env::temp_dir(), SPILL_PREFIX)
+            .map_err(|_| io::Error::other("error capture unavailable"))
+    }
+    #[cfg(not(test))]
+    {
+        Err(io::Error::other("spill directory not initialized"))
+    }
+}
+
+fn open_spill_tempfile() -> io::Result<tempfile::NamedTempFile> {
+    let configured = SPILL_DIR.read().clone();
+    open_spill_tempfile_in(configured.as_deref())
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,10 +144,20 @@ pub fn headers(values: &hyper::HeaderMap) -> Vec<Header> {
 #[derive(Default)]
 pub struct Capture {
     memory: Vec<u8>,
+    prefix: Vec<u8>,
     disk: Option<std::io::BufWriter<tempfile::NamedTempFile>>,
     problem: Option<String>,
+    #[cfg(test)]
+    spill_dir: Option<PathBuf>,
 }
 impl Capture {
+    #[cfg(test)]
+    fn with_spill_dir(dir: PathBuf) -> Self {
+        Self {
+            spill_dir: Some(dir),
+            ..Self::default()
+        }
+    }
     pub fn feed(&mut self, bytes: &[u8]) {
         if self.problem.is_some() {
             return;
@@ -59,14 +168,36 @@ impl Capture {
     }
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.disk.is_none() && self.memory.len().saturating_add(bytes.len()) > MEMORY {
-            let file = storage::private_tempfile(&std::env::temp_dir())
-                .map_err(|_| io::Error::other("error capture unavailable"))?;
+            #[cfg(test)]
+            let opened = if let Some(dir) = self.spill_dir.as_deref() {
+                open_spill_tempfile_in(Some(dir))
+            } else {
+                open_spill_tempfile()
+            };
+            #[cfg(not(test))]
+            let opened = open_spill_tempfile();
+            let file = match opened {
+                Ok(file) => file,
+                Err(err) => {
+                    if self.memory.len() < 512 {
+                        let take = (512 - self.memory.len()).min(bytes.len());
+                        self.memory.extend_from_slice(&bytes[..take]);
+                    }
+                    return Err(err);
+                }
+            };
             let mut writer = std::io::BufWriter::new(file);
             writer.write_all(&self.memory)?;
+            self.prefix
+                .extend_from_slice(&self.memory[..self.memory.len().min(512)]);
             self.memory = Vec::new();
             self.disk = Some(writer);
         }
         if let Some(writer) = &mut self.disk {
+            if self.prefix.len() < 512 {
+                let take = (512 - self.prefix.len()).min(bytes.len());
+                self.prefix.extend_from_slice(&bytes[..take]);
+            }
             writer.write_all(bytes)
         } else {
             self.memory.extend_from_slice(bytes);
@@ -74,7 +205,11 @@ impl Capture {
         }
     }
     pub fn prefix(&self) -> &[u8] {
-        &self.memory[..self.memory.len().min(512)]
+        if self.disk.is_some() {
+            &self.prefix
+        } else {
+            &self.memory[..self.memory.len().min(512)]
+        }
     }
     pub fn finish(mut self, headers: Vec<Header>, event: Option<String>) -> Raw {
         let body = if let Some(mut writer) = self.disk.take() {
@@ -191,26 +326,85 @@ impl Raw {
             incomplete: self.incomplete(),
         }
     }
+    #[cfg(test)]
     pub fn save(&self, store: &Path, id: &str) -> storage::Result<()> {
+        let mut writer = StoreWriter::new(store.to_path_buf());
+        writer.save(self, id)
+    }
+    fn encode_packed(&self) -> Result<Vec<u8>, Failure> {
         let meta = Meta {
             headers: self.headers.clone(),
             event: self.event.clone(),
             incomplete: self.incomplete(),
         };
-        let write = || -> Result<(), Failure> {
-            let mut packed = zstd::Encoder::new(Vec::new(), zstd::DEFAULT_COMPRESSION_LEVEL)?;
-            serde_json::to_writer(&mut packed, &meta)?;
-            packed.write_all(b"\n")?;
-            self.copy_to(&mut packed)?;
-            open(store, true)?.execute(
-                "INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)",
-                (id, packed.finish()?),
-            )?;
-            Ok(())
-        };
-        write().map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文保存失败"))
+        let mut packed = zstd::Encoder::new(Vec::new(), zstd::DEFAULT_COMPRESSION_LEVEL)?;
+        serde_json::to_writer(&mut packed, &meta)?;
+        packed.write_all(b"\n")?;
+        self.copy_to(&mut packed)?;
+        Ok(packed.finish()?)
     }
 }
+
+pub struct StoreWriter {
+    path: PathBuf,
+    connection: Option<Connection>,
+}
+
+impl StoreWriter {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            connection: None,
+        }
+    }
+    fn conn(&mut self, create: bool) -> Result<Option<&mut Connection>, Failure> {
+        if !create && !self.path.exists() {
+            self.connection = None;
+            return Ok(None);
+        }
+        if self.connection.is_none() {
+            self.connection = Some(open(&self.path, create)?);
+        }
+        Ok(self.connection.as_mut())
+    }
+    pub fn save(&mut self, raw: &Raw, id: &str) -> storage::Result<()> {
+        let result = (|| -> Result<(), Failure> {
+            let packed = raw.encode_packed()?;
+            let conn = self.conn(true)?.expect("created connection");
+            conn.execute(
+                "INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)",
+                (id, packed),
+            )?;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.connection = None;
+        }
+        result.map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文保存失败"))
+    }
+    pub fn retain(&mut self, retained: &HashSet<String>) -> storage::Result<()> {
+        let result = (|| -> Result<(), Failure> {
+            let Some(conn) = self.conn(false)? else {
+                return Ok(());
+            };
+            if retained.is_empty() {
+                conn.execute("DELETE FROM errors", [])?;
+            } else {
+                let ids_json = serde_json::to_string(retained)?;
+                conn.execute(
+                    "DELETE FROM errors WHERE id NOT IN (SELECT value FROM json_each(?1))",
+                    [ids_json],
+                )?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.connection = None;
+        }
+        result.map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文清理失败"))
+    }
+}
+
 fn open(store: &Path, create: bool) -> Result<Connection, Failure> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if create {
@@ -229,22 +423,107 @@ fn open(store: &Path, create: bool) -> Result<Connection, Failure> {
     }
     Ok(connection)
 }
+
+fn verify_packed(packed: &[u8]) -> Result<(), Failure> {
+    let decoder = zstd::stream::read::Decoder::new(packed)?;
+    let mut reader = BufReader::new(decoder);
+    let mut meta_line = Vec::new();
+    let n = (&mut reader)
+        .take(META_LIMIT + 1)
+        .read_until(b'\n', &mut meta_line)?;
+    if n == 0 || meta_line.len() as u64 > META_LIMIT || !meta_line.ends_with(b"\n") {
+        return Err("error header invalid or exceeds limit".into());
+    }
+    let _: Meta = serde_json::from_slice(&meta_line)?;
+    let mut total = 0usize;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let count = reader.read(&mut buf)?;
+        if count == 0 {
+            break;
+        }
+        total = total
+            .checked_add(count)
+            .filter(|&len| len <= READ_SAFETY_LIMIT)
+            .ok_or("error body exceeds safety limit")?;
+    }
+    Ok(())
+}
+
 pub fn read(store: &Path, id: &str) -> storage::Result<View> {
+    let configured = SPILL_DIR.read().clone();
+    let derived = store.parent().map(|dir| dir.join(SPILL_DIR_NAME));
+    read_in(store, id, configured.as_deref().or(derived.as_deref()))
+}
+
+fn read_in(store: &Path, id: &str, spill_dir: Option<&Path>) -> storage::Result<View> {
     let read = || -> Result<View, Failure> {
         let packed: Vec<u8> =
             open(store, false)?.query_row("SELECT body FROM errors WHERE id=?1", [id], |row| {
                 row.get(0)
             })?;
-        let mut line = zstd::decode_all(packed.as_slice())?;
-        let bytes = line.split_off(
-            line.iter()
-                .position(|b| *b == b'\n')
-                .map_or(line.len(), |n| n + 1),
-        );
-        let meta: Meta = serde_json::from_slice(&line)?;
-        let (body, base64) = match String::from_utf8(bytes) {
-            Ok(text) => (text, false),
-            Err(e) => (STANDARD.encode(e.into_bytes()), true),
+        let decoder = zstd::stream::read::Decoder::new(packed.as_slice())?;
+        let mut reader = BufReader::new(decoder);
+        let mut meta_line = Vec::new();
+        let n = (&mut reader)
+            .take(META_LIMIT + 1)
+            .read_until(b'\n', &mut meta_line)?;
+        if n == 0 || meta_line.len() as u64 > META_LIMIT || !meta_line.ends_with(b"\n") {
+            return Err("error header exceeds limit".into());
+        }
+        let meta: Meta = serde_json::from_slice(&meta_line)?;
+
+        let mut memory = Vec::new();
+        let mut spilled: Option<std::io::BufWriter<tempfile::NamedTempFile>> = None;
+        let mut total = 0usize;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            total = total
+                .checked_add(n)
+                .filter(|&len| len <= READ_SAFETY_LIMIT)
+                .ok_or("error body exceeds safety limit")?;
+            if spilled.is_none() && memory.len().saturating_add(n) > MEMORY {
+                let file = open_spill_tempfile_in(spill_dir)?;
+                let mut writer = std::io::BufWriter::new(file);
+                writer.write_all(&memory)?;
+                memory = Vec::new();
+                spilled = Some(writer);
+            }
+            if let Some(writer) = &mut spilled {
+                writer.write_all(&buf[..n])?;
+            } else {
+                memory.extend_from_slice(&buf[..n]);
+            }
+        }
+
+        let (body, base64) = if let Some(mut writer) = spilled {
+            writer.flush()?;
+            let mut file = writer.into_inner()?;
+            file.rewind()?;
+            let mut text = String::with_capacity(total);
+            if BufReader::new(&mut file).read_to_string(&mut text).is_ok() {
+                (text, false)
+            } else {
+                drop(text);
+                file.rewind()?;
+                let mut encoded = String::with_capacity(total.div_ceil(3) * 4);
+                {
+                    let mut b64 =
+                        base64::write::EncoderStringWriter::from_consumer(&mut encoded, &STANDARD);
+                    io::copy(&mut BufReader::new(&mut file), &mut b64)?;
+                    b64.into_inner();
+                }
+                (encoded, true)
+            }
+        } else {
+            match String::from_utf8(memory) {
+                Ok(text) => (text, false),
+                Err(e) => (STANDARD.encode(e.into_bytes()), true),
+            }
         };
         Ok(View {
             headers: meta.headers,
@@ -257,38 +536,25 @@ pub fn read(store: &Path, id: &str) -> storage::Result<View> {
     read().map_err(|_| storage::AppError::new(code::LOG_READ, "错误原文读取失败或已过期"))
 }
 /// Deletes every stored error that `retained` does not name.
+#[cfg(test)]
 pub fn retain(store: &Path, retained: &HashSet<String>) -> storage::Result<()> {
-    let prune = || -> Result<(), Failure> {
-        if !store.exists() {
-            return Ok(());
-        }
-        let mut connection = open(store, false)?;
-        let tx = connection.transaction()?;
-        {
-            let stored = tx
-                .prepare("SELECT id FROM errors")?
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut delete = tx.prepare("DELETE FROM errors WHERE id=?1")?;
-            for id in stored.iter().filter(|id| !retained.contains(*id)) {
-                delete.execute([id])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    };
-    prune().map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文清理失败"))
+    let mut writer = StoreWriter::new(store.to_path_buf());
+    writer.retain(retained)
 }
 /// Moves the errors an earlier version kept as one file each into the store.
 /// A file is deleted once its row is committed, so an interrupted move
 /// continues at the next start.
 pub fn adopt(store: &Path, directory: &Path) -> storage::Result<()> {
     let adopt = || -> Result<(), Failure> {
-        let entries = match std::fs::read_dir(directory) {
-            Ok(entries) => entries,
+        let dir_meta = match std::fs::symlink_metadata(directory) {
+            Ok(meta) => meta,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            return Err("legacy diagnostic directory is invalid".into());
+        }
+        let entries = std::fs::read_dir(directory)?;
         let mut files = Vec::new();
         for entry in entries {
             let entry = entry?;
@@ -296,33 +562,62 @@ pub fn adopt(store: &Path, directory: &Path) -> storage::Result<()> {
             let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".error")) else {
                 continue;
             };
-            if uuid::Uuid::parse_str(id).is_ok() && entry.file_type()?.is_file() {
+            let ft = entry.file_type()?;
+            if uuid::Uuid::parse_str(id).is_ok() && !ft.is_symlink() && ft.is_file() {
                 files.push((id.to_owned(), entry.path()));
             }
         }
+        let mut verification_failed = false;
         if !files.is_empty() {
             let mut connection = open(store, true)?;
             for batch in files.chunks(ADOPTED) {
+                let mut candidates = Vec::with_capacity(batch.len());
                 let tx = connection.transaction()?;
                 {
-                    let mut insert =
-                        tx.prepare("INSERT OR IGNORE INTO errors(id,body) VALUES(?1,?2)")?;
+                    let mut existing = tx.prepare("SELECT body FROM errors WHERE id=?1")?;
+                    let mut upsert =
+                        tx.prepare("INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)")?;
                     for (id, path) in batch {
+                        let already_valid = existing
+                            .query_row([id], |row| row.get::<_, Vec<u8>>(0))
+                            .ok()
+                            .is_some_and(|stored| verify_packed(&stored).is_ok());
+                        if already_valid {
+                            candidates.push((id.as_str(), path.as_path()));
+                            continue;
+                        }
                         let packed = zstd::encode_all(
                             std::fs::File::open(path)?,
                             zstd::DEFAULT_COMPRESSION_LEVEL,
                         )?;
-                        insert.execute((id, packed))?;
+                        if verify_packed(&packed).is_err() {
+                            verification_failed = true;
+                            continue;
+                        }
+                        upsert.execute((id, packed))?;
+                        candidates.push((id.as_str(), path.as_path()));
                     }
                 }
                 tx.commit()?;
-                for (_, path) in batch {
-                    std::fs::remove_file(path)?;
+                for (id, path) in candidates {
+                    let stored: Vec<u8> = connection.query_row(
+                        "SELECT body FROM errors WHERE id=?1",
+                        [id],
+                        |row| row.get(0),
+                    )?;
+                    if verify_packed(&stored).is_ok() {
+                        std::fs::remove_file(path)?;
+                    } else {
+                        verification_failed = true;
+                    }
                 }
             }
         }
         // Whatever else is in the directory was not written here and keeps it.
         let _ = std::fs::remove_dir(directory);
+        if verification_failed {
+            return Err("legacy error file failed verification".into());
+        }
         Ok(())
     };
     adopt().map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文保存失败"))
@@ -473,5 +768,165 @@ mod tests {
             assert_eq!(missing.value().unwrap(), value);
             assert!(missing.reference("fixture").incomplete.is_none());
         }
+    }
+    #[test]
+    fn large_historical_attachment_above_16_mib_streams_and_reads_back_losslessly() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("fixture-large.sqlite");
+        let chunk = "0123456789abcdef".repeat(4096); // 64 KiB
+        let large_len = 17 * 1024 * 1024;
+        let mut capture = Capture::default();
+        let mut written = 0usize;
+        while written < large_len {
+            capture.feed(chunk.as_bytes());
+            written += chunk.len();
+        }
+        let raw = capture.finish(vec![], Some("large-error".into()));
+        raw.save(&store, "large-17mib").unwrap();
+        let view = read(&store, "large-17mib").unwrap();
+        assert!(!view.base64);
+        assert_eq!(view.event.as_deref(), Some("large-error"));
+        assert_eq!(view.body.len(), written);
+        assert!(view.body.starts_with("0123456789abcdef"));
+        assert!(view.body.ends_with("0123456789abcdef"));
+    }
+    #[test]
+    fn spilling_into_private_spill_dir_preserves_512_byte_prefix_for_chunked_and_single_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let spill = dir.path().join("tmp");
+        let head: Vec<u8> = (0..512).map(|i| b'A' + (i % 26) as u8).collect();
+
+        // Multi-chunk spill across the exact 2 MiB threshold.
+        let mut chunked = Capture::with_spill_dir(spill.clone());
+        chunked.feed(&head);
+        chunked.feed(&vec![b'x'; MEMORY - head.len()]);
+        assert_eq!(chunked.prefix(), head.as_slice());
+        chunked.feed(b"overflow-tail");
+        assert_eq!(chunked.memory.capacity(), 0);
+        assert_eq!(chunked.prefix(), head.as_slice());
+        assert!(spill.is_dir());
+        let raw = chunked.finish(vec![], None);
+        assert_eq!(raw.text().unwrap().len(), MEMORY + b"overflow-tail".len());
+
+        // Single-write spill larger than 2 MiB on an initially empty Capture.
+        let mut single_payload = head.clone();
+        single_payload.extend(std::iter::repeat_n(b'z', MEMORY));
+        let mut single = Capture::with_spill_dir(spill);
+        single.feed(&single_payload);
+        assert_eq!(single.prefix(), head.as_slice());
+        assert_eq!(
+            single.finish(vec![], None).text().unwrap().len(),
+            single_payload.len()
+        );
+    }
+    #[test]
+    fn startup_cleanup_and_configured_spill_dir_enforce_prefix_symlink_and_no_tmp_fallback() {
+        assert_eq!(META_LIMIT, 16 * 1024 * 1024);
+        assert_eq!(READ_SAFETY_LIMIT, 1024 * 1024 * 1024);
+
+        let dir = tempfile::tempdir().unwrap();
+        let spill = dir.path().join("event-raw-spill");
+        std::fs::create_dir_all(&spill).unwrap();
+        let stale_spill = spill.join("vela-error-raw.stale");
+        let keep_other = spill.join("other.txt");
+        let keep_subdir = spill.join("vela-error-raw.subdir");
+        std::fs::write(&stale_spill, b"stale").unwrap();
+        std::fs::write(&keep_other, b"keep").unwrap();
+        std::fs::create_dir_all(&keep_subdir).unwrap();
+        #[cfg(unix)]
+        let symlink_target = {
+            let target = dir.path().join("outside-target.txt");
+            std::fs::write(&target, b"outside").unwrap();
+            std::os::unix::fs::symlink(&target, spill.join("vela-error-raw.link")).unwrap();
+            target
+        };
+
+        set_spill_dir(dir.path());
+        assert!(!stale_spill.exists());
+        assert!(keep_other.is_file());
+        assert!(keep_subdir.is_dir());
+        #[cfg(unix)]
+        {
+            assert!(spill
+                .join("vela-error-raw.link")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert!(symlink_target.is_file());
+
+            // Symlinked `event-raw-spill` directory is refused on both startup cleanup and spill open.
+            let data2 = dir.path().join("data2");
+            let victim = dir.path().join("victim");
+            std::fs::create_dir_all(&data2).unwrap();
+            std::fs::create_dir_all(&victim).unwrap();
+            let victim_file = victim.join("vela-error-raw.keep");
+            std::fs::write(&victim_file, b"keep").unwrap();
+            std::os::unix::fs::symlink(&victim, data2.join("event-raw-spill")).unwrap();
+            set_spill_dir(&data2);
+            assert!(victim_file.is_file());
+            assert!(open_spill_tempfile_in(Some(&data2.join("event-raw-spill"))).is_err());
+        }
+
+        // Configured spill dir with missing parent never falls back to `/tmp`; Capture marks incomplete.
+        let uncreatable = dir.path().join("missing-parent").join("event-raw-spill");
+        assert!(open_spill_tempfile_in(Some(&uncreatable)).is_err());
+        let mut capture = Capture::with_spill_dir(uncreatable.clone());
+        capture.feed(&vec![b'q'; MEMORY + 64]);
+        let raw = capture.finish(vec![], None);
+        assert!(matches!(raw.body, Body::Memory(_)));
+        assert!(raw.reference("broken-spill").incomplete.is_some());
+
+        // Multi-megabyte header (>1 MiB, <=16 MiB) round-trips, and read_in refuses broken spill_dir.
+        let store = dir.path().join("meta-16m.sqlite");
+        let big_header = Header {
+            name: "x-large-meta".into(),
+            value: "m".repeat(2 * 1024 * 1024),
+            base64: false,
+        };
+        let valid_spill = dir.path().join("valid-spill");
+        let mut big = Capture::with_spill_dir(valid_spill.clone());
+        big.feed(&vec![b'b'; MEMORY + 128]);
+        let saved_raw = big.finish(vec![big_header.clone()], Some("error".into()));
+        let Body::Disk(ref tmp) = saved_raw.body else {
+            panic!("expected disk spill");
+        };
+        assert!(tmp
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(SPILL_PREFIX));
+        saved_raw.save(&store, "big-meta").unwrap();
+        assert!(read_in(&store, "big-meta", Some(&uncreatable)).is_err());
+        let view = read_in(&store, "big-meta", Some(&valid_spill)).unwrap();
+        assert_eq!(view.headers, vec![big_header]);
+        assert_eq!(view.body.len(), MEMORY + 128);
+    }
+    #[test]
+    fn adopt_verifies_compressed_header_and_stream_before_deleting_legacy_error_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("adopt-verify.sqlite");
+        let files = dir.path().join("diagnostic-errors");
+        std::fs::create_dir_all(&files).unwrap();
+        let good_id = uuid::Uuid::new_v4().to_string();
+        let corrupt_id = uuid::Uuid::new_v4().to_string();
+        let good_path = files.join(format!("{good_id}.error"));
+        let corrupt_path = files.join(format!("{corrupt_id}.error"));
+        std::fs::write(
+            &good_path,
+            b"{\"headers\":[],\"event\":\"error\",\"incomplete\":null}\ngood-body",
+        )
+        .unwrap();
+        std::fs::write(&corrupt_path, b"not-json-header\ncorrupt-body").unwrap();
+
+        assert!(adopt(&store, &files).is_err());
+        assert!(!good_path.exists(), "verified legacy file moves into store");
+        assert!(
+            corrupt_path.is_file(),
+            "corrupt legacy file must not be deleted"
+        );
+        assert_eq!(read(&store, &good_id).unwrap().body, "good-body");
+        assert!(read(&store, &corrupt_id).is_err());
     }
 }

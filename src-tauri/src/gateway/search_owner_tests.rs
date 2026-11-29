@@ -1224,3 +1224,150 @@ fn searching(gateway: &Gateway, id: &str, endless: bool) -> Edit {
         "takeWebSearch": true,
     }))
 }
+
+#[tokio::test]
+async fn unqueued_search_taker_never_intercepts_codex_search_or_blackholes_queue() {
+    let main_hits = Arc::new(AtomicUsize::new(0));
+    let seen_main = main_hits.clone();
+    let main_port = super::serve(move |request| {
+        let seen_main = seen_main.clone();
+        async move {
+            let _ = request.into_body().collect().await.unwrap();
+            seen_main.fetch_add(1, Ordering::SeqCst);
+            super::json_response(StatusCode::OK, Bytes::from_static(SEARCH_RESPONSE), None)
+        }
+    })
+    .await;
+    let side_hits = Arc::new(AtomicUsize::new(0));
+    let seen_side = side_hits.clone();
+    let side_port = super::serve(move |request| {
+        let seen_side = seen_side.clone();
+        async move {
+            let _ = request.into_body().collect().await.unwrap();
+            seen_side.fetch_add(1, Ordering::SeqCst);
+            super::json_response(StatusCode::OK, Bytes::from_static(SEARCH_RESPONSE), None)
+        }
+    })
+    .await;
+    let (dir, gateway) = super::probing_fixture(vec![
+        format!("http://127.0.0.1:{main_port}/v1"),
+        format!("http://127.0.0.1:{side_port}/v1"),
+    ])
+    .await;
+    let ids = super::provider_ids(&gateway);
+    super::update(&gateway, &dir, searching(&gateway, &ids[1], false));
+    super::update(
+        &gateway,
+        &dir,
+        Edit::QueueProvider {
+            id: ids[1].clone(),
+            queued: false,
+        },
+    );
+    assert!(
+        gateway.view().providers[1].take_web_search,
+        "unqueueing keeps saved delegation flag for re-queue"
+    );
+    super::start(&gateway, &dir).await;
+
+    let r1 = search_request(&gateway, "/v1/alpha/search", &[], SEARCH_REQUEST).await;
+    assert_eq!(r1.status(), StatusCode::OK);
+    let _ = response_bytes(r1).await;
+
+    const RESPONSES_SEARCH: &[u8] = br#"{"model":"fixture-model","stream":false,"store":false,
+      "tools":[{"type":"web_search"}],"input":"search fixture"}"#;
+    let r2 = search_request(&gateway, "/v1/responses", &[], RESPONSES_SEARCH).await;
+    assert_eq!(r2.status(), StatusCode::OK);
+    let _ = response_bytes(r2).await;
+    assert_eq!(main_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        side_hits.load(Ordering::SeqCst),
+        0,
+        "unqueued search taker must receive 0 requests"
+    );
+
+    // Re-queuing restores search takeover without re-saving the provider form.
+    super::update(
+        &gateway,
+        &dir,
+        Edit::QueueProvider {
+            id: ids[1].clone(),
+            queued: true,
+        },
+    );
+    let r3 = search_request(&gateway, "/v1/alpha/search", &[], SEARCH_REQUEST).await;
+    assert_eq!(r3.status(), StatusCode::OK);
+    let _ = response_bytes(r3).await;
+    assert_eq!(main_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(side_hits.load(Ordering::SeqCst), 1);
+    gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn standalone_search_after_former_thread_owner_unqueued_uses_new_thread_taker() {
+    let new_thread_hits = Arc::new(AtomicUsize::new(0));
+    let seen_new = new_thread_hits.clone();
+    let new_port = super::serve(move |request| {
+        let seen_new = seen_new.clone();
+        async move {
+            let _ = request.into_body().collect().await.unwrap();
+            seen_new.fetch_add(1, Ordering::SeqCst);
+            super::json_response(StatusCode::OK, Bytes::from_static(SEARCH_RESPONSE), None)
+        }
+    })
+    .await;
+    let owner_hits = Arc::new(AtomicUsize::new(0));
+    let seen_owner = owner_hits.clone();
+    let owner_port = super::serve(move |request| {
+        let seen_owner = seen_owner.clone();
+        async move {
+            let _ = request.into_body().collect().await.unwrap();
+            seen_owner.fetch_add(1, Ordering::SeqCst);
+            super::json_response(StatusCode::OK, super::seed_response(), None)
+        }
+    })
+    .await;
+    let (dir, gateway) = super::probing_fixture(vec![
+        format!("http://127.0.0.1:{new_port}/v1"),
+        format!("http://127.0.0.1:{owner_port}/v1"),
+    ])
+    .await;
+    let ids = super::provider_ids(&gateway);
+    configure_search_owner(&gateway, &dir, &ids[1]);
+    let thread = "fixture-unqueued-owner-search";
+    let _ = seed_owner(&dir, &gateway, thread, &ids[1]).await;
+    super::update(
+        &gateway,
+        &dir,
+        Edit::TakeoverProvider {
+            id: ids[0].clone(),
+            handoff_after_compaction: None,
+            take_new_threads: Some(true),
+        },
+    );
+    super::update(
+        &gateway,
+        &dir,
+        Edit::QueueProvider {
+            id: ids[1].clone(),
+            queued: false,
+        },
+    );
+
+    let response = search_request(
+        &gateway,
+        "/v1/alpha/search",
+        &[("thread-id", thread)],
+        SEARCH_REQUEST,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_bytes(response).await, SEARCH_RESPONSE);
+    assert_eq!(new_thread_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        owner_hits.load(Ordering::SeqCst),
+        1,
+        "unqueued former thread owner must not receive standalone search"
+    );
+    gateway.stop().await.unwrap();
+}

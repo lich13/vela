@@ -1,6 +1,6 @@
 import { flushTestPrompt, useTestPrompt } from "./provider-test-prompt";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Copy, RefreshCw } from "lucide-react";
+import { ChevronRight, Copy, RefreshCw } from "lucide-react";
 import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { confirmAction } from "./confirmation";
@@ -1564,7 +1564,14 @@ function TestResult({
           {job.groups.map((group) => (
             <details key={group.index}>
               <summary>
-                <span>第 {group.index + 1} 组</span>
+                <span className="provider-test-group-name">
+                  <ChevronRight
+                    size={13}
+                    className="provider-test-group-chevron"
+                    aria-hidden="true"
+                  />
+                  第 {group.index + 1} 组
+                </span>
                 <span>{statuses[group.status] ?? group.status}</span>
                 <span>
                   {group.report?.prediction_name ||

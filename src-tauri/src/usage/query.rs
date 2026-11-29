@@ -369,12 +369,15 @@ fn totals(row: &Row<'_>, i: usize) -> rusqlite::Result<Totals> {
 /// `extra` is what else each row of `m` carries, for the one caller that asks.
 pub(super) fn selection(f: &Filter, extra: &str) -> (String, Vec<Value>) {
     let (condition, mut args) = conditions(f, "r", false);
+    let end_bound = f.end.unwrap_or_else(now).saturating_add(1);
     let mut daily = vec![
         "d.day>=?".to_string(),
+        "d.day<=?".to_string(),
         "usage_day_end(d.day)<=?".to_string(),
     ];
     args.push(Value::Integer(f.start.unwrap_or(0)));
-    args.push(Value::Integer(f.end.unwrap_or_else(now).saturating_add(1)));
+    args.push(Value::Integer(end_bound));
+    args.push(Value::Integer(end_bound));
     for (key, value) in [
         ("client", &f.client),
         ("provider", &f.provider),
@@ -610,7 +613,7 @@ pub fn overview_key(c: &Connection, f: &Filter) -> Result<String> {
     // its result. Real writes (including dedup/compaction) change data_version.
     if let Some(end) = f.end {
         let latest: i64 = db(
-            c.query_row("SELECT coalesce(max(time),0) FROM records", [], |r| {
+            c.query_row("SELECT coalesce(max(time),0) FROM v12_rows", [], |r| {
                 r.get(0)
             }),
         )?;

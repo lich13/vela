@@ -12,6 +12,9 @@ pub struct Window {
     pub id: String,
     pub label: String,
     pub used_percent: f64,
+    #[serde(skip_serializing)]
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub used_decimal: rust_decimal::Decimal,
     pub resets_at: Option<i64>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
@@ -21,6 +24,8 @@ pub struct View {
     pub plan: Option<String>,
     pub windows: Vec<Window>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
 }
 struct Credentials {
     token: String,
@@ -85,8 +90,8 @@ fn parse_credentials(raw: &[u8]) -> Result<Credentials> {
 }
 #[cfg(any(test, not(target_os = "macos")))]
 fn file_credentials(home: &Path) -> Result<Credentials> {
-    let raw =
-        storage::read_optional(&home.join(".credentials.json"))?.ok_or_else(|| fail(SIGNED_OUT))?;
+    let raw = storage::read_user_optional(&home.join(".credentials.json"))?
+        .ok_or_else(|| fail(SIGNED_OUT))?;
     parse_credentials(&raw)
 }
 #[cfg(target_os = "macos")]
@@ -125,7 +130,7 @@ async fn read_credentials(home: &Path) -> Result<Credentials> {
                 }
             }
         }
-        if let Some(raw) = storage::read_optional(&home.join(".credentials.json"))? {
+        if let Some(raw) = storage::read_user_optional(&home.join(".credentials.json"))? {
             return parse_credentials(&raw);
         }
         Err(error.unwrap_or_else(|| fail(SIGNED_OUT)))
@@ -142,7 +147,7 @@ pub(crate) fn masked(email: &str) -> Option<String> {
 }
 fn account_label(home: &Path) -> Option<String> {
     let global = crate::claude_profile::global_file(home, dirs::home_dir().as_deref());
-    let raw = storage::read_optional(&global).ok()??;
+    let raw = storage::read_user_optional(&global).ok()??;
     let value: Value = serde_json::from_slice(&raw).ok()?;
     masked(value.pointer("/oauthAccount/emailAddress")?.as_str()?)
 }
@@ -162,13 +167,26 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
         ("seven_day_sonnet", "Sonnet · 当前 7d"),
         ("seven_day_oauth_apps", "OAuth 应用 · 当前 7d"),
     ] {
-        let Some(percent) = value[id]["utilization"].as_f64() else {
+        let utilization = &value[id]["utilization"];
+        if !utilization.is_number() {
+            continue;
+        }
+        let Some(used_decimal) = super::model::json_decimal(utilization) else {
+            continue;
+        };
+        let Some(percent) = used_decimal
+            .to_string()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+        else {
             continue;
         };
         windows.push(Window {
             id: id.into(),
             label: label.into(),
             used_percent: percent,
+            used_decimal: used_decimal.normalize(),
             resets_at: reset(&value[id]["resets_at"]),
         });
     }
@@ -288,6 +306,7 @@ impl Service {
         match result {
             Ok(windows) => {
                 view.windows = windows;
+                view.updated_at = Some(super::model::now());
             }
             Err(error) => view.error = Some(error.message),
         }
@@ -311,8 +330,27 @@ mod tests {
         let windows = parse(&json!({"five_hour":{"utilization":0,"resets_at":"2026-11-06T12:00:00Z"},"seven_day":{"utilization":42.5,"resets_at":null},"seven_day_opus":null})).unwrap();
         assert_eq!(windows.len(), 2);
         assert_eq!(windows[0].used_percent, 0.0);
+        assert_eq!(windows[0].used_decimal, rust_decimal::Decimal::ZERO);
         assert_eq!(windows[1].resets_at, None);
         assert!(parse(&json!({})).is_err());
+
+        let exact: Value = serde_json::from_str(
+            r#"{"five_hour":{"utilization":0.0000000000000001,"resets_at":null},"seven_day":{"utilization":99.9999999999999999,"resets_at":null}}"#,
+        )
+        .unwrap();
+        let exact_windows = parse(&exact).unwrap();
+        assert_eq!(
+            exact_windows[0].used_decimal.to_string(),
+            "0.0000000000000001"
+        );
+        assert_eq!(
+            exact_windows[1].used_decimal.to_string(),
+            "99.9999999999999999"
+        );
+        // Serialized RPC shape preserves `usedPercent` without exposing `usedDecimal`.
+        let serialized = serde_json::to_value(&exact_windows[1]).unwrap();
+        assert_eq!(serialized["usedPercent"], json!(100.0));
+        assert!(serialized.get("usedDecimal").is_none());
     }
     #[test]
     fn missing_expired_and_inference_only_credentials_report_errors() {
@@ -475,6 +513,10 @@ mod tests {
             })
             .await;
         assert!(date_limited.error.unwrap().contains("受限"));
+        assert!(
+            date_limited.updated_at.is_some(),
+            "rate-limited fallback preserves last successful updated_at"
+        );
         let retry_at = service
             .cache
             .lock()

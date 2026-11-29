@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 mod private;
-pub use private::{private_tempdir, private_tempfile, PrivateTempDir};
+pub use private::{private_tempdir, private_tempfile, private_tempfile_prefix, PrivateTempDir};
 
 pub type Result<T> = std::result::Result<T, AppError>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,7 +40,66 @@ pub fn io_error(_: std::io::Error) -> AppError {
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+pub fn managed_user_uid(path: &Path) -> Result<Option<u32>> {
+    #[cfg(unix)]
+    {
+        map_managed_uid(private::heir_uid(path))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(None)
+    }
+}
+#[cfg(unix)]
+fn map_managed_io(e: std::io::Error) -> AppError {
+    match e.kind() {
+        std::io::ErrorKind::InvalidInput => {
+            AppError::new(code::SYMLINK, "受管用户路径包含符号链接，已拒绝访问")
+        }
+        std::io::ErrorKind::PermissionDenied if e.to_string().contains("owner mismatch") => {
+            AppError::new(
+                code::PERMISSIONS,
+                "受管用户目录下的文件属主异常，已拒绝操作",
+            )
+        }
+        _ => io_error(e),
+    }
+}
+#[cfg(unix)]
+fn map_managed_uid(result: std::io::Result<Option<u32>>) -> Result<Option<u32>> {
+    result.map_err(map_managed_io)
+}
+#[cfg(all(unix, test))]
+pub(crate) fn with_simulated_euid<T>(
+    euid: u32,
+    owners: &[(&Path, u32, u32)],
+    f: impl FnOnce() -> T,
+) -> T {
+    private::unix_user::with_simulated_euid(euid, owners, f)
+}
+#[cfg(all(unix, test))]
+fn resolve_user_path_for_euid(path: &Path, euid: u32) -> Result<PathBuf> {
+    if map_managed_uid(private::heir_uid_for_euid(path, euid))?.is_some() {
+        return Ok(path.to_path_buf());
+    }
+    resolve_desktop_user_path(path)
+}
+pub fn is_existing_user_dir(path: &Path) -> Result<bool> {
+    #[cfg(unix)]
+    if managed_user_uid(path)?.is_some() {
+        return private::unix_user::open_existing_dir(path).map_err(map_managed_io);
+    }
+    Ok(resolve_desktop_user_path(path)?.is_dir())
+}
 pub fn resolve_user_path(path: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    if managed_user_uid(path)?.is_some() {
+        return Ok(path.to_path_buf());
+    }
+    resolve_desktop_user_path(path)
+}
+fn resolve_desktop_user_path(path: &Path) -> Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -55,10 +114,82 @@ pub fn resolve_user_path(path: &Path) -> Result<PathBuf> {
         _ => Ok(path.to_path_buf()),
     }
 }
+#[cfg(unix)]
+fn read_managed_leaf_at(
+    dir_fd: i32,
+    leaf: &std::ffi::CString,
+    expected_uid: u32,
+    limit: u64,
+) -> Result<Option<Vec<u8>>> {
+    use std::os::fd::FromRawFd;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    // SAFETY: dir_fd is a verified open directory descriptor and leaf is NUL-terminated.
+    let fd = unsafe { libc::openat(dir_fd, leaf.as_ptr(), flags) };
+    if fd < 0 {
+        let open_err = std::io::Error::last_os_error();
+        if let Ok(lst) = private::unix_user::fstatat_nofollow(dir_fd, leaf) {
+            if (lst.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                return Err(AppError::new(
+                    code::SYMLINK,
+                    "受管用户路径包含符号链接，已拒绝访问",
+                ));
+            }
+        }
+        if open_err.kind() == std::io::ErrorKind::NotFound {
+            return Ok(None);
+        }
+        if matches!(
+            open_err.raw_os_error(),
+            Some(libc::ELOOP) | Some(libc::EMLINK)
+        ) {
+            return Err(AppError::new(
+                code::SYMLINK,
+                "受管用户路径包含符号链接，已拒绝访问",
+            ));
+        }
+        return Err(io_error(open_err));
+    }
+    // SAFETY: fd is freshly opened above and owned exclusively here.
+    let file = unsafe { fs::File::from_raw_fd(fd) };
+    use std::os::fd::AsRawFd;
+    let st = private::unix_user::fstat_fd(file.as_raw_fd()).map_err(io_error)?;
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(AppError::new(
+            code::FILE_TYPE,
+            "文件不是普通文件或超过允许大小",
+        ));
+    }
+    private::unix_user::check_leaf_owner(&st, expected_uid).map_err(map_managed_io)?;
+    if (st.st_size as u64) > limit {
+        return Err(AppError::new(
+            code::FILE_TYPE,
+            "文件不是普通文件或超过允许大小",
+        ));
+    }
+    // SAFETY: clear O_NONBLOCK on regular file descriptor before reading.
+    unsafe {
+        let cur = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+        if cur >= 0 {
+            libc::fcntl(file.as_raw_fd(), libc::F_SETFL, cur & !libc::O_NONBLOCK);
+        }
+    }
+    read_file_bounded(file, limit).map(Some)
+}
 pub fn read_user_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     read_user_bounded(path, 2 * 1024 * 1024)
 }
 pub fn read_user_bounded(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+    #[cfg(unix)]
+    if private::unix_user::effective_euid() == 0 {
+        use std::os::fd::AsRawFd;
+        let parent = private::unix_user::open_parent_dir(path, false).map_err(map_managed_io)?;
+        if let Some((expected_uid, _)) = parent.managed {
+            let Some(dir_fd) = parent.dir_fd else {
+                return Ok(None);
+            };
+            return read_managed_leaf_at(dir_fd.as_raw_fd(), &parent.leaf, expected_uid, limit);
+        }
+    }
     let target = resolve_user_path(path)?;
     read_bounded(&target, limit)
 }
@@ -142,9 +273,184 @@ pub fn protect(path: &Path, _directory: bool) -> Result<()> {
         .map_err(|_| AppError::new(code::PERMISSIONS, "无法限制文件访问权限"))
 }
 
+#[cfg(unix)]
+fn atomic_write_managed_parent(
+    parent: private::unix_user::ParentDir,
+    bytes: &[u8],
+    expected: Option<&str>,
+    limit: u64,
+) -> Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    if bytes.len() as u64 > limit {
+        return Err(AppError::new(code::FILE_SIZE, "文件内容超过允许大小"));
+    }
+    let dir_fd = parent
+        .dir_fd
+        .ok_or_else(|| AppError::new(code::PATH, "目标路径无效"))?;
+    let (uid, gid) = parent
+        .managed
+        .ok_or_else(|| AppError::new(code::PATH, "目标路径无效"))?;
+    let leaf = parent.leaf;
+    let raw_dir = dir_fd.as_raw_fd();
+
+    if let Some(expected) = expected {
+        let current = read_managed_leaf_at(raw_dir, &leaf, uid, limit)?;
+        if expected != revision(current.as_deref()) {
+            return Err(AppError::new(
+                code::CONFLICT,
+                "文件已被其他程序修改，请重新读取后再操作",
+            ));
+        }
+    } else {
+        match private::unix_user::fstatat_nofollow(raw_dir, &leaf) {
+            Ok(lst) => {
+                if (lst.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                    return Err(AppError::new(
+                        code::SYMLINK,
+                        "受管用户路径包含符号链接，已拒绝访问",
+                    ));
+                }
+                if (lst.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                    return Err(AppError::new(
+                        code::FILE_TYPE,
+                        "文件不是普通文件或超过允许大小",
+                    ));
+                }
+                private::unix_user::check_leaf_owner(&lst, uid).map_err(map_managed_io)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(e)),
+        }
+    }
+
+    struct TempUnlink {
+        dir_fd: i32,
+        name: Option<std::ffi::CString>,
+    }
+    impl Drop for TempUnlink {
+        fn drop(&mut self) {
+            if let Some(name) = self.name.take() {
+                // SAFETY: dir_fd outlives TempUnlink inside this stack frame, name is NUL-terminated.
+                unsafe {
+                    libc::unlinkat(self.dir_fd, name.as_ptr(), 0);
+                }
+            }
+        }
+    }
+
+    let (mut temp_file, mut guard) = {
+        let mut opened = None;
+        let flags =
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        for _ in 0..16 {
+            let candidate =
+                std::ffi::CString::new(format!(".vela-tmp.{}", uuid::Uuid::new_v4().simple()))
+                    .unwrap();
+            // SAFETY: raw_dir is open, candidate is NUL-terminated, mode is c_uint for C varargs.
+            let fd =
+                unsafe { libc::openat(raw_dir, candidate.as_ptr(), flags, 0o600 as libc::c_uint) };
+            if fd >= 0 {
+                // SAFETY: fd is newly opened and exclusively owned here.
+                let file = unsafe { fs::File::from_raw_fd(fd) };
+                opened = Some((
+                    file,
+                    TempUnlink {
+                        dir_fd: raw_dir,
+                        name: Some(candidate),
+                    },
+                ));
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(io_error(err));
+            }
+        }
+        opened.ok_or_else(|| AppError::new(code::IO, "无法创建受管临时文件"))?
+    };
+
+    private::unix_user::fchown_file(temp_file.as_raw_fd(), uid, gid).map_err(io_error)?;
+    temp_file.write_all(bytes).map_err(io_error)?;
+    temp_file.sync_all().map_err(io_error)?;
+    drop(temp_file);
+
+    let temp_name = guard.name.as_ref().expect("active temp name");
+    // SAFETY: raw_dir is open and both names are NUL-terminated relative leaf names.
+    if unsafe { libc::renameat(raw_dir, temp_name.as_ptr(), raw_dir, leaf.as_ptr()) } != 0 {
+        return Err(io_error(std::io::Error::last_os_error()));
+    }
+    guard.name = None;
+
+    // SAFETY: raw_dir is a valid open directory descriptor.
+    if unsafe { libc::fsync(raw_dir) } != 0 {
+        return Err(io_error(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
 pub fn atomic_write_user(path: &Path, bytes: &[u8], expected: Option<&str>) -> Result<()> {
+    #[cfg(unix)]
+    if private::unix_user::effective_euid() == 0 {
+        let parent = private::unix_user::open_parent_dir(path, true).map_err(map_managed_io)?;
+        if parent.managed.is_some() {
+            return atomic_write_managed_parent(parent, bytes, expected, 16 * 1024 * 1024);
+        }
+        let target = resolve_desktop_user_path(path)?;
+        return atomic_write(&target, bytes, expected);
+    }
     let target = resolve_user_path(path)?;
     atomic_write(&target, bytes, expected)
+}
+pub fn remove_user_file(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if private::unix_user::effective_euid() == 0 {
+        use std::os::fd::AsRawFd;
+        let parent = private::unix_user::open_parent_dir(path, false).map_err(map_managed_io)?;
+        if let Some((expected_uid, _)) = parent.managed {
+            let Some(dir_fd) = parent.dir_fd else {
+                return Ok(());
+            };
+            let raw_dir = dir_fd.as_raw_fd();
+            match private::unix_user::fstatat_nofollow(raw_dir, &parent.leaf) {
+                Ok(lst) => {
+                    if (lst.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                        return Err(AppError::new(
+                            code::SYMLINK,
+                            "受管用户路径包含符号链接，已拒绝访问",
+                        ));
+                    }
+                    if (lst.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                        return Err(AppError::new(
+                            code::FILE_TYPE,
+                            "文件不是普通文件或超过允许大小",
+                        ));
+                    }
+                    private::unix_user::check_leaf_owner(&lst, expected_uid)
+                        .map_err(map_managed_io)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(io_error(e)),
+            }
+            // SAFETY: raw_dir is open and leaf is a NUL-terminated relative file name.
+            if unsafe { libc::unlinkat(raw_dir, parent.leaf.as_ptr(), 0) } != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    return Err(io_error(err));
+                }
+            }
+            // SAFETY: raw_dir is a valid open directory descriptor.
+            if unsafe { libc::fsync(raw_dir) } != 0 {
+                return Err(io_error(std::io::Error::last_os_error()));
+            }
+            return Ok(());
+        }
+    }
+    let target = resolve_user_path(path)?;
+    if ensure_existing_regular_file(&target)? {
+        fs::remove_file(&target).map_err(io_error)?;
+        sync_parent(&target)?;
+    }
+    Ok(())
 }
 pub fn atomic_write(path: &Path, bytes: &[u8], expected: Option<&str>) -> Result<()> {
     atomic_write_bounded(path, bytes, expected, 16 * 1024 * 1024)
@@ -173,6 +479,7 @@ pub fn sync_parent(path: &Path) -> Result<()> {
 
 /// Publish an already staged batch without replacing any destination. Keep track
 /// of the current destination before directory sync, which can fail after publish.
+#[cfg(any(feature = "desktop", test))]
 pub fn publish_batch(staged: Vec<(tempfile::NamedTempFile, PathBuf)>) -> Result<()> {
     let mut published = Vec::new();
     for (file, destination) in staged {

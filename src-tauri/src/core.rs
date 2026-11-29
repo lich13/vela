@@ -44,6 +44,13 @@ pub fn default_quota_refresh() -> u64 {
 pub fn default_notifications() -> bool {
     true
 }
+#[derive(Clone)]
+struct ProfileCache {
+    credential_revision: String,
+    info: Result<AuthInfo>,
+    times: CredentialTimes,
+    subscription: Option<(Option<String>, String, Option<u64>)>,
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Profile {
@@ -58,6 +65,28 @@ struct Profile {
     exchange: BTreeMap<String, exchange::Source>,
     #[serde(flatten)]
     extensions: BTreeMap<String, Value>,
+    #[serde(skip)]
+    cache: std::sync::OnceLock<ProfileCache>,
+}
+impl Profile {
+    fn cached(&self) -> &ProfileCache {
+        self.cache.get_or_init(|| ProfileCache {
+            credential_revision: storage::digest(self.auth.as_bytes()),
+            info: auth_info(&self.auth),
+            times: CredentialTimes::parse(&self.auth),
+            subscription: (self.kind == "chatgpt")
+                .then(|| parse_account_subscription(&self.auth))
+                .flatten(),
+        })
+    }
+    fn subscription(&self, at: u64) -> Option<AccountSubscription> {
+        let (plan_type, label, exp) = self.cached().subscription.as_ref()?;
+        Some(AccountSubscription {
+            plan_type: plan_type.clone(),
+            label: label.clone(),
+            stale: exp.is_some_and(|exp| exp <= at),
+        })
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,7 +132,7 @@ pub(crate) fn plan_label(plan: &str) -> &str {
     }
 }
 // Display metadata only: never used to authenticate an account or select a route.
-fn account_subscription(raw: &str) -> Option<AccountSubscription> {
+fn parse_account_subscription(raw: &str) -> Option<(Option<String>, String, Option<u64>)> {
     let doc: Value = serde_json::from_str(raw).ok()?;
     if doc["auth_mode"] == "apikey"
         || (doc.get("auth_mode").is_none()
@@ -129,14 +158,16 @@ fn account_subscription(raw: &str) -> Option<AccountSubscription> {
         .and_then(crate::events::safe_model)
         .filter(|v| v.len() <= 64);
     let label = plan_type.as_deref().map_or("未识别", plan_label).to_owned();
-    let stale = token
-        .as_ref()
-        .and_then(|v| v["exp"].as_u64())
-        .is_some_and(|exp| exp <= now());
+    let exp = token.as_ref().and_then(|v| v["exp"].as_u64());
+    Some((plan_type, label, exp))
+}
+#[cfg(any(feature = "desktop", test))]
+fn account_subscription(raw: &str) -> Option<AccountSubscription> {
+    let (plan_type, label, exp) = parse_account_subscription(raw)?;
     Some(AccountSubscription {
         plan_type,
         label,
-        stale,
+        stale: exp.is_some_and(|exp| exp <= now()),
     })
 }
 /// What asking ChatGPT for an account's quota takes. It never leaves Rust.
@@ -207,13 +238,25 @@ pub struct AuthSync {
     pub message: String,
     pub at: u64,
 }
+#[derive(Clone, PartialEq)]
+struct ViewCacheKey {
+    revision: u64,
+    auth_revision: String,
+    config_revision: String,
+    managed: bool,
+    matched: Option<usize>,
+    official_mode: crate::official::OfficialModeView,
+    stale_mask: u64,
+}
 pub struct Core {
     data_dir: PathBuf,
     store: Store,
+    revision: u64,
     auth_sync: Option<AuthSync>,
     auth_cache: crate::auth_cache::Cache<PolledAuth>,
     config_cache: crate::auth_cache::Cache<PolledConfig>,
     official_cache: crate::official::ViewCache,
+    view_cache: Option<(ViewCacheKey, ViewState)>,
     exchange: exchange::Service,
 }
 struct PolledConfig {
@@ -431,7 +474,7 @@ impl LoginPrincipal {
         }
     }
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CredentialTimes {
     refresh: Option<i64>,
     issued: Vec<i64>,
@@ -505,40 +548,42 @@ pub fn validate_config(text: &str) -> Result<()> {
     if text.len() > 2 * 1024 * 1024 {
         return Err(AppError::new(code::CONFIG, "配置文件超过 2 MiB"));
     }
-    text.parse::<toml::Table>().map(|_| ()).map_err(|e| {
-        let offset = e.span().map(|s| s.start).unwrap_or(0).min(text.len());
-        let prefix = text.get(..offset).unwrap_or_default();
-        AppError {
-            code: code::TOML.into(),
-            message: "TOML 语法错误，请检查标记位置附近的引号、括号或重复字段".into(),
-            line: Some(prefix.bytes().filter(|b| *b == b'\n').count() + 1),
-            column: Some(
-                prefix
-                    .rsplit('\n')
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .count()
-                    + 1,
-            ),
-        }
-    })
+    text.parse::<toml_edit::DocumentMut>()
+        .map(|_| ())
+        .map_err(|e| {
+            let offset = e.span().map(|s| s.start).unwrap_or(0).min(text.len());
+            let prefix = text.get(..offset).unwrap_or_default();
+            AppError {
+                code: code::TOML.into(),
+                message: "TOML 语法错误，请检查标记位置附近的引号、括号或重复字段".into(),
+                line: Some(prefix.bytes().filter(|b| *b == b'\n').count() + 1),
+                column: Some(
+                    prefix
+                        .rsplit('\n')
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .count()
+                        + 1,
+                ),
+            }
+        })
 }
 fn has_inline_token(bytes: Option<&[u8]>) -> bool {
     let Some(d) = bytes
         .and_then(|b| std::str::from_utf8(b).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
     else {
         return false;
     };
     let provider = d
         .get("model_provider")
-        .and_then(toml::Value::as_str)
+        .and_then(toml_edit::Item::as_str)
         .unwrap_or("openai");
     d.get("model_providers")
         .and_then(|p| p.get(provider))
         .and_then(|p| p.get("experimental_bearer_token"))
-        .and_then(toml::Value::as_str)
+        .and_then(toml_edit::Item::as_str)
         .is_some_and(|s| !s.is_empty())
 }
 impl Core {
@@ -576,20 +621,24 @@ impl Core {
         let mut core = Self {
             data_dir,
             store,
+            revision: 1,
             auth_sync: None,
             auth_cache: Default::default(),
             config_cache: Default::default(),
             official_cache: Default::default(),
+            view_cache: None,
             exchange: exchange::Service::default(),
         };
         // Scan on every startup; revisions suppress duplicate imports and re-adding a deletion.
         let _ = core.state();
         Ok(core)
     }
-    fn persist(&self) -> Result<()> {
+    fn persist(&mut self) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(&self.store)
             .map_err(|_| AppError::new(code::STORE, "无法保存账号库"))?;
-        storage::atomic_write(&self.data_dir.join("accounts.json"), &bytes, None)
+        storage::atomic_write(&self.data_dir.join("accounts.json"), &bytes, None)?;
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
     }
     pub fn home(&self) -> PathBuf {
         PathBuf::from(&self.store.preferences.codex_home)
@@ -649,6 +698,7 @@ impl Core {
                 updated_at: now(),
                 exchange: BTreeMap::new(),
                 extensions: BTreeMap::new(),
+                cache: std::sync::OnceLock::new(),
             });
             id
         };
@@ -863,22 +913,35 @@ impl Core {
                     .and_then(|raw| auth_info(raw).ok())
                     .is_some_and(|disk| auth_info(&target.auth).is_ok_and(|p| p.matches(&disk)));
             if matches_disk {
-                let meta = std::fs::symlink_metadata(&auth_path).map_err(storage::io_error)?;
-                if meta.file_type().is_symlink() || !meta.is_file() {
-                    return Err(AppError::new(
-                        code::SYMLINK,
-                        "拒绝删除非普通文件或符号链接的 auth.json",
-                    ));
-                }
-                std::fs::remove_file(&auth_path).map_err(|e| {
-                    AppError::new(
-                        code::IO,
-                        &format!("无法删除登录凭据文件 auth.json ({e})，账号库未修改"),
-                    )
-                })?;
-                #[cfg(unix)]
-                if let Some(parent) = auth_path.parent() {
-                    let _ = std::fs::File::open(parent).and_then(|f| f.sync_all());
+                if storage::managed_user_uid(&auth_path)?.is_some() {
+                    storage::remove_user_file(&auth_path).map_err(|e| {
+                        if e.code == code::SYMLINK || e.code == code::PERMISSIONS {
+                            e
+                        } else {
+                            AppError::new(
+                                code::IO,
+                                &format!("无法删除登录凭据文件 auth.json ({e})，账号库未修改"),
+                            )
+                        }
+                    })?;
+                } else {
+                    let meta = std::fs::symlink_metadata(&auth_path).map_err(storage::io_error)?;
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        return Err(AppError::new(
+                            code::SYMLINK,
+                            "拒绝删除非普通文件或符号链接的 auth.json",
+                        ));
+                    }
+                    std::fs::remove_file(&auth_path).map_err(|e| {
+                        AppError::new(
+                            code::IO,
+                            &format!("无法删除登录凭据文件 auth.json ({e})，账号库未修改"),
+                        )
+                    })?;
+                    #[cfg(unix)]
+                    if let Some(parent) = auth_path.parent() {
+                        let _ = std::fs::File::open(parent).and_then(|f| f.sync_all());
+                    }
                 }
                 self.auth_cache.clear();
                 self.store.observed_auth_revisions.insert(
@@ -903,8 +966,9 @@ impl Core {
             .config_cache
             .read_user(&self.home().join("config.toml"), PolledConfig::parse)?;
         let optional_auth = auth.is_none() && polled_config.inline_token;
-        if optional_auth {
+        if optional_auth && self.auth_sync.is_some() {
             self.auth_sync = None;
+            self.revision = self.revision.wrapping_add(1);
         }
         let managed = crate::gateway::manages_auth(&self.data_dir, &self.home());
         let info = if managed { None } else { polled.info.clone() };
@@ -928,7 +992,7 @@ impl Core {
             .and_then(|b| std::str::from_utf8(b).ok())
             .is_some_and(|_| {
                 matched.and_then(|index| self.store.profiles.get(index))
-                    .is_some_and(|p| matches!((incoming_times.1, credential_times(&p.auth).1), (Some(a), Some(b)) if a > b))
+                    .is_some_and(|p| matches!((incoming_times.1, p.cached().times.current().1), (Some(a), Some(b)) if a > b))
             });
         let changed = !managed
             && !optional_auth
@@ -942,7 +1006,7 @@ impl Core {
                 let old = self.store.clone();
                 let (kind, id, message) = if let Some(index) = matched {
                     let profile = &mut self.store.profiles[index];
-                    if older_times(incoming_times, credential_times(&profile.auth)) {
+                    if older_times(incoming_times, profile.cached().times.current()) {
                         (
                             "older",
                             Some(profile.id.clone()),
@@ -973,6 +1037,7 @@ impl Core {
                         updated_at: now(),
                         exchange: BTreeMap::new(),
                         extensions: BTreeMap::new(),
+                        cache: std::sync::OnceLock::new(),
                     });
                     matched = Some(self.store.profiles.len() - 1);
                     ("added", Some(id), "新账号已自动加入切换列表")
@@ -1015,7 +1080,7 @@ impl Core {
                 if auth
                     .as_deref()
                     .and_then(|b| std::str::from_utf8(b).ok())
-                    .is_some_and(|_| older_times(incoming_times, credential_times(&profile.auth)))
+                    .is_some_and(|_| older_times(incoming_times, profile.cached().times.current()))
                 {
                     self.set_sync(
                         "older",
@@ -1025,6 +1090,37 @@ impl Core {
                 } else if self.auth_sync.as_ref().is_some_and(|s| s.state == "older") {
                     self.set_sync("synced", None, "");
                 }
+            }
+        }
+        let at = now();
+        let stale_mask =
+            self.store
+                .profiles
+                .iter()
+                .take(64)
+                .enumerate()
+                .fold(0u64, |acc, (idx, p)| {
+                    let is_stale = p
+                        .cached()
+                        .subscription
+                        .as_ref()
+                        .and_then(|(_, _, exp)| *exp)
+                        .is_some_and(|exp| exp <= at);
+                    acc | (u64::from(is_stale) << idx)
+                });
+        let official_mode = self.official_view();
+        let cache_key = ViewCacheKey {
+            revision: self.revision,
+            auth_revision: auth_revision.clone(),
+            config_revision: polled_config.revision.clone(),
+            managed,
+            matched,
+            official_mode: official_mode.clone(),
+            stale_mask,
+        };
+        if let Some((saved_key, saved_view)) = &self.view_cache {
+            if saved_key == &cache_key && self.store.profiles.len() <= 64 {
+                return Ok(saved_view.clone());
             }
         }
         let accounts: Vec<_> = self
@@ -1039,10 +1135,8 @@ impl Core {
                 email: p.email.clone(),
                 current: matched == Some(index),
                 updated_at: p.updated_at,
-                credential_revision: storage::digest(p.auth.as_bytes()),
-                subscription: (p.kind == "chatgpt")
-                    .then(|| account_subscription(&p.auth))
-                    .flatten(),
+                credential_revision: p.cached().credential_revision.clone(),
+                subscription: p.subscription(at),
             })
             .collect();
         let status = if managed {
@@ -1056,7 +1150,7 @@ impl Core {
         } else {
             "unsaved"
         };
-        Ok(ViewState {
+        let view = ViewState {
             accounts,
             auth_revision,
             config_revision: polled_config.revision.clone(),
@@ -1068,8 +1162,10 @@ impl Core {
             } else {
                 self.auth_sync.clone()
             },
-            official_mode: self.official_view(),
-        })
+            official_mode,
+        };
+        self.view_cache = Some((cache_key, view.clone()));
+        Ok(view)
     }
     /// The ChatGPT logins a quota can be asked with: the saved accounts in
     /// their order under the names they were given, then the login Codex
@@ -1145,6 +1241,7 @@ impl Core {
             message: message.into(),
             at: now(),
         });
+        self.revision = self.revision.wrapping_add(1);
     }
     pub fn switch_account(&mut self, id: &str, expected: &str) -> Result<ViewState> {
         if crate::gateway::manages_auth(&self.data_dir, &self.home()) {
@@ -1195,20 +1292,31 @@ impl Core {
         {
             return Err(AppError::new(code::PREFERENCES, "刷新间隔需为 10–86400 秒"));
         }
-        if !Path::new(&prefs.dsh_home).is_absolute() {
+        let dsh = Path::new(&prefs.dsh_home);
+        if !dsh.is_absolute() {
             return Err(AppError::new(code::PATH, "DSH 目录必须是绝对路径"));
         }
-        if !Path::new(&prefs.grok_home).is_absolute() {
+        storage::resolve_user_path(dsh)?;
+        let grok = Path::new(&prefs.grok_home);
+        if !grok.is_absolute() {
             return Err(AppError::new(code::PATH, "Grok Build 目录必须是绝对路径"));
         }
-        if !Path::new(&prefs.claude_home).is_absolute() {
+        storage::resolve_user_path(grok)?;
+        let claude = Path::new(&prefs.claude_home);
+        if !claude.is_absolute() {
             return Err(AppError::new(code::PATH, "Claude 配置目录必须是绝对路径"));
         }
+        storage::resolve_user_path(claude)?;
         if !["system", "dark", "light"].contains(&prefs.theme.as_str()) {
             return Err(AppError::new(code::THEME, "主题无效"));
         }
         let root = PathBuf::from(&prefs.codex_home);
-        if !root.is_absolute() || !root.is_dir() {
+        if !root.is_absolute() {
+            return Err(AppError::new(code::PATH, "请选择已存在的 Codex 配置目录"));
+        }
+        let codex_managed = storage::managed_user_uid(&root)?.is_some();
+        let resolved_root = storage::resolve_user_path(&root)?;
+        if !storage::is_existing_user_dir(&resolved_root)? {
             return Err(AppError::new(code::PATH, "请选择已存在的 Codex 配置目录"));
         }
         if !prefs.cli_path.is_empty()
@@ -1219,12 +1327,14 @@ impl Core {
                 "请选择 Codex CLI 可执行文件的绝对路径",
             ));
         }
+        let normalized_codex = if codex_managed {
+            resolved_root.components().collect()
+        } else {
+            std::fs::canonicalize(&resolved_root).map_err(storage::io_error)?
+        };
         let old = self.store.clone();
         self.store.preferences = prefs;
-        self.store.preferences.codex_home = std::fs::canonicalize(root)
-            .map_err(storage::io_error)?
-            .to_string_lossy()
-            .into();
+        self.store.preferences.codex_home = normalized_codex.to_string_lossy().into();
         if let Err(e) = self.persist() {
             self.store = old;
             return Err(e);
@@ -1678,6 +1788,72 @@ mod tests {
         symlink(t.path().join("victim"), c.home().join("auth.json")).unwrap();
         assert!(c.state().is_err());
         assert!(!t.path().join("victim").exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn set_preferences_rejects_symlinks_in_managed_user_homes_before_canonicalize() {
+        use std::os::unix::fs::symlink;
+        let (t, mut c) = setup();
+        let alice = t.path().join("alice");
+        let real_codex = alice.join("real-codex");
+        let root_target = t.path().join("root-secret");
+        std::fs::create_dir_all(&real_codex).unwrap();
+        std::fs::create_dir_all(&root_target).unwrap();
+        let linked_codex = alice.join("linked-codex");
+        symlink(&root_target, &linked_codex).unwrap();
+        let linked_claude = alice.join("linked-claude");
+        symlink(&root_target, &linked_claude).unwrap();
+
+        let base = c.preferences();
+        storage::with_simulated_euid(
+            0,
+            &[(&alice, 1000, 1000), (&real_codex, 1000, 1000)],
+            || {
+                let mut bad_codex = base.clone();
+                bad_codex.codex_home = linked_codex.to_string_lossy().into();
+                assert_eq!(
+                    c.set_preferences(bad_codex).unwrap_err().code,
+                    code::SYMLINK
+                );
+
+                let mut bad_claude = base.clone();
+                bad_claude.codex_home = real_codex.to_string_lossy().into();
+                bad_claude.claude_home = linked_claude.to_string_lossy().into();
+                assert_eq!(
+                    c.set_preferences(bad_claude).unwrap_err().code,
+                    code::SYMLINK
+                );
+
+                let mut bad_grok = base.clone();
+                bad_grok.codex_home = real_codex.to_string_lossy().into();
+                bad_grok.grok_home = linked_claude.join("grok").to_string_lossy().into();
+                assert_eq!(c.set_preferences(bad_grok).unwrap_err().code, code::SYMLINK);
+
+                let mut bad_dsh = base.clone();
+                bad_dsh.codex_home = real_codex.to_string_lossy().into();
+                bad_dsh.dsh_home = linked_claude.join("dsh").to_string_lossy().into();
+                assert_eq!(c.set_preferences(bad_dsh).unwrap_err().code, code::SYMLINK);
+
+                let mut valid = base.clone();
+                valid.codex_home = real_codex.to_string_lossy().into();
+                valid.claude_home = alice.join(".claude").to_string_lossy().into();
+                valid.grok_home = alice.join(".grok").to_string_lossy().into();
+                valid.dsh_home = alice.join(".dsh").to_string_lossy().into();
+                let updated = c.set_preferences(valid).unwrap();
+                assert_eq!(
+                    updated.preferences.codex_home,
+                    real_codex.to_string_lossy().as_ref()
+                );
+
+                // Deleting a profile whose auth.json lives in a managed user tree unlinks via
+                // `remove_user_file` and rejects foreign-owned or symlinked `auth.json`.
+                let key_id = c.add_api_key("alice-key", "sk-fixture-alice").unwrap();
+                c.switch_account(&key_id, "missing").unwrap();
+                assert!(real_codex.join("auth.json").is_file());
+                c.delete(&key_id).unwrap();
+                assert!(!real_codex.join("auth.json").exists());
+            },
+        );
     }
 }
 

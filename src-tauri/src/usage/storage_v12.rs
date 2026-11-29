@@ -807,7 +807,8 @@ fn create_tables(c: &Connection) -> Result<()> {
       CREATE INDEX v12_response ON v12_rows(usage_hint(response)) WHERE response IS NOT NULL;
       CREATE INDEX v12_signature ON v12_rows(signature,source) WHERE signature IS NOT NULL;
       CREATE INDEX v12_duplicate ON v12_rows(duplicate) WHERE duplicate IS NOT NULL;
-      CREATE INDEX v12_archived_duplicate ON v12_rows(archived_duplicate,time) WHERE archived_duplicate IS NOT NULL;"))?;
+      CREATE INDEX v12_archived_duplicate ON v12_rows(archived_duplicate,time) WHERE archived_duplicate IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS v12_source_non_effective ON v12_rows(source,effective) WHERE effective IN (0,2);"))?;
     db(c.execute_batch("CREATE TABLE v12_measures(id INTEGER PRIMARY KEY,hint INTEGER NOT NULL,
       inclusive_input INTEGER,input INTEGER,output INTEGER,cache_read INTEGER,cache_write INTEGER,cache_write_5m INTEGER,cache_write_1h INTEGER,image_input INTEGER,image_output INTEGER,audio_input INTEGER,audio_output INTEGER,
       cost TEXT,unpriced INTEGER NOT NULL,duration INTEGER NOT NULL,repeat_count INTEGER NOT NULL);
@@ -919,6 +920,12 @@ fn has_entry_column(c: &Connection, table: &str) -> Result<bool> {
 /// Whether a record, and the receipt that is left of it once it is archived,
 /// have that column. A database written before a gateway had such keys lacks
 /// both, at the same version: what it holds reads the same with and without.
+pub(super) fn ensure_indexes(c: &Connection) -> Result<()> {
+    db(c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS v12_source_non_effective ON v12_rows(source,effective) WHERE effective IN (0,2);",
+    ))
+}
+
 pub(super) fn has_entry_columns(c: &Connection) -> Result<bool> {
     Ok(has_entry_column(c, "v12_rows")? && has_entry_column(c, "receipts")?)
 }
@@ -1655,6 +1662,7 @@ pub(super) fn prune(c: &Connection) -> Result<()> {
     db(c.execute_batch("DELETE FROM v12_measures WHERE id NOT IN (SELECT measure FROM v12_attempt_rows UNION SELECT measure FROM v12_session_rows); DELETE FROM v12_dimensions WHERE shape NOT IN (SELECT shape FROM v12_attempt_rows UNION SELECT shape FROM v12_session_rows);"))?;
     db(c.execute_batch("DELETE FROM v12_dictionary WHERE id NOT IN (SELECT shape FROM v12_records UNION SELECT shape FROM v12_attempts UNION SELECT provider FROM v12_attempts WHERE provider IS NOT NULL UNION SELECT model FROM v12_attempts WHERE model IS NOT NULL UNION SELECT shape FROM v12_sessions UNION SELECT provider FROM v12_sessions WHERE provider IS NOT NULL UNION SELECT model FROM v12_sessions WHERE model IS NOT NULL UNION SELECT shape FROM v12_original WHERE shape IS NOT NULL UNION SELECT provider FROM v12_original WHERE provider IS NOT NULL UNION SELECT model FROM v12_original WHERE model IS NOT NULL);
       DELETE FROM v12_record_states WHERE id NOT IN (SELECT state FROM v12_rows); DELETE FROM v12_templates WHERE id NOT IN (SELECT usage_template(body) FROM v12_records WHERE usage_template(body) IS NOT NULL UNION SELECT usage_template(body) FROM v12_attempts WHERE usage_template(body) IS NOT NULL UNION SELECT usage_template(body) FROM v12_sessions WHERE usage_template(body) IS NOT NULL UNION SELECT usage_template(body) FROM v12_original WHERE usage_template(body) IS NOT NULL UNION SELECT usage_template(body) FROM v12_archives WHERE usage_template(body) IS NOT NULL UNION SELECT j.value FROM v12_diagnostics d,json_each(d.templates) j);"))?;
+    super::bodies::prune_orphan_price_bases(c)?;
     Ok(())
 }
 pub(super) fn compact_diagnostics(c: &Connection) -> Result<bool> {

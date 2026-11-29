@@ -42,6 +42,8 @@ struct Shared {
 #[derive(Default)]
 struct State {
     running: bool,
+    manual: bool,
+    selected: Option<String>,
     epoch: u64,
     next: u64,
     limits: HashMap<String, u32>,
@@ -62,6 +64,15 @@ struct State {
     limited: HashMap<String, Instant>,
     /// The share every retry gets instead of a random one.
     fixed_share: Option<f64>,
+}
+impl State {
+    fn mode_eligible(&self, id: &str) -> bool {
+        if self.manual {
+            self.selected.as_deref() == Some(id)
+        } else {
+            self.queued.contains(id)
+        }
+    }
 }
 /// A request waiting out a delay outside the admission queue.
 struct Wait {
@@ -231,8 +242,6 @@ pub struct Budget {
     /// The request waits for its providers without a queue deadline.
     endless: bool,
     fixed_provider: bool,
-    /// The provider it is fixed to has to be in the queue still.
-    while_queued: bool,
     intake: Option<(super::compaction::Intake, Option<String>)>,
 }
 impl Admission {
@@ -280,16 +289,13 @@ impl Budget {
     }
     pub fn pin_provider(&mut self) {
         self.fixed_provider = true;
-        self.while_queued = false;
         self.capacity_owner = None;
         self.reconnect_from = None;
         self.intake = None;
     }
-    /// Fixes the request to its provider for as long as that one is in the
-    /// queue: taken out of it, the provider has no slot for the request.
+    /// Fixes the request to its provider while requiring live mode eligibility.
     pub fn hold_provider(&mut self) {
         self.pin_provider();
-        self.while_queued = true;
     }
     pub fn new(seconds: u64) -> Self {
         Self {
@@ -301,7 +307,6 @@ impl Budget {
             protected_capacity: false,
             endless: false,
             fixed_provider: false,
-            while_queued: false,
             intake: None,
         }
     }
@@ -325,15 +330,51 @@ impl Scheduler {
         })
     }
 
+    pub(super) fn configure_store(&self, store: &super::model::Store, running: bool) {
+        self.configure_mode(
+            &store.providers,
+            &store.mode,
+            store.selected.as_deref(),
+            running,
+        );
+    }
+
+    #[cfg(test)]
     pub fn configure(&self, providers: &[Provider], running: bool) {
+        self.configure_mode(providers, "auto", None, running);
+    }
+
+    pub(super) fn configure_mode(
+        &self,
+        providers: &[Provider],
+        mode: &str,
+        selected: Option<&str>,
+        running: bool,
+    ) {
         let mut s = self.0.state.lock();
-        // A provider whose connection alone changed keeps its retries spaced.
+        let manual = mode == "manual";
+        let next_queued: std::collections::HashSet<_> = providers
+            .iter()
+            .filter(|p| p.queued)
+            .map(|p| p.id.clone())
+            .collect();
+        let next_eligible = |id: &str| {
+            if manual {
+                selected == Some(id)
+            } else {
+                next_queued.contains(id)
+            }
+        };
+        // A provider whose connection alone changed keeps its retries spaced;
+        // losing mode/queue/selection eligibility advances resets immediately.
         let changed: Vec<_> = s
             .versions
             .iter()
             .filter_map(|(id, version)| {
                 let provider = providers.iter().find(|p| &p.id == id);
-                let kept = provider.is_some_and(|p| p.queued == s.queued.contains(id));
+                let kept = provider.is_some_and(|p| {
+                    p.queued == s.queued.contains(id) && s.mode_eligible(id) == next_eligible(id)
+                });
                 (!kept || provider.is_some_and(|p| p.version != *version))
                     .then(|| (id.clone(), kept))
             })
@@ -345,6 +386,8 @@ impl Scheduler {
                 respaced.push(id);
             }
         }
+        s.manual = manual;
+        s.selected = selected.map(str::to_owned);
         s.versions = providers
             .iter()
             .map(|p| (p.id.clone(), p.version.clone()))
@@ -382,11 +425,7 @@ impl Scheduler {
             .enumerate()
             .map(|(i, p)| (p.id.clone(), i))
             .collect();
-        s.queued = providers
-            .iter()
-            .filter(|p| p.queued)
-            .map(|p| p.id.clone())
-            .collect();
+        s.queued = next_queued;
         let paces: HashMap<_, _> = providers
             .iter()
             .map(|p| (p.id.clone(), Pace::of(p)))
@@ -731,12 +770,20 @@ impl Scheduler {
         kind: WaitKind,
     ) -> Result<(), Rejected> {
         let until = Instant::now() + delay;
-        let (ticket, epoch) = {
+        let (ticket, epoch, initial_mode) = {
             let mut s = self.0.state.lock();
             if !s.running {
                 return Err(Rejected::Stopped);
             }
             if Self::was_reset(&s, sources) {
+                return Ok(());
+            }
+            let ineligible = if kind == WaitKind::Capacity {
+                !sources.is_empty() && sources.iter().all(|src| !s.mode_eligible(&src.provider_id))
+            } else {
+                sources.iter().any(|src| !s.mode_eligible(&src.provider_id))
+            };
+            if ineligible {
                 return Ok(());
             }
             if s.waiting.len() + s.capacity_waits.len() >= max_waiting {
@@ -757,7 +804,11 @@ impl Scheduler {
                     spaced: None,
                 },
             );
-            (ticket, s.epoch)
+            (
+                ticket,
+                s.epoch,
+                (s.manual, s.selected.clone(), s.queued.clone()),
+            )
         };
         let _wait = CapacityWait {
             scheduler: self.clone(),
@@ -774,6 +825,18 @@ impl Scheduler {
                     return Err(Rejected::Stopped);
                 }
                 if Self::was_reset(&s, sources) {
+                    return Ok(());
+                }
+                let release_early = if kind == WaitKind::Capacity {
+                    (!sources.is_empty()
+                        && sources.iter().all(|src| !s.mode_eligible(&src.provider_id)))
+                        || s.manual != initial_mode.0
+                        || s.selected != initial_mode.1
+                        || s.queued != initial_mode.2
+                } else {
+                    sources.iter().any(|src| !s.mode_eligible(&src.provider_id))
+                };
+                if release_early {
                     return Ok(());
                 }
             }
@@ -815,10 +878,52 @@ impl Scheduler {
     pub(super) fn signalled(&self) -> tokio::sync::futures::Notified<'_> {
         self.0.wake.notified()
     }
+    pub async fn acquire_live(
+        &self,
+        routes: &[Route],
+        max_waiting: usize,
+        budget: &mut Budget,
+        requirement: &Requirement,
+        immediate: bool,
+    ) -> Result<Admission, Rejected> {
+        self.acquire_inner(
+            routes,
+            false,
+            true,
+            max_waiting,
+            budget,
+            requirement,
+            immediate,
+        )
+        .await
+    }
+    #[cfg(test)]
     pub async fn acquire_for_immediate(
         &self,
         routes: &[Route],
         manual: bool,
+        max_waiting: usize,
+        budget: &mut Budget,
+        requirement: &Requirement,
+        immediate: bool,
+    ) -> Result<Admission, Rejected> {
+        self.acquire_inner(
+            routes,
+            manual,
+            false,
+            max_waiting,
+            budget,
+            requirement,
+            immediate,
+        )
+        .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn acquire_inner(
+        &self,
+        routes: &[Route],
+        manual: bool,
+        live_mode: bool,
         max_waiting: usize,
         budget: &mut Budget,
         requirement: &Requirement,
@@ -883,16 +988,19 @@ impl Scheduler {
                 if !s.running || s.epoch != epoch {
                     break Err(Rejected::Stopped);
                 }
+                let is_manual = if live_mode { s.manual } else { manual };
                 let matching: Vec<_> = routes
                     .iter()
                     .filter(|r| {
                         s.limits.contains_key(&r.provider.id)
                             && s.versions.get(&r.provider.id) == Some(&r.provider.version)
-                    })
-                    .filter(|r| {
-                        (budget.fixed_provider && !budget.while_queued)
-                            || manual
-                            || s.queued.contains(&r.provider.id)
+                            && if live_mode {
+                                s.mode_eligible(&r.provider.id)
+                            } else if is_manual {
+                                s.selected.as_deref().is_none_or(|sel| sel == r.provider.id)
+                            } else {
+                                s.queued.contains(&r.provider.id)
+                            }
                     })
                     .collect();
                 if matching.is_empty() {
@@ -937,7 +1045,7 @@ impl Scheduler {
                 }
                 if (budget.protected_capacity || budget.handoff_owner.is_some())
                     && !budget.fixed_provider
-                    && !manual
+                    && !is_manual
                 {
                     eligible.sort_by_key(|r| {
                         let preferred =
@@ -1189,6 +1297,9 @@ impl Retry {
                 let Some(wait) = s.capacity_waits.get(&self.place.ticket) else {
                     return Ok(());
                 };
+                if !s.mode_eligible(&self.source.provider_id) {
+                    return Ok(());
+                }
                 // A reset sends the retry at once, unless it was spaced out
                 // for that very reset.
                 let generation = s.resets.get(&self.source.provider_id).copied();

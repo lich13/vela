@@ -132,11 +132,7 @@ pub fn clear(home: &Path, forget: bool) -> Result<bool> {
         None => false,
     };
     if forget {
-        match std::fs::remove_file(path(home)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(storage::io_error(e)),
-        }
+        storage::remove_user_file(&path(home))?;
     }
     Ok(changed)
 }
@@ -156,7 +152,8 @@ mod tests {
             "",
         ] {
             let applied = patch(text, FILE, true).unwrap();
-            let doc: toml::Value = toml::from_str(applied.trim_start_matches('\u{feff}')).unwrap();
+            let doc: toml_edit::DocumentMut =
+                applied.trim_start_matches('\u{feff}').parse().unwrap();
             assert_eq!(doc[KEY].as_str(), Some(FILE), "{text:?}");
             assert_eq!(patch(&applied, FILE, true).unwrap(), applied);
             assert_eq!(patch(&applied, FILE, false).unwrap(), text, "{text:?}");
@@ -192,7 +189,7 @@ mod tests {
         assert!(apply(home.path(), b"{\"models\":[]}").unwrap());
         assert!(!apply(home.path(), b"{\"models\":[]}").unwrap());
         let text = std::fs::read_to_string(&config).unwrap();
-        let doc: toml::Value = toml::from_str(&text).unwrap();
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
         assert_eq!(doc[KEY].as_str(), path(home.path()).to_str());
         assert!(clear(home.path(), false).unwrap());
         assert_eq!(

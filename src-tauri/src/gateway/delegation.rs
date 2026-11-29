@@ -127,17 +127,21 @@ pub(super) struct Taker {
     pub effort: Option<String>,
 }
 
-/// The provider `id` as a taker of `kind` and its health there, when its
-/// whitelist allows the model the request is routed as there. A `resource`
-/// request, such as a Codex search, needs no model unless the provider names
-/// one.
+/// The provider `id` as a taker of `kind` and its health there, when `id` is
+/// among `eligible` and its whitelist allows the model the request is routed as
+/// there. A `resource` request, such as a Codex search, needs no model unless
+/// the provider names one.
 fn fit(
     id: &String,
+    eligible: &[String],
     routes: &std::collections::HashMap<String, Route>,
     kind: Delegated,
     model: Option<&str>,
     resource: bool,
 ) -> Option<(Taker, super::Health)> {
+    if !eligible.contains(id) {
+        return None;
+    }
     let route = routes.get(id)?;
     let (named, effort) = route.delegate.takes(kind)?;
     let routed = named.or(model);
@@ -162,12 +166,13 @@ fn fit(
 
 /// Picks the provider next in the queue for requests of `kind` among `order`,
 /// the providers the request may still be handed to in list order. A taker
-/// must be able to serve now: on the model the request is routed as there,
-/// its whitelist allows it and it is not cooling. The conversation's own
-/// provider comes first when it is one, so that a compaction is read back
-/// where it was written.
+/// must be in `eligible` and able to serve now: on the model the request is
+/// routed as there, its whitelist allows it and it is not cooling. The
+/// conversation's own provider comes first when it is one, so that a
+/// compaction is read back where it was written.
 pub(super) fn taker(
     order: &[String],
+    eligible: &[String],
     routes: &std::collections::HashMap<String, Route>,
     kind: Delegated,
     model: Option<&str>,
@@ -178,7 +183,7 @@ pub(super) fn taker(
         .iter()
         .filter(|id| Some(id.as_str()) == owner)
         .chain(order.iter())
-        .filter_map(|id| fit(id, routes, kind, model, resource))
+        .filter_map(|id| fit(id, eligible, routes, kind, model, resource))
         .find_map(|(taker, health)| health.available.then_some(taker))
 }
 
@@ -186,6 +191,7 @@ pub(super) fn taker(
 /// recovers first: the one a request waits for when none can serve it now.
 pub(super) fn recovering(
     order: &[String],
+    eligible: &[String],
     routes: &std::collections::HashMap<String, Route>,
     kind: Delegated,
     model: Option<&str>,
@@ -193,7 +199,7 @@ pub(super) fn recovering(
 ) -> Option<Taker> {
     order
         .iter()
-        .filter_map(|id| fit(id, routes, kind, model, resource))
+        .filter_map(|id| fit(id, eligible, routes, kind, model, resource))
         .filter(|(_, health)| !health.available)
         .min_by_key(|(_, health)| health.retry_in)
         .map(|(taker, _)| taker)
@@ -242,7 +248,7 @@ mod tests {
         model: Option<&str>,
         owner: Option<&str>,
     ) -> Option<Taker> {
-        super::taker(order, routes, kind, model, owner, false)
+        super::taker(order, order, routes, kind, model, owner, false)
     }
     fn pick(id: &str, model: Option<&str>) -> Option<Taker> {
         Some(Taker {
@@ -393,11 +399,32 @@ mod tests {
             searching("follows", None),
         ]);
         assert_eq!(
-            super::taker(&order, &routes, Delegated::WebSearch, asked, None, true),
+            super::taker(
+                &order,
+                &order,
+                &routes,
+                Delegated::WebSearch,
+                asked,
+                None,
+                true
+            ),
             pick("follows", asked)
         );
         assert_eq!(
             taker(&order, &routes, Delegated::WebSearch, asked, None),
+            None
+        );
+        // Nor does a provider outside the eligible set, even if named as owner.
+        assert_eq!(
+            super::taker(
+                &order,
+                &[],
+                &routes,
+                Delegated::WebSearch,
+                asked,
+                Some("follows"),
+                true
+            ),
             None
         );
 
@@ -423,11 +450,15 @@ mod tests {
         );
         // It is the one a request waits for when none is ready.
         assert_eq!(
-            recovering(&order, &routes, Delegated::Compaction, asked, false),
+            recovering(&order, &order, &routes, Delegated::Compaction, asked, false),
             pick("cooling", asked)
         );
         assert_eq!(
-            recovering(&order, &routes, Delegated::Auxiliary, asked, false),
+            recovering(&order, &[], &routes, Delegated::Compaction, asked, false),
+            None
+        );
+        assert_eq!(
+            recovering(&order, &order, &routes, Delegated::Auxiliary, asked, false),
             None
         );
     }

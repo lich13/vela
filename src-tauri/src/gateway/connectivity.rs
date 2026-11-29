@@ -116,10 +116,8 @@ pub(super) fn connection_failure(local_code: Option<&str>) -> bool {
 
 /// Probes the endpoint `route` just failed to reach. With `hold`, a request
 /// whose network is down waits here, outside its retry budget, until the
-/// endpoint answers; dropping the future ends the wait. With `queued`, the
-/// request is the queue's to place elsewhere: it is not held for a provider
-/// taken out of the queue, and one taken out while the request is held or
-/// awaits the verdict releases it.
+/// endpoint answers; dropping the future ends the wait. A provider that loses
+/// live mode eligibility is never held or probed further.
 pub(super) async fn settle(
     gateway: &Gateway,
     route: &Route,
@@ -127,10 +125,12 @@ pub(super) async fn settle(
     budget: &WaitBudget,
     model: Option<&str>,
     hold: bool,
-    queued: bool,
 ) -> Verdict {
     if !settings.network_probe {
         return Verdict::Reachable;
+    }
+    if !gateway.is_mode_eligible(&route.provider.id) {
+        return Verdict::Unreachable;
     }
     // The verdict may take as long as a freeze lasts. Until it comes the
     // request waits rather than drains, so the freeze can still be lifted.
@@ -157,14 +157,12 @@ pub(super) async fn settle(
     };
     let mut pause = None;
     loop {
-        // Enabled before the queue is read, so no edit falls between the two.
+        // Enabled before mode eligibility is read, so no edit falls between the two.
         let edited = gateway.0.admission.signalled();
         tokio::pin!(edited);
         edited.as_mut().enable();
         let state = *link.borrow_and_update();
-        // Taken out of the queue, the provider no longer has the request,
-        // whether its network was found down or is still being checked.
-        if queued && state != Link::Up && !gateway.routing_ids(None).contains(&route.provider.id) {
+        if state != Link::Up && !gateway.is_mode_eligible(&route.provider.id) {
             return Verdict::Unreachable;
         }
         match state {
@@ -189,10 +187,14 @@ pub(super) async fn settle(
         tokio::select! {
             changed = link.changed() => {
                 if changed.is_err() {
-                    return Verdict::Reachable;
+                    return if gateway.is_mode_eligible(&route.provider.id) {
+                        Verdict::Reachable
+                    } else {
+                        Verdict::Unreachable
+                    };
                 }
             }
-            _ = edited, if queued => {}
+            _ = edited => {}
         }
     }
 }
@@ -212,6 +214,15 @@ async fn probe(
     let mut thaw = freeze.subscribe_control();
     let mut failures = 0u32;
     loop {
+        if !gateway.is_mode_eligible(&route.provider.id) {
+            let mut links = gateway.0.links.0.entries.lock();
+            if !gateway.is_mode_eligible(&route.provider.id) {
+                links.remove(&key);
+                drop(links);
+                gateway.0.links.0.changes.send_replace(());
+                return;
+            }
+        }
         thaw.borrow_and_update();
         if freeze.is_frozen(route.client_id) {
             tokio::select! {

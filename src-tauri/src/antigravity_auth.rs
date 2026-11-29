@@ -368,13 +368,10 @@ fn clean_label(raw: Option<&str>, fallback: &str) -> Result<String> {
     Ok(t.to_owned())
 }
 pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(storage::io_error)?;
-    }
-    storage::atomic_write(path, bytes, None)
+    storage::atomic_write_user(path, bytes, None)
 }
 fn read_text_optional(path: &Path) -> Result<Option<String>> {
-    let Some(bytes) = storage::read_bounded(path, CREDENTIAL_LIMIT)? else {
+    let Some(bytes) = storage::read_user_bounded(path, CREDENTIAL_LIMIT)? else {
         return Ok(None);
     };
     let text =

@@ -43,27 +43,37 @@ import {
 
 export function AppModal({
   title,
+  busy = false,
   onClose,
   children,
 }: {
   title: string;
+  busy?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
-  const { ref, heading, onKeyDown } = useDialogFocus(true);
+  const {
+    ref,
+    heading,
+    onKeyDown,
+    onCancel,
+    onMouseDown,
+    onBackdropClick,
+    onCompositionStart,
+    onCompositionEnd,
+  } = useDialogFocus({ busy, onClose });
   return (
     <dialog
       ref={ref}
-      className="modal"
+      className="modal shared-modal"
       aria-label={title}
+      aria-busy={busy || undefined}
       onKeyDown={onKeyDown}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      onCancel={onCancel}
+      onCompositionStart={onCompositionStart}
+      onCompositionEnd={onCompositionEnd}
+      onMouseDown={onMouseDown}
+      onClick={(e) => onBackdropClick(e)}
     >
       <div className="modal-heading">
         <h2 ref={heading} tabIndex={-1}>
@@ -72,6 +82,7 @@ export function AppModal({
         <button
           className="icon-button"
           aria-label="关闭对话框"
+          disabled={busy}
           onClick={onClose}
         >
           <X size={18} />
@@ -120,8 +131,13 @@ export function AddAccount({
       .catch((e) => setError(errorOf(e).message))
       .finally(() => setBusy(false));
   }, []);
-  const [copied, setCopied] = useState<"url" | "code" | null>(null);
-  useEffect(() => setCopied(null), [login.phase, login.url, login.code]);
+  const copyScope = `${login.phase}|${login.url ?? ""}|${login.code ?? ""}`;
+  const [copiedState, setCopiedState] = useState<{
+    kind: "url" | "code";
+    scope: string;
+  } | null>(null);
+  const copied =
+    copiedState && copiedState.scope === copyScope ? copiedState.kind : null;
   const canCopy =
     login.mode === "device" && ["starting", "waiting"].includes(login.phase);
   const perform = async (fn: () => Promise<void>) => {
@@ -206,9 +222,9 @@ export function AddAccount({
                         disabled={busy || !canCopy || !login[kind]}
                         onClick={() =>
                           void perform(async () => {
-                            setCopied(null);
+                            setCopiedState(null);
                             await command("copy_login_value", { kind });
-                            setCopied(kind);
+                            setCopiedState({ kind, scope: copyScope });
                           })
                         }
                       >

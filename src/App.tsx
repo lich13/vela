@@ -697,7 +697,6 @@ function Shell() {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
-                <kbd>⌕</kbd>
               </label>
             </div>
             <div className="account-list" aria-label="已保存账号">

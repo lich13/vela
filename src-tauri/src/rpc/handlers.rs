@@ -316,6 +316,20 @@ pub(crate) fn get_gateway(r: &Runtime, client_id: ClientId) -> Result<gateway::V
     }
     r.gateway(client_id).try_view()
 }
+pub(crate) fn get_gateway_directory(
+    r: &Runtime,
+) -> Result<std::collections::HashMap<ClientId, gateway::DirectoryClientView>> {
+    Ok([
+        ClientId::Codex,
+        ClientId::Claude,
+        ClientId::Agy,
+        ClientId::Grok,
+        ClientId::Dsh,
+    ]
+    .into_iter()
+    .map(|client| (client, r.gateway(client).directory_view()))
+    .collect())
+}
 pub(crate) fn quick_snapshot(
     r: &Runtime,
     client_id: ClientId,
@@ -699,4 +713,93 @@ pub(crate) async fn clear_app_events(r: &Runtime) -> Result<()> {
     r.diagnostics
         .clear(Some(r.user_home.clone()), r.home(ClientId::Claude).ok())
         .await
+}
+pub(crate) fn provider_test_state(
+    r: &Runtime,
+    client_id: ClientId,
+    provider_id: String,
+) -> Result<crate::provider_testing::types::State> {
+    r.provider_tests.state(client_id, &provider_id)
+}
+pub(crate) async fn provider_test_start(
+    r: &Runtime,
+    request: crate::provider_testing::types::Request,
+) -> Result<crate::provider_testing::types::Job> {
+    let service = r.provider_tests.clone();
+    tokio::task::spawn_blocking(move || service.start(request))
+        .await
+        .map_err(|_| crate::provider_testing::failure("测试资源加载失败"))?
+}
+pub(crate) fn provider_test_save_prompt(r: &Runtime, prompt: String) -> Result<()> {
+    r.provider_tests.set_prompt(prompt)
+}
+pub(crate) fn provider_test_set_platform(
+    r: &Runtime,
+    client_id: ClientId,
+    platform: crate::provider_testing::types::PlatformSettings,
+) -> Result<()> {
+    r.provider_tests.set_platform(client_id, platform)
+}
+pub(crate) fn provider_test_query(
+    r: &Runtime,
+    id: String,
+) -> Result<crate::provider_testing::types::Detail> {
+    r.provider_tests.detail(&id)
+}
+pub(crate) fn provider_test_cancel(r: &Runtime, id: String) -> Result<()> {
+    r.provider_tests.cancel(&id)
+}
+pub(crate) fn provider_test_retry(
+    r: &Runtime,
+    id: String,
+) -> Result<crate::provider_testing::types::Job> {
+    r.provider_tests.retry(&id)
+}
+pub(crate) fn provider_test_set_detection(
+    r: &Runtime,
+    client_id: ClientId,
+    provider_id: String,
+    detection: crate::provider_testing::types::Detection,
+    expected_revision: String,
+) -> Result<()> {
+    r.provider_tests
+        .set_detection(client_id, &provider_id, detection, &expected_revision)
+}
+pub(crate) fn provider_test_clear_mark(
+    r: &Runtime,
+    client_id: ClientId,
+    provider_id: String,
+    expected_revision: String,
+) -> Result<()> {
+    r.provider_tests
+        .clear_mark(client_id, &provider_id, &expected_revision)
+}
+pub(crate) async fn provider_test_models(
+    r: &Runtime,
+    client_id: ClientId,
+    provider_id: String,
+    expected_revision: String,
+    endpoint: Option<String>,
+    refresh: Option<bool>,
+) -> Result<crate::provider_testing::types::Models> {
+    r.provider_tests
+        .models(
+            client_id,
+            &provider_id,
+            &expected_revision,
+            endpoint.as_deref(),
+            refresh.unwrap_or(false),
+        )
+        .await
+}
+pub(crate) async fn provider_test_update_bank(
+    r: &Runtime,
+    engine: crate::provider_testing::types::Engine,
+) -> Result<serde_json::Value> {
+    match engine {
+        crate::provider_testing::types::Engine::ModelTrace => r.provider_tests.update_bank().await,
+        crate::provider_testing::types::Engine::LmDetector => {
+            r.provider_tests.update_lm_bank().await
+        }
+    }
 }

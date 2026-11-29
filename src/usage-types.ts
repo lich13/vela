@@ -321,6 +321,7 @@ export type ClaudeUsageQuota = {
     usedPercent: number;
     resetsAt: number | null;
   }[];
+  updatedAt?: number | null;
   error: string | null;
 };
 export type Dashboard = {
@@ -579,14 +580,14 @@ export const clientName = (c: string) =>
   c === "antigravity" || c === "agy"
     ? "Antigravity"
     : c === "dsh"
-        ? "DSH"
-        : c === "codex"
-          ? "Codex"
-          : c === "claude"
-            ? "Claude Code"
-            : c === "grok"
-              ? "Grok Build"
-              : c;
+      ? "DSH"
+      : c === "codex"
+        ? "Codex"
+        : c === "claude" || c === "claude_code"
+          ? "Claude Code"
+          : c === "grok"
+            ? "Grok Build"
+            : c;
 
 export function averageFirstToken(
   t: Pick<Totals, "firstTokenSumMs" | "firstTokenSamples"> | null | undefined,

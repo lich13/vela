@@ -554,9 +554,8 @@ impl Snapshot {
             independent,
         })
     }
-    fn owned(&self, text: &str) -> Result<(Option<toml::Value>, Option<toml::Value>)> {
-        let doc: toml::Value =
-            toml::from_str(text).map_err(|_| error("Grok 配置不是有效的 TOML"))?;
+    fn owned(&self, text: &str) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>)> {
+        let doc = toml_doc_json(text).map_err(|_| error("Grok 配置不是有效的 TOML"))?;
         Ok((
             (!self.independent)
                 .then(|| doc.get("models").and_then(|v| v.get("default")).cloned())
@@ -802,11 +801,59 @@ pub(super) fn catalog(text: &str, models: Option<&[CatalogModel]>) -> Result<Str
         }
     }
     let output = doc.to_string();
-    let same =
-        toml::from_str::<toml::Value>(text).ok() == toml::from_str::<toml::Value>(&output).ok();
+    let same = toml_doc_json(text).ok() == toml_doc_json(&output).ok();
     Ok(if same { text.to_owned() } else { output })
 }
+
 /// Returns whether the file was rewritten.
+fn toml_scalar_json(val: &toml_edit::Value) -> serde_json::Value {
+    use serde_json::json;
+    match val {
+        toml_edit::Value::String(s) => json!(s.value()),
+        toml_edit::Value::Integer(i) => json!(i.value()),
+        toml_edit::Value::Float(f) => json!(f.value()),
+        toml_edit::Value::Boolean(b) => json!(b.value()),
+        toml_edit::Value::Datetime(d) => json!({ "$toml_datetime": d.value().to_string() }),
+        toml_edit::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(toml_scalar_json).collect())
+        }
+        toml_edit::Value::InlineTable(tbl) => serde_json::Value::Object(
+            tbl.iter()
+                .map(|(k, v)| (k.to_owned(), toml_scalar_json(v)))
+                .collect(),
+        ),
+    }
+}
+
+pub(crate) fn toml_item_json(item: &toml_edit::Item) -> Option<serde_json::Value> {
+    match item {
+        toml_edit::Item::None => None,
+        toml_edit::Item::Value(v) => Some(toml_scalar_json(v)),
+        toml_edit::Item::Table(tbl) => Some(serde_json::Value::Object(
+            tbl.iter()
+                .filter_map(|(k, v)| Some((k.to_owned(), toml_item_json(v)?)))
+                .collect(),
+        )),
+        toml_edit::Item::ArrayOfTables(arr) => Some(serde_json::Value::Array(
+            arr.iter()
+                .map(|tbl| {
+                    serde_json::Value::Object(
+                        tbl.iter()
+                            .filter_map(|(k, v)| Some((k.to_owned(), toml_item_json(v)?)))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )),
+    }
+}
+
+pub(crate) fn toml_doc_json(
+    text: &str,
+) -> std::result::Result<serde_json::Value, toml_edit::TomlError> {
+    let doc: DocumentMut = text.parse()?;
+    Ok(toml_item_json(doc.as_item()).unwrap_or_else(|| serde_json::json!({})))
+}
 pub(super) fn sync_catalog(path: &Path, models: Option<&[CatalogModel]>) -> Result<bool> {
     let Some(raw) = storage::read_user_optional(path)? else {
         return Ok(false);

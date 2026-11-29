@@ -56,6 +56,11 @@ impl<T> Cache<T> {
         path: &Path,
         parse: impl FnOnce(Option<Vec<u8>>) -> T,
     ) -> Result<Arc<T>> {
+        if storage::managed_user_uid(path)?.is_some() {
+            self.clear();
+            let bytes = storage::read_user_optional(path)?;
+            return Ok(Arc::new(parse(bytes)));
+        }
         let resolved = storage::resolve_user_path(path)?;
         self.read(&resolved, parse)
     }

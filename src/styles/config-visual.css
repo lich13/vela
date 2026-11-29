@@ -22,8 +22,8 @@
   background: var(--surface-subtle);
   cursor: pointer;
   transition:
-    background 0.15s ease,
-    border-color 0.15s ease;
+    background 120ms ease,
+    border-color 120ms ease;
 }
 
 .settings-content .config-switch input[type="checkbox"][role="switch"]::before {
@@ -36,8 +36,8 @@
   border-radius: 50%;
   background: var(--muted);
   transition:
-    transform 0.15s ease,
-    background 0.15s ease;
+    transform 120ms ease,
+    background 120ms ease;
 }
 
 .settings-content .config-switch input[type="checkbox"][role="switch"]:checked {

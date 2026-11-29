@@ -20,16 +20,17 @@ pub(super) fn queue(
     path: &str,
 ) -> (Vec<String>, std::collections::HashMap<String, super::Route>) {
     let mut ids = gateway.routing_ids(pinned);
-    let mut routes = std::collections::HashMap::new();
+    let snapshot = gateway.routes_snapshot(Some(&ids));
+    let mut routes = std::collections::HashMap::with_capacity(snapshot.len());
     ids.retain(|id| {
-        let Some(route) = gateway
-            .route(id)
+        let Some(route) = snapshot
+            .get(id)
             .filter(|route| !hard_denied.contains(&(id.clone(), route.provider.version.clone())))
         else {
             return false;
         };
         if route.accepts_protocol(path) {
-            routes.insert(id.clone(), route);
+            routes.insert(id.clone(), route.clone());
         }
         true
     });
@@ -141,13 +142,15 @@ pub(super) fn fallback_action(
             && requirement.allows(route.provider.allowed_models.as_deref())
     };
     let candidates = eligible(candidates.into_iter().filter(matches_request).collect());
+    let live_routes = gateway.routes_snapshot(Some(&queued));
     let candidates = eligible(
         candidates
             .into_iter()
             .filter_map(|route| {
-                gateway
-                    .route(&route.provider.id)
+                live_routes
+                    .get(&route.provider.id)
                     .filter(|live| live.provider.version == route.provider.version)
+                    .cloned()
             })
             .filter(|route| queued.contains(&route.provider.id) && matches_request(route))
             .collect(),

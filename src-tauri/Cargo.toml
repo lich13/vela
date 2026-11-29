@@ -1,6 +1,6 @@
 [package]
 name = "vela"
-version = "0.49.0"
+version = "0.50.0"
 description = "Independent Codex, Claude Code and Grok Build providers and local gateways"
 edition = "2021"
 rust-version = "1.85"
@@ -64,7 +64,6 @@ base64 = "0.22"
 dirs = "6"
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
-toml = "0.9"
 tokio = { version = "1", features = ["process", "io-util", "time", "sync", "macros", "net", "fs", "rt-multi-thread", "signal"] }
 open = { version = "5", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
@@ -116,7 +115,7 @@ winreg = { version = "0.55", optional = true }
 windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom"], optional = true }
 
 [profile.release]
-lto = "thin"
+lto = true
 codegen-units = 1
 strip = "symbols"
 

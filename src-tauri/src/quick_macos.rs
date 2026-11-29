@@ -142,7 +142,6 @@ pub struct QuickPanelViewModel {
     pub controls: ControlsCardModel,
     pub limit_error: Option<String>,
     pub limit_close_seq: u64,
-    pub rename_close_seq: u64,
     /// This machine and the servers, once there is a server to switch to.
     pub instances: Vec<InstanceTabModel>,
     pub instance_status: Option<String>,
@@ -173,20 +172,6 @@ pub fn quick_client_label(client: ClientId) -> &'static str {
     }
 }
 
-pub fn validate_provider_name(raw: &str) -> std::result::Result<String, &'static str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().count() > 120
-        || trimmed.encode_utf16().count() > 120
-        || trimmed
-            .chars()
-            .any(|c| (c as u32) <= 0x1F || (c as u32) == 0x7F)
-    {
-        return Err("名称应为 1–120 个可见字符");
-    }
-    Ok(trimmed.to_owned())
-}
-
 pub fn validate_limit_input(raw: &str) -> std::result::Result<u32, &'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
@@ -206,6 +191,25 @@ pub fn active_notice_at(notice: Option<(&str, Instant)>, now: Instant) -> Option
     notice
         .filter(|(_, expires_at)| *expires_at > now)
         .map(|(text, _)| text.to_owned())
+}
+
+/// Delay until the next wait/retry render tick: 1s while active non-frozen
+/// requests are advancing, otherwise a single sleep until the earliest
+/// `retry_at` unlock deadline, or `None` when nothing needs time-based redraws.
+pub fn next_wait_tick_delay(
+    has_active_wait: bool,
+    retry_ats: impl IntoIterator<Item = u64>,
+    now_secs: u64,
+) -> Option<Duration> {
+    if has_active_wait {
+        return Some(Duration::from_secs(1));
+    }
+    retry_ats
+        .into_iter()
+        .filter(|&at| at > now_secs)
+        .map(|at| at - now_secs)
+        .min()
+        .map(Duration::from_secs)
 }
 
 pub fn reconcile_startup_error(
@@ -506,12 +510,6 @@ enum QuickAction {
         #[serde(rename = "expectedRevision")]
         expected_revision: Option<String>,
     },
-    RenameProvider {
-        id: String,
-        name: String,
-        #[serde(rename = "expectedRevision")]
-        expected_revision: Option<String>,
-    },
     RefreshQuota {
         id: String,
     },
@@ -591,7 +589,6 @@ struct EphemeralState {
     notice_seq: u64,
     limit_error: Option<String>,
     limit_close_seq: u64,
-    rename_close_seq: u64,
     cancelling_waits: HashSet<String>,
     quotas: HashMap<(ClientId, String), QuotaView>,
     in_flight_quotas: HashSet<(ClientId, String, String)>,
@@ -1054,7 +1051,6 @@ impl Host {
             controls,
             limit_error: st.limit_error.clone(),
             limit_close_seq: st.limit_close_seq,
-            rename_close_seq: st.rename_close_seq,
             instances,
             instance_status,
             instance_retry,
@@ -1367,37 +1363,6 @@ impl Host {
                         true,
                     )
                     .await;
-                });
-            }
-            QuickAction::RenameProvider {
-                id,
-                name,
-                expected_revision,
-            } => {
-                let clean = match validate_provider_name(&name) {
-                    Ok(v) => v,
-                    Err(msg) => {
-                        self.set_error(msg.into());
-                        return;
-                    }
-                };
-                let Some(cid) = self.current_selected_client() else {
-                    return;
-                };
-                let host = self.clone();
-                tauri::async_runtime::spawn(async move {
-                    if host
-                        .commit_gateway_edit(
-                            cid,
-                            gateway::Edit::RenameProvider { id, name: clean },
-                            expected_revision,
-                            true,
-                        )
-                        .await
-                    {
-                        host.state.lock().rename_close_seq += 1;
-                        host.render_if_visible();
-                    }
                 });
             }
             QuickAction::RefreshQuota { id } => {
@@ -2056,31 +2021,36 @@ impl Host {
                     }
                     continue;
                 }
-                let has_active_wait = is_visible()
-                    && host
-                        .current_selected_client()
+                let tick_delay = if is_visible() {
+                    let selected = host.current_selected_client();
+                    let has_active_wait = selected
                         .and_then(|cid| {
                             let r = host.app.try_state::<Arc<Runtime>>()?;
                             r.gateway(cid).try_view().ok()
                         })
                         .is_some_and(|v| v.pending_requests.iter().any(|p| p.phase != "frozen"));
-                // The refresh button unlocks when a retry time passes.
-                let retry_due = is_visible() && {
                     let now = gateway::quota::now();
-                    let selected = host.current_selected_client();
-                    host.state.lock().quotas.iter().any(|((cid, _), q)| {
-                        Some(*cid) == selected && q.retry_at.is_some_and(|at| at + 1 >= now)
-                    })
+                    let retry_ats: Vec<u64> = host
+                        .state
+                        .lock()
+                        .quotas
+                        .iter()
+                        .filter(|((cid, _), _)| Some(*cid) == selected)
+                        .filter_map(|(_, q)| q.retry_at)
+                        .collect();
+                    next_wait_tick_delay(has_active_wait, retry_ats, now)
+                } else {
+                    None
                 };
-                if !has_active_wait && !retry_due {
+                let Some(delay) = tick_delay else {
                     if wake_rx.changed().await.is_err() {
                         break;
                     }
                     continue;
-                }
+                };
                 tokio::select! {
                     res = wake_rx.changed() => if res.is_err() { break; },
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                    _ = tokio::time::sleep(delay) => {
                         host.render_if_visible();
                     }
                 }
@@ -2117,6 +2087,9 @@ impl Host {
                     .and_then(|answer| serde_json::from_value(answer).ok())
             }
         };
+        if self.server() != server {
+            return;
+        }
         self.state.lock().speed = speed.map(|speed| SpeedRead {
             server,
             at: Instant::now(),
@@ -2136,8 +2109,33 @@ impl Host {
                     }
                     continue;
                 }
+                let _ = wake_rx.borrow_and_update();
+                let target = (
+                    host.server(),
+                    speed_supported(host.state.lock().instances.as_ref()),
+                );
                 host.read_speed().await;
-                tokio::time::sleep(SPEED_INTERVAL).await;
+                let deadline = tokio::time::Instant::now() + SPEED_INTERVAL;
+                loop {
+                    tokio::select! {
+                        res = wake_rx.changed() => {
+                            if res.is_err() {
+                                return;
+                            }
+                            if !is_visible() {
+                                break;
+                            }
+                            let now_target = (
+                                host.server(),
+                                speed_supported(host.state.lock().instances.as_ref()),
+                            );
+                            if now_target != target {
+                                break;
+                            }
+                        }
+                        _ = tokio::time::sleep_until(deadline) => break,
+                    }
+                }
             }
         });
     }
@@ -3040,16 +3038,21 @@ mod tests {
 
     #[test]
     fn validators_and_notice_ttl_enforce_exact_boundaries() {
-        assert_eq!(validate_provider_name("  OpenAI  ").unwrap(), "OpenAI");
-        assert!(validate_provider_name("   ").is_err());
-        assert!(validate_provider_name(&"a".repeat(121)).is_err());
-        assert!(validate_provider_name("bad\nname").is_err());
-
         assert_eq!(validate_limit_input("0").unwrap(), 0);
         assert_eq!(validate_limit_input("100000").unwrap(), 100_000);
         assert!(validate_limit_input("100001").is_err());
         assert!(validate_limit_input("-1").is_err());
         assert!(validate_limit_input("12.5").is_err());
+
+        assert_eq!(next_wait_tick_delay(false, [900, 1000], 1000), None);
+        assert_eq!(
+            next_wait_tick_delay(false, [900, 1042, 1015], 1000),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(
+            next_wait_tick_delay(true, [1042], 1000),
+            Some(Duration::from_secs(1))
+        );
 
         let t0 = Instant::now();
         let notice = Some(("已重置熔断", t0 + NOTICE_TTL));

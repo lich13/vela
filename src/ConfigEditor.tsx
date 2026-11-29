@@ -36,6 +36,7 @@ import {
 import Modal from "./Modal";
 import { confirmAction } from "./confirmation";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
+import "./styles/modals-config.css";
 
 type Props = {
   revision: string;

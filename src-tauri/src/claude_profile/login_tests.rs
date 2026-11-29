@@ -70,3 +70,12 @@ fn status_errors_do_not_echo_sensitive_input() {
 
     assert!(!error.to_string().contains(secret));
 }
+
+#[test]
+fn managed_user_session_matching_excludes_root_own_uid() {
+    assert!(matches_session_owner(Some(1000), Some(0), Some(1000)));
+    assert!(!matches_session_owner(Some(0), Some(0), Some(1000)));
+    assert!(!matches_session_owner(Some(1001), Some(0), Some(1000)));
+    assert!(matches_session_owner(Some(501), Some(501), None));
+    assert!(!matches_session_owner(Some(0), Some(501), None));
+}

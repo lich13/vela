@@ -122,6 +122,7 @@ fn plan_candidate(sql: &str) -> bool {
         " usage_metrics",
         " receipts",
         " v12_records",
+        " v12_rows",
     ]
     .iter()
     .any(|table| sql.contains(table));
@@ -763,4 +764,59 @@ fn record_upsert_and_source_projection_grains_preserve_usage_once() {
             .unwrap()
     };
     assert_eq!(kind_counts, vec![(1, 6, 6)]);
+}
+
+#[test]
+fn source_counts_uses_partial_covering_index_and_caches_by_data_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store
+        .write_batch(
+            &[
+                logical_record("p1", "proxy", "resp-1", 10, BASE),
+                logical_record("s1", "codex", "resp-1", 10, BASE),
+            ],
+            None,
+        )
+        .unwrap();
+    let mut explain = store
+        .connection
+        .prepare("EXPLAIN QUERY PLAN SELECT count(*) FILTER (WHERE effective=0),count(*) FILTER (WHERE effective=2) FROM v12_rows WHERE source=usage_label(?1) AND effective IN (0,2)")
+        .unwrap();
+    let details: Vec<String> = explain
+        .query_map(["codex"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.contains("v12_source_non_effective")),
+        "expected partial index in EXPLAIN QUERY PLAN, got: {details:?}"
+    );
+    drop(explain);
+
+    let counts = store.source_counts("codex").unwrap();
+    assert_eq!(counts, (1, 0, 0));
+    let (_, second_trace) = trace_store(&mut store, |db| db.source_counts("codex").unwrap());
+    assert!(
+        second_trace.statements.is_empty(),
+        "cached source_counts must not scan usage tables when data_version is unchanged"
+    );
+
+    let mut latest_explain = store
+        .connection
+        .prepare("EXPLAIN QUERY PLAN SELECT coalesce(max(time),0) FROM v12_rows")
+        .unwrap();
+    let latest_details: Vec<String> = latest_explain
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(
+        latest_details
+            .iter()
+            .any(|detail| detail.contains("v12_time")),
+        "expected v12_time index seek for overview_key max(time), got: {latest_details:?}"
+    );
 }

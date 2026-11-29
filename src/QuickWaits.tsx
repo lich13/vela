@@ -32,12 +32,26 @@ export default function QuickWaits({
   const elapsed = (phase: string) =>
     phase === "frozen" ? 0 : Math.max(0, Math.floor((now - receivedAt) / 1000));
   useEffect(() => {
-    if (!visible || !gateway.pendingRequests.some((r) => r.phase !== "frozen"))
-      return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [visible, gateway.pendingRequests]);
+    const active = gateway.pendingRequests.filter((r) => r.phase !== "frozen");
+    if (!visible || !active.length) return;
+    const maxInitial = Math.max(...active.map((r) => r.elapsedSeconds));
+    let interval: ReturnType<typeof setInterval> | undefined;
+    const startTicking = () => {
+      setNow(Date.now());
+      interval = setInterval(() => setNow(Date.now()), 1000);
+    };
+    const remainingMs =
+      (60 - maxInitial) * 1000 - Math.max(0, Date.now() - receivedAt);
+    if (remainingMs <= 0) {
+      startTicking();
+      return () => clearInterval(interval);
+    }
+    const timeout = setTimeout(startTicking, remainingMs);
+    return () => {
+      clearTimeout(timeout);
+      clearInterval(interval);
+    };
+  }, [visible, gateway.pendingRequests, receivedAt]);
   const requests = gateway.pendingRequests.filter(
     (r) => r.elapsedSeconds + elapsed(r.phase) >= 60,
   );

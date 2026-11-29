@@ -2,19 +2,34 @@ use super::{types::TestError, Target};
 use serde_json::Value;
 use std::{error::Error, sync::LazyLock};
 
-pub(super) const ERROR_LIMIT: usize = 4 * 1024 * 1024;
+pub(super) const ERROR_LIMIT: usize = 128 * 1024;
 pub(super) const CLIENT_RESTRICTED: &str = "上游限制客户端身份";
+
+fn cap_utf8(text: &mut String, limit: usize) -> bool {
+    if text.len() <= limit {
+        return false;
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    true
+}
 
 pub(super) fn is_client_restricted(text: &str) -> bool {
     text.to_ascii_lowercase()
         .contains("this account only allows codex official clients")
 }
 
-pub(super) fn body(status: Option<u16>, text: &str, truncated: bool) -> TestError {
-    let body = serde_json::from_str::<Value>(text)
+pub(super) fn body(status: Option<u16>, text: &str, mut truncated: bool) -> TestError {
+    let mut body = serde_json::from_str::<Value>(text)
         .ok()
         .and_then(|value| serde_json::to_string_pretty(&value).ok())
         .unwrap_or_else(|| text.to_owned());
+    if cap_utf8(&mut body, ERROR_LIMIT) {
+        truncated = true;
+    }
     TestError {
         http_status: status,
         message: if is_client_restricted(text) {
@@ -89,6 +104,9 @@ pub(super) fn redact(mut detail: TestError, target: &Target) -> TestError {
     detail.body = BEARER
         .replace_all(&detail.body, "Bearer [已隐藏]")
         .into_owned();
+    if cap_utf8(&mut detail.body, ERROR_LIMIT) {
+        detail.truncated = true;
+    }
     detail
 }
 pub(super) async fn response(mut response: reqwest::Response) -> TestError {

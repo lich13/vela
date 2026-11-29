@@ -15,6 +15,7 @@ import {
 } from "./usage-format";
 import { durationSeverity, firstTokenSeverity } from "./latency-health";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Archive,
@@ -332,7 +333,7 @@ export default function UsageLogTable({
                         title={state}
                         aria-label={state}
                       >
-                        ⚠
+                        <AlertTriangle size={12} aria-hidden="true" />
                       </span>
                     )}
                     <time title={preciseDate(r.finishedAt ?? r.startedAt)}>
@@ -502,7 +503,11 @@ export default function UsageLogTable({
                     }
                   >
                     {elapsed == null ? "—" : `${approx}${seconds(elapsed, 2)}`}
-                    {state && <span className="usage-interruption"> ⚠</span>}
+                    {state && (
+                      <span className="usage-interruption" aria-hidden="true">
+                        <AlertTriangle size={12} />
+                      </span>
+                    )}
                   </span>
                 ),
                 speed: (

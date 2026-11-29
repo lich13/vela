@@ -44,8 +44,9 @@ impl Gateway {
         event: Option<&Record>,
     ) -> Result<bool, Rejected> {
         let query = route
-            .filter(|_| {
-                event.is_some_and(|e| e.details.error_basis == Some(ErrorBasis::UsageLimit))
+            .filter(|route| {
+                self.is_mode_eligible(&route.provider.id)
+                    && event.is_some_and(|e| e.details.error_basis == Some(ErrorBasis::UsageLimit))
             })
             .and_then(|route| {
                 self.query_input(&route.provider.id).ok().filter(|q| {
@@ -92,7 +93,7 @@ impl Gateway {
         // authorize another provider with stale credentials or a reset waiter.
         if !self.0.admission.capacity_current(sources)
             || !self.query_input(&id).is_ok_and(|q| q.version == version)
-            || self.route(&id).is_none_or(|r| owner && !r.provider.queued)
+            || self.route(&id).is_none_or(|_| !self.is_mode_eligible(&id))
         {
             return waiting.await.map(|()| false);
         }

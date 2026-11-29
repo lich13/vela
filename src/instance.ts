@@ -37,6 +37,14 @@ export function setInstanceState(state: InstanceState) {
   snapshot = { state, epoch: snapshot.epoch + (fresh ? 1 : 0) };
   for (const fn of listeners) fn();
 }
+export function instanceSupports(
+  name: keyof SharedCommands | InternalCommand,
+): boolean {
+  const state = snapshot.state;
+  return (
+    state.active === "local" || !state.connection.unsupported.includes(name)
+  );
+}
 export function useInstance() {
   const { state, epoch } = useSyncExternalStore(watch, () => snapshot);
   const remote = state.active !== "local";

@@ -18,12 +18,6 @@ use crate::{
     claude_profile::commands::{get_claude_profile, recover_claude_profile, switch_claude_profile},
     configuration::tree::{patch_config_tree, read_config_tree},
     errors::code,
-    provider_testing::commands::{
-        provider_test_cancel, provider_test_clear_mark, provider_test_models, provider_test_query,
-        provider_test_retry, provider_test_save_prompt, provider_test_set_detection,
-        provider_test_set_platform, provider_test_start, provider_test_state,
-        provider_test_update_bank,
-    },
     runtime::Runtime,
     storage::{AppError, Result},
     usage::commands::{
@@ -147,6 +141,7 @@ commands! {
     blocking set_quota_refresh(seconds, expected_seconds);
     blocking cancel_gateway_wait(client_id, request_id);
     blocking get_gateway(client_id);
+    blocking get_gateway_directory();
     blocking quick_snapshot(client_id, cancelling);
     blocking get_gateway_freeze();
     blocking set_gateway_frozen(frozen, client_id);

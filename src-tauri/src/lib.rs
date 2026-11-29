@@ -57,10 +57,6 @@ mod startup;
 #[cfg(feature = "desktop")]
 #[cfg(target_os = "macos")]
 mod startup_macos;
-// `storage` is being reworked elsewhere; the two helpers of it that only the
-// desktop app calls, `publish_batch` and `PrivateTempDir::close`, are left
-// for that to gate.
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod storage;
 #[cfg(feature = "desktop")]
 #[cfg(target_os = "macos")]

@@ -368,6 +368,11 @@ export type GrokImportPreview = {
   selected: string;
   error: string | null;
 };
+export type GatewayDirectoryClient = {
+  providers: { id: string; name: string }[];
+  entryKeys: { id: string; name: string }[];
+};
+export type GatewayDirectory = Record<ClientId, GatewayDirectoryClient>;
 export type GatewayModels = {
   clientId: ClientId;
   passthrough: boolean;
@@ -792,6 +797,7 @@ export type SharedCommands = {
     "resent" | "ended" | "gone"
   >;
   get_gateway: Call<Client, GatewayState>;
+  get_gateway_directory: Call<None, GatewayDirectory>;
   /** What the native macOS quick panel draws of a client; no page calls it. */
   quick_snapshot: Call<Client & { cancelling?: string[] }, unknown>;
   get_gateway_freeze: Call<None, GatewayFreeze>;
@@ -1077,6 +1083,7 @@ export const sharedCommands = names<SharedCommands>()([
   "set_quota_refresh",
   "cancel_gateway_wait",
   "get_gateway",
+  "get_gateway_directory",
   "quick_snapshot",
   "get_gateway_freeze",
   "set_gateway_frozen",

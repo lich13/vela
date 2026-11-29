@@ -131,22 +131,49 @@ fn plan(value: &Value) -> Option<String> {
     Some(plan_label(&plan).to_owned())
 }
 
+fn reset_ms(value: &Value) -> Option<i64> {
+    if let Some(ts) = value.as_i64().filter(|ts| *ts > 0) {
+        return Some(if ts >= 100_000_000_000 {
+            ts
+        } else {
+            ts.saturating_mul(1000)
+        });
+    }
+    value
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.timestamp_millis())
+        .filter(|ts| *ts > 0)
+}
+
 /// The periods of an answer's `rate_limit`, the shorter one first. Either may
 /// be missing, and a plan may count over other lengths than five hours and a
 /// week.
 fn periods(limit: &Value) -> Vec<Remaining> {
+    use crate::usage::model::json_decimal;
+    use rust_decimal::Decimal;
     let mut found: Vec<(i64, Remaining)> = WINDOWS
         .iter()
         .filter_map(|(name, usual)| {
             let window = &limit[*name];
-            let used = window["used_percent"].as_f64()?;
+            let used_dec = json_decimal(&window["used_percent"])?;
+            let remaining = (Decimal::ONE_HUNDRED - used_dec)
+                .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
+                .normalize();
+            let percent = remaining.to_string().parse::<f64>().ok()?;
             let seconds = window["limit_window_seconds"]
                 .as_i64()
                 .filter(|seconds| *seconds > 0)
                 .unwrap_or(*usual);
+            let reset_end =
+                reset_ms(&window["reset_at"]).or_else(|| reset_ms(&window["resets_at"]));
+            let bounds =
+                reset_end.map(|end| (end.saturating_sub(seconds.saturating_mul(1000)), end));
             let period = Remaining {
                 label: label(seconds),
-                percent: (100.0 - used).clamp(0.0, 100.0),
+                percent,
+                remaining,
+                window: bounds,
             };
             Some((seconds, period))
         })

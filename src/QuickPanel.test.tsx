@@ -251,24 +251,20 @@ it("uses current revisions for quick actions without initializing the main windo
   );
 });
 
-it("keeps provider naming separate from selection and exposes reset in the quick panel", async () => {
+it("renders static provider titles without inline rename and exposes reset in the quick panel", async () => {
   const user = userEvent.setup();
   render(<QuickPanel />);
-  const name = await screen.findByRole("button", {
-    name: `${gatewayDemo.providers[0].name} 名称`,
-  });
-  await user.dblClick(name);
-  const input = screen.getByRole("textbox", {
-    name: `${gatewayDemo.providers[0].name} 名称`,
-  });
-  await user.clear(input);
-  await user.type(input, "快捷名称");
-  await user.keyboard("{Enter}");
-  expect(mock.command).toHaveBeenCalledWith("update_gateway", {
-    clientId: "codex",
-    edit: { op: "renameProvider", id: "primary", name: "快捷名称" },
-    expectedRevision: gatewayDemo.revision,
-  });
+  expect(await screen.findByText(gatewayDemo.providers[0].name)).toBeVisible();
+  expect(
+    screen.queryByRole("button", {
+      name: `${gatewayDemo.providers[0].name} 名称`,
+    }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("textbox", {
+      name: `${gatewayDemo.providers[0].name} 名称`,
+    }),
+  ).not.toBeInTheDocument();
   await user.click(
     screen.getByRole("button", {
       name: `${gatewayDemo.providers[0].name} 重置熔断`,
@@ -351,7 +347,7 @@ it("keeps the provider quota beside the name in the quick panel", async () => {
     },
   );
   render(<QuickPanel />);
-  const name = await screen.findByRole("button", { name: `${p.name} 名称` });
+  const name = await screen.findByText(p.name);
   const row = name.closest("[data-provider-id]");
   expect(row).not.toBeNull();
   const quota = within(row as HTMLElement).getByLabelText(`${p.name} 额度`);
@@ -683,4 +679,67 @@ it("keeps the live rate above the platforms, and the same one through a change o
   await screen.findByText(claudeGatewayDemo.providers[0].name);
   // Not a card of the platform's, drawn again from nothing with each one.
   expect(screen.getByRole("region", { name: "实时速率" })).toBe(card);
+});
+
+it("shows long waits immediately on reopen when background elapsed time crosses 60s and falls back on plain-object unsupported errors", async () => {
+  const QuickWaits = (await import("./QuickWaits")).default;
+  const { readGatewayDirectory } = await import("./gateway-directory");
+
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+    const gateway: GatewayState = {
+      ...structuredClone(gatewayDemo),
+      pendingRequests: [
+        {
+          requestId: "req-bg-wait",
+          providerId: gatewayDemo.providers[0].id,
+          model: "gpt-5",
+          startedAt: 1_760_000_000_000,
+          elapsedSeconds: 55,
+          attemptSeconds: 55,
+          remainingSeconds: 245,
+          phase: "headers",
+        },
+      ],
+    };
+    const { rerender } = render(
+      <QuickWaits
+        gateway={gateway}
+        clientId="codex"
+        visible={false}
+        notify={() => {}}
+        error={() => {}}
+      />,
+    );
+    expect(screen.queryByLabelText("长时间等待")).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(6_000);
+    });
+    rerender(
+      <QuickWaits
+        gateway={gateway}
+        clientId="codex"
+        visible={true}
+        notify={() => {}}
+        error={() => {}}
+      />,
+    );
+    expect(screen.getByLabelText("长时间等待")).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation((name, args) =>
+    name === "get_gateway_directory"
+      ? Promise.reject({ code: "INTERNAL", message: "此实例不支持该操作" })
+      : original(name, args),
+  );
+  const directory = await readGatewayDirectory({
+    supports: () => true,
+  });
+  expect(directory).toHaveLength(5);
+  expect(directory[0].clientId).toBe("codex");
 });

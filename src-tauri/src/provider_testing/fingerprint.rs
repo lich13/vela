@@ -78,13 +78,13 @@ impl Service {
                 report["initial"] =
                     json!(context.engine == Engine::LmDetector && context.sample_count == 1);
             }
-            self.update(id, |job, _| {
+            self.progress_checked(id, |job, _| {
                 job.report = (!report.is_null()).then_some(report);
             })?;
         }
         if context.request.tokenizer && self.detail(id)?.job.tokenizer_result.is_none() {
             if let Err(error) = self.run_tokenizer(id, context).await {
-                self.update(id, |job, _| {
+                self.progress_checked(id, |job, _| {
                     job.tokenizer_result = Some(json!({"status":"failed","error":error.message}))
                 })?;
             }
@@ -115,11 +115,37 @@ impl Service {
             .client()
             .map_err(|_| failure("模型测试连接初始化失败"))?;
         for attempt in 0..3 {
+            if let Some(expected_rev) = context.detection_revision.as_deref() {
+                let queued = self
+                    .gateway(context.target.client_id)
+                    .test_candidates()
+                    .is_ok_and(|items| {
+                        items
+                            .iter()
+                            .any(|p| p.id == context.target.provider_id && p.queued)
+                    });
+                let rev_matches = {
+                    let data = lock(&self.0.data);
+                    !data.cancel.get(id).is_some_and(|cancel| *cancel.borrow())
+                        && config_revision(
+                            &data.saved,
+                            context.target.client_id,
+                            &context.target.provider_id,
+                        ) == expected_rev
+                        && !data.saved.degraded.contains_key(&scope_key(
+                            context.target.client_id,
+                            &context.target.provider_id,
+                        ))
+                };
+                if !queued || !rev_matches {
+                    return Err(failure("检测条件已变化，已停止自动检测"));
+                }
+            }
             self.gateway(context.target.client_id)
                 .verify_test_version(&context.target.provider_id, &context.target.version)?;
             self.gateway(context.target.client_id)
                 .test_endpoint(&context.target.provider_id, Some(&context.target.base_url))?;
-            self.update(id, |job, output| {
+            self.progress_checked(id, |job, output| {
                 output.group_errors.remove(&index);
                 let group = &mut job.groups[index];
                 group.status = "running".into();
@@ -169,7 +195,7 @@ impl Service {
                 Ok((output, returned)) => {
                     let report = score(context, vec![(*expected, output.clone())]).await?;
                     let valid = downgrade::valid_report(&report);
-                    self.update(id, |job, result| {
+                    self.progress_checked(id, |job, result| {
                         let group = &mut job.groups[index];
                         group.status = if valid { "completed" } else { "failed" }.into();
                         group.elapsed_ms = elapsed;
@@ -194,7 +220,7 @@ impl Service {
                     return Ok(());
                 }
                 Err(error) => {
-                    self.update(id, |job, output| {
+                    self.progress_checked(id, |job, output| {
                         if let Some(detail) = error.detail.clone() {
                             output
                                 .group_errors
@@ -351,7 +377,7 @@ async fn score(context: &Context, outputs: Vec<(usize, String)>) -> Result<Value
                     .collect::<Vec<_>>(),
             )
         } else {
-            modeltrace::analyze(
+            modeltrace::analyze_bank(
                 &outputs
                     .into_iter()
                     .map(|(_, text)| text)

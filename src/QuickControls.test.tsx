@@ -258,21 +258,25 @@ it("keeps a failed enable visible across polling and reopening", async () => {
   }
 });
 
-it("stops polling once the device reports the control as unsupported", async () => {
+it("reads state once on open without background polling and hides unsupported controls", async () => {
   vi.useFakeTimers();
   try {
-    mock.command.mockResolvedValue({
-      ...original,
-      supported: false,
-      helper: "unsupported",
-    });
+    mock.command.mockResolvedValueOnce(original);
     const props = { notify: vi.fn(), error: vi.fn() };
     const view = render(<QuickControls {...props} visible />);
     await act(async () => {});
+    expect(screen.getByRole("switch", { name: "合盖不休眠" })).toBeVisible();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15000);
     });
     expect(mock.command).toHaveBeenCalledTimes(1);
+    act(() =>
+      mock.listeners.get("clamshell-state")?.({
+        ...original,
+        supported: false,
+        helper: "unsupported",
+      }),
+    );
     expect(
       screen.queryByRole("switch", { name: "合盖不休眠" }),
     ).not.toBeInTheDocument();

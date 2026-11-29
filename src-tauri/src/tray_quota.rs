@@ -9,10 +9,14 @@ use crate::{
     runtime::Runtime,
     usage::{
         antigravity::quota::{Periods, Without},
-        claude_quota, codex_quota, commands, grok_quota, QuotaRound, Remaining,
+        claude_quota, codex_quota, commands, grok_quota,
+        model::{decimal_from_f64, now as now_ms},
+        QuotaRound, Remaining,
     },
 };
+use chrono::{Datelike, Local, TimeZone, Timelike};
 use parking_lot::Mutex;
+use rust_decimal::Decimal;
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{
@@ -88,6 +92,8 @@ struct Account {
     /// What tells it from the other accounts of its client.
     id: String,
     title: Title,
+    /// When its quota was last successfully fetched (Unix ms).
+    refreshed_at: Option<i64>,
     /// The periods each row under the title shows.
     lines: Vec<Line>,
     /// What is said under them: that the account is being read, or why it
@@ -96,15 +102,19 @@ struct Account {
 }
 /// Whose the rows under it are.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Title {
     client: &'static str,
     name: Option<String>,
     plan: Option<String>,
     /// The account the client is signed in to, where it lists more than one.
     current: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refreshed_at: Option<String>,
 }
 impl Title {
-    /// `client · name（plan）`, with a mark on the account signed in to.
+    /// `client · name（plan）`, with a mark on the account signed in to and
+    /// when its quota was last refreshed.
     fn text(&self) -> String {
         let mut text = self.client.to_owned();
         if let Some(name) = &self.name {
@@ -117,16 +127,30 @@ impl Title {
         if self.current {
             text.push_str(" ✓");
         }
+        if let Some(refreshed) = &self.refreshed_at {
+            text.push_str("   ");
+            text.push_str(refreshed);
+        }
         text
     }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bounds {
+    Range(i64, i64),
+    Until(i64),
+}
+#[derive(Clone, Debug, PartialEq)]
+struct PeriodItem {
+    label: String,
+    bounds: Option<Bounds>,
+    remaining: Option<Decimal>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Line {
     /// What the periods are of, where an account has more than one row.
     name: Option<&'static str>,
-    /// What each period is called and the percentage left of it, where the
-    /// service said.
-    periods: Vec<(String, Option<f64>)>,
+    /// What each period is called, its local bounds, and the percentage left.
+    periods: Vec<PeriodItem>,
 }
 impl Line {
     fn of(periods: Vec<Remaining>) -> Self {
@@ -134,7 +158,11 @@ impl Line {
             name: None,
             periods: periods
                 .into_iter()
-                .map(|period| (period.label, Some(period.percent)))
+                .map(|period| PeriodItem {
+                    label: period.label,
+                    bounds: period.window.map(|(start, end)| Bounds::Range(start, end)),
+                    remaining: Some(period.remaining),
+                })
                 .collect(),
         }
     }
@@ -146,6 +174,8 @@ impl Account {
     fn failed(&mut self, why: String, over: bool) {
         if over {
             self.lines.clear();
+            self.refreshed_at = None;
+            self.title.refreshed_at = None;
         }
         self.note = Some(why);
     }
@@ -177,26 +207,25 @@ enum Style {
     /// not be, that nobody is signed in. It is drawn as the text it is.
     Plain,
 }
-/// A period in a row: what it is called and what is left of it, where the
-/// service said.
+/// A period in a row: what it is called, its compact local window, and what is
+/// left of it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Gauge {
     label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    period: Option<String>,
     left: Option<Left>,
 }
-/// What is left of a period, as a number and a bar. The number is a whole
-/// percentage, and the bar says what the number does: it is empty only where
-/// that reads 0% and full only where it reads 100%, and has from one cell to
-/// all but one between the two.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+/// What is left of a period, as a normalized decimal string and a bar. The bar
+/// is empty only at 0% and full only at 100%, with 1..=cells-1 filled between.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 struct Left {
-    percent: u8,
+    percent: String,
     /// How many cells of the bar that is drawn are filled.
     filled: usize,
     tone: Tone,
 }
-/// What the colour of a bar says of how little is left. It goes by the
-/// number, as the bar does.
+/// What the colour of a bar says of how little is left.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Tone {
@@ -207,72 +236,200 @@ enum Tone {
     Red,
 }
 impl Left {
-    fn of(percent: f64) -> Self {
-        let percent = percent.round().clamp(0.0, 100.0) as u8;
+    fn from_decimal(value: Decimal) -> Self {
+        let clamped = value.clamp(Decimal::ZERO, Decimal::ONE_HUNDRED).normalize();
+        let percent = format!("{clamped}%");
+        let filled = filled_decimal(clamped, DRAWN);
+        let tone = if clamped <= Decimal::from(10) {
+            Tone::Red
+        } else if clamped <= Decimal::from(20) {
+            Tone::Orange
+        } else {
+            Tone::Normal
+        };
         Self {
             percent,
-            filled: filled(percent, DRAWN),
-            tone: match percent {
-                0..=10 => Tone::Red,
-                11..=20 => Tone::Orange,
-                _ => Tone::Normal,
-            },
+            filled,
+            tone,
         }
     }
-    /// The number and then the bar, where the menu shows text alone. The
-    /// number is as wide as three digits, so that the bar starts at the same
-    /// place in every row.
-    fn text(&self) -> String {
-        let number = format!("{}%", self.percent);
-        let filled = filled(self.percent, CELLS);
+    #[cfg(test)]
+    fn of(percent: f64) -> Self {
+        Self::from_decimal(decimal_from_f64(percent).unwrap_or(Decimal::ZERO))
+    }
+    fn text_with_width(&self, min_width: usize) -> String {
+        let dec = self
+            .percent
+            .strip_suffix('%')
+            .and_then(|s| Decimal::from_str_exact(s).ok())
+            .unwrap_or(Decimal::ZERO);
+        let cells_filled = filled_decimal(dec, CELLS);
+        let pad = min_width.saturating_sub(self.percent.chars().count());
         format!(
-            "{}{number} {}{}",
-            "\u{2007}".repeat(4 - number.chars().count()),
-            "▰".repeat(filled),
-            "▱".repeat(CELLS - filled),
+            "{}{} {}{}",
+            "\u{2007}".repeat(pad),
+            self.percent,
+            "▰".repeat(cells_filled),
+            "▱".repeat(CELLS - cells_filled),
         )
     }
-}
-/// How many of `cells` are filled where the number reads `percent`.
-fn filled(percent: u8, cells: usize) -> usize {
-    match percent {
-        0 => 0,
-        100.. => cells,
-        _ => ((f64::from(percent) / 100.0 * cells as f64).round() as usize).clamp(1, cells - 1),
+    #[cfg(test)]
+    fn text(&self) -> String {
+        self.text_with_width(4)
     }
 }
-/// A row of periods: what it says, and how it is drawn. Each period is what
-/// it is called, the number and the bar, and one the service gave no number
-/// for says so. What the periods are of comes last, so that the periods of
-/// every row stand under each other.
-fn detail(line: &Line) -> (String, Style) {
-    let periods: Vec<Gauge> = line
-        .periods
+fn filled_decimal(percent: Decimal, cells: usize) -> usize {
+    use rust_decimal::{prelude::ToPrimitive, RoundingStrategy};
+    if percent <= Decimal::ZERO {
+        0
+    } else if percent >= Decimal::ONE_HUNDRED {
+        cells
+    } else {
+        let scaled = (percent * Decimal::from(cells) / Decimal::ONE_HUNDRED)
+            .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero);
+        scaled
+            .to_usize()
+            .unwrap_or(1)
+            .clamp(1, cells.saturating_sub(1))
+    }
+}
+fn format_refreshed_at(at_ms: i64, current_ms: i64) -> Option<String> {
+    if at_ms <= 0 {
+        return None;
+    }
+    let at = Local.timestamp_millis_opt(at_ms).single()?;
+    let cur = Local.timestamp_millis_opt(current_ms).single()?;
+    if at.year() == cur.year() && at.ordinal() == cur.ordinal() {
+        Some(format!(
+            "刷新 {:02}:{:02}:{:02}",
+            at.hour(),
+            at.minute(),
+            at.second()
+        ))
+    } else {
+        Some(format!(
+            "刷新 {:02}/{:02} {:02}:{:02}",
+            at.month(),
+            at.day(),
+            at.hour(),
+            at.minute()
+        ))
+    }
+}
+fn format_bounds(bounds: Bounds) -> Option<String> {
+    match bounds {
+        Bounds::Until(end_ms) => {
+            if end_ms <= 0 {
+                return None;
+            }
+            let end = Local.timestamp_millis_opt(end_ms).single()?;
+            Some(format!(
+                "至 {:02}/{:02} {:02}:{:02}",
+                end.month(),
+                end.day(),
+                end.hour(),
+                end.minute()
+            ))
+        }
+        Bounds::Range(start_ms, end_ms) => {
+            if end_ms <= 0 || start_ms >= end_ms {
+                return None;
+            }
+            let start = Local.timestamp_millis_opt(start_ms).single()?;
+            let end = Local.timestamp_millis_opt(end_ms).single()?;
+            if end_ms - start_ms < 86_400_000
+                || (start.year() == end.year() && start.ordinal() == end.ordinal())
+            {
+                Some(format!(
+                    "{:02}:{:02}–{:02}:{:02}",
+                    start.hour(),
+                    start.minute(),
+                    end.hour(),
+                    end.minute()
+                ))
+            } else if start.hour() == end.hour() && start.minute() == end.minute() {
+                Some(format!(
+                    "{:02}/{:02}–{:02}/{:02} {:02}:{:02}",
+                    start.month(),
+                    start.day(),
+                    end.month(),
+                    end.day(),
+                    end.hour(),
+                    end.minute()
+                ))
+            } else {
+                Some(format!(
+                    "{:02}/{:02} {:02}:{:02}–{:02}/{:02} {:02}:{:02}",
+                    start.month(),
+                    start.day(),
+                    start.hour(),
+                    start.minute(),
+                    end.month(),
+                    end.day(),
+                    end.hour(),
+                    end.minute()
+                ))
+            }
+        }
+    }
+}
+#[derive(Default, Clone, Copy)]
+struct SlotWidth {
+    label: usize,
+    period: usize,
+    percent: usize,
+}
+fn build_gauges(line: &Line) -> Vec<Gauge> {
+    line.periods
         .iter()
-        .map(|(label, percent)| Gauge {
-            label: label.clone(),
-            left: percent.map(Left::of),
+        .map(|item| Gauge {
+            label: item.label.clone(),
+            period: item.bounds.and_then(format_bounds),
+            left: item.remaining.map(Left::from_decimal),
         })
-        .collect();
-    let mut text = periods
+        .collect()
+}
+fn format_detail_text(
+    name: Option<&'static str>,
+    gauges: &[Gauge],
+    widths: &[SlotWidth],
+) -> String {
+    let mut text = gauges
         .iter()
-        .map(|period| match &period.left {
-            Some(left) => format!("{} {}", period.label, left.text()),
-            None => format!("{} —", period.label),
+        .enumerate()
+        .map(|(slot, period)| {
+            let w = widths.get(slot).copied().unwrap_or(SlotWidth {
+                label: period.label.chars().count(),
+                period: period.period.as_ref().map_or(0, |s| s.chars().count()),
+                percent: 4,
+            });
+            let mut part = format!(
+                "{}{}",
+                period.label,
+                "\u{2007}".repeat(w.label.saturating_sub(period.label.chars().count()))
+            );
+            if w.period > 0 {
+                let p = period.period.as_deref().unwrap_or("");
+                part.push(' ');
+                part.push_str(p);
+                part.push_str(&"\u{2007}".repeat(w.period.saturating_sub(p.chars().count())));
+            }
+            part.push(' ');
+            match &period.left {
+                Some(left) => part.push_str(&left.text_with_width(w.percent.max(4))),
+                None => part.push('—'),
+            }
+            part
         })
         .collect::<Vec<_>>()
         .join("   ");
-    if let Some(name) = line.name {
+    if let Some(name) = name {
         text.push_str("   ");
         text.push_str(name);
     }
-    let style = Style::Detail {
-        name: line.name,
-        periods,
-    };
-    (text, style)
+    text
 }
-fn rows(accounts: &[Account]) -> Vec<Row> {
+fn rows_at(accounts: &[Account], current_ms: i64) -> Vec<Row> {
     if accounts.is_empty() {
         return vec![Row {
             text: NOBODY.into(),
@@ -280,18 +437,62 @@ fn rows(accounts: &[Account]) -> Vec<Row> {
             style: Style::Plain,
         }];
     }
+    let prepared: Vec<Vec<(Option<&'static str>, Vec<Gauge>)>> = accounts
+        .iter()
+        .map(|account| {
+            account
+                .lines
+                .iter()
+                .filter(|line| !line.periods.is_empty())
+                .map(|line| (line.name, build_gauges(line)))
+                .collect()
+        })
+        .collect();
+    let max_slots = prepared
+        .iter()
+        .flat_map(|lines| lines.iter().map(|(_, g)| g.len()))
+        .max()
+        .unwrap_or(0);
+    let mut widths = vec![
+        SlotWidth {
+            label: 0,
+            period: 0,
+            percent: 4,
+        };
+        max_slots
+    ];
+    for lines in &prepared {
+        for (_, gauges) in lines {
+            for (slot, g) in gauges.iter().enumerate() {
+                widths[slot].label = widths[slot].label.max(g.label.chars().count());
+                if let Some(p) = &g.period {
+                    widths[slot].period = widths[slot].period.max(p.chars().count());
+                }
+                if let Some(left) = &g.left {
+                    widths[slot].percent = widths[slot].percent.max(left.percent.chars().count());
+                }
+            }
+        }
+    }
     let mut rows = Vec::new();
-    for account in accounts {
+    for (account, account_lines) in accounts.iter().zip(prepared) {
+        let mut row_title = account.title.clone();
+        if row_title.refreshed_at.is_none() {
+            row_title.refreshed_at = account
+                .refreshed_at
+                .and_then(|at| format_refreshed_at(at, current_ms));
+        }
         rows.push(Row {
-            text: account.title.text(),
+            text: row_title.text(),
             enabled: false,
-            style: Style::Title(account.title.clone()),
+            style: Style::Title(row_title),
         });
-        let mut under: Vec<(String, Style)> = account
-            .lines
-            .iter()
-            .filter(|line| !line.periods.is_empty())
-            .map(detail)
+        let mut under: Vec<(String, Style)> = account_lines
+            .into_iter()
+            .map(|(name, periods)| {
+                let text = format_detail_text(name, &periods, &widths);
+                (text, Style::Detail { name, periods })
+            })
             .collect();
         under.extend(account.note.clone().map(|note| (note, Style::Plain)));
         if under.is_empty() {
@@ -305,6 +506,9 @@ fn rows(accounts: &[Account]) -> Vec<Row> {
     }
     rows
 }
+fn rows(accounts: &[Account]) -> Vec<Row> {
+    rows_at(accounts, now_ms())
+}
 /// The title of an account of `client`, with a mark on the account signed in
 /// to where the client lists more than one.
 fn title(client: ClientId, name: Option<&str>, plan: Option<&str>, current: bool) -> Title {
@@ -313,6 +517,7 @@ fn title(client: ClientId, name: Option<&str>, plan: Option<&str>, current: bool
         name: name.map(str::to_owned),
         plan: plan.map(str::to_owned),
         current,
+        refreshed_at: None,
     }
 }
 /// A plan as Claude Code's login names it, the way the other plans are written.
@@ -339,18 +544,29 @@ fn antigravity_lines(periods: &Periods) -> Vec<Line> {
                 let period = periods
                     .get(key)
                     .filter(|period| period.without != Some(Without::Disabled))?;
-                Some((label.to_owned(), period.remaining_percent))
+                let remaining = period.remaining_decimal();
+                let bounds = (period.without.is_none()
+                    && remaining.is_some()
+                    && period.start < period.end
+                    && period.end >= 60_000)
+                    .then_some(Bounds::Range(period.start, period.end));
+                Some(PeriodItem {
+                    label: label.to_owned(),
+                    bounds,
+                    remaining,
+                })
             })
             .collect(),
     })
     .collect()
 }
 /// The account Grok Build is signed in to after its service was asked, none
-/// where Grok holds no official login. `earlier` is the account as it was
-/// listed before: what was read with another login is another account's and
-/// is not kept. A period the service could not be asked for stays as it was
-/// read before, and why it could not is said under them.
-fn grok_account(earlier: Option<Account>, quota: Option<grok_quota::Quota>) -> Option<Account> {
+/// where Grok holds no official login.
+fn grok_account(
+    earlier: Option<Account>,
+    quota: Option<grok_quota::Quota>,
+    fetched_at: Option<i64>,
+) -> Option<Account> {
     let quota = quota?;
     let mut account = earlier
         .filter(|earlier| earlier.id == quota.login)
@@ -359,29 +575,48 @@ fn grok_account(earlier: Option<Account>, quota: Option<grok_quota::Quota>) -> O
             title: title(ClientId::Grok, None, None, false),
             ..Account::default()
         });
-    if quota.week.is_none() && quota.month.is_none() {
+    let week_rem = quota
+        .week_remaining
+        .or_else(|| quota.week.and_then(decimal_from_f64));
+    let month_rem = quota
+        .month_remaining
+        .or_else(|| quota.month.and_then(decimal_from_f64));
+    if week_rem.is_none() && month_rem.is_none() {
         if let Some(why) = quota.failed {
             let over = why == grok_quota::OVER;
             account.failed(why, over);
             return Some(account);
         }
     }
+    if fetched_at.is_some() && (week_rem.is_some() || month_rem.is_some() || quota.failed.is_none())
+    {
+        account.refreshed_at = fetched_at;
+    }
     let read = account
         .lines
         .pop()
         .map(|line| line.periods)
         .unwrap_or_default();
-    let periods = [("周", quota.week), ("月", quota.month)]
-        .into_iter()
-        .filter_map(|(label, percent)| match percent {
-            Some(percent) => Some((label.to_owned(), Some(percent))),
-            // A question was not answered, and this may be what it would
-            // have told.
-            None if quota.failed.is_some() => read.iter().find(|(was, _)| was == label).cloned(),
-            // Both were answered: the account has no such period.
-            None => None,
-        })
-        .collect();
+    let week_bounds = quota.week_period.map(|(s, e)| Bounds::Range(s, e));
+    let month_bounds = quota.month_end.map(Bounds::Until);
+    let periods = [
+        ("周", week_rem, week_bounds),
+        ("月", month_rem, month_bounds),
+    ]
+    .into_iter()
+    .filter_map(|(label, remaining, bounds)| match remaining {
+        Some(remaining) => Some(PeriodItem {
+            label: label.to_owned(),
+            bounds,
+            remaining: Some(remaining),
+        }),
+        // A question was not answered, and this may be what it would
+        // have told.
+        None if quota.failed.is_some() => read.iter().find(|was| was.label == label).cloned(),
+        // Both were answered: the account has no such period.
+        None => None,
+    })
+    .collect();
     account.lines = vec![Line {
         name: None,
         periods,
@@ -397,6 +632,7 @@ fn listed(earlier: &[Account], id: String, title: Title) -> Account {
     let lines = earlier
         .map(|account| account.lines.clone())
         .unwrap_or_default();
+    let refreshed_at = earlier.and_then(|account| account.refreshed_at);
     let note = if lines.iter().all(|line| line.periods.is_empty()) {
         Some(READING.to_owned())
     } else {
@@ -405,6 +641,7 @@ fn listed(earlier: &[Account], id: String, title: Title) -> Account {
     Account {
         id,
         title,
+        refreshed_at,
         lines,
         note,
     }
@@ -426,6 +663,30 @@ pub(crate) struct Tray {
     /// One listing of the Antigravity accounts at a time, so that what an
     /// earlier one read does not replace what a later one did.
     listing: tokio::sync::Mutex<()>,
+}
+
+fn claude_periods(windows: &[claude_quota::Window]) -> Vec<PeriodItem> {
+    [
+        ("five_hour", "5h", 5 * 3_600_000_i64),
+        ("seven_day", "7d", 7 * 86_400_000_i64),
+    ]
+    .into_iter()
+    .filter_map(|(id, label, duration_ms)| {
+        let window = windows.iter().find(|window| window.id == id)?;
+        let remaining = (Decimal::ONE_HUNDRED - window.used_decimal)
+            .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
+            .normalize();
+        let bounds = window
+            .resets_at
+            .filter(|end| *end > 0)
+            .map(|end| Bounds::Range(end.saturating_sub(duration_ms), end));
+        Some(PeriodItem {
+            label: label.to_owned(),
+            bounds,
+            remaining: Some(remaining),
+        })
+    })
+    .collect()
 }
 
 impl Tray {
@@ -459,7 +720,7 @@ impl Tray {
         let mut saved = tray.runtime.usage.subscribe_antigravity_quota();
         let listener = tray.clone();
         tauri::async_runtime::spawn(async move {
-            while let Ok(()) | Err(RecvError::Lagged(_)) = saved.recv().await {
+            while let Ok(_) | Err(RecvError::Lagged(_)) = saved.recv().await {
                 listener.antigravity_saved().await;
             }
         });
@@ -601,6 +862,7 @@ impl Tray {
         }
         futures_util::future::join_all(logins.iter().map(|login| async {
             let answer = codex_quota::quota(login).await;
+            let fetched_at = now_ms();
             self.set(Client::Codex, |accounts| {
                 let Some(account) = accounts.iter_mut().find(|account| account.id == login.key)
                 else {
@@ -609,6 +871,7 @@ impl Tray {
                 match answer {
                     Ok(quota) => {
                         account.title = named(login, quota.plan.as_deref());
+                        account.refreshed_at = Some(fetched_at);
                         account.lines = vec![Line::of(quota.periods)];
                         account.note = None;
                     }
@@ -631,13 +894,7 @@ impl Tray {
             if view.error.as_deref() == Some(claude_quota::SIGNED_OUT) {
                 return;
             }
-            let periods = [("five_hour", "5h"), ("seven_day", "7d")]
-                .into_iter()
-                .filter_map(|(id, label)| {
-                    let window = view.windows.iter().find(|window| window.id == id)?;
-                    Some((label.to_owned(), Some(100.0 - window.used_percent)))
-                })
-                .collect();
+            let periods = claude_periods(&view.windows);
             accounts.push(Account {
                 id: String::new(),
                 title: title(
@@ -646,6 +903,7 @@ impl Tray {
                     view.plan.as_deref().map(capitalized).as_deref(),
                     false,
                 ),
+                refreshed_at: view.updated_at,
                 lines: vec![Line {
                     name: None,
                     periods,
@@ -679,7 +937,7 @@ impl Tray {
         self.set(Client::Antigravity, |accounts| {
             *accounts = saved
                 .into_iter()
-                .map(|(account, periods)| {
+                .map(|(account, periods, refreshed_at)| {
                     let lines = antigravity_lines(&periods);
                     let current = matches!(
                         &round,
@@ -696,6 +954,7 @@ impl Tray {
                     Account {
                         title: title(ClientId::Agy, Some(&account.name), None, current && several),
                         id: account.id,
+                        refreshed_at,
                         lines,
                         note,
                     }
@@ -709,8 +968,9 @@ impl Tray {
             return;
         };
         let quota = grok_quota::quota(&home).await;
+        let fetched_at = now_ms();
         self.set(Client::Grok, |accounts| {
-            let account = grok_account(accounts.pop(), quota);
+            let account = grok_account(accounts.pop(), quota, Some(fetched_at));
             accounts.extend(account);
         });
     }

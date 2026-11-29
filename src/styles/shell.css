@@ -129,7 +129,7 @@
 }
 
 .nav-item svg {
-  transition: color 0.15s ease;
+  transition: color 120ms ease;
 }
 
 .nav-item:hover {
@@ -204,7 +204,7 @@
 
 .page-heading h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 640;
   letter-spacing: -0.35px;
   line-height: 1.25;
@@ -229,6 +229,7 @@
   font-weight: 400;
   margin-left: 7px;
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 label.search {
@@ -243,8 +244,8 @@ label.search {
   max-width: 220px;
   box-shadow: var(--shadow-sm);
   transition:
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
+    border-color 120ms ease,
+    box-shadow 120ms ease;
 }
 
 label.search:focus-within {
@@ -283,10 +284,10 @@ label.search input:focus-visible {
   padding: 14px 16px;
   position: relative;
   transition:
-    border-color 0.16s ease,
-    background 0.16s ease,
-    box-shadow 0.16s ease,
-    transform 0.16s ease;
+    border-color 120ms ease,
+    background 120ms ease,
+    box-shadow 120ms ease,
+    transform 120ms ease;
 }
 
 .account-row:hover {
@@ -508,6 +509,19 @@ button.exchange-button:hover:not(:disabled) {
 
 button.exchange-button:active:not(:disabled) {
   background: var(--surface-subtle);
+}
+
+button.exchange-button.active,
+button.exchange-button[aria-pressed="true"] {
+  color: var(--accent);
+  background: linear-gradient(
+    135deg,
+    var(--accent-soft) 0%,
+    var(--accent-blue-soft) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
+  font-weight: 600;
 }
 
 .exchange-select-all {
@@ -745,8 +759,8 @@ button.exchange-button:active:not(:disabled) {
   border: 1px solid var(--line);
   border-radius: var(--radius-xs);
   transition:
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
+    border-color 120ms ease,
+    box-shadow 120ms ease;
 }
 
 .preference-rows .setting-row input[type="number"]:hover:not(:disabled) {
@@ -962,6 +976,140 @@ button.exchange-button:active:not(:disabled) {
 
 .quota-refresh-settings input[type="number"] {
   max-width: 140px;
+}
+
+.ag-account-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ag-account-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ag-account-form .field {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.ag-account-form .field > input {
+  margin-top: 0;
+  font-size: 13px;
+}
+
+.ag-account-form .modal-actions {
+  padding-top: 8px;
+}
+
+.ag-account-form button {
+  font-size: 13px;
+}
+
+.ag-form-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Manage instances — machine list and the SSH form */
+.instance-machines {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.instance-machines li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.instance-machines li > div {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.instance-machines strong {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instance-machines span {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.instance-form small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.instance-form select {
+  background: var(--canvas);
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.instance-alias {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.gateway-form label.instance-sudo {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--ink);
+}
+
+.gateway-form .instance-sudo input {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.instance-form [role="status"],
+.instance-form .form-error {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.instance-form [role="status"] {
+  color: var(--muted);
+}
+
+.instance-form .modal-actions {
+  padding-top: 4px;
+}
+
+.instance-form .modal-actions .secondary {
+  margin-right: auto;
 }
 
 @media (max-width: 560px) {

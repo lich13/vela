@@ -326,8 +326,7 @@ fn set_file(path: &Path, before: Option<&str>, after: Option<&str>) -> Result<()
                 return Err(conflict());
             }
             if before.is_some() {
-                std::fs::remove_file(path).map_err(storage::io_error)?;
-                storage::sync_parent(path)?;
+                storage::remove_user_file(path)?;
             }
             Ok(())
         }

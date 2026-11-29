@@ -113,6 +113,19 @@ fn unpack_metadata(raw: &[u8], updated: bool) -> Result<Value> {
     validate(&revision, &algorithm)?;
     Ok(metadata_fields(&revision, &bank, updated))
 }
+fn builtin_metadata() -> Value {
+    let manifest: Value = serde_json::from_str(MANIFEST).expect("bundled lm-detector manifest");
+    json!({
+        "version": {
+            "revision": manifest["revision"],
+            "built_at": manifest["built_at"],
+        },
+        "source": "builtin",
+        "models": manifest["models"],
+        "updating": false,
+        "error": null,
+    })
+}
 fn load_or_fallback<T>(directory: &Path, parse: impl Fn(&[u8], bool) -> Result<T>) -> Result<T> {
     let cache = directory.join(CACHE);
     if let Ok(Some(raw)) = storage::read_bounded(&cache, LIMIT) {
@@ -126,8 +139,14 @@ fn load_or_fallback<T>(directory: &Path, parse: impl Fn(&[u8], bool) -> Result<T
     parse(BUNDLE, false)
 }
 pub fn initial_status(directory: &Path) -> Value {
-    load_or_fallback(directory, unpack_metadata)
-        .unwrap_or_else(|error| json!({"models":[],"error":error.message,"updating":false}))
+    let cache = directory.join(CACHE);
+    if let Ok(Some(raw)) = storage::read_bounded(&cache, LIMIT) {
+        if let Ok(value) = unpack_metadata(&raw, true) {
+            return value;
+        }
+        let _ = std::fs::remove_file(&cache);
+    }
+    builtin_metadata()
 }
 pub(super) fn status(data: &Data) -> Value {
     let mut value = data.lm_status.clone();
@@ -164,6 +183,9 @@ fn load(raw: &[u8], updated: bool) -> Result<Resource> {
     })
 }
 impl Service {
+    pub(super) fn lm_builtin_resource() -> Result<Arc<Resource>> {
+        load(BUNDLE, false).map(Arc::new)
+    }
     pub(super) fn lm_resource(&self) -> Result<Arc<Resource>> {
         let mut cached = lock(&self.0.lm);
         if let Some(resource) = cached.as_ref() {
@@ -262,7 +284,11 @@ impl Service {
                 Err(error)
             }
         };
+        let release_lm = !data.has_active_fingerprint(Some(Engine::LmDetector));
         drop(data);
+        if release_lm {
+            *lock(&self.0.lm) = None;
+        }
         self.changed();
         result
     }
@@ -627,6 +653,7 @@ mod tests {
     #[test]
     fn streamed_metadata_matches_loader_and_rejects_incomplete_or_oversize_bundles() {
         let bundle = unpack(BUNDLE).unwrap();
+        assert_eq!(builtin_metadata(), metadata(&bundle, false));
         for updated in [false, true] {
             assert_eq!(
                 unpack_metadata(BUNDLE, updated).unwrap(),

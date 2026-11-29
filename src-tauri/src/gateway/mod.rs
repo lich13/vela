@@ -246,6 +246,12 @@ pub struct EntryKeyView {
     pub id: String,
     pub name: String,
 }
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryClientView {
+    pub providers: Vec<EntryKeyView>,
+    pub entry_keys: Vec<EntryKeyView>,
+}
 mod inner_state {
     use super::{model, model_health, storage, AppError, Circuit, ClientId, Store};
     use std::{
@@ -320,7 +326,7 @@ mod inner_state {
                 (&store.providers, &store.quota_access_tokens),
                 &store.provider_endpoints,
                 &store.grok_connections,
-                &store.dsh_models,
+                (&store.dsh_models, &store.model_maps, &store.delegates),
                 &store.grok_api_model,
                 (store.model_catalog, store.model_catalog_official),
                 &store.connection,
@@ -434,12 +440,12 @@ impl Drop for Shared {
 pub struct Gateway(Arc<Shared>);
 #[derive(Clone)]
 struct Route {
-    dsh_models: Option<dsh::ModelMapping>,
+    dsh_models: Option<Arc<dsh::ModelMapping>>,
     /// The upstream model this provider is sent in place of a requested one.
-    model_map: BTreeMap<String, String>,
+    model_map: Arc<BTreeMap<String, String>>,
     /// The kinds of request this provider takes over from the others.
     delegate: model::Delegate,
-    grok: Option<grok_config::Connection>,
+    grok: Option<Arc<grok_config::Connection>>,
     client_id: ClientId,
     provider: Provider,
     client: HttpClient,
@@ -730,7 +736,7 @@ impl Gateway {
         let spool = storage::private_tempdir(&data, "gateway-spool-")?;
         let (events, _) = broadcast::channel(32);
         let admission = admission::Scheduler::new(events.clone());
-        admission.configure(&store.providers, false);
+        admission.configure_store(&store, false);
         let local_token = store.local_token.clone();
         let entry_keys = store.entry_keys.clone();
         let gateway = Self(Arc::new(Shared {
@@ -882,7 +888,7 @@ impl Gateway {
         next.initialized = true;
         s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
         self.replace_store(&mut s, next);
-        self.0.admission.configure(&s.store.providers, false);
+        self.0.admission.configure_store(&s.store, false);
         self.0.compaction.provider_names(&s.store.providers);
         Ok(())
     }
@@ -1326,9 +1332,6 @@ impl Gateway {
         }
         state.editable_mut().home = Some(home.to_owned());
     }
-    pub fn is_running(&self) -> bool {
-        self.0.inner.lock().running
-    }
     pub fn read_config(&self, home: &Path) -> Result<crate::configuration::Document> {
         self.client_file()?;
         crate::configuration::read(self.0.client, home, &self.0.data, self.config_guarded())
@@ -1426,8 +1429,31 @@ impl Gateway {
                 .iter()
                 .find(|p| Some(&p.id) == store.selected.as_ref())
         } else {
-            last.and_then(|id| store.providers.iter().find(|p| p.id == id))
+            last.and_then(|id| store.providers.iter().find(|p| p.id == id && p.queued))
                 .or_else(|| store.providers.iter().find(|p| p.queued))
+        }
+    }
+    pub fn directory_view(&self) -> DirectoryClientView {
+        let s = self.0.inner.lock();
+        DirectoryClientView {
+            providers: s
+                .store
+                .providers
+                .iter()
+                .map(|p| EntryKeyView {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                })
+                .collect(),
+            entry_keys: s
+                .store
+                .entry_keys
+                .iter()
+                .map(|key| EntryKeyView {
+                    id: key.id.clone(),
+                    name: key.name.clone(),
+                })
+                .collect(),
         }
     }
     pub fn guarded_home(&self) -> bool {
@@ -1827,11 +1853,15 @@ impl Gateway {
             }
             let after = serde_json::to_string_pretty(&next)
                 .map_err(|_| AppError::new(code::STORE, "无法写入网关设置"))?;
+            let before_text = old
+                .map(String::from_utf8)
+                .transpose()
+                .map_err(|_| AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码"))?;
             takeover::commit_store_for(
                 self.0.client,
                 &self.0.data,
                 home,
-                old.map(|v| String::from_utf8(v).unwrap()),
+                before_text,
                 after.clone(),
                 target,
                 s.running,
@@ -1846,10 +1876,13 @@ impl Gateway {
             }
             next.persist(&self.0.data.join("gateway.json"), &s.revision)?
         };
-        if s.last_successful
-            .as_ref()
-            .is_some_and(|id| !next.providers.iter().any(|p| &p.id == id))
-        {
+        if s.last_successful.as_ref().is_some_and(|id| {
+            if next.mode == "manual" {
+                next.selected.as_ref() != Some(id) || !next.providers.iter().any(|p| &p.id == id)
+            } else {
+                !next.providers.iter().any(|p| &p.id == id && p.queued)
+            }
+        }) {
             s.last_successful = None;
         }
         self.replace_store(&mut s, next);
@@ -1859,7 +1892,7 @@ impl Gateway {
         s.revision = revision;
         s.editable_mut().home = Some(home.to_owned());
         self.sync_single_protection(&s);
-        self.0.admission.configure(&s.store.providers, s.running);
+        self.0.admission.configure_store(&s.store, s.running);
         self.0.compaction.provider_names(&s.store.providers);
         self.0.endpoints.retain(&s.store.providers);
         self.0.quota.retain(
@@ -1996,6 +2029,10 @@ impl Gateway {
                 listener.socket,
                 self.0.registry.clone(),
                 || {
+                    let before_text = before
+                        .map(String::from_utf8)
+                        .transpose()
+                        .map_err(|_| AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码"))?;
                     takeover::attach_store_for(
                         self.0.client,
                         &self.0.data,
@@ -2004,7 +2041,7 @@ impl Gateway {
                         &token,
                         exit,
                         config_revision.unwrap_or(&current),
-                        Some((before.map(|b| String::from_utf8(b).unwrap()), after.clone())),
+                        Some((before_text, after.clone())),
                     )?;
                     self.replace_store(&mut s, next);
                     s.revision = storage::digest(after.as_bytes());
@@ -2016,7 +2053,7 @@ impl Gateway {
                     s.last_successful = None;
                     s.shutdown = Some(tx);
                     s.error = None;
-                    self.0.admission.configure(&s.store.providers, true);
+                    self.0.admission.configure_store(&s.store, true);
                     self.0.compaction.provider_names(&s.store.providers);
                     self.wake_endpoint_prober();
                     Ok(())
@@ -2171,11 +2208,15 @@ impl Gateway {
                         let after = serde_json::to_string_pretty(&next)
                             .map_err(|_| AppError::new(code::STORE, "无法生成停止事务"))?;
                         if exit.is_some() {
+                            let before_text =
+                                before.map(String::from_utf8).transpose().map_err(|_| {
+                                    AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码")
+                                })?;
                             takeover::commit_store_for(
                                 self.0.client,
                                 &self.0.data,
                                 home,
-                                before.map(|b| String::from_utf8(b).unwrap()),
+                                before_text,
                                 after.clone(),
                                 target,
                                 true,
@@ -2225,7 +2266,7 @@ impl Gateway {
                 editable.running = false;
                 editable.recovery_error = None;
             }
-            self.0.admission.configure(&s.store.providers, false);
+            self.0.admission.configure_store(&s.store, false);
             self.0.compaction.provider_names(&s.store.providers);
             self.wake_endpoint_prober();
             s.error = None;
@@ -2238,6 +2279,45 @@ impl Gateway {
         self.try_view()
     }
     async fn persist_success(&self, provider: &Provider) {
+        {
+            let mut s = self.request_state();
+            let Some(canonical) = s
+                .store
+                .providers
+                .iter()
+                .find(|p| p.id == provider.id && p.version == provider.version)
+            else {
+                return;
+            };
+            let eligible = if s.store.mode == "manual" {
+                s.store.selected.as_deref() == Some(provider.id.as_str())
+            } else {
+                canonical.queued
+            };
+            if !s.running || !eligible {
+                return;
+            }
+            let needs_disk = s.store.mode == "auto"
+                && !matches!(
+                    self.0.client,
+                    ClientId::Agy | ClientId::Grok | ClientId::Dsh
+                )
+                && {
+                    let target = takeover::Pair::new(&canonical.base_url, &canonical.token);
+                    !s.store
+                        .resume
+                        .as_ref()
+                        .is_some_and(|r| r.pair_hash == target.fingerprint())
+                };
+            if !needs_disk {
+                if s.last_successful.as_deref() != Some(provider.id.as_str()) {
+                    s.last_successful = Some(provider.id.clone());
+                    drop(s);
+                    self.changed();
+                }
+                return;
+            }
+        }
         let gateway = self.clone();
         let provider = provider.clone();
         // Recovery writes happen after response delivery, outside async socket
@@ -2246,15 +2326,24 @@ impl Gateway {
     }
     fn successful_response(&self, provider: &Provider) {
         let mut s = self.request_state();
-        if !s.running
-            || !s
-                .store
-                .providers
-                .iter()
-                .any(|p| p.id == provider.id && p.version == provider.version)
-        {
+        let Some(canonical) = s
+            .store
+            .providers
+            .iter()
+            .find(|p| p.id == provider.id && p.version == provider.version)
+            .cloned()
+        else {
+            return;
+        };
+        let eligible = if s.store.mode == "manual" {
+            s.store.selected.as_deref() == Some(provider.id.as_str())
+        } else {
+            canonical.queued
+        };
+        if !s.running || !eligible {
             return;
         }
+        let mut changed = false;
         if s.store.mode == "auto"
             && !matches!(
                 self.0.client,
@@ -2263,20 +2352,14 @@ impl Gateway {
         {
             // Routes may use an auxiliary URL. Client configuration and recovery
             // always restore the canonical primary URL saved by the user.
-            let canonical = s
-                .store
-                .providers
-                .iter()
-                .find(|p| p.id == provider.id)
-                .unwrap();
             let target = takeover::Pair::new(&canonical.base_url, &canonical.token);
-            let update = (|| -> Result<()> {
+            let update = (|| -> Result<bool> {
                 if s.store
                     .resume
                     .as_ref()
                     .is_some_and(|r| r.pair_hash == target.fingerprint())
                 {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let home = s
                     .home
@@ -2292,31 +2375,43 @@ impl Gateway {
                 if storage::revision(before.as_deref()) != s.revision {
                     return Err(AppError::new(code::CONFLICT, "网关存储已被外部修改"));
                 }
+                let before_text = before
+                    .map(String::from_utf8)
+                    .transpose()
+                    .map_err(|_| AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码"))?;
                 let after = serde_json::to_string_pretty(&next)
                     .map_err(|_| AppError::new(code::STORE, "无法记录最近供应商"))?;
                 takeover::commit_store_for(
                     self.0.client,
                     &self.0.data,
                     home,
-                    before.map(|b| String::from_utf8(b).unwrap()),
+                    before_text,
                     after.clone(),
                     target,
                     true,
                     None,
                 )?;
                 s.save_resume_checkpoint(next.resume, storage::digest(after.as_bytes()));
-                Ok(())
+                Ok(true)
             })();
-            if let Err(e) = update {
-                s.error = Some(e.message);
-                drop(s);
-                self.changed();
-                return;
+            match update {
+                Ok(wrote) => changed |= wrote,
+                Err(e) => {
+                    s.error = Some(e.message);
+                    drop(s);
+                    self.changed();
+                    return;
+                }
             }
         }
-        s.last_successful = Some(provider.id.clone());
+        if s.last_successful.as_deref() != Some(provider.id.as_str()) {
+            s.last_successful = Some(provider.id.clone());
+            changed = true;
+        }
         drop(s);
-        self.changed();
+        if changed {
+            self.changed();
+        }
     }
     fn quota_version(store: &Store, p: &Provider) -> String {
         storage::digest(
@@ -2401,12 +2496,25 @@ impl Gateway {
                 } else {
                     None
                 },
-                client: Client::builder(TokioExecutor::new())
-                    .retry_canceled_requests(false)
-                    .build(
-                        Connector::new(Duration::from_secs(10), self.try_listener_view()?.port)
-                            .with_shared_port(self.0.registry.port.clone()),
-                    ),
+                client: {
+                    let port = self.try_listener_view()?.port;
+                    let key = format!("query:{port}");
+                    self.0
+                        .clients
+                        .lock()
+                        .entry(key)
+                        .or_insert_with(|| {
+                            Client::builder(TokioExecutor::new())
+                                .pool_idle_timeout(Duration::from_secs(60))
+                                .pool_max_idle_per_host(2)
+                                .retry_canceled_requests(false)
+                                .build(
+                                    Connector::new(Duration::from_secs(10), port)
+                                        .with_shared_port(self.0.registry.port.clone()),
+                                )
+                        })
+                        .clone()
+                },
             };
             (query, connection)
         })
@@ -2735,15 +2843,26 @@ impl Gateway {
             }
         }
     }
+    pub(super) fn is_mode_eligible(&self, id: &str) -> bool {
+        let s = self.0.inner.lock();
+        if s.store.mode == "manual" {
+            s.store.selected.as_deref() == Some(id) && s.store.providers.iter().any(|p| p.id == id)
+        } else {
+            s.store.providers.iter().any(|p| p.id == id && p.queued)
+        }
+    }
     fn routing_ids(&self, pinned: Option<&str>) -> Vec<String> {
         let s = self.0.inner.lock();
         s.store
             .providers
             .iter()
-            .filter(|p| match pinned {
-                Some(id) => p.id == id,
-                None if s.store.mode == "auto" => p.queued,
-                None => s.store.selected.as_deref() == Some(p.id.as_str()),
+            .filter(|p| {
+                let eligible = if s.store.mode == "auto" {
+                    p.queued
+                } else {
+                    s.store.selected.as_deref() == Some(p.id.as_str())
+                };
+                eligible && pinned.is_none_or(|id| p.id == id)
             })
             .map(|p| p.id.clone())
             .collect()
@@ -2779,57 +2898,89 @@ impl Gateway {
             }
         }
     }
-    fn route(&self, id: &str) -> Option<Route> {
+    fn routes_snapshot(&self, only: Option<&[String]>) -> HashMap<String, Route> {
         let mut s = self.request_state();
-        let mut provider = s.store.providers.iter().find(|p| p.id == id)?.clone();
-        let dsh_models = (self.0.client == ClientId::Dsh)
-            .then(|| s.store.dsh_models.get(id).cloned().unwrap_or_default());
-        if let Some(mapping) = &dsh_models {
-            provider.allowed_models = Some(mapping.allowed());
+        let Ok(port) = self.0.registry.listener.request_port() else {
+            return HashMap::new();
+        };
+        let connect_seconds = s.store.settings.connect_seconds;
+        let selected: Vec<_> = s
+            .store
+            .providers
+            .iter()
+            .filter(|p| only.is_none_or(|ids| ids.iter().any(|id| id == &p.id)))
+            .cloned()
+            .collect();
+        for provider in &selected {
+            let key = pkey(provider);
+            s.circuits.entry(key.clone()).or_default();
+            s.model_circuits.entry(key).or_default();
         }
-        let provider_circuit = s.circuits.entry(pkey(&provider)).or_default().clone();
-        let model_circuits = s.model_circuits.entry(pkey(&provider)).or_default().clone();
         self.sync_single_protection(&s);
-        let key = format!("{}:{}", pkey(&provider), s.store.settings.connect_seconds);
         let mut clients = self.0.clients.lock();
-        let port = self.0.registry.listener.request_port().ok()?;
-        let client = clients
-            .entry(key)
-            .or_insert_with(|| {
-                Client::builder(TokioExecutor::new())
-                    .pool_idle_timeout(Duration::from_secs(60))
-                    .pool_max_idle_per_host(8)
-                    .retry_canceled_requests(false)
-                    .build(
-                        Connector::new(Duration::from_secs(s.store.settings.connect_seconds), port)
-                            .with_shared_port(self.0.registry.port.clone()),
-                    )
-            })
-            .clone();
-        Some(Route {
-            dsh_models,
-            model_map: s.store.model_maps.get(id).cloned().unwrap_or_default(),
-            delegate: s.store.delegates.get(id).cloned().unwrap_or_default(),
-            grok: (matches!(
+        let mut out = HashMap::with_capacity(selected.len());
+        for mut provider in selected {
+            let id = provider.id.clone();
+            let dsh_models = (self.0.client == ClientId::Dsh)
+                .then(|| Arc::new(s.store.dsh_models.get(&id).cloned().unwrap_or_default()));
+            if let Some(mapping) = &dsh_models {
+                provider.allowed_models = Some(mapping.allowed());
+            }
+            let circuit_key = pkey(&provider);
+            let provider_circuit = s.circuits[&circuit_key].clone();
+            let model_circuits = s.model_circuits[&circuit_key].clone();
+            let client_key = format!("{circuit_key}:{connect_seconds}");
+            let client = clients
+                .entry(client_key)
+                .or_insert_with(|| {
+                    Client::builder(TokioExecutor::new())
+                        .pool_idle_timeout(Duration::from_secs(60))
+                        .pool_max_idle_per_host(8)
+                        .retry_canceled_requests(false)
+                        .build(
+                            Connector::new(Duration::from_secs(connect_seconds), port)
+                                .with_shared_port(self.0.registry.port.clone()),
+                        )
+                })
+                .clone();
+            let model_map = Arc::new(s.store.model_maps.get(&id).cloned().unwrap_or_default());
+            let delegate = s.store.delegates.get(&id).cloned().unwrap_or_default();
+            let grok = matches!(
                 self.0.client,
                 ClientId::Agy | ClientId::Grok | ClientId::Dsh
-            ))
+            )
             .then(|| {
-                s.store
-                    .grok_connections
-                    .get(&provider.id)
-                    .cloned()
-                    .unwrap_or_else(|| provider_protocol::Connection {
-                        protocol: self.0.client.default_protocol(),
-                        ..Default::default()
-                    })
-            }),
-            client_id: self.0.client,
-            provider,
-            client,
-            provider_circuit,
-            model_circuits,
-        })
+                Arc::new(
+                    s.store
+                        .grok_connections
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| provider_protocol::Connection {
+                            protocol: self.0.client.default_protocol(),
+                            ..Default::default()
+                        }),
+                )
+            });
+            out.insert(
+                id,
+                Route {
+                    dsh_models,
+                    model_map,
+                    delegate,
+                    grok,
+                    client_id: self.0.client,
+                    provider,
+                    client,
+                    provider_circuit,
+                    model_circuits,
+                },
+            );
+        }
+        out
+    }
+    fn route(&self, id: &str) -> Option<Route> {
+        let ids = [id.to_owned()];
+        self.routes_snapshot(Some(&ids)).remove(id)
     }
     fn remember_model(&self, id: &str, provider: &str, model: Option<&str>) {
         if id.is_empty() || id.len() > 1024 {

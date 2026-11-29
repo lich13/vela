@@ -187,7 +187,7 @@ fn codex_installation(
         })
         .ok_or_else(invalid_ua)?;
     let home = home.ok_or_else(|| AppError::new(code::STATE, "尚未选择 Codex 配置目录"))?;
-    let raw = storage::read_bounded(&home.join("installation_id"), 128)
+    let raw = storage::read_user_bounded(&home.join("installation_id"), 128)
         .map_err(|error| {
             AppError::new(
                 code::STATE,
@@ -270,14 +270,20 @@ impl Gateway {
         usage.recent_gateway_requests(self.client_id().usage_name(), at)
     }
     pub(crate) fn test_candidates(&self) -> Result<Vec<Candidate>> {
-        Ok(self
-            .request_state()
+        let state = self.request_state();
+        let manual = state.store.mode == "manual";
+        let selected = state.store.selected.as_deref();
+        Ok(state
             .store
             .providers
             .iter()
             .map(|p| Candidate {
                 id: p.id.clone(),
-                queued: p.queued,
+                queued: if manual {
+                    p.queued && selected == Some(p.id.as_str())
+                } else {
+                    p.queued
+                },
             })
             .collect())
     }
@@ -411,7 +417,7 @@ impl Gateway {
         state.revision = revision;
         self.0
             .admission
-            .configure(&state.store.providers, state.running);
+            .configure_store(&state.store, state.running);
         drop(state);
         self.changed();
         Ok(())

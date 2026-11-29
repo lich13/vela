@@ -620,7 +620,7 @@ async fn a_turn_waiting_to_reconnect_ends_when_its_provider_leaves_the_queue_emp
 }
 
 #[tokio::test]
-async fn a_turn_following_a_response_reconnects_to_that_responses_provider_out_of_the_queue() {
+async fn a_turn_following_a_response_closes_with_conflict_when_its_provider_leaves_the_queue() {
     let (port, state) = native_server(|connection, mut ws, state| async move {
         if let Some(frame) =
             native_next("cursor fixture waiting for response.create", &mut ws).await
@@ -664,15 +664,99 @@ async fn a_turn_following_a_response_reconnects_to_that_responses_provider_out_o
     wait_native_request(&state).await;
     wait_for_websocket_retry(&g, "the turn did not wait to reconnect").await;
     dequeue(&g, &t, None);
-    answered(&mut client).await;
-    assert_eq!(state.connections.load(Ordering::SeqCst), 2);
-    assert_eq!(state.requests.lock().len(), 2);
+    let closed = tokio::time::timeout(Duration::from_secs(5), client.next())
+        .await
+        .expect("cursor turn must close after owner leaves queue")
+        .expect("close frame");
+    assert_eq!(closed.opcode(), yawc::OpCode::Close);
+    assert_eq!(closed.close_code().map(u16::from), Some(1008));
+    assert_eq!(closed.close_reason().unwrap(), Some(code::CONFLICT));
+    assert_eq!(state.connections.load(Ordering::SeqCst), 1);
+    assert_eq!(state.requests.lock().len(), 1);
     assert!(backup_state.requests.lock().is_empty());
-    client
+    drop(client);
+
+    // Starting a new WS cursor turn while the owner is out of the queue fails
+    // immediately with 1008 CONFLICT and 0 new upstream connections.
+    let mut client2 = concurrency::responses_client(&g).await;
+    client2
+        .send(yawc::Frame::text(
+            r#"{"type":"response.create","model":"fixture-model","previous_response_id":"resp_fixture_previous","input":"fixture-2"}"#
+                .to_owned(),
+        ))
+        .await
+        .unwrap();
+    let closed2 = tokio::time::timeout(Duration::from_secs(5), client2.next())
+        .await
+        .expect("entry cursor turn must close immediately")
+        .expect("close frame");
+    assert_eq!(closed2.opcode(), yawc::OpCode::Close);
+    assert_eq!(closed2.close_code().map(u16::from), Some(1008));
+    assert_eq!(closed2.close_reason().unwrap(), Some(code::CONFLICT));
+    assert_eq!(state.connections.load(Ordering::SeqCst), 1);
+    assert!(backup_state.requests.lock().is_empty());
+    drop(client2);
+
+    // Manual mode mid-reconnect selection switch moves a reselectable turn to
+    // the newly selected provider with 0 reconnects to the deselected provider.
+    let first_id = g.view().providers[0].id.clone();
+    let second_id = g.view().providers[1].id.clone();
+    g.edit(
+        Edit::Mode {
+            mode: "manual".into(),
+        },
+        &g.view().revision,
+        t.path(),
+    )
+    .unwrap();
+    g.edit(Edit::Select { id: first_id }, &g.view().revision, t.path())
+        .unwrap();
+    let (drop_port, drop_state) = native_server(|_, mut ws, state| async move {
+        if let Some(frame) =
+            native_next("manual fixture waiting for response.create", &mut ws).await
+        {
+            record_native_request(&state, &frame);
+            let _ = ws
+                .send(yawc::Frame::close(1011.into(), "fixture disconnect"))
+                .await;
+        }
+    })
+    .await;
+    let first_view = g.view().providers[0].clone();
+    g.edit(
+        super::super::test_support::form(serde_json::json!({
+            "id": first_view.id,
+            "baseUrl": format!("http://127.0.0.1:{drop_port}"),
+            "token": "sk-fixture",
+        })),
+        &g.view().revision,
+        t.path(),
+    )
+    .unwrap();
+    let mut manual_client = concurrency::responses_client(&g).await;
+    manual_client
+        .send(yawc::Frame::text(
+            r#"{"type":"response.create","model":"fixture-model","input":"manual-switch"}"#
+                .to_owned(),
+        ))
+        .await
+        .unwrap();
+    wait_native_request(&drop_state).await;
+    wait_for_websocket_retry(&g, "manual turn did not wait to reconnect").await;
+    g.edit(Edit::Select { id: second_id }, &g.view().revision, t.path())
+        .unwrap();
+    answered(&mut manual_client).await;
+    assert_eq!(
+        drop_state.connections.load(Ordering::SeqCst),
+        1,
+        "deselected manual provider must receive 0 reconnect attempts"
+    );
+    assert_eq!(backup_state.requests.lock().len(), 1);
+    manual_client
         .send(yawc::Frame::close(1000.into(), "fixture done"))
         .await
         .unwrap();
-    drop(client);
+    drop(manual_client);
     g.stop().await.unwrap();
 }
 

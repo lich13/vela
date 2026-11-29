@@ -318,7 +318,15 @@ async fn request(
         .map_err(|e| connector::diagnostic_code(&e))?;
     Ok((response.status().as_u16(), response.into_body()))
 }
-async fn measure(client: HttpClient, base_url: String) -> Measurement {
+async fn measure(
+    client: HttpClient,
+    base_url: String,
+    before_start: impl Fn() -> bool,
+    still_eligible: impl Fn() -> bool,
+) -> Option<Measurement> {
+    if !before_start() {
+        return None;
+    }
     // CC Switch uses a warmup GET, then time-to-response-headers. Drain only a
     // small warmup body to reuse a connection, never parse/store response text.
     if let Ok((_, mut body)) = request(&client, &base_url).await {
@@ -333,10 +341,13 @@ async fn measure(client: HttpClient, base_url: String) -> Measurement {
         })
         .await;
     }
+    if !still_eligible() {
+        return None;
+    }
     let started = Instant::now();
     let result = request(&client, &base_url).await;
     let latency = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-    match result {
+    Some(match result {
         Ok((status, _)) => Measurement {
             base_url,
             latency_ms: Some(latency),
@@ -351,7 +362,7 @@ async fn measure(client: HttpClient, base_url: String) -> Measurement {
             error: Some(code.into()),
             checked_at: now(),
         },
-    }
+    })
 }
 impl Gateway {
     pub(super) fn endpoint_urls(store: &super::Store, provider: &Provider) -> Vec<String> {
@@ -442,7 +453,10 @@ impl Gateway {
         let config = Service::config(&provider, &urls);
         let recent = Service::fresh(&self.0.endpoints.samples.lock(), id, &config)
             .is_some_and(|b| b.checked >= requested);
-        if recent || (!force && !self.0.endpoints.due(&provider, &urls, seconds)) {
+        if recent
+            || (!force
+                && (!self.is_mode_eligible(id) || !self.0.endpoints.due(&provider, &urls, seconds)))
+        {
             return self.try_view();
         }
         let client = Client::builder(TokioExecutor::new())
@@ -462,10 +476,17 @@ impl Gateway {
                         .acquire()
                         .await
                         .expect("probe semaphore stays open");
-                    if !force && self.freeze_gate().is_frozen(self.client_id()) {
-                        return None;
-                    }
-                    Some(measure(client, url).await)
+                    measure(
+                        client,
+                        url,
+                        || {
+                            force
+                                || (!self.freeze_gate().is_frozen(self.client_id())
+                                    && self.is_mode_eligible(id))
+                        },
+                        || force || self.is_mode_eligible(id),
+                    )
+                    .await
                 }
             })
             .buffered(4)
@@ -487,16 +508,24 @@ impl Gateway {
             return self.try_view();
         };
         let s = self.request_state();
-        if let Some(current) = s.store.providers.iter().find(|p| p.id == id) {
-            if Service::config(current, &Self::endpoint_urls(&s.store, current)) == config {
-                self.0.endpoints.samples.lock().insert(
-                    id.to_owned(),
-                    Batch {
-                        config,
-                        checked: Instant::now(),
-                        rows,
-                    },
-                );
+        let eligible = force
+            || if s.store.mode == "manual" {
+                s.store.selected.as_deref() == Some(id)
+            } else {
+                s.store.providers.iter().any(|p| p.id == id && p.queued)
+            };
+        if eligible {
+            if let Some(current) = s.store.providers.iter().find(|p| p.id == id) {
+                if Service::config(current, &Self::endpoint_urls(&s.store, current)) == config {
+                    self.0.endpoints.samples.lock().insert(
+                        id.to_owned(),
+                        Batch {
+                            config,
+                            checked: Instant::now(),
+                            rows,
+                        },
+                    );
+                }
             }
         }
         drop(s);
@@ -514,6 +543,13 @@ impl Gateway {
         s.store
             .providers
             .iter()
+            .filter(|p| {
+                if s.store.mode == "manual" {
+                    s.store.selected.as_deref() == Some(p.id.as_str())
+                } else {
+                    p.queued
+                }
+            })
             .filter_map(|p| {
                 self.0.endpoints.wait_until_due(
                     p,
@@ -536,11 +572,17 @@ impl Gateway {
                 .providers
                 .iter()
                 .filter(|p| {
-                    self.0.endpoints.due(
-                        p,
-                        &Self::endpoint_urls(&s.store, p),
-                        s.store.settings.endpoint_probe_seconds,
-                    )
+                    let eligible = if s.store.mode == "manual" {
+                        s.store.selected.as_deref() == Some(p.id.as_str())
+                    } else {
+                        p.queued
+                    };
+                    eligible
+                        && self.0.endpoints.due(
+                            p,
+                            &Self::endpoint_urls(&s.store, p),
+                            s.store.settings.endpoint_probe_seconds,
+                        )
                 })
                 .map(|p| p.id.clone())
                 .collect::<Vec<_>>()

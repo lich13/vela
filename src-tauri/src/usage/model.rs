@@ -1594,6 +1594,79 @@ impl Totals {
     }
 }
 
+pub(crate) fn json_decimal(value: &serde_json::Value) -> Option<rust_decimal::Decimal> {
+    let text = match value {
+        serde_json::Value::Number(n) => std::borrow::Cow::Owned(n.to_string()),
+        serde_json::Value::String(s) => std::borrow::Cow::Borrowed(s.trim()),
+        _ => return None,
+    };
+    rust_decimal::Decimal::from_str_exact(&text)
+        .or_else(|_| rust_decimal::Decimal::from_scientific(&text))
+        .ok()
+}
+
+pub(crate) fn decimal_from_f64(value: f64) -> Option<rust_decimal::Decimal> {
+    if !value.is_finite() {
+        return None;
+    }
+    let text = value.to_string();
+    rust_decimal::Decimal::from_str_exact(&text)
+        .or_else(|_| rust_decimal::Decimal::from_scientific(&text))
+        .ok()
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn ratio_percent(
+    remaining: rust_decimal::Decimal,
+    limit: rust_decimal::Decimal,
+) -> Option<rust_decimal::Decimal> {
+    use rust_decimal::{Decimal, RoundingStrategy};
+    if limit <= Decimal::ZERO {
+        return None;
+    }
+    let num = remaining.clamp(Decimal::ZERO, limit) * Decimal::ONE_HUNDRED;
+    if num.is_zero() {
+        return Some(Decimal::ZERO);
+    }
+    if num == limit * Decimal::ONE_HUNDRED {
+        return Some(Decimal::ONE_HUNDRED);
+    }
+    let raw = num.checked_div(limit)?;
+    let terminates = (|| -> Option<bool> {
+        let sn = num.scale();
+        let sd = limit.scale();
+        let a = u128::try_from(num.mantissa())
+            .ok()?
+            .checked_mul(10u128.checked_pow(sd)?)?;
+        let b = u128::try_from(limit.mantissa())
+            .ok()?
+            .checked_mul(10u128.checked_pow(sn)?)?;
+        if b == 0 {
+            return None;
+        }
+        let (mut x, mut y) = (a, b);
+        while y != 0 {
+            let r = x % y;
+            x = y;
+            y = r;
+        }
+        let mut den = b / x;
+        den >>= den.trailing_zeros();
+        while den % 5 == 0 {
+            den /= 5;
+        }
+        Some(den == 1 && raw.checked_mul(limit) == Some(num))
+    })()
+    .unwrap_or(false);
+    let normalized = if terminates {
+        raw.normalize()
+    } else {
+        raw.round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero)
+            .normalize()
+    };
+    Some(normalized.clamp(Decimal::ZERO, Decimal::ONE_HUNDRED))
+}
+
 #[cfg(test)]
 #[path = "verdict_tests.rs"]
 mod verdict_tests;

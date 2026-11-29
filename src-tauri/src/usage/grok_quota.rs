@@ -36,9 +36,13 @@ pub(crate) struct Quota {
     pub login: String,
     /// The percentage left of the week's credits, where the service said.
     pub week: Option<f64>,
+    pub week_remaining: Option<rust_decimal::Decimal>,
+    pub week_period: Option<(i64, i64)>,
     /// The percentage left of what the plan includes for the month, where
     /// the service said. A plan without a monthly limit has none.
     pub month: Option<f64>,
+    pub month_remaining: Option<rust_decimal::Decimal>,
+    pub month_end: Option<i64>,
     /// Why a period is missing, where a question was not answered. Without
     /// it, a period that is missing is one the account does not have.
     pub failed: Option<String>,
@@ -88,7 +92,11 @@ impl Billing {
             return Some(Quota {
                 login,
                 week: None,
+                week_remaining: None,
+                week_period: None,
                 month: None,
+                month_remaining: None,
+                month_end: None,
                 failed: Some(LIMITED.to_owned()),
             });
         }
@@ -97,17 +105,23 @@ impl Billing {
             self.ask(&token, &login, MONTH)
         );
         // Either answer may carry what the other was asked for.
-        let left = |of: fn(&Value) -> Option<f64>, answers: [&Result<Value>; 2]| {
-            let mut configs = answers
+        fn left<T>(of: fn(&Value) -> Option<T>, answers: [&Result<Value>; 2]) -> Option<T> {
+            answers
                 .into_iter()
                 .flatten()
-                .map(|answer| &answer["config"]);
-            configs.find_map(of)
-        };
+                .map(|answer| &answer["config"])
+                .find_map(of)
+        }
+        let week_remaining = left(week_decimal, [&credits, &money]);
+        let month_remaining = left(month_decimal, [&money, &credits]);
         let mut quota = Quota {
             login,
-            week: left(week, [&credits, &money]),
-            month: left(month, [&money, &credits]),
+            week: week_remaining.and_then(|d| d.to_string().parse::<f64>().ok()),
+            week_remaining,
+            week_period: left(week_period, [&credits, &money]),
+            month: month_remaining.and_then(|d| d.to_string().parse::<f64>().ok()),
+            month_remaining,
+            month_end: left(month_end, [&money, &credits]),
             failed: None,
         };
         // What one answer gives is told though the other failed. A failure
@@ -156,7 +170,7 @@ impl Billing {
 /// The login Grok holds for its official account under `home`, where it
 /// holds one.
 fn token(home: &Path) -> Option<String> {
-    let raw = storage::read_optional(&home.join("auth.json")).ok()??;
+    let raw = storage::read_user_optional(&home.join("auth.json")).ok()??;
     let document: Value = serde_json::from_slice(&raw).ok()?;
     document[SIGN_IN]["key"]
         .as_str()
@@ -165,17 +179,50 @@ fn token(home: &Path) -> Option<String> {
 }
 
 /// The percentage left of the week's credits.
+#[cfg(test)]
 fn week(config: &Value) -> Option<f64> {
-    let used = number(named(config, "creditUsagePercent", "credit_usage_percent"))?;
-    Some((100.0 - used).clamp(0.0, 100.0))
+    week_decimal(config).and_then(|d| d.to_string().parse::<f64>().ok())
+}
+
+fn week_decimal(config: &Value) -> Option<rust_decimal::Decimal> {
+    use rust_decimal::Decimal;
+    let used = decimal_number(named(config, "creditUsagePercent", "credit_usage_percent"))?;
+    Some(
+        (Decimal::ONE_HUNDRED - used)
+            .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
+            .normalize(),
+    )
+}
+
+fn week_period(config: &Value) -> Option<(i64, i64)> {
+    let period = named(config, "currentPeriod", "current_period");
+    let start = timestamp(&period["start"])?;
+    let end = timestamp(&period["end"])?;
+    (start < end && end > 0).then_some((start, end))
 }
 
 /// The percentage left of what the plan includes for the month. A plan
 /// without a monthly limit has no such period.
+#[cfg(test)]
 fn month(config: &Value) -> Option<f64> {
-    let limit = amount(named(config, "monthlyLimit", "monthly_limit"))?;
-    let used = amount(&config["used"])?;
-    (limit > 0.0).then(|| (100.0 - used / limit * 100.0).clamp(0.0, 100.0))
+    month_decimal(config).and_then(|d| d.to_string().parse::<f64>().ok())
+}
+
+fn month_decimal(config: &Value) -> Option<rust_decimal::Decimal> {
+    let limit = decimal_amount(named(config, "monthlyLimit", "monthly_limit"))?;
+    let used = decimal_amount(&config["used"])?;
+    crate::usage::model::ratio_percent(limit - used, limit)
+}
+
+fn month_end(config: &Value) -> Option<i64> {
+    timestamp(named(config, "billingPeriodEnd", "billing_period_end")).filter(|end| *end > 0)
+}
+
+fn timestamp(value: &Value) -> Option<i64> {
+    value
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.timestamp_millis())
 }
 
 /// A field the service names in one of two ways.
@@ -187,20 +234,16 @@ fn named<'a>(config: &'a Value, camel: &str, snake: &str) -> &'a Value {
 }
 
 /// An amount of money: a number, or an object that holds one as `val`.
-fn amount(value: &Value) -> Option<f64> {
+fn decimal_amount(value: &Value) -> Option<rust_decimal::Decimal> {
     match value {
-        Value::Object(amount) => number(amount.get("val")?),
-        value => number(value),
+        Value::Object(amount) => decimal_number(amount.get("val")?),
+        value => decimal_number(value),
     }
 }
 
 /// A number as the service writes one: as it is, or in a string.
-fn number(value: &Value) -> Option<f64> {
-    let number = match value {
-        Value::String(text) => text.trim().parse().ok()?,
-        value => value.as_f64()?,
-    };
-    Some(number).filter(|number: &f64| number.is_finite())
+fn decimal_number(value: &Value) -> Option<rust_decimal::Decimal> {
+    crate::usage::model::json_decimal(value)
 }
 
 #[cfg(test)]

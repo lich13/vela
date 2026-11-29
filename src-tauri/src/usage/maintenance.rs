@@ -111,7 +111,10 @@ pub(super) fn configure(connection: &Connection) -> Result<()> {
     // one-time transactional VACUUM in the background maintenance task.
     connection
         .execute_batch(
-            "PRAGMA auto_vacuum=INCREMENTAL;
+            "PRAGMA synchronous=NORMAL;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-4000;
+             PRAGMA auto_vacuum=INCREMENTAL;
              PRAGMA journal_size_limit=8388608;
              PRAGMA wal_autocheckpoint=1000;",
         )

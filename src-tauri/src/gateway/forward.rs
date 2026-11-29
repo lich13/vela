@@ -932,6 +932,8 @@ struct Plan {
     model: Option<String>,
     /// The only provider allowed to serve this request, when one is fixed.
     pinned: Option<String>,
+    /// Set when `previous_response_id` binds the request to a known owner.
+    cursor_pinned: Option<String>,
     /// A continuation whose owner is unknown: try one provider, never move.
     unknown_affinity: bool,
     continuation: bool,
@@ -956,12 +958,14 @@ struct Plan {
     delegated: Option<Delegated>,
 }
 /// Inspects the request and narrows `ids` to the providers it may use.
+#[allow(clippy::too_many_arguments)]
 async fn plan(
     gateway: &Gateway,
     parts: &hyper::http::request::Parts,
     replay: &Replay,
     mode: &str,
     websocket: bool,
+    eligible_ids: &[String],
     ids: &mut Vec<String>,
     routes: &std::collections::HashMap<String, Route>,
 ) -> Result<Plan, Box<Response<WireBody>>> {
@@ -1010,6 +1014,7 @@ async fn plan(
                 .and_then(|h| h.to_str().ok())
                 .is_some_and(|v| !v.is_empty() && v != "0" && v != "false"));
     let mut pinned = (mode == "manual").then(|| ids.first().cloned()).flatten();
+    let mut cursor_pinned = None;
     let mut unknown_affinity = false;
     let continuation = match &hints {
         Ok(hints) if hints.previous_response_id.is_some() => {
@@ -1021,6 +1026,14 @@ async fn plan(
                 .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(3600))
                 .cloned();
             if let Some((owner, previous_model, _)) = owner {
+                if !eligible_ids.contains(&owner) {
+                    return Err(Box::new(error(
+                        StatusCode::CONFLICT,
+                        code::CONFLICT,
+                        "响应上下文所属供应商已移出队列或非当前所选供应商",
+                    )));
+                }
+                cursor_pinned = Some(owner.clone());
                 pinned = Some(owner.clone());
                 *ids = vec![owner];
                 if model.is_none() {
@@ -1133,7 +1146,12 @@ async fn plan(
             .map(|session| gateway.0.compaction.prepare_search(session))
             .transpose()
         {
-            Ok(lease) => lease.flatten(),
+            Ok(lease) => lease.flatten().filter(|lease| {
+                lease
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| eligible_ids.contains(owner))
+            }),
             Err(e) => {
                 return Err(Box::new(error(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -1203,10 +1221,11 @@ async fn plan(
     };
     let delegated = (!websocket && !continuation)
         .then(|| {
-            // In manual mode only the selected provider takes anything over.
-            let searches_taken = routes.iter().any(|(id, route)| {
-                (mode != "manual" || ids.contains(id))
-                    && route.delegate.takes(Delegated::WebSearch).is_some()
+            // Only mode-eligible providers may take requests over.
+            let searches_taken = eligible_ids.iter().any(|id| {
+                routes
+                    .get(id)
+                    .is_some_and(|route| route.delegate.takes(Delegated::WebSearch).is_some())
             });
             super::delegation::class(
                 gateway.client_id(),
@@ -1222,6 +1241,7 @@ async fn plan(
         stream_hint,
         model,
         pinned,
+        cursor_pinned,
         unknown_affinity,
         continuation,
         operation,
@@ -1253,11 +1273,18 @@ impl Plan {
     }
 }
 /// A fresh queue wait for the request as it is planned.
-fn admission_budget(settings: &Settings, traffic: &super::freeze::Ticket, plan: &Plan) -> Budget {
+fn admission_budget(
+    settings: &Settings,
+    mode: &str,
+    traffic: &super::freeze::Ticket,
+    plan: &Plan,
+) -> Budget {
     let mut budget = Budget::new(settings.queue_seconds);
     budget.traffic = Some(traffic.clone());
     budget.follow(plan.ownership.as_deref());
-    if plan.pinned.is_some() || plan.unknown_affinity {
+    if mode == "auto" && plan.pinned.is_some() && !plan.unknown_affinity {
+        budget.hold_provider();
+    } else if plan.pinned.is_some() || plan.unknown_affinity {
         budget.pin_provider();
     }
     budget
@@ -1370,7 +1397,7 @@ struct Opening {
 struct Exchange<'a> {
     gateway: &'a Gateway,
     settings: &'a Settings,
-    mode: &'a str,
+    mode: String,
     parts: &'a hyper::http::request::Parts,
     replay: &'a Replay,
     request_budget: &'a super::wait_budget::WaitBudget,
@@ -1387,6 +1414,7 @@ struct Exchange<'a> {
     last_error: Option<super::health_settlement::Reported>,
     last_category: &'static str,
     attempted: usize,
+    total_attempted: usize,
     ordinary_attempts: usize,
     capacity_protected: bool,
     previous_provider: Option<String>,
@@ -1413,13 +1441,40 @@ struct Exchange<'a> {
     busy: Vec<String>,
 }
 impl Exchange<'_> {
+    fn live_eligible_ids(&self) -> Vec<String> {
+        self.gateway.routing_ids(None)
+    }
+    fn ensure_routes(&mut self, ids: &[String]) {
+        let target = match &mut self.ordinary {
+            Some(o) => &mut o.routes,
+            None => &mut self.routes,
+        };
+        let missing: Vec<_> = ids
+            .iter()
+            .filter(|id| !target.contains_key(*id))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let path = self.parts.uri.path();
+        for (id, route) in self.gateway.routes_snapshot(Some(&missing)) {
+            if route.accepts_protocol(path) {
+                target.insert(id, route);
+            }
+        }
+    }
     /// The provider of the queue for `kind` the request goes to next, and
     /// how it comes to it. Each provider of the queue is offered the request
     /// once, in list order and without waiting. When none of them had room,
     /// the request waits in line for the first that was only busy; and when
     /// the rest are cooling, for the one that recovers first.
     fn next_taker(&self, kind: Delegated) -> Option<(super::delegation::Taker, Turn)> {
-        let (ids, routes, model, requirement) = match &self.ordinary {
+        let live_manual = self.gateway.request_state().store.mode == "manual";
+        if (self.mode == "manual" || live_manual) && self.total_attempted > 0 {
+            return None;
+        }
+        let (_, routes, model, requirement) = match &self.ordinary {
             Some(o) => (&o.ids, &o.routes, o.model.as_deref(), &o.requirement),
             None => (
                 &self.ids,
@@ -1429,46 +1484,61 @@ impl Exchange<'_> {
             ),
         };
         let resource = matches!(requirement, Requirement::Resource);
-        let (order, owner) = if self.mode == "manual" {
-            (ids.clone(), None)
+        let eligible = self.live_eligible_ids();
+        let owner = if live_manual {
+            None
         } else {
-            let order: Vec<_> = self
-                .gateway
-                .request_state()
-                .store
-                .providers
-                .iter()
-                .map(|p| p.id.clone())
-                .collect();
-            // A compaction is read back where the conversation is.
-            let owner = self
-                .plan
+            // A compaction is read back where the conversation is, when that
+            // provider is still in the queue.
+            self.plan
                 .thread
                 .as_deref()
                 .filter(|_| kind == Delegated::Compaction)
-                .and_then(|thread| self.gateway.0.compaction.owner(thread));
-            (order, owner)
+                .and_then(|thread| self.gateway.0.compaction.owner(thread))
+                .filter(|id| eligible.contains(id))
         };
-        let unasked: Vec<_> = order
-            .into_iter()
-            .filter(|id| !self.asked.contains(id))
+        let unasked: Vec<_> = eligible
+            .iter()
+            .filter(|id| !self.asked.contains(*id))
+            .cloned()
             .collect();
-        super::delegation::taker(&unasked, routes, kind, model, owner.as_deref(), resource)
-            .map(|taker| (taker, Turn::Offered))
-            .or_else(|| {
-                super::delegation::taker(&self.busy, routes, kind, model, None, resource)
-                    .map(|taker| (taker, Turn::Busy))
-            })
-            .or_else(|| {
-                super::delegation::recovering(&unasked, routes, kind, model, resource)
-                    .map(|taker| (taker, Turn::Cooling))
-            })
+        let busy: Vec<_> = self
+            .busy
+            .iter()
+            .filter(|id| eligible.contains(*id))
+            .cloned()
+            .collect();
+        super::delegation::taker(
+            &unasked,
+            &eligible,
+            routes,
+            kind,
+            model,
+            owner.as_deref(),
+            resource,
+        )
+        .map(|taker| (taker, Turn::Offered))
+        .or_else(|| {
+            super::delegation::taker(&busy, &eligible, routes, kind, model, None, resource)
+                .map(|taker| (taker, Turn::Busy))
+        })
+        .or_else(|| {
+            super::delegation::recovering(&unasked, &eligible, routes, kind, model, resource)
+                .map(|taker| (taker, Turn::Cooling))
+        })
     }
     /// Hands the request to the next provider in the queue that takes its
     /// kind. The request is then that provider's alone, on the model and at
     /// the reasoning effort the provider names. Reports whether there was
     /// such a provider.
     fn delegate(&mut self, kind: Delegated) -> bool {
+        if (self.mode == "manual" || self.gateway.request_state().store.mode == "manual")
+            && self.total_attempted > 0
+        {
+            return false;
+        }
+        let eligible = self.live_eligible_ids();
+        self.ensure_routes(&eligible);
         let Some((taker, turn)) = self.next_taker(kind) else {
             return false;
         };
@@ -1501,6 +1571,7 @@ impl Exchange<'_> {
         } else {
             Requirement::model(taker.model.as_deref())
         };
+        self.mode = self.gateway.request_state().store.mode.clone();
         self.ordinary = Some(Ordinary {
             kind,
             effort: taker.effort,
@@ -1513,7 +1584,7 @@ impl Exchange<'_> {
             ids: std::mem::replace(&mut self.ids, vec![id.clone()]),
             routes: std::mem::replace(&mut self.routes, [(id.clone(), route)].into()),
         });
-        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
+        self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
         if waits {
             // A queue wait, which ends before the request's own waiting
             // budget does.
@@ -1566,8 +1637,14 @@ impl Exchange<'_> {
     /// A provider this request may go to is set to take requests of `kind`:
     /// the kind has a queue, and the request is not the ordinary queue's.
     fn queued_for(&self, kind: Delegated) -> bool {
-        self.routes.iter().any(|(id, route)| {
-            (self.mode != "manual" || self.ids.contains(id)) && route.delegate.takes(kind).is_some()
+        let eligible = self.live_eligible_ids();
+        let snapshot = self.gateway.routes_snapshot(Some(&eligible));
+        let path = self.parts.uri.path();
+        eligible.iter().any(|id| {
+            snapshot
+                .get(id)
+                .filter(|route| route.accepts_protocol(path))
+                .is_some_and(|route| route.delegate.takes(kind).is_some())
         })
     }
     /// The model the client asked for, whatever the request is routed as.
@@ -1660,33 +1737,91 @@ impl Exchange<'_> {
         self.claude_owner = None;
         self.retry_owner = None;
         self.set_unbounded(false);
-        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
+        self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
         self.ids = ids;
         self.ordinary_attempts = attempts;
         true
     }
-    /// The queue is free to send the request elsewhere: it is not a manual
-    /// choice, follows no response cursor, and no provider took it over.
+    /// The queue is free to send the request elsewhere: it follows no response
+    /// cursor, and no provider took it over.
     fn reselects(&self) -> bool {
-        self.mode == "auto"
-            && self.plan.pinned.is_none()
-            && !self.plan.unknown_affinity
+        let live_manual = self.gateway.request_state().store.mode == "manual";
+        ((self.mode != "manual" && !live_manual) || self.total_attempted == 0)
+            && self.plan.cursor_pinned.is_none()
+            && !(self.plan.unknown_affinity && self.total_attempted > 0)
             && self.ordinary.is_none()
     }
-    /// The provider `id`, which the request was to be sent to next, has been
-    /// taken out of the queue: the request leaves it for the queue as it is
-    /// now. What endless mode set aside, the attempts made there and any
-    /// capacity wait go with it; the providers that refused the request for
-    /// good and its body stay. Its retry budget stays too, or starts over if
-    /// endless mode had the request exempt from it. Reports whether it left.
+    /// The provider `id`, which the request was to be sent to next, has lost
+    /// live mode eligibility: the request leaves it for the queue or manual
+    /// selection as it is now. Delegated requests move to the next eligible
+    /// taker or restore the ordinary queue if nothing was settled yet;
+    /// cursor-bound requests terminate without sending to an ineligible route.
     fn release(&mut self, id: &str) -> bool {
-        if !self.reselects()
-            || self
-                .gateway
-                .routing_ids(None)
-                .iter()
-                .any(|queued| queued == id)
-        {
+        if self.gateway.is_mode_eligible(id) {
+            return false;
+        }
+        if let Some(kind) = self.ordinary.as_ref().map(|o| o.kind) {
+            let live_manual = self.gateway.request_state().store.mode == "manual";
+            let manual_locked = (self.mode == "manual" || live_manual) && self.total_attempted > 0;
+            if self.previous_provider.as_deref() != Some(id) {
+                self.asked.retain(|asked| asked != id);
+            }
+            self.busy.retain(|busy| busy != id);
+            if !manual_locked && self.delegate(kind) {
+                self.claude_owner = None;
+                self.retry_owner = None;
+                self.unpinned = None;
+                self.set_unbounded(false);
+                self.request_budget.begin_again();
+                self.request_budget.attach_traffic(&self.traffic);
+                self.attempted = 0;
+                self.ordinary_attempts = 0;
+                self.transient_retries = 0;
+                self.capacity_pending = false;
+                self.capacity_wait_owner = None;
+                self.capacity_retry_after = None;
+                self.capacity_sources.clear();
+                return true;
+            }
+            let settled_any =
+                self.total_attempted > 0 || self.last_error.is_some() || self.last.is_some();
+            if !manual_locked && !settled_any && !self.queued_for(kind) {
+                let ordinary = self.ordinary.take().expect("delegated state");
+                self.plan.model = ordinary.model;
+                self.plan.requirement = ordinary.requirement;
+                self.plan.pinned = ordinary.pinned;
+                self.plan.ownership = ordinary.ownership;
+                self.plan.established_capacity_owner = ordinary.established_capacity_owner;
+                self.ids = ordinary.ids;
+                self.routes = ordinary.routes;
+            } else {
+                self.claude_owner = None;
+                self.retry_owner = None;
+                self.unpinned = None;
+                self.set_unbounded(false);
+                self.ids.clear();
+                return false;
+            }
+        }
+        if !self.reselects() {
+            self.claude_owner = None;
+            self.retry_owner = None;
+            self.unpinned = None;
+            self.capacity_pending = false;
+            self.capacity_wait_owner = None;
+            self.capacity_retry_after = None;
+            self.capacity_sources.clear();
+            self.set_unbounded(false);
+            self.ids.clear();
+            if self.plan.cursor_pinned.is_some()
+                || (self.plan.unknown_affinity && self.total_attempted > 0)
+            {
+                self.last = Some(error(
+                    StatusCode::CONFLICT,
+                    code::CONFLICT,
+                    "响应上下文所属供应商已移出队列或非当前所选供应商",
+                ));
+            }
             return false;
         }
         if let Some((_, attempts)) = self.unpinned.take() {
@@ -1700,6 +1835,10 @@ impl Exchange<'_> {
             self.request_budget
                 .describe(None, self.plan.model.as_deref(), "admission");
         }
+        self.mode = self.gateway.request_state().store.mode.clone();
+        self.plan.pinned = (self.mode == "manual")
+            .then(|| self.gateway.routing_ids(None).into_iter().next())
+            .flatten();
         self.claude_owner = None;
         self.retry_owner = None;
         self.capacity_pending = false;
@@ -1707,13 +1846,16 @@ impl Exchange<'_> {
         self.capacity_retry_after = None;
         self.capacity_sources.clear();
         self.set_unbounded(false);
-        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
+        self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
         (self.ids, self.routes) = super::attempt::queue(
             self.gateway,
             self.plan.pinned.as_deref(),
             &self.hard_denied,
             self.parts.uri.path(),
         );
+        if self.plan.unknown_affinity {
+            self.ids.truncate(1);
+        }
         true
     }
     /// Applies the providers' current endless settings to this request, so an
@@ -1780,6 +1922,10 @@ impl Exchange<'_> {
                             .is_some_and(|r| r.health_for(&self.plan.requirement).available);
                     self.ids.insert(0, id.clone());
                     self.retry_owner = ready.then_some(id);
+                }
+            } else if self.previous_provider.is_none() {
+                if let Some(first) = self.ids.first().cloned() {
+                    self.release(&first);
                 }
             }
         }
@@ -1960,18 +2106,30 @@ impl Exchange<'_> {
             return End::Stop;
         }
         // A request held until the network came back is sent at once.
-        let restored = probe
-            && super::connectivity::settle(
+        let verdict = if probe {
+            super::connectivity::settle(
                 self.gateway,
                 &route,
                 self.settings,
                 self.request_budget,
                 self.plan.model.as_deref(),
                 true,
-                self.reselects(),
             )
             .await
-                == super::connectivity::Verdict::Restored;
+        } else {
+            super::connectivity::Verdict::Reachable
+        };
+        if !self.gateway.is_mode_eligible(&route.provider.id) {
+            if self.last.is_none() || kind != code::HTTP {
+                self.last = Some(rejection(route.client_id, status, kind, &details, false));
+            }
+            return if self.release(&route.provider.id) {
+                End::Again
+            } else {
+                End::Stop
+            };
+        }
+        let restored = verdict == super::connectivity::Verdict::Restored;
         self.failover.wait(
             super::failover::WaitKind::TransientRetry,
             if restored { 0 } else { wait_seconds },
@@ -2002,6 +2160,16 @@ impl Exchange<'_> {
         };
         match result {
             Ok(()) => {
+                if !self.gateway.is_mode_eligible(&route.provider.id) {
+                    if self.last.is_none() || kind != code::HTTP {
+                        self.last = Some(rejection(route.client_id, status, kind, &details, false));
+                    }
+                    return if self.release(&route.provider.id) {
+                        End::Again
+                    } else {
+                        End::Stop
+                    };
+                }
                 self.ids = vec![route.provider.id.clone()];
                 self.retry_owner = Some(route.provider.id.clone());
                 End::Again
@@ -2063,12 +2231,51 @@ impl Exchange<'_> {
                 Err(_) => return End::Stop,
             }
 
+            if self.plan.cursor_pinned.is_some()
+                || (self.plan.unknown_affinity && self.total_attempted > 0)
+            {
+                if let Some(bound) = self
+                    .plan
+                    .cursor_pinned
+                    .clone()
+                    .or_else(|| self.previous_provider.clone())
+                {
+                    if !self.gateway.is_mode_eligible(&bound) {
+                        self.release(&bound);
+                        return End::Stop;
+                    }
+                }
+            } else if self.reselects() {
+                let next_mode = self.gateway.request_state().store.mode.clone();
+                let next_pinned = (next_mode == "manual")
+                    .then(|| self.gateway.routing_ids(None).into_iter().next())
+                    .flatten();
+                if self.mode != next_mode || self.plan.pinned != next_pinned {
+                    self.mode = next_mode;
+                    self.plan.pinned = next_pinned;
+                    self.wait_budget =
+                        admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
+                    if self.capacity_protected {
+                        self.wait_budget.protect_capacity();
+                    }
+                }
+            } else if self
+                .plan
+                .pinned
+                .as_deref()
+                .is_some_and(|id| !self.gateway.is_mode_eligible(id))
+            {
+                return End::Stop;
+            }
             (self.ids, self.routes) = super::attempt::queue(
                 self.gateway,
                 self.plan.pinned.as_deref(),
                 &self.hard_denied,
                 self.parts.uri.path(),
             );
+            if self.plan.unknown_affinity && self.attempted == 0 {
+                self.ids.truncate(1);
+            }
             if self.ids.is_empty() {
                 return End::Stop;
             }
@@ -2092,12 +2299,14 @@ impl Exchange<'_> {
             .filter_map(|id| self.routes.get(id).cloned())
             .collect();
         let mut observed_candidates = candidates.clone();
+        let live_ids = self.gateway.routing_ids(self.plan.pinned.as_deref());
+        let live_snapshot = self.gateway.routes_snapshot(Some(&live_ids));
         observed_candidates.extend(
-            self.gateway
-                .routing_ids(self.plan.pinned.as_deref())
+            live_ids
                 .iter()
-                .filter_map(|id| self.gateway.route(id))
-                .filter(|r| !r.accepts_protocol(self.parts.uri.path())),
+                .filter_map(|id| live_snapshot.get(id))
+                .filter(|r| !r.accepts_protocol(self.parts.uri.path()))
+                .cloned(),
         );
         let (matches_model, new_thread_model_denied) = super::attempt::serving_model(
             &mut candidates,
@@ -2126,6 +2335,7 @@ impl Exchange<'_> {
             && self.mode == "auto"
             && self.plan.pinned.is_none()
             && !self.plan.auxiliary
+            && (!self.plan.owned_search || self.plan.thread.is_none())
         {
             candidates = super::compaction::unidentified_candidates(candidates);
         }
@@ -2248,6 +2458,9 @@ impl Exchange<'_> {
             && self.mode == "auto"
             && self.plan.pinned.is_none()
             && !self.plan.auxiliary
+            && (!self.plan.owned_search
+                || self.plan.thread.is_none()
+                || self.plan.ownership.is_some())
         {
             let (intake, owner) = self
                 .plan
@@ -2278,9 +2491,8 @@ impl Exchange<'_> {
             .gateway
             .0
             .admission
-            .acquire_for_immediate(
+            .acquire_live(
                 candidates,
-                self.mode == "manual",
                 self.max_waiting(),
                 &mut self.wait_budget,
                 &self.plan.requirement,
@@ -2525,6 +2737,7 @@ impl Exchange<'_> {
         let reset_generation = admission.reset_generation;
         admission.commit_rpm();
         self.attempted = self.attempted.saturating_add(1);
+        self.total_attempted = self.total_attempted.saturating_add(1);
         self.ordinary_attempts = self.ordinary_attempts.saturating_add(1);
         let rerouted = self
             .previous_provider
@@ -2604,7 +2817,7 @@ impl Exchange<'_> {
                 Delegated::Auxiliary => crate::usage::model::RoutingDecision::AuxiliaryTakeover,
                 Delegated::WebSearch => crate::usage::model::RoutingDecision::WebSearchTakeover,
             }),
-            None => self.plan.tracked(self.mode).then(|| {
+            None => self.plan.tracked(&self.mode).then(|| {
                 admission
                     .handoff_wait
                     .or(
@@ -2623,7 +2836,7 @@ impl Exchange<'_> {
             }),
         };
         protocol.context(self.plan.thread.clone(), decision);
-        if self.plan.tracked(self.mode) {
+        if self.plan.tracked(&self.mode) {
             protocol.routing_evidence(self.plan.hints.as_ref().ok());
         }
         protocol.watch_lifecycle(
@@ -2747,7 +2960,6 @@ impl Exchange<'_> {
                 self.request_budget,
                 self.plan.model.as_deref(),
                 stranded,
-                self.reselects(),
             )
             .await
             {
@@ -4076,7 +4288,7 @@ impl Exchange<'_> {
         if self.claude_owner.is_none()
             && ((self.plan.unknown_affinity && !self.capacity_protected)
                 || (self.gateway.client_id() == super::ClientId::Claude && self.plan.continuation))
-            && self.attempted > 0
+            && self.total_attempted > 0
         {
             return Err(End::Stop);
         }
@@ -4148,6 +4360,15 @@ impl Exchange<'_> {
             }
             Err(Unbuilt::Reject(response)) => return Err(End::Reply(response)),
         };
+        if !self.gateway.is_mode_eligible(&route.provider.id) {
+            let mut admission = admission;
+            admission.permits.neutral(self.settings);
+            drop(admission);
+            if self.release(&route.provider.id) {
+                return Err(End::Again);
+            }
+            return Err(End::Stop);
+        }
         let mut attempt = self.begin(admission, route, upstream_model, new_thread_model_denied);
         let deadline =
             tokio::time::Instant::now() + Duration::from_secs(self.settings.first_byte_seconds);
@@ -4333,7 +4554,7 @@ impl Exchange<'_> {
             self.previous_provider.as_deref(),
             self.plan.model.as_deref(),
             self.last.as_ref().map(|r| r.status().as_u16()),
-            self.attempted,
+            self.total_attempted,
         );
         self.last.unwrap_or_else(|| {
             if self.last_category == code::RPM_LIMIT {
@@ -4353,13 +4574,13 @@ impl Exchange<'_> {
                 response
             } else {
                 error(
-                    if self.attempted == 0 {
+                    if self.total_attempted == 0 {
                         StatusCode::SERVICE_UNAVAILABLE
                     } else {
                         StatusCode::BAD_GATEWAY
                     },
                     self.last_category,
-                    if self.attempted == 0 {
+                    if self.total_attempted == 0 {
                         "没有可用供应商，请检查队列和熔断状态"
                     } else {
                         "所有可用供应商均请求失败"
@@ -4474,17 +4695,8 @@ async fn forward_inner(
         }
     }
     // Capture all route versions before receiving the request body: edits only affect new requests.
-    let provider_ids: Vec<_> = gateway
-        .request_state()
-        .store
-        .providers
-        .iter()
-        .map(|p| p.id.clone())
-        .collect();
-    let mut routes: std::collections::HashMap<_, _> = provider_ids
-        .into_iter()
-        .filter_map(|id| gateway.route(&id).map(|r| (id, r)))
-        .collect();
+    let eligible_ids = ids.clone();
+    let mut routes = gateway.routes_snapshot(None);
     routes.retain(|_, route| route.accepts_protocol(request.uri().path()));
     let active = Active::new(gateway.clone());
     if responses_socket {
@@ -4530,7 +4742,14 @@ async fn forward_inner(
     request_budget.attach_traffic(&traffic);
     let forwarding = async {
         let plan = match plan(
-            &gateway, &parts, &replay, &mode, websocket, &mut ids, &routes,
+            &gateway,
+            &parts,
+            &replay,
+            &mode,
+            websocket,
+            &eligible_ids,
+            &mut ids,
+            &routes,
         )
         .await
         {
@@ -4551,11 +4770,11 @@ async fn forward_inner(
             }
         }
         request_budget.describe(plan.pinned.as_deref(), plan.model.as_deref(), "admission");
-        let wait_budget = admission_budget(&settings, &traffic, &plan);
+        let wait_budget = admission_budget(&settings, &mode, &traffic, &plan);
         let mut cx = Exchange {
             gateway: &gateway,
             settings: &settings,
-            mode: &mode,
+            mode,
             parts: &parts,
             replay: &replay,
             request_budget: &request_budget,
@@ -4572,6 +4791,7 @@ async fn forward_inner(
             last_error: None,
             last_category: code::NO_PROVIDER,
             attempted: 0,
+            total_attempted: 0,
             ordinary_attempts: 0,
             capacity_protected: false,
             previous_provider: None,

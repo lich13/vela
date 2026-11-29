@@ -1,8 +1,9 @@
 import { subscriptions } from "./subscriptions";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Download,
   FolderOpen,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Search,
@@ -228,7 +229,9 @@ export default function Pricing({
           倍率换算
         </button>
         <details className="usage-more">
-          <summary aria-label="定价高级操作">•••</summary>
+          <summary aria-label="定价高级操作">
+            <MoreHorizontal size={16} aria-hidden="true" />
+          </summary>
           <div>
             <label className="usage-import" tabIndex={0}>
               <Upload size={15} />
@@ -671,7 +674,7 @@ function PriceEditor({
     </Drawer>
   );
 }
-function SyncPrices({
+const SyncPrices = memo(function SyncPrices({
   view,
   busy,
   save,
@@ -687,10 +690,15 @@ function SyncPrices({
   const [draft, setDraft] = useState(() => structuredClone(view.config)),
     [search, setSearch] = useState(""),
     [error, setError] = useState("");
-  const ids = Object.keys(view.models)
-    .filter((id) => id.toLowerCase().includes(search.toLowerCase()))
-    .sort();
-  const selected = new Set(draft.selected ?? Object.keys(view.models));
+  const allModelIds = useMemo(() => Object.keys(view.models).sort(), [view.models]);
+  const ids = useMemo(() => {
+    const q = search.toLowerCase();
+    return q ? allModelIds.filter((id) => id.toLowerCase().includes(q)) : allModelIds;
+  }, [allModelIds, search]);
+  const selected = useMemo(
+    () => new Set(draft.selected ?? allModelIds),
+    [draft.selected, allModelIds],
+  );
   const toggle = (id: string, yes: boolean) => {
     const next = new Set(selected);
     if (yes) next.add(id);
@@ -796,7 +804,7 @@ function SyncPrices({
       </div>
     </Drawer>
   );
-}
+});
 
 function BillingSettings({
   onClose,

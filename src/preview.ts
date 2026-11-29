@@ -389,6 +389,7 @@ export async function run(
   }
   if (
     [
+      "get_gateway_directory",
       "get_gateway_models",
       "refresh_gateway_models",
       "update_codex_catalog",

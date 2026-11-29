@@ -141,6 +141,7 @@ static NSDictionary *restoreRecord(void) {
     return r;
 }
 static NSDictionary *stateView(NSDictionary *state) {
+    if(!state)return failure(@"POWER",@"无法读取系统电源状态");
     return @{@"state":state,@"version":@1};
 }
 static BOOL writeField(NSString *key, NSNumber *value) {
@@ -153,13 +154,14 @@ static BOOL writeField(NSString *key, NSNumber *value) {
     return run(@"/usr/bin/pmset",@[@"-b",[key isEqual:@"enabled"]?@"disablesleep":@"sleep",value.stringValue],NULL);
 #endif
 }
-static BOOL apply(NSDictionary *desired) {
-    NSDictionary *now=powerState();
+static BOOL applyFrom(NSDictionary *now, NSDictionary *desired, NSDictionary **verifiedOut) {
     if(!now)return NO;
     NSArray *keys=[desired[@"enabled"] boolValue]?@[@"batterySleep",@"enabled"]:@[@"enabled",@"batterySleep"];
     for(NSString *key in keys)
         if(![now[key] isEqual:desired[key]]&&!writeField(key,desired[key]))return NO;
-    return same(powerState(),desired);
+    NSDictionary *verified=powerState();
+    if(verifiedOut)*verifiedOut=verified;
+    return same(verified,desired);
 }
 static NSDictionary *handle(NSDictionary *request) {
     NSString *op=request[@"op"];
@@ -182,16 +184,17 @@ static NSDictionary *handle(NSDictionary *request) {
     }
     NSDictionary *record=restoreRecord();
     NSMutableDictionary *desired=[before mutableCopy];
+    NSDictionary *verified=nil;
     if(!removing&&[request[@"enabled"] boolValue]){
         // Remember the values to put back before the first change.
         if(!record&&!writeJSON(Restore,@{@"version":@2,@"original":before}))
             return failure(@"POWER",@"无法保存电源恢复记录");
         desired[@"enabled"]=@YES;desired[@"batterySleep"]=@0;
-        if(!apply(desired)){
-            if(!record&&apply(before))writeJSON(Restore,nil);
+        if(!applyFrom(before,desired,&verified)){
+            if(!record&&applyFrom(powerState(),before,NULL))writeJSON(Restore,nil);
             return failure(@"POWER",@"无法更改电源设置，请重试");
         }
-        return stateView(powerState());
+        return stateView(verified);
     }
     // Turning it off puts back the remembered sleep time; removing the helper
     // puts back the whole remembered state.
@@ -201,9 +204,9 @@ static NSDictionary *handle(NSDictionary *request) {
         if(removing)desired[@"enabled"]=original[@"enabled"];
     }
     if(!removing)desired[@"enabled"]=@NO;
-    if(!apply(desired))return failure(@"POWER",@"无法更改电源设置，请重试");
+    if(!applyFrom(before,desired,&verified))return failure(@"POWER",@"无法更改电源设置，请重试");
     if(readJSON(Restore)&&!writeJSON(Restore,nil))return failure(@"POWER",@"电源恢复记录更新失败");
-    return stateView(powerState());
+    return stateView(verified);
 }
 static NSString *codePath(SecCodeRef code) {
     CFDictionaryRef info=NULL;if(SecCodeCopySigningInformation(code,kSecCSSigningInformation,&info)!=errSecSuccess)return nil;

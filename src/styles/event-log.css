@@ -51,7 +51,7 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   font-size: 12px;
-  transition: border-color 0.15s ease;
+  transition: border-color 120ms ease;
 }
 
 .event-filters select:hover:not(:disabled),
@@ -330,6 +330,7 @@
   gap: 10px;
   font-size: 12px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .event-pagination > span:first-child {

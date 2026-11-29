@@ -252,6 +252,12 @@ pub fn bank_contains(bank: &Value, target: &str) -> bool {
         })
     })
 }
+pub fn modeltrace_contains(bank: &super::modeltrace::Bank, target: &str) -> bool {
+    bank.models.iter().any(|model| {
+        !model.display_name.contains('/')
+            && (matches_model(&model.id, target) || matches_model(&model.display_name, target))
+    })
+}
 pub fn lm_contains(detector: &lmfpd::Detector, target: &str) -> bool {
     detector.models().iter().any(|model| {
         !model.display_name.contains('/')

@@ -14,7 +14,6 @@ const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq)]
 enum SampleKind {
-    Success,
     EarlierSuccess,
     Failure,
     Transient,
@@ -78,8 +77,6 @@ struct State {
     phase: CircuitState,
     failures: u32,
     successes: u32,
-    total: u32,
-    failed: u32,
     samples: VecDeque<(Instant, SampleKind)>,
     until: Option<Instant>,
     probe: bool,
@@ -100,8 +97,6 @@ impl Default for State {
             phase: CircuitState::Closed,
             failures: 0,
             successes: 0,
-            total: 0,
-            failed: 0,
             samples: VecDeque::new(),
             until: None,
             probe: false,
@@ -134,21 +129,12 @@ impl State {
         }
     }
     fn recount_samples(&mut self) {
-        self.total = self.samples.len() as u32;
-        self.failed = self
-            .samples
-            .iter()
-            .filter(|(_, kind)| matches!(kind, SampleKind::Failure | SampleKind::Transient))
-            .count() as u32;
         self.failures = self
             .samples
             .iter()
             .rev()
             .find(|(_, kind)| *kind != SampleKind::EarlierSuccess)
             .map_or(0, |(_, last)| {
-                if *last == SampleKind::Success {
-                    return 0;
-                }
                 self.samples
                     .iter()
                     .rev()
@@ -259,8 +245,6 @@ impl Circuit {
             // not turn a single transient response into an immediate reopen.
             s.samples.clear();
             s.failures = 0;
-            s.failed = 0;
-            s.total = 0;
             s.generation += 1;
         }
         let half_open = s.phase == CircuitState::HalfOpen;
@@ -392,8 +376,6 @@ impl Permit {
                 s.samples.clear();
                 s.failures = 0;
                 s.successes = 0;
-                s.total = 0;
-                s.failed = 0;
             }
             Outcome::CapacityLimited(retry) => {
                 // Capacity cooldown is separate from the normal 429/fault
@@ -419,7 +401,7 @@ impl Permit {
                     s.record(SampleKind::EarlierSuccess);
                     return;
                 }
-                s.record(SampleKind::Success);
+                s.samples.clear();
                 s.cause = None;
                 s.failures = 0;
                 if s.phase == CircuitState::HalfOpen {
@@ -427,8 +409,6 @@ impl Permit {
                     if s.successes >= cfg.success_threshold {
                         s.phase = CircuitState::Closed;
                         s.until = None;
-                        s.total = 0;
-                        s.failed = 0;
                         s.samples.clear();
                         s.generation += 1;
                     }
@@ -523,8 +503,14 @@ impl Permit {
                             ),
                             failures: s.failures,
                             failure_threshold: threshold,
-                            failed_requests: s.failed,
-                            requests: s.total,
+                            failed_requests: s
+                                .samples
+                                .iter()
+                                .filter(|(_, kind)| {
+                                    matches!(kind, SampleKind::Failure | SampleKind::Transient)
+                                })
+                                .count() as u32,
+                            requests: s.samples.len() as u32,
                             trigger: if transient {
                                 "transient_failures"
                             } else if s.phase != CircuitState::Closed {
@@ -700,11 +686,11 @@ mod cooldown_tests {
             .finish(Outcome::RateLimited(Some(Duration::from_secs(2))), &cfg);
         assert!((5..=6).contains(&c.health().retry_in));
         assert_eq!(c.health().failures, 0);
-        assert_eq!(c.0.lock().total, 0);
+        assert_eq!(c.0.lock().samples.len(), 0);
         assert_eq!(c.health().state, CircuitState::Closed);
         stale.finish(Outcome::Success, &cfg);
         assert!(!c.health().available);
-        assert_eq!(c.0.lock().total, 1);
+        assert_eq!(c.0.lock().samples.len(), 1);
         assert!(c.acquire().is_none());
         c.0.lock().retry_until = Some(Instant::now());
         let probe = c.acquire().unwrap();
@@ -908,7 +894,7 @@ mod tolerance_tests {
         let health = circuit.health();
         assert_eq!(health.state, CircuitState::Open);
         assert_eq!(health.failures, 6);
-        assert_eq!(circuit.0.lock().total, 6);
+        assert_eq!(circuit.0.lock().samples.len(), 6);
         let opened = circuit.take_open_event().expect("transient open event");
         assert_eq!(opened.reason, Reason::CircuitOpen);
         let evidence = opened.details.circuit.expect("circuit evidence");
@@ -970,7 +956,7 @@ mod tolerance_tests {
         });
         expire_retry(&retry);
         let health = retry.health();
-        assert_eq!(retry.0.lock().total, 0);
+        assert_eq!(retry.0.lock().samples.len(), 0);
         assert_eq!(health.failures, 0);
         assert!(health.available);
     }
@@ -1003,12 +989,12 @@ mod tolerance_tests {
         );
         let health = capacity.health();
         assert_eq!(health.state, CircuitState::Closed);
-        assert_eq!(capacity.0.lock().total, 0);
+        assert_eq!(capacity.0.lock().samples.len(), 0);
         assert_eq!(health.failures, 0);
         assert_eq!(health.cooldown_reason.as_deref(), Some("capacity_retry"));
         expire_retry(&capacity);
         capacity.acquire().unwrap().finish(Outcome::Neutral, &cfg);
-        assert_eq!(capacity.0.lock().total, 0);
+        assert_eq!(capacity.0.lock().samples.len(), 0);
     }
 
     #[test]

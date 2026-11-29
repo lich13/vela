@@ -5,6 +5,7 @@ fn account(id: &str, title: Title, lines: Vec<Line>, note: Option<&str>) -> Acco
     Account {
         id: id.into(),
         title,
+        refreshed_at: None,
         lines,
         note: note.map(str::to_owned),
     }
@@ -21,7 +22,11 @@ fn periods(name: Option<&'static str>, periods: &[(&str, Option<f64>)]) -> Line 
         name,
         periods: periods
             .iter()
-            .map(|(label, percent)| ((*label).to_owned(), *percent))
+            .map(|(label, percent)| PeriodItem {
+                label: (*label).to_owned(),
+                bounds: None,
+                remaining: percent.and_then(decimal_from_f64),
+            })
             .collect(),
     }
 }
@@ -33,11 +38,12 @@ fn texts(rows: &[Row]) -> Vec<(&str, bool)> {
 fn styles(rows: &[Row]) -> Vec<&Style> {
     rows.iter().map(|row| &row.style).collect()
 }
-fn gauge(label: &str, left: Option<(u8, usize, Tone)>) -> Gauge {
+fn gauge(label: &str, left: Option<(&str, usize, Tone)>) -> Gauge {
     Gauge {
         label: label.into(),
+        period: None,
         left: left.map(|(percent, filled, tone)| Left {
-            percent,
+            percent: percent.into(),
             filled,
             tone,
         }),
@@ -81,16 +87,14 @@ fn several() -> Vec<Row> {
 fn a_bar_is_empty_only_where_it_reads_0_and_full_only_where_it_reads_100() {
     let text = |percent: f64| Left::of(percent).text();
     assert_eq!(text(0.0), "\u{2007}\u{2007}0% ▱▱▱▱▱▱▱▱");
-    // The bar goes by the number, which is a whole percentage.
-    assert_eq!(text(0.4), "\u{2007}\u{2007}0% ▱▱▱▱▱▱▱▱");
-    // Too little for a cell, and a cell all the same: the number is not 0%.
-    assert_eq!(text(0.5), "\u{2007}\u{2007}1% ▰▱▱▱▱▱▱▱");
+    assert_eq!(text(0.4), "0.4% ▰▱▱▱▱▱▱▱");
+    assert_eq!(text(0.5), "0.5% ▰▱▱▱▱▱▱▱");
     assert_eq!(text(1.0), "\u{2007}\u{2007}1% ▰▱▱▱▱▱▱▱");
     assert_eq!(text(50.0), "\u{2007}50% ▰▰▰▰▱▱▱▱");
-    assert_eq!(text(72.4), "\u{2007}72% ▰▰▰▰▰▰▱▱");
+    assert_eq!(text(72.4), "72.4% ▰▰▰▰▰▰▱▱");
     assert_eq!(text(99.0), "\u{2007}99% ▰▰▰▰▰▰▰▱");
-    assert_eq!(text(99.4), "\u{2007}99% ▰▰▰▰▰▰▰▱");
-    assert_eq!(text(99.6), "100% ▰▰▰▰▰▰▰▰");
+    assert_eq!(text(99.6), "99.6% ▰▰▰▰▰▰▰▱");
+    assert_eq!(text(100.0), "100% ▰▰▰▰▰▰▰▰");
     // A service that counts past its own limit is not shown past the ends.
     assert_eq!(Left::of(-3.0), Left::of(0.0));
     assert_eq!(Left::of(140.0), Left::of(100.0));
@@ -100,20 +104,16 @@ fn a_bar_is_empty_only_where_it_reads_0_and_full_only_where_it_reads_100() {
 fn the_bar_that_is_drawn_has_twelve_cells_and_goes_by_the_number_as_well() {
     let filled = |percent: f64| Left::of(percent).filled;
     assert_eq!(filled(0.0), 0);
-    assert_eq!(filled(0.4), 0);
-    // It reads 1%: a cell, though that is far less than a twelfth.
+    assert_eq!(filled(0.4), 1);
     assert_eq!(filled(0.5), 1);
     assert_eq!(filled(4.0), 1);
-    // A cell is a twelfth, and the nearest count of them is taken.
     assert_eq!(filled(12.0), 1);
     assert_eq!(filled(13.0), 2);
     assert_eq!(filled(50.0), 6);
     assert_eq!(filled(72.4), 9);
-    // Nearer twelve cells than eleven, and eleven all the same: the number
-    // is not 100%.
     assert_eq!(filled(96.0), 11);
-    assert_eq!(filled(99.4), 11);
-    assert_eq!(filled(99.6), 12);
+    assert_eq!(filled(99.6), 11);
+    assert_eq!(filled(100.0), 12);
     assert_eq!(filled(140.0), 12);
 }
 
@@ -122,13 +122,10 @@ fn a_bar_is_red_with_a_tenth_left_or_less_and_orange_with_a_fifth_or_less() {
     let tone = |percent: f64| Left::of(percent).tone;
     assert_eq!(tone(0.0), Tone::Red);
     assert_eq!(tone(10.0), Tone::Red);
-    // It goes by the number as it reads: 10.4 reads 10%, and 10.5 reads 11%.
-    assert_eq!(tone(10.4), Tone::Red);
-    assert_eq!(tone(10.5), Tone::Orange);
+    assert_eq!(tone(10.4), Tone::Orange);
     assert_eq!(tone(11.0), Tone::Orange);
     assert_eq!(tone(20.0), Tone::Orange);
-    assert_eq!(tone(20.4), Tone::Orange);
-    assert_eq!(tone(20.5), Tone::Normal);
+    assert_eq!(tone(20.4), Tone::Normal);
     assert_eq!(tone(21.0), Tone::Normal);
     assert_eq!(tone(100.0), Tone::Normal);
 }
@@ -167,15 +164,18 @@ fn a_row_is_drawn_as_the_title_or_the_periods_it_is_and_whatever_else_as_its_tex
             &Style::Detail {
                 name: None,
                 periods: vec![
-                    gauge("5h", Some((72, 9, Tone::Normal))),
-                    gauge("7d", Some((31, 4, Tone::Normal))),
+                    gauge("5h", Some(("72%", 9, Tone::Normal))),
+                    gauge("7d", Some(("31%", 4, Tone::Normal))),
                 ],
             },
             &Style::Title(title(ClientId::Agy, Some("work"), None, true)),
             // A period without a number has neither a bar nor a tone.
             &Style::Detail {
                 name: Some("Gemini"),
-                periods: vec![gauge("5h", Some((82, 10, Tone::Normal))), gauge("7d", None)],
+                periods: vec![
+                    gauge("5h", Some(("82%", 10, Tone::Normal))),
+                    gauge("7d", None)
+                ],
             },
             // Why the account could not be read, that it is being read, that
             // it has no period.
@@ -208,7 +208,7 @@ fn a_row_that_turns_from_periods_into_a_failure_is_drawn_as_its_text() {
         second(&account).style,
         Style::Detail {
             name: None,
-            periods: vec![gauge("5h", Some((15, 2, Tone::Orange)))],
+            periods: vec![gauge("5h", Some(("15%", 2, Tone::Orange)))],
         }
     );
 
@@ -222,7 +222,7 @@ fn a_row_that_turns_from_periods_into_a_failure_is_drawn_as_its_text() {
         second(&account).style,
         Style::Detail {
             name: None,
-            periods: vec![gauge("5h", Some((9, 1, Tone::Red)))],
+            periods: vec![gauge("5h", Some(("9%", 1, Tone::Red)))],
         }
     );
 }
@@ -249,7 +249,7 @@ fn the_menu_is_told_how_each_row_is_drawn_as_json() {
                 "kind": "detail",
                 "name": "Gemini",
                 "periods": [
-                    {"label": "5h", "left": {"percent": 8, "filled": 1, "tone": "red"}},
+                    {"label": "5h", "left": {"percent": "8%", "filled": 1, "tone": "red"}},
                     {"label": "7d", "left": null},
                 ],
             },
@@ -270,20 +270,20 @@ fn the_menu_is_told_how_each_row_is_drawn_as_json() {
     assert_eq!(
         serde_json::to_value(Style::Detail {
             name: None,
-            periods: vec![gauge("周", Some((20, 2, Tone::Orange)))],
+            periods: vec![gauge("周", Some(("20%", 2, Tone::Orange)))],
         })
         .unwrap(),
         serde_json::json!({
             "kind": "detail",
             "name": null,
             "periods": [
-                {"label": "周", "left": {"percent": 20, "filled": 2, "tone": "orange"}},
+                {"label": "周", "left": {"percent": "20%", "filled": 2, "tone": "orange"}},
             ],
         })
     );
     assert_eq!(
         serde_json::to_value(Left::of(21.0)).unwrap(),
-        serde_json::json!({"percent": 21, "filled": 3, "tone": "normal"})
+        serde_json::json!({"percent": "21%", "filled": 3, "tone": "normal"})
     );
 }
 
@@ -331,6 +331,7 @@ fn an_antigravity_account_shows_the_quotas_it_has() {
         end: 1,
         remaining_percent: percent,
         without,
+        ..Period::default()
     };
     let lines = antigravity_lines(&Periods::from([
         ("gemini-5h".to_owned(), period(Some(82.0), None)),
@@ -345,8 +346,29 @@ fn an_antigravity_account_shows_the_quotas_it_has() {
     assert_eq!(
         lines,
         [
-            periods(Some("Gemini"), &[("5h", Some(82.0)), ("7d", Some(100.0))]),
-            periods(Some("Claude / GPT"), &[("7d", None)]),
+            Line {
+                name: Some("Gemini"),
+                periods: vec![
+                    PeriodItem {
+                        label: "5h".into(),
+                        bounds: None,
+                        remaining: Some(Decimal::from(82)),
+                    },
+                    PeriodItem {
+                        label: "7d".into(),
+                        bounds: None,
+                        remaining: Some(Decimal::from(100)),
+                    },
+                ],
+            },
+            Line {
+                name: Some("Claude / GPT"),
+                periods: vec![PeriodItem {
+                    label: "7d".into(),
+                    bounds: None,
+                    remaining: None,
+                }],
+            },
         ]
     );
     // Nothing saved: neither row has a period, and the menu shows neither.
@@ -416,15 +438,19 @@ fn grok(
     grok_quota::Quota {
         login: login.into(),
         week,
+        week_remaining: week.and_then(decimal_from_f64),
+        week_period: None,
         month,
+        month_remaining: month.and_then(decimal_from_f64),
+        month_end: None,
         failed: failed.map(str::to_owned),
     }
 }
 
 #[test]
 fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
-    assert_eq!(grok_account(None, None), None);
-    let read = grok_account(None, Some(grok("a", Some(66.0), Some(88.0), None))).unwrap();
+    assert_eq!(grok_account(None, None, None), None);
+    let read = grok_account(None, Some(grok("a", Some(66.0), Some(88.0), None)), None).unwrap();
     assert_eq!(read.id, "a");
     assert_eq!(read.title, title(ClientId::Grok, None, None, false));
     let both = [periods(None, &[("周", Some(66.0)), ("月", Some(88.0))])];
@@ -436,7 +462,7 @@ fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
     // The month's question failed: the week is the one just told, the month
     // the one read before, and why is said under them.
     let partly = grok("a", Some(50.0), None, Some("额度服务没有应答"));
-    let partly = grok_account(Some(read.clone()), Some(partly)).unwrap();
+    let partly = grok_account(Some(read.clone()), Some(partly), None).unwrap();
     assert_eq!(
         partly.lines,
         [periods(None, &[("周", Some(50.0)), ("月", Some(88.0))])]
@@ -444,16 +470,22 @@ fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
     assert_eq!(partly.note.as_deref(), Some("额度服务没有应答"));
     // Neither was answered: everything stays.
     let limited = grok("a", None, None, Some("查询受限，请稍后重试"));
-    let limited = grok_account(Some(partly.clone()), Some(limited)).unwrap();
+    let limited = grok_account(Some(partly.clone()), Some(limited), None).unwrap();
     assert_eq!(limited.lines, partly.lines);
     assert_eq!(limited.note.as_deref(), Some("查询受限，请稍后重试"));
 
     // Both answered and told no month: the plan has none any longer.
-    let weekly = grok_account(Some(limited), Some(grok("a", Some(40.0), None, None))).unwrap();
+    let weekly =
+        grok_account(Some(limited), Some(grok("a", Some(40.0), None, None)), None).unwrap();
     assert_eq!(weekly.lines, [periods(None, &[("周", Some(40.0))])]);
     assert_eq!(weekly.note, None);
     // Both answered and told nothing: there is no period to show.
-    let bare = grok_account(Some(weekly.clone()), Some(grok("a", None, None, None))).unwrap();
+    let bare = grok_account(
+        Some(weekly.clone()),
+        Some(grok("a", None, None, None)),
+        None,
+    )
+    .unwrap();
     assert_eq!(
         texts(&rows(&[bare])),
         [("Grok Build", false), ("    —", true)]
@@ -461,19 +493,19 @@ fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
 
     // A login that is over shows only that.
     let over = grok("a", None, None, Some(grok_quota::OVER));
-    let over = grok_account(Some(weekly.clone()), Some(over)).unwrap();
+    let over = grok_account(Some(weekly.clone()), Some(over), None).unwrap();
     assert!(over.lines.is_empty());
     assert_eq!(over.note.as_deref(), Some(grok_quota::OVER));
     // Signed out, the account is gone.
-    assert_eq!(grok_account(Some(weekly), None), None);
+    assert_eq!(grok_account(Some(weekly), None, None), None);
 }
 
 #[test]
 fn what_was_read_with_another_grok_login_is_not_shown_under_this_one() {
-    let read = grok_account(None, Some(grok("a", Some(66.0), Some(88.0), None)));
+    let read = grok_account(None, Some(grok("a", Some(66.0), Some(88.0), None)), None);
     // Another account signed in, and could not be read.
     let failed = grok("b", None, None, Some("额度服务没有应答"));
-    let other = grok_account(read.clone(), Some(failed)).unwrap();
+    let other = grok_account(read.clone(), Some(failed), None).unwrap();
     assert_eq!(other.id, "b");
     assert!(other.lines.is_empty());
     assert_eq!(
@@ -482,8 +514,64 @@ fn what_was_read_with_another_grok_login_is_not_shown_under_this_one() {
     );
     // Nor is a period of the other account kept beside one of this one.
     let partly = grok("b", Some(10.0), None, Some("额度服务暂不可用"));
-    let other = grok_account(read, Some(partly)).unwrap();
+    let other = grok_account(read, Some(partly), None).unwrap();
     assert_eq!(other.lines, [periods(None, &[("周", Some(10.0))])]);
+}
+
+#[test]
+fn refreshed_time_and_local_period_ranges_align_with_decimal_percentages() {
+    let day = Local
+        .with_ymd_and_hms(2026, 11, 29, 14, 5, 9)
+        .unwrap()
+        .timestamp_millis();
+    let yesterday = Local
+        .with_ymd_and_hms(2026, 11, 28, 21, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        format_refreshed_at(day, day).as_deref(),
+        Some("刷新 14:05:09")
+    );
+    assert_eq!(
+        format_refreshed_at(yesterday, day).as_deref(),
+        Some("刷新 11/28 21:00")
+    );
+
+    let burst_end = Local
+        .with_ymd_and_hms(2026, 11, 29, 2, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        format_bounds(Bounds::Range(yesterday, burst_end)).as_deref(),
+        Some("21:00–02:00")
+    );
+    let week_start = Local
+        .with_ymd_and_hms(2026, 11, 22, 9, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let week_end = Local
+        .with_ymd_and_hms(2026, 11, 29, 9, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        format_bounds(Bounds::Range(week_start, week_end)).as_deref(),
+        Some("11/22–11/29 09:00")
+    );
+    assert_eq!(
+        format_bounds(Bounds::Until(week_end)).as_deref(),
+        Some("至 11/29 09:00")
+    );
+    assert_eq!(
+        Left::from_decimal(Decimal::from_str_exact("99.875").unwrap()).percent,
+        "99.875%"
+    );
+    assert_eq!(
+        Left::from_decimal(
+            crate::usage::model::ratio_percent(Decimal::from(200), Decimal::from(300)).unwrap()
+        )
+        .percent,
+        "66.6667%"
+    );
 }
 
 #[test]
@@ -507,4 +595,104 @@ fn a_menu_opened_while_the_accounts_are_only_being_listed_is_asked_for_once_they
     // A listing nobody asked more of ends there.
     assert_eq!(Listing.end(), (Idle, false));
     assert_eq!(Idle.end(), (Idle, false));
+}
+
+#[test]
+fn codex_remaining_windows_keep_millisecond_bounds_without_double_scaling() {
+    use chrono::{Local, TimeZone};
+    let start = Local
+        .with_ymd_and_hms(2026, 11, 28, 21, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let end = Local
+        .with_ymd_and_hms(2026, 11, 29, 2, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let line = Line::of(vec![Remaining {
+        label: "5h".into(),
+        percent: 87.5,
+        remaining: Decimal::from_str_exact("87.5").unwrap(),
+        window: Some((start, end)),
+    }]);
+    let acc = account(
+        "codex-fixture",
+        title(
+            ClientId::Codex,
+            Some("fixture@example.invalid"),
+            Some("Pro"),
+            false,
+        ),
+        vec![line],
+        None,
+    );
+    let rendered = rows_at(&[acc], end);
+    let (periods, plain) = rendered
+        .iter()
+        .find_map(|row| match &row.style {
+            Style::Detail { periods, .. } => Some((periods, &row.text)),
+            _ => None,
+        })
+        .expect("codex detail row");
+    assert_eq!(periods[0].period.as_deref(), Some("21:00–02:00"));
+    assert!(
+        plain.contains("21:00–02:00") && plain.contains("87.5%"),
+        "unexpected plain row: {plain}"
+    );
+}
+
+#[test]
+fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_rounding() {
+    let raw_ag: serde_json::Value = serde_json::from_str(
+        r#"{"response":{"groups":[{"buckets":[
+            {"bucketId":"gemini-5h","resetTime":"2026-01-08T05:00:00Z","remainingFraction":0.999999999999999999},
+            {"bucketId":"gemini-weekly","resetTime":"2026-01-09T00:00:00Z","remainingFraction":0.000000000000000001}
+        ]}]}}"#,
+    )
+    .unwrap();
+    let parsed_ag = crate::usage::antigravity::quota::parse(&raw_ag);
+    // Round-trip through JSON (as `usage.sqlite` metadata does) preserves exact Decimal.
+    let saved_json = serde_json::to_string(&parsed_ag).unwrap();
+    let reloaded_ag: Periods = serde_json::from_str(&saved_json).unwrap();
+    let ag_gauges = build_gauges(&antigravity_lines(&reloaded_ag)[0]);
+    let near_full = ag_gauges[0].left.as_ref().unwrap();
+    let near_zero = ag_gauges[1].left.as_ref().unwrap();
+    assert_eq!(near_full.percent, "99.9999999999999999%");
+    assert_eq!(near_full.filled, DRAWN - 1);
+    assert!(near_full.text().ends_with("▰▰▰▰▰▰▰▱"));
+    assert_eq!(near_zero.percent, "0.0000000000000001%");
+    assert_eq!(near_zero.filled, 1);
+    assert_eq!(near_zero.tone, Tone::Red);
+    assert!(near_zero.text().ends_with("▰▱▱▱▱▱▱▱"));
+
+    // Claude windows keep exact `used_decimal` while exposing `used_percent: f64` for RPC.
+    let claude_items = claude_periods(&[
+        claude_quota::Window {
+            id: "five_hour".into(),
+            label: "当前 5h".into(),
+            used_percent: 0.0,
+            used_decimal: Decimal::from_str_exact("0.0000000000000001").unwrap(),
+            resets_at: Some(5 * 3_600_000),
+        },
+        claude_quota::Window {
+            id: "seven_day".into(),
+            label: "当前 7d".into(),
+            used_percent: 100.0,
+            used_decimal: Decimal::from_str_exact("99.9999999999999999").unwrap(),
+            resets_at: Some(7 * 86_400_000),
+        },
+    ]);
+    let claude_gauges = build_gauges(&Line {
+        name: None,
+        periods: claude_items,
+    });
+    assert_eq!(
+        claude_gauges[0].left.as_ref().unwrap().percent,
+        "99.9999999999999999%"
+    );
+    assert_eq!(claude_gauges[0].left.as_ref().unwrap().filled, DRAWN - 1);
+    assert_eq!(
+        claude_gauges[1].left.as_ref().unwrap().percent,
+        "0.0000000000000001%"
+    );
+    assert_eq!(claude_gauges[1].left.as_ref().unwrap().filled, 1);
 }

@@ -288,7 +288,7 @@ impl Gateway {
         if !key.writable() {
             return Err(error("环境和凭据文件只读"));
         }
-        text(&backup(&self.0.data, profile, key))?.ok_or_else(|| error("此文件没有上一版备份"))
+        data_text(&backup(&self.0.data, profile, key))?.ok_or_else(|| error("此文件没有上一版备份"))
     }
     pub async fn save_dsh_file(
         &self,
@@ -335,7 +335,7 @@ impl Gateway {
                 storage::atomic_write(&backup, previous.as_bytes(), None)?;
             }
             no_symlinks(home, &path)?;
-            storage::atomic_write(&path, raw.as_bytes(), Some(expected))?;
+            storage::atomic_write_user(&path, raw.as_bytes(), Some(expected))?;
         }
         self.0.registry.changed();
         self.read_dsh_file(home, profile, key)

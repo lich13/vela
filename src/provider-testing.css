@@ -436,14 +436,18 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.provider-test-groups summary > span:first-child::before {
-  content: "›";
-  display: inline-block;
-  width: 12px;
-  color: var(--muted);
+.provider-test-group-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
-.provider-test-groups details[open] summary > span:first-child::before {
-  content: "⌄";
+.provider-test-group-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform 120ms ease;
+}
+.provider-test-groups details[open] .provider-test-group-chevron {
+  transform: rotate(90deg);
 }
 .provider-test-group-detail {
   padding: 10px 14px 14px;

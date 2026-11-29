@@ -26,7 +26,13 @@ impl AuthInfo {
 fn matching(profiles: &[Profile], info: &AuthInfo) -> Result<Option<usize>> {
     let mut found = None;
     for (index, profile) in profiles.iter().enumerate() {
-        if auth_info(&profile.auth)?.matches(info) {
+        if profile
+            .cached()
+            .info
+            .as_ref()
+            .map_err(Clone::clone)?
+            .matches(info)
+        {
             if found.is_some() {
                 return Err(conflict());
             }
@@ -94,6 +100,7 @@ pub(super) fn replace_profile(profile: &mut Profile, raw: &str) -> Result<()> {
     profile.email = info.email;
     profile.updated_at = now();
     profile.exchange = exchange;
+    profile.cache = std::sync::OnceLock::new();
     Ok(())
 }
 

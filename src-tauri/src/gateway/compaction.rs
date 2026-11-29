@@ -418,7 +418,8 @@ pub struct HandoffWaiting {
 pub struct Registry {
     path: PathBuf,
     state: Mutex<State>,
-    persist: std::sync::mpsc::SyncSender<()>,
+    persist: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<()>>>,
+    weak: std::sync::OnceLock<std::sync::Weak<Self>>,
     notifications: Mutex<Option<(super::ClientId, crate::events::Service)>>,
     names: Mutex<HashMap<String, String>>,
 }
@@ -488,51 +489,15 @@ impl Registry {
                 }
             }
         }
-        let (persist, changes) = std::sync::mpsc::sync_channel(1);
         let registry = Arc::new(Self {
             path,
             state: Mutex::new(state),
-            persist,
+            persist: std::sync::OnceLock::new(),
+            weak: std::sync::OnceLock::new(),
             notifications: Mutex::new(None),
             names: Mutex::new(HashMap::new()),
         });
-        let weak = Arc::downgrade(&registry);
-        std::thread::spawn(move || {
-            while changes.recv().is_ok() {
-                let Some(registry) = weak.upgrade() else {
-                    break;
-                };
-                let (entries, version) = {
-                    let state = registry.state.lock();
-                    (state.entries.clone(), state.save_version)
-                };
-                let saved = serde_json::to_vec(&entries)
-                    .ok()
-                    .and_then(|raw| storage::atomic_write(&registry.path, &raw, None).ok())
-                    .is_some();
-                let notifications = {
-                    let mut state = registry.state.lock();
-                    state.error = (!saved).then(|| "线程归属记录保存失败".into());
-                    if saved {
-                        state.last_saved = now();
-                    }
-                    let ready: Vec<_> = state
-                        .notifications
-                        .iter()
-                        .filter(|report| report.version <= version)
-                        .cloned()
-                        .collect();
-                    state
-                        .notifications
-                        .retain(|report| report.version > version);
-                    ready
-                };
-                for report in notifications {
-                    report.settle(&registry, saved);
-                }
-                registry.state.lock().settled_version = version;
-            }
-        });
+        let _ = registry.weak.set(Arc::downgrade(&registry));
         registry
     }
     pub fn notifications(&self, client: super::ClientId, events: crate::events::Service) {
@@ -544,15 +509,68 @@ impl Registry {
             .map(|p| (p.id.clone(), p.name.clone()))
             .collect();
     }
+    fn persist_sender(&self) -> Option<&std::sync::mpsc::SyncSender<()>> {
+        self.persist
+            .get_or_init(|| {
+                let weak = self.weak.get()?.clone();
+                let (persist, changes) = std::sync::mpsc::sync_channel(1);
+                std::thread::Builder::new()
+                    .name("compaction-owners".into())
+                    .spawn(move || {
+                        while changes.recv().is_ok() {
+                            let Some(registry) = weak.upgrade() else {
+                                break;
+                            };
+                            let (entries, version) = {
+                                let state = registry.state.lock();
+                                (state.entries.clone(), state.save_version)
+                            };
+                            let saved = serde_json::to_vec(&entries)
+                                .ok()
+                                .and_then(|raw| {
+                                    storage::atomic_write(&registry.path, &raw, None).ok()
+                                })
+                                .is_some();
+                            let notifications = {
+                                let mut state = registry.state.lock();
+                                state.error = (!saved).then(|| "线程归属记录保存失败".into());
+                                if saved {
+                                    state.last_saved = now();
+                                }
+                                let ready: Vec<_> = state
+                                    .notifications
+                                    .iter()
+                                    .filter(|report| report.version <= version)
+                                    .cloned()
+                                    .collect();
+                                state
+                                    .notifications
+                                    .retain(|report| report.version > version);
+                                ready
+                            };
+                            for report in notifications {
+                                report.settle(&registry, saved);
+                            }
+                            registry.state.lock().settled_version = version;
+                        }
+                    })
+                    .ok()?;
+                Some(persist)
+            })
+            .as_ref()
+    }
     fn save(&self, state: &mut State, force: bool) {
         if !force && now().saturating_sub(state.last_saved) < 60_000 {
             return;
         }
         state.save_version = state.save_version.saturating_add(1);
-        if matches!(
-            self.persist.try_send(()),
-            Err(std::sync::mpsc::TrySendError::Disconnected(_))
-        ) {
+        let disconnected = self.persist_sender().is_none_or(|sender| {
+            matches!(
+                sender.try_send(()),
+                Err(std::sync::mpsc::TrySendError::Disconnected(_))
+            )
+        });
+        if disconnected {
             state.error = Some("线程归属记录保存失败".into());
             for report in std::mem::take(&mut state.notifications) {
                 report.settle(self, false);

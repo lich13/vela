@@ -582,16 +582,11 @@ async fn await_slot(
     if *client.closed.borrow() {
         return Err((1000, "client closed"));
     }
+    let _ = manual;
     while_connecting(
         client,
-        g.0.admission.acquire_for_immediate(
-            routes,
-            manual,
-            settings.max_waiting,
-            budget,
-            requirement,
-            immediate,
-        ),
+        g.0.admission
+            .acquire_live(routes, settings.max_waiting, budget, requirement, immediate),
     )
     .await
 }
@@ -906,6 +901,9 @@ fn turn_model(
         None
     };
     if let Some((owner, _, _)) = &remembered {
+        if !g.is_mode_eligible(owner) {
+            return Err((1008, code::CONFLICT));
+        }
         if pinned.is_some_and(|p| p != owner) {
             return Err((1008, "response context belongs to another provider"));
         }
@@ -936,6 +934,7 @@ async fn session(
         super::wait_budget::WaitBudget::tracked(cfg.retry_budget_seconds, &g.0.pending_requests);
     let forwarding = async {
         let mut next_turn = None;
+        let mut current_manual = manual;
         let mut current_ids = ids;
         let mut current_routes = routes;
         let mut current_cfg = cfg.clone();
@@ -947,7 +946,7 @@ async fn session(
                 g,
                 client,
                 &current_cfg,
-                manual,
+                current_manual,
                 current_ids.clone(),
                 current_routes.clone(),
                 headers.clone(),
@@ -959,12 +958,13 @@ async fn session(
             };
             match outcome {
                 Err(HANDOFF) => {
-                    current_cfg = g.request_state().store.settings.clone();
+                    {
+                        let s = g.request_state();
+                        current_cfg = s.store.settings.clone();
+                        current_manual = s.store.mode == "manual";
+                    }
                     current_ids = g.routing_ids(None);
-                    current_routes = current_ids
-                        .iter()
-                        .filter_map(|id| g.route(id).map(|route| (id.clone(), route)))
-                        .collect();
+                    current_routes = g.routes_snapshot(Some(&current_ids));
                 }
                 Err(TURN_CANCELLED) => {
                     request_budget.acknowledge_cancel();
@@ -1138,7 +1138,6 @@ struct Connecting<'a> {
     g: &'a Gateway,
     client: &'a mut Peer,
     cfg: &'a Settings,
-    manual: bool,
     ids: Vec<String>,
     routes: HashMap<String, Route>,
     headers: &'a HeaderMap,
@@ -1149,6 +1148,7 @@ struct Connecting<'a> {
     turn_rules: &'a [super::failure_rules::Rule],
     turn_received_at: i64,
     pinned: &'a mut Option<String>,
+    cursor_pinned: bool,
     unknown_affinity: bool,
     current_model: &'a Option<String>,
     requirement: &'a Requirement,
@@ -1175,7 +1175,6 @@ async fn connect(
         g,
         client,
         cfg,
-        manual,
         mut ids,
         mut routes,
         headers,
@@ -1186,6 +1185,7 @@ async fn connect(
         turn_rules,
         turn_received_at,
         pinned,
+        cursor_pinned,
         unknown_affinity,
         current_model,
         requirement,
@@ -1213,12 +1213,30 @@ async fn connect(
     let mut previous_provider: Option<String> = None;
     let mut unsupported_seen = false;
     let mut non_unsupported_failure = false;
-    // The queue places the turn: it is no manual choice and follows no
-    // response cursor. A provider taken out of the queue then leaves the turn
-    // to the queue as it is now.
-    let free = !manual && pinned.is_none() && !unknown_affinity;
-    let left = |id: &str| free && !g.routing_ids(None).iter().any(|queued| queued == id);
     loop {
+        let mut manual = g.request_state().store.mode == "manual";
+        let fixed_context = cursor_pinned || (unknown_affinity && *attempts > 0);
+        if fixed_context {
+            if pinned
+                .as_deref()
+                .or(previous_provider.as_deref())
+                .is_some_and(|id| !g.is_mode_eligible(id))
+            {
+                failover.finish(super::failover::Exit::NoEligibleProvider);
+                return Err((1008, code::CONFLICT));
+            }
+        } else if manual {
+            let live = g.routing_ids(None);
+            let next_selected = live.first().cloned();
+            if *pinned != next_selected {
+                *pinned = next_selected;
+                (ids, routes) =
+                    super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+            }
+        } else if pinned.is_some() {
+            *pinned = None;
+            (ids, routes) = super::attempt::queue(g, None, hard_denied, uri.path());
+        }
         if *ordinary_attempts > cfg.max_retries
             || (unknown_affinity && !*capacity_protected && *attempts > 0)
         {
@@ -1297,7 +1315,25 @@ async fn connect(
                 capacity_wait_owner = None;
                 failover.failure(super::failover::Failure::AccountRejected);
             }
+            manual = g.request_state().store.mode == "manual";
+            if cursor_pinned || (unknown_affinity && *attempts > 0) {
+                if pinned
+                    .as_deref()
+                    .or(previous_provider.as_deref())
+                    .is_some_and(|id| !g.is_mode_eligible(id))
+                {
+                    failover.finish(super::failover::Exit::NoEligibleProvider);
+                    return Err((1008, code::CONFLICT));
+                }
+            } else {
+                *pinned = manual
+                    .then(|| g.routing_ids(None).into_iter().next())
+                    .flatten();
+            }
             (ids, routes) = super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+            if unknown_affinity && *attempts == 0 {
+                ids.truncate(1);
+            }
             if ids.is_empty() {
                 return Err((1013, "provider queue is empty"));
             }
@@ -1379,10 +1415,11 @@ async fn connect(
         } else {
             super::failover::Stage::Initial
         };
-        let observed: Vec<_> = g
-            .routing_ids(pinned.as_deref())
+        let observed_ids = g.routing_ids(pinned.as_deref());
+        let observed_routes = g.routes_snapshot(Some(&observed_ids));
+        let observed: Vec<_> = observed_ids
             .iter()
-            .filter_map(|id| g.route(id))
+            .filter_map(|id| observed_routes.get(id).cloned())
             .filter(|r| ids.contains(&r.provider.id) || !r.accepts_protocol(uri.path()))
             .collect();
         failover.candidates(g, stage, &observed, &candidates, requirement, uri.path());
@@ -1422,13 +1459,22 @@ async fn connect(
             capacity_pending,
         )
         .await;
-        // No candidate has a slot to wait for any more, and one of them was
-        // taken out of the queue: nothing refused the turn.
-        if matches!(acquired, Ok(Err(Rejected::Unavailable)))
-            && candidates.iter().any(|r| left(&r.provider.id))
-        {
-            (ids, routes) = super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
-            continue;
+        if matches!(acquired, Ok(Err(Rejected::Unavailable))) {
+            if fixed_context && pinned.as_deref().is_some_and(|id| !g.is_mode_eligible(id)) {
+                failover.finish(super::failover::Exit::NoEligibleProvider);
+                return Err((1008, code::CONFLICT));
+            }
+            let live = g.routing_ids(None);
+            if !fixed_context
+                && !live.is_empty()
+                && candidates.iter().any(|r| !live.contains(&r.provider.id))
+            {
+                manual = g.request_state().store.mode == "manual";
+                *pinned = manual.then(|| live.first().cloned()).flatten();
+                (ids, routes) =
+                    super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+                continue;
+            }
         }
         let acquired = acquired
             .and_then(|slot| slot.map_err(|reason| refused(g, requirement, failover, reason)));
@@ -1476,6 +1522,19 @@ async fn connect(
             )
             .await
             .map_err(|_| (1013, code::ENDPOINT_AFFINITY))?;
+        if !g.is_mode_eligible(&admission.route.provider.id) {
+            admission.permits.neutral(cfg);
+            if fixed_context {
+                failover.finish(super::failover::Exit::NoEligibleProvider);
+                return Err((1008, code::CONFLICT));
+            }
+            manual = g.request_state().store.mode == "manual";
+            *pinned = manual
+                .then(|| g.routing_ids(None).into_iter().next())
+                .flatten();
+            (ids, routes) = super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+            continue;
+        }
         admission.commit_rpm();
         ids.retain(|id| id != &admission.route.provider.id);
         *attempts = (*attempts).saturating_add(1);
@@ -1765,7 +1824,6 @@ async fn connect(
                             request_budget,
                             current_model.as_deref(),
                             !fallback,
-                            !manual && pinned.is_none() && !unknown_affinity,
                         ),
                     )
                     .await?
@@ -1773,13 +1831,24 @@ async fn connect(
                         super::connectivity::Verdict::Reachable => {}
                         super::connectivity::Verdict::Unreachable => {
                             retry_delay = None;
-                            if left(&route.provider.id) {
+                            if !g.is_mode_eligible(&route.provider.id) {
+                                if fixed_context {
+                                    failover.finish(super::failover::Exit::NoEligibleProvider);
+                                    return Err((1008, code::CONFLICT));
+                                }
+                                manual = g.request_state().store.mode == "manual";
+                                *pinned = manual
+                                    .then(|| g.routing_ids(None).into_iter().next())
+                                    .flatten();
                                 (ids, routes) = super::attempt::queue(
                                     g,
                                     pinned.as_deref(),
                                     hard_denied,
                                     uri.path(),
                                 );
+                                if unknown_affinity {
+                                    ids.truncate(1);
+                                }
                             }
                         }
                         super::connectivity::Verdict::Restored => {
@@ -1810,7 +1879,14 @@ async fn connect(
                     {
                         ids.insert(0, provider_id.clone());
                         retry_owner = Some(provider_id);
-                    } else if left(&provider_id) {
+                    } else if fixed_context && !g.is_mode_eligible(&provider_id) {
+                        failover.finish(super::failover::Exit::NoEligibleProvider);
+                        return Err((1008, code::CONFLICT));
+                    } else if !fixed_context && !g.is_mode_eligible(&provider_id) {
+                        manual = g.request_state().store.mode == "manual";
+                        *pinned = manual
+                            .then(|| g.routing_ids(None).into_iter().next())
+                            .flatten();
                         (ids, routes) =
                             super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
                     }
@@ -1981,9 +2057,9 @@ impl<'a> Session<'a> {
         g: &'a Gateway,
         client: &mut Peer,
         cfg: &'a Settings,
-        manual: bool,
-        mut ids: Vec<String>,
-        routes: HashMap<String, Route>,
+        _manual: bool,
+        _ids: Vec<String>,
+        _routes: HashMap<String, Route>,
         headers: HeaderMap,
         uri: Uri,
         entry_key: Option<&'a str>,
@@ -1992,6 +2068,9 @@ impl<'a> Session<'a> {
         first: Frame,
     ) -> Result<Option<Session<'a>>, Failure> {
         key_held(g, entry_key)?;
+        let manual = g.request_state().store.mode == "manual";
+        let mut ids = g.routing_ids(None);
+        let routes = g.routes_snapshot(Some(&ids));
         let traffic =
             g.0.registry
                 .freeze
@@ -2006,24 +2085,33 @@ impl<'a> Session<'a> {
             .clone();
         let turn_received_at = crate::usage::model::now();
         let mut pinned = manual.then(|| ids.first().cloned()).flatten();
+        let mut cursor_pinned = false;
         let mut unknown_affinity = false;
         if let Some(previous) = value(&first).and_then(|v| {
             v.get("previous_response_id")
                 .and_then(|v| v.as_str())
                 .map(str::to_owned)
         }) {
-            let s = g.request_state();
-            if let Some((owner, _, _)) = s
+            let remembered = g
+                .request_state()
                 .affinity
                 .get(&previous)
                 .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(3600))
-            {
+                .cloned();
+            if let Some((owner, _, _)) = remembered {
+                if !ids.contains(&owner) {
+                    return Err((1008, code::CONFLICT));
+                }
+                cursor_pinned = true;
                 pinned = Some(owner.clone());
-                ids = vec![owner.clone()];
+                ids = vec![owner];
             } else {
                 ids.truncate(1);
                 unknown_affinity = true;
             }
+        }
+        if ids.is_empty() {
+            return Err((1013, "provider queue is empty"));
         }
         let current_model = turn_model(g, &first, None, None)?;
         request_budget.describe(pinned.as_deref(), current_model.as_deref(), "admission");
@@ -2077,7 +2165,9 @@ impl<'a> Session<'a> {
         let mut budget = Budget::new(cfg.queue_seconds);
         budget.traffic = Some(traffic.clone());
         budget.follow(ownership.as_deref());
-        if pinned.is_some() || unknown_affinity {
+        if cursor_pinned && !manual {
+            budget.hold_provider();
+        } else if cursor_pinned || unknown_affinity {
             budget.pin_provider();
         }
         let mut attempts = 0usize;
@@ -2112,7 +2202,6 @@ impl<'a> Session<'a> {
             g,
             client,
             cfg,
-            manual,
             ids,
             routes,
             headers: &headers,
@@ -2123,6 +2212,7 @@ impl<'a> Session<'a> {
             turn_rules: &turn_rules,
             turn_received_at,
             pinned: &mut pinned,
+            cursor_pinned,
             unknown_affinity,
             current_model: &current_model,
             requirement: &requirement,
@@ -2169,6 +2259,17 @@ impl<'a> Session<'a> {
         let received = false;
         let terminal_error = false;
         let receive_started = tokio::time::Instant::now();
+        if !g.is_mode_eligible(&route.provider.id) {
+            if let Some(mut admission) = turn.take() {
+                admission.permits.neutral(cfg);
+            }
+            failover.detach();
+            if cursor_pinned || unknown_affinity {
+                return Err((1008, code::CONFLICT));
+            }
+            *next_turn = Some(first);
+            return Err(HANDOFF);
+        }
         if !admit_ownership(
             g,
             ownership.as_deref(),
@@ -2268,33 +2369,38 @@ impl<'a> Session<'a> {
     /// the same or the next provider, reconnects and resends the original frame.
     async fn reconnect(&mut self, client: &mut Peer) -> Result<Flow, Failure> {
         self.traffic.waiting();
+        self.manual = self.g.request_state().store.mode == "manual";
         let requirement = Requirement::model(self.current_model.as_deref());
         let hints = value(&self.replay_frame)
             .and_then(|v| super::replay::RequestHints::from_value(v, false).ok());
-        // The queue is free to send the turn elsewhere: it is not a manual
-        // choice and follows no response cursor.
-        let free = !self.manual
-            && !self.unknown_affinity
-            && hints
+        let cursor_bound = self.unknown_affinity
+            || hints
                 .as_ref()
-                .is_some_and(|h| h.previous_response_id.is_none());
-        // Taken out of the queue, the provider the turn would be sent to
-        // again no longer has it: the turn goes to the queue as it is now,
-        // admitted like one a failure lets move.
-        let left = free && !self.g.routing_ids(None).contains(&self.route.provider.id);
+                .is_none_or(|h| h.previous_response_id.is_some());
+        let live_ids = self.g.routing_ids(None);
+        if cursor_bound && !live_ids.contains(&self.route.provider.id) {
+            self.failover
+                .finish(super::failover::Exit::NoEligibleProvider);
+            return Err((1008, code::CONFLICT));
+        }
+        let reselectable = !cursor_bound;
+        let left = reselectable && !live_ids.contains(&self.route.provider.id);
         if left {
             self.owner_capacity_wait = None;
-            // As for a request over HTTP, only the providers that refused
-            // the turn for good stay out of the queue it goes back to.
             self.turn_failed.clear();
+            self.pinned = self.manual.then(|| live_ids.first().cloned()).flatten();
         }
-        let movable = free && self.owner_capacity_wait.is_none() && (self.retry_fallback || left);
-        let candidates_for = |failed: &std::collections::HashSet<String>| {
-            let candidates: Vec<_> = self
-                .g
-                .routing_ids(None)
+        let movable = left
+            || (!self.manual
+                && reselectable
+                && self.owner_capacity_wait.is_none()
+                && self.retry_fallback);
+        let candidates_for = |failed: &std::collections::HashSet<String>, manual: bool| {
+            let ids = self.g.routing_ids(None);
+            let routes = self.g.routes_snapshot(Some(&ids));
+            let candidates: Vec<_> = ids
                 .iter()
-                .filter_map(|id| self.g.route(id))
+                .filter_map(|id| routes.get(id).cloned())
                 .filter(|r| {
                     !failed.contains(&r.provider.id)
                         && !self
@@ -2304,7 +2410,9 @@ impl<'a> Session<'a> {
                         && requirement.allows(r.provider.allowed_models.as_deref())
                 })
                 .collect();
-            if let Some(lease) = &self.ownership {
+            if manual {
+                candidates
+            } else if let Some(lease) = &self.ownership {
                 lease.candidates_after_failure(candidates, &requirement)
             } else if self.g.client_id() == super::ClientId::Codex {
                 super::compaction::unidentified_candidates(candidates)
@@ -2313,22 +2421,27 @@ impl<'a> Session<'a> {
             }
         };
         let mut retry_routes = if movable {
-            candidates_for(&self.turn_failed)
+            candidates_for(&self.turn_failed, self.manual)
         } else if self.owner_capacity_wait.is_some() {
             self.g
                 .route(&self.route.provider.id)
                 .filter(|r| {
-                    r.provider.queued && requirement.allows(r.provider.allowed_models.as_deref())
+                    self.g.is_mode_eligible(&r.provider.id)
+                        && requirement.allows(r.provider.allowed_models.as_deref())
                 })
                 .into_iter()
                 .collect()
         } else {
-            vec![self.route.clone()]
+            self.g
+                .route(&self.route.provider.id)
+                .filter(|r| self.g.is_mode_eligible(&r.provider.id))
+                .into_iter()
+                .collect()
         };
         let alternative = movable && !retry_routes.is_empty();
         if movable && retry_routes.is_empty() && (self.retry_capacity || self.fallback_capacity) {
             self.turn_failed.clear();
-            retry_routes = candidates_for(&self.turn_failed);
+            retry_routes = candidates_for(&self.turn_failed, self.manual);
         }
         if (self.retry_fallback || left)
             && (retry_routes.is_empty()
@@ -2442,18 +2555,25 @@ impl<'a> Session<'a> {
                 .failure(super::failover::Failure::AccountRejected);
             return Ok(Flow::Again);
         }
-        // Taken out of the queue while the turn waited for it: the turn is
-        // routed again at once.
-        if free && !movable && !self.g.routing_ids(None).contains(&self.route.provider.id) {
-            self.retry_immediately = true;
-            return Ok(Flow::Again);
+        self.manual = self.g.request_state().store.mode == "manual";
+        if !self.g.is_mode_eligible(&self.route.provider.id) {
+            if cursor_bound {
+                self.failover
+                    .finish(super::failover::Exit::NoEligibleProvider);
+                return Err((1008, code::CONFLICT));
+            }
+            if !movable {
+                self.retry_immediately = true;
+                return Ok(Flow::Again);
+            }
         }
         if self.owner_capacity_wait.is_some() {
             retry_routes = self
                 .g
                 .route(&self.route.provider.id)
                 .filter(|r| {
-                    r.provider.queued && requirement.allows(r.provider.allowed_models.as_deref())
+                    self.g.is_mode_eligible(&r.provider.id)
+                        && requirement.allows(r.provider.allowed_models.as_deref())
                 })
                 .into_iter()
                 .collect();
@@ -2468,23 +2588,24 @@ impl<'a> Session<'a> {
             self.g,
             &self.replay_frame,
             self.confirmed_model.as_deref(),
-            Some(&self.route.provider.id),
+            (!movable).then_some(self.route.provider.id.as_str()),
         )?;
         let mut budget = Budget::new(self.cfg.queue_seconds);
         budget.traffic = Some(self.traffic.clone());
         budget.handoff_owner = self
             .ownership
             .as_ref()
-            .filter(|lease| lease.handoff)
+            .filter(|lease| lease.handoff && !self.manual)
             .and_then(|lease| lease.owner.clone());
         if movable {
             budget.handoff_owner = None;
-            if let Some(lease) = &self.ownership {
-                let (intake, owner) = lease.admission_policy();
-                budget.set_intake(intake, owner);
+            if !self.manual {
+                if let Some(lease) = &self.ownership {
+                    let (intake, owner) = lease.admission_policy();
+                    budget.set_intake(intake, owner);
+                }
             }
-        } else if free {
-            // Fixed for as long as the provider is in the queue.
+        } else if !self.manual && reselectable {
             budget.hold_provider();
         } else {
             budget.pin_provider();
@@ -2492,11 +2613,11 @@ impl<'a> Session<'a> {
         if self.capacity_protected {
             budget.protect_capacity();
         }
-        let observed: Vec<_> = self
-            .g
-            .routing_ids(self.pinned.as_deref())
+        let observed_ids = self.g.routing_ids(self.pinned.as_deref());
+        let observed_routes = self.g.routes_snapshot(Some(&observed_ids));
+        let observed: Vec<_> = observed_ids
             .iter()
-            .filter_map(|id| self.g.route(id))
+            .filter_map(|id| observed_routes.get(id).cloned())
             .collect();
         self.failover.candidates(
             self.g,
@@ -2533,17 +2654,27 @@ impl<'a> Session<'a> {
                 return Ok(Flow::Again);
             }
             Err(error) => return Err(error),
-            // No provider has a slot to wait for any more, and one of them
-            // was taken out of the queue: nothing refused the turn, which is
-            // routed again at once.
-            Ok(Err(Rejected::Unavailable))
-                if free && {
-                    let queue = self.g.routing_ids(None);
-                    retry_routes.iter().any(|r| !queue.contains(&r.provider.id))
-                } =>
-            {
-                self.retry_immediately = true;
-                return Ok(Flow::Again);
+            Ok(Err(Rejected::Unavailable)) => {
+                self.manual = self.g.request_state().store.mode == "manual";
+                if cursor_bound && !self.g.is_mode_eligible(&self.route.provider.id) {
+                    self.failover
+                        .finish(super::failover::Exit::NoEligibleProvider);
+                    return Err((1008, code::CONFLICT));
+                }
+                let queue = self.g.routing_ids(None);
+                if reselectable
+                    && (!queue.is_empty() || !movable)
+                    && retry_routes.iter().any(|r| !queue.contains(&r.provider.id))
+                {
+                    self.retry_immediately = true;
+                    return Ok(Flow::Again);
+                }
+                return Err(refused(
+                    self.g,
+                    &admitted,
+                    &mut self.failover,
+                    Rejected::Unavailable,
+                ));
             }
             Ok(Err(reason)) => return Err(refused(self.g, &admitted, &mut self.failover, reason)),
             Ok(Ok(admission)) => admission,
@@ -2569,6 +2700,16 @@ impl<'a> Session<'a> {
             )
             .await
             .map_err(|_| (1013, code::ENDPOINT_AFFINITY))?;
+        if !self.g.is_mode_eligible(&self.route.provider.id) {
+            admission.permits.neutral(self.cfg);
+            if cursor_bound {
+                self.failover
+                    .finish(super::failover::Exit::NoEligibleProvider);
+                return Err((1008, code::CONFLICT));
+            }
+            self.retry_immediately = true;
+            return Ok(Flow::Again);
+        }
         admission.route = self.route.clone();
         if previous != self.route.provider.id {
             self.g.record(
@@ -2778,6 +2919,21 @@ impl<'a> Session<'a> {
         self.retry_capacity = false;
         self.owner_capacity_wait = None;
         self.receive_started = tokio::time::Instant::now();
+        if !self.g.is_mode_eligible(&self.route.provider.id) {
+            if let Some(mut admission) = self.turn.take() {
+                admission.permits.neutral(self.cfg);
+            }
+            self.protocol = None;
+            self.upstream = Upstream::Disconnected;
+            if cursor_bound {
+                self.failover
+                    .finish(super::failover::Exit::NoEligibleProvider);
+                return Err((1008, code::CONFLICT));
+            }
+            self.retry_pending = true;
+            self.retry_immediately = true;
+            return Ok(Flow::Again);
+        }
         if !admit_ownership(
             self.g,
             self.ownership.as_deref(),
@@ -2855,19 +3011,29 @@ impl<'a> Session<'a> {
             value(&frame).and_then(|v| super::replay::RequestHints::from_value(v, false).ok());
         let enabled = {
             let state = self.g.request_state();
-            state.store.mode == "auto"
+            self.manual = state.store.mode == "manual";
+            !self.manual
         };
+        let cursor_bound = hints
+            .as_ref()
+            .is_none_or(|h| h.previous_response_id.is_some());
+        if !self.g.is_mode_eligible(&self.route.provider.id) {
+            return Err(if cursor_bound {
+                (1008, code::CONFLICT)
+            } else {
+                (1013, code::NO_ELIGIBLE_PROVIDER)
+            });
+        }
         if self.g.client_id() == super::ClientId::Codex
-            && !self.manual
             && enabled
             && !hints.as_ref().is_some_and(|h| h.auxiliary)
         {
             let queued = super::compaction::queued(self.g).map_err(|_| (1011, code::STORE))?;
-            let latest: Vec<_> = self
-                .g
-                .routing_ids(None)
+            let latest_ids = self.g.routing_ids(None);
+            let latest_routes = self.g.routes_snapshot(Some(&latest_ids));
+            let latest: Vec<_> = latest_ids
                 .into_iter()
-                .filter_map(|id| self.g.route(&id))
+                .filter_map(|id| latest_routes.get(&id).cloned())
                 .filter(|r| requirement.allows(r.provider.allowed_models.as_deref()))
                 .collect();
             let safe_window = hints
@@ -3014,13 +3180,20 @@ impl<'a> Session<'a> {
                     }
                 }
             }
-            let refreshed = self
-                .g
-                .route(&self.route.provider.id)
-                .filter(|r| {
-                    r.provider.queued && requirement.allows(r.provider.allowed_models.as_deref())
-                })
-                .ok_or((1013, "thread owner is no longer available"))?;
+            let refreshed = match self.g.route(&self.route.provider.id).filter(|r| {
+                self.g.is_mode_eligible(&r.provider.id)
+                    && requirement.allows(r.provider.allowed_models.as_deref())
+            }) {
+                Some(refreshed) => refreshed,
+                None if !self.g.is_mode_eligible(&self.route.provider.id) => {
+                    if !cursor_bound && !self.connection_request_only {
+                        *self.next_turn = Some(frame);
+                        return Err(HANDOFF);
+                    }
+                    return Err((1008, code::CONFLICT));
+                }
+                None => return Err((1013, "thread owner is no longer available")),
+            };
             if refreshed.provider.version != self.route.provider.version {
                 self.upstream = Upstream::Disconnected;
             }
@@ -3140,6 +3313,14 @@ impl<'a> Session<'a> {
                 return Err(HANDOFF);
             }
             Ok(mut admission) => {
+                if !self.g.is_mode_eligible(&admission.route.provider.id) {
+                    admission.permits.neutral(self.cfg);
+                    if !cursor_bound && !self.connection_request_only {
+                        *self.next_turn = Some(frame);
+                        return Err(HANDOFF);
+                    }
+                    return Err((1008, code::CONFLICT));
+                }
                 if !admit_ownership(
                     self.g,
                     self.ownership.as_deref(),
@@ -3159,6 +3340,17 @@ impl<'a> Session<'a> {
             Err(TURN_CANCELLED) => {
                 turn_cancelled(client, &self.traffic, self.request_budget).await?;
                 return Ok(Flow::Again);
+            }
+            Err(error) if !self.g.is_mode_eligible(&self.route.provider.id) => {
+                if !cursor_bound && !self.connection_request_only {
+                    *self.next_turn = Some(frame);
+                    return Err(HANDOFF);
+                }
+                return Err(if cursor_bound {
+                    (1008, code::CONFLICT)
+                } else {
+                    error
+                });
             }
             Err(error) => return Err(error),
         }
@@ -3359,6 +3551,18 @@ impl<'a> Session<'a> {
             if let (Some(u), Upstream::Native(peer)) = (&mut self.protocol, &self.upstream) {
                 u.response_headers(&peer.response_identifiers);
             }
+            if !self.g.is_mode_eligible(&self.route.provider.id) {
+                if let Some(mut admission) = self.turn.take() {
+                    admission.permits.neutral(self.cfg);
+                }
+                self.protocol = None;
+                self.upstream = Upstream::Disconnected;
+                if !cursor_bound && !self.connection_request_only {
+                    *self.next_turn = Some(frame);
+                    return Err(HANDOFF);
+                }
+                return Err((1008, code::CONFLICT));
+            }
             if !admit_ownership(
                 self.g,
                 self.ownership.as_deref(),
@@ -3524,7 +3728,7 @@ impl<'a> Session<'a> {
                 .and_then(|lease| lease.owner.as_ref())
                 .and_then(|id| self.g.route(id))
                 .filter(|old| {
-                    old.provider.queued
+                    self.g.is_mode_eligible(&old.provider.id)
                         && Requirement::model(self.current_model.as_deref())
                             .allows(old.provider.allowed_models.as_deref())
                 })
@@ -3962,13 +4166,13 @@ impl<'a> Session<'a> {
     /// The action reported for a failure that may move the turn to another
     /// provider.
     fn fallback_action(&self, failure: &AttemptFailure) -> crate::events::Action {
+        let ids = self.g.routing_ids(None);
+        let routes = self.g.routes_snapshot(Some(&ids));
         super::attempt::fallback_action(
             self.g,
             &self.route.provider.id,
-            self.g
-                .routing_ids(None)
-                .iter()
-                .filter_map(|id| self.g.route(id))
+            ids.iter()
+                .filter_map(|id| routes.get(id).cloned())
                 .filter(|r| {
                     !self.turn_failed.contains(&r.provider.id)
                         && !self

@@ -53,10 +53,8 @@ export default function QuickControls({
       }
     };
     void refresh();
-    const t = setInterval(() => void refresh(), 5000);
     return () => {
       disposed = true;
-      clearInterval(t);
     };
   }, [visible, unsupported]);
   const toggle = async () => {

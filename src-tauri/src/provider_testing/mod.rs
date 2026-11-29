@@ -1,7 +1,6 @@
 //! Direct provider diagnostics. Only summaries/configuration are persisted;
 //! connection prompts are shared globally; credentials and responses stay in this process.
 mod bank;
-pub mod commands;
 mod compat;
 mod connection;
 mod downgrade;
@@ -33,8 +32,9 @@ pub const DEFAULT_DETECTION_MODEL: &str = "gpt-6-luna";
 pub const DEFAULT_CONNECTION_PROMPT: &str = "Reply with a short greeting.";
 const STATE_LIMIT: u64 = 32 * 1024 * 1024;
 const MAX_RETAINED_TERMINAL_OUTPUTS: usize = 64;
+const MAX_OUTPUTS_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RETAINED_RETRY_CONTEXTS: usize = 16;
-fn failure(message: &str) -> AppError {
+pub(crate) fn failure(message: &str) -> AppError {
     AppError::new(crate::errors::code::PROVIDER_TEST, message)
 }
 fn now() -> i64 {
@@ -118,14 +118,16 @@ struct Context {
     request: Request,
     target: Target,
     challenges: Vec<(usize, String)>,
-    bank: Option<Arc<(Value, Value)>>,
+    bank: Option<Arc<modeltrace::Bank>>,
     lm: Option<Arc<lm_detector::Resource>>,
     engine: Engine,
     sample_count: usize,
     detection_revision: Option<String>,
 }
 struct Data {
+    directory: PathBuf,
     bank: Option<bank::Resource>,
+    modeltrace_metadata: Option<Value>,
     saved: Persisted,
     revision: String,
     outputs: HashMap<String, Output>,
@@ -143,8 +145,66 @@ struct Data {
 }
 impl Data {
     pub(super) fn ensure_bank(&mut self) -> &bank::Resource {
+        let dir = self.directory.as_path();
         let saved = &self.saved.bank;
-        self.bank.get_or_insert_with(|| bank::Resource::load(saved))
+        let resource = self
+            .bank
+            .get_or_insert_with(|| bank::Resource::load_at(Some(dir), saved));
+        if self.modeltrace_metadata.is_none() {
+            self.modeltrace_metadata = Some(resource.metadata.clone());
+        }
+        resource
+    }
+    pub(super) fn ensure_modeltrace_metadata(&mut self) -> Value {
+        if let Some(resource) = &self.bank {
+            let meta = resource.metadata.clone();
+            self.modeltrace_metadata = Some(meta.clone());
+            return meta;
+        }
+        if let Some(meta) = &self.modeltrace_metadata {
+            return meta.clone();
+        }
+        let meta = self.ensure_bank().metadata.clone();
+        if !self.has_active_fingerprint(Some(Engine::ModelTrace)) && !self.bank_updating {
+            self.bank = None;
+        }
+        meta
+    }
+    pub(super) fn has_active_fingerprint(&self, engine: Option<Engine>) -> bool {
+        self.saved.jobs.iter().any(|job| {
+            !job.terminal()
+                && job.kind == Kind::Fingerprint
+                && engine.is_none_or(|wanted| job.engine == wanted)
+        })
+    }
+    fn output_bytes(output: &Output) -> usize {
+        output.text.len()
+            + output.groups.values().map(String::len).sum::<usize>()
+            + output
+                .error
+                .as_ref()
+                .map_or(0, |e| e.message.len() + e.body.len())
+            + output
+                .group_errors
+                .values()
+                .map(|e| e.message.len() + e.body.len())
+                .sum::<usize>()
+    }
+    fn prune_outputs_bytes(&mut self) {
+        let mut total: usize = self.outputs.values().map(Self::output_bytes).sum();
+        if total <= MAX_OUTPUTS_BYTES {
+            return;
+        }
+        for job in &self.saved.jobs {
+            if total <= MAX_OUTPUTS_BYTES {
+                break;
+            }
+            if job.terminal() && !self.cancel.contains_key(&job.id) {
+                if let Some(removed) = self.outputs.remove(&job.id) {
+                    total = total.saturating_sub(Self::output_bytes(&removed));
+                }
+            }
+        }
     }
 }
 struct Shared {
@@ -152,6 +212,7 @@ struct Shared {
     data: Mutex<Data>,
     gateways: Vec<Gateway>,
     events: broadcast::Sender<()>,
+    scheduler_wake: tokio::sync::Notify,
     jobs: Arc<Semaphore>,
     lm: Mutex<Option<Arc<lm_detector::Resource>>>,
     #[cfg(test)]
@@ -207,6 +268,15 @@ impl Service {
                 changed = true;
             }
         }
+        if let Some(legacy_bank) = saved.bank.data.take() {
+            match serde_json::to_vec(&legacy_bank)
+                .map_err(|_| failure("指纹缓存格式无效"))
+                .and_then(|bytes| bank::write_cache(directory, &bytes))
+            {
+                Ok(()) => changed = true,
+                Err(_) => saved.bank.data = Some(legacy_bank),
+            }
+        }
         let mut revision = storage::revision(raw.as_deref());
         if changed {
             let bytes = serde_json::to_vec_pretty(&saved).map_err(|_| failure("测试状态无效"))?;
@@ -218,12 +288,15 @@ impl Service {
             path,
             gateways,
             events,
+            scheduler_wake: tokio::sync::Notify::new(),
             jobs: Arc::new(Semaphore::new(2)),
             lm: Mutex::new(None),
             #[cfg(test)]
             clock: std::sync::atomic::AtomicI64::new(0),
             data: Mutex::new(Data {
+                directory: directory.to_path_buf(),
                 bank: None,
+                modeltrace_metadata: None,
                 saved,
                 revision,
                 outputs: HashMap::new(),
@@ -292,6 +365,7 @@ impl Service {
             .retain(|id, _| keep_outputs.contains(id.as_str()));
         data.contexts
             .retain(|id, _| keep_contexts.contains(id.as_str()));
+        data.prune_outputs_bytes();
         Ok(())
     }
     pub fn state(&self, client: ClientId, provider: &str) -> Result<State> {
@@ -300,9 +374,9 @@ impl Service {
         let updating = data.bank_updating;
         let checked_at = data.saved.bank.checked_at;
         let error = data.saved.bank.error.clone();
-        let model_trace_status = data
-            .ensure_bank()
-            .status(checked_at, error.as_deref(), updating);
+        let meta = data.ensure_modeltrace_metadata();
+        let model_trace_status =
+            bank::Resource::format_status(&meta, checked_at, error.as_deref(), updating);
         let scope = |job: &&Job| job.client_id == client && job.provider_id == provider;
         let key = scope_key(client, provider);
         let detection = data
@@ -443,7 +517,26 @@ impl Service {
         self.changed();
         Ok(())
     }
-    fn start_job(&self, mut request: Request, automatic: bool) -> Result<Job> {
+    fn cleanup_idle_resources(&self) {
+        let release_lm = {
+            let mut data = lock(&self.0.data);
+            if !data.bank_updating && !data.has_active_fingerprint(Some(Engine::ModelTrace)) {
+                data.bank = None;
+            }
+            !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector))
+        };
+        if release_lm {
+            *lock(&self.0.lm) = None;
+        }
+    }
+    fn start_job(&self, request: Request, automatic: bool) -> Result<Job> {
+        let outcome = self.start_job_inner(request, automatic);
+        if outcome.is_err() {
+            self.cleanup_idle_resources();
+        }
+        outcome
+    }
+    fn start_job_inner(&self, mut request: Request, automatic: bool) -> Result<Job> {
         let target = self.gateway(request.client_id).test_target_at(
             &request.provider_id,
             Some(&request.expected_revision),
@@ -508,10 +601,19 @@ impl Service {
                     downgrade::lm_contains(&lm.detector, &platform.degraded_model_id)
                 }),
                 Engine::ModelTrace => snapshot.as_ref().is_some_and(|snapshot| {
-                    downgrade::bank_contains(&snapshot.0, &platform.degraded_model_id)
+                    downgrade::modeltrace_contains(snapshot, &platform.degraded_model_id)
                 }),
             };
             if !recognized {
+                if !data.bank_updating && !data.has_active_fingerprint(Some(Engine::ModelTrace)) {
+                    data.bank = None;
+                }
+                let release_lm =
+                    !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector));
+                drop(data);
+                if release_lm {
+                    *lock(&self.0.lm) = None;
+                }
                 return Err(failure("当前检测库无法识别指定的降智模型"));
             }
         }
@@ -573,7 +675,7 @@ impl Service {
             resource_version: lm
                 .as_ref()
                 .map(|r| r.version())
-                .or_else(|| snapshot.as_ref().map(|r| r.1.clone()))
+                .or_else(|| snapshot.as_ref().map(|r| r.version.clone()))
                 .unwrap_or(Value::Null),
             tokenizer: request.tokenizer,
             tokenizer_result: None,
@@ -685,12 +787,35 @@ impl Service {
     }
     fn progress(&self, id: &str, change: impl FnOnce(&mut Job, &mut Output)) {
         let mut data = lock(&self.0.data);
-        let Data { saved, outputs, .. } = &mut *data;
-        if let Some(job) = saved.jobs.iter_mut().find(|j| j.id == id) {
-            change(job, outputs.entry(id.into()).or_default());
+        {
+            let Data { saved, outputs, .. } = &mut *data;
+            if let Some(job) = saved.jobs.iter_mut().find(|j| j.id == id) {
+                change(job, outputs.entry(id.into()).or_default());
+            }
         }
+        data.prune_outputs_bytes();
         drop(data);
         self.changed();
+    }
+    pub(super) fn progress_checked(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Job, &mut Output),
+    ) -> Result<()> {
+        let mut data = lock(&self.0.data);
+        {
+            let Data { saved, outputs, .. } = &mut *data;
+            let job = saved
+                .jobs
+                .iter_mut()
+                .find(|j| j.id == id)
+                .ok_or_else(|| failure("测试记录不存在"))?;
+            change(job, outputs.entry(id.into()).or_default());
+        }
+        data.prune_outputs_bytes();
+        drop(data);
+        self.changed();
+        Ok(())
     }
     fn finish(&self, id: &str, result: Result<()>, cancelled: bool, elapsed: u64) {
         let automatic = self.detail(id).is_ok_and(|d| d.job.automatic);
@@ -768,8 +893,19 @@ impl Service {
             .any(|job| job.id == id && job.terminal() && !job.can_retry)
         {
             data.contexts.remove(id);
+        } else if let Some(ctx) = data.contexts.get_mut(id) {
+            ctx.bank = None;
+            ctx.lm = None;
         }
+        if !data.bank_updating && !data.has_active_fingerprint(Some(Engine::ModelTrace)) {
+            data.bank = None;
+        }
+        let release_lm =
+            !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector));
         drop(data);
+        if release_lm {
+            *lock(&self.0.lm) = None;
+        }
         self.changed();
     }
     pub fn cancel(&self, id: &str) -> Result<()> {
@@ -785,8 +921,60 @@ impl Service {
         }
     }
     pub fn retry(&self, id: &str) -> Result<Job> {
+        let outcome = self.retry_inner(id);
+        if outcome.is_err() {
+            self.cleanup_idle_resources();
+        }
+        outcome
+    }
+    fn retry_inner(&self, id: &str) -> Result<Job> {
+        let (base_context, wanted_version) = {
+            let data = lock(&self.0.data);
+            let ctx = data
+                .contexts
+                .get(id)
+                .cloned()
+                .ok_or_else(|| failure("原测试上下文已失效，请重新测试"))?;
+            self.gateway(ctx.target.client_id)
+                .verify_test_version(&ctx.target.provider_id, &ctx.target.version)?;
+            if data.saved.jobs.iter().any(|j| {
+                j.id != id
+                    && !j.terminal()
+                    && j.client_id == ctx.target.client_id
+                    && j.provider_id == ctx.target.provider_id
+            }) {
+                return Err(failure("该供应商已有测试正在运行"));
+            }
+            let wanted = data
+                .saved
+                .jobs
+                .iter()
+                .find(|j| j.id == id && j.can_retry && j.terminal())
+                .map(|j| j.resource_version.clone())
+                .ok_or_else(|| failure("没有可安全重试的失败组"))?;
+            (ctx, wanted)
+        };
+        let reloaded_lm = if base_context.request.kind == Kind::Fingerprint
+            && base_context.engine == Engine::LmDetector
+            && base_context.lm.is_none()
+        {
+            let mut lm = self.lm_resource()?;
+            if lm.version() != wanted_version {
+                if let Ok(builtin) = Self::lm_builtin_resource() {
+                    if builtin.version() == wanted_version {
+                        lm = builtin;
+                    }
+                }
+            }
+            if lm.version() != wanted_version {
+                return Err(failure("原测试所用指纹库已更新，请重新测试"));
+            }
+            Some(lm)
+        } else {
+            None
+        };
         let mut data = lock(&self.0.data);
-        let context = data
+        let mut context = data
             .contexts
             .get(id)
             .cloned()
@@ -800,6 +988,32 @@ impl Service {
                 && j.provider_id == context.target.provider_id
         }) {
             return Err(failure("该供应商已有测试正在运行"));
+        }
+        if context.request.kind == Kind::Fingerprint {
+            match context.engine {
+                Engine::LmDetector => {
+                    if context.lm.is_none() {
+                        context.lm = reloaded_lm;
+                    }
+                }
+                Engine::ModelTrace => {
+                    if context.bank.is_none() {
+                        let mut bank = data.ensure_bank().snapshot.clone()?;
+                        if bank.version != wanted_version {
+                            if let Ok(bundled) = modeltrace::bundled_bank() {
+                                if bundled.version == wanted_version {
+                                    bank = Arc::new(bundled);
+                                }
+                            }
+                        }
+                        if bank.version != wanted_version {
+                            return Err(failure("原测试所用指纹库已更新，请重新测试"));
+                        }
+                        context.bank = Some(bank);
+                    }
+                }
+            }
+            data.contexts.insert(id.into(), context.clone());
         }
         let mut next = data.saved.clone();
         let job = next
@@ -843,29 +1057,42 @@ impl Service {
             data.bank_updating = true;
         }
         self.changed();
+        let dir = self.0.path.parent().unwrap().to_path_buf();
         let result = tokio::time::timeout(std::time::Duration::from_secs(90), bank::update())
             .await
-            .unwrap_or_else(|_| Err(failure("指纹库更新超时，已保留当前版本")));
+            .unwrap_or_else(|_| Err(failure("指纹库更新超时，已保留当前版本")))
+            .and_then(|(saved, raw, resource)| {
+                bank::write_cache(&dir, &raw)?;
+                Ok((saved, resource))
+            });
         let mut data = lock(&self.0.data);
         data.bank_updating = false;
         let mut next = data.saved.clone();
-        let resource = result.as_ref().ok().map(bank::Resource::load);
+        let mut loaded_resource = None;
         match result {
-            Ok(bank) => next.bank = bank,
+            Ok((mut bank, resource)) => {
+                bank.data = None;
+                next.bank = bank;
+                loaded_resource = Some(resource);
+            }
             Err(error) => {
                 next.bank.error = Some(error.message);
                 next.bank.checked_at = Some(now());
             }
         }
         self.save(&mut data, next)?;
-        if let Some(resource) = resource {
-            data.bank = Some(resource);
+        if let Some(resource) = loaded_resource {
+            data.modeltrace_metadata = Some(resource.metadata.clone());
+            if data.has_active_fingerprint(Some(Engine::ModelTrace)) {
+                data.bank = Some(resource);
+            } else {
+                data.bank = None;
+            }
         }
         let checked_at = data.saved.bank.checked_at;
         let error = data.saved.bank.error.clone();
-        let result = data
-            .ensure_bank()
-            .status(checked_at, error.as_deref(), false);
+        let meta = data.ensure_modeltrace_metadata();
+        let result = bank::Resource::format_status(&meta, checked_at, error.as_deref(), false);
         drop(data);
         self.changed();
         Ok(result)

@@ -1503,6 +1503,7 @@ fn write_records_stream(path: &Path, snapshot: &JournalSnapshot) -> Result<()> {
 impl Service {
     pub fn new(data: &Path) -> Self {
         let path = data.join("diagnostics.jsonl");
+        crate::event_raw::set_spill_dir(data);
         let raw_store = Arc::new(data.join("diagnostic-errors.sqlite"));
         let raw_path = raw_store.clone();
         let raw_files = data.join("diagnostic-errors");
@@ -1517,6 +1518,8 @@ impl Service {
             // Errors an earlier version kept as files move into the store
             // first, so the retention below covers them too.
             let adopted = crate::event_raw::adopt(&raw_path, &raw_files);
+            let mut raw_writer = crate::event_raw::StoreWriter::new((*raw_path).clone());
+            let mut raw_dirty = true;
             // Retention also runs after restart, before processing queued writes.
             {
                 let startup = {
@@ -1533,7 +1536,11 @@ impl Service {
                         None => Ok(()),
                     };
                     let pruned = if written.is_ok() {
-                        crate::event_raw::retain(&raw_path, &retained)
+                        let res = raw_writer.retain(&retained);
+                        if res.is_ok() {
+                            raw_dirty = false;
+                        }
+                        res
                     } else {
                         Ok(())
                     };
@@ -1556,9 +1563,12 @@ impl Service {
                 if matches!(&job, Job::Prune) {
                     let mut current = j.lock();
                     if !current.needs_write(&path) {
-                        if crate::event_raw::retain(&raw_path, &current.retained_raw_ids()).is_err()
-                        {
-                            current.error = Some("日志原文清理失败，请重试".into());
+                        if raw_dirty || current.error.is_some() {
+                            if raw_writer.retain(&current.retained_raw_ids()).is_err() {
+                                current.error = Some("日志原文清理失败，请重试".into());
+                            } else {
+                                raw_dirty = false;
+                            }
                         }
                         let _ = events_copy.send(Change {
                             record: None,
@@ -1605,7 +1615,11 @@ impl Service {
                     };
                     let result = write_records_stream(&path, &snapshot);
                     let raw_pruned = if result.is_ok() {
-                        crate::event_raw::retain(&raw_path, &HashSet::new())
+                        let res = raw_writer.retain(&HashSet::new());
+                        if res.is_ok() {
+                            raw_dirty = false;
+                        }
+                        res
                     } else {
                         Ok(())
                     };
@@ -1724,7 +1738,10 @@ impl Service {
                                 Err(mut r) => {
                                     let raw_failed = raw
                                         .as_ref()
-                                        .is_some_and(|raw| raw.save(&raw_path, &r.id).is_err());
+                                        .is_some_and(|raw| raw_writer.save(raw, &r.id).is_err());
+                                    if !raw_failed && raw.is_some() {
+                                        raw_dirty = true;
+                                    }
                                     if raw_failed {
                                         if let Some(reference) = &mut r.details.raw_error {
                                             reference.incomplete = Some("错误原文保存失败".into());
@@ -1765,8 +1782,12 @@ impl Service {
                     } else {
                         None
                     };
-                    let retained_raw = (cleanup || journal.records.len() != before_retention)
-                        .then(|| journal.retained_raw_ids());
+                    let evicted = journal.records.len() != before_retention;
+                    if evicted {
+                        raw_dirty = true;
+                    }
+                    let retained_raw =
+                        ((cleanup && raw_dirty) || evicted).then(|| journal.retained_raw_ids());
                     (snapshot, retained_raw)
                 };
                 // A merged or acknowledged row is written again at the end;
@@ -1781,7 +1802,11 @@ impl Service {
                 };
                 let raw_pruned = if result.is_ok() {
                     if let Some(retained) = &retained_raw_ids {
-                        crate::event_raw::retain(&raw_path, retained)
+                        let res = raw_writer.retain(retained);
+                        if res.is_ok() {
+                            raw_dirty = false;
+                        }
+                        res
                     } else {
                         Ok(())
                     }

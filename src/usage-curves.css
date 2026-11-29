@@ -126,6 +126,7 @@
 }
 .curve-pick > strong {
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .curve-pick-more {
   display: flex;
@@ -140,26 +141,49 @@
   overflow: hidden;
   color: var(--muted);
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.curve-spark rect[data-level="hot"] {
+.curve-spark {
+  flex: none;
+}
+.curve-spark-bg {
+  fill: color-mix(in srgb, var(--surface-subtle) 72%, transparent);
+}
+.curve-spark-line {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-opacity: 0.72;
+}
+.curve-spark-area {
+  fill: var(--muted);
+  fill-opacity: 0.1;
+}
+.curve-spark[data-tone="hot"] .curve-spark-line {
+  stroke: var(--curve-limited);
+  stroke-opacity: 1;
+}
+.curve-spark[data-tone="hot"] .curve-spark-area {
   fill: var(--curve-limited);
+  fill-opacity: 0.16;
 }
-.curve-spark rect[data-level="calm"] {
-  fill: var(--muted);
-  fill-opacity: 0.55;
-}
-.curve-spark rect[data-level="none"] {
-  fill: var(--muted);
-  fill-opacity: 0.2;
+.curve-spark-empty {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-opacity: 0.24;
+  stroke-dasharray: 2 2;
 }
 
 /* What the chosen one did */
 .curve-main {
   min-width: 0;
   padding: 14px 16px 12px;
-  transition: opacity 0.16s ease;
+  transition: opacity 120ms ease;
 }
 .usage-curves[aria-busy="true"] .curve-main {
   opacity: 0.5;
@@ -250,7 +274,7 @@
 .curve-figures strong {
   display: block;
   font-size: 22px;
-  font-variant-numeric: normal;
+  font-variant-numeric: tabular-nums;
   font-weight: 620;
   letter-spacing: -0.01em;
   line-height: 30px;
@@ -264,6 +288,7 @@
   overflow: hidden;
   color: var(--muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -305,6 +330,7 @@
   padding: 0;
   color: var(--muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   list-style: none;
 }
 .curve-legend > li {
@@ -465,6 +491,7 @@
   transform: translateY(-50%);
   color: var(--muted);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
 }
@@ -571,6 +598,7 @@
   margin: 6px 0 0 var(--curve-gutter);
   color: var(--muted);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   line-height: 16px;
 }
 .curve-axis > span {
@@ -636,6 +664,7 @@
   margin: 0;
   color: var(--ink);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .curve-tip > p {
@@ -663,6 +692,7 @@
   padding: 6px 8px;
   border-bottom: 1px solid var(--line);
   font-weight: inherit;
+  font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
 }

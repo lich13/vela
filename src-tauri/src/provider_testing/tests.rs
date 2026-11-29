@@ -778,7 +778,7 @@ fn smart_tiers_config_versions_and_corrupt_bank_fallback() {
         ..Default::default()
     };
     assert_eq!(
-        bank::Resource::load(&bad).snapshot.unwrap().1,
+        bank::Resource::load(&bad).snapshot.unwrap().version,
         modeltrace::bundled().unwrap().1
     );
     assert!(
@@ -1304,18 +1304,18 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
         .unwrap();
     let before = completed(&service, &job.id).await;
     assert!(before.job.can_retry);
-    let original_bank = lock(&service.0.data).contexts[&job.id]
-        .bank
-        .clone()
-        .unwrap();
+    let original_version = before.job.resource_version.clone();
+    let original_challenges = {
+        let data = lock(&service.0.data);
+        assert!(
+            data.contexts[&job.id].bank.is_none(),
+            "idle retry context must not hold ModelTrace bank in RAM"
+        );
+        assert!(data.bank.is_none());
+        data.contexts[&job.id].challenges.clone()
+    };
     replace_modeltrace_resource(&service);
-    assert!(Arc::ptr_eq(
-        lock(&service.0.data).contexts[&job.id]
-            .bank
-            .as_ref()
-            .unwrap(),
-        &original_bank
-    ));
+    assert!(lock(&service.0.data).contexts[&job.id].bank.is_none());
     assert_eq!(before.job.groups[2].status, "completed");
     let output = before.output.unwrap().groups[&2].clone();
     // A later business request must not change the identity of this job's retry.
@@ -1324,7 +1324,38 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
         b"fixture-new/2.0",
         "fixture-new",
     );
+    // A failed `retry()` on ModelTrace must also drop any temporarily loaded `data.bank`.
+    {
+        let mut data = lock(&service.0.data);
+        data.saved
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == job.id)
+            .unwrap()
+            .resource_version = json!({"revision":"ffffffffffffffffffffffffffffffffffffffff"});
+    }
+    assert!(service.retry(&job.id).is_err());
+    assert!(
+        lock(&service.0.data).bank.is_none(),
+        "failed ModelTrace retry must not leave data.bank pinned in idle RAM"
+    );
+    {
+        let mut data = lock(&service.0.data);
+        data.saved
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == job.id)
+            .unwrap()
+            .resource_version = original_version.clone();
+    }
     service.retry(&job.id).unwrap();
+    assert_eq!(
+        lock(&service.0.data)
+            .contexts
+            .get(&job.id)
+            .map(|c| c.challenges.clone()),
+        Some(original_challenges)
+    );
     let after = completed(&service, &job.id).await;
     assert_eq!(after.job.groups[2].attempts, 1);
     assert_eq!(after.output.unwrap().groups[&2], output);
@@ -1332,7 +1363,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     assert!(after.job.groups[0].attempts > 1);
     assert_eq!(
         after.job.report.as_ref().unwrap()["bank_version"],
-        original_bank.1
+        original_version
     );
     assert!(!after.job.can_retry);
     assert!(!lock(&service.0.data).contexts.contains_key(&job.id));
@@ -1804,6 +1835,16 @@ async fn smart_schedule_is_independent_durable_and_sampling_does_not_move_deadli
     let (dir, service) = fixture();
     let a = add(&service, dir.path(), ClientId::Codex, 1, "responses");
     let b = add(&service, dir.path(), ClientId::Codex, 2, "responses");
+    let gateway = service.gateway(ClientId::Codex);
+    gateway
+        .edit(
+            Edit::Mode {
+                mode: "auto".into(),
+            },
+            &gateway.view().revision,
+            dir.path(),
+        )
+        .unwrap();
     let at = service.now();
     ua(&service, ClientId::Codex);
     business_requests(&service, &a, 1, at);
@@ -3055,13 +3096,7 @@ async fn tokenizer_completes_serial_probes_with_two_controls_and_bounded_request
 
 fn replace_modeltrace_resource(service: &Service) {
     let mut data = lock(&service.0.data);
-    let (bank, mut version) = data
-        .ensure_bank()
-        .snapshot
-        .as_ref()
-        .unwrap()
-        .as_ref()
-        .clone();
+    let (bank, mut version) = modeltrace::bundled().unwrap();
     version["revision"] = "fixture-updated-resource".into();
     let manifest = modeltrace::manifest();
     let saved = SavedBank {
@@ -3218,17 +3253,58 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
         .unwrap();
     let mut req = request(&service, ClientId::Codex, &id);
     req.kind = Kind::Fingerprint;
+    let initial_lm = Arc::downgrade(&service.lm_resource().unwrap());
     let job = service.start(req).unwrap();
     assert!(completed(&service, &job.id).await.job.can_retry);
-    let old = {
+    let original_challenges = {
         let data = lock(&service.0.data);
         assert!(data.contexts[&job.id].bank.is_none());
-        Arc::downgrade(data.contexts[&job.id].lm.as_ref().unwrap())
+        assert!(
+            data.contexts[&job.id].lm.is_none(),
+            "idle retry context must not hold LM Detector resource in RAM"
+        );
+        data.contexts[&job.id].challenges.clone()
     };
-    *lock(&service.0.lm) = None;
-    let current = service.lm_resource().unwrap();
-    assert!(!Arc::ptr_eq(&old.upgrade().unwrap(), &current));
+    assert!(lock(&service.0.lm).is_none());
+    assert!(
+        initial_lm.upgrade().is_none(),
+        "LM Detector resource must be dropped from RAM once job becomes idle"
+    );
+
+    // If `retry()` fails (e.g. bank version mismatch), neither `self.0.lm` nor `data.bank`
+    // may remain pinned in idle RAM.
+    {
+        let mut data = lock(&service.0.data);
+        data.saved
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == job.id)
+            .unwrap()
+            .resource_version = json!({"revision":"0000000000000000000000000000000000000000"});
+    }
+    assert!(service.retry(&job.id).is_err());
+    assert!(
+        lock(&service.0.lm).is_none() && lock(&service.0.data).bank.is_none(),
+        "failed retry must release temporarily loaded bank resources when idle"
+    );
+    {
+        let mut data = lock(&service.0.data);
+        data.saved
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == job.id)
+            .unwrap()
+            .resource_version = job.resource_version.clone();
+    }
+
     service.retry(&job.id).unwrap();
+    assert_eq!(
+        lock(&service.0.data)
+            .contexts
+            .get(&job.id)
+            .map(|c| c.challenges.clone()),
+        Some(original_challenges)
+    );
     let done = completed(&service, &job.id).await;
     assert_eq!(done.job.status, "completed");
     assert_eq!(
@@ -3237,7 +3313,7 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
     );
     assert!(done.output.is_some());
     assert!(!lock(&service.0.data).contexts.contains_key(&job.id));
-    assert!(old.upgrade().is_none());
+    assert!(lock(&service.0.lm).is_none());
 }
 
 #[test]
@@ -3782,4 +3858,111 @@ fn modeltrace_bundled_bank_replaces_an_older_cache() {
         assert_eq!(status["source"], source);
         assert!(status["error"].is_null());
     }
+}
+
+#[tokio::test]
+async fn in_manual_mode_automatic_detection_skips_unselected_queued_providers() {
+    let a_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let b_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a_seen = a_hits.clone();
+    let b_seen = b_hits.clone();
+    let port_a = server(move |_| {
+        a_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { fingerprint_response(&sample("above_99", 0)) }
+    })
+    .await;
+    let port_b = server(move |_| {
+        b_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { fingerprint_response(&sample("above_99", 0)) }
+    })
+    .await;
+    let (dir, service) = fixture();
+    let a = add(&service, dir.path(), ClientId::Codex, port_a, "responses");
+    let b = add(&service, dir.path(), ClientId::Codex, port_b, "responses");
+    ua(&service, ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex);
+    gateway
+        .edit(
+            Edit::Select { id: a.clone() },
+            &gateway.view().revision,
+            dir.path(),
+        )
+        .unwrap();
+    enable_detection(&service, dir.path(), &a, "fixed", 5);
+    enable_detection(&service, dir.path(), &b, "fixed", 5);
+
+    let at = service.now();
+    service.tick(at, false).unwrap();
+    assert_eq!(status(&service, &a).status, "waiting");
+    assert_eq!(status(&service, &b).status, "outOfQueue");
+
+    service.tick(at + 60_000, false).unwrap();
+    let a_jobs = service.state(ClientId::Codex, &a).unwrap().jobs;
+    assert_eq!(a_jobs.len(), 1);
+    completed(&service, &a_jobs[0].id).await;
+    assert!(a_hits.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert_eq!(
+        service.state(ClientId::Codex, &b).unwrap().jobs.len(),
+        0,
+        "unselected manual-mode provider must not enqueue automatic detection jobs"
+    );
+    assert_eq!(b_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn legacy_inline_modeltrace_bank_migrates_to_separate_file_keeping_schema_3_idle_ram_slim() {
+    let dir = tempfile::tempdir().unwrap();
+    let codex = Gateway::new(dir.path().join("codex")).unwrap();
+    let claude = codex.companion(dir.path().join("claude")).unwrap();
+    let grok = codex.grok_companion(dir.path().join("grok")).unwrap();
+    let dsh = codex.dsh_companion(dir.path().join("dsh")).unwrap();
+    let gateways = [codex, claude, grok, dsh];
+
+    let manifest = modeltrace::manifest();
+    let (mut data, mut version) = modeltrace::bundled().unwrap();
+    data["built_at"] = "2099-06-01T00:00:00+00:00".into();
+    version["built_at"] = "2099-06-01T00:00:00+00:00".into();
+    version["revision"] = "abcd1234abcd1234abcd1234abcd1234abcd1234".into();
+    let legacy = Persisted {
+        schema: 3,
+        bank: SavedBank {
+            data: Some(data),
+            version: Some(version.clone()),
+            checked_at: Some(1_767_800_000_000),
+            error: None,
+            provenance: Some(json!({
+                "core_blob": manifest["files"]["core"]["gitBlob"],
+                "challenge_blob": manifest["files"]["challenge"]["gitBlob"],
+            })),
+        },
+        ..Persisted::default()
+    };
+    let state_path = dir.path().join("provider-tests.json");
+    std::fs::write(&state_path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+    let service = Service::new(dir.path(), gateways).unwrap();
+    let id = add(&service, dir.path(), ClientId::Codex, 18095, "responses");
+    assert!(dir.path().join(bank::CACHE_FILE).is_file());
+    assert!(
+        lock(&service.0.data).saved.bank.data.is_none(),
+        "migrated SavedBank must not hold multi-MB JSON in data.saved"
+    );
+    let rewritten: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(rewritten["schema"], 3);
+    assert!(rewritten["bank"].get("data").is_none());
+
+    // Loading state reads metadata from `modeltrace-bank.json` and drops `data.bank` when idle.
+    let state = service.state(ClientId::Codex, &id).unwrap();
+    assert_eq!(state.banks["modelTrace"]["source"], "cache");
+    assert_eq!(
+        state.banks["modelTrace"]["version"]["revision"],
+        "abcd1234abcd1234abcd1234abcd1234abcd1234"
+    );
+    assert!(lock(&service.0.data).bank.is_none());
+
+    // Subsequent unrelated saves keep `provider-tests.json` free of inline bank data.
+    service.set_prompt("updated greeting".into()).unwrap();
+    let after_save: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(after_save["schema"], 3);
+    assert!(after_save["bank"].get("data").is_none());
 }

@@ -93,6 +93,9 @@ fn command(home: &Path) -> Result<Command> {
     Ok(cmd)
 }
 pub async fn status(home: &Path) -> Result<bool> {
+    if crate::storage::managed_user_uid(home)?.is_some() {
+        return Err(fail("服务器不以 root 运行其他用户的 Claude CLI"));
+    }
     // The official CLI emits JSON by default, including versions without an
     // explicit output-format flag in their documented command contract.
     let mut cmd = command(home)?;
@@ -172,16 +175,41 @@ pub async fn run(home: &Path, mut cancel: oneshot::Receiver<()>) -> Result<bool>
         },
     }
 }
-pub fn running_sessions() -> Result<bool> {
+fn matches_session_owner(
+    proc_uid: Option<u32>,
+    own_uid: Option<u32>,
+    managed_uid: Option<u32>,
+) -> bool {
+    match managed_uid {
+        Some(target) => proc_uid == Some(target),
+        None => proc_uid.is_some() && proc_uid == own_uid,
+    }
+}
+
+pub fn running_sessions(home: &Path) -> Result<bool> {
     use sysinfo::{ProcessesToUpdate, System};
+    let managed_uid = crate::storage::managed_user_uid(home)?;
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
-    let own = system
-        .process(sysinfo::Pid::from_u32(std::process::id()))
-        .and_then(|p| p.user_id())
-        .ok_or_else(|| fail("无法确认当前用户进程"))?;
+    let own = if managed_uid.is_none() {
+        Some(
+            system
+                .process(sysinfo::Pid::from_u32(std::process::id()))
+                .and_then(|p| p.user_id())
+                .ok_or_else(|| fail("无法确认当前用户进程"))?,
+        )
+    } else {
+        None
+    };
+    let own_u32 = own.and_then(|u| u.to_string().parse::<u32>().ok());
     Ok(system.processes().values().any(|p| {
-        if p.user_id() != Some(own) {
+        let same_user = if managed_uid.is_some() || own_u32.is_some() {
+            let proc_u32 = p.user_id().and_then(|u| u.to_string().parse::<u32>().ok());
+            matches_session_owner(proc_u32, own_u32, managed_uid)
+        } else {
+            p.user_id().is_some_and(|uid| Some(uid) == own)
+        };
+        if !same_user {
             return false;
         }
         let name = p

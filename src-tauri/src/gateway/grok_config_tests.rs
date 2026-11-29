@@ -586,17 +586,17 @@ fn catalog_entries_copy_the_managed_model_and_follow_it() {
         grok_config::catalog(&offered, Some(&queue)).unwrap(),
         offered
     );
-    let models = |text: &str| toml::from_str::<toml::Value>(text).unwrap()["model"].clone();
+    let models = |text: &str| grok_config::toml_doc_json(text).unwrap()["model"].clone();
     let listed = models(&offered);
     // The managed model already offers its own id.
     assert_eq!(
-        listed.as_table().unwrap().keys().collect::<Vec<_>>(),
+        listed.as_object().unwrap().keys().collect::<Vec<_>>(),
         ["vela", "vela/fixture-b", "vela/fixture-c"]
     );
     let b = &listed["vela/fixture-b"];
     assert_eq!(b["model"].as_str(), Some("fixture-b"));
     assert_eq!(b["name"].as_str(), Some("Fixture B"));
-    assert_eq!(b["context_window"].as_integer(), Some(2000));
+    assert_eq!(b["context_window"].as_i64(), Some(2000));
     assert_eq!(b["base_url"], listed["vela"]["base_url"]);
     assert_eq!(b["api_key"], listed["vela"]["api_key"]);
     assert_eq!(b["extra_headers"], listed["vela"]["extra_headers"]);
@@ -632,7 +632,7 @@ fn catalog_entries_copy_the_managed_model_and_follow_it() {
         Some("Fixture B")
     );
     assert_eq!(
-        followed["vela/fixture-b"]["context_window"].as_integer(),
+        followed["vela/fixture-b"]["context_window"].as_i64(),
         Some(2000)
     );
     assert_eq!(
@@ -647,7 +647,7 @@ fn catalog_entries_copy_the_managed_model_and_follow_it() {
     assert!(narrowed.contains("helper = \"vela\" # keep"));
     assert_eq!(
         models(&narrowed)
-            .as_table()
+            .as_object()
             .unwrap()
             .keys()
             .collect::<Vec<_>>(),

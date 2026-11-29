@@ -34,7 +34,6 @@ import {
 } from "./provider-status";
 import QuickControls from "./QuickControls";
 import ProviderControls from "./ProviderControls";
-import ProviderNameEditor from "./ProviderNameEditor";
 import ConnectionTestIcon from "./ConnectionTestIcon";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
 import type { QuickPreferences as Preferences } from "./bridge-contracts";
@@ -404,16 +403,12 @@ function QuickContent({
                           {priority && (
                             <span className="quick-priority">P{priority}</span>
                           )}
-                          <ProviderNameEditor
-                            provider={p}
-                            revision={gateway.revision}
-                            disabled={rowBusy}
-                            commit={(payload, revision) =>
-                              edit(payload, revision)
-                            }
-                            report={setError}
-                            className="quick-name"
-                          />
+                          <span
+                            className="provider-title quick-name"
+                            title={p.name}
+                          >
+                            {p.name}
+                          </span>
                           <QuotaInfo
                             compact
                             terse

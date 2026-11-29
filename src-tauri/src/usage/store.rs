@@ -23,9 +23,11 @@ pub(super) fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
 pub struct Store {
     pub(super) connection: Connection,
     overview_cache: OverviewCache,
+    source_counts_cache: SourceCountsCache,
     maintenance_deferred: Cell<Option<&'static str>>,
 }
 pub type OverviewCache = Arc<Mutex<Option<(String, Dashboard)>>>;
+pub type SourceCountsCache = Arc<Mutex<(Option<u64>, BTreeMap<String, (u64, u64, i64)>)>>;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
@@ -368,9 +370,12 @@ impl Store {
                 storage_v12::upgrade_v14(&tx)?;
                 db(tx.commit())?;
             }
+            storage_v12::ensure_indexes(&connection)?;
+            protect_sidecars(dir)?;
             return Ok(Self {
                 connection,
                 overview_cache: Default::default(),
+                source_counts_cache: Default::default(),
                 maintenance_deferred: Cell::default(),
             });
         }
@@ -383,19 +388,24 @@ impl Store {
         Ok(Self {
             connection,
             overview_cache: Default::default(),
+            source_counts_cache: Default::default(),
             maintenance_deferred: Cell::default(),
         })
     }
     pub fn reader(dir: &Path) -> Result<Self> {
         let connection = db(Connection::open_with_flags(
             dir.join("usage.sqlite"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ))?;
+        db(connection.execute_batch(
+            "PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4000;",
         ))?;
         query::register(&connection)?;
         db(connection.busy_timeout(std::time::Duration::from_secs(3)))?;
         Ok(Self {
             connection,
             overview_cache: Default::default(),
+            source_counts_cache: Default::default(),
             maintenance_deferred: Cell::default(),
         })
     }
@@ -566,16 +576,17 @@ impl Store {
         if !buckets.0.is_empty() {
             // What the merged rollups leave unused is freed with the next
             // reclaim, which waits for the last batch.
-            db(tx.execute(
-                "INSERT OR REPLACE INTO metadata VALUES('storage_repack','1')",
-                [],
+            db(tx.execute_batch(
+                "INSERT OR REPLACE INTO metadata VALUES('storage_repack','1');
+                 INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
             ))?;
         }
         buckets.save(&tx)?;
         if finished {
             db(tx.execute_batch(
                 "DELETE FROM metadata WHERE key='storage_daily_after';
-                 INSERT OR REPLACE INTO metadata VALUES('storage_daily','ready');",
+                 INSERT OR REPLACE INTO metadata VALUES('storage_daily','ready');
+                 INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
             ))?;
         } else {
             db(tx.execute(
@@ -586,10 +597,21 @@ impl Store {
         db(tx.commit())?;
         Ok(read > 0)
     }
-    pub fn reader_with_cache(dir: &Path, cache: OverviewCache) -> Result<Self> {
-        let mut reader = Self::reader(dir)?;
-        reader.overview_cache = cache;
-        Ok(reader)
+    pub fn with_caches(
+        mut self,
+        overview: OverviewCache,
+        source_counts: SourceCountsCache,
+    ) -> Self {
+        self.overview_cache = overview;
+        self.source_counts_cache = source_counts;
+        self
+    }
+    pub fn reader_with_caches(
+        dir: &Path,
+        overview: OverviewCache,
+        source_counts: SourceCountsCache,
+    ) -> Result<Self> {
+        Ok(Self::reader(dir)?.with_caches(overview, source_counts))
     }
     pub fn snapshot<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         db(self.connection.execute_batch("BEGIN DEFERRED;"))?;
@@ -598,8 +620,17 @@ impl Store {
         result.and_then(|value| end.map(|()| value))
     }
     pub fn source_counts(&self, source: &str) -> Result<(u64, u64, i64)> {
+        let ver = query::version(&self.connection)?;
+        {
+            let cache = self.source_counts_cache.lock();
+            if cache.0 == Some(ver) {
+                if let Some(&counts) = cache.1.get(source) {
+                    return Ok(counts);
+                }
+            }
+        }
         let (merged, pending) = db(self.connection.query_row(
-            "SELECT count(*) FILTER (WHERE effective=0),count(*) FILTER (WHERE effective=2) FROM v12_rows WHERE source=usage_label(?1)",
+            "SELECT count(*) FILTER (WHERE effective=0),count(*) FILTER (WHERE effective=2) FROM v12_rows WHERE source=usage_label(?1) AND effective IN (0,2)",
             [source],
             |r| Ok((r.get(0)?, r.get(1)?)),
         ))?;
@@ -608,7 +639,14 @@ impl Store {
             [format!("historical_{source}")],
             |r| r.get(0),
         ))?;
-        Ok((merged, pending, historical))
+        let counts = (merged, pending, historical);
+        let mut cache = self.source_counts_cache.lock();
+        if cache.0 != Some(ver) {
+            cache.0 = Some(ver);
+            cache.1.clear();
+        }
+        cache.1.insert(source.to_owned(), counts);
+        Ok(counts)
     }
     pub fn data_dir(&self) -> Option<&Path> {
         let dir = self.connection.path().and_then(|p| Path::new(p).parent())?;
@@ -763,23 +801,46 @@ impl Store {
         )
     }
     /// Whether the periods differed from the saved ones and were written.
+    #[cfg(test)]
     pub(super) fn save_antigravity_quota(
         &mut self,
         id: &str,
         periods: &super::antigravity::quota::Periods,
     ) -> Result<bool> {
+        self.save_antigravity_quota_at(id, periods, None)
+    }
+    pub(super) fn save_antigravity_quota_at(
+        &mut self,
+        id: &str,
+        periods: &super::antigravity::quota::Periods,
+        refreshed_at: Option<i64>,
+    ) -> Result<bool> {
         let key = format!("antigravity_quota:{id}");
         let body = serde_json::to_string(periods).map_err(|_| failure("当前周期无法保存"))?;
-        let current: Option<String> = db(self
-            .connection
+        let tx = db(self.connection.transaction())?;
+        let current: Option<String> = db(tx
             .query_row("SELECT value FROM metadata WHERE key=?1", [&key], |r| {
                 r.get(0)
             })
             .optional())?;
         let changed = current.as_deref() != Some(&body);
-        if changed {
-            db(self.connection.execute("INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, body]))?;
+        if !changed && refreshed_at.is_none() {
+            return Ok(false);
         }
+        if changed {
+            db(tx.execute(
+                "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, body],
+            ))?;
+        }
+        if let Some(at) = refreshed_at {
+            let refresh_key = format!("antigravity_quota_refreshed:{id}");
+            db(tx.execute(
+                "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value<>excluded.value",
+                params![refresh_key, at.to_string()],
+            ))?;
+        }
+        db(tx.commit())?;
         Ok(changed)
     }
     /// The quota periods saved for the account, none where it was never read.
@@ -797,9 +858,21 @@ impl Store {
             .transpose()?
             .unwrap_or_default())
     }
+    #[cfg(any(feature = "desktop", test))]
+    fn antigravity_quota_refreshed(&self, id: &str) -> Result<Option<i64>> {
+        let raw: Option<String> = db(self
+            .connection
+            .query_row(
+                "SELECT value FROM metadata WHERE key=?1",
+                [format!("antigravity_quota_refreshed:{id}")],
+                |r| r.get(0),
+            )
+            .optional())?;
+        Ok(raw.and_then(|s| s.parse::<i64>().ok()).filter(|&at| at > 0))
+    }
     /// The saved accounts in their order, each with the saved periods that
-    /// are running at `now_ms`.
-    #[cfg(feature = "desktop")]
+    /// are running at `now_ms` and when its quota was last refreshed.
+    #[cfg(any(feature = "desktop", test))]
     pub(super) fn antigravity_quotas(
         &self,
         now_ms: i64,
@@ -807,8 +880,10 @@ impl Store {
         Vec<(
             super::antigravity::quota::Account,
             super::antigravity::quota::Periods,
+            Option<i64>,
         )>,
     > {
+        let _snapshot = self.read_snapshot()?;
         let Some(data) = self.data_dir() else {
             return Ok(Vec::new());
         };
@@ -817,7 +892,8 @@ impl Store {
             .map(|account| {
                 let mut periods = self.antigravity_quota(&account.id)?;
                 periods.retain(|_, period| period.current(now_ms));
-                Ok((account, periods))
+                let refreshed_at = self.antigravity_quota_refreshed(&account.id)?;
+                Ok((account, periods, refreshed_at))
             })
             .collect()
     }
@@ -915,30 +991,57 @@ impl Store {
             .optional())?;
         Ok(value.and_then(|s| s.parse().ok()).unwrap_or(0))
     }
-    fn archive_details_batch(&mut self, at: i64) -> Result<bool> {
+    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<bool> {
         storage_v12::cold_batch(&mut self.connection, at)
     }
-    pub fn compact(&mut self, at: i64) -> Result<()> {
-        self.archive_details_batch(at)?;
-        let cutoff = query::bucket(at - 30 * DAY, DAY);
+    pub(super) fn archive_daily_step(&mut self, cutoff: i64) -> Result<bool> {
         let tx = db(self.connection.transaction())?;
-        let mut buckets = Buckets::default();
-        loop {
-            let ids = {
-                let mut statement = db(tx.prepare(
-                    "SELECT usage_text(key) FROM v12_rows WHERE time<?1 AND client NOT IN (usage_label('claude'),usage_label('antigravity')) ORDER BY time,key LIMIT 128",
-                ))?;
-                let rows = db(statement.query_map([cutoff], |r| r.get::<_, String>(0)))?;
-                db(rows.collect::<rusqlite::Result<Vec<_>>>())?
-            };
-            if ids.is_empty() {
-                break;
-            }
-            Self::archive_into(&tx, &ids, Some(&mut buckets))?;
+        let ids = {
+            let mut statement = db(tx.prepare(
+                "SELECT usage_text(key) FROM v12_rows WHERE time<?1 AND client NOT IN (usage_label('claude'),usage_label('antigravity')) ORDER BY time,key LIMIT 128",
+            ))?;
+            let rows = db(statement.query_map([cutoff], |r| r.get::<_, String>(0)))?;
+            db(rows.collect::<rusqlite::Result<Vec<_>>>())?
+        };
+        if ids.is_empty() {
+            return Ok(false);
         }
+        let mut buckets = Buckets::default();
+        Self::archive_into(&tx, &ids, Some(&mut buckets))?;
         buckets.save(&tx)?;
+        db(tx.commit())?;
+        Ok(true)
+    }
+    pub(super) fn finish_compact(&mut self, cutoff: i64, archived: bool) -> Result<()> {
+        let conversions_pending = self.merging_pending()?
+            || storage_v12::packing_pending(&self.connection)?
+            || storage_v12::reshape_pending(&self.connection)?;
+        let tx = db(self.connection.transaction())?;
         db(tx.execute("INSERT INTO metadata(key,value) VALUES('detail_since',?1) ON CONFLICT(key) DO UPDATE SET value=max(cast(value AS INTEGER),cast(excluded.value AS INTEGER))",[cutoff.to_string()]))?;
+        let dirty: bool = db(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='price_bases_dirty')",
+            [],
+            |r| r.get(0),
+        ))?;
+        if !conversions_pending && (archived || dirty) {
+            bodies::prune_orphan_price_bases(&tx)?;
+            if dirty {
+                db(tx.execute("DELETE FROM metadata WHERE key='price_bases_dirty'", []))?;
+            }
+        }
         db(tx.commit())
+    }
+    #[cfg(test)]
+    pub fn compact(&mut self, at: i64) -> Result<()> {
+        let mut archived = false;
+        while self.archive_details_step(at)? {
+            archived = true;
+        }
+        let cutoff = query::bucket(at - 30 * DAY, DAY);
+        while self.archive_daily_step(cutoff)? {
+            archived = true;
+        }
+        self.finish_compact(cutoff, archived)
     }
     /// The exact set is selected while holding the writer lock. Each transaction
     /// accounts and deletes the same bounded set; no global age-based deletion.
@@ -1141,6 +1244,10 @@ impl Store {
             ))?;
         }
         if daily_deleted > 0 {
+            db(tx.execute(
+                "INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1')",
+                [],
+            ))?;
             query::changed(&tx)?;
         }
         db(tx.commit())?;
@@ -1227,6 +1334,12 @@ impl Store {
             }
         }
         if changed {
+            if cursor.daily {
+                db(tx.execute(
+                    "INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1')",
+                    [],
+                ))?;
+            }
             query::changed(&tx)?;
         }
         db(tx.commit())?;

@@ -84,7 +84,7 @@ fn read_effective(
         return Err(error("Grok endpoint.env 不能是符号链接"));
     }
     let raw = if include {
-        storage::read_bounded(&path, 2 * 1024 * 1024)?
+        storage::read_user_bounded(&path, 2 * 1024 * 1024)?
     } else {
         None
     };
@@ -138,18 +138,38 @@ fn read_at_config(
     let mut doc = DocumentMut::new();
     let mut inputs = vec![];
     if let Some(system) = system {
-        inputs.push((system.join("managed_config.toml"), "系统 managed", false));
+        inputs.push((
+            system.join("managed_config.toml"),
+            "系统 managed",
+            false,
+            false,
+        ));
     }
-    inputs.push((home.join("managed_config.toml"), "用户 managed", false));
-    inputs.push((home.join("config.toml"), "用户配置", false));
-    inputs.push((home.join("requirements.toml"), "用户 requirements", true));
+    inputs.push((
+        home.join("managed_config.toml"),
+        "用户 managed",
+        false,
+        true,
+    ));
+    inputs.push((home.join("config.toml"), "用户配置", false, true));
+    inputs.push((
+        home.join("requirements.toml"),
+        "用户 requirements",
+        true,
+        true,
+    ));
     if let Some(system) = system {
-        inputs.push((system.join("requirements.toml"), "系统 requirements", true));
+        inputs.push((
+            system.join("requirements.toml"),
+            "系统 requirements",
+            true,
+            false,
+        ));
     }
     let env_default = resolve("GROK_DEFAULT_MODEL").filter(|s| !s.is_empty());
     let mut env_applied = false;
     let mut requirements = DocumentMut::new();
-    for (path, label, required) in inputs {
+    for (path, label, required, user_owned) in inputs {
         if required && !env_applied {
             env_applied = true;
             if let Some(model) = &env_default {
@@ -162,7 +182,7 @@ fn read_at_config(
         }
         let raw = match config.filter(|_| path == home.join("config.toml")) {
             Some(raw) => raw.clone(),
-            None if path == home.join("config.toml") => storage::read_user_optional(&path)?,
+            None if user_owned => storage::read_user_optional(&path)?,
             None => storage::read_optional(&path)?,
         };
         result.files.push((path, storage::revision(raw.as_deref())));
@@ -285,10 +305,10 @@ fn pattern_matches(pattern: &str, value: &str) -> bool {
 }
 pub fn unchanged(files: &[(PathBuf, String)]) -> Result<bool> {
     for (path, revision) in files {
-        let raw = if path.file_name().and_then(|s| s.to_str()) == Some("config.toml") {
-            storage::read_user_optional(path)?
-        } else {
+        let raw = if path.starts_with("/etc/grok") {
             storage::read_optional(path)?
+        } else {
+            storage::read_user_optional(path)?
         };
         if storage::revision(raw.as_deref()) != *revision {
             return Ok(false);

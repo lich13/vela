@@ -551,3 +551,73 @@ async fn a_silent_response_is_left_alone_while_its_endpoint_is_not_held() {
     assert!(f.gateway.0.links.is_empty());
     f.stop().await;
 }
+
+#[tokio::test]
+async fn network_hold_releases_manual_deselected_and_cursor_bound_requests_without_further_probes()
+{
+    // 1. Manual mode: deselecting a held provider terminates the in-flight retry
+    // immediately and stops probing the deselected endpoint.
+    let port = free_port().await;
+    let (f, _dir, _changes) = fixture(port, true, true).await;
+    let second = server(|_, _| async move {
+        Response::builder()
+            .header("content-type", "application/json")
+            .body(full(MESSAGE))
+            .unwrap()
+    })
+    .await;
+    f.edit(form(serde_json::json!({
+        "name": "fixture-second",
+        "baseUrl": second.url("/v1"),
+        "token": FIXTURE_KEY,
+    })));
+    let second_id = f.gateway.view().providers[1].id.clone();
+    let held_manual = tokio::spawn({
+        let gateway = f.gateway.clone();
+        async move { request(&gateway, "/v1/messages", REQUEST).await.status() }
+    });
+    held(&f, 1).await;
+    f.edit(Edit::Select { id: second_id });
+    let status = tokio::time::timeout(Duration::from_secs(2), held_manual)
+        .await
+        .expect("deselected manual request stayed stuck in network_hold")
+        .unwrap();
+    assert_eq!(status, hyper::StatusCode::BAD_GATEWAY);
+    released(&f).await;
+    f.stop().await;
+
+    // 2. Cursor-bound continuation (`previous_response_id`): unqueuing the owner
+    // during network_hold aborts immediately with 409 CONFLICT.
+    let codex_port = free_port().await;
+    let cf = Fixture::new(
+        ClientId::Codex,
+        &[format!("http://127.0.0.1:{codex_port}/v1")],
+    )
+    .await;
+    let mut settings = cf.gateway.view().settings;
+    settings.network_probe = true;
+    settings.network_probe_attempts = 1;
+    cf.edit(Edit::Settings { settings });
+    cf.edit(Edit::Mode {
+        mode: "auto".into(),
+    });
+    let owner_id = cf.gateway.view().providers[0].id.clone();
+    cf.gateway.remember("resp_held_cursor", &owner_id);
+    cf.start().await;
+    let held_cursor = tokio::spawn({
+        let gateway = cf.gateway.clone();
+        async move {
+            let body = br#"{"model":"gpt-fixture","stream":false,"previous_response_id":"resp_held_cursor","input":[{"role":"user","content":"hi"}]}"#;
+            request(&gateway, "/v1/responses", body).await.status()
+        }
+    });
+    held(&cf, 1).await;
+    dequeue(&cf);
+    let cursor_status = tokio::time::timeout(Duration::from_secs(2), held_cursor)
+        .await
+        .expect("cursor-bound request stayed stuck in network_hold")
+        .unwrap();
+    assert_eq!(cursor_status, hyper::StatusCode::CONFLICT);
+    released(&cf).await;
+    cf.stop().await;
+}

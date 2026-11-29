@@ -9,7 +9,7 @@ import {
   type QuotaCheck,
 } from "./limit-labels";
 import { date } from "./usage-format";
-import type { RoutingDetails } from "./usage-types";
+import { clientName, type RoutingDetails } from "./usage-types";
 import {
   routingReason,
   routingInput,
@@ -25,7 +25,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw, Trash2, X } from "lucide-react";
 import { command } from "./bridge";
 import { confirmAction } from "./confirmation";
+import { readGatewayDirectory } from "./gateway-directory";
+import { currentInstance, useInstance } from "./instance";
 import { errorOf, type ClientId, type GatewayState } from "./types";
+import "./styles/event-log.css";
 
 const reasons = {
   model_unavailable: "模型不支持",
@@ -165,19 +168,7 @@ type StatusGroup =
   "" | "success" | "client_error" | "server_error" | "no_status";
 
 const client = (id: ClientId | ExternalClient | null) =>
-  id === "antigravity"
-    ? "Antigravity"
-    : id === "agy"
-      ? "Antigravity"
-      : id === "codex"
-        ? "Codex"
-        : id === "claude" || id === "claude_code"
-          ? "Claude Code"
-          : id === "dsh"
-            ? "DSH"
-            : id === "grok"
-              ? "Grok Build"
-              : "应用";
+  id ? clientName(id) : "应用";
 
 const time = (seconds: number) => date(seconds * 1000);
 
@@ -342,6 +333,7 @@ export default function EventLog({
   } | null;
   consumed?: () => void;
 } = {}) {
+  const { key: instanceKey } = useInstance();
   const [data, setData] = useState<EventPage>({
     items: [],
     total: 0,
@@ -463,40 +455,45 @@ export default function EventLog({
 
   useEffect(() => {
     let disposed = false;
+    const instance = currentInstance();
     const events = subscriptions((e) => setError(errorOf(e).message));
-    const accept = (s: GatewayState) =>
+    const accept = (
+      clientId: ClientId,
+      items: { id: string; name: string }[],
+    ) =>
       setProviders((old) => {
         const next = { ...old };
         for (const key of Object.keys(next))
-          if (next[key].clientId === s.clientId) delete next[key];
-        for (const p of s.providers)
-          next[s.clientId + ":" + p.id] = {
+          if (next[key].clientId === clientId) delete next[key];
+        for (const p of items)
+          next[clientId + ":" + p.id] = {
             name: displayName(p.name, p.id),
-            clientId: s.clientId,
+            clientId,
           };
         return next;
       });
 
     const received = new Set<ClientId>();
-    for (const id of ["codex", "claude", "agy", "grok", "dsh"] as const)
-      void command("get_gateway", { clientId: id })
-        .then((s) => {
-          if (!disposed && !received.has(id)) accept(s);
-        })
-        .catch(() => {});
+    void readGatewayDirectory({
+      allowPartial: true,
+      onItem: (item) => {
+        if (!disposed && currentInstance() === instance && !received.has(item.clientId))
+          accept(item.clientId, item.providers);
+      },
+    }).catch(() => {});
 
     const watch = events.watch;
 
-    watch("gateway-state", (s) => {
+    watch("gateway-state", (s: GatewayState) => {
       received.add(s.clientId);
-      accept(s);
+      accept(s.clientId, s.providers);
     });
 
     return () => {
       disposed = true;
       events.dispose();
     };
-  }, []);
+  }, [instanceKey]);
 
   useEffect(() => {
     const events = subscriptions((e) => setError(errorOf(e).message));
@@ -650,6 +647,7 @@ export default function EventLog({
           <option value="">全部客户端</option>
           <option value="codex">Codex</option>
           <option value="claude">Claude Code</option>
+          <option value="agy">Antigravity</option>
           <option value="grok">Grok Build</option>
           <option value="dsh">DeepSeek Harness</option>
         </select>
@@ -873,7 +871,6 @@ function EventDetail({
   provider: string;
   onClose: () => void;
 }) {
-  const heading = useRef<HTMLHeadingElement>(null);
   const [raw, setRaw] = useState<ErrorResponse | null>(null);
   const [rawError, setRawError] = useState("");
   useEffect(() => {
@@ -893,10 +890,6 @@ function EventDetail({
     };
   }, [r.id, r.details?.rawError]);
   const [addingRule, setAddingRule] = useState(false);
-  // Runs after the shell's own effect has opened the dialog.
-  useEffect(() => {
-    heading.current?.focus({ preventScroll: true });
-  }, []);
 
   const eventCategory = r.category;
   return (
@@ -922,7 +915,7 @@ function EventDetail({
             />
           )}
         <header>
-          <h2 ref={heading} id="event-title" tabIndex={-1}>
+          <h2 id="event-title" data-dialog-heading tabIndex={-1}>
             {reasonText(r)}
           </h2>
           <button

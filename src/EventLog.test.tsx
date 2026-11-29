@@ -795,3 +795,82 @@ it("clearing the second page queries only the first page", async () => {
   await waitFor(() => expect(eventCalls()).toHaveLength(before + 1));
   expect(eventCalls().at(-1)?.[1].filter.page).toBe(1);
 });
+
+it("offers Antigravity in the client filter and preserves live gateway-state updates over a late directory snapshot", async () => {
+  const user = userEvent.setup();
+  let finishDirectory!: (value: unknown) => void;
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation((name, args) => {
+    if (name === "get_gateway_directory") {
+      return new Promise((resolve) => {
+        finishDirectory = resolve;
+      });
+    }
+    return original(name, args);
+  });
+  render(<EventLog />);
+  await screen.findByRole("button", { name: /模型不支持/ });
+
+  const clientSelect = screen.getByRole("combobox", { name: "客户端" });
+  expect(within(clientSelect).getByRole("option", { name: "Antigravity" })).toHaveValue("agy");
+  await user.selectOptions(clientSelect, "agy");
+  await waitFor(() => expect(eventCalls().at(-1)?.[1].filter.clientId).toBe("agy"));
+  await waitFor(() => expect(mock.listeners.has("gateway-state")).toBe(true));
+
+  act(() =>
+    mock.listeners.get("gateway-state")?.({
+      clientId: "agy",
+      providers: [{ id: "provider-live", name: "Live Agy Provider" }],
+    }),
+  );
+  await act(async () => {
+    finishDirectory({
+      codex: {
+        providers: [{ id: "provider-1", name: "Codex Directory Provider" }],
+        entryKeys: [],
+      },
+      claude: { providers: [], entryKeys: [] },
+      agy: {
+        providers: [{ id: "provider-stale", name: "Stale Agy Provider" }],
+        entryKeys: [],
+      },
+      grok: { providers: [], entryKeys: [] },
+      dsh: { providers: [], entryKeys: [] },
+    });
+  });
+
+  const providerSelect = screen.getByRole("combobox", { name: "供应商" });
+  expect(
+    within(providerSelect).getByRole("option", { name: "Live Agy Provider" }),
+  ).toBeInTheDocument();
+  expect(
+    within(providerSelect).queryByRole("option", { name: "Stale Agy Provider" }),
+  ).not.toBeInTheDocument();
+  expect(
+    mock.command.mock.calls.filter(([name]) => name === "get_gateway"),
+  ).toHaveLength(0);
+});
+
+it("falls back to per-client get_gateway when a cold remote server rejects get_gateway_directory with UNSUPPORTED", async () => {
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation((name, args) => {
+    if (name === "get_gateway_directory") {
+      return Promise.reject({
+        code: "UNSUPPORTED",
+        message: "服务器版本不支持此操作，请升级服务器上的 Vela",
+      });
+    }
+    return original(name, args);
+  });
+  render(<EventLog />);
+  await screen.findByRole("button", { name: /模型不支持/ });
+  await waitFor(() =>
+    expect(
+      mock.command.mock.calls.filter(([name]) => name === "get_gateway"),
+    ).toHaveLength(5),
+  );
+  const providerSelect = screen.getByRole("combobox", { name: "供应商" });
+  expect(
+    within(providerSelect).getByRole("option", { name: "Fixture Provider" }),
+  ).toBeInTheDocument();
+});

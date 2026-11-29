@@ -14,17 +14,28 @@ mod cli;
 #[path = "antigravity_cloud.rs"]
 mod cloud;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "Saved")]
 pub struct Period {
     pub start: i64,
     pub end: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_decimal: Option<rust_decimal::Decimal>,
     /// Set where the account's quota was reported with no period to show;
     /// `start` and `end` say nothing then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub without: Option<Without>,
+}
+impl PartialEq for Period {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.end == other.end
+            && self.without == other.without
+            && self.remaining_decimal() == other.remaining_decimal()
+            && self.remaining_percent.is_some() == other.remaining_percent.is_some()
+    }
 }
 /// A period as it was written. An untouched quota comes with the Unix epoch
 /// for its reset, and used to be saved as a period ending there.
@@ -36,13 +47,27 @@ struct Saved {
     #[serde(default)]
     remaining_percent: Option<f64>,
     #[serde(default)]
+    remaining_decimal: Option<rust_decimal::Decimal>,
+    #[serde(default)]
     without: Option<Without>,
 }
 impl From<Saved> for Period {
     fn from(saved: Saved) -> Self {
+        let remaining_decimal = saved
+            .remaining_decimal
+            .or_else(|| {
+                saved
+                    .remaining_percent
+                    .and_then(crate::usage::model::decimal_from_f64)
+            })
+            .map(|d| d.normalize());
+        let remaining_percent = saved
+            .remaining_percent
+            .or_else(|| remaining_decimal.and_then(|d| d.to_string().parse::<f64>().ok()));
         if saved.without.is_none() && saved.end <= 0 {
             return Self {
-                remaining_percent: saved.remaining_percent,
+                remaining_percent,
+                remaining_decimal,
                 without: Some(Without::NoReset),
                 ..Self::default()
             };
@@ -50,7 +75,8 @@ impl From<Saved> for Period {
         Self {
             start: saved.start,
             end: saved.end,
-            remaining_percent: saved.remaining_percent,
+            remaining_percent,
+            remaining_decimal,
             without: saved.without,
         }
     }
@@ -65,6 +91,14 @@ pub enum Without {
     NoReset,
 }
 impl Period {
+    pub fn remaining_decimal(&self) -> Option<rust_decimal::Decimal> {
+        self.remaining_decimal
+            .or_else(|| {
+                self.remaining_percent
+                    .and_then(crate::usage::model::decimal_from_f64)
+            })
+            .map(|d| d.normalize())
+    }
     pub(in crate::usage) fn current(&self, now: i64) -> bool {
         self.without.is_some() || (self.start <= now && now < self.end)
     }
@@ -87,19 +121,22 @@ pub struct AccountUsage {
     /// Always zero: every account is shown by its current quota periods.
     pub total: AntigravityTrackWindow,
 }
-fn parse_remaining_percent(bucket: &Value) -> Option<f64> {
-    if let Some(fraction) = bucket["remainingFraction"]
-        .as_f64()
-        .or_else(|| bucket["remaining_fraction"].as_f64())
-        .filter(|v| v.is_finite())
+fn parse_remaining_decimal(bucket: &Value) -> Option<rust_decimal::Decimal> {
+    use crate::usage::model::json_decimal;
+    use rust_decimal::Decimal;
+    if let Some(fraction) = json_decimal(&bucket["remainingFraction"])
+        .or_else(|| json_decimal(&bucket["remaining_fraction"]))
     {
-        return Some(((fraction.clamp(0.0, 1.0) * 100.0) * 10.0).round() / 10.0);
+        return Some(
+            (fraction.clamp(Decimal::ZERO, Decimal::ONE) * Decimal::ONE_HUNDRED).normalize(),
+        );
     }
-    bucket["remainingPercent"]
-        .as_f64()
-        .or_else(|| bucket["remaining_percent"].as_f64())
-        .filter(|v| v.is_finite())
-        .map(|pct| (pct.clamp(0.0, 100.0) * 10.0).round() / 10.0)
+    json_decimal(&bucket["remainingPercent"])
+        .or_else(|| json_decimal(&bucket["remaining_percent"]))
+        .map(|pct| pct.clamp(Decimal::ZERO, Decimal::ONE_HUNDRED).normalize())
+}
+fn decimal_to_f64(value: Option<rust_decimal::Decimal>) -> Option<f64> {
+    value.and_then(|d| d.to_string().parse::<f64>().ok())
 }
 pub fn parse(value: &Value) -> Periods {
     periods(&value["response"]["groups"])
@@ -129,8 +166,10 @@ fn periods(groups: &Value) -> Periods {
         let disabled = b["disabled"] == true;
         let (Some(end), false) = (end, disabled) else {
             // A period reported for the same quota elsewhere stands.
+            let remaining_decimal = parse_remaining_decimal(b).filter(|_| !disabled);
             periods.entry(id.to_owned()).or_insert(Period {
-                remaining_percent: parse_remaining_percent(b).filter(|_| !disabled),
+                remaining_percent: decimal_to_f64(remaining_decimal),
+                remaining_decimal,
                 without: Some(if disabled {
                     Without::Disabled
                 } else {
@@ -140,11 +179,13 @@ fn periods(groups: &Value) -> Periods {
             });
             continue;
         };
-        let remaining_percent = parse_remaining_percent(b);
+        let remaining_decimal = parse_remaining_decimal(b);
+        let remaining_percent = decimal_to_f64(remaining_decimal);
         let next = Period {
             start: end.saturating_sub(duration),
             end,
             remaining_percent,
+            remaining_decimal,
             without: None,
         };
         match periods.get_mut(id) {
@@ -152,11 +193,13 @@ fn periods(groups: &Value) -> Periods {
             Some(existing) => {
                 existing.start = next.start;
                 existing.end = next.end;
-                existing.remaining_percent = match (existing.remaining_percent, remaining_percent) {
+                let merged_decimal = match (existing.remaining_decimal(), remaining_decimal) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (Some(a), None) => Some(a),
                     (None, b) => b,
                 };
+                existing.remaining_decimal = merged_decimal;
+                existing.remaining_percent = decimal_to_f64(merged_decimal);
             }
             None => {
                 periods.insert(id.to_owned(), next);

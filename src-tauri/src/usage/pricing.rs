@@ -10,8 +10,10 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-const SOURCE:&str="https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.json";
-const HASH:&str="https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.sha256";
+pub(super) const SOURCE_URL: &str = "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.json";
+pub(super) const HASH_URL: &str = "https://raw.githubusercontent.com/Wei-Shaw/model-price-repo/main/model_prices_and_context_window.sha256";
+const SOURCE: &str = SOURCE_URL;
+const HASH: &str = HASH_URL;
 const LIMIT: u64 = 8 * 1024 * 1024;
 type Catalog = BTreeMap<String, Value>;
 
@@ -164,6 +166,7 @@ pub struct Pricing {
     cache_path: PathBuf,
     state: Arc<RwLock<Arc<Inner>>>,
     sync: Arc<tokio::sync::Mutex<()>>,
+    config_wake: Arc<tokio::sync::Notify>,
 }
 fn validate(c: &Catalog) -> Result<()> {
     if c.len() > 30000 || c.is_empty() {
@@ -333,6 +336,7 @@ impl Pricing {
                 revision: storage::revision(saved.as_deref()),
             }))),
             sync: Arc::new(tokio::sync::Mutex::new(())),
+            config_wake: Arc::new(tokio::sync::Notify::new()),
         })
     }
     #[cfg(feature = "desktop")]
@@ -346,10 +350,17 @@ impl Pricing {
             cache_path: self.cache_path.clone(),
             state: Arc::new(RwLock::new(self.state.read().clone())),
             sync: Arc::new(tokio::sync::Mutex::new(())),
+            config_wake: self.config_wake.clone(),
         }
     }
     pub fn view(&self) -> View {
         self.view_unlocked(&self.state.read())
+    }
+    pub(crate) fn auto_update_enabled(&self) -> bool {
+        self.state.read().config.auto_update
+    }
+    pub(crate) fn config_wake(&self) -> Arc<tokio::sync::Notify> {
+        self.config_wake.clone()
     }
     pub(super) fn content_version(&self) -> String {
         self.state.read().cache.catalog_hash.clone()
@@ -371,6 +382,7 @@ impl Pricing {
         s.config = c;
         s.config_error = None;
         drop(guard);
+        self.config_wake.notify_waiters();
         Ok(self.view())
     }
     pub fn search(&self, query: &str, offset: usize, limit: usize) -> SearchPage {
@@ -746,19 +758,11 @@ impl Pricing {
     pub async fn update(&self, force: bool) -> Result<View> {
         self.update_from(force, SOURCE, HASH).await
     }
-    pub(super) async fn update_from(
-        &self,
-        force: bool,
-        source: &str,
-        hash_url: &str,
-    ) -> Result<View> {
+    pub(super) async fn sync_only(&self, force: bool, source: &str, hash_url: &str) -> Result<()> {
         let generation = self.state.read().generation;
         let _guard = self.sync.lock().await;
-        {
-            let state = self.state.read();
-            if state.generation != generation {
-                return Ok(self.view_unlocked(&state));
-            }
+        if self.state.read().generation != generation {
+            return Ok(());
         }
         {
             let s = self.state.read();
@@ -766,7 +770,7 @@ impl Pricing {
                 && (!s.config.auto_update
                     || s.cache.checked_at.is_some_and(|t| now() - t < 600_000))
             {
-                return Ok(self.view_unlocked(&s));
+                return Ok(());
             }
         }
         Arc::make_mut(&mut self.state.write()).syncing = true;
@@ -782,7 +786,17 @@ impl Pricing {
                 Err(e) => s.error = Some(e.message.clone()),
             };
         }
-        result.map(|_| self.view())
+        result
+    }
+    pub(super) async fn update_from(
+        &self,
+        force: bool,
+        source: &str,
+        hash_url: &str,
+    ) -> Result<View> {
+        self.sync_only(force, source, hash_url)
+            .await
+            .map(|_| self.view())
     }
     fn view_unlocked(&self, s: &Inner) -> View {
         let mut models = builtin_pricing::catalog().clone();

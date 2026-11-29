@@ -1,4 +1,5 @@
 import {
+  memo,
   useMemo,
   useState,
   type CSSProperties,
@@ -169,33 +170,58 @@ function pointsOf(provider: CurveProvider, curves: UsageCurves): Point[] {
   });
 }
 
-/**
- * The stretches of buckets next to one another that `has` holds for. A
- * bucket in which nothing ended breaks the line: it is not a bucket of zero.
- */
-function runsOf(points: Point[], step: number, has: (p: Point) => boolean) {
-  const runs: Point[][] = [];
-  let last: Point | null = null;
-  for (const point of points) {
-    if (!has(point)) {
-      last = null;
+/** A bucket with none beside it is drawn as wide as a part of itself. */
+const widen = (point: Point, half: number, minX: number): Point[] => {
+  const left = Math.max(minX, Math.max(0, point.x - half));
+  const right = Math.min(1, Math.max(left, point.x + half));
+  return [
+    { ...point, x: left },
+    { ...point, x: right },
+  ];
+};
+function lerpPoint(a: Point, b: Point, x: number): Point {
+  const span = b.x - a.x;
+  const t = span > 0 ? Math.min(1, Math.max(0, (x - a.x) / span)) : 0;
+  const lerp = (u: number | null, v: number | null) =>
+    u != null && v != null ? u + (v - u) * t : (v ?? u);
+  return {
+    ...b,
+    x,
+    rate: lerp(a.rate, b.rate),
+    stack:
+      a.stack && b.stack
+        ? a.stack.map((u, i) => u + (b.stack![i] - u) * t)
+        : (b.stack ?? a.stack),
+    p50: lerp(a.p50, b.p50),
+    p90: lerp(a.p90 ?? a.p50, b.p90 ?? b.p50),
+  };
+}
+function continuousRun(
+  raw: Point[],
+  minX: number,
+  half: number,
+  step: number,
+  since: number,
+): Point[] {
+  if (!raw.length || minX >= 1) return [];
+  const adjusted = raw.map((p) =>
+    p.at < since && p.at + step > since && p.x < minX ? { ...p, x: minX } : p,
+  );
+  const clipped: Point[] = [];
+  for (let i = 0; i < adjusted.length; i++) {
+    const cur = adjusted[i];
+    if (cur.x < minX) {
+      const next = adjusted[i + 1];
+      if (next && next.x > minX) {
+        clipped.push(lerpPoint(cur, next, minX));
+      }
       continue;
     }
-    if (last && point.at - last.at <= step * 1.5)
-      runs[runs.length - 1].push(point);
-    else runs.push([point]);
-    last = point;
+    clipped.push(cur);
   }
-  return runs;
+  if (!clipped.length) return [];
+  return clipped.length === 1 ? widen(clipped[0], half, minX) : clipped;
 }
-/** A bucket with none beside it is drawn as wide as a part of itself. */
-const widen = (run: Point[], half: number): Point[] =>
-  run.length > 1
-    ? run
-    : [
-        { ...run[0], x: run[0].x - half },
-        { ...run[0], x: run[0].x + half },
-      ];
 const ceiling = (tops: number[], value: number) =>
   tops.find((top) => top >= value) ?? value;
 const px = (x: number) => Number((x * wide).toFixed(2));
@@ -208,10 +234,12 @@ const band = (
   upper: (p: Point) => number,
   lower: (p: Point) => number,
 ) =>
-  `${trace(run, upper)}${[...run]
-    .reverse()
-    .map((p) => `L${px(p.x)} ${lower(p)}`)
-    .join("")}Z`;
+  run.length
+    ? `${trace(run, upper)}${[...run]
+        .reverse()
+        .map((p) => `L${px(p.x)} ${lower(p)}`)
+        .join("")}Z`
+    : "";
 /**
  * Where the time axis is marked: on round hours of the clock, or on whole
  * days where the range is of several, seven marks at most.
@@ -243,29 +271,43 @@ function draw(
   const span = Math.max(1, curves.end - curves.start);
   const width = curves.step / span;
   const half = Math.max(width * 0.3, 0.0015);
+  const blind = (since: number) =>
+    since > curves.start ? Math.min(1, (since - curves.start) / span) : 0;
+  const rateBlind = blind(failuresSince);
+  const timeBlind = blind(summedUntil ?? 0);
   // A bucket of one failed attempt is a rate of 100%. The axis is fitted to
   // the buckets with enough in them, and the others end at its top.
-  const rated = points.filter((p) => p.rate != null);
-  const sure = rated.filter((p) => (p.attempts ?? 0) >= few);
+  const ratePoints = points.filter((p) => p.stack != null);
+  const sure = ratePoints.filter((p) => (p.attempts ?? 0) >= few);
   const rateTop = ceiling(
     rateTops,
-    Math.max(0, ...(sure.length ? sure : rated).map((p) => p.rate ?? 0)) ||
-      rateTops[0],
+    Math.max(
+      0,
+      ...(sure.length ? sure : ratePoints).map((p) => p.rate ?? 0),
+    ) || rateTops[0],
   );
-  const timed = points.filter((p) => p.p50 != null);
-  const steady = timed.filter((p) => p.samples >= few);
+  const timePoints = points.filter((p) => p.p50 != null);
+  const steady = timePoints.filter((p) => p.samples >= few);
   const timeTop = ceiling(
     timeTops,
     Math.max(
       0,
-      ...(steady.length ? steady : timed).map((p) => p.p90 ?? p.p50 ?? 0),
+      ...(steady.length ? steady : timePoints).map((p) => p.p90 ?? p.p50 ?? 0),
     ) || 1000,
   );
-  const rateRuns = runsOf(points, curves.step, (p) => p.stack != null).map(
-    (run) => widen(run, half),
+  const rateRun = continuousRun(
+    ratePoints,
+    rateBlind,
+    half,
+    curves.step,
+    failuresSince,
   );
-  const timeRuns = runsOf(points, curves.step, (p) => p.p50 != null).map(
-    (run) => widen(run, half),
+  const timeRun = continuousRun(
+    timePoints,
+    timeBlind,
+    half,
+    curves.step,
+    summedUntil ?? 0,
   );
   const edge = (p: Point, kind: number) =>
     py(kind < 0 ? 0 : (p.stack?.[kind] ?? 0), rateTop);
@@ -277,11 +319,11 @@ function draw(
   );
   const volumeTop = Math.max(1, ...volumes);
   let peak: Point | null = null;
-  for (const point of points)
-    if ((point.failures?.limited ?? 0) > (peak?.failures?.limited ?? 0))
-      peak = point;
-  const blind = (since: number) =>
-    since > curves.start ? Math.min(1, (since - curves.start) / span) : 0;
+  if (rateBlind < 1) {
+    for (const point of ratePoints)
+      if ((point.failures?.limited ?? 0) > (peak?.failures?.limited ?? 0))
+        peak = point;
+  }
   return {
     rateTop,
     timeTop,
@@ -290,24 +332,23 @@ function draw(
       .join("")}`,
     bands: kinds.map(({ key }, kind) => ({
       key,
-      d: rateRuns
-        .filter((run) => run.some((p) => (p.failures?.[key] ?? 0) > 0))
-        .map((run) =>
-          band(
-            run,
+      d: rateRun.some((p) => (p.failures?.[key] ?? 0) > 0)
+        ? band(
+            rateRun,
             (p) => edge(p, kind),
             (p) => edge(p, kind - 1),
-          ),
-        )
-        .join(""),
+          )
+        : "",
     })),
-    total: rateRuns
-      .map((run) => trace(run, (p) => edge(p, kinds.length - 1)))
-      .join(""),
-    reach: timeRuns.map((run) => band(run, slow, middle)).join(""),
-    wash: timeRuns.map((run) => band(run, middle, () => tall)).join(""),
-    slow: timeRuns.map((run) => trace(run, slow)).join(""),
-    middle: timeRuns.map((run) => trace(run, middle)).join(""),
+    total: rateRun.length
+      ? trace(rateRun, (p) => edge(p, kinds.length - 1))
+      : "",
+    reach: band(timeRun, slow, middle),
+    wash: band(timeRun, middle, () => tall),
+    slow: timeRun.length ? trace(timeRun, slow) : "",
+    middle: timeRun.length ? trace(timeRun, middle) : "",
+    rateStops: rateRun,
+    timeStops: timeRun,
     bars: points.map((p, i) => {
       const height = Math.max(4, (volumes[i] / volumeTop) * tall);
       const reach = Math.max(width * 0.31, 0.0012);
@@ -321,44 +362,72 @@ function draw(
     }),
     volumeTop,
     ticks,
-    peak: peak as Point | null,
+    peak: peak ? { ...peak, x: Math.max(rateBlind, peak.x) } : null,
     peakY: peak ? edge(peak, 0) : 0,
-    rateBlind: blind(failuresSince),
-    timeBlind: blind(summedUntil ?? 0),
+    rateBlind,
+    timeBlind,
     // A pointer further than this from every bucket points at none of them.
     near: Math.max(width * 1.5, 0.02),
-    ratedNone: rated.length === 0,
-    timedNone: timed.length === 0,
+    ratedNone: rateRun.length === 0,
+    timedNone: timeRun.length === 0,
   };
 }
 
-function Spark({ trend, top }: { trend: (number | null)[]; top: number }) {
-  const width = Math.max(2, trend.length * 3 - 1);
+const Spark = memo(function Spark({
+  trend,
+  top,
+}: {
+  trend: (number | null)[];
+  top: number;
+}) {
+  const known: { x: number; y: number; share: number }[] = [];
+  const denom = Math.max(1, trend.length - 1);
+  trend.forEach((share, i) => {
+    if (share == null) return;
+    const x = Number(((trend.length > 1 ? i / denom : 0.5) * 52 + 2).toFixed(2));
+    const y = Number(
+      (14 - Math.min(1, Math.max(0, share / top)) * 12).toFixed(2),
+    );
+    known.push({ x, y, share });
+  });
+  const pts =
+    known.length === 1
+      ? [
+          { ...known[0], x: Math.max(2, known[0].x - 4) },
+          { ...known[0], x: Math.min(54, known[0].x + 4) },
+        ]
+      : known;
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${p.x} ${p.y}`).join("");
+  const area =
+    pts.length >= 2
+      ? `${line}L${pts[pts.length - 1].x} 15L${pts[0].x} 15Z`
+      : "";
+  const tone = !known.length
+    ? "none"
+    : known.some((p) => p.share > 0)
+      ? "hot"
+      : "calm";
   return (
     <svg
       className="curve-spark"
-      width={width}
+      data-tone={tone}
+      width={56}
       height={16}
-      viewBox={`0 0 ${width} 16`}
+      viewBox="0 0 56 16"
       aria-hidden="true"
     >
-      {trend.map((share, i) => {
-        const height = share ? Math.max(2, (share / top) * 16) : 1.5;
-        return (
-          <rect
-            key={i}
-            data-level={share == null ? "none" : share === 0 ? "calm" : "hot"}
-            x={i * 3}
-            y={16 - height}
-            width={2}
-            height={height}
-            rx={0.5}
-          />
-        );
-      })}
+      <rect className="curve-spark-bg" x={0} y={0} width={56} height={16} rx={3} />
+      {pts.length >= 2 ? (
+        <>
+          <path className="curve-spark-area" d={area} />
+          <path className="curve-spark-line" d={line} />
+        </>
+      ) : (
+        <path className="curve-spark-empty" d="M3 14H53" />
+      )}
     </svg>
   );
-}
+});
 
 /**
  * What dims the marks over the buckets with too few in them: a bucket of one
@@ -384,12 +453,12 @@ function Sure({
         x2={wide}
         y2="0"
       >
-        {points.map((p) => (
+        {points.map((p, idx) => (
           <stop
-            key={p.at}
+            key={`${p.at}-${idx}`}
             offset={p.x}
             stopColor="#fff"
-            stopOpacity={weak(p) ? 0.34 : 1}
+            stopOpacity={weak(p) ? 0.56 : 1}
           />
         ))}
       </linearGradient>
@@ -415,7 +484,7 @@ function Sure({
 const thinRate = (p: Point) => p.rate != null && (p.attempts ?? 0) < few;
 const thinTime = (p: Point) => p.p50 != null && p.samples < few;
 
-function Stage({
+const Stage = memo(function Stage({
   curves,
   points,
   summedUntil,
@@ -518,8 +587,12 @@ function Stage({
   const cross = shown && (
     <i className="curve-cross" style={{ left: left(shown.x) }} />
   );
-  const rateSure = points.some(thinRate) ? "url(#curve-sure-rate)" : undefined;
-  const timeSure = points.some(thinTime) ? "url(#curve-sure-time)" : undefined;
+  const rateSure = drawn.rateStops.some(thinRate)
+    ? "url(#curve-sure-rate)"
+    : undefined;
+  const timeSure = drawn.timeStops.some(thinTime)
+    ? "url(#curve-sure-time)"
+    : undefined;
   const scale = (top: number, label: (value: number) => string) =>
     [1, 0.5, 0].map((share) => (
       <span
@@ -557,7 +630,11 @@ function Stage({
         {scale(drawn.rateTop, percent)}
         <svg className="curve-ink" {...ink}>
           {rateSure && (
-            <Sure id="curve-sure-rate" points={points} weak={thinRate} />
+            <Sure
+              id="curve-sure-rate"
+              points={drawn.rateStops}
+              weak={thinRate}
+            />
           )}
           <path className="curve-grid" d={drawn.grid} />
           <g mask={rateSure}>
@@ -656,7 +733,11 @@ function Stage({
             </linearGradient>
           </defs>
           {timeSure && (
-            <Sure id="curve-sure-time" points={points} weak={thinTime} />
+            <Sure
+              id="curve-sure-time"
+              points={drawn.timeStops}
+              weak={thinTime}
+            />
           )}
           <path className="curve-grid" d={drawn.grid} />
           <g mask={timeSure}>
@@ -771,7 +852,7 @@ function Stage({
       )}
     </div>
   );
-}
+});
 
 export default function UsageCurvesPanel({
   curves,
@@ -869,7 +950,7 @@ export default function UsageCurvesPanel({
   // What did not pass through a gateway has its failures in the usage
   // records, beside its successes: all of the range is known, and nothing the
   // journal lacks or the gateway did not record takes from it.
-  const recorded = chosen?.recorded === true;
+  const recorded = chosen?.recorded === true || chosen?.kind === "direct";
   const failuresSince = recorded ? curves.start : curves.failuresSince;
   // Before the journal begins no failure is known, which is not none. Where
   // it begins inside the range, what failed and what succeeded beside it are

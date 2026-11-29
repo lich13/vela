@@ -212,11 +212,6 @@ async fn an_auxiliary_request_goes_to_its_taker_on_the_takers_model() {
     let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
     let (side, side_seen) = upstream(|n| answered(200, message(&format!("msg_side_{n}")))).await;
     let (f, ids) = pair(ClientId::Claude, &main, &side).await;
-    // The taker need not be in the queue: it serves only what it takes.
-    f.edit(Edit::QueueProvider {
-        id: ids[1].clone(),
-        queued: false,
-    });
     takes(&f, 1, None, Some(" aux-model "));
     let view = serde_json::to_value(&f.gateway.view().providers[1]).unwrap();
     assert_eq!(
@@ -337,10 +332,6 @@ async fn a_request_its_taker_does_not_serve_is_answered_and_stays_out_of_the_que
             })));
         }
         takes(&f, 1, None, Some("aux-model"));
-        f.edit(Edit::QueueProvider {
-            id: ids[1].clone(),
-            queued: false,
-        });
         f.start().await;
 
         let (status, _) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
@@ -1075,4 +1066,188 @@ async fn a_provider_takes_over_only_the_kinds_its_client_hands_over() {
         )
     );
     assert!(view.get("searchOnly").is_none());
+}
+
+#[tokio::test]
+async fn claude_auxiliary_with_web_search_reaches_queued_search_taker_outside_thread_owner() {
+    const THREAD_BODY: &[u8] = br#"{"model":"claude-fixture","max_tokens":16,
+      "metadata":{"user_id":"user_1_account_1_session_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+      "messages":[{"role":"user","content":"seed"}]}"#;
+    const AUX_SEARCH_BODY: &[u8] = br#"{"model":"claude-fixture","max_tokens":16,
+      "metadata":{"user_id":"user_1_account_1_session_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+      "tools":[{"type":"web_search_20250305","name":"web_search"}],
+      "messages":[{"role":"user","content":"find docs"}]}"#;
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    let (side, side_seen) = upstream(|n| answered(200, message(&format!("msg_side_{n}")))).await;
+    let (f, _ids) = pair(ClientId::Claude, &main, &side).await;
+    searches(&f, 1, Some(("search-model", "")));
+    f.start().await;
+
+    let (status, _) = send(&f.gateway, "/v1/messages", &[], THREAD_BODY).await;
+    assert_eq!(status, 200);
+    assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (1, 0));
+
+    let (status, _) = send(&f.gateway, "/v1/messages", &[AUXILIARY], AUX_SEARCH_BODY).await;
+    assert_eq!(status, 200);
+    assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (1, 1));
+    assert_eq!(
+        parsed(&side_seen.lock()[0]),
+        on_model(AUX_SEARCH_BODY, "search-model")
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn editable_digest_advances_revision_on_model_map_and_delegates() {
+    let f = Fixture::new(ClientId::Claude, &["http://127.0.0.1:9/v1".to_owned()]).await;
+    let id = f.gateway.view().providers[0].id.clone();
+    let r0 = f.gateway.view().revision;
+    f.edit(Edit::ModelMapProvider {
+        id: id.clone(),
+        mapping: [("claude-sonnet-4-5".to_owned(), "claude-mapped".to_owned())]
+            .into_iter()
+            .collect(),
+    });
+    let r1 = f.gateway.view().revision;
+    assert_ne!(r0, r1, "model_maps edit must advance gateway view revision");
+    searches(&f, 0, Some(("search-fixture", "low")));
+    let r2 = f.gateway.view().revision;
+    assert_ne!(r1, r2, "delegates edit must advance gateway view revision");
+}
+
+#[tokio::test]
+async fn manual_mode_delegated_request_does_not_switch_to_newly_selected_taker_after_upstream_attempt(
+) {
+    for manual_resend in [false, true] {
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let arrived_a = arrived.clone();
+        let proceed_a = proceed.clone();
+        let seen_a: Seen = Seen::default();
+        let seen_a_cap = seen_a.clone();
+        let side_a = server(move |request, _| {
+            let arrived_a = arrived_a.clone();
+            let proceed_a = proceed_a.clone();
+            let seen_a_cap = seen_a_cap.clone();
+            async move {
+                let body = request.into_body().collect().await.unwrap().to_bytes();
+                seen_a_cap.lock().push(body);
+                arrived_a.notify_one();
+                proceed_a.notified().await;
+                answered(
+                    500,
+                    r#"{"type":"error","error":{"type":"api_error","message":"manual taker a failed"}}"#
+                        .into(),
+                )
+            }
+        })
+        .await;
+        let (side_b, seen_b) = upstream(|n| answered(200, message(&format!("msg_b_{n}")))).await;
+        let (f, ids) = pair(ClientId::Claude, &side_a, &side_b).await;
+        f.edit(Edit::Select { id: ids[0].clone() });
+        takes(&f, 0, None, Some("aux-model-a"));
+        takes(&f, 1, None, Some("aux-model-b"));
+        f.start().await;
+
+        let gw = f.gateway.clone();
+        let call =
+            tokio::spawn(async move { send(&gw, "/v1/messages", &[AUXILIARY], ASKED).await });
+        tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+            .await
+            .unwrap();
+
+        // Switch manual selection to provider B after provider A has started the upstream attempt.
+        f.edit(Edit::Select { id: ids[1].clone() });
+        if manual_resend {
+            let req_id = f.gateway.view().pending_requests[0].request_id.clone();
+            assert_eq!(f.gateway.interrupt_wait(&req_id), "resent");
+        } else {
+            proceed.notify_waiters();
+        }
+
+        let (status, _) = call.await.unwrap();
+        assert_ne!(status, 200, "manual_resend={manual_resend}");
+        assert_eq!(seen_a.lock().len(), 1, "manual_resend={manual_resend}");
+        assert_eq!(
+            seen_b.lock().len(),
+            0,
+            "manual_resend={manual_resend}: provider B must receive 0 requests once manual attempt started on A"
+        );
+        proceed.notify_waiters();
+        f.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_delegated_request_does_not_restore_ordinary_queue_after_earlier_taker_settled_upstream(
+) {
+    for (endless, a_status, a_body) in [
+        (
+            false,
+            500,
+            r#"{"type":"error","error":{"type":"api_error","message":"taker a failed"}}"#,
+        ),
+        (
+            true,
+            404,
+            r#"{"type":"error","error":{"type":"model_not_found","message":"The model aux-a does not exist"}}"#,
+        ),
+    ] {
+        let (ordinary, ordinary_seen) =
+            upstream(|n| answered(200, message(&format!("msg_ord_{n}")))).await;
+        let (taker_a, taker_a_seen) = upstream(move |_| answered(a_status, a_body.into())).await;
+        let (taker_b, taker_b_seen) =
+            upstream(|n| answered(200, message(&format!("msg_b_{n}")))).await;
+
+        let (f, ids) = listed(ClientId::Claude, &[&ordinary, &taker_a, &taker_b]).await;
+        takes(&f, 1, None, Some("aux-a"));
+        takes(&f, 2, None, Some("aux-b"));
+        if endless {
+            let mut edit = saving(&f, 1, Default::default());
+            if let Edit::SaveProvider { endless_mode, .. } = &mut edit {
+                *endless_mode = Some(true);
+            }
+            f.edit(edit);
+        }
+        f.edit(Edit::ConcurrencyProvider {
+            id: ids[2].clone(),
+            max_concurrency: 1,
+        });
+        f.start().await;
+
+        let held_b = occupy(&f, &ids[2]).await;
+        let gw_req = f.gateway.clone();
+        let delegated =
+            tokio::spawn(async move { send(&gw_req, "/v1/messages", &[AUXILIARY], ASKED).await });
+        settled(|| !taker_a_seen.lock().is_empty() && f.gateway.view().waiting_requests > 0).await;
+
+        // Dequeue both takers while the delegated request is queued at B (`attempted == 0` on B).
+        f.edit(Edit::QueueProvider {
+            id: ids[1].clone(),
+            queued: false,
+        });
+        f.edit(Edit::QueueProvider {
+            id: ids[2].clone(),
+            queued: false,
+        });
+
+        let (status, _) = tokio::time::timeout(Duration::from_secs(5), delegated)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            status, 200,
+            "endless={endless}: delegated request must fail instead of falling back to ordinary"
+        );
+        assert_eq!(taker_a_seen.lock().len(), 1, "endless={endless}");
+        assert_eq!(taker_b_seen.lock().len(), 0, "endless={endless}");
+        assert_eq!(
+            ordinary_seen.lock().len(),
+            0,
+            "endless={endless}: ordinary provider must receive 0 requests after taker A already settled upstream"
+        );
+
+        drop(held_b);
+        f.stop().await;
+    }
 }

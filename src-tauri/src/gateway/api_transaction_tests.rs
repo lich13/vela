@@ -77,9 +77,15 @@ fn api_missing_base_only_inserts_into_the_active_table() {
         "model_provider='relay'\nmodel_providers.relay.requires_openai_auth=true\n",
     ] {
         let output = patch_base(input, "relay", "https://example.invalid/prefix/v1").unwrap();
-        let mut updated: toml::Table = output.parse().unwrap();
-        updated["model_providers"]["relay"].as_table_mut().unwrap().remove("base_url");
-        assert_eq!(updated, input.parse::<toml::Table>().unwrap());
+        let mut updated = crate::gateway::grok_config::toml_doc_json(&output).unwrap();
+        updated["model_providers"]["relay"]
+            .as_object_mut()
+            .unwrap()
+            .remove("base_url");
+        assert_eq!(
+            updated,
+            crate::gateway::grok_config::toml_doc_json(input).unwrap()
+        );
         assert!(output.contains("requires_openai_auth=true"));
     }
 }

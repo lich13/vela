@@ -929,7 +929,7 @@ async fn a_manual_choice_keeps_its_retry_with_its_queue_switch_turned_off() {
 }
 
 #[tokio::test]
-async fn a_request_following_a_response_keeps_its_retry_with_that_responses_provider() {
+async fn a_request_following_a_response_aborts_with_conflict_when_its_provider_leaves_the_queue() {
     let (first, first_hits) = answering(|n| match n {
         0 => limited(),
         _ => json(HTTP_RESPONSE),
@@ -946,7 +946,6 @@ async fn a_request_following_a_response_keeps_its_retry_with_that_responses_prov
     f.edit(Edit::Mode {
         mode: "auto".into(),
     });
-    // The response it continues was the first provider's.
     let id = f.gateway.view().providers[0].id.clone();
     f.gateway.remember("resp_fixture_previous", &id);
     let gateway = f.gateway.clone();
@@ -954,12 +953,73 @@ async fn a_request_following_a_response_keeps_its_retry_with_that_responses_prov
         let body = br#"{"model":"gpt-request-fixture","stream":false,
             "previous_response_id":"resp_fixture_previous",
             "input":[{"role":"user","content":"fixture"}]}"#;
-        response_bytes(request(&gateway, "/v1/responses", body).await).await
+        request(&gateway, "/v1/responses", body).await
     });
     waiting(&f, &first_hits, 1).await;
     dequeue(&f);
-    assert_eq!(pending.await.unwrap(), HTTP_RESPONSE);
-    assert_eq!(first_hits.load(Ordering::SeqCst), 2);
+    let mid_retry = pending.await.unwrap();
+    assert_eq!(mid_retry.status(), hyper::StatusCode::CONFLICT);
+    assert_eq!(first_hits.load(Ordering::SeqCst), 1);
     assert_eq!(second_hits.load(Ordering::SeqCst), 0);
+
+    // A new continuation arriving while the owner is out of the queue is
+    // rejected immediately before sending any upstream request.
+    let body = br#"{"model":"gpt-request-fixture","stream":false,
+        "previous_response_id":"resp_fixture_previous",
+        "input":[{"role":"user","content":"fixture-after"}]}"#;
+    let entry_rejected = request(&f.gateway, "/v1/responses", body).await;
+    assert_eq!(entry_rejected.status(), hyper::StatusCode::CONFLICT);
+    assert_eq!(first_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(second_hits.load(Ordering::SeqCst), 0);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_manual_choice_stops_retrying_deselected_provider_and_routes_queued_waiter_to_new() {
+    let (first, first_hits) = answering(|_| limited()).await;
+    let (second, second_hits) = answering(|_| sse(COMPLETE)).await;
+    let f = endless(
+        ClientId::Claude,
+        &[first.url("/v1"), second.url("/v1")],
+        true,
+        distant(),
+    )
+    .await;
+    let second_id = f.gateway.view().providers[1].id.clone();
+    let response = request(&f.gateway, "/v1/messages", STREAM_REQUEST).await;
+    waiting(&f, &first_hits, 1).await;
+    f.edit(Edit::Select { id: second_id });
+    let body = response_bytes(response).await;
+    assert!(String::from_utf8_lossy(&body).contains("event: error"));
+    assert_eq!(first_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(second_hits.load(Ordering::SeqCst), 0);
+
+    // Subsequent requests go strictly to the newly selected provider.
+    let next = request(&f.gateway, "/v1/messages", STREAM_REQUEST).await;
+    delivered_once(next).await;
+    assert_eq!(first_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(second_hits.load(Ordering::SeqCst), 1);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn unqueuing_last_endless_provider_preserves_upstream_rejection_status() {
+    let (only, hits) = answering(|_| limited()).await;
+    let f = endless(ClientId::Codex, &[only.url("/v1")], false, distant()).await;
+    f.edit(Edit::Mode {
+        mode: "auto".into(),
+    });
+    let pending = tokio::spawn({
+        let gateway = f.gateway.clone();
+        async move {
+            let body = br#"{"model":"gpt-request-fixture","stream":false,"input":[{"role":"user","content":"fixture"}]}"#;
+            request(&gateway, "/v1/responses", body).await
+        }
+    });
+    waiting(&f, &hits, 1).await;
+    dequeue(&f);
+    let response = pending.await.unwrap();
+    assert_eq!(response.status(), hyper::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
     f.stop().await;
 }

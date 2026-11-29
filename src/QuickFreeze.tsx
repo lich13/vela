@@ -4,6 +4,7 @@ import { command } from "./bridge";
 import type { GatewayFreeze } from "./bridge-contracts";
 import { subscriptions } from "./subscriptions";
 import { errorOf, type ClientId } from "./types";
+import "./styles/freeze-surface.css";
 
 const FREEZE_DURATION_MS = 1500;
 const THAW_DURATION_MS = 860;
