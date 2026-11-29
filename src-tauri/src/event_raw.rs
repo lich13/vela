@@ -357,6 +357,9 @@ impl StoreWriter {
             connection: None,
         }
     }
+    pub fn close(&mut self) {
+        self.connection = None;
+    }
     fn conn(&mut self, create: bool) -> Result<Option<&mut Connection>, Failure> {
         if !create && !self.path.exists() {
             self.connection = None;
@@ -630,6 +633,38 @@ pub fn stored(store: &Path) -> usize {
         .unwrap()
         .query_row("SELECT count(*) FROM errors", [], |row| row.get(0))
         .unwrap()
+}
+
+/// Whether the current process holds any open file descriptor for `path`.
+#[cfg(all(test, unix))]
+pub(crate) fn has_open_fd(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let mut target = std::mem::MaybeUninit::<libc::stat>::uninit();
+    assert_eq!(
+        unsafe { libc::stat(cpath.as_ptr(), target.as_mut_ptr()) },
+        0
+    );
+    let target = unsafe { target.assume_init() };
+    let fd_dir = if Path::new("/proc/self/fd").is_dir() {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    std::fs::read_dir(fd_dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::c_int>().ok())
+        .any(|fd| {
+            let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: `fstat` only inspects kernel descriptor metadata; concurrent close yields -1/EBADF.
+            if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
+                return false;
+            }
+            let st = unsafe { st.assume_init() };
+            (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+                && (st.st_dev, st.st_ino) == (target.st_dev, target.st_ino)
+        })
 }
 
 #[cfg(test)]
@@ -928,5 +963,67 @@ mod tests {
         );
         assert_eq!(read(&store, &good_id).unwrap().body, "good-body");
         assert!(read(&store, &corrupt_id).is_err());
+    }
+    #[test]
+    fn store_writer_reuses_connection_within_batch_and_close_releases_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("batch-writer.sqlite");
+        let moved = dir.path().join("batch-writer-moved.sqlite");
+        let mut writer = StoreWriter::new(store.clone());
+        assert!(writer.connection.is_none());
+
+        writer
+            .save(&Raw::bytes(b"first", vec![], None), "id-1")
+            .unwrap();
+        #[cfg(unix)]
+        assert!(has_open_fd(&store));
+        writer
+            .connection
+            .as_ref()
+            .unwrap()
+            .execute("CREATE TEMP TABLE batch_marker(v INTEGER)", [])
+            .unwrap();
+        writer
+            .save(&Raw::bytes(b"second", vec![], None), "id-2")
+            .unwrap();
+        writer
+            .retain(&HashSet::from(["id-1".to_owned(), "id-2".to_owned()]))
+            .unwrap();
+        let marker_exists: i64 = writer
+            .connection
+            .as_ref()
+            .unwrap()
+            .query_row("SELECT count(*) FROM temp.batch_marker", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(marker_exists, 0);
+
+        writer.close();
+        assert!(writer.connection.is_none());
+        #[cfg(unix)]
+        assert!(!has_open_fd(&store));
+        writer.close();
+
+        std::fs::rename(&store, &moved).unwrap();
+        std::fs::remove_file(&moved).unwrap();
+        writer
+            .save(&Raw::bytes(b"third", vec![], None), "id-3")
+            .unwrap();
+        assert!(store.is_file());
+        #[cfg(unix)]
+        assert!(has_open_fd(&store));
+        assert!(writer
+            .connection
+            .as_ref()
+            .unwrap()
+            .query_row("SELECT count(*) FROM temp.batch_marker", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .is_err());
+        writer.close();
+        #[cfg(unix)]
+        assert!(!has_open_fd(&store));
+        assert_eq!(read(&store, "id-3").unwrap().body, "third");
     }
 }

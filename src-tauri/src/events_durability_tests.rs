@@ -412,6 +412,196 @@ async fn duplicate_errors_merge_before_attachment_io_and_distinct_bodies_remain_
     );
 }
 
+#[cfg(unix)]
+use crate::event_raw::has_open_fd;
+
+fn assert_store_closed_and_remove(raw_path: &std::path::Path, moved_path: &std::path::Path) {
+    #[cfg(unix)]
+    assert!(
+        !has_open_fd(raw_path),
+        "raw store still has an open file descriptor: {}",
+        raw_path.display()
+    );
+    std::fs::rename(raw_path, moved_path).unwrap();
+    std::fs::remove_file(moved_path).unwrap();
+}
+
+#[tokio::test]
+async fn worker_closes_raw_store_after_startup_append_prune_and_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw_path = dir.path().join("diagnostic-errors.sqlite");
+    let moved_path = dir.path().join("diagnostic-errors-moved.sqlite");
+    let make = |model: &str, body: &[u8]| {
+        let mut record = Record::new(
+            Some(ClientId::Codex),
+            Some(PROVIDER),
+            Some(model),
+            Reason::ProtocolError,
+            Action::Returned,
+            Some(502),
+            Some(1),
+        );
+        record.details.raw = Some(Arc::new(crate::event_raw::Raw::bytes(body, vec![], None)));
+        record
+    };
+
+    let mut kept = make("fixture-startup-kept", b"fixture kept");
+    let kept_raw = kept.details.raw.take().unwrap();
+    kept_raw.save(&raw_path, &kept.id).unwrap();
+    crate::event_raw::Raw::bytes(b"fixture orphan", vec![], None)
+        .save(&raw_path, "startup-orphan")
+        .unwrap();
+    #[cfg(unix)]
+    {
+        let probe = std::fs::File::open(&raw_path).unwrap();
+        assert!(has_open_fd(&raw_path));
+        drop(probe);
+        assert!(!has_open_fd(&raw_path));
+    }
+    kept.details.raw_error = Some(kept_raw.reference(&kept.id));
+    std::fs::write(
+        dir.path().join("diagnostics.jsonl"),
+        format!("{}\n", serde_json::to_string(&kept).unwrap()),
+    )
+    .unwrap();
+    // Forces `adopt` to report an error right after startup retention completes.
+    let legacy_blocker = dir.path().join("diagnostic-errors");
+    std::fs::write(&legacy_blocker, b"not-a-directory").unwrap();
+
+    let service = Service::new(dir.path());
+    let mut changes = service.subscribe();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while service.journal.lock().error.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for startup retention"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    #[cfg(unix)]
+    assert!(!has_open_fd(&raw_path));
+    assert_eq!(crate::event_raw::stored(&raw_path), 1);
+    std::fs::remove_file(&legacy_blocker).unwrap();
+    service.journal.lock().error = None;
+
+    // 1. Startup retention closed `raw_writer`: renaming/unlinking and emitting recreates the store.
+    assert_store_closed_and_remove(&raw_path, &moved_path);
+    let after_startup = make("fixture-after-startup", b"fixture after startup");
+    let after_startup_id = after_startup.id.clone();
+    service.emit(after_startup);
+    assert!(changes.recv().await.unwrap().error.is_none());
+    #[cfg(unix)]
+    assert!(!has_open_fd(&raw_path));
+    assert!(raw_path.is_file());
+    assert_eq!(
+        service.raw(&after_startup_id).unwrap().unwrap().body,
+        "fixture after startup"
+    );
+
+    // 2. Multi-record `Append` batch closed `raw_writer` before publishing the first `Change`.
+    assert_store_closed_and_remove(&raw_path, &moved_path);
+    let batch_first = make("fixture-batch-1", b"fixture batch 1");
+    let batch_first_id = batch_first.id.clone();
+    let batch_second = make("fixture-batch-2", b"fixture batch 2");
+    let batch_second_id = batch_second.id.clone();
+    {
+        let _hold = service.journal.lock();
+        service.emit(batch_first);
+        service.emit(batch_second);
+    }
+    assert!(changes.recv().await.unwrap().error.is_none());
+    #[cfg(unix)]
+    assert!(!has_open_fd(&raw_path));
+    assert!(changes.recv().await.unwrap().error.is_none());
+    assert!(raw_path.is_file());
+    assert_eq!(
+        service.raw(&batch_first_id).unwrap().unwrap().body,
+        "fixture batch 1"
+    );
+    assert_eq!(
+        service.raw(&batch_second_id).unwrap().unwrap().body,
+        "fixture batch 2"
+    );
+
+    // 3. `Append` batch with eviction rewrite (`save` + batch `retain`) closed `raw_writer` before `Change`.
+    crate::event_raw::Raw::bytes(b"fixture rewrite orphan", vec![], None)
+        .save(&raw_path, "rewrite-orphan")
+        .unwrap();
+    {
+        let mut journal = service.journal.lock();
+        let expired = super::now() - super::RETENTION - super::EXPIRY_BATCH - 1;
+        let row = Arc::make_mut(&mut journal.records[0]);
+        row.first_at = expired;
+        row.last_at = expired;
+    }
+    let after_evict = make("fixture-after-evict", b"fixture after evict");
+    let after_evict_id = after_evict.id.clone();
+    service.emit(after_evict);
+    assert!(changes.recv().await.unwrap().error.is_none());
+    #[cfg(unix)]
+    assert!(!has_open_fd(&raw_path));
+    assert_eq!(crate::event_raw::stored(&raw_path), 3);
+    assert_eq!(
+        service.raw(&after_evict_id).unwrap().unwrap().body,
+        "fixture after evict"
+    );
+
+    // 4. `Job::Prune` fast path (`!needs_write && raw_dirty`) closed `raw_writer` before `Change`.
+    assert_store_closed_and_remove(&raw_path, &moved_path);
+    let seed_prune = make("fixture-seed-prune", b"fixture seed prune");
+    let seed_prune_id = seed_prune.id.clone();
+    service.emit(seed_prune);
+    assert!(changes.recv().await.unwrap().error.is_none());
+    #[cfg(unix)]
+    assert!(!has_open_fd(&raw_path));
+    crate::event_raw::Raw::bytes(b"fixture prune orphan", vec![], None)
+        .save(&raw_path, "prune-orphan")
+        .unwrap();
+    assert_eq!(crate::event_raw::stored(&raw_path), 2);
+    service.sender.send(super::Job::Prune).unwrap();
+    let pruned = changes.recv().await.unwrap();
+    #[cfg(unix)]
+    assert!(!has_open_fd(&raw_path));
+    assert!(pruned.record.is_none());
+    assert!(pruned.error.is_none());
+    assert_eq!(crate::event_raw::stored(&raw_path), 1);
+    assert_eq!(
+        service.raw(&seed_prune_id).unwrap().unwrap().body,
+        "fixture seed prune"
+    );
+    assert_store_closed_and_remove(&raw_path, &moved_path);
+    let after_prune = make("fixture-after-prune", b"fixture after prune");
+    let after_prune_id = after_prune.id.clone();
+    service.emit(after_prune);
+    assert!(changes.recv().await.unwrap().error.is_none());
+    #[cfg(unix)]
+    assert!(!has_open_fd(&raw_path));
+    assert!(raw_path.is_file());
+    assert_eq!(
+        service.raw(&after_prune_id).unwrap().unwrap().body,
+        "fixture after prune"
+    );
+
+    // 5. `Job::Clear` closed `raw_writer` before publishing `Change` / resolving `clear()`.
+    service.clear(None, None).await.unwrap();
+    #[cfg(unix)]
+    assert!(!has_open_fd(&raw_path));
+    assert!(changes.recv().await.unwrap().record.is_none());
+    assert_eq!(crate::event_raw::stored(&raw_path), 0);
+    assert_store_closed_and_remove(&raw_path, &moved_path);
+    let after_clear = make("fixture-after-clear", b"fixture after clear");
+    let after_clear_id = after_clear.id.clone();
+    service.emit(after_clear);
+    assert!(changes.recv().await.unwrap().error.is_none());
+    #[cfg(unix)]
+    assert!(!has_open_fd(&raw_path));
+    assert!(raw_path.is_file());
+    assert_eq!(
+        service.raw(&after_clear_id).unwrap().unwrap().body,
+        "fixture after clear"
+    );
+}
+
 #[test]
 fn source_import_during_snapshot_write_remains_pending_until_next_write() {
     let dir = tempfile::tempdir().unwrap();

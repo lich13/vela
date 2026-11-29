@@ -1544,6 +1544,7 @@ impl Service {
                     } else {
                         Ok(())
                     };
+                    raw_writer.close();
                     j.lock().finish_write(written, pruned);
                 }
             }
@@ -1570,6 +1571,7 @@ impl Service {
                                 raw_dirty = false;
                             }
                         }
+                        raw_writer.close();
                         let _ = events_copy.send(Change {
                             record: None,
                             error: current.error.clone(),
@@ -1623,6 +1625,7 @@ impl Service {
                     } else {
                         Ok(())
                     };
+                    raw_writer.close();
                     let error = {
                         let mut current = j.lock();
                         if result.is_ok() {
@@ -1813,6 +1816,7 @@ impl Service {
                 } else {
                     Ok(())
                 };
+                raw_writer.close();
                 let error = {
                     let mut journal = j.lock();
                     journal.finish_write(result, raw_pruned);
