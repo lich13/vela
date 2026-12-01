@@ -506,9 +506,14 @@ export function Rules({
   /** Further lists of the same table: [key, label, hint?]. */
   lists?: [string, string, string?][];
 }) {
-  const [tool, setTool] = useState(() => toolName(tools[0])),
+  const [tool, setTool] = useState(() => (tools[0] ? toolName(tools[0]) : "")),
     [target, setTarget] = useState(""),
     [action, setAction] = useState("allow");
+  const activeTool = tools.some((t) => toolName(t) === tool)
+    ? tool
+    : tools[0]
+      ? toolName(tools[0])
+      : "";
   return (
     <>
       <section className="settings-list-group">
@@ -525,10 +530,11 @@ export function Rules({
           onSubmit={(e) => {
             e.preventDefault();
             const trimmed = target.trim();
-            if (!bare && !trimmed) return;
+            if (!activeTool || (!bare && !trimmed)) return;
             const p = [...path, action];
             const old = editing.get(p);
-            const rule = trimmed || !bare ? `${tool}(${trimmed})` : tool;
+            const rule =
+              trimmed || !bare ? `${activeTool}(${trimmed})` : activeTool;
             if (!Array.isArray(old) || !old.includes(rule))
               append(editing, p, rule);
             setTarget("");
@@ -536,7 +542,7 @@ export function Rules({
         >
           <select
             aria-label="规则工具"
-            value={tool}
+            value={activeTool}
             onChange={(e) => setTool(e.target.value)}
           >
             {tools.map((t) => {
@@ -725,11 +731,13 @@ function JsonNode({
   value,
   editing,
   describe,
+  fieldFor,
 }: {
   path: Path;
   value: Json;
   editing: Editing;
   describe?: PathDescriber;
+  fieldFor?: (path: Path) => Field | undefined;
 }) {
   const label = String(path.at(-1) ?? "配置");
   const desc = describe?.(path);
@@ -769,6 +777,7 @@ function JsonNode({
               value={v}
               editing={editing}
               describe={describe}
+              fieldFor={fieldFor}
             />
           ))}
           <AddField path={path} value={value} editing={editing} />
@@ -791,6 +800,7 @@ function JsonNode({
             path={path}
             editing={editing}
             label={path.join(".")}
+            field={fieldFor?.(path)}
           />
         )}
         <button
@@ -811,17 +821,25 @@ export function JsonRoot({
   editing,
   hidden,
   describe,
+  fieldFor,
 }: {
   value: Json;
   editing: Editing;
   /** Top-level keys that are left to the source editor. */
   hidden?: string[];
   describe?: PathDescriber;
+  fieldFor?: (path: Path) => Field | undefined;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   if (!value || typeof value !== "object" || Array.isArray(value))
     return (
-      <JsonNode path={[]} value={value} editing={editing} describe={describe} />
+      <JsonNode
+        path={[]}
+        value={value}
+        editing={editing}
+        describe={describe}
+        fieldFor={fieldFor}
+      />
     );
   const entries = Object.entries(value).filter(
     ([key]) => !hidden?.includes(key),
@@ -848,6 +866,7 @@ export function JsonRoot({
           value={value[shown]}
           editing={editing}
           describe={describe}
+          fieldFor={fieldFor}
         />
       ) : (
         <>
@@ -860,6 +879,7 @@ export function JsonRoot({
                   value={v}
                   editing={editing}
                   describe={describe}
+                  fieldFor={fieldFor}
                 />
               ),
           )}
@@ -919,7 +939,9 @@ function Environment({ editing }: { editing: Editing }) {
                   {key}
                   {desc && <small>{desc}</small>}
                 </label>
-                {field?.kind === "select" ? (
+                {v !== null && typeof v === "object" ? (
+                  sourceOnly
+                ) : field?.kind === "select" ? (
                   <select
                     aria-label={key}
                     value={String(v)}
@@ -1027,6 +1049,19 @@ export function jsonEditing(
     },
   };
 }
+const claudePresenceFields = new Map<string, Field>(
+  Object.values(fields)
+    .flat()
+    .filter(
+      (f) => f.presence && f.path[0] === "env" && typeof f.path[1] === "string",
+    )
+    .map((f) => [f.path[1] as string, f]),
+);
+const claudeTreeField = (path: Path): Field | undefined =>
+  path.length === 2 && path[0] === "env" && typeof path[1] === "string"
+    ? claudePresenceFields.get(path[1])
+    : undefined;
+
 export default function ClaudeSettings({
   text,
   onChange,
@@ -1139,6 +1174,7 @@ export default function ClaudeSettings({
             value={value}
             editing={editing}
             describe={describeClaudePath}
+            fieldFor={claudeTreeField}
           />
         )}
       </div>

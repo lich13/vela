@@ -251,6 +251,9 @@ const claudeStaticDescribe = describeFromFields(claudeFields, {
   modelOverrides: "模型别名或 ID 的自定义重定向映射",
   fallbackModel: "主模型不可用或超载时自动回退的备用模型",
   apiKeyHelper: "动态输出 API 密钥的外部脚本命令",
+  apiKey: "顶层 API 密钥（旧版或直连凭据字段，已遮蔽）",
+  apiBaseUrl: "顶层 API 基地址覆盖",
+  baseUrl: "顶层自定义接口基地址",
   autoCompactEnabled: "上下文接近上限时自动触发会话压缩",
   autoCompactWindow: "自动压缩目标保留的上下文窗口大小",
   idleCompaction: "会话空闲一段时间后自动压缩上下文以节省缓存与费用",
@@ -468,6 +471,11 @@ export function describeCodexPath(path: Path): string | undefined {
 }
 
 const grokStaticDescribe = describeFromFields(grokFields, {
+  auth: "全局官方登录与 API 认证偏好设置",
+  "auth.preferred_method": "全局默认认证方式偏好（api_key 或 oidc）",
+  endpoints: "全局上游接口基地址配置",
+  "endpoints.models_base_url": "全局模型请求的默认上游基地址",
+  "endpoints.xai_api_base_url": "xAI API 认证模式下的全局默认基地址",
   cli: "CLI 启动器、更新通道与会话选择器设置",
   "cli.installer": "安装来源标识（供自动更新识别安装方式）",
   "cli.show_tips": "启动与等待期间显示使用技巧提示",
@@ -476,9 +484,11 @@ const grokStaticDescribe = describeFromFields(grokFields, {
   "cli.use_leader": "启用快捷键前导键（Leader Key）组合",
   "cli.channel": "客户端更新订阅通道（如 stable、beta）",
   model: "自定义独立 API 模型连接定义表（vela/ 前缀表由 Vela 网关管理）",
+  model_providers: "自定义模型供应商定义表（可被 [model.<名称>] 的 model_provider 引用）",
   models: "各场景默认模型与推理强度选择",
   "models.default": "主对话默认使用的模型名称",
   "models.default_reasoning_effort": "默认模型使用的推理思考强度",
+  "models.extra_headers": "全局附加给所有模型请求的自定义 HTTP 头（凭据请在原文编辑）",
   "models.web_search": "网页搜索任务专用模型",
   "models.session_summary": "生成会话标题与摘要的专用模型",
   "models.image_description": "图片理解与描述任务专用模型",
@@ -575,13 +585,22 @@ const grokStaticDescribe = describeFromFields(grokFields, {
 });
 
 const grokModelFields: Record<string, string> = {
-  api_backend: "上游接口协议类型（如 openai、anthropic、xai）",
+  api_backend: "上游接口协议类型（responses、messages 或 chat_completions）",
   model: "发往上游的实际模型 ID",
   name: "在模型选择器中展示的名称",
   context_window: "该模型的上下文窗口大小（Token）",
   base_url: "上游 API 基地址",
+  api_base_url: "API Key 认证模式下优先使用的上游基地址",
+  model_provider: "引用的 [model_providers.<名称>] 供应商配置名称",
   api_key: "访问该模型的 API 密钥（凭据请在原文编辑）",
+  env_key: "读取 API 密钥的环境变量名或候选列表（凭据请在原文编辑）",
   extra_headers: "请求该模型时附加的额外 HTTP 头（凭据请在原文编辑）",
+  env_http_headers: "从环境变量读取值并附加的 HTTP 头映射（凭据请在原文编辑）",
+  query_params: "附加到上游请求地址末尾的固定查询参数键值表",
+  auth_provider: "外部认证提供方名称（请在原生客户端管理）",
+  auth_provider_command: "获取外部认证凭据的命令（请在原生客户端管理）",
+  mtls_cert_dir: "双向 TLS（mTLS）客户端证书目录",
+  auth: "该模型或供应商专属的外部认证配置",
   reasoning_efforts: "该模型支持的推理强度档位列表",
 };
 
@@ -604,8 +623,11 @@ export function describeGrokPath(path: Path): string | undefined {
   if (!path.length) return undefined;
   const exact = grokStaticDescribe(path);
   if (exact) return exact;
-  if (path[0] === "model") {
-    if (path.length === 2) return "独立 API 模型连接定义";
+  if (path[0] === "model" || path[0] === "model_providers") {
+    if (path.length === 2)
+      return path[0] === "model"
+        ? "独立 API 模型连接定义"
+        : "自定义模型供应商连接定义";
     if (path.length === 3 && typeof path[2] === "string")
       return grokModelFields[path[2]];
   }

@@ -259,9 +259,11 @@ mod tests {
             "{\"sandbox\":{\"enabled\":0}}",
             "{\"promptCacheTtl\":5}",
             "{\"promptCacheTtl\":true}",
+            "{\"promptCacheTtl\":null}",
             "{\"promptCacheTtl\":{}}",
             "{\"subagentPromptCacheTtl\":300}",
             "{\"subagentPromptCacheTtl\":false}",
+            "{\"subagentPromptCacheTtl\":null}",
             "{\"subagentPromptCacheTtl\":[]}",
         ] {
             assert!(validate(ClientId::Claude, text).is_err(), "{text}");

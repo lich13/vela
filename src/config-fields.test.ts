@@ -161,9 +161,20 @@ it("Codex 与 Grok TOML 路径释义覆盖静态表、具名子表与含点号�
   expect(describeGrokPath(["features", "two_pass_compaction"])).toContain(
     "两阶段上下文压缩",
   );
-  expect(describeGrokPath(["model", "vela/grok-code", "api_backend"])).toContain(
-    "接口协议",
-  );
+  expect(describeGrokPath(["auth", "preferred_method"])).toContain("oidc");
+  expect(describeGrokPath(["endpoints", "models_base_url"])).toContain("基地址");
+  expect(describeGrokPath(["models", "extra_headers"])).toContain("HTTP 头");
+  const backendDesc = describeGrokPath(["model", "vela/grok-code", "api_backend"]);
+  expect(backendDesc).toContain("responses");
+  expect(backendDesc).toContain("messages");
+  expect(backendDesc).toContain("chat_completions");
+  expect(backendDesc).not.toContain("openai");
+  expect(
+    describeGrokPath(["model", "vela/grok-code", "env_key"]),
+  ).toContain("环境变量");
+  expect(
+    describeGrokPath(["model_providers", "relay", "api_base_url"]),
+  ).toContain("基地址");
   expect(describeGrokPath(["compat", "claude", "hooks"])).toContain(
     "Claude Code",
   );

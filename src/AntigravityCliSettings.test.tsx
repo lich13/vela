@@ -155,4 +155,21 @@ describe("Antigravity CLI 配置表单", () => {
     fireEvent.click(screen.getByRole("button", { name: "statusLine" }));
     expect(screen.getByText(/自定义状态栏上方预留的空白行数/)).toBeInTheDocument();
   });
+
+  it("所有精选表单分组的全部 32 个字段均渲染非空中文释义", () => {
+    const { container } = render(<Form initial={"{}\n"} />);
+    let totalRows = 0;
+    for (const group of ["外观与交互", "执行与安全", "模型", "状态栏与标题"]) {
+      tab(group);
+      const rows = Array.from(container.querySelectorAll(".setting-row"));
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) {
+        const hint =
+          row.querySelector("label > small")?.textContent?.trim() ?? "";
+        expect(hint).toMatch(/[\u4e00-\u9fff]/);
+      }
+      totalRows += rows.length;
+    }
+    expect(totalRows).toBe(32);
+  });
 });

@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import ClaudeSettings from "./ClaudeSettings";
+import ClaudeSettings, { Rules, jsonEditing } from "./ClaudeSettings";
+import { describeClaudePath } from "./config-descriptions";
 
 let draft = "";
 function Host({ initial }: { initial: string }) {
@@ -280,4 +281,82 @@ it("高级 JSON 树渲染 attribution.sessionUrl 与多层 hooks 中文释义并
   expect(
     JSON.parse(draft).hooks.PostToolBatch[0].hooks[0].async,
   ).toBe(false);
+});
+
+it("高级 JSON 树 env 中的非空生效开关与表单、环境变量页保持一致，关闭即删键", async () => {
+  const user = await open(
+    {
+      env: {
+        DISABLE_TELEMETRY: "0",
+        DISABLE_ERROR_REPORTING: "false",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        DISABLE_AUTOUPDATER: "1",
+      },
+    },
+    "高级",
+  );
+  await user.click(screen.getByRole("button", { name: "env" }));
+  const telemetry = screen.getByRole("switch", {
+    name: "env.DISABLE_TELEMETRY",
+  });
+  const errReport = screen.getByRole("switch", {
+    name: "env.DISABLE_ERROR_REPORTING",
+  });
+  const traffic = screen.getByRole("switch", {
+    name: "env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+  });
+  const updater = screen.getByRole("switch", {
+    name: "env.DISABLE_AUTOUPDATER",
+  });
+  expect(telemetry).toBeChecked();
+  expect(errReport).toBeChecked();
+  expect(traffic).toBeChecked();
+  expect(updater).toBeChecked();
+
+  await user.click(telemetry);
+  await user.click(errReport);
+  await user.click(traffic);
+  await user.click(updater);
+  expect(env()).toEqual({ DISABLE_AUTOUPDATER: "0" });
+});
+
+it("环境变量页遇到对象值时显示在原文中编辑，catalog 根连接键具备中文释义", async () => {
+  await open(
+    {
+      env: {
+        DISABLE_TELEMETRY: { unexpected: true },
+        CUSTOM_OBJ: { a: 1 },
+      },
+    },
+    "环境变量",
+  );
+  expect(screen.getAllByText("在原文中编辑")).toHaveLength(2);
+  expect(screen.queryByDisplayValue("[object Object]")).toBeNull();
+  expect(describeClaudePath(["apiKey"])).toContain("API 密钥");
+  expect(describeClaudePath(["apiBaseUrl"])).toContain("基地址");
+  expect(describeClaudePath(["baseUrl"])).toContain("基地址");
+});
+
+it("Rules 在 tools 变化后自动回退到当前首项，不提交过时工具名", async () => {
+  const user = userEvent.setup();
+  let json = "{}";
+  function DynamicRules({ tools }: { tools: [string, string][] }) {
+    const [text, setText] = useState(json);
+    json = text;
+    return (
+      <Rules
+        editing={jsonEditing(text, setText, () => {})}
+        path={["permissions"]}
+        tools={tools}
+        bare
+      />
+    );
+  }
+  const { rerender } = render(
+    <DynamicRules tools={[["Bash", "Bash · 终端命令"]]} />,
+  );
+  rerender(<DynamicRules tools={[["Read", "Read · 读取文件"]]} />);
+  expect(screen.getByRole("combobox", { name: "规则工具" })).toHaveValue("Read");
+  await user.click(screen.getByRole("button", { name: "添加" }));
+  expect(JSON.parse(json).permissions.allow).toEqual(["Read"]);
 });

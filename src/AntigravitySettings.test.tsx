@@ -122,3 +122,20 @@ it("插件概览显示中文类型名，高级树渲染已知路径中文释义"
   await user.click(screen.getByRole("button", { name: "plugins" }));
   expect(screen.getByText("是否启用该插件")).toBeInTheDocument();
 });
+
+it("所有精选表单分组的每个字段均渲染非空中文释义", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<Host initial={{ userSettings: {} }} />);
+  let totalRows = 0;
+  for (const group of ["外观与交互", "执行与安全", "远程与插件"]) {
+    await user.click(screen.getByRole("button", { name: group }));
+    const rows = Array.from(container.querySelectorAll(".setting-row"));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      const hint = row.querySelector("label > small")?.textContent?.trim() ?? "";
+      expect(hint).toMatch(/[\u4e00-\u9fff]/);
+    }
+    totalRows += rows.length;
+  }
+  expect(totalRows).toBe(10);
+});
