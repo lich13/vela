@@ -338,3 +338,230 @@ it("masks secrets across multi-root and syntax-error JSON documents and blocks c
   expect(copied.text).not.toContain("unclosed-object-secret");
   expect(copied.text).toContain('"ANTHROPIC_CUSTOM_HEADERS": "••••••••"');
 });
+
+it("masks secrets across missing values, raw multiline strings, single-quoted/digit/keyword values, and double colons", async () => {
+  const adversarial = [
+    "{",
+    '  "ANTHROPIC_AUTH_TOKEN":',
+    '  "ANTHROPIC_API_KEY": "secret-after-missing-value",',
+    "  'ANTHROPIC_CUSTOM_HEADERS': 'X-Org: single-quoted-colon, X-B: single-quoted-comma',",
+    '  "ANTHROPIC_AUTH_TOKEN": 12345abc-digit-prefixed-secret,',
+    '  "apiKey": true:keyword-prefixed-secret,',
+    '  "password":: "double-colon-secret",',
+    '  "token": raw_secret "model": "opus-visible",',
+    '  "note": "plain line 1',
+    'plain line 2", "ANTHROPIC_AUTH_TOKEN": "secret-after-nonsecret-multiline",',
+    '  "ANTHROPIC_CUSTOM_HEADERS": "X-A: raw-multi-line-1',
+    'X-B: raw-multi-line-2", "ANTHROPIC_API_KEY": "secret-after-secret-multiline",',
+    '  "ANTHROPIC_AUTH_TOKEN": "forgotten-quote-secret',
+    '  "keep": "visible-after-forgotten-quote",',
+    '  "ANTHROPIC_CUSTOM_HEADERS": "X-C: unterminated-line-1',
+    "X-D: unterminated-line-2",
+    "}",
+  ].join("\n");
+
+  const { container } = render(
+    <CodeMirrorSurface
+      mode="json"
+      ariaLabel="边界畸形 JSON 遮蔽测试"
+      value={adversarial}
+      theme="dark"
+      maskSecrets={true}
+      onSave={() => {}}
+      validateText={async () => {}}
+      onChange={() => {}}
+    />,
+  );
+  const view = EditorView.findFromDOM(
+    screen.getByLabelText("边界畸形 JSON 遮蔽测试"),
+  )!;
+
+  for (const leaked of [
+    "secret-after-missing-value",
+    "single-quoted-colon",
+    "single-quoted-comma",
+    "12345abc-digit-prefixed-secret",
+    "digit-prefixed-secret",
+    "keyword-prefixed-secret",
+    "double-colon-secret",
+    "raw_secret",
+    "secret-after-nonsecret-multiline",
+    "raw-multi-line-1",
+    "raw-multi-line-2",
+    "secret-after-secret-multiline",
+    "forgotten-quote-secret",
+    "unterminated-line-1",
+    "unterminated-line-2",
+  ]) {
+    expect(container.textContent, leaked).not.toContain(leaked);
+  }
+  expect(container.textContent).toContain("opus-visible");
+  expect(container.textContent).toContain("visible-after-forgotten-quote");
+
+  await act(async () => {
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+  });
+  const copied = fireClipboard(view, "copy");
+  expect(copied.prevented).toBe(true);
+  for (const leaked of [
+    "secret-after-missing-value",
+    "single-quoted-colon",
+    "single-quoted-comma",
+    "digit-prefixed-secret",
+    "keyword-prefixed-secret",
+    "double-colon-secret",
+    "raw_secret",
+    "secret-after-nonsecret-multiline",
+    "raw-multi-line-1",
+    "raw-multi-line-2",
+    "secret-after-secret-multiline",
+    "forgotten-quote-secret",
+    "unterminated-line-1",
+    "unterminated-line-2",
+  ]) {
+    expect(copied.text, leaked).not.toContain(leaked);
+  }
+  expect(copied.text).toContain('"model": "opus-visible"');
+  expect(copied.text).toContain('"keep": "visible-after-forgotten-quote"');
+});
+
+it("handles empty-selection copy/cut across multi-line secret containers, multi-range dragstart, and mask toggling", async () => {
+  const multiLineDoc = [
+    "{",
+    '  "credentials": {',
+    '    "user": "alice-secret",',
+    '    "note": "inner-secret-payload"',
+    "  },",
+    '  "model": "claude-opus-4-6"',
+    "}",
+  ].join("\n");
+
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: multiLineDoc,
+      extensions: [EditorState.allowMultipleSelections.of(true), maskedJson],
+    }),
+    parent: host,
+  });
+  try {
+    // Empty cursor on the opening line of a multi-line secret object copies the full visual line.
+    const openLine = view.state.doc.line(2);
+    const closeLine = view.state.doc.line(5);
+    view.dispatch({ selection: { anchor: openLine.from } });
+    const openCopy = fireClipboard(view, "copy");
+    expect(openCopy.prevented).toBe(true);
+    expect(openCopy.text).toBe('  "credentials": "••••••••",');
+    expect(openCopy.text).not.toContain("alice-secret");
+    expect(openCopy.text).not.toContain("inner-secret-payload");
+
+    // Empty cursor on the closing line produces the exact same redacted visual line.
+    view.dispatch({ selection: { anchor: closeLine.to } });
+    const closeCopy = fireClipboard(view, "copy");
+    expect(closeCopy.prevented).toBe(true);
+    expect(closeCopy.text).toBe('  "credentials": "••••••••",');
+
+    // Two empty cursors on opening and closing lines deduplicate cleanly and remove the whole container on cut.
+    view.dispatch({
+      selection: EditorSelection.create([
+        EditorSelection.cursor(openLine.from),
+        EditorSelection.cursor(closeLine.to),
+      ]),
+    });
+    const containerCut = fireClipboard(view, "cut");
+    expect(containerCut.prevented).toBe(true);
+    expect(containerCut.text).toBe('  "credentials": "••••••••",');
+    expect(view.state.doc.toString()).toBe(
+      ['{', '  "model": "claude-opus-4-6"', '}'].join("\n"),
+    );
+    expect(view.state.doc.toString()).not.toContain("alice-secret");
+    expect(view.state.doc.toString()).not.toContain("inner-secret-payload");
+
+    // Multi-range dragstart is blocked even when selection.main is non-secret.
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: multiLineDoc },
+    });
+    const modelLine = view.state.doc.line(6);
+    const credLine = view.state.doc.line(2);
+    view.dispatch({
+      selection: EditorSelection.create(
+        [
+          EditorSelection.range(credLine.from, view.state.doc.line(5).to),
+          EditorSelection.range(modelLine.from, modelLine.to),
+        ],
+        1,
+      ),
+    });
+    const drag = new Event("dragstart", { bubbles: true, cancelable: true });
+    view.contentDOM.dispatchEvent(drag);
+    expect(drag.defaultPrevented).toBe(true);
+  } finally {
+    view.destroy();
+    host.remove();
+  }
+
+  // Toggling maskSecrets off allows plaintext copy; toggling back on restores redaction.
+  const secretDoc = '{\n  "ANTHROPIC_AUTH_TOKEN": "toggle-secret-token"\n}';
+  const { rerender } = render(
+    <CodeMirrorSurface
+      mode="json"
+      ariaLabel="切换遮蔽剪贴板测试"
+      value={secretDoc}
+      theme="dark"
+      maskSecrets={true}
+      onSave={() => {}}
+      validateText={async () => {}}
+      onChange={() => {}}
+    />,
+  );
+  const toggleView = EditorView.findFromDOM(
+    screen.getByLabelText("切换遮蔽剪贴板测试"),
+  )!;
+  await act(async () => {
+    toggleView.dispatch({
+      selection: { anchor: 0, head: toggleView.state.doc.length },
+    });
+  });
+  expect(fireClipboard(toggleView, "copy").text).toContain('"••••••••"');
+
+  await act(async () => {
+    rerender(
+      <CodeMirrorSurface
+        mode="json"
+        ariaLabel="切换遮蔽剪贴板测试"
+        value={secretDoc}
+        theme="dark"
+        maskSecrets={false}
+        onSave={() => {}}
+        validateText={async () => {}}
+        onChange={() => {}}
+      />,
+    );
+  });
+  expect(toggleView.contentDOM.textContent).toContain("toggle-secret-token");
+  expect(toggleView.contentDOM.querySelector(".masked-secret")).toBeNull();
+  const unmaskedCopy = fireClipboard(toggleView, "copy");
+  expect(unmaskedCopy.prevented).toBe(false);
+  expect(unmaskedCopy.text).toBe(null);
+
+  await act(async () => {
+    rerender(
+      <CodeMirrorSurface
+        mode="json"
+        ariaLabel="切换遮蔽剪贴板测试"
+        value={secretDoc}
+        theme="dark"
+        maskSecrets={true}
+        onSave={() => {}}
+        validateText={async () => {}}
+        onChange={() => {}}
+      />,
+    );
+  });
+  expect(toggleView.contentDOM.textContent).not.toContain("toggle-secret-token");
+  const remaskedCopy = fireClipboard(toggleView, "copy");
+  expect(remaskedCopy.prevented).toBe(true);
+  expect(remaskedCopy.text).toContain('"••••••••"');
+  expect(remaskedCopy.text).not.toContain("toggle-secret-token");
+});

@@ -28,12 +28,13 @@ import {
   WidgetType,
   type DecorationSet,
 } from "@codemirror/view";
-import { createScanner, SyntaxKind } from "jsonc-parser";
+import { createScanner, ScanError, SyntaxKind } from "jsonc-parser";
 import { sensitive } from "./claude-settings";
 import { errorOf } from "./types";
 
 const externalChange = Annotation.define<boolean>();
 const MASK_TEXT = '"••••••••"';
+const MULTILINE_STOP_RE = /^\s*(?:"(?:\\.|[^"\\])*"\s*:|[}\]]|\/\/|\/\*)/;
 
 type SecretRange = { from: number; to: number };
 type JsonToken = {
@@ -42,6 +43,7 @@ type JsonToken = {
   end: number;
   line: number;
   value: string;
+  unterminated: boolean;
 };
 type MaskedState = {
   ranges: SecretRange[];
@@ -58,23 +60,124 @@ class Secret extends WidgetType {
   }
 }
 
+function findRawMultilineStringEnd(text: string, from: number): number | null {
+  let pos = from;
+  while (pos < text.length) {
+    if (text[pos] === "\r" && text[pos + 1] === "\n") pos += 2;
+    else if (text[pos] === "\r" || text[pos] === "\n") pos += 1;
+    else return null;
+
+    let lineEnd = pos;
+    while (
+      lineEnd < text.length &&
+      text[lineEnd] !== "\n" &&
+      text[lineEnd] !== "\r"
+    ) {
+      lineEnd++;
+    }
+    const lineText = text.slice(pos, lineEnd);
+    if (MULTILINE_STOP_RE.test(lineText)) return null;
+
+    for (let j = pos; j < lineEnd; j++) {
+      if (text[j] === "\\") {
+        j++;
+        continue;
+      }
+      if (text[j] === '"') return j + 1;
+    }
+    pos = lineEnd;
+  }
+  return null;
+}
+
+function findRawMultilineContinuationEnd(text: string, from: number): number {
+  let pos = from;
+  let lastEnd = from;
+  while (pos < text.length) {
+    if (text[pos] === "\r" && text[pos + 1] === "\n") pos += 2;
+    else if (text[pos] === "\r" || text[pos] === "\n") pos += 1;
+    else break;
+
+    let lineEnd = pos;
+    while (
+      lineEnd < text.length &&
+      text[lineEnd] !== "\n" &&
+      text[lineEnd] !== "\r"
+    ) {
+      lineEnd++;
+    }
+    const lineText = text.slice(pos, lineEnd);
+    if (MULTILINE_STOP_RE.test(lineText)) break;
+    if (lineText.trim().length > 0) lastEnd = lineEnd;
+    pos = lineEnd;
+  }
+  return lastEnd;
+}
+
+function findSingleQuotedEnd(text: string, start: number): number | null {
+  for (let pos = start + 1; pos < text.length; pos++) {
+    const ch = text[pos];
+    if (ch === "\n" || ch === "\r") return null;
+    if (ch === "\\") {
+      pos++;
+      continue;
+    }
+    if (ch === "'") return pos + 1;
+  }
+  return null;
+}
+
 function scanJsonTokens(text: string): JsonToken[] {
   const scanner = createScanner(text, true);
   const tokens: JsonToken[] = [];
+  let line = 0;
+  let linePos = 0;
+  const lineAt = (offset: number) => {
+    while (linePos < offset) {
+      const ch = text.charCodeAt(linePos);
+      if (ch === 13) {
+        line++;
+        linePos += text.charCodeAt(linePos + 1) === 10 ? 2 : 1;
+      } else if (ch === 10) {
+        line++;
+        linePos++;
+      } else {
+        linePos++;
+      }
+    }
+    return line;
+  };
   for (;;) {
     const kind = scanner.scan();
     if (kind === SyntaxKind.EOF) break;
     const offset = scanner.getTokenOffset();
-    const length = scanner.getTokenLength();
+    let end = offset + scanner.getTokenLength();
+    const tokenLine = lineAt(offset);
+    let unterminated = false;
+    let value =
+      kind === SyntaxKind.StringLiteral || kind === SyntaxKind.Unknown
+        ? scanner.getTokenValue()
+        : "";
+    if (
+      kind === SyntaxKind.StringLiteral &&
+      scanner.getTokenError() === ScanError.UnexpectedEndOfString
+    ) {
+      const closedEnd = findRawMultilineStringEnd(text, end);
+      if (closedEnd !== null) {
+        end = closedEnd;
+        value = text.slice(offset + 1, end - 1);
+        scanner.setPosition(closedEnd);
+      } else {
+        unterminated = true;
+      }
+    }
     tokens.push({
       kind,
       offset,
-      end: offset + length,
-      line: scanner.getTokenStartLine(),
-      value:
-        kind === SyntaxKind.StringLiteral || kind === SyntaxKind.Unknown
-          ? scanner.getTokenValue()
-          : "",
+      end,
+      line: tokenLine,
+      value,
+      unterminated,
     });
   }
   return tokens;
@@ -96,15 +199,29 @@ function scanSecretRanges(text: string): SecretRange[] {
         tok.kind === SyntaxKind.Unknown) &&
       tokens[i + 1]?.kind === SyntaxKind.ColonToken
     ) {
+      const colonLine = tokens[i + 1].line;
+      const keyName =
+        tok.kind === SyntaxKind.Unknown
+          ? tok.value.replace(/^['"]+|['"]+$/g, "")
+          : tok.value;
       i += 2;
-      if (!sensitive([tok.value])) continue;
+      while (tokens[i]?.kind === SyntaxKind.ColonToken) i++;
+      if (!sensitive([keyName])) continue;
       const val = tokens[i];
       if (
         !val ||
         val.kind === SyntaxKind.CommaToken ||
         val.kind === SyntaxKind.CloseBraceToken ||
-        val.kind === SyntaxKind.CloseBracketToken ||
-        val.kind === SyntaxKind.ColonToken
+        val.kind === SyntaxKind.CloseBracketToken
+      ) {
+        continue;
+      }
+      // Missing value before the next property key (e.g. `"KEY_A":\n"KEY_B": "secret"`):
+      // do not consume the next key as a value, or its own secret value will stay unmasked.
+      if (
+        (val.kind === SyntaxKind.StringLiteral ||
+          (val.kind === SyntaxKind.Unknown && val.line !== colonLine)) &&
+        tokens[i + 1]?.kind === SyntaxKind.ColonToken
       ) {
         continue;
       }
@@ -147,33 +264,57 @@ function scanSecretRanges(text: string): SecretRange[] {
         if (end > start) ranges.push({ from: start, to: end });
         continue;
       }
-      if (val.kind === SyntaxKind.Unknown) {
-        const start = val.offset;
+      if (val.kind === SyntaxKind.StringLiteral) {
         let end = val.end;
-        const line = val.line;
         i++;
-        while (i < tokens.length) {
-          const cur = tokens[i];
-          if (
-            cur.line !== line ||
-            cur.kind === SyntaxKind.CommaToken ||
-            cur.kind === SyntaxKind.CloseBraceToken ||
-            cur.kind === SyntaxKind.CloseBracketToken ||
-            cur.kind === SyntaxKind.OpenBraceToken ||
-            cur.kind === SyntaxKind.OpenBracketToken ||
-            cur.kind === SyntaxKind.ColonToken ||
-            cur.kind === SyntaxKind.StringLiteral
-          ) {
-            break;
+        if (val.unterminated) {
+          end = findRawMultilineContinuationEnd(text, end);
+          while (i < tokens.length && tokens[i].offset < end) {
+            if (tokens[i].end > end) end = tokens[i].end;
+            i++;
           }
-          end = cur.end;
-          i++;
         }
-        if (end > start) ranges.push({ from: start, to: end });
+        if (end > val.offset) ranges.push({ from: val.offset, to: end });
         continue;
       }
-      if (val.end > val.offset) ranges.push({ from: val.offset, to: val.end });
+      if (val.kind === SyntaxKind.Unknown && text[val.offset] === "'") {
+        const quoteEnd = findSingleQuotedEnd(text, val.offset);
+        if (quoteEnd !== null) {
+          let end = Math.max(val.end, quoteEnd);
+          i++;
+          while (i < tokens.length && tokens[i].offset < quoteEnd) {
+            if (tokens[i].end > end) end = tokens[i].end;
+            i++;
+          }
+          if (end > val.offset) ranges.push({ from: val.offset, to: end });
+          continue;
+        }
+      }
+      // Valid primitives stop immediately at `,` / `}` / `]` / newline; malformed
+      // unquoted values (including digit- or keyword-prefixed tokens and colons)
+      // stay masked through the end of the value on the same line.
+      const start = val.offset;
+      let end = val.end;
+      const line = val.line;
       i++;
+      while (i < tokens.length) {
+        const cur = tokens[i];
+        if (
+          cur.line !== line ||
+          cur.kind === SyntaxKind.CommaToken ||
+          cur.kind === SyntaxKind.CloseBraceToken ||
+          cur.kind === SyntaxKind.CloseBracketToken ||
+          cur.kind === SyntaxKind.OpenBraceToken ||
+          cur.kind === SyntaxKind.OpenBracketToken ||
+          (cur.kind === SyntaxKind.StringLiteral &&
+            tokens[i + 1]?.kind === SyntaxKind.ColonToken)
+        ) {
+          break;
+        }
+        end = cur.end;
+        i++;
+      }
+      if (end > start) ranges.push({ from: start, to: end });
       continue;
     }
     i++;
@@ -213,6 +354,38 @@ function sliceMasked(
   return { text: out, masked };
 }
 
+function expandMaskedLineRange(
+  state: EditorState,
+  secretRanges: readonly SecretRange[],
+  lineFrom: number,
+  lineTo: number,
+): { from: number; to: number; startLine: number; endLine: number } {
+  let from = lineFrom;
+  let to = lineTo;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const r of secretRanges) {
+      if (r.to <= from) continue;
+      if (r.from >= to) break;
+      if (r.from < from) {
+        from = state.doc.lineAt(r.from).from;
+        changed = true;
+      }
+      if (r.to > to) {
+        to = state.doc.lineAt(r.to).to;
+        changed = true;
+      }
+    }
+  }
+  return {
+    from,
+    to,
+    startLine: state.doc.lineAt(from).number,
+    endLine: state.doc.lineAt(to).number,
+  };
+}
+
 function maskedClipboardPayload(
   state: EditorState,
   secretRanges: readonly SecretRange[],
@@ -233,15 +406,28 @@ function maskedClipboardPayload(
     for (const { from } of state.selection.ranges) {
       const line = state.doc.lineAt(from);
       if (line.number > upto) {
-        const part = sliceMasked(state, secretRanges, line.from, line.to);
-        content.push(part.text);
-        if (part.masked) masked = true;
-        ranges.push({
-          from: line.from,
-          to: Math.min(state.doc.length, line.to + 1),
-        });
+        const expanded = expandMaskedLineRange(
+          state,
+          secretRanges,
+          line.from,
+          line.to,
+        );
+        if (expanded.startLine > upto) {
+          const part = sliceMasked(
+            state,
+            secretRanges,
+            expanded.from,
+            expanded.to,
+          );
+          content.push(part.text);
+          if (part.masked) masked = true;
+          ranges.push({
+            from: expanded.from,
+            to: Math.min(state.doc.length, expanded.to + 1),
+          });
+        }
+        upto = Math.max(upto, expanded.endLine);
       }
-      upto = line.number;
     }
   }
   if (!masked) return null;
@@ -280,12 +466,18 @@ function handleMaskedClipboard(event: ClipboardEvent, view: EditorView): boolean
   return true;
 }
 
-function handleMaskedDragStart(_event: DragEvent, view: EditorView): boolean {
+function handleMaskedDragStart(event: DragEvent, view: EditorView): boolean {
   const state = view.state.field(maskedJsonField, false);
   if (!state || !state.ranges.length) return false;
-  const { from, to } = view.state.selection.main;
-  if (from === to) return false;
-  return sliceMasked(view.state, state.ranges, from, to).masked;
+  const target = event.target;
+  if (target instanceof Element && target.closest(".masked-secret")) {
+    return true;
+  }
+  return view.state.selection.ranges.some(
+    (range) =>
+      !range.empty &&
+      sliceMasked(view.state, state.ranges, range.from, range.to).masked,
+  );
 }
 
 export const maskedJson: Extension = [
