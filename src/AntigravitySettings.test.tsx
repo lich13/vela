@@ -84,3 +84,41 @@ it("高级按顶层键分栏，嵌套对象直接展开，新建的对象自动�
     screen.getByRole("button", { name: "extra", pressed: true }),
   );
 });
+
+it("插件概览显示中文类型名，高级树渲染已知路径中文释义", async () => {
+  const user = userEvent.setup();
+  render(
+    <Host
+      initial={{
+        userSettings: { themeMode: "THEME_MODE_DARK", enableAdc: true },
+        plugins: {
+          "a.example.invalid": { enabled: true },
+          "b.example.invalid": ["x"],
+          "c.example.invalid": "text",
+          "d.example.invalid": 3,
+          "e.example.invalid": true,
+          "f.example.invalid": null,
+        },
+      }}
+    />,
+  );
+  expect(
+    screen.getByText(/控制应用界面的明暗外观/),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "远程与插件" }));
+  expect(screen.getByText("1 个字段")).toBeInTheDocument();
+  expect(screen.getByText("1 项")).toBeInTheDocument();
+  expect(screen.getByText("文本")).toBeInTheDocument();
+  expect(screen.getByText("数字")).toBeInTheDocument();
+  expect(screen.getByText("开关")).toBeInTheDocument();
+  expect(screen.getByText("空值")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "高级" }));
+  await user.click(screen.getByRole("button", { name: "userSettings" }));
+  expect(
+    screen.getByText(/Antigravity App 用户偏好与安全策略集合/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/Google Cloud ADC/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "plugins" }));
+  expect(screen.getByText("是否启用该插件")).toBeInTheDocument();
+});

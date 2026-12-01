@@ -97,4 +97,62 @@ describe("Antigravity CLI 配置表单", () => {
       "请在 JSON 编辑器中修正配置",
     );
   });
+
+  it("未切换工具直接提交默认首项 command、支持 execute_url 与空目标校验，高级树显示中文释义", () => {
+    render(
+      <Form
+        initial={JSON.stringify(
+          {
+            agentMode: "auto",
+            statusLine: { padding: 1 },
+            permissions: { deny: ["read_url(example.invalid)"] },
+          },
+          null,
+          2,
+        )}
+      />,
+    );
+    tab("执行与安全");
+    expect(
+      screen.getByText(/优先级：拒绝 > 询问 > 允许；须填写匹配内容/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "command · 执行命令" }),
+    ).toHaveValue("command");
+    expect(
+      screen.getByRole("option", {
+        name: "execute_url · 浏览器访问与操作网页",
+      }),
+    ).toHaveValue("execute_url");
+
+    const addButton = screen.getByRole("button", { name: "添加" });
+    expect(addButton).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "匹配内容" }), {
+      target: { value: "   " },
+    });
+    expect(addButton).toBeDisabled();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "匹配内容" }), {
+      target: { value: "git status" },
+    });
+    fireEvent.click(addButton);
+    expect(JSON.parse(text).permissions.allow).toEqual(["command(git status)"]);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "规则工具" }), {
+      target: { value: "execute_url" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "匹配内容" }), {
+      target: { value: "example.invalid" },
+    });
+    fireEvent.click(addButton);
+    expect(JSON.parse(text).permissions.allow).toEqual([
+      "command(git status)",
+      "execute_url(example.invalid)",
+    ]);
+
+    tab("高级");
+    expect(screen.getByText(/启动新会话时默认进入的代理执行模式/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "statusLine" }));
+    expect(screen.getByText(/自定义状态栏上方预留的空白行数/)).toBeInTheDocument();
+  });
 });

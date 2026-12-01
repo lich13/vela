@@ -133,7 +133,12 @@ pub fn validate(client: ClientId, text: &str) -> Result<()> {
         Ok(())
     };
 
-    for key in ["model", "language"] {
+    for key in [
+        "model",
+        "language",
+        "promptCacheTtl",
+        "subagentPromptCacheTtl",
+    ] {
         check(&format!("/{key}"), Value::is_string, key)?;
     }
     for key in [
@@ -252,10 +257,17 @@ mod tests {
             "{\"x\":1,}",
             "{\"env\":{\"KEY\":4}}",
             "{\"sandbox\":{\"enabled\":0}}",
+            "{\"promptCacheTtl\":5}",
+            "{\"promptCacheTtl\":true}",
+            "{\"promptCacheTtl\":{}}",
+            "{\"subagentPromptCacheTtl\":300}",
+            "{\"subagentPromptCacheTtl\":false}",
+            "{\"subagentPromptCacheTtl\":[]}",
         ] {
             assert!(validate(ClientId::Claude, text).is_err(), "{text}");
         }
-        validate(ClientId::Claude, r#"{"future":{"zero":0,"empty":"","off":false},"env":{"X":"0"},"modelSettings":{"unknown":{"effortLevel":"future"}}}"#).unwrap();
+        validate(ClientId::Claude, r#"{"future":{"zero":0,"empty":"","off":false},"env":{"X":"0"},"modelSettings":{"unknown":{"effortLevel":"future"}},"promptCacheTtl":"5m","subagentPromptCacheTtl":"1h"}"#).unwrap();
+        validate(ClientId::Claude, r#"{"promptCacheTtl":"30m","subagentPromptCacheTtl":"future-ttl"}"#).unwrap();
         let error = validate(ClientId::Claude, "{\"env\": SECRET_TOKEN}").unwrap_err();
         assert!(!error.message.contains("SECRET_TOKEN"));
         assert!(error.line.is_some());

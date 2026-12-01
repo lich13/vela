@@ -389,6 +389,15 @@
   font-weight: 600;
 }
 
+.json-node-title.has-hint {
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+.json-node-title.has-hint .node-count {
+  margin-left: 2px;
+}
+
 .json-node-title > button {
   margin-left: auto;
 }

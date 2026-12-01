@@ -605,3 +605,102 @@ it("切换 Antigravity 文件前确认未保存的修改", async () => {
   expect(await screen.findByLabelText("CLI 表单")).toBeInTheDocument();
   expect(file()).toHaveValue("cli");
 });
+
+it("修改 Claude promptCacheTtl 或 subagentPromptCacheTtl 保存后提示重新打开 Claude Code", async () => {
+  const u = userEvent.setup();
+  const onMessage = vi.fn();
+  render(
+    <ConfigEditor
+      revision="codex-only"
+      home="/codex"
+      claudeHome="/claude"
+      grokHome="/grok"
+      theme="dark"
+      onDirty={vi.fn()}
+      onMessage={onMessage}
+    />,
+  );
+  const ttl = await screen.findByRole("combobox", {
+    name: "提示缓存 主对话缓存有效期",
+  });
+  await u.selectOptions(ttl, "5m");
+  await u.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(onMessage).toHaveBeenCalledWith("配置已保存，请重新打开 Claude Code"),
+  );
+  expect(JSON.parse(doc.text).promptCacheTtl).toBe("5m");
+
+  onMessage.mockClear();
+  const subTtl = screen.getByRole("combobox", {
+    name: "提示缓存 子代理缓存有效期",
+  });
+  await u.selectOptions(subTtl, "1h");
+  await u.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(onMessage).toHaveBeenCalledWith("配置已保存，请重新打开 Claude Code"),
+  );
+  expect(JSON.parse(doc.text).subagentPromptCacheTtl).toBe("1h");
+});
+
+it("Codex 与 Grok TOML 视图在表单和全部设置中展示中文释义", async () => {
+  const u = userEvent.setup();
+  localStorage.setItem("vela.config.client", "codex");
+  mocks.command.mockImplementation(async (name) => {
+    if (name === "read_config")
+      return {
+        ...doc,
+        clientId: "codex",
+        path: "/fixture/config.toml",
+        text: 'model_provider = "custom"\n',
+      };
+    if (name === "read_config_tree")
+      return {
+        kind: "table",
+        entries: [["model_provider", { kind: "string", value: "custom" }]],
+      };
+  });
+  const first = mount();
+  expect(
+    await screen.findByText("默认对话与编码使用的模型 ID"),
+  ).toBeInTheDocument();
+  await u.click(screen.getByRole("button", { name: "全部设置" }));
+  expect(
+    screen.getByText(/当前激活的模型供应商名称/),
+  ).toBeInTheDocument();
+  first.unmount();
+
+  localStorage.setItem("vela.config.client", "grok");
+  mocks.command.mockImplementation(async (name) => {
+    if (name === "read_config")
+      return {
+        ...doc,
+        clientId: "grok",
+        path: "/fixture/config.toml",
+        text: "[features]\ntwo_pass_compaction = true\n",
+      };
+    if (name === "read_config_tree")
+      return {
+        kind: "table",
+        entries: [
+          [
+            "features",
+            {
+              kind: "table",
+              entries: [
+                ["two_pass_compaction", { kind: "boolean", value: true }],
+              ],
+            },
+          ],
+        ],
+      };
+  });
+  mount();
+  expect(
+    await screen.findByText("新会话启动时直接进入自动权限审批模式"),
+  ).toBeInTheDocument();
+  await u.click(screen.getByRole("button", { name: "全部设置" }));
+  await u.click(screen.getByRole("button", { name: "features" }));
+  expect(
+    screen.getByText("启用两阶段上下文压缩以提高摘要质量"),
+  ).toBeInTheDocument();
+});

@@ -1,0 +1,625 @@
+import { fields as claudeFields, type Field, type Path } from "./claude-settings";
+import {
+  codexFields,
+  codexTables,
+  grokFields,
+  type NamedTables,
+} from "./config-fields";
+
+export type PathDescriber = (path: Path) => string | undefined;
+
+const SEP = "\0";
+
+function cleanHint(hint: string | undefined, lastKey: string): string {
+  if (!hint) return "";
+  const suffix = `（${lastKey}）`;
+  return hint.endsWith(suffix) ? hint.slice(0, -suffix.length) : hint;
+}
+
+function formatFieldDesc(field: Field, lastKey: string): string {
+  const hint = cleanHint(field.hint, lastKey);
+  if (!hint) return field.label;
+  return hint.startsWith(field.label) ? hint : `${field.label}：${hint}`;
+}
+
+/**
+ * Derive a path describer from a client's curated field groups plus optional
+ * extra static dot-paths (which take precedence over auto-derived entries).
+ */
+export function describeFromFields(
+  groups: Record<string, Field[]>,
+  extra?: Record<string, string>,
+): PathDescriber {
+  const map = new Map<string, string>();
+  for (const field of Object.values(groups).flat()) {
+    const key = field.path.map(String).join(SEP);
+    const last = String(field.path.at(-1) ?? "");
+    map.set(key, formatFieldDesc(field, last));
+    if (field.override) {
+      const overrideKey = field.override.map(String).join(SEP);
+      const overrideLast = String(field.override.at(-1) ?? "");
+      map.set(overrideKey, formatFieldDesc(field, overrideLast));
+    }
+  }
+  if (extra) {
+    for (const [dotPath, desc] of Object.entries(extra)) {
+      map.set(dotPath.split(".").join(SEP), desc);
+    }
+  }
+  return (path: Path) => {
+    if (!path.length) return undefined;
+    return map.get(path.map(String).join(SEP));
+  };
+}
+
+/**
+ * Known Claude Code environment variables beyond curated form fields.
+ * Merged with `fields` (`env.*`) into a single source of truth for the
+ * Environment tab, autocomplete suggestions, and Advanced JSON tree.
+ */
+export const claudeEnvCatalog: Record<string, string> = {
+  // 提示缓存系列
+  CLAUDE_CODE_PROMPT_CACHE_TTL:
+    "主对话提示缓存有效期（如 5m、1h），优先级高于 settings.json 中的 promptCacheTtl",
+  CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL:
+    "子代理与后台请求提示缓存有效期（如 5m、1h），优先级高于 subagentPromptCacheTtl",
+  CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL:
+    "底层 Messages API 提示缓存有效期覆盖（如 5m、1h）",
+  FORCE_PROMPT_CACHING_5M: "强制所有提示缓存使用 5 分钟有效期（设为 1 生效）",
+  ENABLE_PROMPT_CACHING_1H: "允许对支持的请求启用 1 小时提示缓存（设为 1 生效）",
+  ENABLE_PROMPT_CACHING_1H_BEDROCK: "在 Amazon Bedrock 上启用 1 小时提示缓存",
+  DISABLE_PROMPT_CACHING: "全局关闭提示缓存，不再写入或读取缓存",
+  DISABLE_PROMPT_CACHING_HAIKU: "仅为 Haiku 系列模型关闭提示缓存",
+  DISABLE_PROMPT_CACHING_SONNET: "仅为 Sonnet 系列模型关闭提示缓存",
+  DISABLE_PROMPT_CACHING_OPUS: "仅为 Opus 系列模型关闭提示缓存",
+  DISABLE_PROMPT_CACHING_FABLE: "仅为 Fable 系列模型关闭提示缓存",
+
+  // 网关、认证与云平台（与 src-tauri/src/claude_profile/catalog.rs 对齐）
+  ANTHROPIC_BASE_URL: "Claude API 上游基地址（网关运行期间由 Vela 自动管理）",
+  ANTHROPIC_AUTH_TOKEN: "Bearer 认证令牌（网关运行期间由 Vela 自动管理）",
+  ANTHROPIC_API_KEY: "Anthropic API 密钥（x-api-key 方式认证）",
+  ANTHROPIC_CUSTOM_HEADERS:
+    "附加到上游请求的自定义 HTTP 头（每行 Name: Value，可能含认证信息，已遮蔽）",
+  ANTHROPIC_MODEL: "环境变量级默认模型覆盖，优先级高于顶层 model",
+  ANTHROPIC_SMALL_FAST_MODEL: "轻量快速辅助任务使用的模型 ID（旧版常用配置）",
+  ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION:
+    "Amazon Bedrock 上轻量快速模型使用的区域",
+  ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION: "模型选择器中 Opus 选项的自定义说明",
+  ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION:
+    "模型选择器中 Sonnet 选项的自定义说明",
+  ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION:
+    "模型选择器中 Haiku 选项的自定义说明",
+  ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: "模型选择器中 Opus 选项的自定义显示名",
+  ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: "模型选择器中 Sonnet 选项的自定义显示名",
+  ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME: "模型选择器中 Haiku 选项的自定义显示名",
+  ANTHROPIC_VERTEX_PROJECT_ID: "Google Vertex AI 项目 ID",
+  ANTHROPIC_BEDROCK_BASE_URL: "Amazon Bedrock 自定义终端节点地址",
+  ANTHROPIC_FOUNDRY_API_KEY: "Microsoft Foundry API 密钥",
+  ANTHROPIC_FOUNDRY_RESOURCE: "Microsoft Foundry 资源名称",
+  ANTHROPIC_FOUNDRY_BASE_URL: "Microsoft Foundry 自定义基地址",
+  CLAUDE_CODE_USE_FOUNDRY: "通过 Microsoft Foundry 访问 Claude 模型",
+  CLAUDE_CODE_SKIP_BEDROCK_AUTH:
+    "跳过客户端本地 AWS Bedrock 认证（由代理或网关鉴权）",
+  CLAUDE_CODE_SKIP_VERTEX_AUTH:
+    "跳过客户端本地 Google Vertex AI 认证（由代理或网关鉴权）",
+  CLAUDE_CODE_SKIP_FOUNDRY_AUTH:
+    "跳过客户端本地 Microsoft Foundry 认证（由代理或网关鉴权）",
+  CLAUDE_CODE_OAUTH_TOKEN: "显式传入的 OAuth 访问令牌",
+  CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "读取 OAuth 令牌的文件描述符编号",
+  CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: "读取 API 密钥的文件描述符编号",
+  AWS_ACCESS_KEY_ID: "AWS 访问密钥 ID（用于 Bedrock 鉴权）",
+  AWS_SECRET_ACCESS_KEY: "AWS 私密访问密钥（用于 Bedrock 鉴权）",
+  AWS_SESSION_TOKEN: "AWS 临时会话令牌（STS 短期凭据）",
+  AWS_BEARER_TOKEN_BEDROCK: "AWS Bedrock Bearer 认证令牌",
+  AWS_PROFILE: "使用的 AWS 配置文件名称（~/.aws/config）",
+  AWS_REGION: "AWS 服务区域（如 us-east-1）",
+  AWS_DEFAULT_REGION: "AWS 默认服务区域回退值",
+  AWS_SHARED_CREDENTIALS_FILE: "自定义 AWS 共享凭据文件路径",
+  AWS_CONFIG_FILE: "自定义 AWS 配置文件路径",
+  GOOGLE_APPLICATION_CREDENTIALS: "Google Cloud 服务账号凭据 JSON 文件路径",
+  GOOGLE_CLOUD_PROJECT: "Google Cloud 默认项目 ID",
+  CLOUD_ML_REGION: "Google Cloud Vertex AI / ML 模型服务区域",
+  GOOGLE_CLOUD_REGION: "Google Cloud 默认区域",
+  VERTEX_REGION_CLAUDE_3_5_HAIKU: "Vertex AI 上 Claude 3.5 Haiku 专用区域",
+  VERTEX_REGION_CLAUDE_3_5_SONNET: "Vertex AI 上 Claude 3.5 Sonnet 专用区域",
+  VERTEX_REGION_CLAUDE_3_7_SONNET: "Vertex AI 上 Claude 3.7 Sonnet 专用区域",
+  VERTEX_REGION_CLAUDE_4_0_OPUS: "Vertex AI 上 Claude 4.0 Opus 专用区域",
+  VERTEX_REGION_CLAUDE_4_0_SONNET: "Vertex AI 上 Claude 4.0 Sonnet 专用区域",
+  VERTEX_REGION_CLAUDE_4_1_OPUS: "Vertex AI 上 Claude 4.1 Opus 专用区域",
+  CLAUDE_CODE_GATEWAY_HINT_HEADERS:
+    "发送网关路由提示头；Vela 网关接管期间默认设为 1，允许覆盖",
+  CLAUDE_ENABLE_STREAM_WATCHDOG:
+    "启用流式响应超时看门狗；Vela 网关接管期间默认设为 0，允许覆盖",
+  CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY:
+    "开启网关模型自动发现（设为 1 时向网关拉取模型选项）",
+
+  // 运行、子代理、重试与上下文控制
+  CLAUDE_CODE_RETRY_WATCHDOG: "请求重试看门狗开关，监控长时间无进展的重试",
+  CLAUDE_CODE_RETRY_WATCHDOG_SCOPE: "重试看门狗生效范围（如全部或特定请求类型）",
+  CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "允许同时运行的最大子代理并发数",
+  CLAUDE_CODE_AUTO_MODE_MODEL: "自动审核模式下用于安全评估的模型 ID",
+  CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS: "异步代理无响应判定超时（毫秒）",
+  CLAUDE_CODE_SHELL: "执行终端工具命令时使用的 Shell 路径",
+  CLAUDE_CODE_SUBAGENT_MODEL: "子代理默认使用的模型 ID 或别名",
+  CLAUDE_CODE_SUBAGENT_MODEL_FORCE:
+    "强制子代理使用指定模型，忽略代理自带模型声明",
+  FORCE_AUTOUPDATE_PLUGINS: "强制自动更新已安装插件",
+  CLAUDE_CODE_DISABLE_1M_CONTEXT: "禁用 1M 超长上下文窗口特性",
+  CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "禁用实验性 API Beta 请求头",
+  MAX_THINKING_TOKENS: "单轮扩展思考允许消耗的最大 Token 预算",
+  CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "覆盖触发自动上下文压缩的占用百分比阈值",
+  BASH_DEFAULT_TIMEOUT_MS: "Bash 工具命令默认执行超时（毫秒）",
+  BASH_MAX_TIMEOUT_MS: "Bash 工具命令允许设置的最大执行超时（毫秒）",
+  CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "禁用后台异步任务执行",
+};
+
+const claudeEnvMap = (() => {
+  const map = new Map<string, string>();
+  for (const field of Object.values(claudeFields).flat()) {
+    if (field.path[0] === "env" && typeof field.path[1] === "string") {
+      map.set(field.path[1], formatFieldDesc(field, field.path[1]));
+    }
+    if (field.override?.[0] === "env" && typeof field.override[1] === "string") {
+      map.set(field.override[1], formatFieldDesc(field, field.override[1]));
+    }
+  }
+  for (const [key, desc] of Object.entries(claudeEnvCatalog)) {
+    map.set(key, desc);
+  }
+  return map;
+})();
+
+/** Merged Claude environment dictionary entries for suggestions and search. */
+export const claudeEnvEntries: readonly [string, string][] = Array.from(
+  claudeEnvMap.entries(),
+);
+
+export function describeClaudeEnv(key: string): string | undefined {
+  const exact = claudeEnvMap.get(key);
+  if (exact) return exact;
+  if (key.startsWith("VERTEX_REGION_CLAUDE_"))
+    return "Vertex AI 指定 Claude 模型版本使用的区域";
+  return undefined;
+}
+
+const claudeHookEvents: Record<string, string> = {
+  PreToolUse: "工具调用执行前触发，可用于拦截、校验或修改参数",
+  PostToolUse: "单个工具调用成功后触发",
+  PostToolUseFailure: "工具调用执行失败后触发",
+  PostToolBatch: "一批并行工具调用全部完成后触发",
+  PermissionRequest: "工具调用触发权限确认弹窗时触发",
+  UserPromptSubmit: "用户提交提示词后、发送给模型前触发",
+  Notification: "客户端发送通知提醒（如等待输入或审批）时触发",
+  Stop: "主对话代理完成本轮回复准备停止时触发",
+  StopFailure: "主对话代理因错误中断停止时触发",
+  SubagentStart: "启动子代理时触发",
+  SubagentStop: "子代理完成任务退出时触发",
+  PreCompact: "执行上下文压缩前触发",
+  PostCompact: "上下文压缩完成后触发",
+  SessionStart: "新会话启动或恢复已有会话时触发",
+  SessionEnd: "会话结束退出时触发",
+  Setup: "客户端或仓库初始化设置时触发",
+  ConfigChange: "配置文件发生变更重新加载时触发",
+  WorktreeCreate: "创建 Git 工作树时触发",
+  WorktreeRemove: "移除 Git 工作树时触发",
+  TeammateIdle: "协同代理队友进入空闲状态时触发",
+  TaskCompleted: "协作任务标记为完成时触发",
+  Elicitation: "MCP 工具向用户发起交互式补充信息请求时触发",
+  ElicitationResult: "用户响应 MCP 交互式请求返回结果后触发",
+};
+
+const claudeHookActionFields: Record<string, string> = {
+  type: "钩子动作类型（如 command 命令、prompt 提示或 http 回调）",
+  command: "钩子触发时执行的 Shell 命令",
+  prompt: "钩子触发时发送给评估模型的提示词",
+  url: "HTTP 类型钩子的回调请求地址",
+  timeout: "单次钩子执行超时时间（秒）",
+  async: "异步后台执行，不阻塞当前对话主流程",
+  statusMessage: "钩子执行期间在界面显示的状态提示文案",
+  model: "prompt 类型钩子使用的评估模型",
+};
+
+const claudeStaticDescribe = describeFromFields(claudeFields, {
+  $schema: "JSON Schema 校验地址，供编辑器提供补全与校验",
+  env: "注入给 Claude Code 进程的环境变量表",
+  attribution: "Git 提交与拉取请求中的自动署名设置",
+  "attribution.sessionUrl": "是否在署名中附加当前会话链接",
+  permissions: "工具调用默认权限模式、允许/询问/拒绝规则及额外访问目录",
+  "permissions.allow": "无需询问直接放行的权限规则列表",
+  "permissions.ask": "每次执行前须经用户确认的权限规则列表",
+  "permissions.deny": "最高优先级，始终拦截禁止的权限规则列表",
+  "permissions.additionalDirectories": "除当前工作区外允许访问的额外目录列表",
+  sandbox: "命令执行沙箱与网络/文件系统隔离设置",
+  "sandbox.excludedCommands": "绕过沙箱直接在宿主执行的命令白名单",
+  "sandbox.autoAllowBashIfSandboxed": "沙箱开启时自动放行 Bash 命令",
+  "sandbox.allowUnsandboxedCommands": "是否允许模型请求在沙箱外执行命令",
+  "sandbox.network": "沙箱网络访问控制配置",
+  "sandbox.network.allowedDomains": "沙箱内允许访问的域名白名单",
+  "sandbox.network.allowLocalBinding": "是否允许沙箱内进程监听本地回环端口",
+  "sandbox.network.allowUnixSockets": "沙箱内允许访问的 Unix 套接字路径列表",
+  "sandbox.network.httpProxyPort": "沙箱使用的本地 HTTP 代理端口",
+  "sandbox.network.socksProxyPort": "沙箱使用的本地 SOCKS 代理端口",
+  hooks: "生命周期事件钩子配置，在工具调用、会话起止等节点执行命令",
+  statusLine: "终端底部自定义状态栏脚本配置",
+  "statusLine.type": "状态栏驱动类型（通常为 command）",
+  "statusLine.command": "生成状态栏文本的可执行命令",
+  "statusLine.padding": "状态栏内边距（空格数）",
+  enabledPlugins: "已安装插件的启用/停用状态表",
+  extraKnownMarketplaces: "额外登记的第三方插件市场源",
+  pluginConfigs: "各插件专属的配置参数表",
+  modelSettings: "按模型 ID 分别配置的覆盖参数（如推理强度）",
+  modelOverrides: "模型别名或 ID 的自定义重定向映射",
+  fallbackModel: "主模型不可用或超载时自动回退的备用模型",
+  apiKeyHelper: "动态输出 API 密钥的外部脚本命令",
+  autoCompactEnabled: "上下文接近上限时自动触发会话压缩",
+  autoCompactWindow: "自动压缩目标保留的上下文窗口大小",
+  idleCompaction: "会话空闲一段时间后自动压缩上下文以节省缓存与费用",
+  awaySummaryEnabled: "长时间离开后返回会话时生成进度摘要",
+  skipDangerousModePermissionPrompt: "跳过危险权限模式启动前的二次确认提示",
+  preferredNotifChannel: "任务等待输入或完成时的首选通知渠道",
+  effortLevel: "顶层默认推理强度设置",
+  awsAuthRefresh: "刷新 AWS 认证凭据的外部脚本命令",
+  awsCredentialExport: "导出 AWS 凭据 JSON 的外部脚本命令",
+  cloudAuthRefresh: "刷新云平台认证凭据的外部脚本命令",
+  cleanupPeriodDays: "本地会话记录保留天数，超期自动清理",
+  includeCoAuthoredBy: "是否在 Git 提交中附加 Co-Authored-By 署名（旧版字段）",
+  respectGitignore: "文件搜索与工具是否默认遵守 .gitignore 规则",
+  outputStyle: "自定义模型回复输出风格名称",
+  forceLoginMethod: "强制使用的登录认证方式（如 claudeai 或 console）",
+  forceLoginOrgUUID: "强制绑定登录的组织 UUID",
+  companyAnnouncements: "启动时展示的团队或组织公告列表",
+  disableAllHooks: "一键禁用所有已配置的生命周期钩子",
+  allowManagedHooksOnly: "仅允许执行由托管策略下发的钩子",
+});
+
+export function describeClaudePath(path: Path): string | undefined {
+  if (!path.length) return undefined;
+  if (path[0] === "env" && path.length === 2 && typeof path[1] === "string") {
+    return describeClaudeEnv(path[1]);
+  }
+  const exact = claudeStaticDescribe(path);
+  if (exact) return exact;
+  if (path[0] === "hooks") {
+    if (path.length === 2 && typeof path[1] === "string") {
+      return claudeHookEvents[path[1]] ?? "生命周期事件钩子规则列表";
+    }
+    if (path.length === 3 && typeof path[2] === "number") {
+      return "钩子匹配规则项";
+    }
+    if (path.length === 4 && typeof path[2] === "number") {
+      if (path[3] === "matcher")
+        return "工具名或事件匹配条件（正则或精确名称，留空匹配全部）";
+      if (path[3] === "hooks") return "命中该规则后要执行的钩子动作列表";
+    }
+    if (
+      path.length === 5 &&
+      typeof path[2] === "number" &&
+      path[3] === "hooks" &&
+      typeof path[4] === "number"
+    ) {
+      return "钩子执行动作项";
+    }
+    if (
+      path.length === 6 &&
+      typeof path[2] === "number" &&
+      path[3] === "hooks" &&
+      typeof path[4] === "number" &&
+      typeof path[5] === "string"
+    ) {
+      return claudeHookActionFields[path[5]];
+    }
+  }
+  if (path[0] === "enabledPlugins" && path.length === 2) {
+    return "控制该插件是否启用";
+  }
+  if (path[0] === "extraKnownMarketplaces") {
+    if (path.length === 2) return "自定义插件市场源配置";
+    if (path.length === 3 && path[2] === "source") return "插件市场来源定义";
+  }
+  if (path[0] === "pluginConfigs" && path.length === 2) {
+    return "该插件的自定义配置参数";
+  }
+  if (path[0] === "modelSettings") {
+    if (path.length === 2) return "该模型的专属参数覆盖";
+    if (path.length === 3 && path[2] === "effortLevel")
+      return "该模型专用的默认推理强度";
+  }
+  if (path[0] === "modelOverrides" && path.length === 2) {
+    return "重定向后的目标模型 ID";
+  }
+  return undefined;
+}
+
+function buildNamedTableMap(tables: NamedTables[]) {
+  const map = new Map<string, Map<string, string>>();
+  for (const spec of tables) {
+    const root = spec.path.join(SEP);
+    const entries = new Map<string, string>();
+    for (const field of spec.fields) {
+      const key = field.path.map(String).join(SEP);
+      entries.set(key, formatFieldDesc(field, String(field.path.at(-1) ?? "")));
+    }
+    for (const [label, key, hint] of spec.source) {
+      entries.set(key, hint ? `${label}：${hint}` : label);
+    }
+    map.set(root, entries);
+  }
+  return map;
+}
+
+const codexNamedTableFields = buildNamedTableMap(codexTables);
+
+const codexNamedTableLabels: Record<string, string> = {
+  model_providers: "自定义模型供应商子表",
+  profiles: "具名配置档子表",
+  mcp_servers: "MCP 工具服务器子表",
+};
+
+const codexStaticDescribe = describeFromFields(codexFields, {
+  model_provider: "当前激活的模型供应商名称（对应 [model_providers.<名称>]）",
+  profile: "启动时默认加载的配置档名称（对应 [profiles.<名称>]）",
+  model_catalog_json: "自定义模型目录 JSON 文件路径（Vela 接管模型列表时自动写入）",
+  plan_mode_reasoning_effort: "规划模式（Plan）下默认使用的模型推理强度",
+  service_tier: "请求上游 API 时声明的服务层级（如 fast、flex）",
+  developer_instructions: "全局附加给模型的开发者级额外系统指令",
+  instructions: "自定义系统提示词（旧版/兼容字段）",
+  personality: "模型交互风格与语气偏好",
+  cli_auth_credentials_store:
+    "本地认证凭据存储位置（file、keyring、auto 或 ephemeral）",
+  mcp_oauth_credentials_store: "MCP OAuth 凭据存储方式",
+  preferred_auth_method: "优先使用的官方登录认证方式",
+  check_for_update_on_startup: "启动 Codex 时检查新版本更新",
+  project_root_markers: "识别项目根目录的标记文件或目录列表（如 .git）",
+  project_doc_fallback_filenames:
+    "未找到 AGENTS.md 时按顺序回退读取的项目说明文件名列表",
+  notify: "代理完成轮次后触发系统通知的外部命令及参数",
+  sandbox_workspace_write: "workspace-write 沙箱模式下的网络与可写目录细分配置",
+  "sandbox_workspace_write.exclude_tmpdir_env_var":
+    "不自动将 $TMPDIR 环境变量路径加入可写根目录",
+  "sandbox_workspace_write.exclude_slash_tmp": "不自动将 /tmp 目录加入可写根目录",
+  history: "终端命令与会话历史持久化设置",
+  "history.max_bytes": "本地历史记录文件最大保留字节数",
+  tui: "Codex 终端交互界面（TUI）显示与交互配置",
+  "tui.resume_cwd": "恢复历史会话时是否切换或沿用原工作目录",
+  "tui.screen_reader_detection_done": "是否已完成屏幕阅读器环境探测",
+  "tui.status_line": "终端底部状态栏显示项配置",
+  "tui.notifications": "TUI 桌面通知开关或触发事件列表",
+  "tui.notification_method": "桌面通知发送方式（如 osc9、bel、auto）",
+  "tui.alternate_screen": "终端备用全屏缓冲区模式（auto、always、never）",
+  "tui.theme": "终端语法高亮与界面主题名称",
+  "tui.model_availability_nux": "已展示过新模型可用引导提示的记录表",
+  agents: "多代理与子代理运行配置",
+  "agents.enabled": "启用内置多代理协作与子代理能力",
+  "agents.max_threads": "允许并发运行的最大子代理线程数",
+  "agents.max_depth": "子代理允许嵌套派生的最大层级深度",
+  analytics: "匿名使用分析与遥测设置",
+  "analytics.enabled": "是否允许上报匿名使用统计数据",
+  feedback: "错误反馈收集开关配置",
+  "feedback.enabled": "是否启用 /feedback 问题反馈上传功能",
+  features: "实验性特性与可选功能开关表",
+  "features.apps": "启用应用集成与连接器特性",
+  "features.recommended_plugins": "在界面中展示推荐插件提示",
+  "features.tool_suggest": "根据任务上下文智能推荐相关工具",
+  "features.unified_exec": "启用统一命令执行后端",
+  "features.shell_snapshot": "缓存登录 Shell 环境快照以加速命令执行",
+  "features.web_search_request": "允许模型发起网页搜索请求",
+  "features.apply_patch_freeform": "启用自由格式补丁应用工具",
+  "features.view_image_tool": "允许模型读取本地图片文件进行视觉理解",
+  "features.rmcp_client": "使用 Rust MCP 客户端实现连接 MCP 服务器",
+  "features.multi_agent": "启用多代理协作模式",
+  "features.memories": "启用跨会话长期记忆特性",
+  "features.steer": "允许在代理运行期间实时发送纠偏指令",
+  notice: "已确认或隐藏的界面一次性提示记录",
+  "notice.hide_rate_limit_model_nudge": "隐藏接近限额时的切换模型引导提示",
+  "notice.hide_full_access_warning": "隐藏完全访问模式的安全警告提示",
+  "notice.hide_gpt5_1_migration_prompt": "隐藏模型版本迁移引导提示",
+  model_providers: "自定义模型供应商定义表（每个子表为一家供应商）",
+  profiles: "具名配置档表（启动时可通过 -p <名称> 切换）",
+  mcp_servers: "MCP 工具服务器定义表（每个子表为一个服务）",
+  projects: "按项目路径记录的工作区信任级别与专属覆盖",
+  hooks: "Codex 钩子配置与信任状态记录",
+  "hooks.state": "已登记的 hooks.json 各钩子条目启用状态与哈希校验",
+  otel: "OpenTelemetry 可观测性日志与追踪导出配置",
+  "otel.log_user_prompt": "导出遥测日志时是否包含用户提示词原文",
+  "otel.environment": "OpenTelemetry 上报的环境标识（如 dev、prod）",
+  "otel.exporter": "OpenTelemetry 日志导出器配置",
+  shell_environment_policy: "子进程继承宿主环境变量的过滤与安全策略",
+  "shell_environment_policy.inherit":
+    "基础环境变量继承模式（all、core 或 none）",
+  "shell_environment_policy.ignore_default_excludes":
+    "是否取消默认对含 KEY/SECRET/TOKEN 变量的过滤",
+  "shell_environment_policy.exclude": "禁止传递给子进程的环境变量通配符列表",
+  "shell_environment_policy.include_only": "白名单：仅允许传递给子进程的环境变量列表",
+  "shell_environment_policy.set": "强制注入或覆盖给子进程的固定环境变量",
+  "approval_policy.granular": "按操作类别细分自动审批或询问策略",
+});
+
+export function describeCodexPath(path: Path): string | undefined {
+  if (!path.length) return undefined;
+  const exact = codexStaticDescribe(path);
+  if (exact) return exact;
+  const root = String(path[0]);
+  const tableFields = codexNamedTableFields.get(root);
+  if (tableFields) {
+    if (path.length === 2) return codexNamedTableLabels[root];
+    if (path.length >= 3) {
+      return tableFields.get(path.slice(2).map(String).join(SEP));
+    }
+  }
+  if (root === "projects") {
+    if (path.length === 2) return "该项目目录的专属信任与覆盖配置";
+    if (path.length === 3 && path[2] === "trust_level")
+      return "工作区信任级别（trusted 或 untrusted）";
+  }
+  if (
+    root === "tui" &&
+    path[1] === "model_availability_nux" &&
+    path.length === 3
+  ) {
+    return "该模型可用引导提示的展示记录";
+  }
+  if (root === "hooks" && path[1] === "state") {
+    if (path.length === 3) return "单个钩子条目的本地启用与信任记录";
+    if (path.length === 4 && path[3] === "enabled") return "是否启用该钩子条目";
+    if (path.length === 4 && path[3] === "trusted_hash")
+      return "已确认信任的钩子脚本内容哈希，内容变化时重新校验";
+  }
+  return undefined;
+}
+
+const grokStaticDescribe = describeFromFields(grokFields, {
+  cli: "CLI 启动器、更新通道与会话选择器设置",
+  "cli.installer": "安装来源标识（供自动更新识别安装方式）",
+  "cli.show_tips": "启动与等待期间显示使用技巧提示",
+  "cli.session_picker_grouped": "历史会话列表按工作区目录分组展示",
+  "cli.session_registry": "是否启用本地跨目录会话索引注册表",
+  "cli.use_leader": "启用快捷键前导键（Leader Key）组合",
+  "cli.channel": "客户端更新订阅通道（如 stable、beta）",
+  model: "自定义独立 API 模型连接定义表（vela/ 前缀表由 Vela 网关管理）",
+  models: "各场景默认模型与推理强度选择",
+  "models.default": "主对话默认使用的模型名称",
+  "models.default_reasoning_effort": "默认模型使用的推理思考强度",
+  "models.web_search": "网页搜索任务专用模型",
+  "models.session_summary": "生成会话标题与摘要的专用模型",
+  "models.image_description": "图片理解与描述任务专用模型",
+  "models.prompt_suggestion": "生成下一条提示建议的专用模型",
+  ui: "终端交互界面、显示样式与通知配置",
+  "ui.permission_mode": "默认界面权限模式",
+  "ui.screen_mode": "终端屏幕渲染模式（如全屏或内联）",
+  "ui.group_tool_verbs": "将同类连续工具调用合并分组展示",
+  "ui.collapsed_edit_blocks": "默认折叠展示文件编辑差异代码块",
+  "ui.follow_up_behavior": "运行中发送追问消息的处理方式",
+  "ui.page_flip_on_send": "发送消息时自动翻页滚到底部",
+  "ui.max_thoughts_width": "思考过程区块的最大显示字符宽度",
+  "ui.cancel_subagents_on_turn_cancel": "取消当前对话轮次时一并中止运行中的子代理",
+  "ui.combine_queued_prompts": "将排队中的多条待发消息合并为一轮发送",
+  "ui.hunk_tracker_mode": "代码修改片段追踪显示模式",
+  "ui.render_mermaid": "在终端中渲染 Mermaid 图表",
+  "ui.fork_secondary_model": "会话分叉对比时默认使用的次选模型",
+  "ui.status_line": "终端底部状态栏配置",
+  "ui.status_line.type": "状态栏呈现类型",
+  "ui.status_line.items": "状态栏中展示的状态项列表",
+  "ui.notifications": "任务完成与审批等待时的系统通知设置",
+  "ui.notifications.method": "通知发送方式（如系统通知或终端响铃）",
+  "ui.notifications.condition": "触发通知的条件（如仅失焦时或始终）",
+  "ui.notifications.events": "需要发送通知的事件类型列表",
+  "ui.notifications.sleep_prevention": "长任务运行期间阻止系统休眠",
+  "ui.notifications.progress_bar": "在终端标题或进度条显示任务进度",
+  "ui.notifications.hooks": "通知事件关联的自定义钩子",
+  auto_mode: "自动权限模式配置",
+  permission: "工具权限允许、询问与拒绝规则表",
+  sandbox: "命令执行沙箱隔离配置",
+  session: "会话上下文压缩与环境加载配置",
+  subagents: "子代理并发、深度与模型分配配置",
+  "subagents.enabled": "允许主代理派生子代理并行处理任务",
+  "subagents.max_concurrent": "同时运行的最大子代理数量上限",
+  "subagents.max_depth": "子代理允许递归嵌套的最大层级",
+  "subagents.limit_behavior": "达到子代理并发上限时的处理策略（排队或拒绝）",
+  "subagents.sampling_limit": "子代理单次采样的调用上限",
+  "subagents.workflow_max_concurrent": "工作流中并发执行的子代理上限",
+  "subagents.toggle": "按子代理角色分别控制启停的开关表",
+  "subagents.models": "按子代理角色分别指定的模型映射表",
+  goal: "/goal 目标驱动模式配置",
+  workflows: "多步骤工作流编排功能配置",
+  "workflows.enabled": "启用内置工作流执行能力",
+  memory: "跨会话长期记忆功能配置",
+  features: "实验性特性与可选功能开关表",
+  "features.telemetry": "匿名使用遥测数据上报开关",
+  "features.feedback": "允许提交产品体验与错误反馈",
+  "features.active_agent_messages": "展示运行中代理的实时状态消息",
+  "features.ask_user_question": "允许代理主动向用户发起结构化提问",
+  "features.auto_wake": "后台或定时任务就绪时自动唤醒会话",
+  "features.backend_tools": "启用服务端托管工具能力",
+  "features.cancel_rewind": "取消本轮执行时支持同步回退文件改动",
+  "features.codebase_indexing": "启用代码库语义索引以加速检索",
+  "features.two_pass_compaction": "启用两阶段上下文压缩以提高摘要质量",
+  "features.remote_fetch": "允许从远程地址抓取内容",
+  "features.lsp_tools": "启用语言服务器（LSP）符号跳转与诊断工具",
+  "features.managed_config": "启用托管策略配置读取",
+  "features.mcp_auto_restart": "MCP 服务器异常退出时自动重启",
+  "features.mcp_liveness_watchers": "启用 MCP 服务器存活健康探测",
+  "features.mcp_push_server_status": "实时推送 MCP 服务器状态变化",
+  "features.mcp_recursive_config_watch": "递归监听嵌套目录中的 MCP 配置变更",
+  "features.remember_mode": "跨会话记住上次使用的权限与执行模式",
+  "features.session_search": "启用历史会话全文检索",
+  "features.session_recap": "返回旧会话时自动生成进度回顾",
+  "features.subagent_worktree_snapshot": "子代理在隔离工作树执行时保留快照",
+  "features.support_permission": "启用扩展权限规则支持",
+  "features.title_refresh": "随对话主题变化自动刷新终端窗口标题",
+  "features.turn_summary": "每轮结束后生成简明变更摘要",
+  "features.image_gen": "启用图像生成工具",
+  "features.video_gen": "启用视频生成工具",
+  "features.voice_mode": "启用语音输入与交互模式",
+  "features.web_fetch": "启用网页内容抓取工具",
+  "features.write_file": "启用文件写入工具",
+  "features.campaigns": "启用活动与功能引导提示",
+  managed_mcps: "托管 MCP 工具与网关集成配置",
+  "managed_mcps.enabled": "启用托管 MCP 服务器接入",
+  "managed_mcps.gateway_tools_enabled": "允许通过网关暴露托管 MCP 工具",
+  tools: "通用工具行为设置",
+  "tools.respect_gitignore": "文件搜索与列举默认忽略 .gitignore 匹配路径",
+  toolset: "各内置工具的细粒度参数配置",
+  "toolset.ask_user_question": "向用户提问工具的交互参数",
+  "toolset.ask_user_question.timeout_enabled":
+    "等待用户回答时是否启用超时自动继续",
+  "toolset.bash": "Bash 终端执行工具参数",
+  "toolset.bash.login_shell_capture": "启动时捕获登录 Shell 环境变量",
+  "toolset.bash.max_timeout_secs": "单条 Bash 命令允许的最长执行超时（秒）",
+  compat: "兼容导入其他客户端（Cursor、Claude、Codex）生态资源的开关",
+  plugins: "插件系统全局设置",
+  "plugins.enabled": "是否启用插件扩展系统",
+  marketplace: "技能与插件市场源配置",
+  "marketplace.default_skills_installs_purged": "是否已清理默认预装技能记录",
+  "marketplace.official_marketplace_auto_installed": "是否已自动安装官方插件市场",
+  "marketplace.sources": "已配置的插件与技能市场源列表",
+});
+
+const grokModelFields: Record<string, string> = {
+  api_backend: "上游接口协议类型（如 openai、anthropic、xai）",
+  model: "发往上游的实际模型 ID",
+  name: "在模型选择器中展示的名称",
+  context_window: "该模型的上下文窗口大小（Token）",
+  base_url: "上游 API 基地址",
+  api_key: "访问该模型的 API 密钥（凭据请在原文编辑）",
+  extra_headers: "请求该模型时附加的额外 HTTP 头（凭据请在原文编辑）",
+  reasoning_efforts: "该模型支持的推理强度档位列表",
+};
+
+const grokCompatClients: Record<string, string> = {
+  cursor: "Cursor",
+  claude: "Claude Code",
+  codex: "Codex",
+};
+
+const grokCompatKinds: Record<string, string> = {
+  skills: "技能（Skills）",
+  rules: "规则（Rules）",
+  agents: "代理定义（Agents）",
+  mcps: "MCP 服务器配置",
+  hooks: "钩子（Hooks）",
+  sessions: "历史会话记录",
+};
+
+export function describeGrokPath(path: Path): string | undefined {
+  if (!path.length) return undefined;
+  const exact = grokStaticDescribe(path);
+  if (exact) return exact;
+  if (path[0] === "model") {
+    if (path.length === 2) return "独立 API 模型连接定义";
+    if (path.length === 3 && typeof path[2] === "string")
+      return grokModelFields[path[2]];
+  }
+  if (path[0] === "compat" && typeof path[1] === "string") {
+    const client = grokCompatClients[path[1]] ?? path[1];
+    if (path.length === 2) return `兼容读取 ${client} 本地配置与扩展资源的开关`;
+    if (path.length === 3 && typeof path[2] === "string") {
+      const kind = grokCompatKinds[path[2]];
+      if (kind) return `兼容加载 ${client} 的${kind}`;
+    }
+  }
+  if (path[0] === "subagents" && path.length === 3 && typeof path[2] === "string") {
+    if (path[1] === "toggle") return `是否启用 ${path[2]} 子代理`;
+    if (path[1] === "models") return `为 ${path[2]} 子代理单独指定的模型`;
+  }
+  return undefined;
+}

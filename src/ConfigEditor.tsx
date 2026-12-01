@@ -35,6 +35,7 @@ import {
   configClients,
   grokFields,
 } from "./config-fields";
+import { describeCodexPath, describeGrokPath } from "./config-descriptions";
 import Modal from "./Modal";
 import { confirmAction } from "./confirmation";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
@@ -238,7 +239,14 @@ function EditorContent({
       const restart =
         clientId === "codex" ||
         (clientId === "claude" &&
-          ["model", "env", "effortLevel", "modelSettings"].some((key) => {
+          [
+            "model",
+            "env",
+            "effortLevel",
+            "modelSettings",
+            "promptCacheTtl",
+            "subagentPromptCacheTtl",
+          ].some((key) => {
             try {
               return (
                 JSON.stringify(get(current.text, [key])) !==
@@ -537,6 +545,9 @@ function EditorContent({
           onChange={update}
           fields={clientId === "codex" ? codexFields : grokFields}
           tables={clientId === "codex" ? codexTables : undefined}
+          describe={
+            clientId === "codex" ? describeCodexPath : describeGrokPath
+          }
           guarded={doc.guarded}
           controlRef={treeControlRef}
           onPendingChange={setTreePending}

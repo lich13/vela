@@ -10,6 +10,7 @@ import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Field } from "./claude-settings";
 import { codexTables, type NamedTables } from "./config-fields";
+import { describeCodexPath, type PathDescriber } from "./config-descriptions";
 import type { ConfigTreeNode } from "./config-tree";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -58,9 +59,11 @@ beforeEach(() => {
 function Host({
   shown = fields,
   tables,
+  describe,
 }: {
   shown?: Record<string, Field[]>;
   tables?: NamedTables[];
+  describe?: PathDescriber;
 }) {
   const [text, setText] = useState("base");
   return (
@@ -71,6 +74,7 @@ function Host({
         text={text}
         fields={shown}
         tables={tables}
+        describe={describe}
         onChange={(next) => {
           changed(next);
           setText(next);
@@ -682,4 +686,80 @@ it("不可视化修改的字段报错后还原回已提交原值可解除阻塞�
   await expect(controlRef.current.flush()).resolves.toBe(
     'base+[name="before-fail"]+[name="fast-good"]',
   );
+});
+
+it("传入 describe 时 TOML 全部设置与具名子表展示中文释义，未传入时不附加 has-hint", async () => {
+  trees = {
+    base: table([
+      ["model_provider", { kind: "string", value: "custom" }],
+      [
+        "features",
+        table([["recommended_plugins", { kind: "boolean", value: true }]]),
+      ],
+      [
+        "hooks",
+        table([
+          [
+            "state",
+            table([
+              [
+                "/fixture/hooks.json:stop:0:0",
+                table([["enabled", { kind: "boolean", value: true }]]),
+              ],
+            ]),
+          ],
+        ]),
+      ],
+      [
+        "model_providers",
+        table([
+          [
+            "custom",
+            table([
+              ["base_url", { kind: "string", value: "https://example.invalid/v1" }],
+              ["experimental_bearer_token", { kind: "secret" }],
+            ]),
+          ],
+        ]),
+      ],
+    ]),
+  };
+  const user = userEvent.setup();
+  const { container, unmount } = render(
+    <Host shown={{}} tables={codexTables} describe={describeCodexPath} />,
+  );
+
+  // Named sub-table credential row shows Chinese hint alongside raw key.
+  await user.click(await screen.findByRole("button", { name: "模型供应商" }));
+  expect(
+    screen.getByText(
+      "用于 Authorization: Bearer 的静态令牌，网关托管时自动管理（experimental_bearer_token）",
+    ),
+  ).toBeInTheDocument();
+
+  // Everything tree shows descriptions on top-level scalars, subtabs and nested nodes.
+  await user.click(screen.getByRole("button", { name: "全部设置" }));
+  expect(screen.getByText(/当前激活的模型供应商名称/)).toBeInTheDocument();
+  const featuresTab = screen.getByRole("button", { name: "features" });
+  expect(featuresTab).toHaveAttribute(
+    "title",
+    expect.stringContaining("实验性特性"),
+  );
+  await user.click(featuresTab);
+  expect(container.querySelector(".config-subtab-hint")).toHaveTextContent(
+    "实验性特性与可选功能开关表",
+  );
+  expect(screen.getByText("在界面中展示推荐插件提示")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "hooks" }));
+  expect(
+    container.querySelectorAll(".json-node-title.has-hint").length,
+  ).toBeGreaterThan(0);
+  expect(screen.getByText("是否启用该钩子条目")).toBeInTheDocument();
+  unmount();
+
+  // Without describe (e.g. DSH YAML), .has-hint is not applied.
+  const plainRender = render(<Host shown={{}} />);
+  await user.click(await screen.findByRole("button", { name: "hooks" }));
+  expect(plainRender.container.querySelector(".json-node-title.has-hint")).toBeNull();
 });

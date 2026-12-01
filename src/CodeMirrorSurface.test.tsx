@@ -24,6 +24,7 @@ it("mounts native EditorView with document-level secret masking and syncs extern
       model: "claude-opus-4-6",
       env: {
         ANTHROPIC_AUTH_TOKEN: "super-secret-value-\nmultiline-tail",
+        ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer custom-header-secret",
       },
     },
     null,
@@ -44,8 +45,11 @@ it("mounts native EditorView with document-level secret masking and syncs extern
 
   const content = screen.getByLabelText("JSON 编辑器");
   expect(content).toHaveClass("cm-content");
-  expect(screen.getByLabelText("已遮蔽凭据")).toHaveClass("masked-secret");
+  const masked = screen.getAllByLabelText("已遮蔽凭据");
+  expect(masked).toHaveLength(2);
+  expect(masked[0]).toHaveClass("masked-secret");
   expect(container.textContent).not.toContain("super-secret-value");
+  expect(container.textContent).not.toContain("custom-header-secret");
   expect(onChange).not.toHaveBeenCalled();
 
   const updated = JSON.stringify({ model: "claude-sonnet-4-6" }, null, 2);

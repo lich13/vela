@@ -6,6 +6,11 @@ import {
   dshFields,
   grokFields,
 } from "./config-fields";
+import {
+  describeCodexPath,
+  describeFromFields,
+  describeGrokPath,
+} from "./config-descriptions";
 
 it("凭据键按词判断，与 Rust 的规则一致", () => {
   for (const key of [
@@ -105,4 +110,69 @@ it("模型供应商模板覆盖可调整的键", () => {
       "supports_websockets",
     ]),
   );
+});
+
+it("TOML 精选字段与具名子表均提供非空中文释义", () => {
+  for (const field of [
+    ...Object.values(codexFields).flat(),
+    ...Object.values(grokFields).flat(),
+    ...codexTables.flatMap((spec) => spec.fields),
+  ]) {
+    expect(field.hint?.trim(), field.label).toBeTruthy();
+    expect(field.hint, field.label).toMatch(/[\u4e00-\u9fff]/);
+  }
+  for (const spec of codexTables) {
+    for (const [label, key, hint] of spec.source) {
+      expect(hint?.trim(), `${spec.label}.${key}`).toBeTruthy();
+      expect(hint, label).toMatch(/[\u4e00-\u9fff]/);
+    }
+  }
+});
+
+it("Codex 与 Grok TOML 路径释义覆盖静态表、具名子表与含点号的动态路径", () => {
+  expect(describeCodexPath(["model_provider"])).toContain("模型供应商");
+  expect(describeCodexPath(["model_providers", "relay", "base_url"])).toContain(
+    "接口地址",
+  );
+  expect(
+    describeCodexPath(["model_providers", "relay", "experimental_bearer_token"]),
+  ).toContain("Bearer");
+  expect(describeCodexPath(["profiles", "fast", "service_tier"])).toContain(
+    "服务层级",
+  );
+  expect(describeCodexPath(["mcp_servers", "docs", "startup_timeout_sec"])).toContain(
+    "启动超时",
+  );
+  expect(
+    describeCodexPath(["projects", "/tmp/my.project", "trust_level"]),
+  ).toContain("信任级别");
+  expect(
+    describeCodexPath(["tui", "model_availability_nux", "gpt-6.1-sol"]),
+  ).toContain("引导提示");
+  expect(
+    describeCodexPath([
+      "hooks",
+      "state",
+      "/home/u/.codex/hooks.json:stop:0:0",
+      "trusted_hash",
+    ]),
+  ).toContain("哈希");
+
+  expect(describeGrokPath(["features", "two_pass_compaction"])).toContain(
+    "两阶段上下文压缩",
+  );
+  expect(describeGrokPath(["model", "vela/grok-code", "api_backend"])).toContain(
+    "接口协议",
+  );
+  expect(describeGrokPath(["compat", "claude", "hooks"])).toContain(
+    "Claude Code",
+  );
+  expect(describeGrokPath(["subagents", "models", "explore"])).toContain(
+    "explore",
+  );
+
+  // Literal dot keys must never falsely collide with nested static paths.
+  const d = describeFromFields(codexFields, { "tui.theme": "主题" });
+  expect(d(["tui", "theme"])).toBe("主题");
+  expect(d(["tui.theme"])).toBeUndefined();
 });

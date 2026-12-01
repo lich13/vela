@@ -18,6 +18,7 @@ import {
   type Editing,
 } from "./ClaudeSettings";
 import { credentialKey, type NamedTables } from "./config-fields";
+import type { PathDescriber } from "./config-descriptions";
 import {
   nodeAt,
   plain,
@@ -31,12 +32,21 @@ type Leaf = Extract<ConfigTreeNode, { value: unknown }>;
 const leaf = (node: ConfigTreeNode): node is Leaf => "value" in node;
 
 /** The label column of a tree row, then whatever stands for its value. */
-function Row({ path, children }: { path: Path; children: React.ReactNode }) {
+function Row({
+  path,
+  description,
+  children,
+}: {
+  path: Path;
+  description?: string;
+  children: React.ReactNode;
+}) {
   const last = path.at(-1);
   return (
     <div className="setting-row tree-scalar">
       <span title={path.join(".")}>
         {typeof last === "number" ? `第 ${last + 1} 项` : last}
+        {description && <small>{description}</small>}
       </span>
       <div className="setting-value">{children}</div>
     </div>
@@ -202,12 +212,14 @@ function Children({
   path,
   editing,
   hidden,
+  describe,
 }: {
   node: Extract<ConfigTreeNode, { kind: "table" | "array" }>;
   path: Path;
   editing: Editing;
   /** Keys of this table that are shown elsewhere. */
   hidden?: string[];
+  describe?: PathDescriber;
 }) {
   if (node.kind === "table")
     return (
@@ -220,6 +232,7 @@ function Children({
                 node={child}
                 path={[...path, key]}
                 editing={editing}
+                describe={describe}
               />
             ),
         )}
@@ -241,6 +254,7 @@ function Children({
           node={child}
           path={[...path, i]}
           editing={editing}
+          describe={describe}
           item
         />
       ))}
@@ -264,18 +278,26 @@ function TreeNode({
   node,
   path,
   editing,
+  describe,
   item,
 }: {
   node: ConfigTreeNode;
   path: Path;
   editing: Editing;
+  describe?: PathDescriber;
   /** Inside a list, where tables and nested lists stay in the source. */
   item?: boolean;
 }) {
-  if (node.kind === "secret") return <Row path={path}>{secretRow}</Row>;
+  const desc = describe?.(path);
+  if (node.kind === "secret")
+    return (
+      <Row path={path} description={desc}>
+        {secretRow}
+      </Row>
+    );
   if (node.kind === "other")
     return (
-      <Row path={path}>
+      <Row path={path} description={desc}>
         <code className="config-tree-text" title={node.text}>
           {node.text}
         </code>
@@ -284,7 +306,7 @@ function TreeNode({
     );
   if (leaf(node))
     return (
-      <Row path={path}>
+      <Row path={path} description={desc}>
         <Scalar
           value={editing.get(path)}
           path={path}
@@ -294,17 +316,28 @@ function TreeNode({
         <Remove path={path} editing={editing} />
       </Row>
     );
-  if (item) return <Row path={path}>{sourceOnly}</Row>;
+  if (item)
+    return (
+      <Row path={path} description={desc}>
+        {sourceOnly}
+      </Row>
+    );
   return (
     <div className="json-node" role="group" aria-label={path.join(".")}>
-      <div className="json-node-title">
+      <div className={`json-node-title${desc ? " has-hint" : ""}`}>
         <span>{path.at(-1)}</span>
         <span className="node-count">
           {node.kind === "table" ? node.entries.length : node.items.length}
         </span>
+        {desc && <small className="json-node-hint">{desc}</small>}
       </div>
       <div className="json-children">
-        <Children node={node} path={path} editing={editing} />
+        <Children
+          node={node}
+          path={path}
+          editing={editing}
+          describe={describe}
+        />
       </div>
     </div>
   );
@@ -386,11 +419,13 @@ function Table({
   name,
   node,
   editing,
+  describe,
 }: {
   spec: NamedTables;
   name: string;
   node: Extract<ConfigTreeNode, { kind: "table" }>;
   editing: Editing;
+  describe?: PathDescriber;
 }) {
   const path = [...spec.path, name];
   return (
@@ -402,11 +437,11 @@ function Table({
           editing={editing}
         />
       ))}
-      {spec.source.map(([label, key]) => (
+      {spec.source.map(([label, key, hint]) => (
         <div className="setting-row" key={key}>
           <label>
             {label}
-            <small>{key}</small>
+            <small>{hint ? `${hint}（${key}）` : key}</small>
           </label>
           <div className="setting-value">
             {node.entries.some(([k]) => k === key) ? (
@@ -424,6 +459,7 @@ function Table({
         node={node}
         path={path}
         editing={editing}
+        describe={describe}
         hidden={[
           ...spec.fields.map((f) => String(f.path[0])),
           ...spec.source.map(([, key]) => key),
@@ -438,15 +474,21 @@ function Tables({
   spec,
   tree,
   editing,
+  describe,
 }: {
   spec: NamedTables;
   tree: ConfigTreeNode;
   editing: Editing;
+  describe?: PathDescriber;
 }) {
   const [picked, setPicked] = useState("");
   const holder = nodeAt(tree, spec.path);
   if (holder && holder.kind !== "table")
-    return <Row path={spec.path}>{sourceOnly}</Row>;
+    return (
+      <Row path={spec.path} description={describe?.(spec.path)}>
+        {sourceOnly}
+      </Row>
+    );
   const entries = holder?.entries ?? [];
   const named = entries.flatMap(([name, node]) =>
     node.kind === "table" ? [[name, node] as const] : [],
@@ -467,7 +509,11 @@ function Tables({
       {entries.map(
         ([name, node]) =>
           node.kind !== "table" && (
-            <Row key={name} path={[...spec.path, name]}>
+            <Row
+              key={name}
+              path={[...spec.path, name]}
+              description={describe?.([...spec.path, name])}
+            >
               {node.kind === "secret" ? secretRow : sourceOnly}
             </Row>
           ),
@@ -479,6 +525,7 @@ function Tables({
           name={current[0]}
           node={current[1]}
           editing={editing}
+          describe={describe}
         />
       )}
       <AddTable
@@ -495,9 +542,11 @@ function Tables({
 function Everything({
   tree,
   editing,
+  describe,
 }: {
   tree: Extract<ConfigTreeNode, { kind: "table" }>;
   editing: Editing;
+  describe?: PathDescriber;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   const nested = tree.entries.flatMap(([key, node]) =>
@@ -506,28 +555,35 @@ function Everything({
       : [],
   );
   const shown = nested.find(([key]) => key === picked);
+  const shownDesc = shown ? describe?.([shown[0]]) : undefined;
   return (
     <>
       {nested.length > 0 && (
         <SubTabs
           label={`${everything}分栏`}
           tabs={["顶层字段", ...nested.map(([key]) => key)]}
+          titles={[undefined, ...nested.map(([key]) => describe?.([key]))]}
           shown={shown ? nested.indexOf(shown) + 1 : 0}
           onPick={(i) => setPicked(i ? nested[i - 1][0] : null)}
         />
       )}
       {shown ? (
-        <Children
-          key={shown[0]}
-          node={shown[1]}
-          path={[shown[0]]}
-          editing={editing}
-        />
+        <>
+          {shownDesc && <p className="config-subtab-hint">{shownDesc}</p>}
+          <Children
+            key={shown[0]}
+            node={shown[1]}
+            path={[shown[0]]}
+            editing={editing}
+            describe={describe}
+          />
+        </>
       ) : (
         <Children
           node={tree}
           path={[]}
           editing={editing}
+          describe={describe}
           hidden={nested.map(([key]) => key)}
         />
       )}
@@ -588,6 +644,7 @@ export default function ConfigTreeSettings({
   onChange,
   fields,
   tables = [],
+  describe,
   guarded = false,
   controlRef,
   onPendingChange,
@@ -599,6 +656,8 @@ export default function ConfigTreeSettings({
   fields: Record<string, Field[]>;
   /** Tabs that list the named sub-tables of one table. */
   tables?: NamedTables[];
+  /** Optional Chinese description resolver for tree nodes and extra table keys. */
+  describe?: PathDescriber;
   guarded?: boolean;
   controlRef?: MutableRefObject<ConfigTreeControl | null>;
   onPendingChange?: (pending: boolean) => void;
@@ -945,13 +1004,19 @@ export default function ConfigTreeSettings({
             spec={tables.find((spec) => spec.label === shown)!}
             tree={tree}
             editing={editing}
+            describe={describe}
           />
         ) : tree.kind !== "table" && tree.kind !== "array" ? (
           <Row path={["配置"]}>{sourceOnly}</Row>
         ) : tree.kind === "table" ? (
-          <Everything tree={tree} editing={editing} />
+          <Everything tree={tree} editing={editing} describe={describe} />
         ) : tree.items.length ? (
-          <Children node={tree} path={[]} editing={editing} />
+          <Children
+            node={tree}
+            path={[]}
+            editing={editing}
+            describe={describe}
+          />
         ) : (
           <p className="muted">文件中还没有设置</p>
         )}

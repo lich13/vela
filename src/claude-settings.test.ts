@@ -49,14 +49,39 @@ describe("Claude lossless configuration edits", () => {
   });
   it("redacts nested credentials in changes while keeping nonsecret token limits", () => {
     const next =
-      '{"env":{"ANTHROPIC_AUTH_TOKEN":"private-fixture","CLAUDE_CODE_MAX_OUTPUT_TOKENS":"0"},"custom":{"password":"private-fixture"}}';
+      '{"env":{"ANTHROPIC_AUTH_TOKEN":"private-fixture","ANTHROPIC_CUSTOM_HEADERS":"Authorization: Bearer header-secret-fixture","CLAUDE_CODE_MAX_OUTPUT_TOKENS":"0"},"custom":{"password":"private-fixture"}}';
     const serialized = JSON.stringify(changes("{}", next));
     expect(serialized).not.toContain("private-fixture");
+    expect(serialized).not.toContain("header-secret-fixture");
     expect(serialized).toContain("••••••••");
+    expect(sensitive(["env", "ANTHROPIC_CUSTOM_HEADERS"])).toBe(true);
+    expect(sensitive(["env", "CLAUDE_CODE_GATEWAY_HINT_HEADERS"])).toBe(false);
     expect(sensitive(["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"])).toBe(false);
     expect(fields.模型.find((f) => f.label === "默认模型")?.override).toEqual([
       "env",
       "ANTHROPIC_MODEL",
     ]);
+  });
+  it("reads, writes and deletes top-level promptCacheTtl fields while preserving CRLF and unknown keys", () => {
+    let text = patch(original, ["promptCacheTtl"], "5m");
+    text = patch(text, ["subagentPromptCacheTtl"], "1h");
+    expect(get(text, ["promptCacheTtl"])).toBe("5m");
+    expect(get(text, ["subagentPromptCacheTtl"])).toBe("1h");
+    expect(get(text, ["env", "CLAUDE_CODE_PROMPT_CACHE_TTL"])).toBeUndefined();
+    expect(text).toContain('"unknown"  : {"zero":0, "off":false}');
+    expect(text.replaceAll("\r\n", "")).not.toContain("\n");
+    text = patch(text, ["promptCacheTtl"], undefined);
+    text = patch(text, ["subagentPromptCacheTtl"], undefined);
+    expect(get(text, ["promptCacheTtl"])).toBeUndefined();
+    expect(get(text, ["subagentPromptCacheTtl"])).toBeUndefined();
+    expect(get(text, ["model"])).toBe("before");
+  });
+  it("provides non-empty Chinese hints for every curated Claude field", () => {
+    const all = Object.values(fields).flat();
+    expect(all.length).toBeGreaterThanOrEqual(28);
+    for (const field of all) {
+      expect(field.hint?.trim(), field.label).toBeTruthy();
+      expect(field.hint, field.label).toMatch(/[\u4e00-\u9fff]/);
+    }
   });
 });

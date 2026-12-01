@@ -35,6 +35,13 @@ export type Field = {
   initial?: boolean | number | string;
   /** What a switch writes when it turns an absent key on; `true` unless given. */
   on?: "1";
+  /**
+   * For Claude env flags evaluated by non-empty presence: any non-empty string
+   * reads as on, and turning off removes the key instead of writing "0".
+   */
+  presence?: true;
+  /** Flag values outside `options` as unrecognized in the current version. */
+  warnUnknown?: true;
   hint?: string;
   min?: number;
   max?: number;
@@ -72,15 +79,20 @@ export const countable = (key: string) =>
 /** An environment switch: absent until turned on, then the string "1". */
 const envFlag =
   (section: string) =>
-  ([label, key]: string[]): Field => ({
+  ([label, key, hint, presence]: [string, string, string, true?]): Field => ({
     label,
     path: ["env", key],
     kind: "boolean",
     on: "1",
-    hint: key,
+    ...(presence ? { presence } : {}),
+    hint: `${hint}（${key}）`,
     section,
   });
-export const groups =["模型", "权限", "偏好", "环境变量", "高级"] as const;
+export const groups = ["模型", "权限", "偏好", "环境变量", "高级"] as const;
+const promptCacheOptions: [string, string][] = [
+  ["5m", "5 分钟（5m）"],
+  ["1h", "1 小时（1h）"],
+];
 export const fields: Record<string, Field[]> = {
   模型: [
     {
@@ -88,38 +100,82 @@ export const fields: Record<string, Field[]> = {
       path: ["model"],
       override: ["env", "ANTHROPIC_MODEL"],
       kind: "model",
+      hint: "支持别名（opus/sonnet/haiku/opusplan）或完整模型 ID；已设 env.ANTHROPIC_MODEL 时优先编辑环境变量覆盖",
     },
-    ...["OPUS", "SONNET", "HAIKU", "FABLE"].map(
-      (id): Field => ({
-        label: `${id[0]}${id.slice(1).toLowerCase()} 映射`,
+    ...(
+      [
+        ["OPUS", "Opus"],
+        ["SONNET", "Sonnet"],
+        ["HAIKU", "Haiku"],
+        ["FABLE", "Fable"],
+      ] as const
+    ).map(
+      ([id, title]): Field => ({
+        label: `${title} 映射`,
         path: ["env", `ANTHROPIC_DEFAULT_${id}_MODEL`],
         kind: "model",
+        hint: `指定 ${title.toLowerCase()} 别名对应的上游模型 ID（ANTHROPIC_DEFAULT_${id}_MODEL）`,
       }),
     ),
     {
       label: "推理强度",
       path: ["env", "CLAUDE_CODE_EFFORT_LEVEL"],
       kind: "select",
-      options: ["auto", "low", "medium", "high", "xhigh", "max"].map((v) => [
-        v,
-        v === "auto" ? "模型默认" : v,
-      ]),
+      hint: "控制模型思考深度与推理预算（CLAUDE_CODE_EFFORT_LEVEL）",
+      options: [
+        ["auto", "模型默认"],
+        ["low", "低（low）"],
+        ["medium", "中（medium）"],
+        ["high", "高（high）"],
+        ["xhigh", "极高（xhigh）"],
+        ["max", "最大（max）"],
+      ],
     },
     {
       label: "最大输出 Token",
       path: ["env", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"],
       kind: "integer",
+      hint: "单次回复允许输出的最大 Token 数（CLAUDE_CODE_MAX_OUTPUT_TOKENS）",
     },
-    ...[
-      ["使用 Amazon Bedrock", "CLAUDE_CODE_USE_BEDROCK"],
-      ["使用 Google Vertex AI", "CLAUDE_CODE_USE_VERTEX"],
-    ].map(envFlag("云平台")),
+    {
+      label: "主对话缓存有效期",
+      path: ["promptCacheTtl"],
+      kind: "select",
+      warnUnknown: true,
+      section: "提示缓存",
+      options: promptCacheOptions,
+      hint: "默认自动（订阅额度内通常 1h，超额/API/云平台通常 5m）；不写 env 以便命令行变量临时覆盖",
+    },
+    {
+      label: "子代理缓存有效期",
+      path: ["subagentPromptCacheTtl"],
+      kind: "select",
+      warnUnknown: true,
+      section: "提示缓存",
+      options: promptCacheOptions,
+      hint: "子代理、工作流与后台请求的缓存有效期；默认自动（通常 5m，受 ENABLE_PROMPT_CACHING_1H 与服务端策略影响）",
+    },
+    ...(
+      [
+        [
+          "使用 Amazon Bedrock",
+          "CLAUDE_CODE_USE_BEDROCK",
+          "通过 AWS Bedrock 接入 Claude 模型",
+        ],
+        [
+          "使用 Google Vertex AI",
+          "CLAUDE_CODE_USE_VERTEX",
+          "通过 Google Cloud Vertex AI 接入 Claude 模型",
+        ],
+      ] as [string, string, string][]
+    ).map(envFlag("云平台")),
   ],
   权限: [
     {
       label: "默认权限模式",
       path: ["permissions", "defaultMode"],
       kind: "select",
+      hint: "启动会话时默认采用的工具调用审批策略",
       options: [
         ["default", "逐次确认"],
         ["acceptEdits", "允许编辑"],
@@ -129,28 +185,90 @@ export const fields: Record<string, Field[]> = {
         ["bypassPermissions", "跳过权限确认"],
       ],
     },
-    { label: "沙箱", path: ["sandbox", "enabled"], kind: "boolean" },
+    {
+      label: "沙箱",
+      path: ["sandbox", "enabled"],
+      kind: "boolean",
+      hint: "启用命令执行沙箱，隔离文件系统与网络访问",
+    },
   ],
   偏好: [
-    { label: "回复语言", path: ["language"], kind: "text" },
-    ...[
-      ["思考", "alwaysThinkingEnabled"],
-      ["自动记忆", "autoMemoryEnabled"],
-      ["操作提示", "spinnerTipsEnabled"],
-      ["耗时显示", "showTurnDuration"],
-      ["减少动效", "prefersReducedMotion"],
-    ].map(([label, key]): Field => ({ label, path: [key], kind: "boolean" })),
-    { label: "提交署名", path: ["attribution", "commit"], kind: "text" },
-    { label: "PR 署名", path: ["attribution", "pr"], kind: "text" },
-    ...[
-      ["停用遥测", "DISABLE_TELEMETRY"],
-      ["停用错误上报", "DISABLE_ERROR_REPORTING"],
-      ["停用自动更新", "DISABLE_AUTOUPDATER"],
-      ["停用非必要网络请求", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"],
-      ["停用非必要模型调用", "DISABLE_NON_ESSENTIAL_MODEL_CALLS"],
-      ["停用费用提醒", "DISABLE_COST_WARNINGS"],
-      ["停用终端标题更新", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE"],
-    ].map(envFlag("环境开关")),
+    {
+      label: "回复语言",
+      path: ["language"],
+      kind: "text",
+      hint: "指定 Claude 回复时使用的默认语言，如中文或 English",
+    },
+    ...(
+      [
+        ["思考", "alwaysThinkingEnabled", "默认始终开启扩展思考（Extended Thinking）"],
+        ["自动记忆", "autoMemoryEnabled", "允许跨会话自动提取并保存工作偏好与项目记忆"],
+        ["操作提示", "spinnerTipsEnabled", "等待模型响应时在终端加载动画旁显示使用技巧"],
+        ["耗时显示", "showTurnDuration", "每轮对话结束后显示本次响应耗时"],
+        ["减少动效", "prefersReducedMotion", "简化终端加载动画与界面过渡效果"],
+      ] as const
+    ).map(
+      ([label, key, hint]): Field => ({
+        label,
+        path: [key],
+        kind: "boolean",
+        hint,
+      }),
+    ),
+    {
+      label: "提交署名",
+      path: ["attribution", "commit"],
+      kind: "text",
+      hint: "Git 提交说明末尾附加的署名文本；设为空字符串 \"\" 可关闭署名",
+    },
+    {
+      label: "PR 署名",
+      path: ["attribution", "pr"],
+      kind: "text",
+      hint: "拉取请求描述末尾附加的署名文本；设为空字符串 \"\" 可关闭署名",
+    },
+    ...(
+      [
+        [
+          "停用遥测",
+          "DISABLE_TELEMETRY",
+          "关闭匿名使用统计上报；任意非空值生效，关闭时移除该键",
+          true,
+        ],
+        [
+          "停用错误上报",
+          "DISABLE_ERROR_REPORTING",
+          "关闭异常与崩溃日志上报；任意非空值生效，关闭时移除该键",
+          true,
+        ],
+        [
+          "停用自动更新",
+          "DISABLE_AUTOUPDATER",
+          "禁止启动时自动检查与下载客户端更新",
+        ],
+        [
+          "停用非必要网络请求",
+          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+          "一键禁用遥测、错误上报与更新检查等非核心流量；任意非空值生效，关闭时移除该键",
+          true,
+        ],
+        [
+          "停用非必要模型调用",
+          "DISABLE_NON_ESSENTIAL_MODEL_CALLS",
+          "跳过摘要与标题等辅助模型调用；旧版/可选变量，视客户端版本生效",
+        ],
+        [
+          "停用费用提醒",
+          "DISABLE_COST_WARNINGS",
+          "隐藏会话期间的费用消耗提示横幅",
+        ],
+        [
+          "停用终端标题更新",
+          "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+          "保持终端窗口原标题不变，不随会话状态改写",
+        ],
+      ] as [string, string, string, true?][]
+    ).map(envFlag("环境开关")),
   ],
 };
 export function tree(text: string): Node {
@@ -267,7 +385,7 @@ export function patch(
 }
 export const sensitive = (path: Path) =>
   path.some((p) =>
-    /password|secret|api[_-]?key|authorization|credential|(?:^|[_-])(?:auth[_-]?)?token(?:$|[_-])|accessToken|refreshToken|idToken/i.test(
+    /password|secret|api[_-]?key|authorization|credential|custom[_-]?headers|(?:^|[_-])(?:auth[_-]?)?token(?:$|[_-])|accessToken|refreshToken|idToken/i.test(
       String(p),
     ),
   );

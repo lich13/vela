@@ -23,6 +23,12 @@ import {
   type Json,
   type Path,
 } from "./claude-settings";
+import {
+  claudeEnvEntries,
+  describeClaudeEnv,
+  describeClaudePath,
+  type PathDescriber,
+} from "./config-descriptions";
 import "./styles/config-visual.css";
 
 /** What a visual control reads and writes; the draft behind it is JSON, TOML or YAML. */
@@ -92,16 +98,26 @@ export function Scalar({
   // once the field it was typed into loses focus.
   const [turned, setTurned] = useState<boolean | null>(null);
   const state:
-    | { on: boolean | undefined; write: (on: boolean) => Json }
+    | { on: boolean | undefined; write: (on: boolean) => Json | undefined }
     | undefined =
     secret || (field && kind !== "boolean")
       ? undefined
-      : value !== undefined
-        ? flag(value)
-        : field && {
-            on: typeof field.initial === "boolean" ? field.initial : undefined,
-            write: (on) => flag(field.on ?? true)!.write(on),
-          };
+      : field?.presence
+        ? {
+            on:
+              value === undefined
+                ? undefined
+                : typeof value === "string"
+                  ? value.length > 0
+                  : Boolean(value),
+            write: (on) => (on ? (field.on ?? "1") : undefined),
+          }
+        : value !== undefined
+          ? flag(value)
+          : field && {
+              on: typeof field.initial === "boolean" ? field.initial : undefined,
+              write: (on) => flag(field.on ?? true)!.write(on),
+            };
   const either = !!state && !field && typeof value !== "boolean";
   const asSwitch =
     !!state &&
@@ -226,9 +242,11 @@ export function Setting({
   const unknownText =
     flagUnknown && typeof value === "string" && value.endsWith("_UNSPECIFIED")
       ? "未指定（默认）"
-      : flagUnknown
-        ? `未知当前值（${String(value)}）`
-        : String(value);
+      : field.warnUnknown
+        ? `未识别值（${String(value)}，当前版本不支持）`
+        : flagUnknown
+          ? `未知当前值（${String(value)}）`
+          : String(value);
   const initial = field.options?.find(([v]) => v === field.initial)?.[1];
   return (
     <div className="setting-row">
@@ -468,6 +486,10 @@ function StringMap({
     </section>
   );
 }
+type ToolOption = string | [string, string];
+const toolName = (tool: ToolOption) => (Array.isArray(tool) ? tool[0] : tool);
+const toolLabel = (tool: ToolOption) => (Array.isArray(tool) ? tool[1] : tool);
+
 /** A rule builder over the allow, ask and deny lists below `path`. */
 export function Rules({
   editing,
@@ -478,26 +500,35 @@ export function Rules({
 }: {
   editing: Editing;
   path: Path;
-  tools: string[];
+  tools: ToolOption[];
   /** Whether a tool name alone is a rule; otherwise every rule is `tool(target)`. */
   bare?: boolean;
-  /** Further lists of the same table. */
-  lists?: [string, string][];
+  /** Further lists of the same table: [key, label, hint?]. */
+  lists?: [string, string, string?][];
 }) {
-  const [tool, setTool] = useState(tools[0]),
+  const [tool, setTool] = useState(() => toolName(tools[0])),
     [target, setTarget] = useState(""),
     [action, setAction] = useState("allow");
   return (
     <>
       <section className="settings-list-group">
-        <h3>权限规则</h3>
+        <h3>
+          权限规则
+          <small>
+            {bare
+              ? "优先级：拒绝 > 询问 > 允许；匹配内容留空表示匹配整个工具"
+              : "优先级：拒绝 > 询问 > 允许；须填写匹配内容（如 example.com，* 匹配全部目标）"}
+          </small>
+        </h3>
         <form
           className="rule-builder"
           onSubmit={(e) => {
             e.preventDefault();
+            const trimmed = target.trim();
+            if (!bare && !trimmed) return;
             const p = [...path, action];
             const old = editing.get(p);
-            const rule = target || !bare ? `${tool}(${target})` : tool;
+            const rule = trimmed || !bare ? `${tool}(${trimmed})` : tool;
             if (!Array.isArray(old) || !old.includes(rule))
               append(editing, p, rule);
             setTarget("");
@@ -508,9 +539,14 @@ export function Rules({
             value={tool}
             onChange={(e) => setTool(e.target.value)}
           >
-            {tools.map((t) => (
-              <option key={t}>{t}</option>
-            ))}
+            {tools.map((t) => {
+              const raw = toolName(t);
+              return (
+                <option key={raw} value={raw}>
+                  {toolLabel(t)}
+                </option>
+              );
+            })}
           </select>
           <input
             aria-label="匹配内容"
@@ -532,16 +568,40 @@ export function Rules({
           </button>
         </form>
       </section>
-      {[["allow", "允许"], ["ask", "询问"], ["deny", "拒绝"], ...lists].map(
-        ([key, label]) => (
-          <StringList
-            key={key}
-            path={[...path, key]}
-            label={label}
-            editing={editing}
-          />
-        ),
-      )}
+      {(
+        [
+          [
+            "allow",
+            "允许",
+            bare
+              ? "无需询问直接放行的权限规则"
+              : "无需确认直接放行的工具规则",
+          ],
+          [
+            "ask",
+            "询问",
+            bare
+              ? "每次执行前须经确认的权限规则"
+              : "执行前须经人工确认的工具规则",
+          ],
+          [
+            "deny",
+            "拒绝",
+            bare
+              ? "最高优先级，始终拦截禁止的权限规则"
+              : "最高优先级，始终禁止执行的工具规则",
+          ],
+          ...lists,
+        ] as [string, string, string?][]
+      ).map(([key, label, hint]) => (
+        <StringList
+          key={key}
+          path={[...path, key]}
+          label={label}
+          hint={hint}
+          editing={editing}
+        />
+      ))}
     </>
   );
 }
@@ -607,7 +667,7 @@ function AddField({
           ["boolean", "开关"],
           ["array", "列表"],
           ["object", "对象"],
-          ["null", "null"],
+          ["null", "空值（null）"],
         ].map(([v, l]) => (
           <option key={v} value={v}>
             {l}
@@ -634,11 +694,13 @@ function AddField({
 export function SubTabs({
   label,
   tabs,
+  titles,
   shown,
   onPick,
 }: {
   label: string;
   tabs: string[];
+  titles?: (string | undefined)[];
   shown: number;
   onPick: (index: number) => void;
 }) {
@@ -648,6 +710,7 @@ export function SubTabs({
         <button
           key={i}
           type="button"
+          title={titles?.[i]}
           aria-pressed={shown === i}
           onClick={() => onPick(i)}
         >
@@ -661,12 +724,15 @@ function JsonNode({
   path,
   value,
   editing,
+  describe,
 }: {
   path: Path;
   value: Json;
   editing: Editing;
+  describe?: PathDescriber;
 }) {
   const label = String(path.at(-1) ?? "配置");
+  const desc = describe?.(path);
   const containsManaged =
     editing.guarded &&
     (managed(path) ||
@@ -680,7 +746,7 @@ function JsonNode({
         role="group"
         aria-label={path.join(".") || label}
       >
-        <div className="json-node-title">
+        <div className={`json-node-title${desc ? " has-hint" : ""}`}>
           <span>{label}</span>
           <span className="node-count">{shown.length}</span>
           {path.length > 0 && (
@@ -693,6 +759,7 @@ function JsonNode({
               <Trash2 size={14} />
             </button>
           )}
+          {desc && <small className="json-node-hint">{desc}</small>}
         </div>
         <div className="json-children">
           {shown.map(([key, v]) => (
@@ -701,6 +768,7 @@ function JsonNode({
               path={[...path, Array.isArray(value) ? Number(key) : key]}
               value={v}
               editing={editing}
+              describe={describe}
             />
           ))}
           <AddField path={path} value={value} editing={editing} />
@@ -710,7 +778,10 @@ function JsonNode({
   }
   return (
     <div className="setting-row tree-scalar">
-      <span title={path.join(".")}>{label}</span>
+      <span title={path.join(".")}>
+        {label}
+        {desc && <small>{desc}</small>}
+      </span>
       <div className="setting-value">
         {value === null ? (
           <code>null</code>
@@ -739,15 +810,19 @@ export function JsonRoot({
   value,
   editing,
   hidden,
+  describe,
 }: {
   value: Json;
   editing: Editing;
   /** Top-level keys that are left to the source editor. */
   hidden?: string[];
+  describe?: PathDescriber;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   if (!value || typeof value !== "object" || Array.isArray(value))
-    return <JsonNode path={[]} value={value} editing={editing} />;
+    return (
+      <JsonNode path={[]} value={value} editing={editing} describe={describe} />
+    );
   const entries = Object.entries(value).filter(
     ([key]) => !hidden?.includes(key),
   );
@@ -761,6 +836,7 @@ export function JsonRoot({
         <SubTabs
           label="高级分栏"
           tabs={["顶层字段", ...nested]}
+          titles={[undefined, ...nested.map((key) => describe?.([key]))]}
           shown={shown === null ? 0 : nested.indexOf(shown) + 1}
           onPick={(i) => setPicked(i ? nested[i - 1] : null)}
         />
@@ -771,13 +847,20 @@ export function JsonRoot({
           path={[shown]}
           value={value[shown]}
           editing={editing}
+          describe={describe}
         />
       ) : (
         <>
           {entries.map(
             ([key, v]) =>
               !nested.includes(key) && (
-                <JsonNode key={key} path={[key]} value={v} editing={editing} />
+                <JsonNode
+                  key={key}
+                  path={[key]}
+                  value={v}
+                  editing={editing}
+                  describe={describe}
+                />
               ),
           )}
           <AddField
@@ -803,27 +886,39 @@ function Environment({ editing }: { editing: Editing }) {
     [name, setName] = useState("");
   const env = editing.get(["env"]);
   const rows = env && typeof env === "object" && !Array.isArray(env) ? env : {};
+  const query = search.trim().toLowerCase();
   return (
     <>
       <label className="config-search">
         <Search size={15} />
         <input
           aria-label="搜索环境变量"
-          placeholder="搜索变量"
+          placeholder="搜索变量名或中文说明"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
       </label>
       <div className="env-list">
         {Object.entries(rows)
-          .filter(([key]) => key.toLowerCase().includes(search.toLowerCase()))
+          .filter(([key]) => {
+            if (!query) return true;
+            const desc = describeClaudeEnv(key) ?? "";
+            return (
+              key.toLowerCase().includes(query) ||
+              desc.toLowerCase().includes(query)
+            );
+          })
           .map(([key, v]) => {
             const field = Object.values(fields)
               .flat()
               .find((f) => f.path[0] === "env" && f.path[1] === key);
+            const desc = describeClaudeEnv(key);
             return (
               <div className="environment-row" key={key}>
-                <label title={key}>{key}</label>
+                <label title={key}>
+                  {key}
+                  {desc && <small>{desc}</small>}
+                </label>
                 {field?.kind === "select" ? (
                   <select
                     aria-label={key}
@@ -833,7 +928,11 @@ function Environment({ editing }: { editing: Editing }) {
                     }
                   >
                     {!field.options?.some(([value]) => value === v) && (
-                      <option value={String(v)}>{String(v)}</option>
+                      <option value={String(v)}>
+                        {field.warnUnknown
+                          ? `未识别值（${String(v)}，当前版本不支持）`
+                          : String(v)}
+                      </option>
                     )}
                     {field.options?.map(([value, label]) => (
                       <option key={value} value={value}>
@@ -862,6 +961,15 @@ function Environment({ editing }: { editing: Editing }) {
             );
           })}
       </div>
+      <datalist id="claude-env-suggestions">
+        {claudeEnvEntries
+          .filter(([key]) => !Object.hasOwn(rows, key))
+          .map(([key, desc]) => (
+            <option key={key} value={key}>
+              {`${key} — ${desc}`}
+            </option>
+          ))}
+      </datalist>
       <form
         className="settings-list-row"
         onSubmit={(e) => {
@@ -877,7 +985,10 @@ function Environment({ editing }: { editing: Editing }) {
       >
         <input
           aria-label="新环境变量名称"
-          placeholder="变量名称"
+          placeholder="变量名称（可输入中文搜索候选）"
+          list="claude-env-suggestions"
+          autoComplete="off"
+          spellCheck={false}
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
@@ -1004,13 +1115,32 @@ export default function ClaudeSettings({
           <Rules
             editing={editing}
             path={["permissions"]}
-            tools={["Bash", "Read", "Edit", "Write", "WebFetch", "Agent"]}
+            tools={[
+              ["Bash", "Bash · 终端命令"],
+              ["Read", "Read · 读取文件"],
+              ["Edit", "Edit · 编辑文件"],
+              ["Write", "Write · 写入文件"],
+              ["WebFetch", "WebFetch · 读取网页"],
+              ["Agent", "Agent · 启动子代理"],
+            ]}
             bare
-            lists={[["additionalDirectories", "额外访问目录"]]}
+            lists={[
+              [
+                "additionalDirectories",
+                "额外访问目录",
+                "允许在当前工作区之外访问的目录路径",
+              ],
+            ]}
           />
         )}
         {group === "环境变量" && <Environment editing={editing} />}
-        {group === "高级" && <JsonRoot value={value} editing={editing} />}
+        {group === "高级" && (
+          <JsonRoot
+            value={value}
+            editing={editing}
+            describe={describeClaudePath}
+          />
+        )}
       </div>
     </div>
   );

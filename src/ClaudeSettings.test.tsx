@@ -77,3 +77,207 @@ it("常用环境开关写入字符串 1，关闭写 0，恢复默认删除", asy
     screen.getByRole("switch", { name: "CLAUDE_CODE_USE_BEDROCK" }),
   ).toBeChecked();
 });
+
+it("提示缓存 TTL 读写顶层字段不写 env，并保留标示未识别自定义值", async () => {
+  const user = await open({ promptCacheTtl: "30m" }, "模型");
+  const main = screen.getByRole("combobox", {
+    name: "提示缓存 主对话缓存有效期",
+  });
+  const sub = screen.getByRole("combobox", {
+    name: "提示缓存 子代理缓存有效期",
+  });
+  expect(main).toHaveValue("30m");
+  expect(
+    screen.getByRole("option", { name: "未识别值（30m，当前版本不支持）" }),
+  ).toBeInTheDocument();
+  expect(sub).toHaveValue("__default__");
+
+  await user.selectOptions(main, "5m");
+  await user.selectOptions(sub, "1h");
+  expect(JSON.parse(draft)).toEqual({
+    promptCacheTtl: "5m",
+    subagentPromptCacheTtl: "1h",
+  });
+
+  await user.selectOptions(main, "__default__");
+  await user.click(
+    screen.getByRole("button", { name: "提示缓存 子代理缓存有效期恢复默认" }),
+  );
+  expect(JSON.parse(draft)).toEqual({});
+});
+
+it("非空生效的环境开关将 0 和 false 回显为开启，关闭时删除键，空串回显为关闭", async () => {
+  const user = await open(
+    {
+      env: {
+        DISABLE_TELEMETRY: "0",
+        DISABLE_ERROR_REPORTING: "false",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "0",
+        DISABLE_AUTOUPDATER: "1",
+      },
+    },
+    "偏好",
+  );
+  const telemetry = screen.getByRole("switch", { name: "环境开关 停用遥测" });
+  const errReport = screen.getByRole("switch", {
+    name: "环境开关 停用错误上报",
+  });
+  const traffic = screen.getByRole("switch", {
+    name: "环境开关 停用非必要网络请求",
+  });
+  expect(telemetry).toBeChecked();
+  expect(errReport).toBeChecked();
+  expect(traffic).toBeChecked();
+
+  await user.click(telemetry);
+  expect(env().DISABLE_TELEMETRY).toBeUndefined();
+  expect(env().DISABLE_AUTOUPDATER).toBe("1");
+
+  // Same presence rule applies in the Environment tab.
+  await user.click(screen.getByRole("button", { name: "环境变量" }));
+  const trafficEnv = screen.getByRole("switch", {
+    name: "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+  });
+  expect(trafficEnv).toBeChecked();
+  await user.click(trafficEnv);
+  expect(env().CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBeUndefined();
+  const errEnv = screen.getByRole("switch", {
+    name: "DISABLE_ERROR_REPORTING",
+  });
+  expect(errEnv).toBeChecked();
+  await user.click(errEnv);
+  expect(env()).toEqual({ DISABLE_AUTOUPDATER: "1" });
+});
+
+it("非空生效开关在值为空字符串时回显为关闭，开启后写入字符串 1", async () => {
+  const user = await open({ env: { DISABLE_TELEMETRY: "" } }, "偏好");
+  const telemetry = screen.getByRole("switch", { name: "环境开关 停用遥测" });
+  expect(telemetry).not.toBeChecked();
+  expect(telemetry.parentElement).toHaveTextContent("关闭");
+  await user.click(telemetry);
+  expect(env().DISABLE_TELEMETRY).toBe("1");
+});
+
+it("权限规则未切换工具直接提交默认首项 Bash 生成正确规则", async () => {
+  const user = await open({}, "权限");
+  expect(
+    screen.getByText(/优先级：拒绝 > 询问 > 允许；匹配内容留空表示匹配整个工具/),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("option", { name: "Bash · 终端命令" }),
+  ).toHaveValue("Bash");
+  await user.click(screen.getByRole("button", { name: "添加" }));
+  await user.type(screen.getByLabelText("匹配内容"), "npm test");
+  await user.click(screen.getByRole("button", { name: "添加" }));
+  expect(JSON.parse(draft).permissions.allow).toEqual([
+    "Bash",
+    "Bash(npm test)",
+  ]);
+});
+
+it("环境变量展示中文释义、支持中文搜索但不索引值、遮蔽自定义头并提供候选词典", async () => {
+  const user = await open(
+    {
+      env: {
+        CLAUDE_CODE_RETRY_WATCHDOG: "1",
+        ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer secret-header-token",
+      },
+    },
+    "环境变量",
+  );
+  expect(
+    screen.getByText(/请求重试看门狗开关/),
+  ).toBeInTheDocument();
+  const headerInput = screen.getByLabelText("ANTHROPIC_CUSTOM_HEADERS");
+  expect(headerInput).toHaveAttribute("type", "password");
+
+  const search = screen.getByLabelText("搜索环境变量");
+  await user.type(search, "看门狗");
+  expect(screen.getByText("CLAUDE_CODE_RETRY_WATCHDOG")).toBeInTheDocument();
+  expect(screen.queryByText("ANTHROPIC_CUSTOM_HEADERS")).toBeNull();
+
+  // Searching a substring of a secret value must never match.
+  await user.clear(search);
+  await user.type(search, "secret-header-token");
+  expect(screen.queryByText("ANTHROPIC_CUSTOM_HEADERS")).toBeNull();
+  expect(screen.queryByText("CLAUDE_CODE_RETRY_WATCHDOG")).toBeNull();
+
+  // Autocomplete datalist excludes already-present keys and includes Chinese descriptions.
+  const datalist = document.getElementById("claude-env-suggestions")!;
+  const options = Array.from(datalist.querySelectorAll("option"));
+  expect(
+    options.some(
+      (o) =>
+        o.getAttribute("value") === "CLAUDE_CODE_PROMPT_CACHE_TTL" &&
+        o.textContent?.includes("主对话提示缓存有效期"),
+    ),
+  ).toBe(true);
+  expect(
+    options.some(
+      (o) => o.getAttribute("value") === "CLAUDE_CODE_RETRY_WATCHDOG",
+    ),
+  ).toBe(false);
+});
+
+it("高级 JSON 树渲染 attribution.sessionUrl 与多层 hooks 中文释义并保持交互", async () => {
+  const user = await open(
+    {
+      promptCacheTtl: "5m",
+      attribution: { commit: "", sessionUrl: false },
+      hooks: {
+        PostToolBatch: [
+          {
+            matcher: "Bash",
+            hooks: [
+              {
+                type: "command",
+                command: "echo ok",
+                async: true,
+                timeout: 15,
+                statusMessage: "running",
+              },
+            ],
+          },
+        ],
+        Elicitation: [],
+      },
+    },
+    "高级",
+  );
+  expect(screen.getByText(/主对话缓存有效期/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "添加字段" }));
+  expect(
+    screen.getByRole("option", { name: "空值（null）" }),
+  ).toHaveValue("null");
+  await user.click(screen.getByRole("button", { name: "取消" }));
+
+  await user.click(screen.getByRole("button", { name: "attribution" }));
+  expect(screen.getByText("是否在署名中附加当前会话链接")).toBeInTheDocument();
+
+  const hooksTab = screen.getByRole("button", { name: "hooks" });
+  expect(hooksTab).toHaveAttribute("title", expect.stringContaining("钩子"));
+  await user.click(hooksTab);
+  expect(
+    screen.getByText("一批并行工具调用全部完成后触发"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/MCP 工具向用户发起交互式补充信息请求/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/工具名或事件匹配条件/)).toBeInTheDocument();
+  expect(screen.getByText(/钩子动作类型/)).toBeInTheDocument();
+  expect(screen.getByText(/异步后台执行/)).toBeInTheDocument();
+  expect(screen.getByText(/单次钩子执行超时时间/)).toBeInTheDocument();
+  expect(screen.getByText(/状态提示文案/)).toBeInTheDocument();
+  expect(
+    document.querySelectorAll(".json-node-title.has-hint").length,
+  ).toBeGreaterThan(0);
+  // Existing control interaction still works on nested hook fields.
+  await user.click(
+    screen.getByRole("switch", {
+      name: "hooks.PostToolBatch.0.hooks.0.async",
+    }),
+  );
+  expect(
+    JSON.parse(draft).hooks.PostToolBatch[0].hooks[0].async,
+  ).toBe(false);
+});
