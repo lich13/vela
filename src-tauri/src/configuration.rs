@@ -269,7 +269,11 @@ mod tests {
             assert!(validate(ClientId::Claude, text).is_err(), "{text}");
         }
         validate(ClientId::Claude, r#"{"future":{"zero":0,"empty":"","off":false},"env":{"X":"0"},"modelSettings":{"unknown":{"effortLevel":"future"}},"promptCacheTtl":"5m","subagentPromptCacheTtl":"1h"}"#).unwrap();
-        validate(ClientId::Claude, r#"{"promptCacheTtl":"30m","subagentPromptCacheTtl":"future-ttl"}"#).unwrap();
+        validate(
+            ClientId::Claude,
+            r#"{"promptCacheTtl":"30m","subagentPromptCacheTtl":"future-ttl"}"#,
+        )
+        .unwrap();
         let error = validate(ClientId::Claude, "{\"env\": SECRET_TOKEN}").unwrap_err();
         assert!(!error.message.contains("SECRET_TOKEN"));
         assert!(error.line.is_some());
