@@ -2,6 +2,19 @@
 
 最新版本置顶。每个版本只记录功能变化、修复、兼容性和必要的已知限制；下载文件请以对应 GitHub Release 为准。
 
+## v0.52.0 · 2026-12-01
+
+- 新增 Claude Code 提示缓存 TTL 可视化配置与后端校验：在“配置 → Claude Code → 模型”分组新增“提示缓存”小节，支持配置顶层 `promptCacheTtl`（主对话缓存有效期）与 `subagentPromptCacheTtl`（子代理缓存有效期），可选 `5m`／`1h` 或默认自动；仅写顶层字段、不写 `env` 以保留命令行环境变量临时覆盖能力，对本版未识别的字符串值原样保留并标示；Rust 后端校验纳入两项顶层字符串类型检查，保存变更后提示重新打开 Claude Code。见 [docs/clients.md](docs/clients.md)。
+- 补全 JSON 与 TOML 可视化配置的中文释义：
+  - **Claude Code（`settings.json`）**：补全 5 个分组（模型、权限、偏好、环境变量、高级）全部表单字段与推理强度选项的精炼中文说明，为权限规则补充优先级说明与 6 类工具中英选项；“环境变量”页接入单一事实源词典，支持按变量名或中文说明搜索（绝不索引变量值）并为新增输入框提供中文候选联想；“高级” JSON 树覆盖 24+ 顶层键、`attribution.sessionUrl` 及 20 余类 Hook 生命周期事件与嵌套规则字段。
+  - **Antigravity（App `config.json` 与 CLI `settings.json`）**：补全 App 10 项与 CLI 32 项表单字段中文说明，将 App 插件概览原始类型名中文化（文本／数字／开关／空值），为 CLI 权限规则补齐 6 类工具中英选项与空目标提示，并为两者的“高级” JSON 树接入已知路径中文释义。
+  - **Codex 与 Grok Build（`config.toml`）**：补全 Codex 常用设置、三类具名子表（模型供应商、配置档、MCP 服务器及只读凭据行）与 Grok Build 常用设置的全部中文说明，并为“全部设置”结构树的顶层字段、分栏提示、嵌套表与常见动态路径（如 `model_providers.*`、`projects.*`、`hooks.state.*`、`features.*`、`compat.*`、`model.*`、`subagents.*`）接入中文释义。
+- 修复两项 Claude 配置语义与安全问题：`DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 改为按 Claude 非空生效规则回显（任意非空值含 `"0"` 均显示为开，关闭时移除该键而非写回 `"0"`）；将 `ANTHROPIC_CUSTOM_HEADERS` 纳入共用凭据遮蔽规则，在表单输入框、JSON 原文视图与“查看改动”预览中统一遮蔽。
+- 依赖维护：合并前端与 Rust 兼容依赖常规更新（Dependabot #34、#35）。
+- 兼容性：数据格式与 RPC 接口无变化；连接早于 v0.52.0 的远端 `vela-server` 时，远端按旧校验放行 `promptCacheTtl`／`subagentPromptCacheTtl`，升级服务端后按本版执行字符串类型校验。
+- 已知限制：
+  - Claude Code 真实会话中的 `5m`/`1h` 提示缓存生效与命令行环境变量临时覆盖，以及深浅色主题和窄宽窗口下的可视化中文释义排版观感待真机人工验收。
+
 ## v0.51.0 · 2026-11-29
 
 - 托盘右键菜单重新设计与全链路秒级窗口时间：取消一行多周期横排，改为每个周期独立占一行且短周期在上、长周期在正下方（Codex／Claude Code／Antigravity 统一为大写 `5H` 在上、`7D` 在下，Grok Build 为 `周` 在上、`月` 在下），多账号之间插入系统原生菜单分隔线，Antigravity 按 `Gemini`、`Claude / GPT` 双轨道缩进眉标分组；各周期行按“周期名称、右对齐剩余百分比、进度条、精确到秒的本地窗口时间段”四栏对齐（跨年 `YYYY/MM/DD HH:MM:SS–YYYY/MM/DD HH:MM:SS`、日内或不足 24 小时 `HH:MM:SS–HH:MM:SS`、同年跨日 `MM/DD HH:MM:SS–MM/DD HH:MM:SS`，仅结束时刻与标题右侧刷新时间同样精确到秒）。同步将主窗口“用量 → Claude Code”官方额度改为 `5h` 在上、`7d` 在下的单列堆叠，并为供应商额度弹窗（桌面与原生快捷面板）的周期重置时间与顶部刷新时间补齐秒级精度（套餐与 Key 到期保持仅显示日期）。见 [docs/controls.md](docs/controls.md)。
