@@ -7,6 +7,8 @@ import {
   grokFields,
 } from "./config-fields";
 import {
+  describeClaudeEnv,
+  describeClaudePath,
   describeCodexPath,
   describeFromFields,
   describeGrokPath,
@@ -186,4 +188,54 @@ it("Codex 与 Grok TOML 路径释义覆盖静态表、具名子表与含点号�
   const d = describeFromFields(codexFields, { "tui.theme": "主题" });
   expect(d(["tui", "theme"])).toBe("主题");
   expect(d(["tui.theme"])).toBeUndefined();
+});
+
+it("requires_openai_auth、Claude 底层缓存 TTL 与 Grok 关键说明保持准确", () => {
+  const openaiAuth = describeCodexPath([
+    "model_providers",
+    "relay",
+    "requires_openai_auth",
+  ]);
+  expect(openaiAuth).toContain("OPENAI_API_KEY");
+  expect(openaiAuth).toContain("ChatGPT");
+  expect(openaiAuth).toContain("普通 API 模式");
+  expect(openaiAuth).not.toContain("而非独立 API Key");
+
+  const msgTtl = describeClaudeEnv("CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL");
+  expect(msgTtl).toContain("5m");
+  expect(msgTtl).toContain("不会延长");
+  expect(msgTtl).not.toContain("如 5m、1h");
+
+  const channel = describeGrokPath(["cli", "channel"]);
+  expect(channel).toContain("stable");
+  expect(channel).toContain("alpha");
+  expect(channel).toContain("enterprise");
+  expect(channel).not.toContain("beta");
+
+  const pageFlip = describeGrokPath(["ui", "page_flip_on_send"]);
+  expect(pageFlip).toContain("置顶");
+  expect(pageFlip).not.toContain("底部");
+
+  const cancelSub = describeGrokPath(["ui", "cancel_subagents_on_turn_cancel"]);
+  expect(cancelSub).toContain("ask");
+  expect(cancelSub).toContain("always_stop");
+  expect(cancelSub).toContain("always_continue");
+});
+
+it("路径释义字典查表对原型链保留键安全，不返回 Object.prototype 属性", () => {
+  for (const key of ["__proto__", "constructor", "toString", "valueOf"]) {
+    const hookEvent = describeClaudePath(["hooks", key]);
+    expect(hookEvent).toBe("生命周期事件钩子规则列表");
+    expect(
+      describeClaudePath(["hooks", "Stop", 0, "hooks", 0, key]),
+    ).toBeUndefined();
+    expect(describeGrokPath(["model", "x", key])).toBeUndefined();
+    expect(describeGrokPath(["model_providers", "x", key])).toBeUndefined();
+    expect(describeGrokPath(["compat", key])).toBe(
+      `兼容读取 ${key} 本地配置与扩展资源的开关`,
+    );
+    expect(describeGrokPath(["compat", "claude", key])).toBeUndefined();
+    expect(describeGrokPath(["compat", key, "toString"])).toBeUndefined();
+    expect(describeCodexPath([key, "x"])).toBeUndefined();
+  }
 });

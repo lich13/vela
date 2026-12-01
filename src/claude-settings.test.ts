@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { patch, get, changes, sensitive, fields } from "./claude-settings";
+import { run as previewRun } from "./preview";
 
 describe("Claude lossless configuration edits", () => {
   const original =
@@ -82,6 +83,30 @@ describe("Claude lossless configuration edits", () => {
     for (const field of all) {
       expect(field.hint?.trim(), field.label).toBeTruthy();
       expect(field.hint, field.label).toMatch(/[\u4e00-\u9fff]/);
+    }
+  });
+  it("browser preview validate_config enforces string types for Claude prompt cache TTL fields", async () => {
+    for (const valid of [
+      "{}",
+      '{"promptCacheTtl":"5m","subagentPromptCacheTtl":"1h"}',
+      '{"promptCacheTtl":"custom"}',
+    ]) {
+      await expect(
+        previewRun("validate_config", { clientId: "claude", text: valid }),
+      ).resolves.toBeUndefined();
+    }
+    for (const field of ["promptCacheTtl", "subagentPromptCacheTtl"]) {
+      for (const bad of ["5", "true", "null", "{}", "[]"]) {
+        await expect(
+          previewRun("validate_config", {
+            clientId: "claude",
+            text: `{"${field}":${bad}}`,
+          }),
+        ).rejects.toMatchObject({
+          code: "CONFIG_TYPE",
+          message: `${field}类型无效`,
+        });
+      }
     }
   });
 });

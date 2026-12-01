@@ -128,11 +128,13 @@ function describeAntigravityAppPath(path: Path): string | undefined {
   return undefined;
 }
 
-const pluginValueTypes: Record<string, string> = {
-  string: "文本",
-  number: "数字",
-  boolean: "开关",
-};
+const pluginValueTypes = new Map<string, string>(
+  Object.entries({
+    string: "文本",
+    number: "数字",
+    boolean: "开关",
+  }),
+);
 
 function PluginsOverview({ text }: { text: string }) {
   const raw = get(text, ["plugins"]);
@@ -155,7 +157,7 @@ function PluginsOverview({ text }: { text: string }) {
                   ? Array.isArray(item)
                     ? `${item.length} 项`
                     : `${Object.keys(item).length} 个字段`
-                  : (pluginValueTypes[typeof item] ?? typeof item);
+                  : (pluginValueTypes.get(typeof item) ?? typeof item);
             return (
               <div className="ag-plugin-item" key={id}>
                 <code title={id}>{id}</code>

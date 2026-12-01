@@ -127,16 +127,19 @@ describe("Antigravity CLI 配置表单", () => {
 
     const addButton = screen.getByRole("button", { name: "添加" });
     expect(addButton).toBeDisabled();
-    fireEvent.change(screen.getByRole("textbox", { name: "匹配内容" }), {
+    const targetInput = screen.getByRole("textbox", { name: "匹配内容" });
+    fireEvent.change(targetInput, {
       target: { value: "   " },
     });
     expect(addButton).toBeDisabled();
+    fireEvent.submit(targetInput.closest("form")!);
+    expect(JSON.parse(text).permissions.allow).toBeUndefined();
 
-    fireEvent.change(screen.getByRole("textbox", { name: "匹配内容" }), {
-      target: { value: "git status" },
+    fireEvent.change(targetInput, {
+      target: { value: "git status " },
     });
     fireEvent.click(addButton);
-    expect(JSON.parse(text).permissions.allow).toEqual(["command(git status)"]);
+    expect(JSON.parse(text).permissions.allow).toEqual(["command(git status )"]);
 
     fireEvent.change(screen.getByRole("combobox", { name: "规则工具" }), {
       target: { value: "execute_url" },
@@ -146,7 +149,7 @@ describe("Antigravity CLI 配置表单", () => {
     });
     fireEvent.click(addButton);
     expect(JSON.parse(text).permissions.allow).toEqual([
-      "command(git status)",
+      "command(git status )",
       "execute_url(example.invalid)",
     ]);
 

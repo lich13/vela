@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
@@ -176,7 +176,7 @@ it("权限规则未切换工具直接提交默认首项 Bash 生成正确规则"
   ]);
 });
 
-it("环境变量展示中文释义、支持中文搜索但不索引值、遮蔽自定义头并提供候选词典", async () => {
+it("环境变量展示中文释义、支持中文搜索但不索引值、只读遮蔽自定义头并提供候选词典", async () => {
   const user = await open(
     {
       env: {
@@ -189,8 +189,11 @@ it("环境变量展示中文释义、支持中文搜索但不索引值、遮蔽�
   expect(
     screen.getByText(/请求重试看门狗开关/),
   ).toBeInTheDocument();
-  const headerInput = screen.getByLabelText("ANTHROPIC_CUSTOM_HEADERS");
-  expect(headerInput).toHaveAttribute("type", "password");
+  expect(screen.queryByLabelText("ANTHROPIC_CUSTOM_HEADERS")).toBeNull();
+  expect(screen.getByText("••••••••")).toBeInTheDocument();
+  expect(screen.getByText("已设置")).toBeInTheDocument();
+  expect(screen.getByText("在原文中编辑")).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("secret-header-token");
 
   const search = screen.getByLabelText("搜索环境变量");
   await user.type(search, "看门狗");
@@ -359,4 +362,161 @@ it("Rules 在 tools 变化后自动回退到当前首项，不提交过时工具
   expect(screen.getByRole("combobox", { name: "规则工具" })).toHaveValue("Read");
   await user.click(screen.getByRole("button", { name: "添加" }));
   expect(JSON.parse(json).permissions.allow).toEqual(["Read"]);
+});
+
+it("多行 ANTHROPIC_CUSTOM_HEADERS 与多行凭据在环境变量页和高级树中均只读遮蔽且不破坏换行", async () => {
+  const multilineHeaders = "X-A: alpha-secret\nX-B: beta-secret";
+  const multilineToken = "token-line-1\r\ntoken-line-2";
+  const user = await open(
+    {
+      env: {
+        ANTHROPIC_CUSTOM_HEADERS: multilineHeaders,
+        ANTHROPIC_AUTH_TOKEN: multilineToken,
+        NORMAL_VAR: "keep",
+      },
+    },
+    "环境变量",
+  );
+  expect(screen.queryByLabelText("ANTHROPIC_CUSTOM_HEADERS")).toBeNull();
+  expect(screen.queryByLabelText("ANTHROPIC_AUTH_TOKEN")).toBeNull();
+  expect(screen.getAllByText("••••••••")).toHaveLength(2);
+  expect(screen.getAllByText("已设置")).toHaveLength(2);
+  expect(screen.getAllByText("在原文中编辑")).toHaveLength(2);
+  expect(document.body.textContent).not.toContain("alpha-secret");
+  expect(document.body.textContent).not.toContain("beta-secret");
+  expect(document.body.textContent).not.toContain("token-line-1");
+
+  // Editing a sibling variable leaves both multiline secrets verbatim.
+  const sibling = screen.getByRole("textbox", { name: "NORMAL_VAR" });
+  await user.type(sibling, "-2");
+  expect(env().ANTHROPIC_CUSTOM_HEADERS).toBe(multilineHeaders);
+  expect(env().ANTHROPIC_AUTH_TOKEN).toBe(multilineToken);
+
+  // Switch to Advanced -> env: both multiline secrets remain read-only masked rows.
+  await user.click(screen.getByRole("button", { name: "高级" }));
+  await user.click(screen.getByRole("button", { name: "env" }));
+  expect(screen.queryByLabelText("env.ANTHROPIC_CUSTOM_HEADERS")).toBeNull();
+  expect(screen.queryByLabelText("env.ANTHROPIC_AUTH_TOKEN")).toBeNull();
+  expect(screen.getAllByText("••••••••")).toHaveLength(2);
+  expect(screen.getAllByText("已设置")).toHaveLength(2);
+  expect(screen.getAllByText("在原文中编辑")).toHaveLength(2);
+  expect(document.body.textContent).not.toContain("alpha-secret");
+  expect(document.body.textContent).not.toContain("token-line-2");
+
+  const advSibling = screen.getByRole("textbox", { name: "env.NORMAL_VAR" });
+  await user.type(advSibling, "-3");
+  expect(env().ANTHROPIC_CUSTOM_HEADERS).toBe(multilineHeaders);
+  expect(env().ANTHROPIC_AUTH_TOKEN).toBe(multilineToken);
+});
+
+it("模型页遇到对象或数组类型的 promptCacheTtl / subagentPromptCacheTtl 不崩溃并回退为在原文中编辑", async () => {
+  await open({ promptCacheTtl: {}, subagentPromptCacheTtl: {} }, "模型");
+  expect(screen.getAllByText("在原文中编辑")).toHaveLength(2);
+  expect(
+    screen.getByRole("button", { name: "提示缓存 主对话缓存有效期恢复默认" }),
+  ).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "提示缓存 子代理缓存有效期恢复默认" }),
+  ).toBeDisabled();
+
+  cleanup();
+  await open(
+    {
+      promptCacheTtl: [],
+      subagentPromptCacheTtl: { nested: "1h" },
+    },
+    "模型",
+  );
+  expect(screen.getAllByText("在原文中编辑")).toHaveLength(2);
+});
+
+it("Rules 拒绝纯空白匹配内容、仅精确空串生成整工具规则、并原样保留尾随空格", async () => {
+  const user = await open({}, "权限");
+  const input = screen.getByLabelText("匹配内容");
+  const addButton = screen.getByRole("button", { name: "添加" });
+
+  // Whitespace-only input must be rejected even in bare mode (never creates whole-tool allow).
+  await user.type(input, "   ");
+  expect(addButton).toBeDisabled();
+  fireEvent.submit(input.closest("form")!);
+  expect(JSON.parse(draft).permissions).toBeUndefined();
+
+  // Exact empty string generates a bare tool rule.
+  await user.clear(input);
+  expect(addButton).toBeEnabled();
+  await user.click(addButton);
+  expect(JSON.parse(draft).permissions.allow).toEqual(["Bash"]);
+
+  // Trailing space is preserved verbatim instead of being trimmed away.
+  await user.type(input, "git log ");
+  expect(addButton).toBeEnabled();
+  await user.click(addButton);
+  expect(JSON.parse(draft).permissions.allow).toEqual([
+    "Bash",
+    "Bash(git log )",
+  ]);
+});
+
+it("CLAUDE_CODE_TMUX_TRUECOLOR 与 IS_DEMO 在环境变量页和高级树中按非空生效规则回显，关闭即删键", async () => {
+  const user = await open(
+    {
+      env: {
+        CLAUDE_CODE_TMUX_TRUECOLOR: "0",
+        IS_DEMO: "false",
+      },
+    },
+    "环境变量",
+  );
+  expect(screen.getByText(/真彩色/)).toBeInTheDocument();
+  expect(screen.getByText(/演示模式/)).toBeInTheDocument();
+  const tmux = screen.getByRole("switch", {
+    name: "CLAUDE_CODE_TMUX_TRUECOLOR",
+  });
+  const demo = screen.getByRole("switch", { name: "IS_DEMO" });
+  expect(tmux).toBeChecked();
+  expect(demo).toBeChecked();
+
+  await user.click(tmux);
+  await user.click(demo);
+  expect(env()).toEqual({});
+
+  // Same presence behavior in Advanced -> env, including empty string -> off -> on writes "1".
+  cleanup();
+  const user2 = await open(
+    {
+      env: {
+        CLAUDE_CODE_TMUX_TRUECOLOR: "0",
+        IS_DEMO: "",
+      },
+    },
+    "高级",
+  );
+  await user2.click(screen.getByRole("button", { name: "env" }));
+  const advTmux = screen.getByRole("switch", {
+    name: "env.CLAUDE_CODE_TMUX_TRUECOLOR",
+  });
+  const advDemo = screen.getByRole("switch", { name: "env.IS_DEMO" });
+  expect(advTmux).toBeChecked();
+  expect(advDemo).not.toBeChecked();
+
+  await user2.click(advTmux);
+  expect(env().CLAUDE_CODE_TMUX_TRUECOLOR).toBeUndefined();
+  await user2.click(advDemo);
+  expect(env().IS_DEMO).toBe("1");
+  await user2.click(
+    screen.getByRole("switch", { name: "env.IS_DEMO" }),
+  );
+  expect(env().IS_DEMO).toBeUndefined();
+});
+
+it("高级 JSON 树渲染含 __proto__ 和 constructor 键的 hooks 不崩溃", async () => {
+  const user = userEvent.setup();
+  const raw =
+    '{"hooks":{"__proto__":[],"constructor":[{"hooks":[{"toString":"x","constructor":"y"}]}]}}';
+  render(<Host initial={raw} />);
+  await user.click(screen.getByRole("button", { name: "高级" }));
+  await user.click(screen.getByRole("button", { name: "hooks" }));
+  expect(screen.getByText("__proto__")).toBeInTheDocument();
+  expect(screen.getAllByText("constructor").length).toBeGreaterThanOrEqual(2);
+  expect(screen.getByText("toString")).toBeInTheDocument();
 });

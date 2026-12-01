@@ -28,52 +28,274 @@ import {
   WidgetType,
   type DecorationSet,
 } from "@codemirror/view";
-import { parseTree, type Node } from "jsonc-parser";
+import { createScanner, SyntaxKind } from "jsonc-parser";
 import { sensitive } from "./claude-settings";
 import { errorOf } from "./types";
 
 const externalChange = Annotation.define<boolean>();
+const MASK_TEXT = '"••••••••"';
+
+type SecretRange = { from: number; to: number };
+type JsonToken = {
+  kind: SyntaxKind;
+  offset: number;
+  end: number;
+  line: number;
+  value: string;
+};
+type MaskedState = {
+  ranges: SecretRange[];
+  decorations: DecorationSet;
+};
 
 class Secret extends WidgetType {
   toDOM() {
     const span = document.createElement("span");
     span.className = "masked-secret";
-    span.textContent = '"••••••••"';
+    span.textContent = MASK_TEXT;
     span.setAttribute("aria-label", "已遮蔽凭据");
     return span;
   }
 }
 
-function secretDecorations(state: EditorState): DecorationSet {
-  const ranges: { from: number; to: number }[] = [];
-  const visit = (node: Node) => {
+function scanJsonTokens(text: string): JsonToken[] {
+  const scanner = createScanner(text, true);
+  const tokens: JsonToken[] = [];
+  for (;;) {
+    const kind = scanner.scan();
+    if (kind === SyntaxKind.EOF) break;
+    const offset = scanner.getTokenOffset();
+    const length = scanner.getTokenLength();
+    tokens.push({
+      kind,
+      offset,
+      end: offset + length,
+      line: scanner.getTokenStartLine(),
+      value:
+        kind === SyntaxKind.StringLiteral || kind === SyntaxKind.Unknown
+          ? scanner.getTokenValue()
+          : "",
+    });
+  }
+  return tokens;
+}
+
+/**
+ * Scan the entire document token stream (including multi-root or syntax-error
+ * JSON) so every sensitive property value is masked without stopping at the
+ * first root value.
+ */
+function scanSecretRanges(text: string): SecretRange[] {
+  const tokens = scanJsonTokens(text);
+  const ranges: SecretRange[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i];
     if (
-      node.type === "property" &&
-      sensitive([String(node.children?.[0].value)])
+      (tok.kind === SyntaxKind.StringLiteral ||
+        tok.kind === SyntaxKind.Unknown) &&
+      tokens[i + 1]?.kind === SyntaxKind.ColonToken
     ) {
-      const value = node.children?.[1];
-      if (value)
-        ranges.push({ from: value.offset, to: value.offset + value.length });
-    } else node.children?.forEach(visit);
-  };
-  const tree = parseTree(state.doc.toString());
-  if (tree) visit(tree);
-  return Decoration.set(
+      i += 2;
+      if (!sensitive([tok.value])) continue;
+      const val = tokens[i];
+      if (
+        !val ||
+        val.kind === SyntaxKind.CommaToken ||
+        val.kind === SyntaxKind.CloseBraceToken ||
+        val.kind === SyntaxKind.CloseBracketToken ||
+        val.kind === SyntaxKind.ColonToken
+      ) {
+        continue;
+      }
+      if (
+        val.kind === SyntaxKind.OpenBraceToken ||
+        val.kind === SyntaxKind.OpenBracketToken
+      ) {
+        const start = val.offset;
+        let end = val.end;
+        const stack: SyntaxKind[] = [
+          val.kind === SyntaxKind.OpenBraceToken
+            ? SyntaxKind.CloseBraceToken
+            : SyntaxKind.CloseBracketToken,
+        ];
+        i++;
+        while (i < tokens.length && stack.length > 0) {
+          const cur = tokens[i];
+          if (cur.kind === SyntaxKind.OpenBraceToken) {
+            stack.push(SyntaxKind.CloseBraceToken);
+            end = cur.end;
+            i++;
+          } else if (cur.kind === SyntaxKind.OpenBracketToken) {
+            stack.push(SyntaxKind.CloseBracketToken);
+            end = cur.end;
+            i++;
+          } else if (
+            cur.kind === SyntaxKind.CloseBraceToken ||
+            cur.kind === SyntaxKind.CloseBracketToken
+          ) {
+            const match = stack.lastIndexOf(cur.kind);
+            if (match === -1) break;
+            stack.length = match;
+            end = cur.end;
+            i++;
+          } else {
+            end = cur.end;
+            i++;
+          }
+        }
+        if (end > start) ranges.push({ from: start, to: end });
+        continue;
+      }
+      if (val.kind === SyntaxKind.Unknown) {
+        const start = val.offset;
+        let end = val.end;
+        const line = val.line;
+        i++;
+        while (i < tokens.length) {
+          const cur = tokens[i];
+          if (
+            cur.line !== line ||
+            cur.kind === SyntaxKind.CommaToken ||
+            cur.kind === SyntaxKind.CloseBraceToken ||
+            cur.kind === SyntaxKind.CloseBracketToken ||
+            cur.kind === SyntaxKind.OpenBraceToken ||
+            cur.kind === SyntaxKind.OpenBracketToken ||
+            cur.kind === SyntaxKind.ColonToken ||
+            cur.kind === SyntaxKind.StringLiteral
+          ) {
+            break;
+          }
+          end = cur.end;
+          i++;
+        }
+        if (end > start) ranges.push({ from: start, to: end });
+        continue;
+      }
+      if (val.end > val.offset) ranges.push({ from: val.offset, to: val.end });
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return ranges;
+}
+
+function buildMaskedState(state: EditorState): MaskedState {
+  const ranges = scanSecretRanges(state.doc.toString());
+  const decorations = Decoration.set(
     ranges.map(({ from, to }) =>
       Decoration.replace({ widget: new Secret() }).range(from, to),
     ),
     true,
   );
+  return { ranges, decorations };
 }
 
-const maskedJson = StateField.define<DecorationSet>({
-  create: secretDecorations,
-  update: (value, tr) => (tr.docChanged ? secretDecorations(tr.state) : value),
+function sliceMasked(
+  state: EditorState,
+  ranges: readonly SecretRange[],
+  from: number,
+  to: number,
+): { text: string; masked: boolean } {
+  let out = "";
+  let cursor = from;
+  let masked = false;
+  for (const r of ranges) {
+    if (r.to <= cursor) continue;
+    if (r.from >= to) break;
+    if (r.from > cursor) out += state.sliceDoc(cursor, r.from);
+    out += MASK_TEXT;
+    masked = true;
+    cursor = Math.min(to, r.to);
+  }
+  if (cursor < to) out += state.sliceDoc(cursor, to);
+  return { text: out, masked };
+}
+
+function maskedClipboardPayload(
+  state: EditorState,
+  secretRanges: readonly SecretRange[],
+): { text: string; ranges: { from: number; to: number }[] } | null {
+  const content: string[] = [];
+  const ranges: { from: number; to: number }[] = [];
+  let masked = false;
+  for (const range of state.selection.ranges) {
+    if (!range.empty) {
+      const part = sliceMasked(state, secretRanges, range.from, range.to);
+      content.push(part.text);
+      if (part.masked) masked = true;
+      ranges.push({ from: range.from, to: range.to });
+    }
+  }
+  if (!content.length) {
+    let upto = -1;
+    for (const { from } of state.selection.ranges) {
+      const line = state.doc.lineAt(from);
+      if (line.number > upto) {
+        const part = sliceMasked(state, secretRanges, line.from, line.to);
+        content.push(part.text);
+        if (part.masked) masked = true;
+        ranges.push({
+          from: line.from,
+          to: Math.min(state.doc.length, line.to + 1),
+        });
+      }
+      upto = line.number;
+    }
+  }
+  if (!masked) return null;
+  return { text: content.join(state.lineBreak), ranges };
+}
+
+const maskedJsonField = StateField.define<MaskedState>({
+  create: buildMaskedState,
+  update: (value, tr) => (tr.docChanged ? buildMaskedState(tr.state) : value),
   provide: (field) => [
-    EditorView.decorations.from(field),
-    EditorView.atomicRanges.of((view) => view.state.field(field)),
+    EditorView.decorations.from(field, (s) => s.decorations),
+    EditorView.atomicRanges.of((view) => view.state.field(field).decorations),
   ],
 });
+
+function handleMaskedClipboard(event: ClipboardEvent, view: EditorView): boolean {
+  const state = view.state.field(maskedJsonField, false);
+  if (!state || !state.ranges.length) return false;
+  const payload = maskedClipboardPayload(view.state, state.ranges);
+  if (!payload) return false;
+  if (event.clipboardData) {
+    event.clipboardData.clearData?.();
+    event.clipboardData.setData("text/plain", payload.text);
+  }
+  if (
+    event.type === "cut" &&
+    !view.state.readOnly &&
+    view.state.facet(EditorView.editable)
+  ) {
+    view.dispatch({
+      changes: payload.ranges,
+      scrollIntoView: true,
+      userEvent: "delete.cut",
+    });
+  }
+  return true;
+}
+
+function handleMaskedDragStart(_event: DragEvent, view: EditorView): boolean {
+  const state = view.state.field(maskedJsonField, false);
+  if (!state || !state.ranges.length) return false;
+  const { from, to } = view.state.selection.main;
+  if (from === to) return false;
+  return sliceMasked(view.state, state.ranges, from, to).masked;
+}
+
+export const maskedJson: Extension = [
+  maskedJsonField,
+  EditorView.domEventHandlers({
+    copy: handleMaskedClipboard,
+    cut: handleMaskedClipboard,
+    dragstart: handleMaskedDragStart,
+  }),
+];
 
 async function loadLanguageExtension(
   mode: "json" | "toml" | "yaml",

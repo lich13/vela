@@ -14,6 +14,7 @@ import {
   Setting,
   Settings,
   SubTabs,
+  secretRow,
   sourceOnly,
   type Editing,
 } from "./ClaudeSettings";
@@ -264,15 +265,6 @@ function Children({
     </>
   );
 }
-
-const secretRow = (
-  <>
-    <span className="config-readonly">
-      <code>••••••••</code>已设置
-    </span>
-    {sourceOnly}
-  </>
-);
 
 function TreeNode({
   node,

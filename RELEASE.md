@@ -9,7 +9,7 @@
   - **Claude Code（`settings.json`）**：补全 5 个分组（模型、权限、偏好、环境变量、高级）全部表单字段与推理强度选项的精炼中文说明，为权限规则补充优先级说明与 6 类工具中英选项；“环境变量”页接入单一事实源词典，支持按变量名或中文说明搜索（绝不索引变量值）并为新增输入框提供中文候选联想；“高级” JSON 树覆盖 24+ 顶层键、`attribution.sessionUrl` 及 20 余类 Hook 生命周期事件与嵌套规则字段。
   - **Antigravity（App `config.json` 与 CLI `settings.json`）**：补全 App 10 项与 CLI 32 项表单字段中文说明，将 App 插件概览原始类型名中文化（文本／数字／开关／空值），为 CLI 权限规则补齐 6 类工具中英选项与空目标提示，并为两者的“高级” JSON 树接入已知路径中文释义。
   - **Codex 与 Grok Build（`config.toml`）**：补全 Codex 常用设置、三类具名子表（模型供应商、配置档、MCP 服务器及只读凭据行）与 Grok Build 常用设置的全部中文说明，并为“全部设置”结构树的顶层字段、分栏提示、嵌套表与常见动态路径（如 `model_providers.*`、`projects.*`、`hooks.state.*`、`features.*`、`compat.*`、`model.*`、`subagents.*`）接入中文释义。
-- 修复两项 Claude 配置语义与安全问题：`DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 改为按 Claude 非空生效规则回显（任意非空值含 `"0"` 均显示为开，关闭时移除该键而非写回 `"0"`）；将 `ANTHROPIC_CUSTOM_HEADERS` 纳入共用凭据遮蔽规则，在表单输入框、JSON 原文视图与“查看改动”预览中统一遮蔽。
+- 修复多项 Claude／JSON 配置语义、健壮性与安全问题：`DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`、`CLAUDE_CODE_TMUX_TRUECOLOR` 与 `IS_DEMO` 改为按 Claude 非空生效规则回显（任意非空值含 `"0"` 均显示为开，关闭时移除该键而非写回 `"0"`）；将 `ANTHROPIC_CUSTOM_HEADERS` 纳入共用凭据遮蔽规则，并在环境变量页与高级树中以只读遮蔽行（`•••••••• 已设置` + “在原文中编辑”）呈现 `ANTHROPIC_CUSTOM_HEADERS` 与多行敏感值以免单行输入框破坏换行；JSON 原文视图改为全量词法扫描遮蔽（覆盖多根与语法错误文件）并拦截遮蔽态复制／剪切防止剪贴板泄露明文；修复顶层字段遇到对象／数组值（如 `{"promptCacheTtl":{}}`）时的渲染异常，以及权限规则纯空白输入误生成整工具放行规则与裁剪尾随空格的问题。
 - 依赖维护：合并前端与 Rust 兼容依赖常规更新（Dependabot #34、#35）。
 - 兼容性：数据格式与 RPC 接口无变化；连接早于 v0.52.0 的远端 `vela-server` 时，远端按旧校验放行 `promptCacheTtl`／`subagentPromptCacheTtl`，升级服务端后按本版执行字符串类型校验。
 - 已知限制：

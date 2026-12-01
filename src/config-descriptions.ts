@@ -64,7 +64,7 @@ export const claudeEnvCatalog: Record<string, string> = {
   CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL:
     "子代理与后台请求提示缓存有效期（如 5m、1h），优先级高于 subagentPromptCacheTtl",
   CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL:
-    "底层 Messages API 提示缓存有效期覆盖（如 5m、1h）",
+    "底层 Messages API 缓存覆盖：仅设为 5m 时强制缩短为 5 分钟，设 1h 不会延长缓存（需 1h 请改用主对话或子代理 TTL 变量）",
   FORCE_PROMPT_CACHING_5M: "强制所有提示缓存使用 5 分钟有效期（设为 1 生效）",
   ENABLE_PROMPT_CACHING_1H: "允许对支持的请求启用 1 小时提示缓存（设为 1 生效）",
   ENABLE_PROMPT_CACHING_1H_BEDROCK: "在 Amazon Bedrock 上启用 1 小时提示缓存",
@@ -151,6 +151,10 @@ export const claudeEnvCatalog: Record<string, string> = {
   BASH_DEFAULT_TIMEOUT_MS: "Bash 工具命令默认执行超时（毫秒）",
   BASH_MAX_TIMEOUT_MS: "Bash 工具命令允许设置的最大执行超时（毫秒）",
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "禁用后台异步任务执行",
+  CLAUDE_CODE_TMUX_TRUECOLOR:
+    "在 tmux 终端中强制启用 24 位真彩色输出；任意非空值生效，关闭时移除该键",
+  IS_DEMO:
+    "启用演示模式（隐藏界面中的账号与组织等敏感信息）；任意非空值生效，关闭时移除该键",
 };
 
 const claudeEnvMap = (() => {
@@ -182,42 +186,46 @@ export function describeClaudeEnv(key: string): string | undefined {
   return undefined;
 }
 
-const claudeHookEvents: Record<string, string> = {
-  PreToolUse: "工具调用执行前触发，可用于拦截、校验或修改参数",
-  PostToolUse: "单个工具调用成功后触发",
-  PostToolUseFailure: "工具调用执行失败后触发",
-  PostToolBatch: "一批并行工具调用全部完成后触发",
-  PermissionRequest: "工具调用触发权限确认弹窗时触发",
-  UserPromptSubmit: "用户提交提示词后、发送给模型前触发",
-  Notification: "客户端发送通知提醒（如等待输入或审批）时触发",
-  Stop: "主对话代理完成本轮回复准备停止时触发",
-  StopFailure: "主对话代理因错误中断停止时触发",
-  SubagentStart: "启动子代理时触发",
-  SubagentStop: "子代理完成任务退出时触发",
-  PreCompact: "执行上下文压缩前触发",
-  PostCompact: "上下文压缩完成后触发",
-  SessionStart: "新会话启动或恢复已有会话时触发",
-  SessionEnd: "会话结束退出时触发",
-  Setup: "客户端或仓库初始化设置时触发",
-  ConfigChange: "配置文件发生变更重新加载时触发",
-  WorktreeCreate: "创建 Git 工作树时触发",
-  WorktreeRemove: "移除 Git 工作树时触发",
-  TeammateIdle: "协同代理队友进入空闲状态时触发",
-  TaskCompleted: "协作任务标记为完成时触发",
-  Elicitation: "MCP 工具向用户发起交互式补充信息请求时触发",
-  ElicitationResult: "用户响应 MCP 交互式请求返回结果后触发",
-};
+const claudeHookEvents = new Map<string, string>(
+  Object.entries({
+    PreToolUse: "工具调用执行前触发，可用于拦截、校验或修改参数",
+    PostToolUse: "单个工具调用成功后触发",
+    PostToolUseFailure: "工具调用执行失败后触发",
+    PostToolBatch: "一批并行工具调用全部完成后触发",
+    PermissionRequest: "工具调用触发权限确认弹窗时触发",
+    UserPromptSubmit: "用户提交提示词后、发送给模型前触发",
+    Notification: "客户端发送通知提醒（如等待输入或审批）时触发",
+    Stop: "主对话代理完成本轮回复准备停止时触发",
+    StopFailure: "主对话代理因错误中断停止时触发",
+    SubagentStart: "启动子代理时触发",
+    SubagentStop: "子代理完成任务退出时触发",
+    PreCompact: "执行上下文压缩前触发",
+    PostCompact: "上下文压缩完成后触发",
+    SessionStart: "新会话启动或恢复已有会话时触发",
+    SessionEnd: "会话结束退出时触发",
+    Setup: "客户端或仓库初始化设置时触发",
+    ConfigChange: "配置文件发生变更重新加载时触发",
+    WorktreeCreate: "创建 Git 工作树时触发",
+    WorktreeRemove: "移除 Git 工作树时触发",
+    TeammateIdle: "协同代理队友进入空闲状态时触发",
+    TaskCompleted: "协作任务标记为完成时触发",
+    Elicitation: "MCP 工具向用户发起交互式补充信息请求时触发",
+    ElicitationResult: "用户响应 MCP 交互式请求返回结果后触发",
+  }),
+);
 
-const claudeHookActionFields: Record<string, string> = {
-  type: "钩子动作类型（如 command 命令、prompt 提示或 http 回调）",
-  command: "钩子触发时执行的 Shell 命令",
-  prompt: "钩子触发时发送给评估模型的提示词",
-  url: "HTTP 类型钩子的回调请求地址",
-  timeout: "单次钩子执行超时时间（秒）",
-  async: "异步后台执行，不阻塞当前对话主流程",
-  statusMessage: "钩子执行期间在界面显示的状态提示文案",
-  model: "prompt 类型钩子使用的评估模型",
-};
+const claudeHookActionFields = new Map<string, string>(
+  Object.entries({
+    type: "钩子动作类型（如 command 命令、prompt 提示或 http 回调）",
+    command: "钩子触发时执行的 Shell 命令",
+    prompt: "钩子触发时发送给评估模型的提示词",
+    url: "HTTP 类型钩子的回调请求地址",
+    timeout: "单次钩子执行超时时间（秒）",
+    async: "异步后台执行，不阻塞当前对话主流程",
+    statusMessage: "钩子执行期间在界面显示的状态提示文案",
+    model: "prompt 类型钩子使用的评估模型",
+  }),
+);
 
 const claudeStaticDescribe = describeFromFields(claudeFields, {
   $schema: "JSON Schema 校验地址，供编辑器提供补全与校验",
@@ -284,7 +292,7 @@ export function describeClaudePath(path: Path): string | undefined {
   if (exact) return exact;
   if (path[0] === "hooks") {
     if (path.length === 2 && typeof path[1] === "string") {
-      return claudeHookEvents[path[1]] ?? "生命周期事件钩子规则列表";
+      return claudeHookEvents.get(path[1]) ?? "生命周期事件钩子规则列表";
     }
     if (path.length === 3 && typeof path[2] === "number") {
       return "钩子匹配规则项";
@@ -309,7 +317,7 @@ export function describeClaudePath(path: Path): string | undefined {
       typeof path[4] === "number" &&
       typeof path[5] === "string"
     ) {
-      return claudeHookActionFields[path[5]];
+      return claudeHookActionFields.get(path[5]);
     }
   }
   if (path[0] === "enabledPlugins" && path.length === 2) {
@@ -352,11 +360,13 @@ function buildNamedTableMap(tables: NamedTables[]) {
 
 const codexNamedTableFields = buildNamedTableMap(codexTables);
 
-const codexNamedTableLabels: Record<string, string> = {
-  model_providers: "自定义模型供应商子表",
-  profiles: "具名配置档子表",
-  mcp_servers: "MCP 工具服务器子表",
-};
+const codexNamedTableLabels = new Map<string, string>(
+  Object.entries({
+    model_providers: "自定义模型供应商子表",
+    profiles: "具名配置档子表",
+    mcp_servers: "MCP 工具服务器子表",
+  }),
+);
 
 const codexStaticDescribe = describeFromFields(codexFields, {
   model_provider: "当前激活的模型供应商名称（对应 [model_providers.<名称>]）",
@@ -444,7 +454,7 @@ export function describeCodexPath(path: Path): string | undefined {
   const root = String(path[0]);
   const tableFields = codexNamedTableFields.get(root);
   if (tableFields) {
-    if (path.length === 2) return codexNamedTableLabels[root];
+    if (path.length === 2) return codexNamedTableLabels.get(root);
     if (path.length >= 3) {
       return tableFields.get(path.slice(2).map(String).join(SEP));
     }
@@ -482,7 +492,7 @@ const grokStaticDescribe = describeFromFields(grokFields, {
   "cli.session_picker_grouped": "历史会话列表按工作区目录分组展示",
   "cli.session_registry": "是否启用本地跨目录会话索引注册表",
   "cli.use_leader": "启用快捷键前导键（Leader Key）组合",
-  "cli.channel": "客户端更新订阅通道（如 stable、beta）",
+  "cli.channel": "客户端更新订阅通道（stable、alpha 或 enterprise）",
   model: "自定义独立 API 模型连接定义表（vela/ 前缀表由 Vela 网关管理）",
   model_providers: "自定义模型供应商定义表（可被 [model.<名称>] 的 model_provider 引用）",
   models: "各场景默认模型与推理强度选择",
@@ -499,9 +509,10 @@ const grokStaticDescribe = describeFromFields(grokFields, {
   "ui.group_tool_verbs": "将同类连续工具调用合并分组展示",
   "ui.collapsed_edit_blocks": "默认折叠展示文件编辑差异代码块",
   "ui.follow_up_behavior": "运行中发送追问消息的处理方式",
-  "ui.page_flip_on_send": "发送消息时自动翻页滚到底部",
+  "ui.page_flip_on_send": "发送消息时翻页将新发送的提示词置顶显示",
   "ui.max_thoughts_width": "思考过程区块的最大显示字符宽度",
-  "ui.cancel_subagents_on_turn_cancel": "取消当前对话轮次时一并中止运行中的子代理",
+  "ui.cancel_subagents_on_turn_cancel":
+    "取消当前对话轮次时处理运行中子代理的策略（ask 询问、always_stop 始终中止、always_continue 继续运行）",
   "ui.combine_queued_prompts": "将排队中的多条待发消息合并为一轮发送",
   "ui.hunk_tracker_mode": "代码修改片段追踪显示模式",
   "ui.render_mermaid": "在终端中渲染 Mermaid 图表",
@@ -584,40 +595,46 @@ const grokStaticDescribe = describeFromFields(grokFields, {
   "marketplace.sources": "已配置的插件与技能市场源列表",
 });
 
-const grokModelFields: Record<string, string> = {
-  api_backend: "上游接口协议类型（responses、messages 或 chat_completions）",
-  model: "发往上游的实际模型 ID",
-  name: "在模型选择器中展示的名称",
-  context_window: "该模型的上下文窗口大小（Token）",
-  base_url: "上游 API 基地址",
-  api_base_url: "API Key 认证模式下优先使用的上游基地址",
-  model_provider: "引用的 [model_providers.<名称>] 供应商配置名称",
-  api_key: "访问该模型的 API 密钥（凭据请在原文编辑）",
-  env_key: "读取 API 密钥的环境变量名或候选列表（凭据请在原文编辑）",
-  extra_headers: "请求该模型时附加的额外 HTTP 头（凭据请在原文编辑）",
-  env_http_headers: "从环境变量读取值并附加的 HTTP 头映射（凭据请在原文编辑）",
-  query_params: "附加到上游请求地址末尾的固定查询参数键值表",
-  auth_provider: "外部认证提供方名称（请在原生客户端管理）",
-  auth_provider_command: "获取外部认证凭据的命令（请在原生客户端管理）",
-  mtls_cert_dir: "双向 TLS（mTLS）客户端证书目录",
-  auth: "该模型或供应商专属的外部认证配置",
-  reasoning_efforts: "该模型支持的推理强度档位列表",
-};
+const grokModelFields = new Map<string, string>(
+  Object.entries({
+    api_backend: "上游接口协议类型（responses、messages 或 chat_completions）",
+    model: "发往上游的实际模型 ID",
+    name: "在模型选择器中展示的名称",
+    context_window: "该模型的上下文窗口大小（Token）",
+    base_url: "上游 API 基地址",
+    api_base_url: "API Key 认证模式下优先使用的上游基地址",
+    model_provider: "引用的 [model_providers.<名称>] 供应商配置名称",
+    api_key: "访问该模型的 API 密钥（凭据请在原文编辑）",
+    env_key: "读取 API 密钥的环境变量名或候选列表（凭据请在原文编辑）",
+    extra_headers: "请求该模型时附加的额外 HTTP 头（凭据请在原文编辑）",
+    env_http_headers: "从环境变量读取值并附加的 HTTP 头映射（凭据请在原文编辑）",
+    query_params: "附加到上游请求地址末尾的固定查询参数键值表",
+    auth_provider: "外部认证提供方名称（请在原生客户端管理）",
+    auth_provider_command: "获取外部认证凭据的命令（请在原生客户端管理）",
+    mtls_cert_dir: "双向 TLS（mTLS）客户端证书目录",
+    auth: "该模型或供应商专属的外部认证配置",
+    reasoning_efforts: "该模型支持的推理强度档位列表",
+  }),
+);
 
-const grokCompatClients: Record<string, string> = {
-  cursor: "Cursor",
-  claude: "Claude Code",
-  codex: "Codex",
-};
+const grokCompatClients = new Map<string, string>(
+  Object.entries({
+    cursor: "Cursor",
+    claude: "Claude Code",
+    codex: "Codex",
+  }),
+);
 
-const grokCompatKinds: Record<string, string> = {
-  skills: "技能（Skills）",
-  rules: "规则（Rules）",
-  agents: "代理定义（Agents）",
-  mcps: "MCP 服务器配置",
-  hooks: "钩子（Hooks）",
-  sessions: "历史会话记录",
-};
+const grokCompatKinds = new Map<string, string>(
+  Object.entries({
+    skills: "技能（Skills）",
+    rules: "规则（Rules）",
+    agents: "代理定义（Agents）",
+    mcps: "MCP 服务器配置",
+    hooks: "钩子（Hooks）",
+    sessions: "历史会话记录",
+  }),
+);
 
 export function describeGrokPath(path: Path): string | undefined {
   if (!path.length) return undefined;
@@ -629,13 +646,13 @@ export function describeGrokPath(path: Path): string | undefined {
         ? "独立 API 模型连接定义"
         : "自定义模型供应商连接定义";
     if (path.length === 3 && typeof path[2] === "string")
-      return grokModelFields[path[2]];
+      return grokModelFields.get(path[2]);
   }
   if (path[0] === "compat" && typeof path[1] === "string") {
-    const client = grokCompatClients[path[1]] ?? path[1];
+    const client = grokCompatClients.get(path[1]) ?? path[1];
     if (path.length === 2) return `兼容读取 ${client} 本地配置与扩展资源的开关`;
     if (path.length === 3 && typeof path[2] === "string") {
-      const kind = grokCompatKinds[path[2]];
+      const kind = grokCompatKinds.get(path[2]);
       if (kind) return `兼容加载 ${client} 的${kind}`;
     }
   }

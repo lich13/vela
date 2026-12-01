@@ -42,6 +42,28 @@ export type Editing = {
 };
 /** Shown in place of a control for values a form cannot hold. */
 export const sourceOnly = <span className="config-readonly">在原文中编辑</span>;
+/** Shared read-only masked secret indicator used across visual config editors. */
+export const secretRow = (
+  <>
+    <span className="config-readonly">
+      <code>••••••••</code>已设置
+    </span>
+    {sourceOnly}
+  </>
+);
+/**
+ * Secrets that cannot be edited safely in a single-line `<input type="password">`
+ * (multi-line custom headers or any secret containing line breaks).
+ */
+function sourceOnlySecret(
+  path: Path,
+  value: Json | undefined,
+  editing: Editing,
+): boolean {
+  if (!editing.secret(path)) return false;
+  if (String(path.at(-1)) === "ANTHROPIC_CUSTOM_HEADERS") return true;
+  return typeof value === "string" && /[\r\n]/.test(value);
+}
 /** `on` is undefined while the key is absent and the client's default is not known. */
 export function Switch({
   label,
@@ -236,11 +258,13 @@ export function Setting({
   // A table, a list, or a value the structure tree does not spell out.
   const fixed = value !== null && typeof value === "object";
   const unknown =
+    !fixed &&
     field.kind === "select" &&
     value !== undefined &&
     !field.options?.some(([v]) => v === value);
-  const unknownText =
-    flagUnknown && typeof value === "string" && value.endsWith("_UNSPECIFIED")
+  const unknownText = !unknown
+    ? ""
+    : flagUnknown && typeof value === "string" && value.endsWith("_UNSPECIFIED")
       ? "未指定（默认）"
       : field.warnUnknown
         ? `未识别值（${String(value)}，当前版本不支持）`
@@ -514,6 +538,9 @@ export function Rules({
     : tools[0]
       ? toolName(tools[0])
       : "";
+  const whitespaceOnly = target.length > 0 && target.trim() === "";
+  const canSubmit =
+    Boolean(activeTool) && !whitespaceOnly && (Boolean(bare) || target !== "");
   return (
     <>
       <section className="settings-list-group">
@@ -529,12 +556,11 @@ export function Rules({
           className="rule-builder"
           onSubmit={(e) => {
             e.preventDefault();
-            const trimmed = target.trim();
-            if (!activeTool || (!bare && !trimmed)) return;
+            if (!canSubmit) return;
             const p = [...path, action];
             const old = editing.get(p);
             const rule =
-              trimmed || !bare ? `${activeTool}(${trimmed})` : activeTool;
+              target === "" ? activeTool : `${activeTool}(${target})`;
             if (!Array.isArray(old) || !old.includes(rule))
               append(editing, p, rule);
             setTarget("");
@@ -569,7 +595,7 @@ export function Rules({
             <option value="ask">询问</option>
             <option value="deny">拒绝</option>
           </select>
-          <button className="secondary" disabled={!bare && !target.trim()}>
+          <button className="secondary" disabled={!canSubmit}>
             添加
           </button>
         </form>
@@ -794,6 +820,8 @@ function JsonNode({
       <div className="setting-value">
         {value === null ? (
           <code>null</code>
+        ) : sourceOnlySecret(path, value, editing) ? (
+          secretRow
         ) : (
           <Scalar
             value={value}
@@ -929,9 +957,11 @@ function Environment({ editing }: { editing: Editing }) {
             );
           })
           .map(([key, v]) => {
-            const field = Object.values(fields)
-              .flat()
-              .find((f) => f.path[0] === "env" && f.path[1] === key);
+            const field =
+              Object.values(fields)
+                .flat()
+                .find((f) => f.path[0] === "env" && f.path[1] === key) ??
+              claudePresenceFields.get(key);
             const desc = describeClaudeEnv(key);
             return (
               <div className="environment-row" key={key}>
@@ -941,6 +971,8 @@ function Environment({ editing }: { editing: Editing }) {
                 </label>
                 {v !== null && typeof v === "object" ? (
                   sourceOnly
+                ) : sourceOnlySecret(["env", key], v, editing) ? (
+                  <div className="setting-value">{secretRow}</div>
                 ) : field?.kind === "select" ? (
                   <select
                     aria-label={key}
@@ -1049,14 +1081,26 @@ export function jsonEditing(
     },
   };
 }
-const claudePresenceFields = new Map<string, Field>(
-  Object.values(fields)
+const claudePresenceFields = new Map<string, Field>([
+  ...Object.values(fields)
     .flat()
     .filter(
       (f) => f.presence && f.path[0] === "env" && typeof f.path[1] === "string",
     )
-    .map((f) => [f.path[1] as string, f]),
-);
+    .map((f): [string, Field] => [f.path[1] as string, f]),
+  ...(["CLAUDE_CODE_TMUX_TRUECOLOR", "IS_DEMO"] as const).map(
+    (key): [string, Field] => [
+      key,
+      {
+        label: key,
+        path: ["env", key],
+        kind: "boolean",
+        on: "1",
+        presence: true,
+      },
+    ],
+  ),
+]);
 const claudeTreeField = (path: Path): Field | undefined =>
   path.length === 2 && path[0] === "env" && typeof path[1] === "string"
     ? claudePresenceFields.get(path[1])

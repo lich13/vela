@@ -1,8 +1,9 @@
+import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { beforeAll, expect, it, vi } from "vitest";
-import CodeMirrorSurface from "./CodeMirrorSurface";
+import CodeMirrorSurface, { maskedJson } from "./CodeMirrorSurface";
 
 beforeAll(() => {
   if (typeof Range !== "undefined") {
@@ -115,4 +116,225 @@ it("preserves cursor selection across CRLF value round-trips without full-docume
   expect(seenChanges).toEqual(['{\n  "model": "opus-4-6"\n}']);
   expect(view.state.doc.toString()).toBe('{\n  "model": "opus-4-6"\n}');
   expect(view.state.selection.main.head).toBe(insertAt + 4);
+});
+
+function fireClipboard(view: EditorView, type: "copy" | "cut") {
+  const store = new Map<string, string>();
+  const event = new Event(type, { bubbles: true, cancelable: true }) as ClipboardEvent;
+  Object.defineProperty(event, "clipboardData", {
+    value: {
+      clearData: () => store.clear(),
+      setData: (format: string, data: string) => store.set(format, data),
+      getData: (format: string) => store.get(format) ?? "",
+    },
+  });
+  view.contentDOM.dispatchEvent(event);
+  return { text: store.get("text/plain") ?? null, prevented: event.defaultPrevented };
+}
+
+it("redacts masked JSON copy and cut across selections, empty-selection lines, multi-range and read-only views", async () => {
+  const onChange = vi.fn();
+  const initial = [
+    "{",
+    '  "model": "claude-opus-4-6",',
+    '  "env": {',
+    '    "ANTHROPIC_AUTH_TOKEN": "top-secret-token",',
+    '    "ANTHROPIC_CUSTOM_HEADERS": "Authorization: Bearer secret-header\\nX-Org: secret-org"',
+    "  }",
+    "}",
+  ].join("\n");
+
+  render(
+    <CodeMirrorSurface
+      mode="json"
+      ariaLabel="遮蔽剪贴板测试"
+      value={initial}
+      theme="dark"
+      maskSecrets={true}
+      onSave={() => {}}
+      validateText={async () => {}}
+      onChange={onChange}
+    />,
+  );
+  const view = EditorView.findFromDOM(screen.getByLabelText("遮蔽剪贴板测试"))!;
+  expect(view).not.toBeNull();
+
+  // Full-document copy redacts both secrets without leaking plaintext.
+  await act(async () => {
+    view.dispatch({
+      selection: { anchor: 0, head: view.state.doc.length },
+    });
+  });
+  const fullCopy = fireClipboard(view, "copy");
+  expect(fullCopy.prevented).toBe(true);
+  expect(fullCopy.text).toContain('"ANTHROPIC_AUTH_TOKEN": "••••••••"');
+  expect(fullCopy.text).toContain('"ANTHROPIC_CUSTOM_HEADERS": "••••••••"');
+  expect(fullCopy.text).not.toContain("top-secret-token");
+  expect(fullCopy.text).not.toContain("secret-header");
+  expect(fullCopy.text).not.toContain("secret-org");
+  expect(onChange).not.toHaveBeenCalled();
+
+  // Partial selection intersecting the interior of a secret string redacts cleanly.
+  const secretIdx = view.state.doc.toString().indexOf("secret-header");
+  await act(async () => {
+    view.dispatch({
+      selection: { anchor: secretIdx, head: secretIdx + 10 },
+    });
+  });
+  const partialCopy = fireClipboard(view, "copy");
+  expect(partialCopy.prevented).toBe(true);
+  expect(partialCopy.text).toBe('"••••••••"');
+
+  // Empty-selection copy on a secret line copies the whole line redacted.
+  const headerLine = view.state.doc.line(5);
+  await act(async () => {
+    view.dispatch({ selection: { anchor: headerLine.from } });
+  });
+  const lineCopy = fireClipboard(view, "copy");
+  expect(lineCopy.prevented).toBe(true);
+  expect(lineCopy.text).toBe('    "ANTHROPIC_CUSTOM_HEADERS": "••••••••"');
+  expect(lineCopy.text).not.toContain("secret-header");
+
+  // Empty-selection cut on a secret line writes redacted text AND removes the line.
+  const tokenLine = view.state.doc.line(4);
+  await act(async () => {
+    view.dispatch({ selection: { anchor: tokenLine.from } });
+  });
+  const lineCut = fireClipboard(view, "cut");
+  expect(lineCut.prevented).toBe(true);
+  expect(lineCut.text).toBe('    "ANTHROPIC_AUTH_TOKEN": "••••••••",');
+  expect(lineCut.text).not.toContain("top-secret-token");
+  expect(view.state.doc.toString()).not.toContain("ANTHROPIC_AUTH_TOKEN");
+  expect(onChange).toHaveBeenCalled();
+
+  // Explicit range cut removes the exact selected range and redacts clipboard.
+  const updatedHeaderLine = view.state.doc.line(4);
+  await act(async () => {
+    view.dispatch({
+      selection: { anchor: updatedHeaderLine.from, head: updatedHeaderLine.to },
+    });
+  });
+  const rangeCut = fireClipboard(view, "cut");
+  expect(rangeCut.prevented).toBe(true);
+  expect(rangeCut.text).toBe('    "ANTHROPIC_CUSTOM_HEADERS": "••••••••"');
+  expect(rangeCut.text).not.toContain("secret-header");
+  expect(view.state.doc.toString()).not.toContain("ANTHROPIC_CUSTOM_HEADERS");
+
+  // Multi-range selection copy & cut (and non-editable cut) with maskedJson.
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const multiView = new EditorView({
+    state: EditorState.create({
+      doc: initial,
+      extensions: [EditorState.allowMultipleSelections.of(true), maskedJson],
+    }),
+    parent: host,
+  });
+  try {
+    const l2 = multiView.state.doc.line(2);
+    const l4 = multiView.state.doc.line(4);
+    const l5 = multiView.state.doc.line(5);
+    multiView.dispatch({
+      selection: EditorSelection.create([
+        EditorSelection.range(l2.from, l2.to),
+        EditorSelection.range(l4.from, l4.to),
+        EditorSelection.range(l5.from, l5.to),
+      ]),
+    });
+    const multiCopy = fireClipboard(multiView, "copy");
+    expect(multiCopy.prevented).toBe(true);
+    expect(multiCopy.text).toBe(
+      [
+        '  "model": "claude-opus-4-6",',
+        '    "ANTHROPIC_AUTH_TOKEN": "••••••••",',
+        '    "ANTHROPIC_CUSTOM_HEADERS": "••••••••"',
+      ].join("\n"),
+    );
+
+    // Multi-range empty cursors on two secret lines: cut removes both and redacts both.
+    multiView.dispatch({
+      selection: EditorSelection.create([
+        EditorSelection.cursor(l4.from),
+        EditorSelection.cursor(l5.from),
+      ]),
+    });
+    const multiLineCut = fireClipboard(multiView, "cut");
+    expect(multiLineCut.prevented).toBe(true);
+    expect(multiLineCut.text).toBe(
+      [
+        '    "ANTHROPIC_AUTH_TOKEN": "••••••••",',
+        '    "ANTHROPIC_CUSTOM_HEADERS": "••••••••"',
+      ].join("\n"),
+    );
+    expect(multiView.state.doc.toString()).not.toContain("top-secret-token");
+    expect(multiView.state.doc.toString()).not.toContain("secret-header");
+  } finally {
+    multiView.destroy();
+    host.remove();
+  }
+
+  // Read-only view cut still redacts clipboard and does NOT mutate the document.
+  const roHost = document.createElement("div");
+  document.body.appendChild(roHost);
+  const roView = new EditorView({
+    state: EditorState.create({
+      doc: initial,
+      extensions: [EditorView.editable.of(false), maskedJson],
+    }),
+    parent: roHost,
+  });
+  try {
+    roView.dispatch({ selection: { anchor: 0, head: roView.state.doc.length } });
+    const roCut = fireClipboard(roView, "cut");
+    expect(roCut.prevented).toBe(true);
+    expect(roCut.text).not.toContain("top-secret-token");
+    expect(roCut.text).toContain('"••••••••"');
+    expect(roView.state.doc.toString()).toBe(initial);
+  } finally {
+    roView.destroy();
+    roHost.remove();
+  }
+});
+
+it("masks secrets across multi-root and syntax-error JSON documents and blocks clipboard leaks", async () => {
+  const malformed = [
+    '{ "model": "opus", }',
+    "}",
+    "{",
+    '  "env": {',
+    '    "ANTHROPIC_CUSTOM_HEADERS": "Authorization: Bearer trailing-root-secret",',
+    '    "ANTHROPIC_AUTH_TOKEN": raw_unquoted_token_secret,',
+    '    "\\u0061piKey": "unicode-escaped-key-secret",',
+    '    "credentials": { "nested": "unclosed-object-secret"',
+  ].join("\n");
+
+  const { container } = render(
+    <CodeMirrorSurface
+      mode="json"
+      ariaLabel="畸形 JSON 遮蔽测试"
+      value={malformed}
+      theme="dark"
+      maskSecrets={true}
+      onSave={() => {}}
+      validateText={async () => {}}
+      onChange={() => {}}
+    />,
+  );
+  const view = EditorView.findFromDOM(screen.getByLabelText("畸形 JSON 遮蔽测试"))!;
+  expect(container.textContent).not.toContain("trailing-root-secret");
+  expect(container.textContent).not.toContain("raw_unquoted_token_secret");
+  expect(container.textContent).not.toContain("unicode-escaped-key-secret");
+  expect(container.textContent).not.toContain("unclosed-object-secret");
+  expect(screen.getAllByLabelText("已遮蔽凭据")).toHaveLength(4);
+
+  await act(async () => {
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+  });
+  const copied = fireClipboard(view, "copy");
+  expect(copied.prevented).toBe(true);
+  expect(copied.text).not.toContain("trailing-root-secret");
+  expect(copied.text).not.toContain("raw_unquoted_token_secret");
+  expect(copied.text).not.toContain("unicode-escaped-key-secret");
+  expect(copied.text).not.toContain("unclosed-object-secret");
+  expect(copied.text).toContain('"ANTHROPIC_CUSTOM_HEADERS": "••••••••"');
 });

@@ -280,7 +280,7 @@ export const codexTables: NamedTables[] = [
         path: ["requires_openai_auth"],
         kind: "boolean",
         initial: false,
-        hint: "使用本机 ChatGPT / OpenAI OAuth 凭据而非独立 API Key 鉴权",
+        hint: "使用 Codex 托管的 OpenAI 凭据鉴权（含 auth.json 的 OPENAI_API_KEY 与 ChatGPT 登录；Vela 普通 API 模式须开启）",
       },
       {
         label: "支持 WebSocket",

@@ -671,7 +671,13 @@ export async function run(
         return;
       }
       if (args.clientId === "claude") {
-        (await import("./claude-settings")).tree(String(args.text));
+        const { get } = await import("./claude-settings");
+        const root = get(String(args.text), []) as Record<string, unknown>;
+        for (const key of ["promptCacheTtl", "subagentPromptCacheTtl"]) {
+          if (Object.hasOwn(root, key) && typeof root[key] !== "string") {
+            throw { code: "CONFIG_TYPE", message: `${key}类型无效` };
+          }
+        }
         return;
       }
       if (String(args.text).includes("INVALID"))
