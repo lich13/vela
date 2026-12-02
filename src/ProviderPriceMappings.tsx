@@ -224,6 +224,7 @@ export default function ProviderPriceMappings({
         </div>
         <button
           type="button"
+          className="secondary"
           disabled={busy}
           onClick={() =>
             setEntries((prev) => [
@@ -251,7 +252,12 @@ export default function ProviderPriceMappings({
           </p>
         )}
         <div className="usage-form-actions">
-          <button type="button" disabled={busy} onClick={() => void leave()}>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void leave()}
+          >
             取消
           </button>
           <button className="primary" disabled={busy}>

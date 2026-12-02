@@ -1069,6 +1069,11 @@
     13px/1.7 ui-monospace,
     Consolas,
     monospace;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
   box-sizing: border-box;
   margin-top: 12px;
   resize: vertical;
@@ -1082,8 +1087,28 @@
   color: var(--muted);
   min-width: 0;
 }
-.usage-field input {
+.usage-field input:not([type="checkbox"]),
+.usage-field select {
   min-width: 0;
+  height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  box-sizing: border-box;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+.usage-field input:not([type="checkbox"]):hover:not(:disabled),
+.usage-field select:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+.usage-field input:not([type="checkbox"]):focus,
+.usage-field select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .usage-form-actions {
   justify-content: flex-end;

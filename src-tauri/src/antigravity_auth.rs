@@ -389,13 +389,29 @@ static KEYCHAIN_CACHE: Mutex<Option<(KeychainFingerprint, std::time::Instant, Op
     Mutex::new(None);
 #[cfg(windows)]
 static WINDOWS_CRED_CACHE: Mutex<Option<(std::time::Instant, Option<String>)>> = Mutex::new(None);
-type VaultFingerprint = (PathBuf, Option<(u64, Option<SystemTime>)>);
+type VaultFingerprint = (PathBuf, Option<(u64, Option<SystemTime>, Option<(u64, u64)>)>);
 static VAULT_CACHE: Mutex<Option<(VaultFingerprint, Vault, String)>> = Mutex::new(None);
+
+fn file_meta_id(path: &Path, meta: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        fs::File::open(path)
+            .ok()
+            .and_then(|file| storage::file_id(&file))
+    }
+}
 
 fn vault_fingerprint(path: &Path) -> VaultFingerprint {
     let stamp = fs::metadata(path)
         .ok()
-        .map(|m| (m.len(), m.modified().ok()));
+        .map(|m| (m.len(), m.modified().ok(), file_meta_id(path, &m)));
     (path.to_path_buf(), stamp)
 }
 
@@ -800,16 +816,18 @@ fn decode_vault_bytes(bytes: Option<&[u8]>) -> Result<(Vault, String)> {
 fn load_vault(paths: &Paths) -> Result<(Vault, String)> {
     storage::private_dir(&paths.data_dir)?;
     let vault_path = paths.vault_file();
-    let fp = vault_fingerprint(&vault_path);
+    let before = vault_fingerprint(&vault_path);
     if let Some((cached_fp, cached_vault, cached_rev)) = VAULT_CACHE.lock().as_ref() {
-        if *cached_fp == fp {
+        if *cached_fp == before {
             return Ok((cached_vault.clone(), cached_rev.clone()));
         }
     }
     let loaded = storage::read_optional(&vault_path)?;
     let (vault, rev) = decode_vault_bytes(loaded.as_deref())?;
-    let fp = vault_fingerprint(&vault_path);
-    *VAULT_CACHE.lock() = Some((fp, vault.clone(), rev.clone()));
+    let after = vault_fingerprint(&vault_path);
+    if after == before {
+        *VAULT_CACHE.lock() = Some((after, vault.clone(), rev.clone()));
+    }
     Ok((vault, rev))
 }
 fn save_vault(paths: &Paths, vault: &Vault) -> Result<String> {
@@ -1401,12 +1419,12 @@ fn push_span(spans: &mut Vec<ActivationSpan>, id: &str, fb_ms: i64) -> bool {
 }
 pub fn provider_timeline(data_dir: &Path, gemini_home: Option<&Path>) -> ProviderTimeline {
     let v_file = data_dir.join("antigravity-accounts.json");
-    let fp = vault_fingerprint(&v_file);
+    let before = vault_fingerprint(&v_file);
     let cached = {
         let guard = VAULT_CACHE.lock();
         guard
             .as_ref()
-            .filter(|(cached_fp, _, _)| *cached_fp == fp)
+            .filter(|(cached_fp, _, _)| *cached_fp == before)
             .map(|(_, cached_vault, _)| cached_vault.clone())
     };
     let vault = match cached {
@@ -1419,8 +1437,10 @@ pub fn provider_timeline(data_dir: &Path, gemini_home: Option<&Path>) -> Provide
                 return ProviderTimeline::default();
             };
             let rev = storage::revision(Some(&b));
-            let fp = vault_fingerprint(&v_file);
-            *VAULT_CACHE.lock() = Some((fp, vault.clone(), rev));
+            let after = vault_fingerprint(&v_file);
+            if after == before {
+                *VAULT_CACHE.lock() = Some((after, vault.clone(), rev));
+            }
             vault
         }
     };
@@ -1481,7 +1501,8 @@ fn file_only_stamp(paths: &Paths) -> Result<String> {
     let vault = paths.vault_file();
     if let Ok(m) = fs::metadata(&vault) {
         let ns = m.modified().ok().map_or(0, |t| epoch_dur(t).as_nanos());
-        stamp.push_str(&format!("v1:{}:{ns};", m.len()));
+        let id = file_meta_id(&vault, &m);
+        stamp.push_str(&format!("v1:{}:{ns}:{id:?};", m.len()));
     } else {
         stamp.push_str("v0;");
     }

@@ -226,7 +226,7 @@ pub fn running_sessions(home: &Path) -> Result<bool> {
         let Some(pid_str) = name.to_str() else {
             continue;
         };
-        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+        if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
         let dir = entry.path();
