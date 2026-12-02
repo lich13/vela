@@ -7,7 +7,7 @@ import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import ProviderEndpoints from "./ProviderEndpoints";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 
 function fixtureProvider(overrides: Partial<Provider> = {}): Provider {
   return {

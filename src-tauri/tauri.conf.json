@@ -31,7 +31,7 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
-    "shortDescription": "Codex、Claude Code 与 Grok Build 供应商及网关管理",
+    "shortDescription": "Codex、Claude Code、Antigravity、Grok Build 与 DSH 供应商及网关管理",
     "resources": {
       "../LICENSE": "LICENSE",
       "../licenses/": "licenses/",

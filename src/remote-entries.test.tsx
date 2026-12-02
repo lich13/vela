@@ -12,7 +12,7 @@ import ClaudeProfile from "./ClaudeProfile";
 import Gateway from "./Gateway";
 import QuickPanel from "./QuickPanel";
 import type { InstanceState } from "./bridge-contracts";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 import { setInstanceState } from "./instance";
 import { demo } from "./preview";
 

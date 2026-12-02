@@ -8,7 +8,7 @@ import type {
   UsagePage,
   UsageRecord,
 } from "./usage-types";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 import {
   providerHandoffStatus,
   providerRuntimeStatus,

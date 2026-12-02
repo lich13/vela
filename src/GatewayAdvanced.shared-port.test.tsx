@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { GatewayListener } from "./types";
 
 import Advanced from "./GatewayAdvanced";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 
 function listener(runningClients: GatewayListener["runningClients"]): GatewayListener {
   return {

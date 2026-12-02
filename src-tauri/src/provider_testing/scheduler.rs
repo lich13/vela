@@ -37,7 +37,7 @@ fn due(timing: &DetectionTiming, minutes: u32, at: i64) -> i64 {
 impl Service {
     fn refresh_frequencies(&self, at: i64, force: bool) {
         let clients = {
-            let data = lock(&self.0.data);
+            let data = self.0.data.lock();
             if !force
                 && data
                     .frequency_sampled_at
@@ -65,7 +65,7 @@ impl Service {
         };
         for (client, prefix) in clients {
             let counts = self.gateway(client).detection_request_counts(at);
-            let mut data = lock(&self.0.data);
+            let mut data = self.0.data.lock();
             data.frequency_sampled_at = Some(at);
             data.frequencies.retain(|k, _| !k.starts_with(&prefix));
             match counts {
@@ -117,7 +117,7 @@ impl Service {
             config.endpoint = Some(endpoint);
         }
         let at = self.now();
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         if config_revision(&data.saved, client, provider) != expected {
             return Err(failure("该供应商检测设置已变化，请重新读取后重试"));
         }
@@ -161,7 +161,7 @@ impl Service {
         Ok(())
     }
     pub fn clear_mark(&self, client: ClientId, provider: &str, expected: &str) -> Result<()> {
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         if config_revision(&data.saved, client, provider) != expected {
             return Err(failure("该供应商检测状态已变化，请重新读取后重试"));
         }
@@ -192,7 +192,7 @@ impl Service {
         }
     }
     pub(super) fn automatic_current(&self, id: &str) -> bool {
-        let context = lock(&self.0.data).contexts.get(id).cloned();
+        let context = self.0.data.lock().contexts.get(id).cloned();
         let Some(context) = context else {
             return false;
         };
@@ -223,7 +223,7 @@ impl Service {
         {
             return false;
         }
-        let data = lock(&self.0.data);
+        let data = self.0.data.lock();
         context.detection_revision.as_deref()
             == Some(config_revision(&data.saved, client, provider).as_str())
             && data
@@ -243,7 +243,7 @@ impl Service {
         let client = context.target.client_id;
         let provider = &context.target.provider_id;
         let current = self.automatic_current(id);
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         let config = data
             .saved
             .detection
@@ -342,7 +342,7 @@ impl Service {
                             .map_err(|_| failure("定时检测调度失败"))
                             .and_then(|r| r);
                     if let Err(error) = result {
-                        let mut data = lock(&service.0.data);
+                        let mut data = service.0.data.lock();
                         if data.error.as_ref() != Some(&error.message) {
                             data.error = Some(error.message);
                             drop(data);
@@ -365,7 +365,7 @@ impl Service {
                     .map_err(|_| failure("定时检测调度失败"))
                     .and_then(|r| r);
                 if let Err(error) = result {
-                    let mut data = lock(&service.0.data);
+                    let mut data = service.0.data.lock();
                     if data.error.as_ref() != Some(&error.message) {
                         data.error = Some(error.message);
                         drop(data);
@@ -376,7 +376,7 @@ impl Service {
         });
     }
     fn next_due_sleep(&self, wall: i64) -> Duration {
-        let data = lock(&self.0.data);
+        let data = self.0.data.lock();
         // Active automatic jobs or never-ticked enabled detections wake promptly.
         if data.saved.jobs.iter().any(|j| j.automatic && !j.terminal()) {
             return Duration::from_secs(5);
@@ -420,7 +420,7 @@ impl Service {
 
     pub(super) fn sync_disabled_if_idle(&self) -> bool {
         {
-            let data = lock(&self.0.data);
+            let data = self.0.data.lock();
             if data.saved.detection.values().any(|c| c.enabled)
                 || data.saved.jobs.iter().any(|j| j.automatic && !j.terminal())
             {
@@ -441,7 +441,7 @@ impl Service {
                 live_candidates.push((client, provider.id));
             }
         }
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         if data.saved.detection.values().any(|c| c.enabled)
             || data.saved.jobs.iter().any(|j| j.automatic && !j.terminal())
         {
@@ -493,7 +493,7 @@ impl Service {
         #[cfg(test)]
         self.0.clock.store(at, std::sync::atomic::Ordering::SeqCst);
         let (statuses, revision, error) = {
-            let data = lock(&self.0.data);
+            let data = self.0.data.lock();
             (
                 data.detection_status.clone(),
                 data.revision.clone(),
@@ -512,7 +512,7 @@ impl Service {
             }
             Ok(())
         })();
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         if let Err(error) = &result {
             data.error = Some(error.message.clone());
         }
@@ -530,7 +530,7 @@ impl Service {
         let frozen = gateway.freeze_gate().is_frozen(client);
         let mut launch = vec![];
         {
-            let mut data = lock(&self.0.data);
+            let mut data = self.0.data.lock();
             let mut next_timing = data.saved.detection_timing.clone();
             let live: std::collections::HashSet<_> =
                 candidates.iter().map(|p| p.id.as_str()).collect();
@@ -706,7 +706,7 @@ impl Service {
                 },
                 true,
             ) {
-                if let Some(status) = lock(&self.0.data)
+                if let Some(status) = self.0.data.lock()
                     .detection_status
                     .get_mut(&scope_key(client, &provider_id))
                 {

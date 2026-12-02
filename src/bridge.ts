@@ -11,7 +11,7 @@ import {
   type SharedCommands,
 } from "./bridge-contracts";
 import { currentInstance, setInstanceState } from "./instance";
-export const native = "__TAURI_INTERNALS__" in window;
+const native = "__TAURI_INTERNALS__" in window;
 export const preview = import.meta.env.DEV && !native;
 const desktop = new Set<string>(desktopCommands);
 const shared = new Set<string>(sharedEvents);

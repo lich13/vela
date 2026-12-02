@@ -2,14 +2,10 @@ import { useState } from "react";
 import Modal from "./Modal";
 import { command } from "./bridge";
 import { errorOf } from "./types";
+import { localSecond } from "./usage-format";
 import type { BillExport } from "./usage-types";
 
-export const localSecond = (at: number) => {
-  const date = new Date(at);
-  return new Date(at - date.getTimezoneOffset() * 60_000)
-    .toISOString()
-    .slice(0, 19);
-};
+export { localSecond };
 export function billTime(value: string, bound: "start" | "end" = "start") {
   const trimmed = value.trim().replace(" ", "T");
   const normalized = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)

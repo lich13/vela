@@ -794,7 +794,7 @@ async fn relay(relay: Relay) {
 /// The client-facing body: frames from the relay task, with delivery marked
 /// before each frame is yielded.
 fn delivered(
-    mut receiver: tokio::sync::mpsc::Receiver<ForwardFrame>,
+    receiver: tokio::sync::mpsc::Receiver<ForwardFrame>,
     ack: watch::Sender<u64>,
     output_delivery: std::sync::Arc<super::protocol::Delivery>,
     empty: bool,
@@ -803,25 +803,37 @@ fn delivered(
         delivery: output_delivery.clone(),
         complete: empty,
     };
-    let output = async_stream::stream! {
-        let mut guard = guard;
-        while let Some((frame, terminal, complete, seq)) = receiver.recv().await {
-            let bytes = frame.as_ref().ok().and_then(|f| f.data_ref()).map_or(0, Bytes::len);
-            output_delivery.handed(bytes, terminal);
-            if frame.is_err() {
-                guard.complete = true;
-                output_delivery.event("response_body_aborted_upstream");
-                output_delivery.settle();
-            } else if complete {
-                guard.complete = true;
-                output_delivery.body_complete();
+    let output = futures_util::stream::unfold(
+        (receiver, ack, output_delivery, guard),
+        |(mut receiver, ack, output_delivery, mut guard)| async move {
+            match receiver.recv().await {
+                Some((frame, terminal, complete, seq)) => {
+                    let bytes = frame
+                        .as_ref()
+                        .ok()
+                        .and_then(|f| f.data_ref())
+                        .map_or(0, Bytes::len);
+                    output_delivery.handed(bytes, terminal);
+                    if frame.is_err() {
+                        guard.complete = true;
+                        output_delivery.event("response_body_aborted_upstream");
+                        output_delivery.settle();
+                    } else if complete {
+                        guard.complete = true;
+                        output_delivery.body_complete();
+                    }
+                    let _ = ack.send(seq);
+                    Some((frame, (receiver, ack, output_delivery, guard)))
+                }
+                None => {
+                    guard.complete = true;
+                    drop(guard);
+                    output_delivery.body_complete();
+                    None
+                }
             }
-            let _ = ack.send(seq);
-            yield frame;
-        }
-        guard.complete = true;
-        output_delivery.body_complete();
-    };
+        },
+    );
     StreamBody::new(output).boxed_unsync()
 }
 /// Why no upstream request was built for a candidate.
@@ -3635,11 +3647,29 @@ impl Exchange<'_> {
                         let mut observed = prefix_bytes;
                         let captured = {
                             let upstream = &mut body;
-                            let remainder = async_stream::try_stream! {
-                                for (frame, _, _) in frames { yield frame; }
-                                while let Some(frame) = upstream.frame().await { yield frame.map_err(std::io::Error::other)?; }
-                            };
-                            let mut remainder = StreamBody::new(Box::pin(remainder))
+                            let prefix_stream = futures_util::stream::iter(
+                                frames
+                                    .into_iter()
+                                    .map(|(frame, _, _)| Ok::<_, std::io::Error>(frame)),
+                            );
+                            let tail_stream =
+                                futures_util::stream::unfold(upstream, |upstream| async move {
+                                    upstream.frame().await.map(|res| {
+                                        (res.map_err(std::io::Error::other), upstream)
+                                    })
+                                });
+                            let remainder: std::pin::Pin<
+                                Box<
+                                    dyn futures_util::Stream<
+                                            Item = Result<hyper::body::Frame<Bytes>, std::io::Error>,
+                                        > + Send
+                                        + '_,
+                                >,
+                            > = Box::pin(futures_util::StreamExt::chain(
+                                prefix_stream,
+                                tail_stream,
+                            ));
+                            let mut remainder = StreamBody::new(remainder)
                                 .map_err(|error: std::io::Error| error);
                             Replay::capture_until(
                                 &mut remainder,
@@ -3662,12 +3692,23 @@ impl Exchange<'_> {
                         match captured {
                             Ok(spooled) => {
                                 inspected_bytes = spooled.length;
-                                let mut buffered = spooled.body();
-                                let mut upstream = body;
-                                body = StreamBody::new(async_stream::try_stream! {
-                                    while let Some(frame) = buffered.frame().await { yield frame?; }
-                                    while let Some(frame) = upstream.frame().await { yield frame?; }
-                                })
+                                let buffered = spooled.body();
+                                let upstream = body;
+                                body = StreamBody::new(futures_util::stream::unfold(
+                                    (Some(buffered), upstream),
+                                    |(mut buffered, mut upstream)| async move {
+                                        if let Some(b) = buffered.as_mut() {
+                                            if let Some(frame) = b.frame().await {
+                                                return Some((frame, (buffered, upstream)));
+                                            }
+                                            buffered = None;
+                                        }
+                                        upstream
+                                            .frame()
+                                            .await
+                                            .map(|frame| (frame, (buffered, upstream)))
+                                    },
+                                ))
                                 .boxed_unsync();
                                 preinspected = true;
                             }
@@ -3746,9 +3787,9 @@ impl Exchange<'_> {
         let status = response.status();
         let end_at_stop = ends_at_message_stop(&attempt.route, status, response.headers());
         let messages = is_messages_path(self.parts.uri.path());
-        let (mut parts, mut upstream) = response.into_parts();
+        let (mut parts, upstream) = response.into_parts();
         clean_headers(&mut parts.headers, false);
-        let mut deadline = tokio::time::Instant::now()
+        let deadline = tokio::time::Instant::now()
             + Duration::from_secs(self.settings.first_byte_seconds)
                 .saturating_sub(attempt.started.elapsed());
         let mut failure_kind = code::STREAM_INTERRUPTED;
@@ -3770,33 +3811,74 @@ impl Exchange<'_> {
             let idle_seconds = self.settings.idle_seconds;
             let first_silence = self.started_silence();
             let (output, flowing) = (&output, &flowing);
-            let frames = async_stream::try_stream! {
-                loop {
+            let frames: std::pin::Pin<
+                Box<
+                    dyn futures_util::Stream<
+                            Item = Result<hyper::body::Frame<Bytes>, std::io::Error>,
+                        > + Send
+                        + '_,
+                >,
+            > = Box::pin(futures_util::stream::unfold(
+                (upstream, deadline, received, quiet, failure_kind, false),
+                move |(mut upstream, mut deadline, received, quiet, failure_kind, done)| async move {
+                    if done {
+                        return None;
+                    }
                     let silence = match (first_silence, stall) {
-                        (Silence::Compaction(_), _) if output.load(std::sync::atomic::Ordering::Relaxed) => Silence::Compaction(None),
-                        (Silence::Started, Some(stall)) if flowing.load(std::sync::atomic::Ordering::Relaxed) => Silence::Flowing(stall),
+                        (Silence::Compaction(_), _)
+                            if output.load(std::sync::atomic::Ordering::Relaxed) =>
+                        {
+                            Silence::Compaction(None)
+                        }
+                        (Silence::Started, Some(stall))
+                            if flowing.load(std::sync::atomic::Ordering::Relaxed) =>
+                        {
+                            Silence::Flowing(stall)
+                        }
                         (silence, _) => silence,
                     };
-                    match request_budget.response(deadline, silence, upstream.frame()).await {
+                    match request_budget
+                        .response(deadline, silence, upstream.frame())
+                        .await
+                    {
                         Ok(Some(Ok(frame))) => {
                             if frame.data_ref().is_some_and(|data| !data.is_empty()) {
                                 *received = true;
-                                deadline = tokio::time::Instant::now() + Duration::from_secs(idle_seconds);
+                                deadline = tokio::time::Instant::now()
+                                    + Duration::from_secs(idle_seconds);
                             }
-                            yield frame;
+                            Some((
+                                Ok::<_, std::io::Error>(frame),
+                                (upstream, deadline, received, quiet, failure_kind, false),
+                            ))
                         }
-                        Ok(None) => break,
-                        Ok(Some(Err(error))) => Err(std::io::Error::other(error))?,
+                        Ok(None) => None,
+                        Ok(Some(Err(error))) => Some((
+                            Err(std::io::Error::other(error)),
+                            (upstream, deadline, received, quiet, failure_kind, true),
+                        )),
                         Err(cause) => {
                             *quiet = Some(cause);
                             // Keep-alives are not a compaction's output.
-                            *failure_kind = if *received && !matches!(silence, Silence::Compaction(Some(_))) { code::STREAM_TIMEOUT } else { code::FIRST_BYTE_TIMEOUT };
-                            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "上游响应超时"))?;
+                            *failure_kind = if *received
+                                && !matches!(silence, Silence::Compaction(Some(_)))
+                            {
+                                code::STREAM_TIMEOUT
+                            } else {
+                                code::FIRST_BYTE_TIMEOUT
+                            };
+                            Some((
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::TimedOut,
+                                    "上游响应超时",
+                                )),
+                                (upstream, deadline, received, quiet, failure_kind, true),
+                            ))
                         }
                     }
-                }
-            };
-            let mut body = StreamBody::new(Box::pin(frames)).map_err(|error: std::io::Error| error);
+                },
+            ));
+            let mut body = StreamBody::new(frames).map_err(|error: std::io::Error| error);
             let mut streaming = false;
             Replay::capture_until(&mut body, self.gateway.0.spool.path(), None, |data| {
                 protocol.feed(data);

@@ -3,7 +3,7 @@ import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 const { command } = mock;
 import { saveGatewayEdit } from "./gateway-edit";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 
 it("never writes on explicit retry if authoritative state cannot be read", async () => {
   command.mockReset();

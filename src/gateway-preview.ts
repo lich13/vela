@@ -20,6 +20,12 @@ import {
   DEFAULT_UPSTREAM_RETRY_SECONDS,
 } from "./types";
 import { densePreview, previewKeys } from "./preview-fixtures";
+import {
+  claudeGatewayDemo as baseClaudeGatewayDemo,
+  gatewayDemo as baseGatewayDemo,
+  grokGatewayDemo as baseGrokGatewayDemo,
+  idleProvider as idle,
+} from "./test-fixtures";
 const healthy: Provider["health"] = {
   state: "closed",
   failures: 0,
@@ -28,147 +34,7 @@ const healthy: Provider["health"] = {
   probeInFlight: false,
   available: true,
 };
-/** The fields of a provider row that start out empty. */
-const idle = {
-  extraBaseUrls: [],
-  endpointMeasurements: [],
-  modelHealth: [],
-  hasQuotaAccessToken: false,
-  quotaChecking: false,
-  quotaCheck: null,
-  rpmWaitReason: null,
-  dshModels: null,
-  takeCompaction: false,
-  compactionModel: "",
-  compactionEffort: "",
-  takeAuxiliary: false,
-  auxiliaryModel: "",
-  auxiliaryEffort: "",
-  takeWebSearch: false,
-  webSearchModel: "",
-  webSearchEffort: "",
-  endOnMessageStop: false,
-  filterCountTokens: false,
-  bufferCompleteResponse: false,
-  endlessMode: false,
-  upstreamRetrySeconds: DEFAULT_UPSTREAM_RETRY_SECONDS,
-  limitRetrySeconds: DEFAULT_LIMIT_RETRY_SECONDS,
-  limitRestSeconds: DEFAULT_LIMIT_REST_SECONDS,
-  normalRetrySeconds: DEFAULT_NORMAL_RETRY_SECONDS,
-  riskCodes: [],
-  retryIntensity: DEFAULT_RETRY_INTENSITY,
-  modelMap: {},
-} satisfies Partial<Provider>;
-export const gatewayDemo: GatewayState = {
-  clientId: "codex",
-  revision: "preview-gateway",
-  running: false,
-  address: "http://127.0.0.1:43721/v1",
-  listener: {
-    port: 43721,
-    revision: "preview-listener",
-    runningClients: [],
-  },
-  mode: "manual",
-  selected: "primary",
-  lastSuccessful: null,
-  configRevision: "preview-config",
-  configProvider: "primary",
-  configError: null,
-  settings: {
-    customFailureRules: [],
-    port: 43721,
-    maxRetries: 3,
-    failureThreshold: 4,
-    transientFailureThreshold: 6,
-    successThreshold: 2,
-    cooldownSeconds: 60,
-    rateLimitSeconds: 5,
-    hardFailureCooldownSeconds: 300,
-    capacityRetrySeconds: 60,
-    websocketRetrySeconds: 300,
-    firstByteSeconds: 300,
-    compactionSeconds: 400,
-    idleSeconds: 300,
-    retryBudgetSeconds: 300,
-    endpointProbeSeconds: 300,
-    connectSeconds: 300,
-    queueSeconds: 300,
-    maxWaiting: 100,
-    networkProbe: true,
-    networkProbeAttempts: 3,
-    stallSeconds: 300,
-    holdIdleSeconds: 60,
-  },
-  providers: [
-    {
-      ...structuredClone(idle),
-      id: "primary",
-      name: "api.example.com",
-      baseUrl: "https://api.example.com/v1",
-      preferredBaseUrl: "https://api.example.com/v1",
-      queued: true,
-      health: { ...healthy },
-      quotaVersion: "preview-quota",
-      quota: null,
-      maxConcurrency: 4,
-      maxRpm: 60,
-      activeRequests: 0,
-      rpmUsed: 0,
-      rpmRetryIn: 0,
-      rpmLimited: false,
-      allowedModels: null,
-      handoffAfterCompaction: false,
-      takeNewThreads: false,
-    },
-    {
-      ...structuredClone(idle),
-      id: "backup",
-      name: "备用工作空间 · 长名称供应商的列表与键盘操作验证",
-      baseUrl: "https://backup.example.com/api/v1",
-      preferredBaseUrl: "https://backup.example.com/api/v1",
-      queued: true,
-      health: { ...healthy },
-      quotaVersion: "preview-quota",
-      quota: null,
-      maxConcurrency: 0,
-      maxRpm: 0,
-      activeRequests: 0,
-      rpmUsed: 0,
-      rpmRetryIn: 0,
-      rpmLimited: false,
-      allowedModels: null,
-      handoffAfterCompaction: false,
-      takeNewThreads: false,
-    },
-  ],
-  grokManaged: false,
-  dshProfile: null,
-  current: {
-    kind: "provider",
-    id: "primary",
-    by: "urlToken",
-    model: null,
-    modelSource: null,
-    warning: null,
-  },
-  configWarning: null,
-  connectionMode: "bearer",
-  activeConnections: 0,
-  waitingRequests: 0,
-  pendingRequests: [],
-  capacityRetries: [],
-  handoffWaiting: [],
-  websocketRetries: [],
-  transientRetries: [],
-  error: null,
-  recoveryPending: false,
-  modelCatalog: false,
-  modelCatalogOfficial: false,
-  modelCatalogOfficialStatus: null,
-  modelCatalogOfficialError: null,
-  modelCatalogError: null,
-};
+export const gatewayDemo: GatewayState = structuredClone(baseGatewayDemo);
 if (densePreview) {
   gatewayDemo.providers[0].modelHealth = [
     {
@@ -197,23 +63,25 @@ if (densePreview) {
     })),
   );
 }
-export const claudeGatewayDemo: GatewayState = {
-  ...structuredClone(gatewayDemo),
-  clientId: "claude",
-  revision: "preview-claude",
-  address: "http://127.0.0.1:43721",
-  settings: { ...gatewayDemo.settings },
-  selected: "claude-primary",
-  configProvider: "claude-primary",
-  providers: gatewayDemo.providers.map((p, i) => ({
-    ...structuredClone(p),
-    id: `claude-${p.id}`,
-    name: i ? "Claude 备用供应商" : "claude.example.com",
-    baseUrl: "https://claude.example.com",
-    allowedModels: null,
-    riskCodes: [...DEFAULT_RISK_CODES.claude],
-  })),
-};
+export const claudeGatewayDemo: GatewayState = densePreview
+  ? {
+      ...structuredClone(gatewayDemo),
+      clientId: "claude",
+      revision: "preview-claude",
+      address: "http://127.0.0.1:43721",
+      settings: { ...gatewayDemo.settings },
+      selected: "claude-primary",
+      configProvider: "claude-primary",
+      providers: gatewayDemo.providers.map((p, i) => ({
+        ...structuredClone(p),
+        id: `claude-${p.id}`,
+        name: i ? "Claude 备用供应商" : "claude.example.com",
+        baseUrl: "https://claude.example.com",
+        allowedModels: null,
+        riskCodes: [...DEFAULT_RISK_CODES.claude],
+      })),
+    }
+  : structuredClone(baseClaudeGatewayDemo);
 if (densePreview) {
   gatewayDemo.mode = "auto";
   gatewayDemo.running = true;
@@ -236,20 +104,22 @@ if (densePreview) {
     { providerId: receiver.id, state: "awaiting_request" },
   ];
 }
-export const grokGatewayDemo: GatewayState = {
-  ...structuredClone(gatewayDemo),
-  clientId: "grok",
-  revision: "preview-grok",
-  address: "http://127.0.0.1:43721/v1",
-  settings: { ...gatewayDemo.settings },
-  handoffWaiting: [],
-  providers: gatewayDemo.providers.map((p) => ({
-    ...structuredClone(p),
-    protocol: "responses",
-    handoffAfterCompaction: false,
-    takeNewThreads: false,
-  })),
-};
+export const grokGatewayDemo: GatewayState = densePreview
+  ? {
+      ...structuredClone(gatewayDemo),
+      clientId: "grok",
+      revision: "preview-grok",
+      address: "http://127.0.0.1:43721/v1",
+      settings: { ...gatewayDemo.settings },
+      handoffWaiting: [],
+      providers: gatewayDemo.providers.map((p) => ({
+        ...structuredClone(p),
+        protocol: "responses",
+        handoffAfterCompaction: false,
+        takeNewThreads: false,
+      })),
+    }
+  : structuredClone(baseGrokGatewayDemo);
 const dshGatewayDemo: GatewayState = {
   ...structuredClone(grokGatewayDemo),
   clientId: "dsh",

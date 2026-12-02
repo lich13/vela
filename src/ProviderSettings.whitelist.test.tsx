@@ -8,7 +8,7 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
 import ProviderSettings from "./ProviderSettings";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 
 function catalog(models = ["fixture-listed", "fixture-other"]): ModelCatalog {
   return {

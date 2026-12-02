@@ -21,6 +21,12 @@ const PRECISE_DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", {
 });
 
 const validTime = (n: number) => Number.isFinite(n) && Math.abs(n) <= 8.64e15;
+export const localSecond = (at: number) => {
+  const d = new Date(at);
+  return new Date(at - d.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 19);
+};
 export const date = (n: number) =>
   validTime(n) ? DATE_FORMAT.format(n) : "Invalid Date";
 export const preciseDate = (n: number) =>

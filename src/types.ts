@@ -402,6 +402,10 @@ export const EFFORT_ORDER = [
   "max",
   "ultra",
 ];
+/** Rejects over-256-byte model IDs, control characters, and wildcards. */
+export const isInvalidModelId = (id: string) =>
+  new TextEncoder().encode(id).length > 256 || /[\x00-\x1f\x7f*]/.test(id);
+
 /** Weakest first, unknown efforts after the known in their given order. */
 export const sortEfforts = (efforts: string[]) => {
   const rank = (effort: string) => {

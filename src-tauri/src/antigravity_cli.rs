@@ -3,7 +3,7 @@
 use crate::{
     configuration,
     errors::code,
-    storage::{self, AppError, Result},
+    storage::{AppError, Result},
     Runtime,
 };
 use serde::Serialize;
@@ -109,50 +109,46 @@ pub fn validate_text(text: &str) -> Result<()> {
 }
 
 fn read_at(home: &Path, data: &Path) -> Result<Document> {
-    let path = file(home);
-    let raw = storage::read_user_optional(&path)?;
+    let doc = configuration::read_file_doc(&file(home), &backup(data), b"", true)?;
     Ok(Document {
         client_id: "antigravity",
-        revision: storage::revision(raw.as_deref()),
-        path: path.to_string_lossy().into(),
+        revision: doc.revision,
+        path: doc.path,
         guarded: false,
-        can_restore: raw.is_some() && backup(data).is_file(),
-        missing: raw.is_none(),
-        text: String::from_utf8(raw.unwrap_or_default())
-            .map_err(|_| AppError::new(code::UTF8, "配置必须使用 UTF-8 编码"))?,
+        can_restore: doc.can_restore,
+        missing: doc.missing,
+        text: doc.text,
     })
 }
 
 fn save_at(home: &Path, data: &Path, text: &str, expected: &str) -> Result<Document> {
     validate_text(text)?;
-    let path = file(home);
     // Vela edits an existing file only; a missing one is left for the CLI to create.
-    let previous =
-        storage::read_user_optional(&path)?.ok_or_else(|| AppError::new(code::CONFIG, MISSING))?;
-    if storage::digest(&previous) != expected {
-        return Err(AppError::new(
-            code::CONFLICT,
-            "配置已被外部修改，草稿已保留",
-        ));
-    }
-    storage::atomic_write(&backup(data), &previous, None)?;
-    // The shared atomic writer compares the bytes immediately before replacement.
-    storage::atomic_write_user(&path, text.as_bytes(), Some(expected))?;
+    let doc = configuration::save_file_doc(
+        &file(home),
+        &backup(data),
+        text,
+        expected,
+        Some(MISSING),
+        "配置已被外部修改，草稿已保留",
+    )?;
     Ok(Document {
         client_id: "antigravity",
-        text: text.to_owned(),
-        revision: storage::digest(text.as_bytes()),
-        path: path.to_string_lossy().into(),
+        text: doc.text,
+        revision: doc.revision,
+        path: doc.path,
         guarded: false,
-        can_restore: true,
+        can_restore: doc.can_restore,
         missing: false,
     })
 }
 
 fn previous_at(data: &Path) -> Result<String> {
-    let raw = storage::read_optional(&backup(data))?
-        .ok_or_else(|| AppError::new(code::RESTORE, "没有可恢复的上次配置"))?;
-    String::from_utf8(raw).map_err(|_| AppError::new(code::UTF8, "备份配置不是有效 UTF-8"))
+    configuration::read_backup_text(
+        &backup(data),
+        "没有可恢复的上次配置",
+        "备份配置不是有效 UTF-8",
+    )
 }
 
 pub fn read_antigravity_cli_config(r: &Runtime) -> Result<Document> {

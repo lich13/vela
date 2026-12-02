@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import GatewayProviderDialog from "./GatewayProviderDialog";
 import { command } from "./bridge";
-import { claudeGatewayDemo } from "./gateway-preview";
+import { claudeGatewayDemo } from "./test-fixtures";
 import type { Provider } from "./types";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);

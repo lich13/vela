@@ -5,7 +5,7 @@ import type { ClientId, GatewayState, ProviderQuota } from "./types";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
-import { claudeGatewayDemo, gatewayDemo } from "./gateway-preview";
+import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
 let state: GatewayState;
 let claudeState: GatewayState;

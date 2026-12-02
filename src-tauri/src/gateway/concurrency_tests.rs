@@ -904,57 +904,39 @@ async fn responses_websocket_fragmented_messages_and_busy_pinned_turn_close_1013
         },
     );
     start(&g, &t).await;
-    use tokio_tungstenite::tungstenite::{
-        client::IntoClientRequest,
-        protocol::frame::{
-            coding::{Data, OpCode as RawOp},
-            Frame as RawFrame,
-        },
-        Message,
-    };
-    let mut req = format!("ws://127.0.0.1:{}/v1/responses", g.view().settings.port)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut().insert(
-        "authorization",
-        format!("Bearer {}", g.0.inner.lock().store.local_token)
-            .parse()
-            .unwrap(),
-    );
-    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-    ws.send(Message::Frame(RawFrame::message(
-        Bytes::from_static(b"{\"type\":\"response."),
-        RawOp::Data(Data::Text),
-        false,
-    )))
-    .await
-    .unwrap();
-    ws.send(Message::Frame(RawFrame::message(
-        Bytes::from_static(b"create\",\"unknown\":true}"),
-        RawOp::Data(Data::Continue),
-        true,
-    )))
-    .await
-    .unwrap();
-    ws.next().await.unwrap().unwrap();
+    let port = g.view().settings.port;
+    let token = g.0.inner.lock().store.local_token.clone();
+    let mut ws = crate::gateway::test_support::downstream::connect_ws_and_write_fragments(
+        port,
+        &token,
+        &[
+            (0x01, b"{\"type\":\"response.".as_slice()),
+            (0x80, b"create\",\"unknown\":true}".as_slice()),
+        ],
+    )
+    .await;
+    ws.next().await.unwrap();
     release.add_permits(1);
-    ws.next().await.unwrap().unwrap();
-    ws.next().await.unwrap().unwrap();
+    ws.next().await.unwrap();
+    ws.next().await.unwrap();
     until(|| g.view().providers[0].active_requests == 0).await;
     assert_eq!(
         seen.lock()[0],
         b"{\"type\":\"response.create\",\"unknown\":true}"
     );
     let held = slot(&g, &routes(&g)).await;
-    ws.send(Message::Text("{\"type\":\"response.create\"}".into()))
+    ws.send(yawc::Frame::text("{\"type\":\"response.create\"}"))
         .await
         .unwrap();
     let close = tokio::time::timeout(Duration::from_secs(3), ws.next())
         .await
         .unwrap()
-        .unwrap()
         .unwrap();
-    assert!(matches!(close, Message::Close(Some(frame)) if u16::from(frame.code)==1013));
+    assert_eq!(close.opcode(), yawc::OpCode::Close);
+    assert!(
+        close.payload().len() >= 2
+            && u16::from_be_bytes([close.payload()[0], close.payload()[1]]) == 1013
+    );
     drop(held);
     until(|| g.view().waiting_requests == 0).await;
     g.stop().await.unwrap();

@@ -7,7 +7,7 @@ import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
 import Gateway from "./Gateway";
-import { claudeGatewayDemo, gatewayDemo } from "./gateway-preview";
+import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
 
 let codexState: GatewayState;
 let claudeState: GatewayState;

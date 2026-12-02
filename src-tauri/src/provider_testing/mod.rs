@@ -108,9 +108,6 @@ fn retain_terminal_ids<'a>(
     }
     kept
 }
-fn lock<T>(mutex: &Mutex<T>) -> parking_lot::MutexGuard<'_, T> {
-    mutex.lock()
-}
 #[derive(Clone)]
 struct Context {
     request: Request,
@@ -374,7 +371,7 @@ impl Service {
     }
     pub fn state(&self, client: ClientId, provider: &str) -> Result<State> {
         self.gateway(client).test_endpoint(provider, None)?;
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         let updating = data.bank_updating;
         let checked_at = data.saved.bank.checked_at;
         let error = data.saved.bank.error.clone();
@@ -450,7 +447,7 @@ impl Service {
         })
     }
     pub fn detail(&self, id: &str) -> Result<Detail> {
-        let data = lock(&self.0.data);
+        let data = self.0.data.lock();
         let job = data
             .saved
             .jobs
@@ -491,7 +488,7 @@ impl Service {
         if prompt.len() > 256 * 1024 {
             return Err(failure("测试文案过长"));
         }
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         if data.saved.connection_prompt == prompt {
             return Ok(());
         }
@@ -514,7 +511,7 @@ impl Service {
         {
             return Err(failure("请输入有效的降智目标模型"));
         }
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         let mut next = data.saved.clone();
         next.platforms.insert(client_key(client).into(), settings);
         self.save(&mut data, next)?;
@@ -524,14 +521,14 @@ impl Service {
     }
     fn cleanup_idle_resources(&self) {
         let release_lm = {
-            let mut data = lock(&self.0.data);
+            let mut data = self.0.data.lock();
             if !data.bank_updating && !data.has_active_fingerprint(Some(Engine::ModelTrace)) {
                 data.bank = None;
             }
             !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector))
         };
         if release_lm {
-            *lock(&self.0.lm) = None;
+            *self.0.lm.lock() = None;
         }
     }
     fn start_job(&self, request: Request, automatic: bool) -> Result<Job> {
@@ -557,7 +554,7 @@ impl Service {
         if request.kind == Kind::Fingerprint {
             self.check_cached_model(&target, &request.model)?;
         }
-        let platform = lock(&self.0.data)
+        let platform = self.0.data.lock()
             .saved
             .platforms
             .get(client_key(request.client_id))
@@ -576,7 +573,7 @@ impl Service {
         {
             return Err(failure("分词器仅用于 LM Detector 手动检测"));
         }
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         if data.saved.jobs.iter().any(|j| {
             !j.terminal()
                 && j.client_id == request.client_id
@@ -617,7 +614,7 @@ impl Service {
                     !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector));
                 drop(data);
                 if release_lm {
-                    *lock(&self.0.lm) = None;
+                    *self.0.lm.lock() = None;
                 }
                 return Err(failure("当前检测库无法识别指定的降智模型"));
             }
@@ -737,7 +734,7 @@ impl Service {
                     .acquire_owned()
                     .await
                     .map_err(|_| failure("测试调度已停止"))?;
-                let context = lock(&service.0.data)
+                let context = service.0.data.lock()
                     .contexts
                     .get(&id)
                     .cloned()
@@ -784,7 +781,7 @@ impl Service {
         });
     }
     fn update(&self, id: &str, change: impl FnOnce(&mut Job, &mut Output)) -> Result<()> {
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         let mut next = data.saved.clone();
         let job = next
             .jobs
@@ -799,7 +796,7 @@ impl Service {
         Ok(())
     }
     fn progress(&self, id: &str, change: impl FnOnce(&mut Job, &mut Output)) {
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         {
             let Data { saved, outputs, .. } = &mut *data;
             if let Some(job) = saved.jobs.iter_mut().find(|j| j.id == id) {
@@ -815,7 +812,7 @@ impl Service {
         id: &str,
         change: impl FnOnce(&mut Job, &mut Output),
     ) -> Result<()> {
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         {
             let Data { saved, outputs, .. } = &mut *data;
             let job = saved
@@ -870,7 +867,7 @@ impl Service {
                     .iter()
                     .any(|g| g.status == "failed" && g.retryable && !g.uncertain);
         });
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         let detection_revision = data
             .contexts
             .get(id)
@@ -917,12 +914,12 @@ impl Service {
             !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector));
         drop(data);
         if release_lm {
-            *lock(&self.0.lm) = None;
+            *self.0.lm.lock() = None;
         }
         self.changed();
     }
     pub fn cancel(&self, id: &str) -> Result<()> {
-        let data = lock(&self.0.data);
+        let data = self.0.data.lock();
         if let Some(cancel) = data.cancel.get(id) {
             cancel.send_replace(true);
             return Ok(());
@@ -942,7 +939,7 @@ impl Service {
     }
     fn retry_inner(&self, id: &str) -> Result<Job> {
         let (base_context, wanted_version) = {
-            let data = lock(&self.0.data);
+            let data = self.0.data.lock();
             let ctx = data
                 .contexts
                 .get(id)
@@ -987,7 +984,7 @@ impl Service {
         } else {
             None
         };
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         let mut context = data
             .contexts
             .get(id)
@@ -1056,7 +1053,7 @@ impl Service {
     }
     pub async fn update_bank(&self) -> Result<Value> {
         {
-            let mut data = lock(&self.0.data);
+            let mut data = self.0.data.lock();
             if data.bank_updating {
                 return Err(failure("指纹库正在更新"));
             }
@@ -1081,7 +1078,7 @@ impl Service {
             });
         let commit_svc = self.clone();
         let saved = tokio::task::spawn_blocking(move || {
-            let mut data = lock(&commit_svc.0.data);
+            let mut data = commit_svc.0.data.lock();
             data.bank_updating = false;
             let mut next = data.saved.clone();
             let mut loaded_resource = None;

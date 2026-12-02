@@ -9,7 +9,7 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
 import Gateway from "./Gateway";
-import { gatewayDemo, grokGatewayDemo } from "./gateway-preview";
+import { gatewayDemo, grokGatewayDemo } from "./test-fixtures";
 
 let codex: GatewayState;
 let grok: GatewayState;

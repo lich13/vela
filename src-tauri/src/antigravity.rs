@@ -197,50 +197,48 @@ pub(crate) fn config_stamp(home: &Path, cache: &mut Cache<String>) -> Result<Str
 }
 
 fn read_at(home: &Path, data: &Path) -> Result<Document> {
-    let path = home.join("config/config.json");
-    let raw = storage::read_user_optional(&path)?;
-    let revision = storage::revision(raw.as_deref());
-    let text = String::from_utf8(raw.unwrap_or_else(|| b"{}\n".to_vec()))
-        .map_err(|_| AppError::new(code::UTF8, "配置必须使用 UTF-8 编码"))?;
+    let doc = configuration::read_file_doc(
+        &home.join("config/config.json"),
+        &backup(data),
+        b"{}\n",
+        false,
+    )?;
     Ok(Document {
         client_id: "antigravity",
-        text,
-        revision,
-        path: path.to_string_lossy().into(),
+        text: doc.text,
+        revision: doc.revision,
+        path: doc.path,
         guarded: false,
-        can_restore: backup(data).is_file(),
+        can_restore: doc.can_restore,
     })
 }
 
 fn save_at(home: &Path, data: &Path, text: &str, expected: &str) -> Result<Document> {
     validate_text(text)?;
-    let path = home.join("config/config.json");
-    let previous = storage::read_user_optional(&path)?;
-    if storage::revision(previous.as_deref()) != expected {
-        return Err(AppError::new(
-            code::CONFLICT,
-            "配置已被外部修改，草稿已保留",
-        ));
-    }
-    if let Some(bytes) = previous.as_ref() {
-        storage::atomic_write(&backup(data), bytes, None)?;
-    }
-    // The shared atomic writer compares the bytes immediately before replacement.
-    storage::atomic_write_user(&path, text.as_bytes(), Some(expected))?;
+    let doc = configuration::save_file_doc(
+        &home.join("config/config.json"),
+        &backup(data),
+        text,
+        expected,
+        None,
+        "配置已被外部修改，草稿已保留",
+    )?;
     Ok(Document {
         client_id: "antigravity",
-        text: text.to_owned(),
-        revision: storage::digest(text.as_bytes()),
-        path: path.to_string_lossy().into(),
+        text: doc.text,
+        revision: doc.revision,
+        path: doc.path,
         guarded: false,
-        can_restore: previous.is_some() || backup(data).is_file(),
+        can_restore: doc.can_restore,
     })
 }
 
 fn previous_at(data: &Path) -> Result<String> {
-    let raw = storage::read_optional(&backup(data))?
-        .ok_or_else(|| AppError::new(code::RESTORE, "没有可恢复的上次配置"))?;
-    String::from_utf8(raw).map_err(|_| AppError::new(code::UTF8, "备份配置不是有效 UTF-8"))
+    configuration::read_backup_text(
+        &backup(data),
+        "没有可恢复的上次配置",
+        "备份配置不是有效 UTF-8",
+    )
 }
 
 pub fn read_antigravity_config(r: &Runtime) -> Result<Document> {

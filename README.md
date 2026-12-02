@@ -12,12 +12,12 @@
   <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-Stable-000000?logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
-  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-4A90E2" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20Server-4A90E2" alt="Platform" />
   <img src="https://img.shields.io/badge/Privacy-Local--First%20%26%20Zero%20Telemetry-10B981" alt="Privacy" />
   <img src="https://img.shields.io/badge/License-MIT-F59E0B" alt="MIT License" />
 </p>
 
-**Vela** 是一款面向 **macOS** 与 **Windows** 的本地 AI 客户端管理工具与高可用 API 网关（基于 **Tauri 2 + Rust + React 19** 构建）。
+**Vela** 是一款面向 **macOS**、**Windows** 与 **Linux 服务器** 的本地 AI 客户端管理工具与高可用 API 网关（基于 **Tauri 2 + Rust + React 19** 构建）。
 
 针对日常同时使用 **Codex**、**Claude Code**、**Grok Build**、**DSH** 及 **Antigravity**（App 与 `agy` CLI）的开发者，Vela 提供了一套统一的本地解决方案：集中管理多平台账号与 API 密钥、按客户端独立调度网关流量与故障转移、安全编辑本地配置文件，并提供实时的配额监控与精细化用量账单核算。
 
@@ -33,9 +33,9 @@
 - **双向增量去重与账单导出**：将网关实时采集的流式指标（首字延迟 TTFT、生成速度 TPS、缓存 TTL 明细、推理 Token、联网搜索计费）与本机各端会话文件增量游标自动关联去重。支持导出精确到秒的 **Claude Code** 与 **Antigravity** 核对账单，并支持按截止时间安全清理已结清历史记录。
 
 ### 2. 托盘快捷面板与全局休眠控制
-- **轻量级托盘快捷操作**：点击系统菜单栏或托盘图标即可呼出独立拆包的快捷面板，支持在 **`Codex` · `Claude` · `Grok` · `DSH`** 之间快速切换（可在设置中按需隐藏不常用平台），面板状态与主窗口独立记忆、实时同步。
+- **轻量级托盘快捷操作**：点击系统菜单栏或托盘图标即可呼出独立拆包的快捷面板，支持在 **`Codex` · `Claude` · `agy` · `Grok` · `DSH`** 之间快速切换（可在设置中按需隐藏不常用平台），面板状态与主窗口独立记忆、实时同步。
 - **就地队列调度与限流管理**：无需打开主窗口，即可在快捷面板中拖拽调整供应商优先级、查看账户余额、就地修改并发上限与 RPM 限流、一键重置熔断状态、逐条重发超过 60 秒的长等待请求，或按平台安全退出后台 CLI 进程。
-- **平台冻结与定时恢复**：网关下方的**「冻结」**面板支持四平台独立管理与定时恢复；**「全局冻结」**继续覆盖全部网关转发。已发送请求先收尾，新请求暂存且暂停网关等待预算；解冻后仍有效的请求继续发送。macOS 防合盖休眠助手仅在全局冻结且全部收尾完成后自动关闭，详情见[面板与系统控制](docs/controls.md)。
+- **平台冻结与定时恢复**：网关下方的**「冻结」**面板支持五平台独立管理与定时恢复；**「全局冻结」**继续覆盖全部网关转发。已发送请求先收尾，新请求暂存且暂停网关等待预算；解冻后仍有效的请求继续发送。macOS 防合盖休眠助手仅在全局冻结且全部收尾完成后自动关闭，详情见[面板与系统控制](docs/controls.md)。
 
 ### 3. 单端口多客户端网关与无感故障转移
 - **单端口令牌分流**：默认监听本地 `127.0.0.1:43721`，通过各客户端独立的本地访问令牌在根路径 `/` 或 `/v1` 精确完成鉴权与路由分流；HTTP、SSE 与原生 WebSocket 全程保持原协议无损透传。
@@ -100,7 +100,7 @@ flowchart LR
 
   Upstreams["上游 API 供应商集群"]
 
-  Codex & Claude & Grok & DSH -->|"独立本地令牌 (HTTP / SSE / WS)"| GW
+  Codex & Claude & Grok & DSH & AG -->|"独立本地令牌 (HTTP / SSE / WS；Antigravity 仅 agy CLI)"| GW
   GW -->|"故障策略 / 线程亲和 / 多端点优选"| Upstreams
   Codex & Claude & Grok & DSH & AG <-->|"原子事务写入 / 变更监听 / 只读采集"| Watch & Sync
   GW & Sync --> DB
@@ -136,8 +136,8 @@ Get-FileHash .\Vela_*.exe -Algorithm SHA256
 
 ## 快速上手
 
-1. **配置并启用网关**：打开主窗口进入「网关」页，选择目标客户端（Codex / Claude Code / Grok Build / DSH），添加上游供应商并设置队列顺序、并发数与 RPM 上限；打开网关开关后重启对应客户端即可生效（运行期间切换供应商仅作用于新请求，不中断已有流式响应）。
-2. **使用托盘快捷面板**：点击系统菜单栏或托盘图标唤起快捷面板，在 **`Codex` / `Claude` / `Grok` / `DSH`** 之间一键切换，随时调整路由顺序、查看余额、重发长等待请求或开启「全局冻结」。
+1. **配置并启用网关**：打开主窗口进入「网关」页，选择目标客户端（Codex / Claude Code / Antigravity `agy` / Grok Build / DSH），添加上游供应商并设置队列顺序、并发数与 RPM 上限；打开网关开关后重启对应客户端即可生效（运行期间切换供应商仅作用于新请求，不中断已有流式响应）。
+2. **使用托盘快捷面板**：点击系统菜单栏或托盘图标唤起快捷面板，在 **`Codex` / `Claude` / `agy` / `Grok` / `DSH`** 之间一键切换，随时调整路由顺序、查看余额、重发长等待请求或开启「全局冻结」。
 3. **监控配额与导出账单**：在「用量」页切换至 **Claude Code** 或 **Antigravity** 视图，实时查看各周期剩余配额百分比、Token 构成、缓存命中节省金额与会话消耗排行，或点击「导出账单」生成核对账单。
 4. **双模式安全改配**：在「配置」页使用可视化表单或代码编辑器维护客户端配置，保存前可通过「查看改动」核对脱敏差异，误操作可随时点击「恢复上次配置」进行回滚。
 

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import QuickWaits from "./QuickWaits";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 beforeEach(() => {
   mock.command.mockReset();
   vi.spyOn(Date, "now").mockReturnValue(Date.now());

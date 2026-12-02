@@ -1060,4 +1060,36 @@ describe("the curves tab of the usage page", () => {
       countColumnInk(lightSpark.data, 112, 32, 14, 18, lightBg),
     ).toBeGreaterThan(5);
   });
+
+  it("handles over 70,000 curve buckets without overflowing call stack", () => {
+    const count = 75_000;
+    const step = 60_000;
+    const buckets = Array.from({ length: count }, (_, i) => ({
+      at: start + i * step,
+      ok: i === count - 1 ? 12 : 5,
+      failures: i % 1000 === 0 ? { ...none, server: 3 } : none,
+      firstToken: { samples: 5, p50: 400, p90: 800 + (i % 500) },
+    }));
+    const huge: UsageCurves = {
+      start,
+      end: start + count * step,
+      step,
+      failuresSince: 0,
+      journalError: null,
+      providers: [
+        {
+          id: "fixture-steady",
+          requests: count * 5,
+          ok: count * 5,
+          failures: { ...none, server: 225 },
+          trend: Array(20).fill(0.01),
+          firstToken: { samples: count * 5, p50: 400, p90: 1299 },
+          summedUntil: null,
+          buckets,
+        },
+      ],
+    };
+    const { container } = panel(huge);
+    expect(container.querySelector(".curve-plot")).not.toBeNull();
+  }, 20_000);
 });

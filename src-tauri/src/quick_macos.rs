@@ -3562,4 +3562,84 @@ mod tests {
         );
         assert_eq!(runtime_err.as_deref(), Some("切换失败"));
     }
+
+    #[test]
+    fn speed_dial_formats_post_rounding_thresholds_and_clamps_invalid_rates() {
+        let rate = |cost: &str| Rate {
+            cost_per_hour: cost.into(),
+            level: 0.5,
+            unpriced: false,
+        };
+        let nine = speed_dial("codex", "Codex", &rate("9.996"));
+        assert_eq!(format!("{}{}", nine.reading, nine.unit), "$10.0/h");
+
+        let hundred = speed_dial("codex", "Codex", &rate("99.96"));
+        assert_eq!(format!("{}{}", hundred.reading, hundred.unit), "$100/h");
+
+        let nan = speed_dial("codex", "Codex", &rate("NaN"));
+        assert_eq!(format!("{}{}", nan.reading, nan.unit), "$0.00/h");
+
+        let neg = speed_dial("codex", "Codex", &rate("-1"));
+        assert_eq!(format!("{}{}", neg.reading, neg.unit), "$0.00/h");
+    }
+
+    #[test]
+    fn quick_actions_decode_target_fields_and_reject_mismatched_instance_or_client() {
+        assert!(matches_action_target(
+            "srv-a",
+            Some(ClientId::Codex),
+            Some("srv-a"),
+            Some(ClientId::Codex),
+        ));
+        assert!(!matches_action_target(
+            "srv-b",
+            Some(ClientId::Codex),
+            Some("srv-a"),
+            Some(ClientId::Codex),
+        ));
+        assert!(!matches_action_target(
+            "srv-a",
+            Some(ClientId::Claude),
+            Some("srv-a"),
+            Some(ClientId::Codex),
+        ));
+        assert!(!matches_action_target(
+            "srv-a",
+            None,
+            Some("srv-a"),
+            Some(ClientId::Codex),
+        ));
+        assert!(matches_action_target(
+            "srv-a",
+            Some(ClientId::Codex),
+            None,
+            None,
+        ));
+
+        let decoded: QuickAction = serde_json::from_str(
+            r#"{"op":"selectProvider","id":"p1","instanceId":"srv-a","clientId":"claude"}"#,
+        )
+        .unwrap();
+        match decoded {
+            QuickAction::SelectProvider {
+                id,
+                instance_id,
+                client_id,
+            } => {
+                assert_eq!(id, "p1");
+                assert_eq!(instance_id.as_deref(), Some("srv-a"));
+                assert_eq!(client_id, Some(ClientId::Claude));
+            }
+            _ => panic!("expected SelectProvider"),
+        }
+
+        let freeze: QuickAction =
+            serde_json::from_str(r#"{"op":"toggleFreeze","instanceId":"srv-a"}"#).unwrap();
+        match freeze {
+            QuickAction::ToggleFreeze { instance_id } => {
+                assert_eq!(instance_id.as_deref(), Some("srv-a"));
+            }
+            _ => panic!("expected ToggleFreeze"),
+        }
+    }
 }

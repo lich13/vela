@@ -181,6 +181,74 @@ pub fn validate(client: ClientId, text: &str) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) struct RawDoc {
+    pub path: String,
+    pub text: String,
+    pub revision: String,
+    pub can_restore: bool,
+    pub missing: bool,
+}
+
+pub(crate) fn read_file_doc(
+    path: &Path,
+    backup_path: &Path,
+    default_bytes: &[u8],
+    require_existing_for_restore: bool,
+) -> Result<RawDoc> {
+    let raw = storage::read_user_optional(path)?;
+    let missing = raw.is_none();
+    let revision = storage::revision(raw.as_deref());
+    let text = String::from_utf8(raw.unwrap_or_else(|| default_bytes.to_vec()))
+        .map_err(|_| AppError::new(code::UTF8, "配置必须使用 UTF-8 编码"))?;
+    Ok(RawDoc {
+        path: path.to_string_lossy().into(),
+        text,
+        revision,
+        can_restore: (!require_existing_for_restore || !missing) && backup_path.is_file(),
+        missing,
+    })
+}
+
+pub(crate) fn read_backup_text(
+    backup_path: &Path,
+    missing_msg: &str,
+    utf8_msg: &str,
+) -> Result<String> {
+    let bytes = storage::read_optional(backup_path)?
+        .ok_or_else(|| AppError::new(code::RESTORE, missing_msg))?;
+    String::from_utf8(bytes).map_err(|_| AppError::new(code::UTF8, utf8_msg))
+}
+
+pub(crate) fn save_file_doc(
+    path: &Path,
+    backup_path: &Path,
+    text: &str,
+    expected: &str,
+    require_existing_msg: Option<&str>,
+    conflict_msg: &str,
+) -> Result<RawDoc> {
+    let previous = storage::read_user_optional(path)?;
+    if let Some(msg) = require_existing_msg {
+        if previous.is_none() {
+            return Err(AppError::new(code::CONFIG, msg));
+        }
+    }
+    if storage::revision(previous.as_deref()) != expected {
+        return Err(AppError::new(code::CONFLICT, conflict_msg));
+    }
+    if let Some(bytes) = previous.as_ref() {
+        storage::atomic_write(backup_path, bytes, None)?;
+    }
+    storage::atomic_write_user(path, text.as_bytes(), Some(expected))?;
+    Ok(RawDoc {
+        path: path.to_string_lossy().into(),
+        text: text.to_owned(),
+        revision: storage::digest(text.as_bytes()),
+        can_restore: previous.is_some() || backup_path.is_file(),
+        missing: false,
+    })
+}
+
 fn backup(client: ClientId, data: &Path) -> std::path::PathBuf {
     data.join(if !matches!(client, ClientId::Claude) {
         "previous-config.toml"
@@ -189,30 +257,27 @@ fn backup(client: ClientId, data: &Path) -> std::path::PathBuf {
     })
 }
 pub fn read(client: ClientId, home: &Path, data: &Path, guarded: bool) -> Result<Document> {
-    let path = client.config(home);
-    let raw = storage::read_user_optional(&path)?;
-    let revision = storage::revision(raw.as_deref());
-    let text = String::from_utf8(raw.unwrap_or_else(|| {
-        if matches!(client, ClientId::Claude) {
-            b"{}\n".to_vec()
-        } else {
-            Vec::new()
-        }
-    }))
-    .map_err(|_| AppError::new(code::UTF8, "配置必须使用 UTF-8 编码"))?;
+    let default_bytes: &[u8] = if matches!(client, ClientId::Claude) {
+        b"{}\n"
+    } else {
+        b""
+    };
+    let doc = read_file_doc(&client.config(home), &backup(client, data), default_bytes, false)?;
     Ok(Document {
         client_id: client,
-        text,
-        revision,
-        path: path.to_string_lossy().into(),
+        text: doc.text,
+        revision: doc.revision,
+        path: doc.path,
         guarded,
-        can_restore: backup(client, data).is_file(),
+        can_restore: doc.can_restore,
     })
 }
 pub fn previous(client: ClientId, data: &Path) -> Result<String> {
-    let bytes = storage::read_optional(&backup(client, data))?
-        .ok_or_else(|| AppError::new(code::RESTORE, "没有可恢复的配置"))?;
-    String::from_utf8(bytes).map_err(|_| AppError::new(code::UTF8, "历史配置不是 UTF-8"))
+    read_backup_text(
+        &backup(client, data),
+        "没有可恢复的配置",
+        "历史配置不是 UTF-8",
+    )
 }
 pub fn save(
     client: ClientId,
@@ -223,25 +288,21 @@ pub fn save(
     guarded: bool,
 ) -> Result<Document> {
     validate(client, text)?;
-    let path = client.config(home);
-    let previous = storage::read_user_optional(&path)?;
-    if storage::revision(previous.as_deref()) != expected {
-        return Err(AppError::new(
-            code::CONFLICT,
-            "配置已被其他程序修改，草稿已保留。请重新读取后合并",
-        ));
-    }
-    if let Some(bytes) = previous.as_ref() {
-        storage::atomic_write(&backup(client, data), bytes, None)?;
-    }
-    storage::atomic_write_user(&path, text.as_bytes(), Some(expected))?;
+    let doc = save_file_doc(
+        &client.config(home),
+        &backup(client, data),
+        text,
+        expected,
+        None,
+        "配置已被其他程序修改，草稿已保留。请重新读取后合并",
+    )?;
     Ok(Document {
         client_id: client,
-        path: path.to_string_lossy().into(),
-        text: text.to_owned(),
-        revision: storage::revision(Some(text.as_bytes())),
+        path: doc.path,
+        text: doc.text,
+        revision: doc.revision,
         guarded,
-        can_restore: previous.is_some() || backup(client, data).is_file(),
+        can_restore: doc.can_restore,
     })
 }
 

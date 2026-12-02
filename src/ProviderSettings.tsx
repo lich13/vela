@@ -6,7 +6,7 @@ import type { EditRevision } from "./gateway-edit";
 import { confirmAction } from "./confirmation";
 import { command } from "./bridge";
 import { useBusyReport, useDirtyReport } from "./draft-report";
-import { errorOf, sortEfforts } from "./types";
+import { errorOf, isInvalidModelId, sortEfforts } from "./types";
 import type { ClientId, ModelCatalog, Provider } from "./types";
 function StandardProviderSettings({
   provider,
@@ -110,13 +110,7 @@ function StandardProviderSettings({
       .split(/[\n,，]/)
       .map((v) => v.trim())
       .filter(Boolean);
-    if (
-      values.some(
-        (v) =>
-          new TextEncoder().encode(v).length > 256 ||
-          /[\x00-\x1f\x7f*]/.test(v),
-      )
-    ) {
+    if (values.some(isInvalidModelId)) {
       setError("请输入完整模型 ID，不支持通配符");
       return;
     }
@@ -217,7 +211,7 @@ function StandardProviderSettings({
       )}
       {catalog?.stale && (
         <p className="muted">
-          配置已变化，旧模型列表仅供参考；手动刷新后才用于本地模型并集。
+          配置已变化，当前显示旧缓存；手动刷新后才用于本地模型并集。
         </p>
       )}
       <div className="model-options" aria-label="可选模型">

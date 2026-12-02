@@ -840,7 +840,7 @@ fn create_tables(c: &Connection) -> Result<()> {
       CREATE INDEX v12_duplicate ON v12_rows(duplicate) WHERE duplicate IS NOT NULL;
       CREATE INDEX v12_archived_duplicate ON v12_rows(archived_duplicate,time) WHERE archived_duplicate IS NOT NULL;
       CREATE INDEX IF NOT EXISTS v12_effective_time ON v12_rows(effective,time);
-      CREATE INDEX IF NOT EXISTS v12_client_effective_time ON v12_rows(client,effective,time);
+      CREATE INDEX IF NOT EXISTS v12_effective_client_time ON v12_rows(effective,client,time);
       CREATE INDEX IF NOT EXISTS v12_source_non_effective ON v12_rows(source,effective) WHERE effective IN (0,2);"))?;
     db(c.execute_batch("CREATE TABLE v12_measures(id INTEGER PRIMARY KEY,hint INTEGER NOT NULL,
       inclusive_input INTEGER,input INTEGER,output INTEGER,cache_read INTEGER,cache_write INTEGER,cache_write_5m INTEGER,cache_write_1h INTEGER,image_input INTEGER,image_output INTEGER,audio_input INTEGER,audio_output INTEGER,
@@ -955,8 +955,9 @@ fn has_entry_column(c: &Connection, table: &str) -> Result<bool> {
 /// both, at the same version: what it holds reads the same with and without.
 pub(super) fn ensure_indexes(c: &Connection) -> Result<()> {
     db(c.execute_batch(
-        "CREATE INDEX IF NOT EXISTS v12_effective_time ON v12_rows(effective,time);
-         CREATE INDEX IF NOT EXISTS v12_client_effective_time ON v12_rows(client,effective,time);
+        "DROP INDEX IF EXISTS v12_client_effective_time;
+         CREATE INDEX IF NOT EXISTS v12_effective_time ON v12_rows(effective,time);
+         CREATE INDEX IF NOT EXISTS v12_effective_client_time ON v12_rows(effective,client,time);
          CREATE INDEX IF NOT EXISTS v12_source_non_effective ON v12_rows(source,effective) WHERE effective IN (0,2);",
     ))
 }

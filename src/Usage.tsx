@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type EntryKey } from "./types";
+import { localSecond } from "./usage-format";
 import { confirmAction } from "./confirmation";
 import {
   type AntigravityUsageStats,
@@ -123,10 +124,7 @@ function syncReason(state: UsageState | null, client: string) {
     : Object.values(state.reports);
   return reports.find((r) => r.lastError)?.lastError ?? undefined;
 }
-const local = (n: number) => {
-  const d = new Date(n);
-  return new Date(n - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-};
+const local = (n: number) => localSecond(n).slice(0, 16);
 const ranges = [
   ["today", "今日"],
   ["1", "最近 24 小时"],

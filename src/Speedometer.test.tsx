@@ -128,3 +128,31 @@ it("reads what could not be priced as 未定价, with no figure behind it", () =
   expect(meter).toHaveAttribute("aria-valuetext", "未定价");
   expect(within(meter).getByText("未定价")).not.toHaveAttribute("title");
 });
+
+it("formats post-rounding thresholds and sanitizes NaN/negative rates", () => {
+  const cases: [string, string][] = [
+    ["9.996", "$10.0/h"],
+    ["99.96", "$100/h"],
+    ["NaN", "$0.00/h"],
+    ["-1", "$0.00/h"],
+  ];
+  const { rerender } = render(
+    <Speedometer
+      rate={{ costPerHour: "9.996", level: 0.5, unpriced: false }}
+      label="边界速率"
+      color="var(--accent)"
+    />,
+  );
+  for (const [costPerHour, expected] of cases) {
+    rerender(
+      <Speedometer
+        rate={{ costPerHour, level: 0.5, unpriced: false }}
+        label="边界速率"
+        color="var(--accent)"
+      />,
+    );
+    const meter = screen.getByRole("meter", { name: "边界速率" });
+    expect(meter).toHaveAttribute("aria-valuetext", expected);
+    expect(within(meter).getByText(expected)).toBeInTheDocument();
+  }
+});

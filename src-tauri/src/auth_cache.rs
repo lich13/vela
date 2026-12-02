@@ -12,10 +12,24 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stamp {
     len: u64,
-    modified: Option<SystemTime>,
+    modified_sec: i64,
+    modified_nsec: u32,
     /// Which file it is: a replacement of the same length can carry the same
     /// time where the clock behind it is coarse, as on Linux and Windows.
     file: Option<(u64, u64)>,
+}
+
+fn system_time_stamp(time: Option<SystemTime>) -> (i64, u32) {
+    let Some(t) = time else {
+        return (0, 0);
+    };
+    match t.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
+        Err(e) => {
+            let d = e.duration();
+            (-(d.as_secs() as i64), d.subsec_nanos())
+        }
+    }
 }
 
 pub(crate) type PathState = storage::UserPathStamp;
@@ -38,9 +52,11 @@ fn stamp(path: &Path) -> Option<Stamp> {
     let file = fs::File::open(path)
         .ok()
         .and_then(|file| storage::file_id(&file));
+    let (modified_sec, modified_nsec) = system_time_stamp(m.modified().ok());
     Some(Stamp {
         len: m.len(),
-        modified: m.modified().ok(),
+        modified_sec,
+        modified_nsec,
         file,
     })
 }
@@ -49,6 +65,22 @@ fn stamp(path: &Path) -> Option<Stamp> {
 enum CachedStamp {
     Local(Stamp),
     User(storage::UserPathStamp),
+}
+
+impl CachedStamp {
+    fn matches_local(self, saved: Stamp) -> bool {
+        match self {
+            Self::Local(s) => s == saved,
+            Self::User(storage::UserPathStamp::File(u)) => {
+                u.owner_uid.is_none()
+                    && u.len == saved.len
+                    && u.modified_sec == saved.modified_sec
+                    && u.modified_nsec == saved.modified_nsec
+                    && u.file == saved.file
+            }
+            Self::User(storage::UserPathStamp::Missing) => false,
+        }
+    }
 }
 
 pub struct Cache<T> {
@@ -98,10 +130,9 @@ impl<T> Cache<T> {
         parse: impl FnOnce(Option<Vec<u8>>) -> T,
     ) -> Result<Arc<T>> {
         let before = stamp(path);
-        if let (Some(saved), Some((saved_path, CachedStamp::Local(saved_stamp), value))) =
-            (before, self.entry.as_ref())
+        if let (Some(saved), Some((saved_path, saved_stamp, value))) = (before, self.entry.as_ref())
         {
-            if path == saved_path && saved == *saved_stamp {
+            if path == saved_path && saved_stamp.matches_local(saved) {
                 return Ok(value.clone());
             }
         }

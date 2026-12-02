@@ -781,4 +781,88 @@ pub(crate) mod downstream {
         .await
         .unwrap()
     }
+
+    pub(crate) async fn accept_ws(
+        mut stream: TcpStream,
+    ) -> io::Result<yawc::WebSocket<TcpStream>> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use sha1::{Digest, Sha1};
+        use tokio::io::AsyncWriteExt;
+
+        let mut header = Vec::new();
+        let mut byte = [0u8; 1];
+        while !header.windows(4).any(|window| window == b"\r\n\r\n") {
+            if stream.read(&mut byte).await? == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "websocket handshake ended",
+                ));
+            }
+            header.push(byte[0]);
+            if header.len() > 32 * 1024 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "websocket handshake headers too large",
+                ));
+            }
+        }
+        let request = String::from_utf8_lossy(&header);
+        let key = request
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("sec-websocket-key")
+                    .then_some(value.trim())
+            })
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "missing sec-websocket-key")
+            })?;
+        let mut digest_input = key.as_bytes().to_vec();
+        digest_input.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        let accept = STANDARD.encode(Sha1::digest(&digest_input));
+        let response = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        stream.write_all(response.as_bytes()).await?;
+        stream.flush().await?;
+        yawc::WebSocket::from_stream(stream, yawc::Role::Server, yawc::Options::default())
+            .map_err(io::Error::other)
+    }
+
+    pub(crate) async fn connect_ws_and_write_fragments(
+        port: u16,
+        token: &str,
+        fragments: &[(u8, &[u8])],
+    ) -> yawc::WebSocket<TcpStream> {
+        use tokio::io::AsyncWriteExt;
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request = format!(
+            "GET /v1/responses HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut header = Vec::new();
+        let mut byte = [0u8; 1];
+        while !header.windows(4).any(|window| window == b"\r\n\r\n") {
+            let n = stream.read(&mut byte).await.unwrap();
+            assert!(n > 0, "websocket upgrade response ended early");
+            header.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&header);
+        assert!(head.starts_with("HTTP/1.1 101 "), "unexpected upgrade: {head}");
+        let mask = [0x12u8, 0x34, 0x56, 0x78];
+        for &(first_byte, payload) in fragments {
+            assert!(payload.len() < 126);
+            let mut frame = Vec::with_capacity(6 + payload.len());
+            frame.push(first_byte);
+            frame.push(0x80 | (payload.len() as u8));
+            frame.extend_from_slice(&mask);
+            for (i, b) in payload.iter().enumerate() {
+                frame.push(b ^ mask[i % 4]);
+            }
+            stream.write_all(&frame).await.unwrap();
+        }
+        stream.flush().await.unwrap();
+        yawc::WebSocket::from_stream(stream, yawc::Role::Client, yawc::Options::default()).unwrap()
+    }
 }

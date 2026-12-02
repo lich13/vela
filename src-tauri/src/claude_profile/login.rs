@@ -186,6 +186,80 @@ fn matches_session_owner(
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .next()?
+        .parse::<u32>()
+        .ok()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn matches_claude_proc(exe_name: &str, cmdline: &[u8]) -> bool {
+    let name = exe_name.strip_suffix(" (deleted)").unwrap_or(exe_name);
+    if matches!(name, "claude" | "claude.exe") {
+        return true;
+    }
+    matches!(name, "node" | "node.exe" | "bun" | "bun.exe")
+        && cmdline.split(|&b| b == 0).any(|arg| {
+            let text = String::from_utf8_lossy(arg).replace('\\', "/");
+            text.ends_with("/@anthropic-ai/claude-code/cli.js")
+        })
+}
+
+#[cfg(target_os = "linux")]
+pub fn running_sessions(home: &Path) -> Result<bool> {
+    let managed_uid = crate::storage::managed_user_uid(home)?;
+    let own_uid = if managed_uid.is_none() {
+        Some(unsafe { libc::geteuid() })
+    } else {
+        None
+    };
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Ok(false);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid_str) = name.to_str() else {
+            continue;
+        };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(status) = std::fs::read_to_string(dir.join("status")) else {
+            continue;
+        };
+        if !matches_session_owner(parse_proc_uid(&status), own_uid, managed_uid) {
+            continue;
+        }
+        let Ok(exe) = std::fs::read_link(dir.join("exe")) else {
+            continue;
+        };
+        let Some(exe_name) = exe.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if matches_claude_proc(exe_name, &[]) {
+            return Ok(true);
+        }
+        if matches!(
+            exe_name.strip_suffix(" (deleted)").unwrap_or(exe_name),
+            "node" | "bun"
+        ) {
+            if let Ok(cmdline) = std::fs::read(dir.join("cmdline")) {
+                if matches_claude_proc(exe_name, &cmdline) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn running_sessions(home: &Path) -> Result<bool> {
     use sysinfo::{ProcessesToUpdate, System};
     let managed_uid = crate::storage::managed_user_uid(home)?;

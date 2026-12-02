@@ -65,7 +65,7 @@ function sourceOnlySecret(
   return typeof value === "string" && /[\r\n]/.test(value);
 }
 /** `on` is undefined while the key is absent and the client's default is not known. */
-export function Switch({
+function Switch({
   id,
   label,
   on,

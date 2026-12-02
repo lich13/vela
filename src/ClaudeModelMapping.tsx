@@ -12,7 +12,7 @@ import { useBusyReport, useDirtyReport } from "./draft-report";
 import type { GatewayEdit } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
 import type { EditRevision } from "./gateway-edit";
-import { errorOf, type Provider } from "./types";
+import { errorOf, isInvalidModelId, type Provider } from "./types";
 
 const MANUAL = "__manual_model__";
 const FAMILY_PREFIX = "family:";
@@ -50,17 +50,18 @@ function fallbackFamily(model: string): Family | null {
   return null;
 }
 
-const unusable = (id: string) =>
-  new TextEncoder().encode(id).length > 256 || /[\x00-\x1f\x7f*]/.test(id);
-
 /** The first mapping that cannot be saved, as a message naming its row. */
 function problem(families: [string, string][], pairs: [string, string][]) {
   for (const [label, to] of families)
-    if (unusable(to)) return `${label} 请输入完整模型 ID，不支持通配符`;
+    if (isInvalidModelId(to)) return `${label} 请输入完整模型 ID，不支持通配符`;
   for (const [index, [from, to]] of pairs.entries()) {
     const row = `映射 ${index + 1}`;
     if (!from || !to) return `${row} 未填写完整，请补全或删除`;
-    if (unusable(from) || unusable(to) || from.startsWith(FAMILY_PREFIX))
+    if (
+      isInvalidModelId(from) ||
+      isInvalidModelId(to) ||
+      from.startsWith(FAMILY_PREFIX)
+    )
       return `${row} 请输入完整模型 ID，不支持通配符`;
     if (from === to) return `${row} 的请求模型与上游模型相同，无需映射`;
     const first = pairs.findIndex(([other]) => other === from);

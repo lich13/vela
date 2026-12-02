@@ -25,7 +25,7 @@ vi.mock("./bridge", () => ({
 }));
 import QuickPanel from "./QuickPanel";
 import { demo } from "./preview";
-import { claudeGatewayDemo, gatewayDemo } from "./gateway-preview";
+import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
 import type { GatewayState, ProviderQuota } from "./types";
 beforeEach(() => {
   localStorage.clear();

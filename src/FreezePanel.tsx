@@ -4,6 +4,7 @@ import { useGatewayFreeze } from "./QuickFreeze";
 import { clientName } from "./ClientSelection";
 import type { ClientFreeze } from "./bridge-contracts";
 import { errorOf } from "./types";
+import { localSecond } from "./usage-format";
 import "./styles/freeze.css";
 
 const stages = [
@@ -14,11 +15,6 @@ const stages = [
   ["finishing", "收尾中"],
   ["queued", "暂存"],
 ] as const;
-function localTime(at: number) {
-  const date = new Date(at);
-  const part = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${part(date.getMonth() + 1)}-${part(date.getDate())}T${part(date.getHours())}:${part(date.getMinutes())}:${part(date.getSeconds())}`;
-}
 type Controller = ReturnType<typeof useGatewayFreeze>;
 function Platform({
   state,
@@ -42,7 +38,7 @@ function Platform({
     }
   };
   const openTime = () => {
-    setTime(localTime(state.resumeAt ?? Date.now()));
+    setTime(localSecond(state.resumeAt ?? Date.now()));
     setEditing(true);
     setError("");
   };
@@ -93,7 +89,7 @@ function Platform({
         <div className="freeze-schedule">
           <span>恢复时间</span>
           <time dateTime={new Date(state.resumeAt).toISOString()}>
-            {localTime(state.resumeAt).replace("T", " ")}
+            {localSecond(state.resumeAt).replace("T", " ")}
           </time>
           <button
             className="icon-button"

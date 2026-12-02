@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DshPreview } from "./bridge-contracts";
-import { grokGatewayDemo } from "./gateway-preview";
+import { grokGatewayDemo } from "./test-fixtures";
 import type { GatewayState } from "./types";
 
 import { mock } from "./test-bridge";

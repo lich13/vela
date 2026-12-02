@@ -1402,10 +1402,16 @@ fn push_span(spans: &mut Vec<ActivationSpan>, id: &str, fb_ms: i64) -> bool {
 pub fn provider_timeline(data_dir: &Path, gemini_home: Option<&Path>) -> ProviderTimeline {
     let v_file = data_dir.join("antigravity-accounts.json");
     let fp = vault_fingerprint(&v_file);
-    let vault = if let Some((cached_fp, cached_vault, _)) = VAULT_CACHE.lock().as_ref() {
-        if *cached_fp == fp {
-            cached_vault.clone()
-        } else {
+    let cached = {
+        let guard = VAULT_CACHE.lock();
+        guard
+            .as_ref()
+            .filter(|(cached_fp, _, _)| *cached_fp == fp)
+            .map(|(_, cached_vault, _)| cached_vault.clone())
+    };
+    let vault = match cached {
+        Some(v) => v,
+        None => {
             let Ok(Some(b)) = storage::read_optional(&v_file) else {
                 return ProviderTimeline::default();
             };
@@ -1413,19 +1419,10 @@ pub fn provider_timeline(data_dir: &Path, gemini_home: Option<&Path>) -> Provide
                 return ProviderTimeline::default();
             };
             let rev = storage::revision(Some(&b));
+            let fp = vault_fingerprint(&v_file);
             *VAULT_CACHE.lock() = Some((fp, vault.clone(), rev));
             vault
         }
-    } else {
-        let Ok(Some(b)) = storage::read_optional(&v_file) else {
-            return ProviderTimeline::default();
-        };
-        let Some(vault) = parse_vault(&b) else {
-            return ProviderTimeline::default();
-        };
-        let rev = storage::revision(Some(&b));
-        *VAULT_CACHE.lock() = Some((fp, vault.clone(), rev));
-        vault
     };
     let mut spans = vault.activations;
     let paths = match gemini_home {

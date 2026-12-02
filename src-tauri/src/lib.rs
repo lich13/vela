@@ -1514,23 +1514,12 @@ pub fn run() {
                     ))?)
                     .icon_as_template(true);
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(windows)]
             {
-                let bytes = if cfg!(windows) {
-                    #[cfg(windows)]
-                    {
-                        if tray_is_dark() {
-                            include_bytes!("../icons/tray-white.png").as_slice()
-                        } else {
-                            include_bytes!("../icons/tray-black.png").as_slice()
-                        }
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        include_bytes!("../icons/tray-white.png").as_slice()
-                    }
-                } else {
+                let bytes = if tray_is_dark() {
                     include_bytes!("../icons/tray-white.png").as_slice()
+                } else {
+                    include_bytes!("../icons/tray-black.png").as_slice()
                 };
                 tray = tray.icon(tauri::image::Image::from_bytes(bytes)?);
             }

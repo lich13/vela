@@ -6,15 +6,8 @@ import type {
   ModelSearch,
 } from "./bridge-contracts";
 import { errorOf, sortEfforts, type ClientId } from "./types";
+import { compact } from "./usage-types";
 
-const amount = (value: number | null | undefined) =>
-  value == null
-    ? "—"
-    : value >= 1e6
-      ? `${+(value / 1e6).toFixed(2)}M`
-      : value >= 1e3
-        ? `${+(value / 1e3).toFixed(1)}K`
-        : String(value);
 const price = (value: string | null | undefined) =>
   value == null ? "—" : value;
 const efforts = (metadata: { reasoningEfforts: object | null } | null) =>
@@ -239,7 +232,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                         </span>
                       )}
                     </td>
-                    <td>{amount(model.metadata?.context)}</td>
+                    <td>{compact(model.metadata?.context)}</td>
                     <td title={efforts(model.metadata).join(" · ")}>
                       {efforts(model.metadata).join(" · ") || "—"}
                     </td>
@@ -491,7 +484,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                     <strong title={hit.model}>{hit.model}</strong>
                     <span title={hit.source}>
                       {hit.providerName || hit.provider} · {hit.name} ·{" "}
-                      {amount(hit.context)}
+                      {compact(hit.context)}
                     </span>
                   </div>
                   <button

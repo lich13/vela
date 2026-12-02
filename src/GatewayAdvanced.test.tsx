@@ -29,7 +29,7 @@ vi.mock("./bridge", () => ({
 import Gateway from "./Gateway";
 import Advanced from "./GatewayAdvanced";
 import QuotaRefreshSettings from "./QuotaRefreshSettings";
-import { claudeGatewayDemo, gatewayDemo } from "./gateway-preview";
+import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
 
 let codexState: GatewayState;
 let claudeState: GatewayState;

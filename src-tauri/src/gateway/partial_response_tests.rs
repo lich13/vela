@@ -32,10 +32,6 @@ use tokio::{
     net::{TcpListener, TcpStream},
     task::JoinHandle,
 };
-use tokio_tungstenite::{
-    tungstenite::{protocol::Role, Message as WsMessage},
-    WebSocketStream,
-};
 
 const WAIT: Duration = Duration::from_secs(8);
 const FIXTURE_TOKEN: &str = "fixture-only-token";
@@ -550,7 +546,7 @@ async fn http_first_sse_capacity_event_still_fails_over() {
     assert_eq!(fallback_requests.load(Ordering::SeqCst), 1);
 }
 
-type FixtureWebSocket = WebSocketStream<TcpStream>;
+type FixtureWebSocket = (yawc::WebSocket<TcpStream>, TcpStream);
 
 async fn raw_http_headers(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     let mut received = Vec::new();
@@ -607,20 +603,27 @@ async fn upgrade_or_models(mut stream: TcpStream) -> io::Result<Option<FixtureWe
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
     stream.write_all(response.as_bytes()).await?;
-    Ok(Some(
-        WebSocketStream::from_raw_socket(stream, Role::Server, None).await,
-    ))
+    stream.flush().await?;
+    let std_stream = stream.into_std()?;
+    let raw_std = std_stream.try_clone()?;
+    std_stream.set_nonblocking(true)?;
+    raw_std.set_nonblocking(true)?;
+    let ws_stream = TcpStream::from_std(std_stream)?;
+    let raw_stream = TcpStream::from_std(raw_std)?;
+    let ws = yawc::WebSocket::from_stream(ws_stream, yawc::Role::Server, yawc::Options::default())
+        .map_err(io::Error::other)?;
+    Ok(Some((ws, raw_stream)))
 }
 
 async fn wait_for_create(ws: &mut FixtureWebSocket, creates: &AtomicUsize) -> bool {
     loop {
-        let message = match tokio::time::timeout(WAIT, ws.next()).await {
-            Ok(Some(Ok(message))) => message,
+        let message = match tokio::time::timeout(WAIT, ws.0.next()).await {
+            Ok(Some(message)) => message,
             _ => return false,
         };
-        if let WsMessage::Text(text) = message {
-            let raw = text.to_string();
-            if serde_json::from_str::<Value>(&raw)
+        if message.opcode() == yawc::OpCode::Text {
+            let raw = std::str::from_utf8(message.payload()).unwrap_or("");
+            if serde_json::from_str::<Value>(raw)
                 .ok()
                 .is_some_and(|value| value["type"] == "response.create")
             {
@@ -633,10 +636,9 @@ async fn wait_for_create(ws: &mut FixtureWebSocket, creates: &AtomicUsize) -> bo
 
 async fn wait_for_peer_close(ws: &mut FixtureWebSocket) {
     let _ = tokio::time::timeout(Duration::from_secs(8), async {
-        while let Some(message) = ws.next().await {
-            match message {
-                Ok(WsMessage::Close(_)) | Err(_) => break,
-                _ => {}
+        while let Some(message) = ws.0.next().await {
+            if message.opcode() == yawc::OpCode::Close {
+                break;
             }
         }
     })
@@ -667,39 +669,30 @@ async fn partial_ws_server(first_attempt: WsFirstAttempt, creates: Arc<AtomicUsi
                 match first_attempt {
                     WsFirstAttempt::PartialTimeout => {
                         let partial = b"{\"type\":\"response.created\",\"response\":{\"id\":\"fixture-partial";
-                        ws.get_mut()
-                            .write_all(&[0x81, 126, 0, 200])
-                            .await
-                            .unwrap();
-                        ws.get_mut().write_all(partial).await.unwrap();
-                        let _ = ws.get_mut().flush().await;
+                        ws.1.write_all(&[0x81, 126, 0, 200]).await.unwrap();
+                        ws.1.write_all(partial).await.unwrap();
+                        let _ = ws.1.flush().await;
                         wait_for_peer_close(&mut ws).await;
                     }
                     WsFirstAttempt::PartialReset => {
                         let partial = b"{\"type\":\"response.created\",\"response\":{\"id\":\"fixture-partial";
-                        ws.get_mut()
-                            .write_all(&[0x81, 126, 0, 200])
-                            .await
-                            .unwrap();
-                        ws.get_mut().write_all(partial).await.unwrap();
-                        let _ = ws.get_mut().flush().await;
+                        ws.1.write_all(&[0x81, 126, 0, 200]).await.unwrap();
+                        ws.1.write_all(partial).await.unwrap();
+                        let _ = ws.1.flush().await;
                         tokio::time::sleep(Duration::from_millis(100)).await;
-                        reset_tcp(ws.get_mut());
+                        reset_tcp(&ws.1);
                     }
                     WsFirstAttempt::PingReset => {
-                        ws.get_mut()
-                            .write_all(&[0x89, 4, b'p', b'i', b'n', b'g'])
+                        ws.1.write_all(&[0x89, 4, b'p', b'i', b'n', b'g'])
                             .await
                             .unwrap();
-                        let _ = ws.get_mut().flush().await;
+                        let _ = ws.1.flush().await;
                         tokio::time::sleep(Duration::from_millis(100)).await;
-                        reset_tcp(ws.get_mut());
+                        reset_tcp(&ws.1);
                     }
                 }
             } else {
-                let _ = ws
-                    .send(WsMessage::Text(WS_COMPLETED.to_owned().into()))
-                    .await;
+                let _ = ws.0.send(yawc::Frame::text(WS_COMPLETED)).await;
                 wait_for_peer_close(&mut ws).await;
             }
         }
@@ -807,22 +800,18 @@ async fn reused_turn_ws_server(
                 return;
             }
             if connection == 1 {
-                let _ = ws
-                    .send(WsMessage::Text(WS_COMPLETED.to_owned().into()))
-                    .await;
+                let _ = ws.0.send(yawc::Frame::text(WS_COMPLETED)).await;
                 if wait_for_create(&mut ws, &creates).await {
                     match second_turn_fault {
                         ReusedTurnFault::FirstByteTimeout => wait_for_peer_close(&mut ws).await,
                         ReusedTurnFault::ResetBeforeFirstByte => {
                             tokio::time::sleep(Duration::from_millis(100)).await;
-                            reset_tcp(ws.get_mut());
+                            reset_tcp(&ws.1);
                         }
                     }
                 }
             } else {
-                let _ = ws
-                    .send(WsMessage::Text(WS_COMPLETED.to_owned().into()))
-                    .await;
+                let _ = ws.0.send(yawc::Frame::text(WS_COMPLETED)).await;
                 wait_for_peer_close(&mut ws).await;
             }
         }

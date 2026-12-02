@@ -632,4 +632,50 @@ describe("AntigravityAccounts", () => {
     });
     expect(clean).toHaveBeenCalledTimes(1);
   });
+
+  it("confirms before discarding a dirty Antigravity account rename dialog", async () => {
+    mockCommand.mockResolvedValue(initialState);
+    render(<AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />);
+    await screen.findByText("OAuth 主号");
+
+    fireEvent.click(screen.getAllByRole("button", { name: "重命名" })[0]);
+    const renameDialog = await screen.findByRole("dialog", {
+      name: "重命名账号",
+    });
+    const input = within(renameDialog).getByLabelText("新名称");
+    fireEvent.change(input, { target: { value: "未保存的新名称" } });
+
+    fireEvent.click(
+      within(renameDialog).getByRole("button", { name: "关闭对话框" }),
+    );
+    const confirmDialog = await screen.findByRole("dialog", {
+      name: "确认操作",
+    });
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: "取消" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "确认操作" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "重命名账号" }),
+    ).toBeInTheDocument();
+    expect(input).toHaveValue("未保存的新名称");
+
+    fireEvent.click(
+      within(renameDialog).getByRole("button", { name: "关闭对话框" }),
+    );
+    fireEvent.click(
+      within(
+        await screen.findByRole("dialog", { name: "确认操作" }),
+      ).getByRole("button", { name: "放弃修改" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "重命名账号" }),
+      ).not.toBeInTheDocument(),
+    );
+  });
 });

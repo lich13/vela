@@ -286,7 +286,6 @@
   box-shadow: var(--surface-highlight), var(--shadow-sm);
   overflow: hidden;
 }
-.usage-table-scroll:has(.event-table),
 .usage-table-scroll:has(.usage-request-table) {
   overflow-x: auto;
 }
@@ -1337,14 +1336,6 @@
 .usage-range-live input {
   width: 15px;
   height: 15px;
-}
-.usage-page .event-code {
-  max-width: 230px;
-  white-space: normal;
-  text-align: left;
-}
-.usage-page .event-table {
-  min-width: 670px;
 }
 @container (max-width: 660px) {
   .usage-filters,

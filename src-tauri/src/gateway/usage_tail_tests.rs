@@ -349,59 +349,51 @@ async fn websocket_cancel_tail_keeps_matching_terminal_usage_until_the_fixed_dea
     let (closed_tx, closed_rx) = oneshot::channel();
     let upstream_task = tokio::spawn(async move {
         let (socket, _) = upstream.accept().await.unwrap();
-        let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut websocket = accept_ws(socket).await.unwrap();
         let first = tokio::time::timeout(WAIT, websocket.next())
             .await
             .expect("upstream did not receive response.create")
-            .expect("upstream WebSocket ended before response.create")
-            .expect("upstream WebSocket frame should be valid");
-        assert!(first.to_text().unwrap().contains("response.create"));
+            .expect("upstream WebSocket ended before response.create");
+        assert!(std::str::from_utf8(first.payload())
+            .unwrap()
+            .contains("response.create"));
         websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                format!(
-                    "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}"
-                )
-                .into(),
-            ))
+            .send(yawc::Frame::text(format!(
+                "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}"
+            )))
             .await
             .unwrap();
         websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                format!(
-                    "{{\"type\":\"response.output_text.delta\",\"response_id\":\"{TAIL_RESPONSE_ID}\",\"delta\":\"fixture-progress\"}}"
-                )
-                .into(),
-            ))
+            .send(yawc::Frame::text(format!(
+                "{{\"type\":\"response.output_text.delta\",\"response_id\":\"{TAIL_RESPONSE_ID}\",\"delta\":\"fixture-progress\"}}"
+            )))
             .await
             .unwrap();
         let _ = ready_tx.send(());
         cancel_rx.await.unwrap();
         tokio::time::sleep(CANCEL_DELAY).await;
         websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                WS_WRONG_ERROR.to_owned().into(),
-            ))
+            .send(yawc::Frame::text(WS_WRONG_ERROR.to_owned()))
             .await
             .unwrap();
         websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                format!(
-                    "{{\"type\":\"response.completed\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\",\"status\":\"completed\",\"usage\":{{\"input_tokens\":{TAIL_INCLUSIVE_INPUT},\"output_tokens\":{TAIL_OUTPUT},\"cache_read_input_tokens\":{TAIL_CACHE_READ},\"cache_creation_input_tokens\":{TAIL_CACHE_WRITE},\"output_tokens_details\":{{\"audio_tokens\":{TAIL_AUDIO_OUTPUT}}}}}}}}}"
-                )
-                .into(),
-            ))
+            .send(yawc::Frame::text(format!(
+                "{{\"type\":\"response.completed\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\",\"status\":\"completed\",\"usage\":{{\"input_tokens\":{TAIL_INCLUSIVE_INPUT},\"output_tokens\":{TAIL_OUTPUT},\"cache_read_input_tokens\":{TAIL_CACHE_READ},\"cache_creation_input_tokens\":{TAIL_CACHE_WRITE},\"output_tokens_details\":{{\"audio_tokens\":{TAIL_AUDIO_OUTPUT}}}}}}}}}"
+            )))
             .await
             .unwrap();
         let _ = tail_tx.send(());
         loop {
             match websocket.next().await {
-                Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
-                | None
-                | Some(Err(_)) => {
+                Some(frame) if frame.opcode() == yawc::OpCode::Close => {
                     let _ = closed_tx.send(Instant::now());
                     break;
                 }
-                Some(Ok(_)) => {}
+                None => {
+                    let _ = closed_tx.send(Instant::now());
+                    break;
+                }
+                Some(_) => {}
             }
         }
     });
@@ -564,20 +556,18 @@ async fn websocket_cancel_tail_with_continuous_content_and_heartbeat_closes_with
     let (closed_tx, closed_rx) = oneshot::channel();
     let upstream_task = tokio::spawn(async move {
         let (socket, _) = upstream.accept().await.unwrap();
-        let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut websocket = accept_ws(socket).await.unwrap();
         let first = tokio::time::timeout(WAIT, websocket.next())
             .await
             .expect("upstream did not receive response.create")
-            .expect("upstream WebSocket ended before response.create")
-            .expect("upstream WebSocket frame should be valid");
-        assert!(first.to_text().unwrap().contains("response.create"));
+            .expect("upstream WebSocket ended before response.create");
+        assert!(std::str::from_utf8(first.payload())
+            .unwrap()
+            .contains("response.create"));
         websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                format!(
-                    "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}"
-                )
-                .into(),
-            ))
+            .send(yawc::Frame::text(format!(
+                "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}"
+            )))
             .await
             .unwrap();
         let _ = ready_tx.send(());
@@ -589,20 +579,20 @@ async fn websocket_cancel_tail_with_continuous_content_and_heartbeat_closes_with
             tokio::select! {
                 biased;
                 frame = websocket.next() => match frame {
-                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
-                    | None
-                    | Some(Err(_)) => {
+                    Some(frame) if frame.opcode() == yawc::OpCode::Close => {
                         let _ = closed_tx.send(Instant::now());
                         break;
                     }
-                    Some(Ok(_)) => continue,
+                    None => {
+                        let _ = closed_tx.send(Instant::now());
+                        break;
+                    }
+                    Some(_) => continue,
                 },
                 _ = heartbeat.tick() => {}
             }
             if websocket
-                .send(tokio_tungstenite::tungstenite::Message::Ping(
-                    vec![1, 2, 3].into(),
-                ))
+                .send(yawc::Frame::ping(vec![1, 2, 3]))
                 .await
                 .is_err()
             {
@@ -612,13 +602,7 @@ async fn websocket_cancel_tail_with_continuous_content_and_heartbeat_closes_with
             let content = format!(
                 "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture-progress\",\"response_id\":\"{TAIL_RESPONSE_ID}\"}}"
             );
-            if websocket
-                .send(tokio_tungstenite::tungstenite::Message::Text(
-                    content.into(),
-                ))
-                .await
-                .is_err()
-            {
+            if websocket.send(yawc::Frame::text(content)).await.is_err() {
                 let _ = closed_tx.send(Instant::now());
                 break;
             }
@@ -760,31 +744,33 @@ async fn websocket_cancel_tail_upstream_read_error_keeps_disconnected_evidence()
     let (error_tx, error_rx) = oneshot::channel();
     let upstream_task = tokio::spawn(async move {
         let (socket, _) = upstream.accept().await.unwrap();
-        let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let std_sock = socket.into_std().unwrap();
+        let raw_std = std_sock.try_clone().unwrap();
+        std_sock.set_nonblocking(true).unwrap();
+        raw_std.set_nonblocking(true).unwrap();
+        let socket = tokio::net::TcpStream::from_std(std_sock).unwrap();
+        let raw_sock = tokio::net::TcpStream::from_std(raw_std).unwrap();
+        let mut websocket = accept_ws(socket).await.unwrap();
         let first = tokio::time::timeout(WAIT, websocket.next())
             .await
             .expect("upstream did not receive response.create")
-            .expect("upstream WebSocket ended before response.create")
-            .expect("upstream WebSocket frame should be valid");
-        assert!(first.to_text().unwrap().contains("response.create"));
+            .expect("upstream WebSocket ended before response.create");
+        assert!(std::str::from_utf8(first.payload())
+            .unwrap()
+            .contains("response.create"));
         websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                format!(
-                    "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}"
-                )
-                .into(),
-            ))
+            .send(yawc::Frame::text(format!(
+                "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}"
+            )))
             .await
             .unwrap();
         let _ = ready_tx.send(());
         cancel_rx.await.unwrap();
         #[allow(deprecated)]
-        websocket
-            .get_mut()
-            .set_linger(Some(Duration::ZERO))
-            .unwrap();
+        raw_sock.set_linger(Some(Duration::ZERO)).unwrap();
         let _ = error_tx.send(());
         drop(websocket);
+        drop(raw_sock);
     });
 
     let (dir, gateway) = fixture(vec![format!("http://127.0.0.1:{upstream_port}/v1")]).await;
@@ -914,32 +900,32 @@ async fn websocket_gateway_stop_ends_tail_preserves_client_disconnect() {
     let (closed_tx, closed_rx) = oneshot::channel();
     let upstream_task = tokio::spawn(async move {
         let (socket, _) = upstream.accept().await.unwrap();
-        let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut websocket = accept_ws(socket).await.unwrap();
         let first = tokio::time::timeout(WAIT, websocket.next())
             .await
             .expect("upstream did not receive response.create")
-            .expect("upstream WebSocket ended before response.create")
-            .expect("upstream WebSocket frame should be valid");
-        assert!(first.to_text().unwrap().contains("response.create"));
+            .expect("upstream WebSocket ended before response.create");
+        assert!(std::str::from_utf8(first.payload())
+            .unwrap()
+            .contains("response.create"));
         websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                format!(
-                    "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}"
-                )
-                .into(),
-            ))
+            .send(yawc::Frame::text(format!(
+                "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}"
+            )))
             .await
             .unwrap();
         let _ = ready_tx.send(());
         loop {
             match websocket.next().await {
-                Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
-                | None
-                | Some(Err(_)) => {
+                Some(frame) if frame.opcode() == yawc::OpCode::Close => {
                     let _ = closed_tx.send(Instant::now());
                     break;
                 }
-                Some(Ok(_)) => {}
+                None => {
+                    let _ = closed_tx.send(Instant::now());
+                    break;
+                }
+                Some(_) => {}
             }
         }
     });
@@ -1133,48 +1119,51 @@ async fn websocket_tail_reads_delayed_usage_after_completed_zero_usage_and_waits
     let (closed_tx, closed_rx) = oneshot::channel();
     let upstream_task = tokio::spawn(async move {
         let (socket, _) = upstream.accept().await.unwrap();
-        let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut websocket = accept_ws(socket).await.unwrap();
         let first = tokio::time::timeout(WAIT, websocket.next())
             .await
             .expect("upstream did not receive response.create")
-            .expect("upstream WebSocket ended before response.create")
-            .expect("upstream WebSocket frame should be valid");
-        assert!(first.to_text().unwrap().contains("response.create"));
+            .expect("upstream WebSocket ended before response.create");
+        assert!(std::str::from_utf8(first.payload())
+            .unwrap()
+            .contains("response.create"));
         websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                format!("{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}").into(),
-            ))
+            .send(yawc::Frame::text(format!(
+                "{{\"type\":\"response.output_text.delta\",\"delta\":\"fixture\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\"}}}}"
+            )))
             .await
             .unwrap();
         websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                format!("{{\"type\":\"response.completed\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\",\"status\":\"completed\",\"usage\":{{\"input_tokens\":42,\"output_tokens\":0,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens_details\":{{\"audio_tokens\":0}}}}}}}}").into(),
-            ))
+            .send(yawc::Frame::text(format!(
+                "{{\"type\":\"response.completed\",\"response\":{{\"id\":\"{TAIL_RESPONSE_ID}\",\"model\":\"{TAIL_MODEL}\",\"status\":\"completed\",\"usage\":{{\"input_tokens\":42,\"output_tokens\":0,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"output_tokens_details\":{{\"audio_tokens\":0}}}}}}}}"
+            )))
             .await
             .unwrap();
         let _ = ready_tx.send(());
         cancel_rx.await.unwrap();
         tokio::time::sleep(CANCEL_DELAY).await;
         let wrong = websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                r#"{"type":"response.usage","response_id":"fixture-other-response","usage":{"output_tokens":999,"cache_read_input_tokens":999}}"#.to_owned().into(),
+            .send(yawc::Frame::text(
+                r#"{"type":"response.usage","response_id":"fixture-other-response","usage":{"output_tokens":999,"cache_read_input_tokens":999}}"#,
             ))
             .await;
         let delayed = websocket
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                format!("{{\"type\":\"response.usage\",\"response_id\":\"{TAIL_RESPONSE_ID}\",\"usage\":{{\"output_tokens\":17,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":3}}}}").into(),
-            ))
+            .send(yawc::Frame::text(format!(
+                "{{\"type\":\"response.usage\",\"response_id\":\"{TAIL_RESPONSE_ID}\",\"usage\":{{\"output_tokens\":17,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":3}}}}"
+            )))
             .await;
         let _ = tail_tx.send(wrong.is_ok() && delayed.is_ok());
         loop {
             match websocket.next().await {
-                Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
-                | None
-                | Some(Err(_)) => {
+                Some(frame) if frame.opcode() == yawc::OpCode::Close => {
                     let _ = closed_tx.send(Instant::now());
                     break;
                 }
-                Some(Ok(_)) => {}
+                None => {
+                    let _ = closed_tx.send(Instant::now());
+                    break;
+                }
+                Some(_) => {}
             }
         }
     });

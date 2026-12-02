@@ -64,3 +64,14 @@ it("does not invent failed delivery when a historical record has no transfer evi
   ).not.toBeInTheDocument();
   expect(screen.getByText("上游已完成，客户端随后断开")).toBeInTheDocument();
 });
+
+it("renders nothing instead of crashing when a record has empty attempts", () => {
+  const { container } = render(
+    <Detail
+      record={usageRecord({ id: "empty-attempts", attempts: [] })}
+      name={(id) => id ?? ""}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(container).toBeEmptyDOMElement();
+});

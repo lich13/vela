@@ -1,8 +1,8 @@
 //! Real loopback TCP regressions for downstream cancellation.
 use super::{Edit, Gateway};
 use crate::gateway::test_support::downstream::{
-    attach_observers, downstream_websocket, edit, local_auth, read_http_request, usage_records,
-    REQUEST_BODY,
+    accept_ws, attach_observers, downstream_websocket, edit, local_auth, read_http_request,
+    usage_records, REQUEST_BODY,
 };
 use crate::gateway::test_support::form;
 use crate::{
@@ -484,30 +484,31 @@ async fn assert_websocket_cancel_closes_upstream(explicit_close: bool, generatio
             let closed = wait_for_disconnect(socket).await;
             let _ = closed_tx.send(closed);
         } else {
-            let mut websocket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let mut websocket = accept_ws(socket).await.unwrap();
             let _ = request_tx.send(());
             let first = tokio::time::timeout(WAIT, websocket.next())
                 .await
                 .expect("upstream should receive response.create")
-                .expect("upstream WebSocket closed before response.create")
-                .expect("upstream WebSocket frame should be valid");
-            assert!(first.to_text().unwrap().contains("response.create"));
+                .expect("upstream WebSocket closed before response.create");
+            assert!(std::str::from_utf8(first.payload())
+                .unwrap()
+                .contains("response.create"));
             let _ = create_tx.send(());
             websocket
-                .send(tokio_tungstenite::tungstenite::Message::Ping(
-                    vec![1, 2, 3].into(),
-                ))
+                .send(yawc::Frame::ping(vec![1, 2, 3]))
                 .await
                 .unwrap();
             loop {
                 match websocket.next().await {
-                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
-                    | None
-                    | Some(Err(_)) => {
+                    Some(frame) if frame.opcode() == yawc::OpCode::Close => {
                         let _ = closed_tx.send(Instant::now());
                         break;
                     }
-                    Some(Ok(_)) => {}
+                    None => {
+                        let _ = closed_tx.send(Instant::now());
+                        break;
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -884,8 +885,8 @@ async fn panel_cancel_websocket_turn_keeps_connection_for_next_turn() {
     let mut client = downstream_websocket(&gateway).await;
     client.send(yawc::Frame::text(CREATE)).await.unwrap();
     let (socket, _) = upstream.accept().await.unwrap();
-    let mut server = tokio_tungstenite::accept_async(socket).await.unwrap();
-    server.next().await.unwrap().unwrap();
+    let mut server = accept_ws(socket).await.unwrap();
+    server.next().await.unwrap();
     let id = gateway.view().pending_requests[0].request_id.clone();
     assert!(gateway.cancel_wait(&id));
     let cancelled = tokio::time::timeout(WAIT, client.next())
@@ -898,8 +899,8 @@ async fn panel_cancel_websocket_turn_keeps_connection_for_next_turn() {
         .await
         .unwrap()
         .unwrap();
-    let mut server2 = tokio_tungstenite::accept_async(socket).await.unwrap();
-    server2.next().await.unwrap().unwrap();
+    let mut server2 = accept_ws(socket).await.unwrap();
+    server2.next().await.unwrap();
     assert!(!gateway.cancel_wait(&id));
     assert_eq!(gateway.view().pending_requests.len(), 1);
     drop(server);
@@ -1090,14 +1091,13 @@ async fn panel_cancel_websocket_backoff_preserves_operation_id_and_releases_wait
     let mut client = downstream_websocket(&gateway).await;
     client.send(yawc::Frame::text(CREATE)).await.unwrap();
     let (socket, _) = upstream.accept().await.unwrap();
-    let mut server = tokio_tungstenite::accept_async(socket).await.unwrap();
-    server.next().await.unwrap().unwrap();
+    let mut server = accept_ws(socket).await.unwrap();
+    server.next().await.unwrap();
     let id = gateway.view().pending_requests[0].request_id.clone();
     let mut changes = gateway.subscribe();
     server
-        .send(tokio_tungstenite::tungstenite::Message::Text(
-            r#"{"type":"error","error":{"code":"model_capacity_exceeded","message":"capacity"}}"#
-                .into(),
+        .send(yawc::Frame::text(
+            r#"{"type":"error","error":{"code":"model_capacity_exceeded","message":"capacity"}}"#,
         ))
         .await
         .unwrap();

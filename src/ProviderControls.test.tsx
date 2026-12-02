@@ -8,7 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import ProviderControls from "./ProviderControls";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 
 const provider = gatewayDemo.providers[0];
 it("validates caps, preserves edits through runtime refresh and retries conflicts explicitly", async () => {

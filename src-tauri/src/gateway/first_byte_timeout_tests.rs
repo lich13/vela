@@ -447,7 +447,7 @@ async fn serve_websocket_attempts(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
     let mut create_tx = Some(create_tx);
     while let Ok(Ok((stream, _))) = tokio::time::timeout_at(deadline, listener.accept()).await {
-        let mut websocket = match tokio_tungstenite::accept_async(stream).await {
+        let mut websocket = match super::test_support::downstream::accept_ws(stream).await {
             Ok(websocket) => {
                 handshakes.fetch_add(1, Ordering::SeqCst);
                 websocket
@@ -459,12 +459,11 @@ async fn serve_websocket_attempts(
         };
         loop {
             let frame = match tokio::time::timeout_at(deadline, websocket.next()).await {
-                Ok(Some(Ok(frame))) => frame,
+                Ok(Some(frame)) => frame,
                 _ => break,
             };
-            if matches!(&frame, tokio_tungstenite::tungstenite::Message::Text(_))
-                && frame
-                    .to_text()
+            if frame.opcode() == yawc::OpCode::Text
+                && std::str::from_utf8(frame.payload())
                     .unwrap_or_default()
                     .contains("response.create")
             {
@@ -473,9 +472,7 @@ async fn serve_websocket_attempts(
                     let _ = tx.send(Instant::now());
                 }
                 websocket
-                    .send(tokio_tungstenite::tungstenite::Message::Ping(
-                        vec![7, 8, 9].into(),
-                    ))
+                    .send(yawc::Frame::ping(vec![7, 8, 9]))
                     .await
                     .unwrap();
                 break;
@@ -483,15 +480,15 @@ async fn serve_websocket_attempts(
         }
         loop {
             match tokio::time::timeout_at(deadline, websocket.next()).await {
-                Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))) => {
+                Ok(Some(frame)) if frame.opcode() == yawc::OpCode::Close => {
                     close_frames.fetch_add(1, Ordering::SeqCst);
                     break;
                 }
-                Ok(None) | Ok(Some(Err(_))) => {
+                Ok(None) => {
                     eof_count.fetch_add(1, Ordering::SeqCst);
                     break;
                 }
-                Ok(Some(Ok(_))) => {}
+                Ok(Some(_)) => {}
                 Err(_) => break,
             }
         }
@@ -512,16 +509,13 @@ async fn websocket_response_create_without_business_frame_does_not_fail_over() {
             tokio::time::timeout(Duration::from_secs(4), backup.accept()).await
         {
             let _ = backup_seen_tx.send(());
-            if let Ok(mut websocket) = tokio_tungstenite::accept_async(stream).await {
+            if let Ok(mut websocket) = super::test_support::downstream::accept_ws(stream).await {
                 backup_server_hits.fetch_add(1, Ordering::SeqCst);
                 while let Some(message) = websocket.next().await {
-                    if matches!(
-                        message,
-                        Ok(tokio_tungstenite::tungstenite::Message::Text(_))
-                    ) {
+                    if message.opcode() == yawc::OpCode::Text {
                         let _ = websocket
-                            .send(tokio_tungstenite::tungstenite::Message::Text(
-                                String::from_utf8_lossy(COMPLETED).into_owned().into(),
+                            .send(yawc::Frame::text(
+                                String::from_utf8_lossy(COMPLETED).into_owned(),
                             ))
                             .await;
                         break;

@@ -57,7 +57,7 @@ export function describeFromFields(
  * Merged with `fields` (`env.*`) into a single source of truth for the
  * Environment tab, autocomplete suggestions, and Advanced JSON tree.
  */
-export const claudeEnvCatalog: Record<string, string> = {
+const claudeEnvCatalog: Record<string, string> = {
   // 提示缓存系列
   CLAUDE_CODE_PROMPT_CACHE_TTL:
     "主对话提示缓存有效期（如 5m、1h），优先级高于 settings.json 中的 promptCacheTtl",

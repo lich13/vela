@@ -272,45 +272,91 @@ pub(super) async fn waiting(
         response = &mut pending => return response,
         result = started => if result.is_err() { return pending.await; },
     }
-    let body = async_stream::stream! {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, BoxError>>(4);
+    tokio::spawn(async move {
         let mut ticks = tokio::time::interval(Duration::from_secs(5));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let response = loop {
             tokio::select! {
+                biased;
+                _ = tx.closed() => return,
                 response = &mut pending => break response,
-                _ = ticks.tick() => yield Ok::<_, BoxError>(Frame::data(Bytes::from_static(call.keep_alive(client)))),
+                _ = ticks.tick() => {
+                    if tx
+                        .send(Ok(Frame::data(Bytes::from_static(call.keep_alive(client)))))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
             }
         };
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            yield Ok(response_error_frame(call, response, status).await);
+            let _ = tx.send(Ok(response_error_frame(call, response, status).await)).await;
             return;
         }
-        let is_sse = response.headers().get(header::CONTENT_TYPE).and_then(|h| h.to_str().ok())
-            .is_some_and(|value| value.split(';').next().is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream")));
+        let is_sse = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+            });
         // A streamed request must get events; JSON cannot be spliced into an SSE body.
         if !is_sse {
-            yield Ok(response_error_frame(call, response, 502).await);
+            let _ = tx.send(Ok(response_error_frame(call, response, 502).await)).await;
             return;
         }
-        let encoding = response.headers().get(header::CONTENT_ENCODING).and_then(|h| h.to_str().ok()).unwrap_or("");
+        let encoding = response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
         let (mut decoder, unsupported) = Decoder::new(Vec::new(), encoding);
-        if unsupported { yield Ok(fallback_failure(call, 502)); return; }
+        if unsupported {
+            let _ = tx.send(Ok(fallback_failure(call, 502))).await;
+            return;
+        }
         let mut body = response.into_body();
         while let Some(frame) = body.frame().await {
             match frame {
-                Ok(frame) => if let Some(bytes) = frame.data_ref() {
-                    if decoder.feed(bytes).is_err() { yield Ok(fallback_failure(call, 502)); return; }
-                    let bytes = std::mem::take(decoder.sink());
-                    if !bytes.is_empty() { yield Ok(Frame::data(Bytes::from(bytes))); }
-                },
-                Err(_) => { yield Ok(fallback_failure(call, 502)); return; }
+                Ok(frame) => {
+                    if let Some(bytes) = frame.data_ref() {
+                        if decoder.feed(bytes).is_err() {
+                            let _ = tx.send(Ok(fallback_failure(call, 502))).await;
+                            return;
+                        }
+                        let bytes = std::mem::take(decoder.sink());
+                        if !bytes.is_empty()
+                            && tx.send(Ok(Frame::data(Bytes::from(bytes)))).await.is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                Err(_) => {
+                    let _ = tx.send(Ok(fallback_failure(call, 502))).await;
+                    return;
+                }
             }
         }
-        if decoder.finish().is_err() { yield Ok(fallback_failure(call, 502)); return; }
+        if decoder.finish().is_err() {
+            let _ = tx.send(Ok(fallback_failure(call, 502))).await;
+            return;
+        }
         let bytes = std::mem::take(decoder.sink());
-        if !bytes.is_empty() { yield Ok(Frame::data(Bytes::from(bytes))); }
-    };
+        if !bytes.is_empty() {
+            let _ = tx.send(Ok(Frame::data(Bytes::from(bytes)))).await;
+        }
+    });
+    let body = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
     Response::builder()
         .header(header::CONTENT_TYPE, "text/event-stream")
         .header(header::CACHE_CONTROL, "no-cache")

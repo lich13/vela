@@ -458,23 +458,66 @@ impl Replay {
         let trailers = self.trailers.clone();
         let body = match &self.payload {
             Payload::Memory(bytes) => {
-                let bytes = bytes.clone();
-                StreamBody::new(
-                    async_stream::try_stream! {if !bytes.is_empty(){yield Frame::data(bytes);}
-                    if let Some(t)=trailers{yield Frame::trailers(t);}},
-                )
-                .boxed_unsync()
+                let mut items: Vec<Result<Frame<Bytes>, BoxError>> = Vec::with_capacity(2);
+                if !bytes.is_empty() {
+                    items.push(Ok(Frame::data(bytes.clone())));
+                }
+                if let Some(t) = trailers {
+                    items.push(Ok(Frame::trailers(t)));
+                }
+                StreamBody::new(futures_util::stream::iter(items)).boxed_unsync()
             }
             Payload::Disk(file) => {
-                let file = file.clone();
-                StreamBody::new(async_stream::try_stream! {
-                    let reader=tokio::fs::File::open(file.path()).await?;
-                    let mut stream=tokio_util::io::ReaderStream::with_capacity(reader,64*1024);
-                    while let Some(bytes)=stream.next().await{yield Frame::data(bytes?);}
-                    if let Some(t)=trailers{yield Frame::trailers(t);}
-                    drop(file);
-                })
-                .boxed_unsync()
+                enum DiskState {
+                    Init(Arc<tempfile::NamedTempFile>, Option<HeaderMap>),
+                    Reading(
+                        Arc<tempfile::NamedTempFile>,
+                        tokio_util::io::ReaderStream<tokio::fs::File>,
+                        Option<HeaderMap>,
+                    ),
+                    Done,
+                }
+                let stream = futures_util::stream::unfold(
+                    DiskState::Init(file.clone(), trailers),
+                    |state| async move {
+                        match state {
+                            DiskState::Init(file, trailers) => {
+                                let reader = match tokio::fs::File::open(file.path()).await {
+                                    Ok(r) => r,
+                                    Err(e) => {
+                                        return Some((Err(BoxError::from(e)), DiskState::Done))
+                                    }
+                                };
+                                let mut stream =
+                                    tokio_util::io::ReaderStream::with_capacity(reader, 64 * 1024);
+                                match stream.next().await {
+                                    Some(Ok(bytes)) => Some((
+                                        Ok(Frame::data(bytes)),
+                                        DiskState::Reading(file, stream, trailers),
+                                    )),
+                                    Some(Err(e)) => Some((Err(BoxError::from(e)), DiskState::Done)),
+                                    None => {
+                                        trailers.map(|t| (Ok(Frame::trailers(t)), DiskState::Done))
+                                    }
+                                }
+                            }
+                            DiskState::Reading(file, mut stream, trailers) => {
+                                match stream.next().await {
+                                    Some(Ok(bytes)) => Some((
+                                        Ok(Frame::data(bytes)),
+                                        DiskState::Reading(file, stream, trailers),
+                                    )),
+                                    Some(Err(e)) => Some((Err(BoxError::from(e)), DiskState::Done)),
+                                    None => {
+                                        trailers.map(|t| (Ok(Frame::trailers(t)), DiskState::Done))
+                                    }
+                                }
+                            }
+                            DiskState::Done => None,
+                        }
+                    },
+                );
+                StreamBody::new(stream).boxed_unsync()
             }
         };
         body

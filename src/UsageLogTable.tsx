@@ -536,9 +536,6 @@ const UsageLogRow = memo(function UsageLogRow({
                 ? (a.price?.cost ?? unpricedReason(a))
                 : undefined
           }
-          className={
-            c.id === "identity" ? "usage-sticky-time" : "usage-numeric"
-          }
         >
           <div className={`usage-cell usage-cell-${c.id}`}>
             {renderCell(c.id)}
@@ -670,14 +667,7 @@ export default function UsageLogTable({
           <thead>
             <tr>
               {columns.map((c) => (
-                <th
-                  key={c.id}
-                  className={
-                    c.id === "identity" ? "usage-sticky-time" : "usage-numeric"
-                  }
-                >
-                  {c.label}
-                </th>
+                <th key={c.id}>{c.label}</th>
               ))}
             </tr>
           </thead>

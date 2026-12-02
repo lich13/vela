@@ -8,7 +8,7 @@ import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import GrokImport from "./GrokImport";
-import { grokGatewayDemo } from "./gateway-preview";
+import { grokGatewayDemo } from "./test-fixtures";
 
 const importToken = "fixture-grok-import-transaction";
 const missingCredentialPreview: GrokImportPreview = {

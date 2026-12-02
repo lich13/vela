@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 import { providerRuntimeStatus } from "./provider-status";
 import { limitLabel, quotaCheckLabel } from "./limit-labels";
 

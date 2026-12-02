@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import FailureRuleDialog from "./FailureRuleDialog";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 it("preserves a rule draft on conflict and retries only the rule edit", async () => {
   let writes = 0;
   mock.command.mockImplementation(async (name: string) => {

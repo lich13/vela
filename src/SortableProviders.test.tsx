@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 
 const providers = ["a", "b", "c"].map((id) => ({
   ...gatewayDemo.providers[0],

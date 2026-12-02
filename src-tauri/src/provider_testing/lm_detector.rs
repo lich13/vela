@@ -274,7 +274,7 @@ impl Service {
         self.lm_resource_for(true)
     }
     pub(super) fn lm_resource_for(&self, need_tokenizer: bool) -> Result<Arc<Resource>> {
-        let mut cached = lock(&self.0.lm);
+        let mut cached = self.0.lm.lock();
         if let Some(resource) = cached.as_ref() {
             if !need_tokenizer || resource.tokenizer.is_some() {
                 return Ok(resource.clone());
@@ -302,7 +302,7 @@ impl Service {
     }
     async fn update_lm_bank_from(&self, api: &str, raw_source: &str) -> Result<Value> {
         {
-            let mut data = lock(&self.0.data);
+            let mut data = self.0.data.lock();
             if data.lm_updating {
                 return Err(failure("指纹库正在更新"));
             }
@@ -343,11 +343,11 @@ impl Service {
         .await;
         // Keep lock ordering consistent with lm_resource; running jobs retain their Arc.
         if let Ok((resource, _)) = &result {
-            *lock(&self.0.lm) = Some(resource.clone());
+            *self.0.lm.lock() = Some(resource.clone());
         }
         let commit_svc = self.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let mut data = lock(&commit_svc.0.data);
+            let mut data = commit_svc.0.data.lock();
             data.lm_updating = false;
             let mut next = data.saved.clone();
             next.lm_bank.checked_at = Some(commit_svc.now());
@@ -377,7 +377,7 @@ impl Service {
             let release_lm = !data.has_active_fingerprint(Some(Engine::LmDetector));
             drop(data);
             if release_lm {
-                *lock(&commit_svc.0.lm) = None;
+                *commit_svc.0.lm.lock() = None;
             }
             out
         })
@@ -571,7 +571,7 @@ mod tests {
         let pinned_revision = bundle.revision.clone();
         let port = server(move |request| {
             let path = request.uri().path().to_owned();
-            lock(&hits).push(request.uri().to_string());
+            hits.lock().push(request.uri().to_string());
             let mode = state.load(Ordering::SeqCst);
             let reply = if mode == 2 {
                 response(503, "text/plain", "fixture unavailable")
@@ -602,20 +602,20 @@ mod tests {
         assert_eq!(first["result"], "up-to-date");
         assert_eq!(first["checkedAt"], service.now());
         assert!(first["updatedAt"].is_null());
-        assert_eq!(*lock(&requests), vec!["/commits/main"]);
+        assert_eq!(*requests.lock(), vec!["/commits/main"]);
         assert!(!dir.path().join(CACHE).exists());
         let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
-        assert_eq!(status(&mut lock(&restarted.0.data)), first);
+        assert_eq!(status(&mut restarted.0.data.lock()), first);
 
         mode.store(1, Ordering::SeqCst);
         service.0.clock.fetch_add(1000, Ordering::SeqCst);
         let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
         assert_eq!(updated["result"], "updated");
-        assert!(lock(&requests)
+        assert!(requests.lock()
             .iter()
             .all(|path| !path.contains("recursive")));
         assert_eq!(
-            lock(&requests)
+            requests.lock()
                 .iter()
                 .filter(|path| path.contains("/data/"))
                 .count(),
@@ -626,14 +626,14 @@ mod tests {
         assert_eq!(original.version()["revision"], bundle.revision);
         let saved = std::fs::read(dir.path().join(CACHE)).unwrap();
         let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
-        assert_eq!(status(&mut lock(&restarted.0.data)), updated);
+        assert_eq!(status(&mut restarted.0.data.lock()), updated);
 
-        lock(&requests).clear();
+        requests.lock().clear();
         service.0.clock.fetch_add(1000, Ordering::SeqCst);
         let unchanged = service.update_lm_bank_from(&source, &source).await.unwrap();
         assert_eq!(unchanged["result"], "up-to-date");
         assert_eq!(unchanged["updatedAt"], updated["updatedAt"]);
-        assert_eq!(*lock(&requests), vec!["/commits/main"]);
+        assert_eq!(*requests.lock(), vec!["/commits/main"]);
         for failure_mode in [2, 3, 4, 5] {
             mode.store(failure_mode, Ordering::SeqCst);
             service.0.clock.fetch_add(1000, Ordering::SeqCst);
@@ -644,7 +644,7 @@ mod tests {
             assert!(failed["error"].is_string());
             assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), saved);
             let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
-            assert_eq!(status(&mut lock(&restarted.0.data)), failed);
+            assert_eq!(status(&mut restarted.0.data.lock()), failed);
         }
 
         // An unusable local bundle is dropped without a copy, so the built-in
@@ -661,13 +661,13 @@ mod tests {
             .to_string_lossy()
             .starts_with(CACHE)));
         mode.store(0, Ordering::SeqCst);
-        lock(&requests).clear();
+        requests.lock().clear();
         let repair_same_rev = repaired
             .update_lm_bank_from(&source, &source)
             .await
             .unwrap();
         assert_eq!(repair_same_rev["result"], "up-to-date");
-        assert_eq!(*lock(&requests), vec!["/commits/main"]);
+        assert_eq!(*requests.lock(), vec!["/commits/main"]);
         assert_eq!(
             repaired.lm_resource().unwrap().metadata["source"],
             "builtin"
@@ -676,14 +676,14 @@ mod tests {
         std::fs::write(dir.path().join(CACHE), b"corrupt fixture").unwrap();
         let repaired = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
         mode.store(1, Ordering::SeqCst);
-        lock(&requests).clear();
+        requests.lock().clear();
         let repair = repaired
             .update_lm_bank_from(&source, &source)
             .await
             .unwrap();
         assert_eq!(repair["result"], "updated");
         assert!(repair["error"].is_null());
-        assert!(lock(&requests).len() > 1);
+        assert!(requests.lock().len() > 1);
         assert_eq!(
             repaired.lm_resource().unwrap().version()["revision"],
             "1".repeat(40)
@@ -698,7 +698,7 @@ mod tests {
             .await
             .is_err());
         assert_eq!(std::fs::read(&repaired.0.path).unwrap(), external);
-        let failed = status(&mut lock(&repaired.0.data));
+        let failed = status(&mut repaired.0.data.lock());
         assert_eq!(failed["updating"], false);
         assert_eq!(failed["checkedAt"], repair["checkedAt"]);
         assert_eq!(failed["error"], "检测库更新状态无法保存，请重试");
@@ -731,11 +731,11 @@ mod tests {
             .await
             .unwrap();
         assert!(service.update_lm_bank_from(&source, &source).await.is_err());
-        assert!(status(&mut lock(&service.0.data))["checkedAt"].is_null());
-        assert_eq!(status(&mut lock(&service.0.data))["updating"], true);
+        assert!(status(&mut service.0.data.lock())["checkedAt"].is_null());
+        assert_eq!(status(&mut service.0.data.lock())["updating"], true);
         release.notify_one();
         assert_eq!(task.await.unwrap().unwrap()["result"], "up-to-date");
-        assert_eq!(status(&mut lock(&service.0.data))["updating"], false);
+        assert_eq!(status(&mut service.0.data.lock())["updating"], false);
     }
 
     #[test]

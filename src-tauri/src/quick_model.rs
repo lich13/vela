@@ -157,7 +157,7 @@ pub struct GatewayCardModel {
     pub providers: Vec<ProviderCardModel>,
 }
 
-pub fn derive_freeze_card(
+pub(crate) fn derive_freeze_card(
     view: Option<&freeze::View>,
     error: Option<&str>,
     busy: bool,
@@ -217,7 +217,7 @@ pub fn derive_freeze_card(
     }
 }
 
-pub fn limit_label(cause: Option<&Cause>) -> &'static str {
+fn limit_label(cause: Option<&Cause>) -> &'static str {
     let Some(c) = cause else { return "" };
     let reason = c.upstream_reason.as_deref().unwrap_or(c.code.as_str());
     match reason {
@@ -257,7 +257,7 @@ pub fn limit_label(cause: Option<&Cause>) -> &'static str {
     }
 }
 
-pub fn rpm_wait_label(reason: Option<RpmWaitReason>) -> &'static str {
+fn rpm_wait_label(reason: Option<RpmWaitReason>) -> &'static str {
     match reason {
         Some(RpmWaitReason::SendWindow) => "RPM 分钟额度已满",
         Some(RpmWaitReason::UpstreamBackoff) => "上游 RPM 退避",
@@ -269,7 +269,7 @@ fn pending_health(h: &Health) -> bool {
     !h.available || h.state != CircuitState::Closed || h.probe_in_flight
 }
 
-pub fn provider_fault(p: &ProviderView) -> Option<&Cause> {
+fn provider_fault(p: &ProviderView) -> Option<&Cause> {
     p.health.cause.as_ref().or_else(|| {
         p.model_health
             .iter()
@@ -396,7 +396,7 @@ fn health_status_for(
     String::new()
 }
 
-pub fn provider_status(p: &ProviderView) -> String {
+pub(crate) fn provider_status(p: &ProviderView) -> String {
     let h = &p.health;
     if h.available && h.state == CircuitState::Closed && h.cooldown_reason.is_none() {
         if let Some(m) = p.model_health.iter().find(|m| pending_health(&m.health)) {
@@ -427,7 +427,7 @@ fn strip_gpt_prefix(model: &str) -> &str {
     model
 }
 
-pub fn provider_runtime_status(p: &ProviderView, state: &gateway::View) -> String {
+fn provider_runtime_status(p: &ProviderView, state: &gateway::View) -> String {
     let fault = provider_fault(p);
     let limit = limit_label(fault);
     if let Some(cap) = state
@@ -477,7 +477,7 @@ pub fn provider_runtime_status(p: &ProviderView, state: &gateway::View) -> Strin
     provider_status(p)
 }
 
-pub fn provider_handoff_status(p: &ProviderView, state: &gateway::View) -> Option<String> {
+fn provider_handoff_status(p: &ProviderView, state: &gateway::View) -> Option<String> {
     let waiting = state
         .handoff_waiting
         .iter()
@@ -492,7 +492,7 @@ pub fn provider_handoff_status(p: &ProviderView, state: &gateway::View) -> Optio
     Some(label.into())
 }
 
-pub fn wait_phase_label(phase: &str) -> &str {
+fn wait_phase_label(phase: &str) -> &str {
     match phase {
         "admission" => "等待准入",
         "headers" => "等待首字节",
@@ -507,7 +507,7 @@ pub fn wait_phase_label(phase: &str) -> &str {
     }
 }
 
-pub fn derive_long_waits(
+fn derive_long_waits(
     view: &gateway::View,
     extra_elapsed_secs: u64,
     cancelling: &HashSet<String>,
@@ -596,7 +596,7 @@ fn add_thousands_commas(int_part: &str) -> String {
     out
 }
 
-pub fn format_number(n: f64, max_decimals: usize) -> String {
+fn format_number(n: f64, max_decimals: usize) -> String {
     if !n.is_finite() {
         return "—".into();
     }
@@ -638,7 +638,7 @@ fn round_sig_3(v: f64) -> f64 {
     }
 }
 
-pub fn compact_number(n: Option<f64>) -> String {
+fn compact_number(n: Option<f64>) -> String {
     let Some(n) = n.filter(|v| v.is_finite()) else {
         return "—".into();
     };
@@ -656,7 +656,7 @@ pub fn compact_number(n: Option<f64>) -> String {
     format!("{}{}", format_number(value, 3), units[power])
 }
 
-pub fn is_wallet_placeholder_name(name: Option<&str>) -> bool {
+pub(crate) fn is_wallet_placeholder_name(name: Option<&str>) -> bool {
     let Some(trimmed) = name.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
     };
@@ -734,7 +734,7 @@ fn is_quota_expired(quota: &QuotaView, now_secs: u64) -> bool {
     false
 }
 
-pub fn quota_tone(quota: Option<&QuotaView>, now_secs: u64) -> &'static str {
+pub(crate) fn quota_tone(quota: Option<&QuotaView>, now_secs: u64) -> &'static str {
     let Some(q) = quota else {
         return "neutral";
     };
@@ -862,7 +862,7 @@ fn usage_row(label: &str, u: &Usage) -> QuotaUsageRowModel {
     }
 }
 
-pub fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> QuotaCardModel {
+pub(crate) fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> QuotaCardModel {
     let loading = quota.is_some_and(|q| q.state == "loading");
     let key_status = quota.and_then(|q| q.key_status.as_deref());
     let key_only = quota.is_some_and(|q| {
@@ -1046,7 +1046,7 @@ pub fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> QuotaCardM
     }
 }
 
-pub fn derive_gateway_card(
+pub(crate) fn derive_gateway_card(
     view: &gateway::View,
     cached_quotas: &HashMap<String, QuotaView>,
     now_secs: u64,
@@ -1159,7 +1159,7 @@ pub struct Snapshot {
 
 /// The panel's view of `client` as of now. `cancelling` are the waits the
 /// panel is interrupting, which it shows as such until they are gone.
-pub fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<String>) -> Snapshot {
+pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<String>) -> Snapshot {
     if let Ok(home) = rt.home(client) {
         rt.gateway(client).observe_home(&home);
     }

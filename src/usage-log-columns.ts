@@ -1,20 +1,20 @@
 import type { Attempt, Tokens, UsageSettings } from "./usage-types";
 
 export const logColumns = [
-  { id: "time", label: "结束时间", width: 132, visible: true },
-  { id: "provider", label: "供应商·客户端", width: 140, visible: true },
-  { id: "model", label: "模型", width: 160, visible: true },
-  { id: "input", label: "输入", width: 72, visible: true },
-  { id: "output", label: "输出", width: 64, visible: true },
-  { id: "cacheRead", label: "缓存读", width: 72, visible: true },
-  { id: "cacheWrite", label: "缓存写", width: 72, visible: true },
-  { id: "reasoning", label: "推理", width: 64, visible: false },
-  { id: "hitRate", label: "命中率", width: 64, visible: false },
-  { id: "cost", label: "费用", width: 80, visible: true },
-  { id: "firstToken", label: "首字", width: 64, visible: true },
-  { id: "duration", label: "耗时", width: 72, visible: true },
-  { id: "speed", label: "tok/s", width: 64, visible: true },
-  { id: "status", label: "状态码", width: 56, visible: false },
+  { id: "time", label: "结束时间", visible: true },
+  { id: "provider", label: "供应商·客户端", visible: true },
+  { id: "model", label: "模型", visible: true },
+  { id: "input", label: "输入", visible: true },
+  { id: "output", label: "输出", visible: true },
+  { id: "cacheRead", label: "缓存读", visible: true },
+  { id: "cacheWrite", label: "缓存写", visible: true },
+  { id: "reasoning", label: "推理", visible: false },
+  { id: "hitRate", label: "命中率", visible: false },
+  { id: "cost", label: "费用", visible: true },
+  { id: "firstToken", label: "首字", visible: true },
+  { id: "duration", label: "耗时", visible: true },
+  { id: "speed", label: "tok/s", visible: true },
+  { id: "status", label: "状态码", visible: false },
 ] as const;
 export type LogColumn = (typeof logColumns)[number]["id"];
 export function columnVisible(

@@ -12,12 +12,12 @@
   <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Rust-Stable-000000?logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
-  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-4A90E2" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20Server-4A90E2" alt="Platform" />
   <img src="https://img.shields.io/badge/Privacy-Local--First%20%26%20Zero%20Telemetry-10B981" alt="Privacy" />
   <img src="https://img.shields.io/badge/License-MIT-F59E0B" alt="MIT License" />
 </p>
 
-**Vela** is a native, local-first AI client manager and high-availability API gateway for **macOS** and **Windows** (built with **Tauri 2 + Rust + React 19**).
+**Vela** is a native, local-first AI client manager and high-availability API gateway for **macOS**, **Windows**, and **Linux servers** (built with **Tauri 2 + Rust + React 19**).
 
 Designed for developers working across **Codex**, **Claude Code**, **Grok Build**, **DSH**, and **Antigravity** (the app and the `agy` CLI), Vela provides a unified local workbench to manage multi-platform credentials, route local traffic with automatic failover, safely edit client configurations, and track real-time quotas and granular token usage.
 
@@ -33,9 +33,9 @@ Designed for developers working across **Codex**, **Claude Code**, **Grok Build*
 - **Bidirectional Deduplication & Bill Export**: Correlates live gateway streaming metrics (TTFT, generation TPS, cache TTL tiers, reasoning tokens, and web search billing) with incremental local session file cursors across all clients to prevent double-counting. Supports exporting second-accurate bills for **Claude Code** and **Antigravity app**, with optional atomic pruning of settled history.
 
 ### 2. Menu Bar Quick Panel & System Sleep Control
-- **Lightweight Tray Access**: Left-click the menu bar / system tray icon to open the code-split Quick Panel, allowing instant switching between **`Codex` · `Claude` · `Grok` · `DSH`** (unused platforms can be hidden in Settings) with independent state memory and real-time synchronization.
+- **Lightweight Tray Access**: Left-click the menu bar / system tray icon to open the code-split Quick Panel, allowing instant switching between **`Codex` · `Claude` · `agy` · `Grok` · `DSH`** (unused platforms can be hidden in Settings) with independent state memory and real-time synchronization.
 - **In-Place Queue & Rate Management**: Reorder provider priority via drag-and-drop, inspect account balances, adjust concurrency caps and RPM limits inline, reset circuit breakers, resend individual requests pending for over 60 seconds, or cleanly terminate background CLI processes per platform—all without opening the main window.
-- **Global Freeze & Clamshell Sleep Guard**: Engage **Global Freeze** with one click to allow in-flight requests to finish safely before pausing traffic (resuming remaining timeout budgets upon wake), backed by a native macOS clamshell power helper to prevent system sleep from interrupting long-running tasks.
+- **Per-Platform Freeze, Scheduled Resume & Clamshell Sleep Guard**: Freeze any of the five platforms independently with optional scheduled resume, or engage **Global Freeze** to pause all gateway traffic—in-flight requests finish safely while new requests wait with paused timeout budgets. On macOS, the clamshell power helper turns off automatically only once Global Freeze finishes draining; see [Quick Panel & System Controls](docs/controls.md).
 
 ### 3. Single-Port Multi-Client Gateway & Zero-Downtime Failover
 - **Single-Port Token Multiplexing**: Listens on `127.0.0.1:43721` by default, authenticating and routing each client via dedicated local bearer tokens on `/` and `/v1`. Passes HTTP, SSE, and native WebSocket streams through with zero lossy protocol conversion.
@@ -100,7 +100,7 @@ flowchart LR
 
   Upstreams["Upstream API Providers"]
 
-  Codex & Claude & Grok & DSH -->|"Per-Client Local Token (HTTP / SSE / WS)"| GW
+  Codex & Claude & Grok & DSH & AG -->|"Per-Client Local Token (HTTP / SSE / WS; agy CLI only)"| GW
   GW -->|"Fault Policy / Thread Affinity / Endpoint Probing"| Upstreams
   Codex & Claude & Grok & DSH & AG <-->|"Atomic Writes / File Events / Read-Only Sync"| Watch & Sync
   GW & Sync --> DB
@@ -115,6 +115,7 @@ Download the installer for your platform from [GitHub Releases](https://github.c
 
 - **macOS (Apple Silicon)**: `.dmg` disk image (ad-hoc signed; if Gatekeeper prompts on first launch, confirm opening under **System Settings → Privacy & Security**).
 - **Windows (x64)**: NSIS `.exe` installer (confirm execution if prompted by SmartScreen). To upgrade, run the new installer directly: it installs over the existing version without uninstalling first, and your settings and data are kept.
+- **Linux Server (x86_64, glibc 2.35+)**: `vela-server_<version>_x86_64-linux.tar.gz`, headless systemd service installed via `sudo sh ./install.sh` and controlled over SSH from your desktop Vela app; see [docs/server.md](./docs/server.md).
 
 Verify the downloaded installer against the `SHA256SUMS` file attached to the same release:
 
@@ -134,15 +135,15 @@ See [RELEASE.md](./RELEASE.md) for the full release history.
 
 ## Quick Start
 
-1. **Configure & Enable the Gateway**: Open the **Gateway** tab in the main window, select your target client (Codex / Claude Code / Grok Build / DSH), add upstream providers, and configure queue order, concurrency, and RPM limits. Toggle the gateway switch on and restart the corresponding client to apply (switching providers while running only affects new requests without interrupting active streams).
-2. **Control from the Quick Panel**: Click the menu bar / system tray icon to open the Quick Panel. Switch between **`Codex` / `Claude` / `Grok` / `DSH`** in one click to reorder providers, check balances, resend long-waiting requests, or engage **Global Freeze**.
+1. **Configure & Enable the Gateway**: Open the **Gateway** tab in the main window, select your target client (Codex / Claude Code / Antigravity `agy` / Grok Build / DSH), add upstream providers, and configure queue order, concurrency, and RPM limits. Toggle the gateway switch on and restart the corresponding client to apply (switching providers while running only affects new requests without interrupting active streams).
+2. **Control from the Quick Panel**: Click the menu bar / system tray icon to open the Quick Panel. Switch between **`Codex` / `Claude` / `agy` / `Grok` / `DSH`** in one click to reorder providers, check balances, resend long-waiting requests, or engage **Global Freeze**.
 3. **Monitor Quotas & Export Bills**: Switch to the **Claude Code** or **Antigravity** view under the **Usage** tab to inspect remaining quota percentages, token mix breakdowns, estimated cache savings, and session rankings, or click **Export Bill** to generate an itemized statement.
 4. **Edit Configs Safely**: Use the visual form or code editor under the **Config** tab to maintain client configurations. Preview redacted diffs before saving, and restore the previous backup with one click if needed.
 
 Further documentation:
 - [Design System & Interaction Spec (DESIGN.md)](./DESIGN.md) · [Privacy & Security Boundaries (PRIVACY.md)](./PRIVACY.md)
 - [Client Integration & Config (docs/clients.md)](./docs/clients.md) · [Gateway Routing & Failover (docs/gateway.md)](./docs/gateway.md)
-- [Quick Panel & System Controls (docs/controls.md)](./docs/controls.md) · [Usage Accounting & Pricing (docs/usage.md)](./docs/usage.md) · [Data Directory & Recovery (docs/data.md)](./docs/data.md)
+- [Quick Panel & System Controls (docs/controls.md)](./docs/controls.md) · [Usage Accounting & Pricing (docs/usage.md)](./docs/usage.md) · [Data Directory & Recovery (docs/data.md)](./docs/data.md) · [Server Edition & Instance Switching (docs/server.md)](./docs/server.md)
 
 ---
 

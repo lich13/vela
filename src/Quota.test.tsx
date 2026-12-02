@@ -52,7 +52,7 @@ vi.mock("./bridge", () => ({
   }),
 }));
 import { QuotaInfo, useProviderQuota } from "./Quota";
-import { gatewayDemo } from "./gateway-preview";
+import { gatewayDemo } from "./test-fixtures";
 let provider: Provider;
 function result(p = provider): ProviderQuota {
   return {
@@ -1038,4 +1038,41 @@ it("formats cycle reset and refresh timestamps to the second and tolerates older
     providerId: provider.id,
     force: false,
   });
+});
+
+it("clamps retryAt timers exceeding 24.85 days to 2_147_483_647ms and re-arms until deadline", () => {
+  vi.useFakeTimers();
+  const baseMs = new Date(2026, 0, 1, 0, 0, 0).getTime();
+  vi.setSystemTime(baseMs);
+  const thirtyDaysMs = 30 * 86_400 * 1000;
+  const maxDelay = 2_147_483_647;
+  const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+  try {
+    const q = quotaFixture(provider, {
+      retryAt: Math.floor((baseMs + thirtyDaysMs) / 1000),
+    });
+    const view = render(
+      <QuotaInfo provider={provider} quota={q} refresh={() => {}} />,
+    );
+    const delays = () =>
+      setTimeoutSpy.mock.calls.map(([, delay]) => Number(delay));
+    expect(delays()).toContain(maxDelay);
+    expect(Math.max(...delays())).toBeLessThanOrEqual(maxDelay);
+
+    // After advancing the clamped first chunk, it re-arms for the exact remainder.
+    act(() => {
+      vi.advanceTimersByTime(maxDelay);
+    });
+    expect(delays()).toContain(thirtyDaysMs - maxDelay);
+
+    // Advancing the remainder finishes cleanly without scheduling another chunk.
+    const callsBeforeFinish = setTimeoutSpy.mock.calls.length;
+    act(() => {
+      vi.advanceTimersByTime(thirtyDaysMs - maxDelay);
+    });
+    expect(setTimeoutSpy.mock.calls.length).toBe(callsBeforeFinish);
+    view.unmount();
+  } finally {
+    setTimeoutSpy.mockRestore();
+  }
 });

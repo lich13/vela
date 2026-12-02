@@ -1367,6 +1367,7 @@ impl Store {
         cursor: &mut BackfillCursor,
     ) -> Result<bool> {
         let tx = db(self.connection.transaction())?;
+        let mut deepseek_done = false;
         let rows = if cursor.daily {
             let mut stmt = db(tx.prepare_cached(
                 "SELECT id,body FROM daily WHERE id>?1 AND json_extract(body,'$.totals.unpriced')>0 ORDER BY id LIMIT 128",
@@ -1377,7 +1378,7 @@ impl Store {
             db(rows.collect::<rusqlite::Result<Vec<_>>>())?
         } else {
             let after_rid: i64 = cursor.after.parse().unwrap_or(0);
-            let deepseek_done: bool = db(tx
+            deepseek_done = db(tx
                 .query_row(
                     "SELECT value=?1 FROM metadata WHERE key='deepseek_builtin_backfill_version'",
                     [super::builtin_pricing::VERSION],
@@ -1479,7 +1480,7 @@ impl Store {
             }
             query::changed(&tx)?;
         }
-        if rows.is_empty() && !cursor.daily {
+        if rows.is_empty() && !cursor.daily && !deepseek_done {
             db(tx.execute(
                 "INSERT OR REPLACE INTO metadata VALUES('deepseek_builtin_backfill_version',?1)",
                 [super::builtin_pricing::VERSION],

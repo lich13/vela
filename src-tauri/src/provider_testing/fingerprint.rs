@@ -132,7 +132,7 @@ impl Service {
                             .any(|p| p.id == context.target.provider_id && p.queued)
                     });
                 let rev_matches = {
-                    let data = lock(&self.0.data);
+                    let data = self.0.data.lock();
                     !data.cancel.get(id).is_some_and(|cancel| *cancel.borrow())
                         && config_revision(
                             &data.saved,
@@ -305,7 +305,7 @@ impl Service {
             queue_removed: false,
             error: None,
         };
-        let mut data = lock(&self.0.data);
+        let mut data = self.0.data.lock();
         if data
             .contexts
             .get(id)

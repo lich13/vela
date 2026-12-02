@@ -1468,7 +1468,7 @@ function TestResult({
                   job.report &&
                   job.report.used_outputs < job.sampleCount && (
                     <span className="provider-test-inline-meta">
-                      样本不足，仅供参考
+                      样本不足，置信度低
                     </span>
                   )}
               </dd>

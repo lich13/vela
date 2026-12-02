@@ -34,7 +34,7 @@ fn seed_catalog(service: &Service, id: &str, models: &[&str]) {
         .gateway(ClientId::Codex)
         .test_endpoint(id, None)
         .unwrap();
-    let mut data = lock(&service.0.data);
+    let mut data = service.0.data.lock();
     let mut next = data.saved.clone();
     next.models.insert(
         Service::models_key(ClientId::Codex, id, &endpoint),
@@ -175,7 +175,7 @@ async fn completed(service: &Service, id: &str) -> Detail {
     tokio::time::timeout(Duration::from_secs(12), async {
         loop {
             let detail = service.detail(id).unwrap();
-            if detail.job.terminal() && !lock(&service.0.data).cancel.contains_key(id) {
+            if detail.job.terminal() && !service.0.data.lock().cancel.contains_key(id) {
                 return detail;
             }
             let _ = events.recv().await;
@@ -281,7 +281,7 @@ async fn native_connection_protocols_keep_ua_mapping_and_business_accounting_sep
         let port=server(move |r| { let capture=capture.clone(); async move {
             let headers=r.headers().clone(); let path=r.uri().path().to_owned();
             let body=r.into_body().collect().await.unwrap().to_bytes();
-            lock(&capture).push((path,headers,serde_json::from_slice::<Value>(&body).unwrap()));
+            capture.lock().push((path,headers,serde_json::from_slice::<Value>(&body).unwrap()));
             response(200,"application/json",json!({"id":"fixture-response","model":"fixture-returned","status":"completed","output_text":"fixture private output","usage":{"input_tokens":2,"output_tokens":1}}).to_string())
         }}).await;
         let (dir, service) = fixture();
@@ -302,7 +302,7 @@ async fn native_connection_protocols_keep_ua_mapping_and_business_accounting_sep
             result.job.returned_model.as_deref(),
             Some("fixture-returned")
         );
-        let seen = lock(&seen);
+        let seen = seen.lock();
         assert_eq!(seen.len(), 1);
         assert!(seen[0].0.ends_with(path));
         let messages = if protocol == "responses" {
@@ -373,7 +373,7 @@ async fn claude_on_vertex_is_tested_at_the_model_address_with_a_google_key() {
             let headers = r.headers().clone();
             let path = r.uri().path().to_owned();
             let body = r.into_body().collect().await.unwrap().to_bytes();
-            lock(&capture).push((path, headers, serde_json::from_slice::<Value>(&body).unwrap()));
+            capture.lock().push((path, headers, serde_json::from_slice::<Value>(&body).unwrap()));
             response(200,"application/json",json!({"id":"fixture-response","model":"fixture-returned","status":"completed","output_text":"fixture output","usage":{"input_tokens":2,"output_tokens":1}}).to_string())
         }
     })
@@ -397,7 +397,7 @@ async fn claude_on_vertex_is_tested_at_the_model_address_with_a_google_key() {
     let result = completed(&service, &job.id).await;
     assert_eq!(result.job.status, "completed", "{:?}", result.job.error);
     {
-        let seen = lock(&seen);
+        let seen = seen.lock();
         assert_eq!(seen.len(), 1);
         assert_eq!(
             seen[0].0,
@@ -419,7 +419,7 @@ async fn claude_on_vertex_is_tested_at_the_model_address_with_a_google_key() {
         models.error.as_deref(),
         Some("Vertex AI 没有模型目录接口，请在白名单填写模型 ID")
     );
-    assert_eq!(lock(&seen).len(), 1);
+    assert_eq!(seen.lock().len(), 1);
 }
 #[tokio::test]
 async fn a_gemini_relay_with_no_list_of_its_own_is_asked_for_the_one_under_v1() {
@@ -430,7 +430,7 @@ async fn a_gemini_relay_with_no_list_of_its_own_is_asked_for_the_one_under_v1() 
         async move {
             let uri = r.uri().to_string();
             let key = r.headers().get("authorization").cloned();
-            lock(&capture).push((uri.clone(), r.headers().contains_key("x-goog-api-key")));
+            capture.lock().push((uri.clone(), r.headers().contains_key("x-goog-api-key")));
             let (status, body) = if uri != "/relay/v1/models" {
                 (404, json!({"error":{"message":"Invalid URL"}}))
             } else if key.as_ref().and_then(|v| v.to_str().ok())
@@ -483,7 +483,7 @@ async fn a_gemini_relay_with_no_list_of_its_own_is_asked_for_the_one_under_v1() 
         [("gemini-a", "gemini-a"), ("gemini-b", "gemini-b")]
     );
     assert_eq!(
-        *lock(&seen),
+        *seen.lock(),
         [
             ("/relay/v1beta/models?pageSize=1000".to_owned(), true),
             ("/relay/v1/models".to_owned(), false)
@@ -499,7 +499,7 @@ async fn global_prompt_survives_failure_and_restart_across_clients() {
         async move {
             let body = r.into_body().collect().await.unwrap().to_bytes();
             let value: Value = serde_json::from_slice(&body).unwrap();
-            lock(&capture).push(value["input"][0]["content"][0]["text"].clone());
+            capture.lock().push(value["input"][0]["content"][0]["text"].clone());
             response(
                 403,
                 "application/json",
@@ -523,7 +523,7 @@ async fn global_prompt_survives_failure_and_restart_across_clients() {
         .start(request(&service, ClientId::Codex, &id))
         .unwrap();
     completed(&service, &job.id).await;
-    assert_eq!(*lock(&seen), vec![json!("fixture remembered prompt"); 2]);
+    assert_eq!(*seen.lock(), vec![json!("fixture remembered prompt"); 2]);
     let reopened = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
     let state = reopened.state(ClientId::Codex, &id).unwrap();
     assert_eq!(state.connection_prompt, "fixture remembered prompt");
@@ -725,7 +725,7 @@ async fn cancellation_restart_retires_appointments_and_preserves_history() {
     assert_eq!(state.jobs[0].status, "interrupted");
     assert_eq!(state.jobs[0].mode, Mode::Image);
     assert!(!state.jobs[0].can_retry);
-    assert_eq!(lock(&reloaded.0.data).saved.history.len(), 1);
+    assert_eq!(reloaded.0.data.lock().saved.history.len(), 1);
     reloaded.tick(now(), false).unwrap();
     assert_eq!(reloaded.state(ClientId::Codex, &id).unwrap().jobs.len(), 1);
 }
@@ -868,7 +868,7 @@ async fn remembered_connection_prompts_do_not_change_manual_or_scheduled_challen
             let body = r.into_body().collect().await.unwrap().to_bytes();
             let value: Value = serde_json::from_slice(&body).unwrap();
             let text = value["input"][0]["content"][0]["text"].as_str().unwrap();
-            lock(&capture).push(text.to_owned());
+            capture.lock().push(text.to_owned());
             if text == "fixture saved greeting" {
                 response(
                     200,
@@ -910,7 +910,7 @@ async fn remembered_connection_prompts_do_not_change_manual_or_scheduled_challen
             .connection_prompt,
         "fixture saved greeting"
     );
-    let seen = lock(&seen);
+    let seen = seen.lock();
     assert!(seen.len() >= 3);
     for challenge in &seen[1..] {
         assert!(challenge.contains("整数"));
@@ -1306,7 +1306,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     assert!(before.job.can_retry);
     let original_version = before.job.resource_version.clone();
     let original_challenges = {
-        let data = lock(&service.0.data);
+        let data = service.0.data.lock();
         assert!(
             data.contexts[&job.id].bank.is_none(),
             "idle retry context must not hold ModelTrace bank in RAM"
@@ -1315,7 +1315,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
         data.contexts[&job.id].challenges.clone()
     };
     replace_modeltrace_resource(&service);
-    assert!(lock(&service.0.data).contexts[&job.id].bank.is_none());
+    assert!(service.0.data.lock().contexts[&job.id].bank.is_none());
     assert_eq!(before.job.groups[2].status, "completed");
     let output = before.output.unwrap().groups[&2].clone();
     // A later business request must not change the identity of this job's retry.
@@ -1326,7 +1326,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     );
     // A failed `retry()` on ModelTrace must also drop any temporarily loaded `data.bank`.
     {
-        let mut data = lock(&service.0.data);
+        let mut data = service.0.data.lock();
         data.saved
             .jobs
             .iter_mut()
@@ -1336,11 +1336,11 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     }
     assert!(service.retry(&job.id).is_err());
     assert!(
-        lock(&service.0.data).bank.is_none(),
+        service.0.data.lock().bank.is_none(),
         "failed ModelTrace retry must not leave data.bank pinned in idle RAM"
     );
     {
-        let mut data = lock(&service.0.data);
+        let mut data = service.0.data.lock();
         data.saved
             .jobs
             .iter_mut()
@@ -1350,7 +1350,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     }
     service.retry(&job.id).unwrap();
     assert_eq!(
-        lock(&service.0.data)
+        service.0.data.lock()
             .contexts
             .get(&job.id)
             .map(|c| c.challenges.clone()),
@@ -1366,7 +1366,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
         original_version
     );
     assert!(!after.job.can_retry);
-    assert!(!lock(&service.0.data).contexts.contains_key(&job.id));
+    assert!(!service.0.data.lock().contexts.contains_key(&job.id));
 }
 #[tokio::test]
 async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
@@ -1409,7 +1409,7 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
     service
         .set_detection(ClientId::Codex, &id, detection, &state.revision)
         .unwrap();
-    lock(&service.0.data)
+    service.0.data.lock()
         .saved
         .detection_timing
         .get_mut(&scope_key(ClientId::Codex, &id))
@@ -1427,9 +1427,9 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
     assert!(!gateway.test_candidates().unwrap()[0].queued);
     let state = service.state(ClientId::Codex, &id).unwrap();
     assert!(state.degraded[&id].queue_removed);
-    assert_eq!(lock(&service.0.data).saved.history.len(), 1);
+    assert_eq!(service.0.data.lock().saved.history.len(), 1);
     {
-        let mut data = lock(&service.0.data);
+        let mut data = service.0.data.lock();
         let mut next = data.saved.clone();
         next.jobs.retain(|j| j.id != job.id);
         service.save(&mut data, next).unwrap();
@@ -1473,11 +1473,11 @@ async fn a_provider_has_one_job_and_queued_cancellation_does_not_dispatch() {
     let request = request(&service, ClientId::Codex, &id);
     let job = service.start(request.clone()).unwrap();
     assert!(service.start(request).is_err());
-    assert!(lock(&service.0.data).contexts[&job.id].bank.is_none());
-    assert!(lock(&service.0.data).contexts[&job.id].lm.is_none());
+    assert!(service.0.data.lock().contexts[&job.id].bank.is_none());
+    assert!(service.0.data.lock().contexts[&job.id].lm.is_none());
     service.cancel(&job.id).unwrap();
     assert_eq!(completed(&service, &job.id).await.job.status, "cancelled");
-    assert!(!lock(&service.0.data).contexts.contains_key(&job.id));
+    assert!(!service.0.data.lock().contexts.contains_key(&job.id));
     assert!(service.detail(&job.id).unwrap().output.is_some());
     drop(permit);
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -1714,7 +1714,7 @@ async fn defaults_use_each_provider_catalog_and_missing_catalog_uses_platform_de
         assert_eq!(job.requested_model, name);
         assert_eq!(completed(&service, &job.id).await.job.status, "completed");
     }
-    lock(&service.0.data).saved.models.clear();
+    service.0.data.lock().saved.models.clear();
     let permit = service.0.jobs.clone().acquire_many_owned(2).await.unwrap();
     let mut r = request(&service, ClientId::Codex, &ids[0]);
     r.model.clear();
@@ -1914,7 +1914,7 @@ async fn queued_smart_work_rechecks_calls_before_dispatch_without_using_cooldown
     assert_eq!(result.job.status, "cancelled");
     assert!(result.job.started_at.is_none());
     assert!(
-        lock(&service.0.data).saved.detection_timing[&scope_key(ClientId::Codex, &id)]
+        service.0.data.lock().saved.detection_timing[&scope_key(ClientId::Codex, &id)]
             .last_started_at
             .is_none()
     );
@@ -1962,11 +1962,11 @@ async fn started_work_survives_idle_sampling_and_cooldown_uses_start_not_complet
     let ended = completed(&service, &job.id).await;
     assert_eq!(ended.job.status, "completed");
     assert_eq!(
-        lock(&service.0.data).saved.detection_timing[&scope_key(ClientId::Codex, &id)].anchor_at,
+        service.0.data.lock().saved.detection_timing[&scope_key(ClientId::Codex, &id)].anchor_at,
         ended.job.completed_at
     );
     assert_eq!(
-        lock(&service.0.data).saved.detection_timing[&scope_key(ClientId::Codex, &id)]
+        service.0.data.lock().saved.detection_timing[&scope_key(ClientId::Codex, &id)]
             .last_started_at,
         job.started_at
     );
@@ -2364,7 +2364,7 @@ async fn aggregate_downgrade_is_guarded_and_marked_providers_never_recheck() {
 
 fn seed_client_catalog(service: &Service, client: ClientId, id: &str, model: &str) {
     let endpoint = service.gateway(client).test_endpoint(id, None).unwrap();
-    let mut data = lock(&service.0.data);
+    let mut data = service.0.data.lock();
     let mut next = data.saved.clone();
     next.models.insert(
         Service::models_key(client, id, &endpoint),
@@ -2423,7 +2423,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
                 let body: Value =
                     serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes())
                         .unwrap();
-                lock(&captured).push((path, headers, body));
+                captured.lock().push((path, headers, body));
                 protocol_response(protocol, &lm_sample(n % 3), json!({}))
             }
         })
@@ -2456,13 +2456,13 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             assert_eq!(job.engine, Engine::LmDetector);
             let resource = service.lm_resource().unwrap();
             {
-                let data = lock(&service.0.data);
+                let data = service.0.data.lock();
                 let context = &data.contexts[&job.id];
                 assert!(context.bank.is_none());
                 assert!(Arc::ptr_eq(context.lm.as_ref().unwrap(), &resource));
             }
             // Reloading the shared cache cannot replace a queued job's resource.
-            *lock(&service.0.lm) = None;
+            *service.0.lm.lock() = None;
             assert!(!Arc::ptr_eq(&service.lm_resource().unwrap(), &resource));
             assert_eq!(
                 job.resource_version["revision"],
@@ -2478,7 +2478,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
                 )
                 .unwrap();
             assert_eq!(
-                lock(&service.0.data).contexts[&job.id].request.concurrency,
+                service.0.data.lock().contexts[&job.id].request.concurrency,
                 samples
             );
             drop(permits);
@@ -2490,7 +2490,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
                 done.job.report.as_ref().unwrap()["bank_version"],
                 job.resource_version
             );
-            assert!(!lock(&service.0.data).contexts.contains_key(&job.id));
+            assert!(!service.0.data.lock().contexts.contains_key(&job.id));
             if samples == 1 {
                 assert!(done.job.report.as_ref().unwrap()["probability"].is_null());
                 assert_eq!(done.job.report.as_ref().unwrap()["initial"], true);
@@ -2498,7 +2498,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             assert!(service.state(client, &id).unwrap().degraded.is_empty());
         }
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 4);
-        for (path, headers, body) in lock(&bodies).iter() {
+        for (path, headers, body) in bodies.lock().iter() {
             assert!(path.ends_with(match protocol {
                 "messages" => "/messages",
                 "chat_completions" => "/chat/completions",
@@ -2702,7 +2702,7 @@ async fn lm_mixed_evidence_only_dequeues_automatic_jobs_in_their_own_platform() 
                 assert!(matches!(mark.basis, Some(DegradationBasis::SampleFamily)));
                 assert_eq!(mark.group_indexes, vec![2]);
                 assert_eq!(
-                    lock(&service.0.data)
+                    service.0.data.lock()
                         .saved
                         .degraded
                         .keys()
@@ -2786,7 +2786,7 @@ fn non_v3_or_corrupt_schema_is_backed_up_and_reset_while_keeping_scoped_revision
             storage::digest(old_bytes)
         ))
         .exists());
-    let saved = &lock(&restored.0.data).saved;
+    let saved = &restored.0.data.lock().saved;
     assert_eq!(saved.schema, 3);
     let mut next = saved.clone();
     next.detection.insert(
@@ -2893,7 +2893,7 @@ fn detection_controls_and_marks_are_isolated_for_identical_provider_ids() {
         codex.revision
     );
     {
-        let mut data = lock(&service.0.data);
+        let mut data = service.0.data.lock();
         let mut next = data.saved.clone();
         for client in [ClientId::Codex, ClientId::Claude] {
             next.degraded.insert(
@@ -3025,7 +3025,7 @@ async fn cancelling_tokenizer_keeps_numeric_ranking_and_stops_following_requests
     assert_eq!(done.job.status, "cancelled");
     assert_eq!(done.job.report.unwrap()["used_outputs"], 1);
     assert_eq!(done.job.tokenizer_result.unwrap()["status"], "cancelled");
-    assert!(!lock(&service.0.data).contexts.contains_key(&job.id));
+    assert!(!service.0.data.lock().contexts.contains_key(&job.id));
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
@@ -3098,7 +3098,7 @@ async fn tokenizer_completes_serial_probes_with_two_controls_and_bounded_request
 }
 
 fn replace_modeltrace_resource(service: &Service) {
-    let mut data = lock(&service.0.data);
+    let mut data = service.0.data.lock();
     let (bank, mut version) = modeltrace::bundled().unwrap();
     version["revision"] = "fixture-updated-resource".into();
     let manifest = modeltrace::manifest();
@@ -3152,7 +3152,7 @@ async fn modeltrace_shares_frozen_resources_for_running_and_queued_jobs() {
         .start(fingerprint_request(&service, &ids[1], 1))
         .unwrap();
     let old = {
-        let data = lock(&service.0.data);
+        let data = service.0.data.lock();
         assert_eq!(
             data.saved
                 .jobs
@@ -3190,7 +3190,7 @@ async fn modeltrace_shares_frozen_resources_for_running_and_queued_jobs() {
             done.job.report.as_ref().unwrap()["bank_version"],
             job.resource_version
         );
-        assert!(!lock(&service.0.data).contexts.contains_key(&job.id));
+        assert!(!service.0.data.lock().contexts.contains_key(&job.id));
         assert!(!done.output.unwrap().groups.is_empty());
     }
     assert!(old.upgrade().is_none());
@@ -3260,7 +3260,7 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
     let job = service.start(req).unwrap();
     assert!(completed(&service, &job.id).await.job.can_retry);
     let original_challenges = {
-        let data = lock(&service.0.data);
+        let data = service.0.data.lock();
         assert!(data.contexts[&job.id].bank.is_none());
         assert!(
             data.contexts[&job.id].lm.is_none(),
@@ -3268,7 +3268,7 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
         );
         data.contexts[&job.id].challenges.clone()
     };
-    assert!(lock(&service.0.lm).is_none());
+    assert!(service.0.lm.lock().is_none());
     assert!(
         initial_lm.upgrade().is_none(),
         "LM Detector resource must be dropped from RAM once job becomes idle"
@@ -3277,7 +3277,7 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
     // If `retry()` fails (e.g. bank version mismatch), neither `self.0.lm` nor `data.bank`
     // may remain pinned in idle RAM.
     {
-        let mut data = lock(&service.0.data);
+        let mut data = service.0.data.lock();
         data.saved
             .jobs
             .iter_mut()
@@ -3287,11 +3287,11 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
     }
     assert!(service.retry(&job.id).is_err());
     assert!(
-        lock(&service.0.lm).is_none() && lock(&service.0.data).bank.is_none(),
+        service.0.lm.lock().is_none() && service.0.data.lock().bank.is_none(),
         "failed retry must release temporarily loaded bank resources when idle"
     );
     {
-        let mut data = lock(&service.0.data);
+        let mut data = service.0.data.lock();
         data.saved
             .jobs
             .iter_mut()
@@ -3302,7 +3302,7 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
 
     service.retry(&job.id).unwrap();
     assert_eq!(
-        lock(&service.0.data)
+        service.0.data.lock()
             .contexts
             .get(&job.id)
             .map(|c| c.challenges.clone()),
@@ -3315,8 +3315,8 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
         job.resource_version
     );
     assert!(done.output.is_some());
-    assert!(!lock(&service.0.data).contexts.contains_key(&job.id));
-    assert!(lock(&service.0.lm).is_none());
+    assert!(!service.0.data.lock().contexts.contains_key(&job.id));
+    assert!(service.0.lm.lock().is_none());
 }
 
 #[test]
@@ -3325,7 +3325,7 @@ fn populates_disabled_detection_status_at_startup_and_when_providers_change_whil
     let first = add(&service, dir.path(), ClientId::Codex, 18080, "responses");
 
     // Before the first scheduler tick, state() already synthesizes "disabled" instead of empty status.
-    assert!(lock(&service.0.data).detection_status.is_empty());
+    assert!(service.0.data.lock().detection_status.is_empty());
     let initial = service.state(ClientId::Codex, &first).unwrap();
     assert_eq!(initial.detection_status.len(), 1);
     assert_eq!(initial.detection_status[0].status, "disabled");
@@ -3335,7 +3335,7 @@ fn populates_disabled_detection_status_at_startup_and_when_providers_change_whil
     assert!(service.sync_disabled_if_idle());
     assert!(events.try_recv().is_ok());
     assert_eq!(
-        lock(&service.0.data).detection_status[&scope_key(ClientId::Codex, &first)].status,
+        service.0.data.lock().detection_status[&scope_key(ClientId::Codex, &first)].status,
         "disabled"
     );
 
@@ -3348,7 +3348,7 @@ fn populates_disabled_detection_status_at_startup_and_when_providers_change_whil
     assert!(service.sync_disabled_if_idle());
     assert!(events.try_recv().is_ok());
     assert_eq!(
-        lock(&service.0.data).detection_status[&scope_key(ClientId::Claude, &second)].status,
+        service.0.data.lock().detection_status[&scope_key(ClientId::Claude, &second)].status,
         "disabled"
     );
 }
@@ -3375,7 +3375,7 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
         detection_revision: None,
     };
 
-    let mut data = lock(&service.0.data);
+    let mut data = service.0.data.lock();
     let mut next = data.saved.clone();
     for index in 0..200 {
         let job_id = format!("terminal-{index}");
@@ -3528,7 +3528,7 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
     // Noisy automatic detections on a second provider must not evict the first provider's
     // newest manual output or retry context.
     let second = add(&service, dir.path(), ClientId::Claude, 18082, "messages");
-    let mut data = lock(&service.0.data);
+    let mut data = service.0.data.lock();
     let mut next = data.saved.clone();
     let protected_manual_id = "provider-a-manual-retryable".to_owned();
     next.jobs.push(Job {
@@ -3947,7 +3947,7 @@ fn legacy_inline_modeltrace_bank_migrates_to_separate_file_keeping_schema_3_idle
     let id = add(&service, dir.path(), ClientId::Codex, 18095, "responses");
     assert!(dir.path().join(bank::CACHE_FILE).is_file());
     assert!(
-        lock(&service.0.data).saved.bank.data.is_none(),
+        service.0.data.lock().saved.bank.data.is_none(),
         "migrated SavedBank must not hold multi-MB JSON in data.saved"
     );
     let rewritten: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
@@ -3961,7 +3961,7 @@ fn legacy_inline_modeltrace_bank_migrates_to_separate_file_keeping_schema_3_idle
         state.banks["modelTrace"]["version"]["revision"],
         "abcd1234abcd1234abcd1234abcd1234abcd1234"
     );
-    assert!(lock(&service.0.data).bank.is_none());
+    assert!(service.0.data.lock().bank.is_none());
 
     // Subsequent unrelated saves keep `provider-tests.json` free of inline bank data.
     service.set_prompt("updated greeting".into()).unwrap();

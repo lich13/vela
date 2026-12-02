@@ -42,7 +42,7 @@ import {
   claudeGatewayDemo,
   gatewayDemo,
   grokGatewayDemo,
-} from "./gateway-preview";
+} from "./test-fixtures";
 
 type CommandArgs = {
   clientId?: ClientId;

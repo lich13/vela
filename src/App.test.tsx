@@ -29,7 +29,7 @@ vi.mock("./CodeMirrorSurface", () => ({
   ),
 }));
 import App from "./App";
-import { gatewayDemo, claudeGatewayDemo } from "./gateway-preview";
+import { gatewayDemo, claudeGatewayDemo } from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
 import { clients } from "./ClientSelection";
 let state: ViewState;
@@ -908,6 +908,41 @@ describe("window lifecycle and close draft guard", () => {
     );
     await waitFor(() =>
       expect(mocks.command).toHaveBeenCalledWith("close_main"),
+    );
+  });
+
+  it("confirms before closing Settings modal when non-theme settings are dirty", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+
+    await user.click(screen.getByRole("button", { name: /^设置/ }));
+    const settingsDialog = await screen.findByRole("dialog", { name: "设置" });
+    await user.click(within(settingsDialog).getByLabelText("系统提醒"));
+
+    await user.click(
+      within(settingsDialog).getByRole("button", { name: "关闭对话框" }),
+    );
+    const confirmDialog = await screen.findByRole("dialog", {
+      name: "确认操作",
+    });
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "取消" }),
+    );
+    expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
+
+    await user.click(
+      within(settingsDialog).getByRole("button", { name: "关闭对话框" }),
+    );
+    await user.click(
+      within(
+        await screen.findByRole("dialog", { name: "确认操作" }),
+      ).getByRole("button", { name: "放弃修改" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "设置" }),
+      ).not.toBeInTheDocument(),
     );
   });
 });

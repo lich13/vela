@@ -86,7 +86,7 @@ impl Service {
     }
     pub(super) fn check_cached_model(&self, target: &Target, model: &str) -> Result<()> {
         Self::cached_model(
-            &lock(&self.0.data),
+            &self.0.data.lock(),
             target.client_id,
             &target.provider_id,
             &target.base_url,
@@ -94,7 +94,7 @@ impl Service {
         )
     }
     pub(super) fn default_connection_model(&self, target: &Target) -> String {
-        lock(&self.0.data)
+        self.0.data.lock()
             .saved
             .models
             .get(&Self::models_key(
@@ -117,7 +117,7 @@ impl Service {
         let gateway = self.gateway(client_id);
         let endpoint = gateway.test_endpoint(provider, endpoint)?;
         let key = Self::models_key(client_id, provider, &endpoint);
-        let cached = lock(&self.0.data)
+        let cached = self.0.data.lock()
             .saved
             .models
             .get(&key)
@@ -327,7 +327,7 @@ impl Service {
                 let svc = self.clone();
                 let models_saved = models.clone();
                 tokio::task::spawn_blocking(move || {
-                    let mut data = lock(&svc.0.data);
+                    let mut data = svc.0.data.lock();
                     let mut next = data.saved.clone();
                     next.models.insert(key, models_saved);
                     svc.save(&mut data, next)
