@@ -2,6 +2,22 @@
 
 最新版本置顶。每个版本只记录功能变化、修复、兼容性和必要的已知限制；下载文件请以对应 GitHub Release 为准。
 
+## v0.53.0 · 2026-12-02
+
+- 菜单栏托盘右键额度升级：
+  - 剩余百分比统一精确到最多两位小数（去尾零，严格开区间 `(0, 100)` 钳制在 `[0.01%, 99.99%]`，杜绝有余报 `0%` 或已耗报 `100%`），百分比、进度条格数与橙／红告警档位由同一数值派生；Grok 额度计算改用受检十进制算术防溢出。
+  - 切换至其他实例（Linux `vela-server` 或远端 Mac）后，右键托盘同步查询当前选中实例的官方额度（新增脱敏共享 RPC `get_tray_quota`，对邮箱形式的默认 Antigravity 账号名在出站前遮蔽、Codex 逐账号渐进刷新不互拖），仅非本机实例在顶部展示 `实例 · <名称>` 标识行；实例切换或同 ID 修改 SSH 主机／备用主机／类型时立即失效旧缓存并绑定连接通道代次防止跨主机串台，各客户端独立记录远端错误不互相覆盖；有效握手确认远端缺少 `get_tray_quota` 时明确提示升级，断线重连先重算能力表，绝不静默回退本机。见 [docs/controls.md](docs/controls.md) 与 [docs/server.md](docs/server.md)。
+- 后端稳定性、安全边界与服务端资源占用深度优化：
+  - 网关 TCP `accept()` 瞬时错误退避保活并增加 1024 连接并发上限（许可绑定至下游套接字，涵盖已升级 WebSocket／隧道连接）；保留完整上游 `Retry-After` 等待语义并通过受检时间运算消除溢出崩溃（不可表示的超长截止时间转为不可用直至手动重置）；root 代管模式下 Antigravity 配置文件统一走受管安全读写（16 MiB 边界一致），凭据删除保留拒绝符号链接的 `openat`/`unlinkat` + 属主校验路径；Linux 进程会话检测改用原生 `/proc` 扫描并移除无界面 Linux 构建的 `sysinfo` 与生产路径 `async-stream`（消除重复 `syn v2`），测试迁移至 `yawc` 并移除 `tokio-tungstenite`。
+  - 消除代理热路径每 SSE chunk 重复哈希与线性扫描、`observe_home()` 误击穿缓存、2-worker 异步线程阻塞写盘（保持同文件串行提交锁）；为 root 模式下的 `auth_cache` 与 `antigravity_auth` 补齐含属主校验与 `(dev, ino)` 的元数据戳缓存及架构版本保护；`protocol.rs` 消除双份帧缓冲并以流式 `SseDataReader` 解析大错误帧，`replay.rs` 顶层键改写走 `RawValue` 快路径，`admission.rs` 按供应商定向唤醒，`wire_progress.rs` 复用定时器与原子时间戳；`diagnostic-errors.sqlite` 启用 WAL／分块流式压缩并修复旧附件迁移的分块校验清理，`usage.sqlite` 补齐 DeepSeek 回填版本标记、复合索引、共享 `CDict` 与有界 LRU 诊断缓存，统一 5 处 HTTP 客户端连接池并支持 `models_dev` 双有界 gzip 解压。
+- 前端与 macOS 原生体验、草稿安全及视觉精修：
+  - 补齐 6 处破坏性操作确认文案、接入设置／重命名／实例管理表单的脏草稿关闭拦截、修复后端错误横幅关闭失效、`Quota` 32 位 `setTimeout` 溢出、`UsageDetail` 空尝试与 `UsageCurves` 大数组栈溢出、WKWebView 输入法组合态 80ms `Escape` 宽限、速率表舍入阈值与 `logMoney` 定点格式化，以及定价源更新触发搜索刷新等多项竞态与状态边界。
+  - 修复不可见的 CodeMirror 当前行高亮（新增 `--active-line` 语义令牌）、`960×680` 默认窗口曲线侧栏恒折叠（容器查询阈值调整为 `680px`）、供应商计价映射抽屉输入／按钮样式与 7 处浅色模式硬编码泄漏；加入 `claude-settings` AST 单条缓存、拆分 `<UsageSpeedCard />` 与曲线静／动态层、延迟加载 CodeMirror 与视觉配置编辑器（`ConfigEditor` 打包体积减少约 54%，`Gateway` 减少约 11%）。
+  - macOS 原生快捷面板全部写动作携带源 `instanceId`/`clientId` 并绑定连接通道代次（同 ID 改主机立即清空快照与速率并拦截旧主机写入），修复限额浮层按键重绘整面板、`Codable` 缺省字段容错、`extern "C"` `catch_unwind` 及 `power_helper.m` 管道读取死锁风险。
+- 兼容性：数据存储格式向后兼容（`usage.sqlite` 保持 v15）；连接早于 v0.53.0 的远端 `vela-server` 或远端 Mac 时，右键托盘额度提示升级对方，其余功能正常兼容。
+- 已知限制：
+  - 切换 Linux 服务器／另一台 Mac 后的托盘右键额度观感、两位数百分比列对齐、同 ID 改主机及断线重连场景，以及深浅色主窗口与 macOS 原生快捷面板的实机交互与线上 `vela-server` 长期资源占用待真机验收。
+
 ## v0.52.0 · 2026-12-01
 
 - 新增 Claude Code 提示缓存 TTL 可视化配置与后端校验：在“配置 → Claude Code → 模型”分组新增“提示缓存”小节，支持配置顶层 `promptCacheTtl`（主对话缓存有效期）与 `subagentPromptCacheTtl`（子代理缓存有效期），可选 `5m`／`1h` 或默认自动；仅写顶层字段、不写 `env` 以保留命令行环境变量临时覆盖能力，对本版未识别的字符串值原样保留并标示；Rust 后端校验纳入两项顶层字符串类型检查，保存变更后提示重新打开 Claude Code。见 [docs/clients.md](docs/clients.md)。
