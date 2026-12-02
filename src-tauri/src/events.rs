@@ -864,9 +864,9 @@ fn antigravity_files(home: &Path, cutoff: u64) -> (Vec<SourceFile>, [Vec<SourceF
     }
     let mut logs = [Vec::new(), Vec::new(), Vec::new()];
     let roots = [
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", test))]
         Some(home.join("Library/Logs/Antigravity")),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", test)))]
         None,
         Some(home.join(".gemini/antigravity/logs")),
         Some(home.join(".gemini/antigravity-cli/log")),
