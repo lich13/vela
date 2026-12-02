@@ -165,23 +165,36 @@ fn builtin_metadata() -> Value {
         "error": null,
     })
 }
-fn load_or_fallback<T>(directory: &Path, parse: impl Fn(&[u8], bool) -> Result<T>) -> Result<T> {
+/// Whether the bundle built into this binary was built after a cached one.
+fn superseded(built_at: &Value) -> bool {
+    let parse = |value: &Value| chrono::DateTime::parse_from_rfc3339(compat::string(value)).ok();
+    let manifest: Value = serde_json::from_str(MANIFEST).expect("bundled lm-detector manifest");
+    parse(&manifest["built_at"])
+        .zip(parse(built_at))
+        .is_some_and(|(bundled, cached)| bundled > cached)
+}
+fn load_or_fallback(directory: &Path, need_tokenizer: bool) -> Result<Resource> {
     let cache = directory.join(CACHE);
     if let Ok(Some(raw)) = storage::read_bounded(&cache, LIMIT) {
-        if let Ok(value) = parse(&raw, true) {
-            return Ok(value);
+        if let Ok(resource) = load_with(&raw, true, need_tokenizer) {
+            if !superseded(&resource.metadata["version"]["built_at"]) {
+                return Ok(resource);
+            }
         }
-        // A damaged download, or one scored by an older algorithm, can only be
-        // fetched again: keeping it would be read and refused at every start.
+        // A damaged download, one scored by an older algorithm, or one built
+        // before the bundled data can only be fetched again: keeping it would
+        // be read and refused (or hide newer bundled models) at every start.
         let _ = std::fs::remove_file(&cache);
     }
-    parse(BUNDLE, false)
+    load_with(BUNDLE, false, need_tokenizer)
 }
 pub fn initial_status(directory: &Path) -> Value {
     let cache = directory.join(CACHE);
     if let Ok(Some(raw)) = storage::read_bounded(&cache, LIMIT) {
         if let Ok(value) = unpack_metadata(&raw, true) {
-            return value;
+            if !superseded(&value["version"]["built_at"]) {
+                return value;
+            }
         }
         let _ = std::fs::remove_file(&cache);
     }
@@ -281,17 +294,32 @@ impl Service {
             }
         }
         let dir = self.0.path.parent().unwrap();
-        let resource = Arc::new(load_or_fallback(dir, |raw, updated| {
-            load_with(raw, updated, need_tokenizer)
-        })?);
+        let resource = Arc::new(load_or_fallback(dir, need_tokenizer)?);
         *cached = Some(resource.clone());
+        // Lock order: self.0.lm -> self.0.data; callers never hold data when locking lm.
+        let status_changed = {
+            let mut data = self.0.data.lock();
+            let changed = data
+                .lm_status
+                .as_ref()
+                .is_some_and(|prev| prev != &resource.metadata);
+            data.lm_status = Some(resource.metadata.clone());
+            changed
+        };
+        drop(cached);
+        if status_changed {
+            self.changed();
+        }
         Ok(resource)
     }
-    fn install_lm_bundle(&self, raw: Vec<u8>) -> Result<Arc<Resource>> {
+    fn install_lm_bundle(&self, raw: Vec<u8>) -> Result<Option<Arc<Resource>>> {
         let resource = Arc::new(load_with(&raw, true, true)?);
+        if superseded(&resource.metadata["version"]["built_at"]) {
+            return Ok(None);
+        }
         let cache = self.0.path.parent().unwrap().join(CACHE);
         storage::atomic_write_bounded(&cache, &raw, None, LIMIT)?;
-        Ok(resource)
+        Ok(Some(resource))
     }
     pub async fn update_lm_bank(&self) -> Result<Value> {
         self.update_lm_bank_from(
@@ -312,10 +340,17 @@ impl Service {
         self.changed();
         let result = async {
             let service = self.clone();
-            let has_cache = self.0.path.parent().unwrap().join(CACHE).exists();
-            let current = tokio::task::spawn_blocking(move || service.lm_resource_for(false).ok())
-                .await
-                .map_err(|_| failure("指纹资源加载失败"))?;
+            let (current, has_cache) = tokio::task::spawn_blocking(move || {
+                // Validate the full bundle (including tokenizer) so a broken tokenizer
+                // cache is evicted instead of short-circuiting as "up-to-date".
+                let current = service.lm_resource_for(true).ok();
+                // Check after load_or_fallback so an evicted incompatible, corrupt, or
+                // superseded cache does not force re-downloading the bundled revision.
+                let has_cache = service.0.path.parent().unwrap().join(CACHE).exists();
+                (current, has_cache)
+            })
+            .await
+            .map_err(|_| failure("指纹资源加载失败"))?;
             let revision = current
                 .as_ref()
                 .filter(|resource| resource.metadata["source"] == "cache" || !has_cache)
@@ -326,27 +361,28 @@ impl Service {
                 raw_source,
             )
             .await?;
-            match raw {
+            let installed = match raw {
                 Some(raw) => {
                     let service = self.clone();
                     tokio::task::spawn_blocking(move || service.install_lm_bundle(raw))
                         .await
-                        .map_err(|_| failure("指纹资源加载失败"))
-                        .and_then(|r| r)
-                        .map(|resource| (resource, true))
+                        .map_err(|_| failure("指纹资源加载失败"))??
                 }
+                None => None,
+            };
+            match installed {
+                Some(resource) => Ok((resource, true)),
                 None => current
                     .map(|resource| (resource, false))
                     .ok_or_else(|| failure("指纹资源不可用，请重试更新")),
             }
         }
         .await;
-        // Keep lock ordering consistent with lm_resource; running jobs retain their Arc.
-        if let Ok((resource, _)) = &result {
-            *self.0.lm.lock() = Some(resource.clone());
-        }
         let commit_svc = self.clone();
         let result = tokio::task::spawn_blocking(move || {
+            // Lock order: self.0.lm -> self.0.data (same as lm_resource_for);
+            // running jobs retain their own Arc<Resource>.
+            let mut lm = commit_svc.0.lm.lock();
             let mut data = commit_svc.0.data.lock();
             data.lm_updating = false;
             let mut next = data.saved.clone();
@@ -354,6 +390,7 @@ impl Service {
             match result {
                 Ok((resource, updated)) => {
                     data.lm_status = Some(resource.metadata.clone());
+                    *lm = Some(resource);
                     next.lm_bank.error = None;
                     next.lm_bank.result =
                         Some(if updated { "updated" } else { "up-to-date" }.into());
@@ -362,6 +399,7 @@ impl Service {
                     }
                 }
                 Err(error) => {
+                    data.lm_status = None;
                     next.lm_bank.result = Some("failed".into());
                     next.lm_bank.error = Some(error.message);
                 }
@@ -374,10 +412,8 @@ impl Service {
                     Err(error)
                 }
             };
-            let release_lm = !data.has_active_fingerprint(Some(Engine::LmDetector));
-            drop(data);
-            if release_lm {
-                *commit_svc.0.lm.lock() = None;
+            if !data.has_active_fingerprint(Some(Engine::LmDetector)) {
+                *lm = None;
             }
             out
         })
@@ -510,7 +546,10 @@ async fn download(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{fixture, response, server};
+    use super::super::tests::{
+        add, completed, enable_detection, fingerprint_request, fixture, lm_sample,
+        protocol_response, response, server, ua,
+    };
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -742,6 +781,8 @@ mod tests {
 
     #[test]
     fn streamed_metadata_matches_loader_and_rejects_incomplete_or_oversize_bundles() {
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        assert_eq!(manifest["sha256"], crate::storage::digest(BUNDLE));
         let bundle = unpack(BUNDLE).unwrap();
         assert_eq!(builtin_metadata(), metadata(&bundle, false));
         for updated in [false, true] {
@@ -774,7 +815,12 @@ mod tests {
         let fixture: Value =
             serde_json::from_str(include_str!("fixtures/lm-analyze.json")).unwrap();
         assert_eq!(resource.version()["built_at"], fixture["data"]["built_at"]);
-        for case in fixture["cases"].as_array().unwrap() {
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(
+            cases.iter().any(|c| c["name"] == "strict-overlong"),
+            "missing strict-overlong conformance case"
+        );
+        for case in cases {
             let outputs: Vec<lmfpd::Output> =
                 serde_json::from_value(case["outputs"].clone()).unwrap();
             let actual = serde_json::to_value(
@@ -788,25 +834,35 @@ mod tests {
             for key in [
                 "decision",
                 "prediction",
+                "family_prediction",
                 "used_outputs",
                 "probability_status",
+                "diagnostics",
             ] {
                 assert_eq!(actual[key], expected[key], "{} / {key}", case["name"]);
             }
-            match (
-                actual["probability"].as_f64(),
-                expected["probability"].as_f64(),
-            ) {
-                (Some(a), Some(b)) => assert!((a - b).abs() < 1e-9),
-                (None, None) => (),
-                _ => panic!("probability mismatch"),
+            for metric in ["probability", "ranking_score"] {
+                match (actual[metric].as_f64(), expected[metric].as_f64()) {
+                    (Some(a), Some(b)) => {
+                        assert!(
+                            (a - b).abs() < 1e-9,
+                            "{} / {metric}: {a} vs {b}",
+                            case["name"]
+                        )
+                    }
+                    (None, None) => (),
+                    _ => panic!("{} / {metric} mismatch", case["name"]),
+                }
             }
-            for (a, b) in actual["results"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .zip(expected["results"].as_array().unwrap())
-            {
+            let actual_results = actual["results"].as_array().unwrap();
+            let expected_results = expected["results"].as_array().unwrap();
+            assert_eq!(
+                actual_results.len(),
+                expected_results.len(),
+                "{} / results len",
+                case["name"]
+            );
+            for (a, b) in actual_results.iter().zip(expected_results) {
                 assert_eq!(a["model"], b["model"]);
                 assert!(
                     (a["score"].as_f64().unwrap() - b["score"].as_f64().unwrap()).abs() < 1e-9,
@@ -817,7 +873,190 @@ mod tests {
                     b["score"]
                 );
             }
+            if case["name"] == "strict-overlong" {
+                let relaxed = resource.detector.analyze(&outputs, false).unwrap();
+                assert_eq!(relaxed.prediction, expected["prediction"].as_str().unwrap());
+                assert!(
+                    (relaxed.ranking_score.unwrap() - expected["ranking_score"].as_f64().unwrap())
+                        .abs()
+                        < 1e-9
+                );
+                assert!(actual["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .zip(&outputs)
+                    .all(|(d, o)| d["parsed_numbers"].as_u64().unwrap() > o.expected_count));
+                assert!(relaxed
+                    .diagnostics
+                    .iter()
+                    .zip(&outputs)
+                    .all(|(d, o)| d.parsed_numbers as u64 == o.expected_count));
+            }
         }
+    }
+    #[test]
+    fn bundled_bank_lists_new_models_and_evicts_previous_algorithm_cache() {
+        let resource = load(BUNDLE, false).unwrap();
+        assert_eq!(resource.detector.models().len(), 80);
+        for id in [
+            "gemini-4-neon",
+            "hy4",
+            "hy4-flash",
+            "glm-5.4",
+            "swe-2.1",
+            "qwen4-max",
+            "step-5",
+            "ergo-1.0",
+        ] {
+            assert!(
+                downgrade::lm_contains(&resource.detector, id),
+                "missing bundled model {id}"
+            );
+        }
+        let merged: Vec<_> = resource
+            .detector
+            .models()
+            .iter()
+            .filter(|m| m.display_name.contains('/'))
+            .map(|m| (m.id.as_str(), m.display_name.as_str()))
+            .collect();
+        assert_eq!(merged, vec![("gpt-6-astra", "gpt-6-astra/6.1-sol")]);
+
+        for changed in [
+            "sdk/rust/src/analysis.rs",
+            "sdk/rust/src/features.rs",
+            "shared/tokenizer-usage.ts",
+        ] {
+            let (dir, service) = fixture();
+            let mut old = unpack(BUNDLE).unwrap();
+            old.revision = "33fb43f26670be0ed7817ab13e5c4c4731ccb76a".into();
+            old.algorithm[changed] = "02d6c14f9529a747c2e8d40a724873168a75a2f5".into();
+            std::fs::write(dir.path().join(CACHE), pack(&old)).unwrap();
+            let status = initial_status(dir.path());
+            assert_eq!(status["source"], "builtin");
+            assert_eq!(
+                status["version"]["revision"],
+                "59ce13d1d206f29d980a9c2f8e494d7dee36402a"
+            );
+            assert!(!dir.path().join(CACHE).exists());
+            std::fs::write(dir.path().join(CACHE), pack(&old)).unwrap();
+            let loaded = service.lm_resource().unwrap();
+            assert_eq!(loaded.metadata["source"], "builtin");
+            assert!(!dir.path().join(CACHE).exists());
+        }
+    }
+    #[tokio::test]
+    async fn update_after_cold_incompatible_cache_eviction_skips_redundant_download() {
+        let mut old = unpack(BUNDLE).unwrap();
+        let pinned_revision = old.revision.clone();
+        old.revision = "33fb43f26670be0ed7817ab13e5c4c4731ccb76a".into();
+        old.algorithm["sdk/rust/src/analysis.rs"] =
+            "02d6c14f9529a747c2e8d40a724873168a75a2f5".into();
+        let stale_bytes = pack(&old);
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let hits = requests.clone();
+        let rev = pinned_revision.clone();
+        let port = server(move |request| {
+            let path = request.uri().path().to_owned();
+            hits.lock().push(request.uri().to_string());
+            let rev = rev.clone();
+            async move {
+                if path == "/commits/main" {
+                    response(200, "application/json", json!({"sha": rev}).to_string())
+                } else {
+                    response(500, "text/plain", "unexpected redundant download")
+                }
+            }
+        })
+        .await;
+        let source = format!("http://127.0.0.1:{port}");
+        let (dir, service) = fixture();
+        // Cold start directly into update_lm_bank_from with an incompatible cache on disk
+        // (no prior initial_status or lm_resource call).
+        std::fs::write(dir.path().join(CACHE), &stale_bytes).unwrap();
+        let cold = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        let updated = cold.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(updated["result"], "up-to-date");
+        assert_eq!(updated["source"], "builtin");
+        assert_eq!(updated["version"]["revision"], pinned_revision);
+        assert!(updated["error"].is_null());
+        assert_eq!(*requests.lock(), vec!["/commits/main"]);
+        assert!(!dir.path().join(CACHE).exists());
+
+        // Also confirm a cache with valid metadata but unreadable detector bytes
+        // updates lm_status back to builtin even when the remote check fails.
+        let mut bad_detector = unpack(BUNDLE).unwrap();
+        bad_detector.revision = "64d4227000000000000000000000000000000000".into();
+        bad_detector.detector = "not-valid-base64!!!".into();
+        std::fs::write(dir.path().join(CACHE), pack(&bad_detector)).unwrap();
+        let bad_port = server(|_| async { response(503, "text/plain", "offline") }).await;
+        let bad_source = format!("http://127.0.0.1:{bad_port}");
+        let stale_ui = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut stale_ui.0.data.lock())["source"], "cache");
+        let failed = stale_ui
+            .update_lm_bank_from(&bad_source, &bad_source)
+            .await
+            .unwrap();
+        assert_eq!(failed["result"], "failed");
+        assert_eq!(failed["source"], "builtin");
+        assert_eq!(failed["version"]["revision"], pinned_revision);
+        assert!(!dir.path().join(CACHE).exists());
+    }
+    fn retime_bundle(built_at: &str, revision: &str) -> Vec<u8> {
+        let mut bundle = unpack(BUNDLE).unwrap();
+        bundle.revision = revision.into();
+        bundle.bank["built_at"] = built_at.into();
+        let raw_detector = STANDARD.decode(&bundle.detector).unwrap();
+        let header_len = u32::from_le_bytes(raw_detector[..4].try_into().unwrap()) as usize;
+        let mut header: Value = serde_json::from_slice(&raw_detector[4..4 + header_len]).unwrap();
+        header["bank_built_at"] = built_at.into();
+        let planes_start = (4 + header_len).div_ceil(4) * 4;
+        let new_header = serde_json::to_vec(&header).unwrap();
+        let mut rebuilt = Vec::new();
+        rebuilt.extend_from_slice(&(new_header.len() as u32).to_le_bytes());
+        rebuilt.extend_from_slice(&new_header);
+        while rebuilt.len() % 4 != 0 {
+            rebuilt.push(0);
+        }
+        rebuilt.extend_from_slice(&raw_detector[planes_start..]);
+        bundle.detector = STANDARD.encode(&rebuilt);
+        pack(&bundle)
+    }
+    #[test]
+    fn bundled_bank_replaces_older_compatible_cache_and_keeps_newer_cache() {
+        let older_rev = "64d4227000000000000000000000000000000000";
+        let older = retime_bundle("2026-11-30T20:33:39.651864+00:00", older_rev);
+        // Confirm the synthetic older cache is structurally and algorithmically valid on its own.
+        assert_eq!(load(&older, true).unwrap().version()["revision"], older_rev);
+
+        let (dir, service) = fixture();
+        std::fs::write(dir.path().join(CACHE), &older).unwrap();
+        let status = initial_status(dir.path());
+        assert_eq!(status["source"], "builtin");
+        assert_eq!(
+            status["version"]["revision"],
+            "59ce13d1d206f29d980a9c2f8e494d7dee36402a"
+        );
+        assert!(!dir.path().join(CACHE).exists());
+
+        std::fs::write(dir.path().join(CACHE), &older).unwrap();
+        let loaded = service.lm_resource().unwrap();
+        assert_eq!(loaded.metadata["source"], "builtin");
+        assert!(!dir.path().join(CACHE).exists());
+
+        let newer_rev = "7777777000000000000000000000000000000000";
+        let newer = retime_bundle("2099-01-01T00:00:00Z", newer_rev);
+        let (dir, service) = fixture();
+        std::fs::write(dir.path().join(CACHE), &newer).unwrap();
+        let status = initial_status(dir.path());
+        assert_eq!(status["source"], "cache");
+        assert_eq!(status["version"]["revision"], newer_rev);
+        assert!(dir.path().join(CACHE).exists());
+        let loaded = service.lm_resource().unwrap();
+        assert_eq!(loaded.metadata["source"], "cache");
+        assert_eq!(loaded.version()["revision"], newer_rev);
     }
     fn pack(bundle: &Bundle) -> Vec<u8> {
         let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
@@ -846,7 +1085,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), original);
         assert_eq!(
             current.version()["revision"],
-            "33fb43f26670be0ed7817ab13e5c4c4731ccb76a"
+            "59ce13d1d206f29d980a9c2f8e494d7dee36402a"
         );
     }
     #[test]
@@ -867,5 +1106,692 @@ mod tests {
         assert!(status["error"].is_null());
         legacy.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into();
         assert!(load(&pack(&legacy), true).is_err());
+    }
+    async fn mock_upstream(bundle: Bundle) -> (String, Arc<Mutex<Vec<String>>>) {
+        let files = HashMap::from([
+            (
+                "data/unified_bank.json".to_owned(),
+                serde_json::to_vec(&bundle.bank).unwrap(),
+            ),
+            (
+                "data/shared_detector.bin".to_owned(),
+                STANDARD.decode(&bundle.detector).unwrap(),
+            ),
+            (
+                "data/tokenizer_bank.json".to_owned(),
+                serde_json::to_vec(&bundle.tokenizer).unwrap(),
+            ),
+        ]);
+        let branch = |path: &str, sha: char| json!({"path": path, "sha": sha.to_string().repeat(40), "type": "tree"});
+        let algorithms = |prefix: &str| {
+            bundle
+                .algorithm
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter_map(|(path, sha)| {
+                    path.strip_prefix(prefix)
+                        .map(|path| json!({"path": path, "sha": sha, "type": "blob"}))
+                })
+                .collect::<Vec<_>>()
+        };
+        let trees = HashMap::from([
+            (
+                "root".into(),
+                json!({"tree": [branch("data", 'd'), branch("sdk", 'e'), branch("shared", 'c')]}),
+            ),
+            (
+                "d".repeat(40),
+                json!({
+                    "tree": files
+                        .iter()
+                        .map(|(path, bytes)| json!({
+                            "path": path.strip_prefix("data/").unwrap(),
+                            "sha": bank::git_blob_digest(bytes),
+                            "type": "blob",
+                        }))
+                        .collect::<Vec<_>>()
+                }),
+            ),
+            ("e".repeat(40), json!({"tree": [branch("rust", 'f')]})),
+            ("f".repeat(40), json!({"tree": [branch("src", 'a')]})),
+            ("a".repeat(40), json!({"tree": algorithms("sdk/rust/src/")})),
+            ("c".repeat(40), json!({"tree": algorithms("shared/")})),
+        ]);
+        let revision = bundle.revision;
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let hits = requests.clone();
+        let port = server(move |request| {
+            let path = request.uri().path().to_owned();
+            hits.lock().push(request.uri().to_string());
+            let reply = if path == "/commits/main" {
+                response(
+                    200,
+                    "application/json",
+                    json!({"sha": revision}).to_string(),
+                )
+            } else if let Some(sha) = path.strip_prefix("/git/trees/") {
+                let tree = trees.get(sha).unwrap_or(&trees["root"]);
+                response(200, "application/json", tree.to_string())
+            } else if let Some((_, name)) = path.split_once("/data/") {
+                response(
+                    200,
+                    "application/octet-stream",
+                    files[&format!("data/{name}")].clone(),
+                )
+            } else {
+                response(404, "text/plain", "unknown fixture path")
+            };
+            async move { reply }
+        })
+        .await;
+        (format!("http://127.0.0.1:{port}"), requests)
+    }
+    #[tokio::test]
+    async fn corrupt_cache_fallback_refreshes_cached_status_and_relaxed_scheduler_catalog() {
+        let bundled = unpack(BUNDLE).unwrap();
+        let pinned_revision = bundled.revision.clone();
+        let corrupt_rev = "64d4227000000000000000000000000000000000";
+        let mut corrupt = unpack(BUNDLE).unwrap();
+        corrupt.revision = corrupt_rev.into();
+        // Metadata is valid for initial_status, but omits glm-5.4 and has an unreadable detector.
+        let subset: Vec<_> = corrupt.bank["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["id"] == "claude-haiku-4.5")
+            .cloned()
+            .collect();
+        assert_eq!(subset.len(), 1);
+        corrupt.bank["models"] = json!(subset);
+        corrupt.detector = "not-valid-base64!!!".into();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        let port = server(move |_| {
+            let count = count.clone();
+            async move {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                // First request passes (start), second fails retryably, third passes (retry).
+                let text = if n == 1 {
+                    "1, 2, 3".into()
+                } else {
+                    lm_sample(0)
+                };
+                protocol_response("responses", &text, json!({}))
+            }
+        })
+        .await;
+        let (dir, service) = fixture();
+        std::fs::write(dir.path().join(CACHE), pack(&corrupt)).unwrap();
+        let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
+        ua(&service, ClientId::Codex);
+        service
+            .set_platform(
+                ClientId::Codex,
+                PlatformSettings {
+                    engine: Engine::LmDetector,
+                    verdict_mode: VerdictMode::Relaxed,
+                    degraded_model_id: "glm-5.4".into(),
+                    ..PlatformSettings::for_client(ClientId::Codex)
+                },
+            )
+            .unwrap();
+        enable_detection(&service, dir.path(), &id, "fixed", 5);
+
+        // Query status and tick relaxed-mode scheduler before any detection loads the full bundle.
+        let before = service.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(before.banks["lmDetector"]["source"], "cache");
+        assert_eq!(
+            before.banks["lmDetector"]["version"]["revision"],
+            corrupt_rev
+        );
+        assert!(!downgrade::bank_contains(
+            &before.banks["lmDetector"],
+            "glm-5.4"
+        ));
+        service.tick(service.now(), false).unwrap();
+        let stale_sched = service.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(stale_sched.detection_status[0].status, "modelsUnavailable");
+
+        // Trigger normal detection: lm_resource_for evicts the corrupt cache, falls back to
+        // built-in, and refreshes data.lm_status immediately.
+        let job = service
+            .start(fingerprint_request(&service, &id, 1))
+            .unwrap();
+        let during = service.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(during.banks["lmDetector"]["source"], "builtin");
+        assert_eq!(
+            during.banks["lmDetector"]["version"]["revision"],
+            pinned_revision
+        );
+        assert!(downgrade::bank_contains(
+            &during.banks["lmDetector"],
+            "glm-5.4"
+        ));
+        assert!(!dir.path().join(CACHE).exists());
+
+        let done = completed(&service, &job.id).await;
+        assert_eq!(done.job.status, "completed");
+        service.tick(service.now() + 1_000, false).unwrap();
+        let refreshed = service.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(refreshed.detection_status[0].status, "waiting");
+
+        // Retry path: start a job that finishes retryably (releasing self.0.lm), plant a
+        // corrupt cache on disk, query status first so data.lm_status caches it, then retry.
+        let retry_job = service
+            .start(fingerprint_request(&service, &id, 1))
+            .unwrap();
+        assert!(completed(&service, &retry_job.id).await.job.can_retry);
+        assert!(service.0.lm.lock().is_none());
+        std::fs::write(dir.path().join(CACHE), pack(&corrupt)).unwrap();
+        service.0.data.lock().lm_status = None;
+        let before_retry = service.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(before_retry.banks["lmDetector"]["source"], "cache");
+        assert_eq!(
+            before_retry.banks["lmDetector"]["version"]["revision"],
+            corrupt_rev
+        );
+        service.retry(&retry_job.id).unwrap();
+        let after_retry_start = service.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(after_retry_start.banks["lmDetector"]["source"], "builtin");
+        assert_eq!(
+            after_retry_start.banks["lmDetector"]["version"]["revision"],
+            pinned_revision
+        );
+        assert!(downgrade::bank_contains(
+            &after_retry_start.banks["lmDetector"],
+            "glm-5.4"
+        ));
+        assert!(!dir.path().join(CACHE).exists());
+        assert_eq!(
+            completed(&service, &retry_job.id).await.job.status,
+            "completed"
+        );
+
+        // Bad-tokenizer cache: query status first, automatic load keeps cache, manual load
+        // evicts it, refreshes data.lm_status, and notifies subscribers.
+        let mut bad_tok = unpack(BUNDLE).unwrap();
+        let bad_tok_rev = "8888888000000000000000000000000000000000";
+        bad_tok.revision = bad_tok_rev.into();
+        bad_tok.tokenizer["classes"][0]["counts"] = json!([]);
+        std::fs::write(dir.path().join(CACHE), pack(&bad_tok)).unwrap();
+        let reloaded = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut reloaded.0.data.lock())["source"], "cache");
+        assert_eq!(
+            status(&mut reloaded.0.data.lock())["version"]["revision"],
+            bad_tok_rev
+        );
+        let mut events = reloaded.subscribe();
+        assert_eq!(
+            reloaded.lm_resource_for(false).unwrap().metadata["source"],
+            "cache"
+        );
+        assert!(events.try_recv().is_err());
+        let fallback = reloaded.lm_resource_for(true).unwrap();
+        assert_eq!(fallback.metadata["source"], "builtin");
+        assert!(events.try_recv().is_ok());
+        assert_eq!(status(&mut reloaded.0.data.lock())["source"], "builtin");
+        assert_eq!(
+            status(&mut reloaded.0.data.lock())["version"]["revision"],
+            pinned_revision
+        );
+        assert!(!dir.path().join(CACHE).exists());
+
+        // Automatic scheduled detection (lm_resource_for(false)) with a corrupt-detector cache
+        // must also evict it, refresh data.lm_status, and notify subscribers.
+        std::fs::write(dir.path().join(CACHE), pack(&corrupt)).unwrap();
+        let auto_svc = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        auto_svc
+            .set_platform(
+                ClientId::Codex,
+                PlatformSettings {
+                    engine: Engine::LmDetector,
+                    verdict_mode: VerdictMode::Strict,
+                    ..PlatformSettings::for_client(ClientId::Codex)
+                },
+            )
+            .unwrap();
+        let before_auto = auto_svc.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(before_auto.banks["lmDetector"]["source"], "cache");
+        assert_eq!(
+            before_auto.banks["lmDetector"]["version"]["revision"],
+            corrupt_rev
+        );
+        let mut auto_events = auto_svc.subscribe();
+        auto_svc.tick(auto_svc.now(), false).unwrap();
+        // Advance past the 5-minute fixed interval so tick launches an automatic job.
+        auto_svc.tick(auto_svc.now() + 6 * 60_000, false).unwrap();
+        assert!(auto_events.try_recv().is_ok());
+        let after_auto = auto_svc.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(after_auto.banks["lmDetector"]["source"], "builtin");
+        assert_eq!(
+            after_auto.banks["lmDetector"]["version"]["revision"],
+            pinned_revision
+        );
+        assert!(downgrade::bank_contains(
+            &after_auto.banks["lmDetector"],
+            "glm-5.4"
+        ));
+        assert!(!dir.path().join(CACHE).exists());
+        let auto_job_id = after_auto.jobs[0].id.clone();
+        assert_eq!(
+            completed(&auto_svc, &auto_job_id).await.job.status,
+            "completed"
+        );
+
+        // Even when start() fails after lm_resource_for evicts a corrupt cache (e.g. target model
+        // is still absent from built-in), data.lm_status is refreshed, subscribers are notified,
+        // and self.0.lm is released cleanly.
+        std::fs::write(dir.path().join(CACHE), pack(&corrupt)).unwrap();
+        let failing_start = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        failing_start
+            .set_platform(
+                ClientId::Codex,
+                PlatformSettings {
+                    engine: Engine::LmDetector,
+                    verdict_mode: VerdictMode::Relaxed,
+                    degraded_model_id: "not-in-any-bank".into(),
+                    ..PlatformSettings::for_client(ClientId::Codex)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            failing_start.state(ClientId::Codex, &id).unwrap().banks["lmDetector"]["source"],
+            "cache"
+        );
+        let mut fail_events = failing_start.subscribe();
+        assert!(failing_start
+            .start(fingerprint_request(&failing_start, &id, 1))
+            .is_err());
+        assert!(fail_events.try_recv().is_ok());
+        assert!(failing_start.0.lm.lock().is_none());
+        let after_fail = failing_start.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(after_fail.banks["lmDetector"]["source"], "builtin");
+        assert_eq!(
+            after_fail.banks["lmDetector"]["version"]["revision"],
+            pinned_revision
+        );
+        assert!(!dir.path().join(CACHE).exists());
+
+        // When update_lm_bank_from evicts a corrupt cache before waiting on the network,
+        // data.lm_status and relaxed-mode scheduling recover immediately while lm_updating stays true.
+        std::fs::write(dir.path().join(CACHE), pack(&corrupt)).unwrap();
+        let inflight = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        inflight
+            .set_platform(
+                ClientId::Codex,
+                PlatformSettings {
+                    engine: Engine::LmDetector,
+                    verdict_mode: VerdictMode::Relaxed,
+                    degraded_model_id: "glm-5.4".into(),
+                    ..PlatformSettings::for_client(ClientId::Codex)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            inflight.state(ClientId::Codex, &id).unwrap().banks["lmDetector"]["source"],
+            "cache"
+        );
+        inflight.tick(inflight.now(), false).unwrap();
+        assert_eq!(
+            inflight
+                .state(ClientId::Codex, &id)
+                .unwrap()
+                .detection_status[0]
+                .status,
+            "modelsUnavailable"
+        );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_srv = entered.clone();
+        let release_srv = release.clone();
+        let rev_srv = pinned_revision.clone();
+        let slow_port = server(move |_| {
+            let entered = entered_srv.clone();
+            let release = release_srv.clone();
+            let rev = rev_srv.clone();
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                response(200, "application/json", json!({"sha": rev}).to_string())
+            }
+        })
+        .await;
+        let slow_source = format!("http://127.0.0.1:{slow_port}");
+        let update_svc = inflight.clone();
+        let update_url = slow_source.clone();
+        let update_task = tokio::spawn(async move {
+            update_svc
+                .update_lm_bank_from(&update_url, &update_url)
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
+            .await
+            .unwrap();
+        let mid = inflight.state(ClientId::Codex, &id).unwrap();
+        assert_eq!(mid.banks["lmDetector"]["source"], "builtin");
+        assert_eq!(
+            mid.banks["lmDetector"]["version"]["revision"],
+            pinned_revision
+        );
+        assert_eq!(mid.banks["lmDetector"]["updating"], true);
+        assert!(mid.banks["lmDetector"]["error"].is_null());
+        assert!(mid.banks["lmDetector"]["result"].is_null());
+        assert!(downgrade::bank_contains(
+            &mid.banks["lmDetector"],
+            "glm-5.4"
+        ));
+        assert!(!dir.path().join(CACHE).exists());
+        inflight.tick(inflight.now() + 1_000, false).unwrap();
+        assert_eq!(
+            inflight
+                .state(ClientId::Codex, &id)
+                .unwrap()
+                .detection_status[0]
+                .status,
+            "waiting"
+        );
+        release.notify_one();
+        let done_update = update_task.await.unwrap().unwrap();
+        assert_eq!(done_update["result"], "up-to-date");
+        assert_eq!(done_update["source"], "builtin");
+        assert_eq!(done_update["updating"], false);
+        assert!(inflight.0.lm.lock().is_none());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_update_and_detection_preserve_lock_order_and_status() {
+        let newer_rev = "7777777000000000000000000000000000000000";
+        let newer = retime_bundle("2099-01-01T00:00:00Z", newer_rev);
+        let (source, _) = mock_upstream(unpack(&newer).unwrap()).await;
+        let port =
+            server(|_| async { protocol_response("responses", &lm_sample(0), json!({})) }).await;
+
+        for round in 0..4 {
+            let (dir, service) = fixture();
+            let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
+            ua(&service, ClientId::Codex);
+            service
+                .set_platform(
+                    ClientId::Codex,
+                    PlatformSettings {
+                        engine: Engine::LmDetector,
+                        ..PlatformSettings::for_client(ClientId::Codex)
+                    },
+                )
+                .unwrap();
+            let barrier = Arc::new(std::sync::Barrier::new(4));
+
+            let svc_loader = service.clone();
+            let b_loader = barrier.clone();
+            let loader = tokio::task::spawn_blocking(move || {
+                b_loader.wait();
+                for i in 0..8 {
+                    let res = svc_loader.lm_resource_for(i % 2 == 0).unwrap();
+                    assert!(matches!(
+                        res.metadata["source"].as_str(),
+                        Some("builtin" | "cache")
+                    ));
+                    svc_loader.cleanup_idle_resources();
+                }
+            });
+
+            let svc_reader = service.clone();
+            let b_reader = barrier.clone();
+            let reader_id = id.clone();
+            let reader = tokio::task::spawn_blocking(move || {
+                b_reader.wait();
+                for _ in 0..16 {
+                    let st = svc_reader.state(ClientId::Codex, &reader_id).unwrap();
+                    assert!(matches!(
+                        st.banks["lmDetector"]["source"].as_str(),
+                        Some("builtin" | "cache")
+                    ));
+                }
+            });
+
+            let svc_job = service.clone();
+            let b_job = barrier.clone();
+            let job_id_prov = id.clone();
+            let runner = tokio::spawn(async move {
+                tokio::task::spawn_blocking(move || b_job.wait())
+                    .await
+                    .unwrap();
+                let job = svc_job
+                    .start(fingerprint_request(&svc_job, &job_id_prov, 1))
+                    .unwrap();
+                assert_eq!(completed(&svc_job, &job.id).await.job.status, "completed");
+            });
+
+            let svc_upd = service.clone();
+            let url = source.clone();
+            let b_upd = barrier.clone();
+            let updater = tokio::spawn(async move {
+                tokio::task::spawn_blocking(move || b_upd.wait())
+                    .await
+                    .unwrap();
+                svc_upd.update_lm_bank_from(&url, &url).await.unwrap()
+            });
+
+            let (upd_res, _, _, _) = tokio::try_join!(updater, runner, loader, reader).unwrap();
+            assert_eq!(upd_res["result"], "updated", "round {round}");
+            assert_eq!(upd_res["source"], "cache", "round {round}");
+            assert_eq!(upd_res["version"]["revision"], newer_rev, "round {round}");
+            assert_eq!(upd_res["updating"], false, "round {round}");
+
+            let final_state = service.state(ClientId::Codex, &id).unwrap();
+            assert_eq!(final_state.banks["lmDetector"]["source"], "cache");
+            assert_eq!(
+                final_state.banks["lmDetector"]["version"]["revision"],
+                newer_rev
+            );
+            assert_eq!(final_state.banks["lmDetector"]["updating"], false);
+            assert!(
+                service.0.lm.lock().is_none(),
+                "round {round}: idle lm leaked"
+            );
+        }
+    }
+    #[tokio::test]
+    async fn update_evicts_corrupt_tokenizer_cache_for_builtin_and_remote_revisions() {
+        let bundled = unpack(BUNDLE).unwrap();
+        let pinned_revision = bundled.revision.clone();
+
+        // Case 1: corrupt-tokenizer cache matches built-in & remote revision -> evicted,
+        // falls back to built-in without re-downloading.
+        let (builtin_source, builtin_requests) = mock_upstream(unpack(BUNDLE).unwrap()).await;
+        let (dir, service) = fixture();
+        let mut bad_tok_builtin = unpack(BUNDLE).unwrap();
+        bad_tok_builtin.tokenizer["classes"][0]["counts"] = json!([]);
+        std::fs::write(dir.path().join(CACHE), pack(&bad_tok_builtin)).unwrap();
+        let cold = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut cold.0.data.lock())["source"], "cache");
+        // Even if a prior non-tokenizer load cached the resource in RAM, manual update validates tokenizer.
+        assert_eq!(
+            cold.lm_resource_for(false).unwrap().metadata["source"],
+            "cache"
+        );
+        let updated = cold
+            .update_lm_bank_from(&builtin_source, &builtin_source)
+            .await
+            .unwrap();
+        assert_eq!(updated["result"], "up-to-date");
+        assert_eq!(updated["source"], "builtin");
+        assert_eq!(updated["version"]["revision"], pinned_revision);
+        assert!(updated["error"].is_null());
+        assert_eq!(*builtin_requests.lock(), vec!["/commits/main"]);
+        assert!(!dir.path().join(CACHE).exists());
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), updated);
+        let loaded = restarted.lm_resource().unwrap();
+        assert_eq!(loaded.metadata["source"], "builtin");
+        assert!(loaded.tokenizer.is_some());
+
+        // Case 2: corrupt-tokenizer cache matches a newer remote revision != built-in ->
+        // evicted and re-downloaded to repair the cache instead of claiming "up-to-date".
+        let remote_rev = "1".repeat(40);
+        let mut remote_bundle = unpack(BUNDLE).unwrap();
+        remote_bundle.revision = remote_rev.clone();
+        let (remote_source, remote_requests) = mock_upstream(remote_bundle).await;
+        let mut bad_tok_remote = unpack(BUNDLE).unwrap();
+        bad_tok_remote.revision = remote_rev.clone();
+        bad_tok_remote.tokenizer["classes"][0]["counts"] = json!([]);
+        std::fs::write(dir.path().join(CACHE), pack(&bad_tok_remote)).unwrap();
+        let broken = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut broken.0.data.lock())["source"], "cache");
+        assert_eq!(
+            status(&mut broken.0.data.lock())["version"]["revision"],
+            remote_rev
+        );
+        assert_eq!(
+            broken.lm_resource_for(false).unwrap().metadata["source"],
+            "cache"
+        );
+        let repaired = broken
+            .update_lm_bank_from(&remote_source, &remote_source)
+            .await
+            .unwrap();
+        assert_eq!(repaired["result"], "updated");
+        assert_eq!(repaired["source"], "cache");
+        assert_eq!(repaired["version"]["revision"], remote_rev);
+        assert!(repaired["error"].is_null());
+        assert_eq!(
+            remote_requests
+                .lock()
+                .iter()
+                .filter(|path| path.contains("/data/"))
+                .count(),
+            3
+        );
+        assert!(dir.path().join(CACHE).exists());
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), repaired);
+        let loaded = restarted.lm_resource().unwrap();
+        assert_eq!(loaded.metadata["source"], "cache");
+        assert_eq!(loaded.version()["revision"], remote_rev);
+        assert!(loaded.tokenizer.is_some());
+    }
+    #[tokio::test]
+    async fn superseded_remote_bundle_is_not_installed_or_reported_as_updated() {
+        let pinned_revision = unpack(BUNDLE).unwrap().revision;
+        let older_rev = "64d4227000000000000000000000000000000000";
+        let older = retime_bundle("2026-11-30T20:33:39.651864+00:00", older_rev);
+        assert_eq!(load(&older, true).unwrap().version()["revision"], older_rev);
+
+        let (dir, service) = fixture();
+        // Direct install refuses to write a bundle older than the built-in manifest.
+        assert!(service.install_lm_bundle(older.clone()).unwrap().is_none());
+        assert!(!dir.path().join(CACHE).exists());
+
+        // Full update + post-install cold-load path starting from built-in.
+        let (older_source, requests) = mock_upstream(unpack(&older).unwrap()).await;
+        let res = service
+            .update_lm_bank_from(&older_source, &older_source)
+            .await
+            .unwrap();
+        assert_eq!(res["result"], "up-to-date");
+        assert_eq!(res["source"], "builtin");
+        assert_eq!(res["version"]["revision"], pinned_revision);
+        assert!(res["updatedAt"].is_null());
+        assert!(res["error"].is_null());
+        assert_eq!(
+            requests
+                .lock()
+                .iter()
+                .filter(|path| path.contains("/data/"))
+                .count(),
+            3
+        );
+        assert!(!dir.path().join(CACHE).exists());
+
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), res);
+        let cold_status = initial_status(dir.path());
+        assert_eq!(cold_status["source"], "builtin");
+        assert_eq!(cold_status["version"]["revision"], pinned_revision);
+        let loaded = restarted.lm_resource().unwrap();
+        assert_eq!(loaded.metadata["source"], "builtin");
+        assert_eq!(loaded.version()["revision"], pinned_revision);
+        assert!(!dir.path().join(CACHE).exists());
+
+        // An existing newer cache is preserved intact when upstream serves a superseded bundle.
+        let newer_rev = "7777777000000000000000000000000000000000";
+        let newer = retime_bundle("2099-01-01T00:00:00Z", newer_rev);
+        std::fs::write(dir.path().join(CACHE), &newer).unwrap();
+        assert!(service.install_lm_bundle(older.clone()).unwrap().is_none());
+        assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), newer);
+
+        let with_newer = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        let kept = with_newer
+            .update_lm_bank_from(&older_source, &older_source)
+            .await
+            .unwrap();
+        assert_eq!(kept["result"], "up-to-date");
+        assert_eq!(kept["source"], "cache");
+        assert_eq!(kept["version"]["revision"], newer_rev);
+        assert!(kept["error"].is_null());
+        assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), newer);
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), kept);
+        assert_eq!(
+            restarted.lm_resource().unwrap().version()["revision"],
+            newer_rev
+        );
+
+        // An older remote bundle that also has a corrupt tokenizer still fails validation
+        // rather than reporting "up-to-date".
+        let mut older_bad_tok = unpack(&older).unwrap();
+        older_bad_tok.tokenizer["classes"][0]["counts"] = json!([]);
+        assert!(service.install_lm_bundle(pack(&older_bad_tok)).is_err());
+        let (bad_older_source, _) = mock_upstream(older_bad_tok).await;
+        let (dir_bad, svc_bad) = fixture();
+        let failed = svc_bad
+            .update_lm_bank_from(&bad_older_source, &bad_older_source)
+            .await
+            .unwrap();
+        assert_eq!(failed["result"], "failed");
+        assert!(failed["error"].is_string());
+        assert!(!dir_bad.path().join(CACHE).exists());
+
+        // Corrupt cache on disk when upstream serves a superseded bundle: corrupt cache is
+        // evicted, superseded bundle is not installed, and status recovers to builtin.
+        let mut corrupt = unpack(BUNDLE).unwrap();
+        corrupt.revision = "64d4227000000000000000000000000000000001".into();
+        corrupt.detector = "not-valid-base64!!!".into();
+        std::fs::write(dir_bad.path().join(CACHE), pack(&corrupt)).unwrap();
+        let corrupt_svc = Service::new(dir_bad.path(), svc_bad.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut corrupt_svc.0.data.lock())["source"], "cache");
+        let recovered = corrupt_svc
+            .update_lm_bank_from(&older_source, &older_source)
+            .await
+            .unwrap();
+        assert_eq!(recovered["result"], "up-to-date");
+        assert_eq!(recovered["source"], "builtin");
+        assert_eq!(recovered["version"]["revision"], pinned_revision);
+        assert!(recovered["error"].is_null());
+        assert!(!dir_bad.path().join(CACHE).exists());
+        let cold = Service::new(dir_bad.path(), svc_bad.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut cold.0.data.lock())["source"], "builtin");
+        assert_eq!(cold.lm_resource().unwrap().metadata["source"], "builtin");
+
+        // Timezone-offset timestamps compare by UTC instant: 1ms before manifest is superseded,
+        // exact same instant is not superseded.
+        let tz_earlier = retime_bundle(
+            "2026-12-02T05:38:30.594+08:00",
+            "64d4227000000000000000000000000000000002",
+        );
+        let tz_equal = retime_bundle(
+            "2026-12-02T05:38:30.595+08:00",
+            "64d4227000000000000000000000000000000003",
+        );
+        let (dir_tz, svc_tz) = fixture();
+        assert!(svc_tz.install_lm_bundle(tz_earlier).unwrap().is_none());
+        assert!(!dir_tz.path().join(CACHE).exists());
+        assert!(svc_tz.install_lm_bundle(tz_equal).unwrap().is_some());
+        assert!(dir_tz.path().join(CACHE).exists());
+        assert_eq!(
+            initial_status(dir_tz.path())["version"]["revision"],
+            "64d4227000000000000000000000000000000003"
+        );
     }
 }

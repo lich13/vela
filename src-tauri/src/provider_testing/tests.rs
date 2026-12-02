@@ -120,7 +120,13 @@ pub(super) fn response(
         .body(Full::new(body.into()))
         .unwrap()
 }
-fn add(service: &Service, home: &Path, client: ClientId, port: u16, protocol: &str) -> String {
+pub(super) fn add(
+    service: &Service,
+    home: &Path,
+    client: ClientId,
+    port: u16,
+    protocol: &str,
+) -> String {
     let gateway = service.gateway(client);
     let args = json!({"op":match client { ClientId::Grok => "saveGrokProvider", ClientId::Dsh => "saveDshProvider", _ => "saveProvider" },
         "baseUrl":format!("http://127.0.0.1:{port}/deployment/v1"),"token":"fixture-test-token","name":"Fixture provider","protocol":protocol});
@@ -133,7 +139,7 @@ fn add(service: &Service, home: &Path, client: ClientId, port: u16, protocol: &s
         .unwrap();
     gateway.view().providers.last().unwrap().id.clone()
 }
-fn ua(service: &Service, client: ClientId) {
+pub(super) fn ua(service: &Service, client: ClientId) {
     if client == ClientId::Codex {
         identity(
             service.gateway(client),
@@ -170,7 +176,7 @@ fn request(service: &Service, client: ClientId, id: &str) -> Request {
         tokenizer: false,
     }
 }
-async fn completed(service: &Service, id: &str) -> Detail {
+pub(super) async fn completed(service: &Service, id: &str) -> Detail {
     let mut events = service.subscribe();
     tokio::time::timeout(Duration::from_secs(12), async {
         loop {
@@ -818,7 +824,7 @@ fn fingerprint_response(text: &str) -> Response<Full<Bytes>> {
         ),
     )
 }
-fn fingerprint_request(service: &Service, id: &str, concurrency: usize) -> Request {
+pub(super) fn fingerprint_request(service: &Service, id: &str, concurrency: usize) -> Request {
     let mut request = request(service, ClientId::Codex, id);
     request.kind = Kind::Fingerprint;
     request.model = "gpt-6-sol".into();
@@ -1807,7 +1813,7 @@ async fn ordinary_chat_rejects_empty_and_incomplete_responses() {
     }
 }
 
-fn enable_detection(service: &Service, home: &Path, id: &str, mode: &str, minimum: u32) {
+pub(super) fn enable_detection(service: &Service, home: &Path, id: &str, mode: &str, minimum: u32) {
     let gateway = service.gateway(ClientId::Codex);
     gateway
         .edit(
@@ -2390,14 +2396,14 @@ fn seed_client_catalog(service: &Service, client: ClientId, id: &str, model: &st
     );
     service.save(&mut data, next).unwrap();
 }
-fn lm_sample(index: usize) -> String {
+pub(super) fn lm_sample(index: usize) -> String {
     let fixture: Value = serde_json::from_str(include_str!("fixtures/lm-analyze.json")).unwrap();
     fixture["cases"][0]["outputs"][index]["text"]
         .as_str()
         .unwrap()
         .into()
 }
-fn protocol_response(protocol: &str, text: &str, usage: Value) -> Response<Full<Bytes>> {
+pub(super) fn protocol_response(protocol: &str, text: &str, usage: Value) -> Response<Full<Bytes>> {
     let value = match protocol {
         "messages" => {
             json!({"type":"message","model":"fixture-returned","content":[{"type":"thinking","thinking":"hidden fixture"},{"type":"text","text":text}],"stop_reason":"end_turn","usage":usage})
@@ -2476,7 +2482,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             assert!(!Arc::ptr_eq(&service.lm_resource().unwrap(), &resource));
             assert_eq!(
                 job.resource_version["revision"],
-                "33fb43f26670be0ed7817ab13e5c4c4731ccb76a"
+                "59ce13d1d206f29d980a9c2f8e494d7dee36402a"
             );
             service
                 .set_platform(

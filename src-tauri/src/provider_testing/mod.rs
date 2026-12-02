@@ -520,15 +520,14 @@ impl Service {
         Ok(())
     }
     fn cleanup_idle_resources(&self) {
-        let release_lm = {
-            let mut data = self.0.data.lock();
-            if !data.bank_updating && !data.has_active_fingerprint(Some(Engine::ModelTrace)) {
-                data.bank = None;
-            }
-            !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector))
-        };
-        if release_lm {
-            *self.0.lm.lock() = None;
+        // Lock order: self.0.lm -> self.0.data (same as lm_resource_for).
+        let mut lm = self.0.lm.lock();
+        let mut data = self.0.data.lock();
+        if !data.bank_updating && !data.has_active_fingerprint(Some(Engine::ModelTrace)) {
+            data.bank = None;
+        }
+        if !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector)) {
+            *lm = None;
         }
     }
     fn start_job(&self, request: Request, automatic: bool) -> Result<Job> {
@@ -610,15 +609,6 @@ impl Service {
                 }),
             };
             if !recognized {
-                if !data.bank_updating && !data.has_active_fingerprint(Some(Engine::ModelTrace)) {
-                    data.bank = None;
-                }
-                let release_lm =
-                    !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector));
-                drop(data);
-                if release_lm {
-                    *self.0.lm.lock() = None;
-                }
                 return Err(failure("当前检测库无法识别指定的降智模型"));
             }
         }
@@ -913,15 +903,8 @@ impl Service {
             ctx.bank = None;
             ctx.lm = None;
         }
-        if !data.bank_updating && !data.has_active_fingerprint(Some(Engine::ModelTrace)) {
-            data.bank = None;
-        }
-        let release_lm =
-            !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector));
         drop(data);
-        if release_lm {
-            *self.0.lm.lock() = None;
-        }
+        self.cleanup_idle_resources();
         self.changed();
     }
     pub fn cancel(&self, id: &str) -> Result<()> {

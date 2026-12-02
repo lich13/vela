@@ -1,4 +1,4 @@
 Ikaleio/lm-detector
-33fb43f26670be0ed7817ab13e5c4c4731ccb76a
+59ce13d1d206f29d980a9c2f8e494d7dee36402a
 Offline scoring/challenges subset: removed SDK transport and remote loading; added load_bytes.
 Scoring, challenge, codec and tokenizer algorithms checked by resources/lm-detector/manifest.json.
