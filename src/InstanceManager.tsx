@@ -371,6 +371,7 @@ export default function InstanceManager({ close }: { close: () => void }) {
           </button>
           <button
             type="button"
+            className="secondary"
             disabled={!!busy}
             onClick={() => void closeForm(false)}
           >

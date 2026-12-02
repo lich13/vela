@@ -222,6 +222,216 @@ struct QuickPanelViewModel: Codable, Equatable {
     )
 }
 
+// Resilient decoding for remote/server-sourced cards so schema skew degrades safely.
+extension FreezeStageModel {
+    private enum CodingKeys: String, CodingKey { case name, count }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
+    }
+}
+
+extension FreezeCardModel {
+    private enum CodingKeys: String, CodingKey {
+        case tone, label, buttonLabel, frozen, disabled, stages, error
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tone = try c.decodeIfPresent(String.self, forKey: .tone) ?? "neutral"
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        buttonLabel = try c.decodeIfPresent(String.self, forKey: .buttonLabel) ?? "全局冻结"
+        frozen = try c.decodeIfPresent(Bool.self, forKey: .frozen) ?? false
+        disabled = try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? true
+        stages = try c.decodeIfPresent([FreezeStageModel].self, forKey: .stages) ?? []
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+extension LongWaitModel {
+    private enum CodingKeys: String, CodingKey {
+        case requestId, startedAt, providerName, model, startedAtText
+        case phaseText, timingText, cancelling, receivedText, rateText
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId) ?? ""
+        startedAt = try c.decodeIfPresent(UInt64.self, forKey: .startedAt) ?? 0
+        providerName = try c.decodeIfPresent(String.self, forKey: .providerName) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        startedAtText = try c.decodeIfPresent(String.self, forKey: .startedAtText) ?? ""
+        phaseText = try c.decodeIfPresent(String.self, forKey: .phaseText) ?? ""
+        timingText = try c.decodeIfPresent(String.self, forKey: .timingText) ?? ""
+        cancelling = try c.decodeIfPresent(Bool.self, forKey: .cancelling) ?? false
+        receivedText = try c.decodeIfPresent(String.self, forKey: .receivedText)
+        rateText = try c.decodeIfPresent(String.self, forKey: .rateText)
+    }
+}
+
+extension QuotaPlanRowModel {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, resetText, resetTitle, remainingText, usedText, totalText
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int.self, forKey: .id) ?? 0
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        resetText = try c.decodeIfPresent(String.self, forKey: .resetText)
+        resetTitle = try c.decodeIfPresent(String.self, forKey: .resetTitle)
+        remainingText = try c.decodeIfPresent(String.self, forKey: .remainingText) ?? "—"
+        usedText = try c.decodeIfPresent(String.self, forKey: .usedText) ?? "—"
+        totalText = try c.decodeIfPresent(String.self, forKey: .totalText) ?? "—"
+    }
+}
+
+extension QuotaSubscriptionDetailModel {
+    private enum CodingKeys: String, CodingKey {
+        case id, title, statusBadge, expiresText, unitBadge, plans
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int.self, forKey: .id) ?? 0
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        statusBadge = try c.decodeIfPresent(String.self, forKey: .statusBadge)
+        expiresText = try c.decodeIfPresent(String.self, forKey: .expiresText)
+        unitBadge = try c.decodeIfPresent(String.self, forKey: .unitBadge)
+        plans = try c.decodeIfPresent([QuotaPlanRowModel].self, forKey: .plans) ?? []
+    }
+}
+
+extension QuotaUsageRowModel {
+    private enum CodingKeys: String, CodingKey { case label, requests, tokens, cost }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        requests = try c.decodeIfPresent(String.self, forKey: .requests) ?? "—"
+        tokens = try c.decodeIfPresent(String.self, forKey: .tokens) ?? "—"
+        cost = try c.decodeIfPresent(String.self, forKey: .cost) ?? "—"
+    }
+}
+
+extension QuotaDetailModel {
+    static let empty = QuotaDetailModel(
+        keyOnlyBanner: nil,
+        headline: "—",
+        sourceLabel: nil,
+        updatedTime: nil,
+        updatedTitle: nil,
+        keyWarning: nil,
+        errorText: nil,
+        subscriptions: [],
+        standaloneUnit: nil,
+        standalonePlans: [],
+        expiryText: nil,
+        usageRows: []
+    )
+
+    private enum CodingKeys: String, CodingKey {
+        case keyOnlyBanner, headline, sourceLabel, updatedTime, updatedTitle
+        case keyWarning, errorText, subscriptions, standaloneUnit, standalonePlans
+        case expiryText, usageRows
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        keyOnlyBanner = try c.decodeIfPresent(String.self, forKey: .keyOnlyBanner)
+        headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? "—"
+        sourceLabel = try c.decodeIfPresent(String.self, forKey: .sourceLabel)
+        updatedTime = try c.decodeIfPresent(String.self, forKey: .updatedTime)
+        updatedTitle = try c.decodeIfPresent(String.self, forKey: .updatedTitle)
+        keyWarning = try c.decodeIfPresent(String.self, forKey: .keyWarning)
+        errorText = try c.decodeIfPresent(String.self, forKey: .errorText)
+        subscriptions = try c.decodeIfPresent([QuotaSubscriptionDetailModel].self, forKey: .subscriptions) ?? []
+        standaloneUnit = try c.decodeIfPresent(String.self, forKey: .standaloneUnit)
+        standalonePlans = try c.decodeIfPresent([QuotaPlanRowModel].self, forKey: .standalonePlans) ?? []
+        expiryText = try c.decodeIfPresent(String.self, forKey: .expiryText)
+        usageRows = try c.decodeIfPresent([QuotaUsageRowModel].self, forKey: .usageRows) ?? []
+    }
+}
+
+extension QuotaCardModel {
+    static let empty = QuotaCardModel(
+        tone: "neutral",
+        subscriptionLabel: nil,
+        compactValue: "—",
+        headline: "—",
+        refreshDisabled: false,
+        loading: false,
+        hasError: false,
+        refreshTitle: "",
+        detail: .empty
+    )
+
+    private enum CodingKeys: String, CodingKey {
+        case tone, subscriptionLabel, compactValue, headline
+        case refreshDisabled, loading, hasError, refreshTitle, detail
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tone = try c.decodeIfPresent(String.self, forKey: .tone) ?? "neutral"
+        subscriptionLabel = try c.decodeIfPresent(String.self, forKey: .subscriptionLabel)
+        compactValue = try c.decodeIfPresent(String.self, forKey: .compactValue) ?? "—"
+        headline = try c.decodeIfPresent(String.self, forKey: .headline) ?? "—"
+        refreshDisabled = try c.decodeIfPresent(Bool.self, forKey: .refreshDisabled) ?? false
+        loading = try c.decodeIfPresent(Bool.self, forKey: .loading) ?? false
+        hasError = try c.decodeIfPresent(Bool.self, forKey: .hasError) ?? false
+        refreshTitle = try c.decodeIfPresent(String.self, forKey: .refreshTitle) ?? ""
+        detail = try c.decodeIfPresent(QuotaDetailModel.self, forKey: .detail) ?? .empty
+    }
+}
+
+extension ProviderCardModel {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, priority, selected, selectLabel, handoffStatus
+        case runtimeAlert, faultEventId, faultProviderId, showCodexPolicies
+        case handoffAfterCompaction, takeNewThreads, concurrencyLabel, maxConcurrency
+        case rpmLabel, maxRpm, queued, queueLabel, canMoveUp, canMoveDown, quota
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        priority = try c.decodeIfPresent(String.self, forKey: .priority)
+        selected = try c.decodeIfPresent(Bool.self, forKey: .selected) ?? false
+        selectLabel = try c.decodeIfPresent(String.self, forKey: .selectLabel) ?? "选择"
+        handoffStatus = try c.decodeIfPresent(String.self, forKey: .handoffStatus)
+        runtimeAlert = try c.decodeIfPresent(String.self, forKey: .runtimeAlert)
+        faultEventId = try c.decodeIfPresent(String.self, forKey: .faultEventId)
+        faultProviderId = try c.decodeIfPresent(String.self, forKey: .faultProviderId)
+        showCodexPolicies = try c.decodeIfPresent(Bool.self, forKey: .showCodexPolicies) ?? false
+        handoffAfterCompaction = try c.decodeIfPresent(Bool.self, forKey: .handoffAfterCompaction) ?? false
+        takeNewThreads = try c.decodeIfPresent(Bool.self, forKey: .takeNewThreads) ?? false
+        concurrencyLabel = try c.decodeIfPresent(String.self, forKey: .concurrencyLabel) ?? "0/∞"
+        maxConcurrency = try c.decodeIfPresent(UInt32.self, forKey: .maxConcurrency) ?? 0
+        rpmLabel = try c.decodeIfPresent(String.self, forKey: .rpmLabel) ?? "0/∞"
+        maxRpm = try c.decodeIfPresent(UInt32.self, forKey: .maxRpm) ?? 0
+        queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
+        queueLabel = try c.decodeIfPresent(String.self, forKey: .queueLabel) ?? "加入队列"
+        canMoveUp = try c.decodeIfPresent(Bool.self, forKey: .canMoveUp) ?? false
+        canMoveDown = try c.decodeIfPresent(Bool.self, forKey: .canMoveDown) ?? false
+        quota = try c.decodeIfPresent(QuotaCardModel.self, forKey: .quota) ?? .empty
+    }
+}
+
+extension GatewayCardModel {
+    private enum CodingKeys: String, CodingKey {
+        case clientId, revision, running, statusLabel, mode, modeLabel
+        case powerLabel, waitingBadge, longWaits, providers
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        clientId = try c.decodeIfPresent(String.self, forKey: .clientId) ?? ""
+        revision = try c.decodeIfPresent(String.self, forKey: .revision) ?? ""
+        running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        statusLabel = try c.decodeIfPresent(String.self, forKey: .statusLabel) ?? ""
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "manual"
+        modeLabel = try c.decodeIfPresent(String.self, forKey: .modeLabel) ?? ""
+        powerLabel = try c.decodeIfPresent(String.self, forKey: .powerLabel) ?? ""
+        waitingBadge = try c.decodeIfPresent(String.self, forKey: .waitingBadge)
+        longWaits = try c.decodeIfPresent([LongWaitModel].self, forKey: .longWaits) ?? []
+        providers = try c.decodeIfPresent([ProviderCardModel].self, forKey: .providers) ?? []
+    }
+}
+
 // MARK: - Design Tokens (Matching src/styles/tokens.css)
 
 struct QuickPalette {
@@ -330,6 +540,8 @@ extension EnvironmentValues {
 }
 
 struct LimitPopoverDraft: Equatable {
+    let instanceId: String
+    let clientId: String
     let providerId: String
     let providerName: String
     let kind: String // "concurrency" | "rpm"
@@ -338,6 +550,8 @@ struct LimitPopoverDraft: Equatable {
 }
 
 struct DragSession: Equatable {
+    let instanceId: String
+    let clientId: String
     let id: String
     let initialIds: [String]
     let expectedRevision: String
@@ -349,6 +563,62 @@ struct ProviderRowHeightKey: PreferenceKey {
     static var defaultValue: [String: CGFloat] = [:]
     static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+struct FreezeStageWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 368.0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+struct QuickHoverButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HoverBody(configuration: configuration)
+    }
+
+    private struct HoverBody: View {
+        let configuration: ButtonStyle.Configuration
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .brightness(isEnabled && hovering ? 0.045 : 0)
+                .opacity(isEnabled && configuration.isPressed ? 0.78 : 1.0)
+                .animation(.easeOut(duration: 0.10), value: hovering)
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+struct QuickRefreshIconView: View {
+    let loading: Bool
+    let color: Color
+    let fontSize: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.quickPanelVisible) private var panelVisible
+    @State private var spinning = false
+
+    private var shouldSpin: Bool {
+        loading && panelVisible && !reduceMotion
+    }
+
+    var body: some View {
+        Image(systemName: "arrow.clockwise")
+            .font(.system(size: fontSize, weight: .medium))
+            .foregroundColor(color)
+            .rotationEffect(.degrees(spinning ? 360 : 0))
+            .animation(
+                shouldSpin
+                    ? .linear(duration: 1.0).repeatForever(autoreverses: false)
+                    : .default,
+                value: spinning
+            )
+            .onAppear { spinning = shouldSpin }
+            .onChange(of: shouldSpin) { active in spinning = active }
     }
 }
 
@@ -365,16 +635,26 @@ final class QuickPanelStore: ObservableObject {
 
     var sendAction: (([String: Any]) -> Void)?
 
+    var activeInstanceId: String {
+        model.instances.first(where: { $0.selected })?.id ?? "local"
+    }
+
     func apply(_ next: QuickPanelViewModel) {
+        let prevInstance = activeInstanceId
+        let nextInstance = next.instances.first(where: { $0.selected })?.id ?? "local"
+        let instanceChanged = prevInstance != nextInstance
         let clientChanged = model.selectedClient != next.selectedClient
         let prevLimitClose = model.limitCloseSeq
         let prevError = model.limitError
 
         model = next
 
-        if clientChanged {
+        if clientChanged || instanceChanged {
             limitPopover = nil
             quotaDetailProviderId = nil
+            activeDrag = nil
+        }
+        if next.gateway == nil {
             activeDrag = nil
         }
         if next.limitCloseSeq != prevLimitClose {
@@ -607,6 +887,7 @@ struct QuickFreezeCardView: View {
     let freeze: FreezeCardModel
     let palette: QuickPalette
     let onToggle: () -> Void
+    @State private var stageWidth: CGFloat = 368.0
 
     private var toneColor: Color {
         switch freeze.tone {
@@ -652,7 +933,7 @@ struct QuickFreezeCardView: View {
                     )
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(QuickHoverButtonStyle())
                 .disabled(freeze.disabled)
                 .opacity(freeze.disabled ? 0.52 : 1.0)
             }
@@ -678,6 +959,17 @@ struct QuickFreezeCardView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                             }
                         }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: FreezeStageWidthKey.self, value: geo.size.width)
+                    }
+                )
+                .onPreferenceChange(FreezeStageWidthKey.self) { width in
+                    if width > 0, abs(width - stageWidth) > 0.5 {
+                        stageWidth = width
                     }
                 }
             }
@@ -724,7 +1016,7 @@ struct QuickFreezeCardView: View {
     }
 
     private var stageRows: [[FreezeStageModel]] {
-        let maxRowWidth: CGFloat = 368.0
+        let maxRowWidth: CGFloat = max(160.0, stageWidth)
         let nameAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14)]
         let countAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
@@ -781,6 +1073,7 @@ struct QuickInstanceRowView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSubtle))
+            .accessibilityHidden(true)
             .contentShape(Rectangle())
             .overlay(
                 QuickPopupMenuOverlay(
@@ -819,7 +1112,7 @@ struct QuickInstanceRowView: View {
                                 .padding(.vertical, 3)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(QuickHoverButtonStyle())
                         .disabled(busy)
                     }
                 }
@@ -1157,7 +1450,7 @@ struct QuickToolbarView: View {
                                 )
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(QuickHoverButtonStyle())
                         .disabled(busy)
                     }
                 }
@@ -1175,7 +1468,8 @@ struct QuickToolbarView: View {
                     .background(Capsule().fill(pinned ? palette.accentSoft : Color.clear))
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuickHoverButtonStyle())
+            .accessibilityLabel(pinned ? "取消固定面板" : "固定面板")
             .help(pinned ? "取消固定面板" : "固定面板")
 
             Button(action: onClose) {
@@ -1185,7 +1479,8 @@ struct QuickToolbarView: View {
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuickHoverButtonStyle())
+            .accessibilityLabel("关闭快捷面板")
             .help("关闭快捷面板")
         }
         .padding(.horizontal, 6)
@@ -1244,7 +1539,7 @@ struct QuickGatewayBarView: View {
                     )
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuickHoverButtonStyle())
             .disabled(busy)
 
             Button(action: onTogglePower) {
@@ -1256,9 +1551,10 @@ struct QuickGatewayBarView: View {
                     .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuickHoverButtonStyle())
             .disabled(busy)
             .opacity(busy ? 0.45 : 1.0)
+            .accessibilityLabel(gateway.powerLabel)
             .help(gateway.powerLabel)
         }
         .padding(.horizontal, 11)
@@ -1300,7 +1596,7 @@ struct QuickLongWaitsView: View {
                                 .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(QuickHoverButtonStyle())
                         .disabled(item.cancelling)
                     }
                     HStack(spacing: 8) {
@@ -1389,7 +1685,7 @@ struct QuickProviderRowView: View {
                             isEnabled: !rowDisabled,
                             openOnLeftClick: false,
                             openOnRightClick: true,
-                            accessibilityTitle: "",
+                            accessibilityTitle: "排序 \(provider.name)",
                             items: {
                                 [
                                     QuickPopupItemSpec(
@@ -1472,7 +1768,7 @@ struct QuickProviderRowView: View {
                             )
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuickHoverButtonStyle())
                     .help(
                         [provider.quota.subscriptionLabel, provider.quota.headline]
                             .compactMap { $0 }
@@ -1480,24 +1776,37 @@ struct QuickProviderRowView: View {
                     )
 
                     Button(action: {
-                        store.dispatch(["op": "refreshQuota", "id": provider.id])
+                        store.dispatch([
+                            "op": "refreshQuota",
+                            "id": provider.id,
+                            "instanceId": store.activeInstanceId,
+                            "clientId": clientId
+                        ])
                     }) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(provider.quota.hasError ? palette.error : palette.muted)
-                            .frame(width: 20, height: 22)
-                            .contentShape(Rectangle())
+                        QuickRefreshIconView(
+                            loading: provider.quota.loading,
+                            color: provider.quota.hasError ? palette.error : palette.muted,
+                            fontSize: 11
+                        )
+                        .frame(width: 20, height: 22)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuickHoverButtonStyle())
                     .disabled(provider.quota.refreshDisabled)
                     .opacity(provider.quota.refreshDisabled ? 0.42 : 1.0)
+                    .accessibilityLabel("刷新 \(provider.name) 额度")
                     .help(provider.quota.refreshTitle)
                 }
                 .fixedSize(horizontal: true, vertical: false)
 
                 // Select Button
                 Button(action: {
-                    store.dispatch(["op": "selectProvider", "id": provider.id])
+                    store.dispatch([
+                        "op": "selectProvider",
+                        "id": provider.id,
+                        "instanceId": store.activeInstanceId,
+                        "clientId": clientId
+                    ])
                 }) {
                     HStack(spacing: 3) {
                         if provider.selected {
@@ -1518,17 +1827,22 @@ struct QuickProviderRowView: View {
                     )
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(QuickHoverButtonStyle())
                 .disabled(rowDisabled)
                 .fixedSize(horizontal: true, vertical: false)
 
                 // Reset Circuit
-                iconCircleButton("arrow.counterclockwise", help: "重置熔断") {
-                    store.dispatch(["op": "resetProvider", "id": provider.id])
+                iconCircleButton("arrow.counterclockwise", help: "重置熔断", label: "\(provider.name) 重置熔断") {
+                    store.dispatch([
+                        "op": "resetProvider",
+                        "id": provider.id,
+                        "instanceId": store.activeInstanceId,
+                        "clientId": clientId
+                    ])
                 }
 
                 // Edit API -> Main Window
-                iconCircleButton("square.and.pencil", help: "编辑 API") {
+                iconCircleButton("square.and.pencil", help: "编辑 API", label: "\(provider.name) 编辑 API") {
                     store.dispatch([
                         "op": "openMain",
                         "page": "gateway",
@@ -1553,8 +1867,9 @@ struct QuickProviderRowView: View {
                         .background(Capsule().fill(palette.surfaceSubtle.opacity(0.6)))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(QuickHoverButtonStyle())
                 .disabled(rowDisabled)
+                .accessibilityLabel("\(provider.name) 连接测试")
                 .help("连接测试")
             }
 
@@ -1614,14 +1929,18 @@ struct QuickProviderRowView: View {
                         store.dispatch([
                             "op": "toggleProviderPolicy",
                             "id": provider.id,
-                            "field": "handoffAfterCompaction"
+                            "field": "handoffAfterCompaction",
+                            "instanceId": store.activeInstanceId,
+                            "clientId": clientId
                         ])
                     }
                     policyChip("新线程", active: provider.takeNewThreads) {
                         store.dispatch([
                             "op": "toggleProviderPolicy",
                             "id": provider.id,
-                            "field": "takeNewThreads"
+                            "field": "takeNewThreads",
+                            "instanceId": store.activeInstanceId,
+                            "clientId": clientId
                         ])
                     }
                 }
@@ -1648,7 +1967,12 @@ struct QuickProviderRowView: View {
                     title: provider.queueLabel,
                     queued: provider.queued
                 ) {
-                    store.dispatch(["op": "toggleProviderQueue", "id": provider.id])
+                    store.dispatch([
+                        "op": "toggleProviderQueue",
+                        "id": provider.id,
+                        "instanceId": store.activeInstanceId,
+                        "clientId": clientId
+                    ])
                 }
             }
         }
@@ -1693,6 +2017,8 @@ struct QuickProviderRowView: View {
         } else {
             store.dispatch(["op": "clearLimitError"])
             store.limitPopover = LimitPopoverDraft(
+                instanceId: store.activeInstanceId,
+                clientId: clientId,
                 providerId: provider.id,
                 providerName: provider.name,
                 kind: kind,
@@ -1702,7 +2028,7 @@ struct QuickProviderRowView: View {
         }
     }
 
-    private func iconCircleButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+    private func iconCircleButton(_ symbol: String, help: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
@@ -1711,8 +2037,9 @@ struct QuickProviderRowView: View {
                 .background(Capsule().fill(palette.surfaceSubtle.opacity(0.6)))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuickHoverButtonStyle())
         .disabled(rowDisabled)
+        .accessibilityLabel(label)
         .help(help)
     }
 
@@ -1733,7 +2060,7 @@ struct QuickProviderRowView: View {
             .overlay(Capsule().strokeBorder(active ? palette.accent.opacity(0.35) : palette.line, lineWidth: 1))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuickHoverButtonStyle())
         .disabled(rowDisabled)
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -1756,7 +2083,7 @@ struct QuickProviderRowView: View {
             .overlay(Capsule().strokeBorder(active ? palette.accent.opacity(0.38) : palette.line, lineWidth: 1))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuickHoverButtonStyle())
         .disabled(rowDisabled)
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -1789,7 +2116,7 @@ struct QuickProviderRowView: View {
             .overlay(Capsule().strokeBorder(queued ? palette.accent.opacity(0.38) : palette.line, lineWidth: 1))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuickHoverButtonStyle())
         .disabled(rowDisabled)
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -1818,7 +2145,8 @@ struct QuickControlsDockView: View {
                             .frame(width: 20, height: 20)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuickHoverButtonStyle())
+                    .accessibilityLabel("关闭电源错误提示")
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -1843,6 +2171,7 @@ struct QuickControlsDockView: View {
                             )
                         )
                         .labelsHidden()
+                        .accessibilityLabel("合盖不休眠")
                         .toggleStyle(.switch)
                         .controlSize(.small)
                         .disabled(controls.clamshellDisabled)
@@ -1889,7 +2218,7 @@ struct QuickControlsDockView: View {
             .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuickHoverButtonStyle())
         .disabled(anyBusy)
         .opacity(anyBusy ? 0.55 : 1.0)
     }
@@ -1939,21 +2268,9 @@ struct QuickLimitOverlayView: View {
                         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.surfaceSubtle))
                         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.lineStrong, lineWidth: 1))
                         .onAppear {
-                            textValue = draft.value
                             DispatchQueue.main.async {
                                 isFieldFocused = true
                             }
-                        }
-                        .onChange(of: textValue) { newValue in
-                            if store.limitPopover?.value != newValue {
-                                store.limitPopover?.value = newValue
-                            }
-                        }
-                        .onChange(of: draft.providerId) { _ in
-                            textValue = draft.value
-                        }
-                        .onChange(of: draft.kind) { _ in
-                            textValue = draft.value
                         }
                 }
 
@@ -1979,7 +2296,7 @@ struct QuickLimitOverlayView: View {
                             .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuickHoverButtonStyle())
 
                     Button(action: { submit() }) {
                         Text(store.model.busy ? "保存中…" : "保存")
@@ -1990,7 +2307,7 @@ struct QuickLimitOverlayView: View {
                             .background(Capsule().fill(palette.accent))
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuickHoverButtonStyle())
                     .disabled(store.model.busy)
                 }
             }
@@ -2006,6 +2323,8 @@ struct QuickLimitOverlayView: View {
         guard let current = store.limitPopover else { return }
         var payload: [String: Any] = [
             "op": "saveProviderLimit",
+            "instanceId": current.instanceId,
+            "clientId": current.clientId,
             "id": current.providerId,
             "kind": current.kind,
             "value": textValue
@@ -2044,7 +2363,8 @@ struct QuickQuotaDetailOverlayView: View {
                             .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuickHoverButtonStyle())
+                    .accessibilityLabel("关闭额度详情")
                 }
 
                 ScrollView(.vertical, showsIndicators: true) {
@@ -2077,16 +2397,29 @@ struct QuickQuotaDetailOverlayView: View {
                                     .help(detail.updatedTitle ?? "")
                             }
                             Button(action: {
-                                store.dispatch(["op": "refreshQuota", "id": provider.id])
+                                var payload: [String: Any] = [
+                                    "op": "refreshQuota",
+                                    "id": provider.id,
+                                    "instanceId": store.activeInstanceId
+                                ]
+                                if let cid = store.model.gateway?.clientId {
+                                    payload["clientId"] = cid
+                                }
+                                store.dispatch(payload)
                             }) {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundColor(palette.muted)
-                                    .frame(width: 22, height: 22)
-                                    .contentShape(Rectangle())
+                                QuickRefreshIconView(
+                                    loading: provider.quota.loading,
+                                    color: provider.quota.hasError ? palette.error : palette.muted,
+                                    fontSize: 11.5
+                                )
+                                .frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(QuickHoverButtonStyle())
                             .disabled(provider.quota.refreshDisabled)
+                            .opacity(provider.quota.refreshDisabled ? 0.42 : 1.0)
+                            .accessibilityLabel("刷新 \(provider.name) 额度")
+                            .help(provider.quota.refreshTitle)
                         }
 
                         if let warn = detail.keyWarning {
@@ -2148,11 +2481,14 @@ struct QuickQuotaDetailOverlayView: View {
                                             .font(.system(size: 10, weight: .semibold))
                                         Text("用量统计")
                                             .font(.system(size: 12, weight: .medium))
+                                        Spacer(minLength: 0)
                                     }
                                     .foregroundColor(palette.muted)
+                                    .padding(.vertical, 3)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(QuickHoverButtonStyle())
 
                                 if store.quotaUsageExpanded {
                                     VStack(spacing: 4) {
@@ -2592,7 +2928,12 @@ struct QuickPanelRootView: View {
                 QuickFreezeCardView(
                     freeze: store.model.freeze,
                     palette: palette,
-                    onToggle: { store.dispatch(["op": "toggleFreeze"]) }
+                    onToggle: {
+                        store.dispatch([
+                            "op": "toggleFreeze",
+                            "instanceId": store.activeInstanceId
+                        ])
+                    }
                 )
 
                 if !store.model.instances.isEmpty {
@@ -2666,8 +3007,20 @@ struct QuickPanelRootView: View {
                                 gateway: gateway,
                                 busy: store.model.busy,
                                 palette: palette,
-                                onToggleMode: { store.dispatch(["op": "toggleGatewayMode"]) },
-                                onTogglePower: { store.dispatch(["op": "toggleGatewayPower"]) }
+                                onToggleMode: {
+                                    store.dispatch([
+                                        "op": "toggleGatewayMode",
+                                        "instanceId": store.activeInstanceId,
+                                        "clientId": gateway.clientId
+                                    ])
+                                },
+                                onTogglePower: {
+                                    store.dispatch([
+                                        "op": "toggleGatewayPower",
+                                        "instanceId": store.activeInstanceId,
+                                        "clientId": gateway.clientId
+                                    ])
+                                }
                             )
 
                             if let badge = gateway.waitingBadge {
@@ -2684,7 +3037,14 @@ struct QuickPanelRootView: View {
                                 QuickLongWaitsView(
                                     waits: gateway.longWaits,
                                     palette: palette,
-                                    onCancel: { reqId in store.dispatch(["op": "cancelWait", "requestId": reqId]) }
+                                    onCancel: { reqId in
+                                        store.dispatch([
+                                            "op": "cancelWait",
+                                            "requestId": reqId,
+                                            "instanceId": store.activeInstanceId,
+                                            "clientId": gateway.clientId
+                                        ])
+                                    }
                                 )
                             }
 
@@ -2732,7 +3092,7 @@ struct QuickPanelRootView: View {
                         .frame(minHeight: 28)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuickHoverButtonStyle())
 
                     Spacer()
 
@@ -2745,7 +3105,7 @@ struct QuickPanelRootView: View {
                             .frame(minHeight: 28)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuickHoverButtonStyle())
                 }
                 .frame(minHeight: 28)
             }
@@ -2755,6 +3115,7 @@ struct QuickPanelRootView: View {
 
             if let limitDraft = store.limitPopover {
                 QuickLimitOverlayView(store: store, draft: limitDraft, palette: palette)
+                    .id("\(limitDraft.instanceId):\(limitDraft.clientId):\(limitDraft.providerId):\(limitDraft.kind)")
             } else if let qid = store.quotaDetailProviderId,
                       let provider = store.model.gateway?.providers.first(where: { $0.id == qid }) {
                 QuickQuotaDetailOverlayView(store: store, provider: provider, palette: palette)
@@ -2784,7 +3145,7 @@ struct QuickPanelRootView: View {
                     .overlay(Capsule().strokeBorder(palette.accent.opacity(0.32), lineWidth: 1))
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuickHoverButtonStyle())
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
@@ -2821,6 +3182,8 @@ struct QuickPanelRootView: View {
                         guard let startIdx = ids.firstIndex(of: provider.id) else { return }
                         if store.activeDrag == nil {
                             store.activeDrag = DragSession(
+                                instanceId: store.activeInstanceId,
+                                clientId: gateway.clientId,
                                 id: provider.id,
                                 initialIds: ids,
                                 expectedRevision: gateway.revision,
@@ -2851,6 +3214,8 @@ struct QuickPanelRootView: View {
                         if drag.currentIds != drag.initialIds {
                             store.dispatch([
                                 "op": "reorderProviders",
+                                "instanceId": drag.instanceId,
+                                "clientId": drag.clientId,
                                 "ids": drag.currentIds,
                                 "expectedRevision": drag.expectedRevision
                             ])
@@ -2865,6 +3230,8 @@ struct QuickPanelRootView: View {
                         ids.insert(item, at: next)
                         store.dispatch([
                             "op": "reorderProviders",
+                            "instanceId": store.activeInstanceId,
+                            "clientId": gateway.clientId,
                             "ids": ids,
                             "expectedRevision": gateway.revision
                         ])
@@ -3163,30 +3530,36 @@ public func vela_macos_effective_dark() -> Bool {
 
 @_cdecl("vela_quick_init")
 public func vela_quick_init(_ callback: @escaping @convention(c) (UnsafePointer<CChar>?) -> Void) {
+    dispatchPrecondition(condition: .onQueue(.main))
     QuickPanelController.shared.setCallback(callback)
 }
 
 @_cdecl("vela_quick_attach_status_item")
 public func vela_quick_attach_status_item(_ raw: UnsafeRawPointer?) {
+    dispatchPrecondition(condition: .onQueue(.main))
     QuickPanelController.shared.attachStatusItem(raw)
 }
 
 @_cdecl("vela_quick_toggle")
 public func vela_quick_toggle(_ jsonPtr: UnsafePointer<CChar>?) -> Bool {
-    QuickPanelController.shared.toggle(jsonPtr: jsonPtr)
+    dispatchPrecondition(condition: .onQueue(.main))
+    return QuickPanelController.shared.toggle(jsonPtr: jsonPtr)
 }
 
 @_cdecl("vela_quick_render")
 public func vela_quick_render(_ jsonPtr: UnsafePointer<CChar>?) {
+    dispatchPrecondition(condition: .onQueue(.main))
     QuickPanelController.shared.updateJson(jsonPtr)
 }
 
 @_cdecl("vela_quick_hide")
 public func vela_quick_hide() {
+    dispatchPrecondition(condition: .onQueue(.main))
     QuickPanelController.shared.hide(notifyRust: false)
 }
 
 @_cdecl("vela_quick_is_visible")
 public func vela_quick_is_visible() -> Bool {
-    QuickPanelController.shared.isVisible
+    dispatchPrecondition(condition: .onQueue(.main))
+    return QuickPanelController.shared.isVisible
 }

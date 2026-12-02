@@ -37,7 +37,7 @@
   width: 36px;
   height: 36px;
   border-radius: var(--radius-xs);
-  box-shadow: 0 4px 12px rgba(2, 8, 23, 0.22);
+  box-shadow: var(--shadow-sm);
 }
 
 .brand strong {
@@ -106,6 +106,13 @@
   --nav-tone-end: var(--accent-teal);
   --nav-soft: var(--accent-blue-soft);
   --nav-soft-end: var(--accent-teal-soft);
+}
+
+.nav-item[data-nav="freeze"] {
+  --nav-tone: var(--accent-teal);
+  --nav-tone-end: var(--accent);
+  --nav-soft: var(--accent-teal-soft);
+  --nav-soft-end: var(--accent-soft);
 }
 
 .nav-item[data-nav="usage"] {
@@ -302,9 +309,7 @@ label.search input:focus-visible {
 
 .account-row:hover {
   border-color: var(--line-strong);
-  box-shadow:
-    0 6px 18px rgba(3, 8, 20, 0.18),
-    var(--shadow-sm);
+  box-shadow: var(--shadow-md);
 }
 
 .account-row:has(.account-menu[open]) {
@@ -843,6 +848,24 @@ button.exchange-button[aria-pressed="true"] {
   padding-right: 8px;
 }
 
+.power-helper-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.power-helper-actions > span {
+  margin-right: auto;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.notification-controls {
+  display: grid;
+  gap: 8px;
+}
+
 .settings-update-row {
   display: flex;
   align-items: center;
@@ -971,6 +994,10 @@ button.exchange-button[aria-pressed="true"] {
 
   .quota-area {
     margin-left: 0;
+  }
+
+  .toast {
+    left: calc(50% + 82px);
   }
 }
 
@@ -1271,6 +1298,11 @@ button.exchange-button[aria-pressed="true"] {
   --origin-soft: var(--accent-violet-soft);
 }
 
+.policy-tabs button[data-origin="claude_code"] {
+  --origin-tone: var(--accent-blue);
+  --origin-soft: var(--accent-blue-soft);
+}
+
 .policy-tabs button:hover:not([aria-selected="true"]) {
   color: var(--ink);
   background: color-mix(in srgb, var(--origin-soft) 45%, var(--hover));
@@ -1323,7 +1355,7 @@ button.exchange-button[aria-pressed="true"] {
   font-weight: 600;
   line-height: 16px;
   flex-shrink: 0;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: var(--surface-highlight);
 }
 
 .account-plan[data-plan="free"] {
@@ -1366,16 +1398,5 @@ button.exchange-button[aria-pressed="true"] {
   color: var(--accent-emerald);
   background: var(--accent-emerald-soft);
   border-color: color-mix(in srgb, var(--accent-emerald) 32%, var(--line));
-}
-
-@media (max-width: 560px) {
-  .accounts-page .page-heading {
-    align-items: flex-start;
-    gap: 12px;
-  }
-
-  .account-actions {
-    gap: 6px;
-  }
 }
 }

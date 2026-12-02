@@ -205,7 +205,6 @@ fn build_power() {
         "-Wextra",
         "-Werror",
         "-Wno-unused-parameter",
-        "-Wno-incompatible-pointer-types",
     ];
     let mut args = common.to_vec();
     args.extend([

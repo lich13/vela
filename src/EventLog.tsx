@@ -896,10 +896,17 @@ function EventDetail({
 }) {
   const [raw, setRaw] = useState<ErrorResponse | null>(null);
   const [rawError, setRawError] = useState("");
+  const [copiedRaw, setCopiedRaw] = useState(false);
+  const copiedTimer = useRef<number | null>(null);
   useEffect(() => {
     let active = true;
     setRaw(null);
     setRawError("");
+    setCopiedRaw(false);
+    if (copiedTimer.current != null) {
+      window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = null;
+    }
     if (r.details?.rawError)
       void command("get_app_event_raw", { id: r.id })
         .then((value) => {
@@ -910,6 +917,10 @@ function EventDetail({
         });
     return () => {
       active = false;
+      if (copiedTimer.current != null) {
+        window.clearTimeout(copiedTimer.current);
+        copiedTimer.current = null;
+      }
     };
   }, [r.id, r.details?.rawError]);
   const [addingRule, setAddingRule] = useState(false);
@@ -984,10 +995,19 @@ function EventDetail({
                   .join("\n");
                 void navigator.clipboard
                   .writeText(`${headers}${headers ? "\n\n" : ""}${raw.body}`)
+                  .then(() => {
+                    setCopiedRaw(true);
+                    if (copiedTimer.current != null)
+                      window.clearTimeout(copiedTimer.current);
+                    copiedTimer.current = window.setTimeout(() => {
+                      copiedTimer.current = null;
+                      setCopiedRaw(false);
+                    }, 2000);
+                  })
                   .catch((error) => setRawError(errorOf(error).message));
               }}
             >
-              复制完整错误
+              {copiedRaw ? "已复制" : "复制完整错误"}
             </button>
             {!!raw.headers.length && (
               <details>

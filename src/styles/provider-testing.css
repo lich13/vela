@@ -1,6 +1,6 @@
 @layer pages {
 .provider-testing[open] {
-  width: min(780px, calc(100vw - 48px));
+  width: min(720px, calc(100vw - 48px));
   height: min(720px, calc(100dvh - 48px));
   max-height: calc(100dvh - 48px);
   display: flex;
@@ -297,7 +297,7 @@
 }
 .provider-test-summary > div {
   display: grid;
-  grid-template-columns: 78px minmax(0, 1fr);
+  grid-template-columns: 90px minmax(0, 1fr);
   gap: 10px;
   align-items: center;
   min-height: 24px;
@@ -544,43 +544,6 @@
   min-width: 88px;
   padding: 0 14px;
 }
-@media (max-width: 640px) {
-  .provider-test-tabs {
-    gap: 6px;
-  }
-  .provider-test-detection-config,
-  .provider-test-summary {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .provider-test-results {
-    --test-columns: minmax(0, 1fr) 64px 64px 64px;
-  }
-  .provider-test-result-head,
-  .provider-test-row,
-  .provider-test-row > .provider-test-job {
-    gap: 6px;
-  }
-  .provider-test-group-head {
-    display: none;
-  }
-  .provider-test-groups summary {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .provider-test-groups summary > :nth-child(3) {
-    grid-column: 1 / -1;
-  }
-  .provider-test-groups summary > :nth-child(4) {
-    text-align: left;
-  }
-  .provider-test-groups summary > :nth-child(4)::before {
-    content: "置信度 ";
-    color: var(--muted);
-  }
-  .provider-test-groups summary > :nth-child(5)::before {
-    content: "耗时 ";
-    color: var(--muted);
-  }
-}
 
 .provider-test-error-detail {
   margin: 14px 0;
@@ -729,18 +692,6 @@
   gap: 8px;
   padding: 6px 0;
   overflow-wrap: anywhere;
-}
-@media (max-width: 640px) {
-  .provider-test-platform {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .provider-test-tokenizer small {
-    display: block;
-    margin: 0;
-  }
-  .provider-test-actions {
-    flex-wrap: wrap;
-  }
 }
 }
 

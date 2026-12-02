@@ -613,7 +613,8 @@ kbd {
     var(--shadow-sm);
 }
 
-.client-selection button[data-client="antigravity"][aria-pressed="true"] {
+.client-selection button[data-client="antigravity"][aria-pressed="true"],
+.client-selection button[data-client="agy"][aria-pressed="true"] {
   color: var(--accent-violet);
   background: linear-gradient(180deg, var(--accent-violet-soft), var(--surface));
   box-shadow:
@@ -688,6 +689,12 @@ kbd {
 .quota-compact[data-client="claude"] {
   --quota-client: var(--accent-blue);
   --quota-client-soft: var(--accent-blue-soft);
+}
+
+.quota-compact[data-client="agy"],
+.quota-compact[data-client="antigravity"] {
+  --quota-client: var(--accent-violet);
+  --quota-client-soft: var(--accent-violet-soft);
 }
 
 .quota-compact[data-client="grok"] {
@@ -786,6 +793,46 @@ kbd {
   min-width: 0;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+
+.quota-key-status {
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.import-summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  font-size: 12.5px;
+}
+
+.import-summary dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.import-summary dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .modal .quota-area {

@@ -29,6 +29,11 @@ static NSDictionary *failure(NSString *code, NSString *message) {
     return @{@"error":@{@"code":code,@"message":message}};
 }
 static NSData *jsonData(id obj) { return [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil]; }
+static NSString *jsonString(NSDictionary *obj) {
+    NSData *data = obj ? jsonData(obj) : nil;
+    NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    return text ?: @"{\"error\":{\"code\":\"POWER\",\"message\":\"电源响应编码失败\"}}";
+}
 static NSDictionary *readJSON(NSString *path) {
 #ifdef POWER_TEST
     return TestFiles[path];
@@ -89,18 +94,32 @@ static BOOL writeJSON(NSString *path, NSDictionary *data) {
 static BOOL run(NSString *binary, NSArray<NSString *> *args, NSString **output) {
     NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:binary];task.arguments=args;
     task.environment=@{@"PATH":@"/usr/bin:/bin:/usr/sbin:/sbin",@"LANG":@"C"};
-    NSPipe *pipe=[NSPipe pipe]; task.standardOutput=pipe;task.standardError=NSFileHandle.fileHandleWithNullDevice;
+    NSPipe *pipe=output ? [NSPipe pipe] : nil;
+    task.standardOutput=pipe ? (id)pipe : (id)NSFileHandle.fileHandleWithNullDevice;
+    task.standardError=NSFileHandle.fileHandleWithNullDevice;
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     task.terminationHandler=^(NSTask *finished){dispatch_semaphore_signal(done);};
     NSError *error=nil;
     if(![task launchAndReturnError:&error])return NO;
+    __block NSData *data=nil;
+    dispatch_semaphore_t readDone=pipe ? dispatch_semaphore_create(0) : nil;
+    if(pipe){
+        NSFileHandle *reader=pipe.fileHandleForReading;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            data=[reader readDataToEndOfFile];
+            dispatch_semaphore_signal(readDone);
+        });
+    }
     if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC))!=0){
         if(task.running)kill(task.processIdentifier,SIGKILL);
         dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
+        if(readDone)dispatch_semaphore_wait(readDone,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
         return NO;
     }
-    NSData *data=[pipe.fileHandleForReading readDataToEndOfFile];
-    if(output)*output=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if(readDone){
+        if(dispatch_semaphore_wait(readDone,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC))!=0)return NO;
+        if(output)*output=data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+    }
     return task.terminationStatus==0;
 }
 static NSDictionary *powerState(void) {
@@ -238,7 +257,7 @@ int main(int argc, const char *argv[]) {
         if(argc==6&&strcmp(argv[1],"--install")==0){
             char *end=NULL;unsigned long uid=strtoul(argv[2],&end,10);
             NSDictionary *result=end&&!*end&&uid<=UINT32_MAX ? install((uid_t)uid,@(argv[3]),@(argv[4]),@(argv[5])) : installFailure(@"SIGNATURE",@"安装参数无效",@"unchanged");
-            puts([[NSString alloc] initWithData:jsonData(result) encoding:NSUTF8StringEncoding].UTF8String);
+            puts(jsonString(result).UTF8String);
             return 0;
         }
         if(argc!=1||geteuid()!=0||!safeRootPath(Root,YES)||!safeRootPath(Manifest,NO))return 1;
@@ -282,7 +301,7 @@ int main(int argc, const char *argv[]) {
                         }
                     }
                 }
-                xpc_dictionary_set_string(reply,"json",[[[NSString alloc] initWithData:jsonData(result) encoding:NSUTF8StringEncoding] UTF8String]);
+                xpc_dictionary_set_string(reply,"json",jsonString(result).UTF8String);
                 xpc_connection_send_message(peer,reply);
             });
             xpc_connection_resume(peer);

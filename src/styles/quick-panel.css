@@ -350,7 +350,6 @@ body:has(.quick-panel),
   min-width: 0;
   flex: 1;
   gap: 5px;
-  cursor: text;
   padding: 2px 0;
 }
 
@@ -638,6 +637,7 @@ body:has(.quick-panel),
 }
 .quick-power-error button {
   flex: 0 0 auto;
+  width: auto;
 }
 }
 

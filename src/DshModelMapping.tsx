@@ -149,6 +149,7 @@ export default function DshModelMapping({
       <div className="dsh-model-actions">
         <button
           type="button"
+          className="secondary"
           disabled={catalog.loading || busy}
           onClick={() => void catalog.refresh()}
         >
@@ -156,6 +157,7 @@ export default function DshModelMapping({
         </button>
         <button
           type="button"
+          className="secondary"
           disabled={loading || busy}
           onClick={() => void load(true)}
         >
@@ -168,7 +170,12 @@ export default function DshModelMapping({
         </p>
       )}
       <footer className="modal-actions">
-        <button type="button" disabled={busy} onClick={() => void leave()}>
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy}
+          onClick={() => void leave()}
+        >
           取消
         </button>
         <button className="primary" disabled={busy || !dirty}>

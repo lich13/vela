@@ -100,7 +100,7 @@ export default function GrokImport({
         </p>
       )}
       <footer className="modal-actions">
-        <button disabled={busy} onClick={close}>
+        <button className="secondary" disabled={busy} onClick={close}>
           取消
         </button>
         <button

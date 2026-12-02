@@ -66,12 +66,14 @@ function sourceOnlySecret(
 }
 /** `on` is undefined while the key is absent and the client's default is not known. */
 export function Switch({
+  id,
   label,
   on,
   unset,
   disabled,
   onChange,
 }: {
+  id?: string;
   label: string;
   on: boolean | undefined;
   unset?: boolean;
@@ -84,6 +86,7 @@ export function Switch({
       data-state={!unset ? undefined : on === undefined ? "unknown" : "default"}
     >
       <input
+        id={id}
         type="checkbox"
         role="switch"
         aria-label={label}
@@ -96,12 +99,14 @@ export function Switch({
   );
 }
 export function Scalar({
+  id,
   value,
   path,
   editing,
   label,
   field,
 }: {
+  id?: string;
   value: Json | undefined;
   path: Path;
   editing: Editing;
@@ -150,6 +155,7 @@ export function Scalar({
   const control =
     state && asSwitch ? (
       <Switch
+        id={id}
         label={label}
         on={state.on}
         unset={value === undefined}
@@ -158,6 +164,7 @@ export function Scalar({
       />
     ) : (
       <input
+        id={id}
         aria-label={label}
         type={
           secret
@@ -305,6 +312,7 @@ export function Setting({
           </select>
         ) : (
           <Scalar
+            id={path.join(".")}
             value={value}
             path={path}
             editing={editing}

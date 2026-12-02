@@ -530,7 +530,7 @@ function buildTheme(theme: "light" | "dark", mode: "json" | "toml" | "yaml") {
         color: "var(--ink)",
       },
       ".cm-activeLine": {
-        background: "var(--surface-highlight)",
+        background: "var(--active-line)",
       },
       ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection":
         {

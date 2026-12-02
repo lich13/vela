@@ -487,7 +487,10 @@ enum QuickAction {
     PanelVisibility {
         visible: bool,
     },
-    ToggleFreeze,
+    ToggleFreeze {
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+    },
     SelectClient {
         #[serde(rename = "clientId")]
         client_id: ClientId,
@@ -505,29 +508,63 @@ enum QuickAction {
         #[serde(rename = "providerAction")]
         provider_action: Option<crate::ProviderAction>,
     },
-    ToggleGatewayMode,
-    ToggleGatewayPower,
+    ToggleGatewayMode {
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
+    },
+    ToggleGatewayPower {
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
+    },
     CancelWait {
         #[serde(rename = "requestId")]
         request_id: String,
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
     },
     ReorderProviders {
         ids: Vec<String>,
         #[serde(rename = "expectedRevision")]
         expected_revision: Option<String>,
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
     },
     RefreshQuota {
         id: String,
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
     },
     SelectProvider {
         id: String,
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
     },
     ResetProvider {
         id: String,
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
     },
     ToggleProviderPolicy {
         id: String,
         field: String,
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
     },
     SaveProviderLimit {
         id: String,
@@ -535,10 +572,18 @@ enum QuickAction {
         value: String,
         #[serde(rename = "expectedRevision")]
         expected_revision: Option<String>,
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
     },
     ClearLimitError,
     ToggleProviderQueue {
         id: String,
+        #[serde(default, rename = "instanceId")]
+        instance_id: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<ClientId>,
     },
     DismissPowerError,
     ToggleClamshell,
@@ -548,6 +593,27 @@ enum QuickAction {
     SelectInstance {
         id: String,
     },
+}
+
+/// Rejects actions originating from a previously selected instance or client so
+/// late clicks/submits can never mutate a newly selected target.
+fn matches_action_target(
+    current_instance: &str,
+    current_client: Option<ClientId>,
+    action_instance: Option<&str>,
+    action_client: Option<ClientId>,
+) -> bool {
+    if let Some(inst) = action_instance {
+        if inst != current_instance {
+            return false;
+        }
+    }
+    if let Some(cid) = action_client {
+        if current_client != Some(cid) {
+            return false;
+        }
+    }
+    true
 }
 
 /// What a server last answered about one of its clients.
@@ -640,19 +706,21 @@ struct Host {
 }
 
 extern "C" fn on_swift_action(raw: *const c_char) {
-    if raw.is_null() {
-        return;
-    }
-    let Ok(json) = unsafe { CStr::from_ptr(raw) }.to_str() else {
-        return;
-    };
-    let Ok(action) = serde_json::from_str::<QuickAction>(json) else {
-        return;
-    };
-    let Some(host) = PANEL_HOST.get().cloned() else {
-        return;
-    };
-    host.handle_action(action);
+    let _ = std::panic::catch_unwind(|| {
+        if raw.is_null() {
+            return;
+        }
+        let Ok(json) = unsafe { CStr::from_ptr(raw) }.to_str() else {
+            return;
+        };
+        let Ok(action) = serde_json::from_str::<QuickAction>(json) else {
+            return;
+        };
+        let Some(host) = PANEL_HOST.get().cloned() else {
+            return;
+        };
+        host.handle_action(action);
+    });
 }
 
 impl Host {
@@ -712,6 +780,28 @@ impl Host {
         let st = self.state.lock();
         let state = st.instances.as_ref()?;
         (state.active != instances::LOCAL).then(|| state.active.clone())
+    }
+
+    fn active_instance_id(&self) -> String {
+        self.server().unwrap_or_else(|| instances::LOCAL.to_owned())
+    }
+
+    fn resolve_action_target(
+        &self,
+        action_instance: Option<&str>,
+        action_client: Option<ClientId>,
+    ) -> Option<(String, ClientId)> {
+        let current_instance = self.active_instance_id();
+        let current_client = self.current_selected_client();
+        if !matches_action_target(
+            &current_instance,
+            current_client,
+            action_instance,
+            action_client,
+        ) {
+            return None;
+        }
+        Some((current_instance, current_client?))
     }
 
     /// Runs a shared command on `instance`.
@@ -1171,8 +1261,12 @@ impl Host {
                     }
                 });
             }
-            QuickAction::ToggleFreeze => {
-                let server = self.server();
+            QuickAction::ToggleFreeze { instance_id } => {
+                let origin_instance = self.active_instance_id();
+                if !matches_action_target(&origin_instance, None, instance_id.as_deref(), None) {
+                    return;
+                }
+                let server = (origin_instance != instances::LOCAL).then(|| origin_instance.clone());
                 // Whether it is frozen, and whether the switch is locked.
                 let (frozen, locked) = match &server {
                     None => {
@@ -1228,6 +1322,10 @@ impl Host {
                             let args = json!({ "frozen": !frozen });
                             let res = host.ask(&instance, "set_gateway_frozen", args).await;
                             host.state.lock().freeze_busy = false;
+                            if host.active_instance_id() != origin_instance {
+                                host.render_if_visible();
+                                return;
+                            }
                             // The card is the server's; its failure is told above it.
                             if let Err(e) = res {
                                 host.set_error(e.message);
@@ -1238,12 +1336,20 @@ impl Host {
                     }
                 }
             }
-            QuickAction::ToggleGatewayMode => {
-                let Some(cid) = self.current_selected_client() else {
+            QuickAction::ToggleGatewayMode {
+                instance_id,
+                client_id,
+            } => {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
                     return;
                 };
                 let host = self.clone();
                 tauri::async_runtime::spawn(async move {
+                    if host.active_instance_id() != origin_instance {
+                        return;
+                    }
                     let Some(view) = host.lens(cid) else {
                         return;
                     };
@@ -1253,6 +1359,7 @@ impl Host {
                         "auto"
                     };
                     host.commit_gateway_edit(
+                        &origin_instance,
                         cid,
                         gateway::Edit::Mode {
                             mode: next_mode.into(),
@@ -1263,16 +1370,25 @@ impl Host {
                     .await;
                 });
             }
-            QuickAction::ToggleGatewayPower => {
-                let Some(cid) = self.current_selected_client() else {
+            QuickAction::ToggleGatewayPower {
+                instance_id,
+                client_id,
+            } => {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
                     return;
                 };
                 let host = self.clone();
                 tauri::async_runtime::spawn(async move {
+                    if host.active_instance_id() != origin_instance {
+                        return;
+                    }
                     let Some(view) = host.lens(cid) else {
                         return;
                     };
-                    let server = host.server();
+                    let server =
+                        (origin_instance != instances::LOCAL).then(|| origin_instance.clone());
                     let r = host
                         .app
                         .try_state::<Arc<Runtime>>()
@@ -1312,6 +1428,11 @@ impl Host {
                         (None, None) => Ok(()),
                     };
                     host.state.lock().busy = false;
+                    if host.active_instance_id() != origin_instance {
+                        host.bump_wake();
+                        host.render_if_visible();
+                        return;
+                    }
                     match outcome {
                         // A server says so itself, as it does to every window.
                         Ok(()) if server.is_some() => host.read_server(),
@@ -1332,8 +1453,14 @@ impl Host {
                     host.render_if_visible();
                 });
             }
-            QuickAction::CancelWait { request_id } => {
-                let Some(cid) = self.current_selected_client() else {
+            QuickAction::CancelWait {
+                request_id,
+                instance_id,
+                client_id,
+            } => {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
                     return;
                 };
                 self.state
@@ -1341,7 +1468,9 @@ impl Host {
                     .cancelling_waits
                     .insert(request_id.clone());
                 self.render_if_visible();
-                let Some(instance) = self.server() else {
+                let Some(instance) =
+                    (origin_instance != instances::LOCAL).then(|| origin_instance.clone())
+                else {
                     if let Some(r) = self.app.try_state::<Arc<Runtime>>() {
                         let outcome = r.gateway(cid).interrupt_wait(&request_id);
                         self.wait_interrupted(&request_id, outcome);
@@ -1351,7 +1480,12 @@ impl Host {
                 let host = self.clone();
                 tauri::async_runtime::spawn(async move {
                     let args = json!({ "clientId": cid, "requestId": request_id });
-                    match host.ask(&instance, "cancel_gateway_wait", args).await {
+                    let res = host.ask(&instance, "cancel_gateway_wait", args).await;
+                    if host.active_instance_id() != origin_instance {
+                        host.state.lock().cancelling_waits.remove(&request_id);
+                        return;
+                    }
+                    match res {
                         Ok(outcome) => {
                             host.wait_interrupted(&request_id, outcome.as_str().unwrap_or(""));
                         }
@@ -1366,13 +1500,18 @@ impl Host {
             QuickAction::ReorderProviders {
                 ids,
                 expected_revision,
+                instance_id,
+                client_id,
             } => {
-                let Some(cid) = self.current_selected_client() else {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
                     return;
                 };
                 let host = self.clone();
                 tauri::async_runtime::spawn(async move {
                     host.commit_gateway_edit(
+                        &origin_instance,
                         cid,
                         gateway::Edit::Reorder { ids },
                         expected_revision,
@@ -1381,35 +1520,63 @@ impl Host {
                     .await;
                 });
             }
-            QuickAction::RefreshQuota { id } => {
-                let Some(cid) = self.current_selected_client() else {
+            QuickAction::RefreshQuota {
+                id,
+                instance_id,
+                client_id,
+            } => {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
                     return;
                 };
-                let Some(instance) = self.server() else {
+                let Some(instance) =
+                    (origin_instance != instances::LOCAL).then(|| origin_instance.clone())
+                else {
                     self.spawn_quota_query(cid, id, None, true);
                     return;
                 };
                 let host = self.clone();
                 tauri::async_runtime::spawn(async move {
                     let args = json!({ "clientId": cid, "providerId": id, "force": true });
-                    if let Err(e) = host.ask(&instance, "query_provider_quota", args).await {
+                    let res = host.ask(&instance, "query_provider_quota", args).await;
+                    if host.active_instance_id() != origin_instance {
+                        return;
+                    }
+                    if let Err(e) = res {
                         host.set_error(e.message);
                     }
                     host.read_server();
                 });
             }
-            QuickAction::SelectProvider { id } => {
-                let Some(cid) = self.current_selected_client() else {
+            QuickAction::SelectProvider {
+                id,
+                instance_id,
+                client_id,
+            } => {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
                     return;
                 };
                 let host = self.clone();
                 tauri::async_runtime::spawn(async move {
+                    if host.active_instance_id() != origin_instance {
+                        return;
+                    }
                     let running_before = host.lens(cid).is_some_and(|view| view.running);
                     // A server says what the choice did itself, as it does to every window.
                     if host
-                        .commit_gateway_edit(cid, gateway::Edit::Select { id }, None, true)
+                        .commit_gateway_edit(
+                            &origin_instance,
+                            cid,
+                            gateway::Edit::Select { id },
+                            None,
+                            true,
+                        )
                         .await
-                        && host.server().is_none()
+                        && origin_instance == instances::LOCAL
+                        && host.active_instance_id() == origin_instance
                     {
                         host.set_notice(if running_before {
                             "供应商已切换，新请求已生效".into()
@@ -1423,26 +1590,49 @@ impl Host {
                     }
                 });
             }
-            QuickAction::ResetProvider { id } => {
-                let Some(cid) = self.current_selected_client() else {
+            QuickAction::ResetProvider {
+                id,
+                instance_id,
+                client_id,
+            } => {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
                     return;
                 };
                 let host = self.clone();
                 tauri::async_runtime::spawn(async move {
                     if host
-                        .commit_gateway_edit(cid, gateway::Edit::Reset { id }, None, true)
+                        .commit_gateway_edit(
+                            &origin_instance,
+                            cid,
+                            gateway::Edit::Reset { id },
+                            None,
+                            true,
+                        )
                         .await
+                        && host.active_instance_id() == origin_instance
                     {
                         host.set_notice("已重置熔断".into());
                     }
                 });
             }
-            QuickAction::ToggleProviderPolicy { id, field } => {
-                let Some(cid) = self.current_selected_client() else {
+            QuickAction::ToggleProviderPolicy {
+                id,
+                field,
+                instance_id,
+                client_id,
+            } => {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
                     return;
                 };
                 let host = self.clone();
                 tauri::async_runtime::spawn(async move {
+                    if host.active_instance_id() != origin_instance {
+                        return;
+                    }
                     let Some(view) = host.lens(cid) else {
                         return;
                     };
@@ -1462,7 +1652,7 @@ impl Host {
                         },
                         _ => return,
                     };
-                    host.commit_gateway_edit(cid, edit, Some(view.revision), true)
+                    host.commit_gateway_edit(&origin_instance, cid, edit, Some(view.revision), true)
                         .await;
                 });
             }
@@ -1475,7 +1665,14 @@ impl Host {
                 kind,
                 value,
                 expected_revision,
+                instance_id,
+                client_id,
             } => {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
+                    return;
+                };
                 let parsed = match validate_limit_input(&value) {
                     Ok(v) => v,
                     Err(msg) => {
@@ -1483,9 +1680,6 @@ impl Host {
                         self.render_if_visible();
                         return;
                     }
-                };
-                let Some(cid) = self.current_selected_client() else {
-                    return;
                 };
                 let edit = if kind == "rpm" {
                     gateway::Edit::RpmProvider {
@@ -1502,8 +1696,10 @@ impl Host {
                 tauri::async_runtime::spawn(async move {
                     host.state.lock().limit_error = None;
                     if host
-                        .commit_gateway_edit(cid, edit, expected_revision, false)
+                        .commit_gateway_edit(&origin_instance, cid, edit, expected_revision, false)
                         .await
+                        && host.active_instance_id() == origin_instance
+                        && host.current_selected_client() == Some(cid)
                     {
                         let mut st = host.state.lock();
                         st.limit_error = None;
@@ -1513,12 +1709,21 @@ impl Host {
                     }
                 });
             }
-            QuickAction::ToggleProviderQueue { id } => {
-                let Some(cid) = self.current_selected_client() else {
+            QuickAction::ToggleProviderQueue {
+                id,
+                instance_id,
+                client_id,
+            } => {
+                let Some((origin_instance, cid)) =
+                    self.resolve_action_target(instance_id.as_deref(), client_id)
+                else {
                     return;
                 };
                 let host = self.clone();
                 tauri::async_runtime::spawn(async move {
+                    if host.active_instance_id() != origin_instance {
+                        return;
+                    }
                     let Some(view) = host.lens(cid) else {
                         return;
                     };
@@ -1526,6 +1731,7 @@ impl Host {
                         return;
                     };
                     host.commit_gateway_edit(
+                        &origin_instance,
                         cid,
                         gateway::Edit::QueueProvider {
                             id,
@@ -1673,6 +1879,7 @@ impl Host {
 impl Host {
     async fn commit_gateway_edit(
         self: &Arc<Self>,
+        expected_instance: &str,
         client_id: ClientId,
         edit: gateway::Edit,
         expected_revision: Option<String>,
@@ -1685,7 +1892,10 @@ impl Host {
         else {
             return false;
         };
-        let server = self.server();
+        if self.active_instance_id() != expected_instance {
+            return false;
+        }
+        let server = (expected_instance != instances::LOCAL).then(|| expected_instance.to_owned());
         // What the server last answered is what the edit is checked against.
         let seen = server.as_ref().map(|_| self.lens(client_id));
         if matches!(seen, Some(None)) {
@@ -1736,27 +1946,31 @@ impl Host {
         };
 
         self.state.lock().busy = false;
+        let still_same_instance = self.active_instance_id() == expected_instance;
         match outcome {
             Ok(()) if server.is_some() => {
-                self.read_server();
+                if still_same_instance {
+                    self.read_server();
+                }
                 self.render_if_visible();
-                true
+                still_same_instance
             }
             Ok(()) => {
                 let _ = r.refresh();
                 self.bump_wake();
                 self.render_if_visible();
-                true
+                still_same_instance
             }
             Err(e) => {
-                let mut st = self.state.lock();
-                if surface_in_banner {
-                    st.local_error = Some(e.message);
-                    st.local_error_from_startup = false;
-                } else {
-                    st.limit_error = Some(e.message);
+                if still_same_instance {
+                    let mut st = self.state.lock();
+                    if surface_in_banner {
+                        st.local_error = Some(e.message);
+                        st.local_error_from_startup = false;
+                    } else if self.current_selected_client() == Some(client_id) {
+                        st.limit_error = Some(e.message);
+                    }
                 }
-                drop(st);
                 self.bump_wake();
                 self.render_if_visible();
                 false

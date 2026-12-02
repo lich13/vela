@@ -443,13 +443,13 @@ function GatewayContent({
             </span>
           )}
           {clientId === "grok" && !state.running && (
-            <button disabled={busy} onClick={importGrok}>
+            <button className="secondary" disabled={busy} onClick={importGrok}>
               {state.grokManaged ? "接入当前配置" : "导入并接入"}
             </button>
           )}
           {clientId === "dsh" && (
             <>
-              <button disabled={busy} onClick={importDsh}>
+              <button className="secondary" disabled={busy} onClick={importDsh}>
                 {state.running ? "同步 DSH" : "导入并接入"}
               </button>
               {state.dshProfile && (

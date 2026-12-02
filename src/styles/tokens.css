@@ -61,6 +61,7 @@
     );
     --on-primary: #051322;
     --hover: rgba(148, 174, 219, 0.09);
+    --active-line: rgba(148, 174, 219, 0.065);
     --selection: rgba(56, 189, 248, 0.14);
 
     /* Semantic & telemetry palette */
@@ -149,6 +150,7 @@
     );
     --on-primary: #ffffff;
     --hover: rgba(15, 23, 42, 0.055);
+    --active-line: rgba(15, 23, 42, 0.04);
     --selection: rgba(2, 132, 199, 0.1);
 
     --success: #059669;

@@ -63,12 +63,14 @@ export default function PowerSettings() {
         </span>
         <button
           type="button"
+          className="secondary"
           onClick={() => void action("install_power_helper")}
         >
           {state?.helper === "notInstalled" ? "安装" : "修复"}
         </button>
         <button
           type="button"
+          className="secondary"
           disabled={state?.helper === "notInstalled"}
           onClick={() => void action("remove_power_helper")}
         >

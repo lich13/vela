@@ -185,7 +185,7 @@ export default function DshProfile({
           </p>
         )}
         <footer className="modal-actions">
-          <button type="button" disabled={busy} onClick={close}>
+          <button type="button" className="secondary" disabled={busy} onClick={close}>
             取消
           </button>
           <button className="primary" disabled={busy || !preview?.profile}>
