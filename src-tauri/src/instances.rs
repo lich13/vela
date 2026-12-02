@@ -469,6 +469,7 @@ impl Service {
 
     /// Returns the active channel generation number when `instance` is the
     /// currently selected remote server.
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn active_channel(&self, instance: &str) -> Option<u64> {
         let inner = self.inner.lock();
         (instance != LOCAL && inner.stored.active == instance)
