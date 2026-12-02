@@ -214,15 +214,12 @@ describe("request log columns", () => {
     );
   });
   it("distinguishes unknown, zero, compact boundaries and exact costs", () => {
-    expect([null, 0, 9999, 10000, 1050000].map((v) => logNumber(v))).toEqual([
-      "—",
-      "0",
-      "9,999",
-      "10.0K",
-      "1.1M",
-    ]);
+    expect(
+      [null, 0, 9999, 10000, 1050000].map((v) => logNumber(v)),
+    ).toEqual(["—", "0", "9,999", "10.0K", "1.1M"]);
     expect(logNumber(1050000, true)).toBe("1,050,000");
-    expect(logMoney("0.000000123456")).toBe("$1.235e-7");
+    expect(logMoney("0.000000123456")).toBe("$0.0000001235");
+    expect(logMoney("12345.6789")).toBe("$12345.68");
     expect(logMoney("0.000000123456", true)).toBe("$0.000000123456");
     expect(logMoney("0")).toBe("$0");
   });

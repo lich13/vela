@@ -42,22 +42,29 @@ function StandardProviderSettings({
   const [catalogError, setCatalogError] = useState("");
   const baseline = useRef<EditRevision>(revision);
   const snapshot = (models: string[] | null) => JSON.stringify(models);
-  const savedBaseRef = useRef(snapshot(provider.allowedModels));
-  if (!draft && !custom && !saving && !error) {
-    savedBaseRef.current = snapshot(runtime.allowedModels);
-    baseline.current = revision;
-  }
+  const [savedBase, setSavedBase] = useState(() =>
+    snapshot(provider.allowedModels),
+  );
+  const runtimeSnapshot = snapshot(runtime.allowedModels);
+  useEffect(() => {
+    if (!draft && !custom && !saving && !error) {
+      setSavedBase(runtimeSnapshot);
+      baseline.current = revision;
+    }
+  }, [draft, custom, saving, error, runtimeSnapshot, revision]);
+  const effectiveSavedBase =
+    !draft && !custom && !saving && !error ? runtimeSnapshot : savedBase;
   const limited = draft ? draft.limited : runtime.allowedModels != null;
   const selected = draft ? draft.selected : (runtime.allowedModels ?? []);
   const dirty =
-    !!custom || savedBaseRef.current !== snapshot(limited ? selected : null);
+    !!custom || effectiveSavedBase !== snapshot(limited ? selected : null);
   const applyDraft = (
     next: { limited: boolean; selected: string[] },
     nextCustom = custom,
   ) => {
     if (
       !nextCustom &&
-      snapshot(next.limited ? next.selected : null) === savedBaseRef.current
+      snapshot(next.limited ? next.selected : null) === effectiveSavedBase
     ) {
       setDraft(null);
     } else {
@@ -150,7 +157,7 @@ function StandardProviderSettings({
           baseline.current,
         )
           .then(() => {
-            savedBaseRef.current = snapshot(limited ? selected : null);
+            setSavedBase(snapshot(limited ? selected : null));
             setDraft(null);
             close();
           })
@@ -275,7 +282,7 @@ function StandardProviderSettings({
               !nextCustom &&
               draft &&
               snapshot(draft.limited ? draft.selected : null) ===
-                savedBaseRef.current
+                effectiveSavedBase
             ) {
               setDraft(null);
             }

@@ -116,11 +116,12 @@ function Platform({
           onSubmit={(event) => {
             event.preventDefault();
             const at = new Date(time).getTime();
+            if (!Number.isFinite(at)) {
+              setError("请选择有效的恢复时间");
+              return;
+            }
             void run(async () => {
-              await control.setResume(
-                state.clientId,
-                Number.isFinite(at) ? Math.trunc(at) : 0,
-              );
+              await control.setResume(state.clientId, Math.trunc(at));
               setEditing(false);
             });
           }}

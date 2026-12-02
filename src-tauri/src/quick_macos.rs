@@ -370,18 +370,24 @@ pub fn speed_supported(state: Option<&InstanceState>) -> bool {
 }
 
 fn speed_dial(id: &str, label: &str, rate: &Rate) -> SpeedDialModel {
-    let per_hour: f64 = rate.cost_per_hour.parse().unwrap_or(0.0);
+    let raw: f64 = rate.cost_per_hour.parse().unwrap_or(0.0);
+    let per_hour = if raw.is_finite() && raw > 0.0 {
+        raw
+    } else {
+        0.0
+    };
     // To the cent below ten dollars, to ten cents below a hundred and to the
-    // dollar from there, a half rounding up as it does in the pages.
+    // dollar from there, using post-rounding thresholds so 9.996 -> $10.0/h
+    // and 99.96 -> $100/h.
     let fixed = |digits: usize| {
         let scale = 10f64.powi(digits as i32);
         format!("${:.digits$}", (per_hour * scale).round() / scale)
     };
     let (reading, unit) = if rate.unpriced {
         ("未定价".into(), "")
-    } else if per_hour >= 100.0 {
+    } else if per_hour >= 99.95 {
         (fixed(0), "/h")
-    } else if per_hour >= 10.0 {
+    } else if per_hour >= 9.995 {
         (fixed(1), "/h")
     } else {
         (fixed(2), "/h")
@@ -1310,7 +1316,15 @@ impl Host {
                         // A server says so itself, as it does to every window.
                         Ok(()) if server.is_some() => host.read_server(),
                         Ok(()) => {
-                            host.set_notice(format!("配置已切换，请重新打开 {}", cid.name()));
+                            host.set_notice(if cid == ClientId::Agy {
+                                if stop {
+                                    "已停用，新运行的 agy 恢复直连".into()
+                                } else {
+                                    "已接入，请打开新的终端运行 agy".into()
+                                }
+                            } else {
+                                format!("配置已切换，请重新打开 {}", cid.name())
+                            });
                         }
                         Err(e) => host.set_error(e.message),
                     }
@@ -1399,6 +1413,10 @@ impl Host {
                     {
                         host.set_notice(if running_before {
                             "供应商已切换，新请求已生效".into()
+                        } else if cid == ClientId::Dsh {
+                            "已选择供应商，可在接入面板启用路由".into()
+                        } else if cid == ClientId::Agy {
+                            "已选择供应商，启用网关后生效".into()
                         } else {
                             format!("配置已切换，请重新打开 {}", cid.name())
                         });

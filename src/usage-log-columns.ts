@@ -30,7 +30,7 @@ export function logNumber(
   value: number | null | undefined,
   exact = false,
 ): string {
-  if (value == null) return "—";
+  if (value == null || !Number.isFinite(value)) return "—";
   if (exact || value < 10_000)
     return value.toLocaleString("zh-CN", { maximumFractionDigits: 20 });
   return `${(value / (value >= 1e6 ? 1e6 : 1e3)).toFixed(1)}${value >= 1e6 ? "M" : "K"}`;
@@ -42,7 +42,14 @@ export function logMoney(
   if (value == null) return "—";
   if (exact) return `$${value}`;
   const number = Number(value);
-  return number === 0 ? "$0" : `$${number.toPrecision(4)}`;
+  if (!Number.isFinite(number)) return "—";
+  if (number === 0) return "$0";
+  const precision = number.toPrecision(4);
+  if (!/[eE]/.test(precision)) return `$${precision}`;
+  const abs = Math.abs(number);
+  if (abs >= 1) return `$${number.toFixed(2)}`;
+  const decimals = Math.min(20, Math.max(0, 3 - Math.floor(Math.log10(abs))));
+  return `$${number.toFixed(decimals)}`;
 }
 export function interruption(a: Attempt): "reported" | "partial" | null {
   if (

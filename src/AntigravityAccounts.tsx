@@ -23,6 +23,7 @@ import type {
   AntigravityAuthState,
 } from "./bridge-contracts";
 import { AppModal } from "./AppDialogs";
+import { confirmAction } from "./confirmation";
 import Modal from "./Modal";
 import { errorOf } from "./types";
 
@@ -66,6 +67,11 @@ export default function AntigravityAccounts({
   const closeDialog = () => {
     setDialog(null);
     setDialogError("");
+  };
+  const requestCloseDialog = async () => {
+    if (busy) return;
+    if (isDialogDirty && !(await confirmAction("放弃未保存的修改？"))) return;
+    closeDialog();
   };
   /** Checked account ids while the export picker is open, otherwise null. */
   const [exportIds, setExportIds] = useState<string[] | null>(null);
@@ -386,7 +392,7 @@ export default function AntigravityAccounts({
       {dialog && state && (
         <AppModal
           title={dialog.type === "rename" ? "重命名账号" : "删除账号"}
-          onClose={closeDialog}
+          onClose={() => void requestCloseDialog()}
         >
           {dialog.type === "rename" ? (
             <form
@@ -418,7 +424,10 @@ export default function AntigravityAccounts({
                 </p>
               )}
               <div className="modal-actions">
-                <button type="button" onClick={closeDialog}>
+                <button
+                  type="button"
+                  onClick={() => void requestCloseDialog()}
+                >
                   取消
                 </button>
                 <button type="submit" className="primary" disabled={busy}>

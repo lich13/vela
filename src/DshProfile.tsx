@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type { DshPreview } from "./bridge-contracts";
 import { errorOf, type GatewayState } from "./types";
@@ -54,10 +54,14 @@ export default function DshProfile({
   const catalog = useDshCatalog();
   const [changeModel, setChangeModel] = useState(false);
   const [profile, setProfile] = useState(preferredDshProfile);
+  const normalizedProfile = useRef<string | null>(null);
   const [preview, setPreview] = useState<DshPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
+    const normalized = normalizedProfile.current;
+    normalizedProfile.current = null;
+    if (normalized !== null && normalized === profile) return;
     let gone = false;
     setPreview(null);
     setChangeModel(false);
@@ -67,8 +71,10 @@ export default function DshProfile({
     })
       .then((next) => {
         if (!gone) {
+          const nextProfile = next.profile || "";
+          if (nextProfile !== profile) normalizedProfile.current = nextProfile;
           setPreview(next);
-          setProfile(next.profile || "");
+          setProfile(nextProfile);
         }
       })
       .catch((e) => {

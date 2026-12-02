@@ -379,7 +379,10 @@ describe("event log", () => {
     render(<EventLog />);
     await screen.findByRole("button", { name: /模型不支持/ });
     await user.click(screen.getByRole("button", { name: "清空全部日志" }));
-    expect(mock.confirm).toHaveBeenCalledWith("清空全部日志（包含全部来源）？");
+    expect(mock.confirm).toHaveBeenCalledWith(
+      "清空全部日志（包含全部来源）？",
+      "清空",
+    );
     await waitFor(() =>
       expect(mock.command).toHaveBeenCalledWith("clear_app_events"),
     );

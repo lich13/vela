@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { patch, get, changes, sensitive, fields } from "./claude-settings";
+import { patch, get, tree, changes, sensitive, fields } from "./claude-settings";
 import { run as previewRun } from "./preview";
 
 describe("Claude lossless configuration edits", () => {
@@ -38,15 +38,25 @@ describe("Claude lossless configuration edits", () => {
       ).toBeUndefined();
     }
   });
-  it("rejects invalid JSON and duplicate keys without changing the input", () => {
+  it("rejects invalid JSON, comments, and duplicate keys without changing the input", () => {
     for (const text of [
       '{"x":1,"x":2}',
       '{"x":{"a":0,"a":1}}',
       '{"x":1,}',
+      '{\n// comment\n"model":"a"\n}',
+      '{"model":"a" /* block */}',
       "[]",
       '{"env":',
     ])
       expect(() => patch(text, ["model"], "x")).toThrow();
+  });
+  it("reuses the cached AST for identical text and invalidates on edits", () => {
+    const first = tree(original);
+    const second = tree(original);
+    expect(second).toBe(first);
+    const edited = patch(original, ["model"], "cached-next");
+    expect(tree(edited)).not.toBe(first);
+    expect(get(edited, ["model"])).toBe("cached-next");
   });
   it("redacts nested credentials in changes while keeping nonsecret token limits", () => {
     const next =

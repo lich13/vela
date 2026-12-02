@@ -11,7 +11,7 @@ import ClientSelection, {
 } from "./ClientSelection";
 import { saveGatewayEdit, type EditRevision } from "./gateway-edit";
 import type { ClientId } from "./types";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -45,35 +45,35 @@ export default function QuickPanel() {
   }, []);
   return (
     <div className="quick-panel">
-      <QuickFreeze key={instance} />
+      <QuickFreeze key={`freeze:${instance}`} />
       <QuickInstances />
       {/* Above the platforms and not of any one: choosing one leaves it be. */}
       <QuickSpeed />
-      <QuickContent
-        key={`${instance}:${clientId}`}
+      <QuickShell
+        key={`shell:${instance}`}
+        instance={instance}
         clientId={clientId}
         onClientChange={select}
       />
     </div>
   );
 }
-function QuickContent({
+function QuickShell({
+  instance,
   clientId,
   onClientChange,
 }: {
+  instance: string;
   clientId: ClientId;
   onClientChange: (id: ClientId) => void;
 }) {
-  const { remote, takeover } = useInstance();
   const [accounts, setAccounts] = useState<ViewState | null>(null);
-  const [gateway, setGateway] = useState<GatewayState | null>(null);
   const [prefs, setPrefs] = useState<Preferences>({
     pinned: false,
   });
   const [visible, setVisible] = useState(preview);
-  const [error, setError] = useState("");
+  const [shellError, setShellError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
   const [systemDark, setSystemDark] = useState(
     matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -84,6 +84,157 @@ function QuickContent({
   useEffect(() => {
     if (!clientVisible && visibleClients[0]) onClientChange(visibleClients[0]);
   }, [clientVisible, visibleClients.join(","), onClientChange]);
+  useEffect(() => {
+    let disposed = false;
+    let receivedAccountState = false;
+    let receivedQuickState = false;
+    let receivedVisibility = false;
+    const events = subscriptions((e) => setShellError(errorOf(e).message));
+    const watch = events.watch;
+    watch("switch-state", (next) => {
+      receivedAccountState = true;
+      setAccounts(next);
+    });
+    watch("quick-state", (p) => {
+      receivedQuickState = true;
+      setPrefs(p);
+    });
+    watch("panel-visibility", (value) => {
+      receivedVisibility = true;
+      setVisible(value);
+    });
+    watch("switch-notice", setNotice);
+    watch("switch-error", (e) => setShellError(errorOf(e).message));
+    void Promise.all([command("get_state"), command("get_quick")])
+      .then(([a, p]) => {
+        if (!disposed) {
+          if (!receivedAccountState) setAccounts(a);
+          if (!receivedQuickState) setPrefs(p);
+          if (!receivedVisibility) setVisible(p.visible ?? preview);
+        }
+      })
+      .catch((e) => {
+        if (!disposed) setShellError(errorOf(e).message);
+      });
+    void command("get_startup_error")
+      .then((e) => {
+        if (e && !disposed) setShellError(e.message);
+      })
+      .catch(() => {});
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const change = () => setSystemDark(media.matches);
+    media.addEventListener("change", change);
+    return () => {
+      disposed = true;
+      events.dispose();
+      media.removeEventListener("change", change);
+    };
+  }, []);
+  const [own] = useOwnPreferences(accounts?.preferences, (e) =>
+    setShellError(errorOf(e).message),
+  );
+  const themeKnown = !!own;
+  useEffect(() => {
+    // Starting over for another instance keeps the theme until its state arrives.
+    if (!themeKnown && document.documentElement.dataset.theme) return;
+    document.documentElement.dataset.theme =
+      !own || own.theme === "system"
+        ? systemDark
+          ? "dark"
+          : "light"
+        : own.theme;
+  }, [themeKnown, own?.theme, systemDark]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 6500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => {
+    let composing = false;
+    let compositionEndedAt = -Infinity;
+    const onCompositionStart = () => {
+      composing = true;
+    };
+    const onCompositionEnd = () => {
+      composing = false;
+      compositionEndedAt = performance.now();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !composing &&
+        performance.now() - compositionEndedAt >= 80 &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        !document.querySelector("dialog[open]") &&
+        !event.defaultPrevented
+      )
+        void command("hide_quick").catch((e) =>
+          setShellError(errorOf(e).message),
+        );
+    };
+    document.addEventListener("compositionstart", onCompositionStart, true);
+    document.addEventListener("compositionend", onCompositionEnd, true);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener(
+        "compositionstart",
+        onCompositionStart,
+        true,
+      );
+      document.removeEventListener("compositionend", onCompositionEnd, true);
+      document.removeEventListener("keydown", escape);
+    };
+  }, []);
+  return (
+    <QuickContent
+      key={`${instance}:${clientId}`}
+      clientId={clientId}
+      onClientChange={onClientChange}
+      accounts={accounts}
+      prefs={prefs}
+      setPrefs={setPrefs}
+      visible={visible}
+      visibleClients={visibleClients}
+      clientVisible={clientVisible}
+      shellError={shellError}
+      clearShellError={() => setShellError("")}
+      notice={notice}
+      setNotice={setNotice}
+    />
+  );
+}
+function QuickContent({
+  clientId,
+  onClientChange,
+  accounts,
+  prefs,
+  setPrefs,
+  visible,
+  visibleClients,
+  clientVisible,
+  shellError,
+  clearShellError,
+  notice,
+  setNotice,
+}: {
+  clientId: ClientId;
+  onClientChange: (id: ClientId) => void;
+  accounts: ViewState | null;
+  prefs: Preferences;
+  setPrefs: (p: Preferences) => void;
+  visible: boolean;
+  visibleClients: ClientId[];
+  clientVisible: boolean;
+  shellError: string;
+  clearShellError: () => void;
+  notice: string;
+  setNotice: (s: string) => void;
+}) {
+  const { remote, takeover } = useInstance();
+  const [gateway, setGateway] = useState<GatewayState | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const quota = useProviderQuota(
     gateway?.providers ?? [],
     visible && clientVisible,
@@ -94,16 +245,9 @@ function QuickContent({
   );
   useEffect(() => {
     let disposed = false;
-    let receivedAccountState = false;
     let gatewaySequence = 0;
-    let receivedQuickState = false;
-    let receivedVisibility = false;
     const events = subscriptions((e) => setError(errorOf(e).message));
     const watch = events.watch;
-    watch("switch-state", (next) => {
-      receivedAccountState = true;
-      setAccounts(next);
-    });
     watch("gateway-state", (s) => {
       if (s.clientId === clientId) {
         gatewaySequence++;
@@ -125,13 +269,7 @@ function QuickContent({
           if (!disposed) setError(errorOf(e).message);
         });
     });
-    watch("quick-state", (p) => {
-      receivedQuickState = true;
-      setPrefs(p);
-    });
     watch("panel-visibility", (value) => {
-      receivedVisibility = true;
-      setVisible(value);
       if (value) {
         const request = ++gatewaySequence;
         void command("get_gateway", { clientId })
@@ -144,96 +282,59 @@ function QuickContent({
           });
       }
     });
-    watch("switch-notice", setNotice);
-    watch("switch-error", (e) => setError(errorOf(e).message));
-    void Promise.all([
-      command("get_state"),
-      command("get_gateway", { clientId }),
-      command("get_quick"),
-    ])
-      .then(([a, g, p]) => {
-        if (!disposed) {
-          if (!receivedAccountState) setAccounts(a);
-          if (gatewaySequence === 0) setGateway(g);
-          if (!receivedQuickState) setPrefs(p);
-          if (!receivedVisibility && !receivedQuickState)
-            setVisible(p.visible ?? preview);
-        }
+    void command("get_gateway", { clientId })
+      .then((g) => {
+        if (!disposed && gatewaySequence === 0) setGateway(g);
       })
       .catch((e) => {
         if (!disposed) setError(errorOf(e).message);
       });
-    void command("get_startup_error")
-      .then((e) => {
-        if (e && !disposed) setError(e.message);
-      })
-      .catch(() => {});
-    const media = matchMedia("(prefers-color-scheme: dark)");
-    const change = () => setSystemDark(media.matches);
-    media.addEventListener("change", change);
     return () => {
       disposed = true;
       events.dispose();
-      media.removeEventListener("change", change);
     };
-  }, []);
-  const [own] = useOwnPreferences(accounts?.preferences, (e) =>
-    setError(errorOf(e).message),
+  }, [clientId]);
+  const gatewayRef = useRef(gateway);
+  gatewayRef.current = gateway;
+  const action = useCallback(
+    async (fn: () => Promise<void>, surfaceError = true) => {
+      setBusy(true);
+      setError("");
+      clearShellError();
+      try {
+        await fn();
+      } catch (e) {
+        if (surfaceError) setError(errorOf(e).message);
+        throw e;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [clearShellError],
   );
-  const themeKnown = !!own;
-  useEffect(() => {
-    // Starting over for another instance keeps the theme until its state arrives.
-    if (!themeKnown && document.documentElement.dataset.theme) return;
-    document.documentElement.dataset.theme =
-      !own || own.theme === "system"
-        ? systemDark
-          ? "dark"
-          : "light"
-        : own.theme;
-  }, [themeKnown, own?.theme, systemDark]);
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setNotice(""), 6500);
-    return () => clearTimeout(timer);
-  }, [notice]);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        !event.isComposing &&
-        !document.querySelector("dialog[open]") &&
-        !event.defaultPrevented
-      )
-        void command("hide_quick").catch((e) => setError(errorOf(e).message));
-    };
-    document.addEventListener("keydown", escape);
-    return () => document.removeEventListener("keydown", escape);
-  }, []);
-  const action = async (fn: () => Promise<void>, surfaceError = true) => {
-    setBusy(true);
-    setError("");
-    try {
-      await fn();
-    } catch (e) {
-      if (surfaceError) setError(errorOf(e).message);
-      throw e;
-    } finally {
-      setBusy(false);
-    }
-  };
   const run = (fn: () => Promise<void>) => void action(fn).catch(() => {});
-  const edit = async (edit: GatewayEdit, expected?: EditRevision) => {
-    if (!gateway) return;
-    await saveGatewayEdit(clientId, gateway, edit, expected, setGateway);
-    if (edit.op === "select")
-      setNotice(
-        gateway.running
-          ? "供应商已切换，新请求已生效"
-          : `配置已切换，请重新打开 ${clientName(clientId)}`,
-      );
-  };
-  const providerEdit: ProviderCommit = (payload, expected) =>
-    action(() => edit(payload, expected), false);
+  const edit = useCallback(
+    async (edit: GatewayEdit, expected?: EditRevision) => {
+      const current = gatewayRef.current;
+      if (!current) return;
+      await saveGatewayEdit(clientId, current, edit, expected, setGateway);
+      if (edit.op === "select")
+        setNotice(
+          current.running
+            ? "供应商已切换，新请求已生效"
+            : clientId === "dsh"
+              ? "已选择供应商，可在接入面板启用路由"
+              : clientId === "agy"
+                ? "已选择供应商，启用网关后生效"
+                : `配置已切换，请重新打开 ${clientName(clientId)}`,
+        );
+    },
+    [clientId, setNotice],
+  );
+  const providerEdit: ProviderCommit = useCallback(
+    (payload, expected) => action(() => edit(payload, expected), false),
+    [action, edit],
+  );
   const resetProvider = (provider: GatewayState["providers"][number]) =>
     run(async () => {
       await edit({ op: "reset", id: provider.id });
@@ -243,6 +344,11 @@ function QuickContent({
     run(async () => {
       await command("open_main", { page: page ?? null });
     });
+  const agyUnwired = (shell: GatewayState["agyShell"]) =>
+    !!shell && !shell.profiles.length && !shell.command;
+  const agyUnwiredText =
+    "未找到 PowerShell 配置文件，agy 仍直连；创建 Microsoft.PowerShell_profile.ps1 后重新启用";
+  const feedbackError = error || shellError || gateway?.error || accounts?.error;
   return (
     <>
       <header className="quick-toolbar">
@@ -282,9 +388,9 @@ function QuickContent({
       </header>
       <div className="quick-scroll">
         <div className="quick-body">
-          {(error || gateway?.error || accounts?.error) && (
+          {feedbackError && (
             <div className="quick-feedback error" role="alert">
-              {error || gateway?.error || accounts?.error}
+              {feedbackError}
             </div>
           )}
           {notice && (
@@ -336,20 +442,52 @@ function QuickContent({
                     onClick={() =>
                       run(async () => {
                         if (!gateway) return;
-                        setGateway(
-                          await command(
-                            gateway.running || gateway.recoveryPending
-                              ? "stop_gateway"
-                              : "start_gateway",
-                            {
-                              expectedRevision: gateway.revision,
-                              expectedConfigRevision: gateway.configRevision,
-                              clientId,
-                            },
-                          ),
-                        );
+                        if (
+                          clientId === "grok" &&
+                          !gateway.running &&
+                          !gateway.grokManaged &&
+                          !gateway.recoveryPending
+                        ) {
+                          await command("open_main", {
+                            page: "gateway",
+                            clientId,
+                          });
+                          setNotice("请先在主窗口导入并接入 Grok");
+                          return;
+                        }
+                        if (
+                          clientId === "dsh" &&
+                          !gateway.running &&
+                          !gateway.recoveryPending &&
+                          !gateway.dshProfile
+                        ) {
+                          await command("open_main", {
+                            page: "gateway",
+                            clientId,
+                          });
+                          setNotice("请先在主窗口导入并接入 DSH");
+                          return;
+                        }
+                        const next =
+                          gateway.running || gateway.recoveryPending
+                            ? await command("stop_gateway", {
+                                expectedConfigRevision: gateway.configRevision,
+                                clientId,
+                              })
+                            : await command("start_gateway", {
+                                expectedRevision: gateway.revision,
+                                expectedConfigRevision: gateway.configRevision,
+                                clientId,
+                              });
+                        setGateway(next);
                         setNotice(
-                          `配置已切换，请重新打开 ${clientName(clientId)}`,
+                          clientId !== "agy"
+                            ? `配置已切换，请重新打开 ${clientName(clientId)}`
+                            : !next.running
+                              ? "已停用，新运行的 agy 恢复直连"
+                              : agyUnwired(next.agyShell)
+                                ? agyUnwiredText
+                                : "已接入，请打开新的终端运行 agy",
                         );
                       })
                     }

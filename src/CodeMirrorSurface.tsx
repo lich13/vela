@@ -51,6 +51,9 @@ type MaskedState = {
 };
 
 class Secret extends WidgetType {
+  eq() {
+    return true;
+  }
   toDOM() {
     const span = document.createElement("span");
     span.className = "masked-secret";
@@ -693,6 +696,7 @@ export default function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       parent,
     });
     viewRef.current = view;
+    initialConfigRef.current = true;
 
     return () => {
       viewRef.current = null;
@@ -716,10 +720,15 @@ export default function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     };
   }, [props.mode]);
 
+  const initialConfigRef = useRef(true);
   useEffect(() => {
     const view = viewRef.current;
     const compartments = compartmentsRef.current;
     if (!view || !compartments) return;
+    if (initialConfigRef.current) {
+      initialConfigRef.current = false;
+      return;
+    }
     view.dispatch({
       effects: [
         compartments.theme.reconfigure(buildTheme(props.theme, props.mode)),

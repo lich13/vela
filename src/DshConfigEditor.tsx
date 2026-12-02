@@ -9,6 +9,7 @@ import { configClients, dshFields } from "./config-fields";
 import ConfigTreeSettings, {
   type ConfigTreeControl,
 } from "./ConfigTreeSettings";
+import type { ConfigTreeNode } from "./config-tree";
 import { errorOf, type ConfigClientId } from "./types";
 import { confirmAction } from "./confirmation";
 import Modal from "./Modal";
@@ -47,6 +48,10 @@ export default function DshConfigEditor({
     files: ["profilePatch"],
   });
   const [text, setText] = useState("");
+  const [initialTree, setInitialTree] = useState<{
+    text: string;
+    tree: ConfigTreeNode;
+  } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -55,7 +60,6 @@ export default function DshConfigEditor({
     (e: unknown) => setError(errorOf(e).message),
     [],
   );
-  const Surface = useCodeMirrorSurface(true, handleEditorLoadError);
   const treeControlRef = useRef<ConfigTreeControl | null>(null);
   const [treePending, setTreePending] = useState(false);
   const dirty = !!doc && !doc.readOnly && (treePending || text !== doc.text);
@@ -63,21 +67,10 @@ export default function DshConfigEditor({
   // The YAML files have a visual form; `.env` and the credentials file do not.
   const yaml =
     !!doc && !doc.readOnly && key !== "environment" && key !== "credentials";
-  // A file the form cannot read opens in the source editor, with the reason.
-  useEffect(() => {
-    if (!doc || !yaml) return;
-    let gone = false;
-    command("read_config_tree", { format: "yaml", text: doc.text }).catch(
-      (e) => {
-        if (gone) return;
-        setVisual(false);
-        setError(errorOf(e).message);
-      },
-    );
-    return () => {
-      gone = true;
-    };
-  }, [doc, yaml]);
+  const Surface = useCodeMirrorSurface(
+    !!doc && (!yaml || !visual),
+    handleEditorLoadError,
+  );
   async function switchMode(next: boolean) {
     if (!next && treeControlRef.current) {
       try {
@@ -88,7 +81,8 @@ export default function DshConfigEditor({
     }
     if (next)
       try {
-        await command("read_config_tree", { format: "yaml", text });
+        const tree = await command("read_config_tree", { format: "yaml", text });
+        setInitialTree({ text, tree });
         setError("");
       } catch (e) {
         setError(errorOf(e).message);
@@ -105,7 +99,24 @@ export default function DshConfigEditor({
     setLoading(true);
     setError("");
     void command("read_dsh_file", { profile: profile || null, key })
-      .then((value) => {
+      .then(async (value) => {
+        const isYaml =
+          !value.readOnly &&
+          value.key !== "environment" &&
+          value.key !== "credentials";
+        let loadedTree: { text: string; tree: ConfigTreeNode } | null = null;
+        let unreadable = "";
+        if (isYaml) {
+          try {
+            const tree = await command("read_config_tree", {
+              format: "yaml",
+              text: value.text,
+            });
+            loadedTree = { text: value.text, tree };
+          } catch (e) {
+            unreadable = errorOf(e).message;
+          }
+        }
         if (!gone) {
           if (profile !== (value.profile ?? "") || key !== value.key) {
             normalizedSelection.current = {
@@ -116,6 +127,11 @@ export default function DshConfigEditor({
           setDoc(value);
           setChoices(value);
           setText(value.text);
+          setInitialTree(loadedTree);
+          if (unreadable) {
+            setVisual(false);
+            setError(unreadable);
+          }
           setProfile(value.profile ?? "");
           setKey(value.key);
           setLoading(false);
@@ -149,6 +165,7 @@ export default function DshConfigEditor({
     treeControlRef.current?.discard();
     setDoc(null);
     setText("");
+    setInitialTree(null);
     setPrevious(null);
     rememberDshProfile(nextProfile);
     setProfile(nextProfile);
@@ -166,7 +183,10 @@ export default function DshConfigEditor({
     }
     if (
       restore &&
-      !(await confirmAction("恢复上一版会替换当前文件和未保存草稿，是否继续？"))
+      !(await confirmAction(
+        "恢复上一版会替换当前文件和未保存草稿，是否继续？",
+        "恢复",
+      ))
     )
       return;
     if (restore) {
@@ -183,6 +203,7 @@ export default function DshConfigEditor({
       const next = restore
         ? await command("restore_dsh_file", args)
         : await command("save_dsh_file", { ...args, text: currentText });
+      setInitialTree(null);
       setDoc(next);
       setChoices(next);
       setText(next.text);
@@ -204,6 +225,7 @@ export default function DshConfigEditor({
         profile: profile || null,
         key,
       });
+      setInitialTree(null);
       setDoc(next);
       setChoices(next);
       setText(next.text);
@@ -337,10 +359,13 @@ export default function DshConfigEditor({
         </p>
       )}
       <div className="dsh-source-editor">
-        {yaml && visual && !loading ? (
+        {loading || !doc ? (
+          <div className="empty">正在读取配置…</div>
+        ) : yaml && visual ? (
           <ConfigTreeSettings
             format="yaml"
             text={text}
+            initialTree={initialTree}
             onChange={setText}
             fields={key === "settings" ? {} : dshFields}
             controlRef={treeControlRef}

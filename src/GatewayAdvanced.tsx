@@ -16,6 +16,8 @@ type NumberField = Exclude<
   "customFailureRules" | "networkProbe"
 >;
 
+type DraftValues = Partial<Record<NumberField, string>>;
+
 function sameScalarSettings(a: GatewaySettings, b: GatewaySettings): boolean {
   for (const key of Object.keys(a) as (keyof GatewaySettings)[]) {
     if (key === "customFailureRules") continue;
@@ -44,12 +46,16 @@ export default function Advanced({
   save: (s: GatewaySettings, revision: EditRevision) => Promise<void>;
 }) {
   const [localDraft, setLocalDraft] = useState<GatewaySettings | null>(null),
+    [rawValues, setRawValues] = useState<DraftValues>({}),
+    [retrySave, setRetrySave] = useState(false),
     [error, setError] = useState("");
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
-  const editing = localDraft !== null;
+  const editing = localDraft !== null || Object.keys(rawValues).length > 0;
   const draft = localDraft ?? settings;
   const baseRevision = useRef<EditRevision>(revision);
-  if (!editing && !error) baseRevision.current = revision;
+  useEffect(() => {
+    if (!editing && !error && !retrySave) baseRevision.current = revision;
+  }, [editing, error, retrySave, revision]);
   const formId = useId();
   const basic: [NumberField, string][] = [
     ["port", "共享本地端口"],
@@ -103,15 +109,21 @@ export default function Advanced({
       ],
     },
   ];
-  const updateDraft = (patch: Partial<GatewaySettings>) => {
+  const updateDraft = (
+    patch: Partial<GatewaySettings>,
+    nextRaw: DraftValues = rawValues,
+  ) => {
     const next = { ...(localDraft ?? settings), ...patch };
+    const hasRaw = Object.keys(nextRaw).length > 0;
     if (
+      !hasRaw &&
       !error &&
-      baseRevision.current !== null &&
+      !retrySave &&
       sameScalarSettings(next, settings)
     ) {
       if (editing) {
         setLocalDraft(null);
+        setRawValues({});
         onDirtyChange?.(false);
       }
       return;
@@ -120,7 +132,18 @@ export default function Advanced({
       baseRevision.current = revision;
       onDirtyChange?.(true);
     }
+    setRawValues(nextRaw);
     setLocalDraft(next);
+  };
+  const updateNumberField = (key: NumberField, raw: string) => {
+    const nextRaw = { ...rawValues };
+    if (/^\d+$/.test(raw)) {
+      delete nextRaw[key];
+      updateDraft({ [key]: Number(raw) }, nextRaw);
+    } else {
+      nextRaw[key] = raw;
+      updateDraft({}, nextRaw);
+    }
   };
   const field = ([key, label]: [NumberField, string]) => (
     <label key={key} className="policy-parameter">
@@ -148,7 +171,7 @@ export default function Advanced({
                       : undefined
         }
         step={1}
-        value={draft[key]}
+        value={rawValues[key] ?? String(draft[key])}
         onInvalid={(e) => {
           let section = e.currentTarget.closest("details");
           while (section) {
@@ -156,7 +179,7 @@ export default function Advanced({
             section = section.parentElement?.closest("details") ?? null;
           }
         }}
-        onChange={(e) => updateDraft({ [key]: Number(e.target.value) })}
+        onChange={(e) => updateNumberField(key, e.target.value)}
       />
       <span className="policy-unit">
         {label.includes(" / 秒")
@@ -230,19 +253,26 @@ export default function Advanced({
         id={formId}
         onSubmit={(e) => {
           e.preventDefault();
+          if (Object.keys(rawValues).length > 0) {
+            setError("请填写有效整数参数");
+            return;
+          }
           setError("");
           void save(
             { ...draft, customFailureRules: settings.customFailureRules },
-            baseRevision.current,
+            retrySave ? null : baseRevision.current,
           )
             .then(() => {
               setLocalDraft(null);
+              setRawValues({});
+              setRetrySave(false);
               onDirtyChange?.(false);
             })
             .catch((e) => {
               if (!editing) onDirtyChange?.(true);
               setLocalDraft((prev) => prev ?? settings);
               baseRevision.current = null;
+              setRetrySave(true);
               setError(errorOf(e).message);
             });
         }}
@@ -253,7 +283,7 @@ export default function Advanced({
           </div>
         )}
         <button disabled={busy} className="secondary">
-          {baseRevision.current === null ? "重试" : "保存参数"}
+          {retrySave ? "重试" : "保存参数"}
         </button>
       </form>
     </section>

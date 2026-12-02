@@ -633,6 +633,7 @@ function coalescePatches(items: PendingPatch[]): PendingPatch[] {
 export default function ConfigTreeSettings({
   format,
   text,
+  initialTree = null,
   onChange,
   fields,
   tables = [],
@@ -643,6 +644,7 @@ export default function ConfigTreeSettings({
 }: {
   format: ConfigTreeFormat;
   text: string;
+  initialTree?: { text: string; tree: ConfigTreeNode } | null;
   onChange: (text: string) => void;
   /** Curated settings: group name → fields. */
   fields: Record<string, Field[]>;
@@ -660,7 +662,9 @@ export default function ConfigTreeSettings({
     everything,
   ];
   const [group, setGroup] = useState(groups[0]),
-    [tree, setTree] = useState<ConfigTreeNode | null>(null),
+    [tree, setTree] = useState<ConfigTreeNode | null>(() =>
+      initialTree && initialTree.text === text ? initialTree.tree : null,
+    ),
     [unreadable, setUnreadable] = useState(""),
     [error, setError] = useState(""),
     [pendingValues, setPendingValues] = useState<
@@ -671,11 +675,13 @@ export default function ConfigTreeSettings({
   const latest = useRef(text),
     seen = useRef(text),
     textPropRef = useRef(text),
-    treeTextRef = useRef<string | null>(null),
+    treeTextRef = useRef<string | null>(
+      initialTree && initialTree.text === text ? text : null,
+    ),
+    initialTreeRef = useRef(initialTree),
     epochRef = useRef(0),
     patchSeq = useRef(0),
     inFlightIds = useRef<Set<number>>(new Set()),
-    externalResetRef = useRef(false),
     lastFlushError = useRef<unknown>(null),
     queue = useRef(Promise.resolve()),
     changed = useRef(onChange),
@@ -685,22 +691,7 @@ export default function ConfigTreeSettings({
   textPropRef.current = text;
   changed.current = onChange;
   pendingCb.current = onPendingChange;
-  if (seen.current !== text) {
-    if (seen.current.replace(/\r?\n/g, "\r\n") === text) {
-      seen.current = latest.current = text;
-    } else {
-      epochRef.current += 1;
-      if (timerRef.current !== undefined) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = undefined;
-      }
-      pendingList.current = [];
-      inFlightIds.current.clear();
-      lastFlushError.current = null;
-      externalResetRef.current = true;
-      seen.current = latest.current = text;
-    }
-  }
+  initialTreeRef.current = initialTree;
   const discardPending = useCallback(() => {
     epochRef.current += 1;
     if (timerRef.current !== undefined) {
@@ -709,7 +700,6 @@ export default function ConfigTreeSettings({
     }
     pendingList.current = [];
     inFlightIds.current.clear();
-    externalResetRef.current = false;
     lastFlushError.current = null;
     seen.current = latest.current = textPropRef.current;
     setPendingValues({});
@@ -833,11 +823,31 @@ export default function ConfigTreeSettings({
   }, [controlRef, flushPending, discardPending]);
 
   useEffect(() => {
-    if (externalResetRef.current) {
-      externalResetRef.current = false;
-      setPendingValues((prev) => (Object.keys(prev).length ? {} : prev));
-      setError("");
-      pendingCb.current?.(false);
+    if (seen.current !== text) {
+      if (seen.current.replace(/\r?\n/g, "\r\n") === text) {
+        seen.current = latest.current = text;
+      } else {
+        epochRef.current += 1;
+        if (timerRef.current !== undefined) {
+          window.clearTimeout(timerRef.current);
+          timerRef.current = undefined;
+        }
+        pendingList.current = [];
+        inFlightIds.current.clear();
+        lastFlushError.current = null;
+        seen.current = latest.current = text;
+        setPendingValues((prev) => (Object.keys(prev).length ? {} : prev));
+        setError("");
+        pendingCb.current?.(false);
+      }
+    }
+    const seed = initialTreeRef.current;
+    if (seed && seed.text === text) {
+      if (treeTextRef.current === text) return;
+      treeTextRef.current = text;
+      setTree(seed.tree);
+      setUnreadable("");
+      return;
     }
     let stale = false;
     command("read_config_tree", { format, text }).then(

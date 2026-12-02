@@ -92,7 +92,8 @@ export default function Detail({
   keyName?: (id: string) => string;
   onClose: () => void;
 }) {
-  const last = r.attempts.at(-1)!;
+  const last = r.attempts.at(-1);
+  if (!last) return null;
   const a: Attempt =
     r.source === "grok" && r.attempts.length > 1
       ? {

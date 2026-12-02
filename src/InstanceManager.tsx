@@ -121,6 +121,7 @@ function AliasField({
 export default function InstanceManager({ close }: { close: () => void }) {
   const { state } = useInstance();
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [savedDraft, setSavedDraft] = useState("");
   /** What is in flight, as the status line shows it. */
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -146,10 +147,18 @@ export default function InstanceManager({ close }: { close: () => void }) {
   };
   const edit = (next: Draft | null) => {
     setDraft(next);
+    setSavedDraft(next ? JSON.stringify(next) : "");
     setError("");
     setTested("");
     // Read anew for each form; without a list the aliases are typed.
     if (next) void command("list_ssh_hosts").then(setHosts, () => setHosts([]));
+  };
+  const draftDirty = draft !== null && JSON.stringify(draft) !== savedDraft;
+  const closeForm = async (leaveModal: boolean) => {
+    if (busy) return;
+    if (draftDirty && !(await confirmAction("放弃未保存的修改？"))) return;
+    if (leaveModal) close();
+    else edit(null);
   };
   /** The connection fields of a draft that passes the alias rule. */
   const target = (d: Draft) => {
@@ -259,7 +268,7 @@ export default function InstanceManager({ close }: { close: () => void }) {
   return (
     <Modal
       title={draft.id ? "编辑服务器" : "添加服务器"}
-      close={close}
+      close={() => void closeForm(true)}
       busy={!!busy}
       compact
     >
@@ -360,7 +369,11 @@ export default function InstanceManager({ close }: { close: () => void }) {
           >
             测试连接
           </button>
-          <button type="button" disabled={!!busy} onClick={() => edit(null)}>
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => void closeForm(false)}
+          >
             取消
           </button>
           <button className="primary" disabled={!!busy}>

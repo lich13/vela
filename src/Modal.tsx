@@ -31,7 +31,10 @@ export function useDialogFocus(
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const composing = useRef(false);
+  const compositionEndedAt = useRef(-Infinity);
   const backdropDown = useRef(false);
+  const imeActive = () =>
+    composing.current || performance.now() - compositionEndedAt.current < 80;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const fallback = previous?.closest("details")?.querySelector("summary");
@@ -54,7 +57,7 @@ export function useDialogFocus(
   }, []);
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
     if (e.key === "Escape") {
-      if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229 || busy) {
+      if (imeActive() || e.nativeEvent.isComposing || e.keyCode === 229 || busy) {
         e.preventDefault();
         e.stopPropagation();
       }
@@ -63,7 +66,7 @@ export function useDialogFocus(
     if (e.key !== "Tab") return;
     const controls = Array.from(
       ref.current?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex="0"]',
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], summary, [tabindex="0"]',
       ) ?? [],
     ).filter((element) => element.getClientRects().length > 0);
     const first = controls[0],
@@ -87,7 +90,7 @@ export function useDialogFocus(
   };
   const onCancel = (e: React.SyntheticEvent<HTMLDialogElement>) => {
     e.preventDefault();
-    if (!busy && !composing.current) onClose?.();
+    if (!busy && !imeActive()) onClose?.();
   };
   const onMouseDown = (e: MouseEvent<HTMLDialogElement>) => {
     backdropDown.current = e.target === e.currentTarget;
@@ -117,6 +120,7 @@ export function useDialogFocus(
     },
     onCompositionEnd: () => {
       composing.current = false;
+      compositionEndedAt.current = performance.now();
     },
   };
 }

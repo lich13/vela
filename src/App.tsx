@@ -39,11 +39,11 @@ import { command } from "./bridge";
 import { useInstance } from "./instance";
 import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
+import AntigravityAccounts from "./AntigravityAccounts";
 import { AccountEdit, AddAccount, AppModal, SettingsForm } from "./AppDialogs";
 import AuthSyncNotice from "./AuthSyncNotice";
 import AccountPlan from "./AccountPlan";
 import ProviderImports from "./ProviderImports";
-import AntigravityAccounts from "./AntigravityAccounts";
 import iconSvg from "../assets/icon.svg";
 import { version } from "../package.json";
 import type { ProviderAction } from "./bridge-contracts";
@@ -99,6 +99,9 @@ function Shell() {
     [search, setSearch] = useState(""),
     [dialog, setDialog] = useState<Dialog>(null),
     [error, setError] = useState(""),
+    [dismissedStateError, setDismissedStateError] = useState<string | null>(
+      null,
+    ),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
     [dirty, setDirty] = useState(false),
@@ -109,11 +112,18 @@ function Shell() {
       window.matchMedia("(prefers-color-scheme: dark)").matches,
     ),
     [login, setLogin] = useState(emptyLogin);
+  useEffect(() => {
+    if (!state?.error) setDismissedStateError(null);
+  }, [state?.error]);
+  const visibleStateError =
+    state?.error && state.error !== dismissedStateError ? state.error : "";
+  const bannerError = error || visibleStateError;
   const dirtyRef = useRef(false),
     pageRef = useRef(page);
   const gatewayDirty = useRef(false);
   const usageDirty = useRef(false);
   const dialogDirty = useRef(false);
+  const dialogCloseDirty = useRef(false);
   const agDirty = useRef(false);
   const exchangeDirty = useRef(false);
   const providerImportDirty = useRef(false);
@@ -123,6 +133,9 @@ function Shell() {
   }, []);
   const dialogDraftChanged = useCallback((value: boolean) => {
     dialogDirty.current = value;
+  }, []);
+  const dialogCloseDraftChanged = useCallback((value: boolean) => {
+    dialogCloseDirty.current = value;
   }, []);
   const agDraftChanged = useCallback((value: boolean) => {
     agDirty.current = value;
@@ -542,14 +555,17 @@ function Shell() {
         </div>
       </aside>
       <main>
-        {(error || state?.error) && (
+        {bannerError && (
           <div className="banner error global-error" role="alert">
             <AlertTriangle size={16} />
-            <span>{error || state?.error}</span>
+            <span>{bannerError}</span>
             <button
               className="icon-button"
               aria-label="关闭提示"
-              onClick={() => setError("")}
+              onClick={() => {
+                setError("");
+                if (state?.error) setDismissedStateError(state.error);
+              }}
             >
               <X size={15} />
             </button>
@@ -907,16 +923,27 @@ function Shell() {
                     : "删除账号"
           }
           onClose={() => {
-            if (dialog === "settings") setThemePreview(null);
-            if (
-              typeof dialog === "object" &&
-              dialog?.action === "refresh" &&
-              ["starting", "waiting"].includes(login.phase)
-            )
-              void command("cancel_login").catch((e) =>
-                setError(errorOf(e).message),
-              );
-            setDialog(null);
+            void (async () => {
+              const needsCloseConfirm =
+                dialog === "settings"
+                  ? dialogCloseDirty.current
+                  : dialogDirty.current;
+              if (
+                needsCloseConfirm &&
+                !(await confirmAction("放弃未保存的修改？"))
+              )
+                return;
+              if (dialog === "settings") setThemePreview(null);
+              if (
+                typeof dialog === "object" &&
+                dialog?.action === "refresh" &&
+                ["starting", "waiting"].includes(login.phase)
+              )
+                void command("cancel_login").catch((e) =>
+                  setError(errorOf(e).message),
+                );
+              setDialog(null);
+            })();
           }}
         >
           {dialog === "add" ||
@@ -939,6 +966,7 @@ function Shell() {
               preferences={preferences ?? state.preferences}
               onThemePreview={setThemePreview}
               onDirtyChange={dialogDraftChanged}
+              onCloseDirtyChange={dialogCloseDraftChanged}
               onDone={(s) => {
                 // Saved on this machine, which is not what a server's pages show.
                 if (remote) keepPreferences(s.preferences);

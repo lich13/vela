@@ -473,7 +473,7 @@
   filter: drop-shadow(0 0 5px var(--curve-trace-glow));
   animation: curve-sweep 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.curve-plot[data-plot="time"] > .curve-glow {
+.curve-plot[data-plot="time"] .curve-glow {
   filter: drop-shadow(0 0 5px var(--curve-time-glow));
 }
 @keyframes curve-sweep {

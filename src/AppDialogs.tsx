@@ -332,11 +332,13 @@ export function SettingsForm({
   preferences,
   onThemePreview,
   onDirtyChange,
+  onCloseDirtyChange,
   onDone,
 }: {
   preferences: Preferences;
   onThemePreview: (theme: Preferences["theme"] | null) => void;
   onDirtyChange?: (dirty: boolean) => void;
+  onCloseDirtyChange?: (dirty: boolean) => void;
   onDone: (s: ViewState) => void;
 }) {
   const [prefs, setPrefs] = useState(preferences),
@@ -345,11 +347,12 @@ export function SettingsForm({
     [checking, setChecking] = useState(false),
     [update, setUpdate] = useState<UpdateInfo | null>(null);
   const { remote } = useInstance();
-  const isDirty =
-    prefs.theme !== preferences.theme ||
+  const nonThemeDirty =
     prefs.systemNotifications !== preferences.systemNotifications ||
     prefs.remoteControl !== preferences.remoteControl;
+  const isDirty = prefs.theme !== preferences.theme || nonThemeDirty;
   useDirtyReport(isDirty, onDirtyChange);
+  useDirtyReport(nonThemeDirty, onCloseDirtyChange);
   useEffect(() => () => onThemePreview(null), [onThemePreview]);
   const checkForUpdates = () => {
     setChecking(true);
@@ -501,9 +504,10 @@ export function AccountEdit({
       onSubmit={(e) => {
         e.preventDefault();
         setBusy(true);
-        void command(
-          dialog.action === "rename" ? "rename_account" : "delete_account",
-          { id: dialog.account.id, name },
+        void (
+          dialog.action === "rename"
+            ? command("rename_account", { id: dialog.account.id, name })
+            : command("delete_account", { id: dialog.account.id })
         )
           .then(onDone)
           .catch((e) => setError(errorOf(e).message))

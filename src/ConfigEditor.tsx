@@ -1,7 +1,6 @@
 import { subscriptions } from "./subscriptions";
 import ClaudeProfile from "./ClaudeProfile";
-import DshConfigEditor from "./DshConfigEditor";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   Save,
   RotateCcw,
@@ -22,12 +21,8 @@ import ClientSelection, {
   clientName,
   useClientSelection,
 } from "./ClientSelection";
-import ClaudeSettings from "./ClaudeSettings";
-import AntigravitySettings from "./AntigravitySettings";
-import AntigravityCliSettings from "./AntigravityCliSettings";
-import ConfigTreeSettings, {
-  type ConfigTreeControl,
-} from "./ConfigTreeSettings";
+import type { ConfigTreeControl } from "./ConfigTreeSettings";
+import type { ConfigTreeNode } from "./config-tree";
 import { changes, get } from "./claude-settings";
 import {
   codexFields,
@@ -40,6 +35,12 @@ import Modal from "./Modal";
 import { confirmAction } from "./confirmation";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
 import "./styles/modals-config.css";
+
+const DshConfigEditor = lazy(() => import("./DshConfigEditor"));
+const ClaudeSettings = lazy(() => import("./ClaudeSettings"));
+const AntigravitySettings = lazy(() => import("./AntigravitySettings"));
+const AntigravityCliSettings = lazy(() => import("./AntigravityCliSettings"));
+const ConfigTreeSettings = lazy(() => import("./ConfigTreeSettings"));
 
 type Props = {
   revision: string;
@@ -71,12 +72,14 @@ export default function ConfigEditor(props: Props) {
         : props.home;
   if (clientId === "dsh")
     return (
-      <DshConfigEditor
-        theme={props.theme}
-        select={(id) => select(id, dirty.current)}
-        onDirty={changed}
-        onMessage={props.onMessage}
-      />
+      <Suspense fallback={null}>
+        <DshConfigEditor
+          theme={props.theme}
+          select={(id) => select(id, dirty.current)}
+          onDirty={changed}
+          onMessage={props.onMessage}
+        />
+      </Suspense>
     );
   return (
     <EditorContent
@@ -114,6 +117,10 @@ function EditorContent({
       (ConfigDocument & { missing?: boolean }) | null
     >(null),
     [text, setText] = useState(""),
+    [initialTree, setInitialTree] = useState<{
+      text: string;
+      tree: ConfigTreeNode;
+    } | null>(null),
     [error, setError] = useState<AppError | null>(null),
     [busy, setBusy] = useState(false),
     [conflict, setConflict] = useState(false),
@@ -152,10 +159,16 @@ function EditorContent({
           : command("read_config", { clientId }));
       // A draft the form cannot read opens in the source editor, with the reason.
       let unreadable: AppError | null = null;
+      let loadedTree: { text: string; tree: ConfigTreeNode } | null = null;
       try {
         if (jsonDualMode) get(d.text, []);
-        else
-          await command("read_config_tree", { format: "toml", text: d.text });
+        else {
+          const tree = await command("read_config_tree", {
+            format: "toml",
+            text: d.text,
+          });
+          loadedTree = { text: d.text, tree };
+        }
       } catch (e) {
         unreadable = jsonDualMode ? { code: "JSON", message: "" } : errorOf(e);
       }
@@ -163,6 +176,7 @@ function EditorContent({
       treeControlRef.current?.discard();
       setDoc(d);
       setText(d.text);
+      setInitialTree(loadedTree);
       setError(unreadable?.message ? unreadable : null);
       setConflict(false);
       if (unreadable) setVisual(false);
@@ -311,7 +325,13 @@ function EditorContent({
         if (jsonDualMode) {
           get(text, []);
           await validateText(text);
-        } else await command("read_config_tree", { format: "toml", text });
+        } else {
+          const tree = await command("read_config_tree", {
+            format: "toml",
+            text,
+          });
+          setInitialTree({ text, tree });
+        }
         setError(null);
       } catch (e) {
         setError(errorOf(e));
@@ -532,26 +552,35 @@ function EditorContent({
         </div>
       ) : !visual ? (
         source
-      ) : clientId === "claude" ? (
-        <ClaudeSettings text={text} onChange={update} guarded={doc.guarded} />
-      ) : cli ? (
-        <AntigravityCliSettings text={text} onChange={update} />
-      ) : clientId === "antigravity" ? (
-        <AntigravitySettings text={text} onChange={update} />
       ) : (
-        <ConfigTreeSettings
-          format="toml"
-          text={text}
-          onChange={update}
-          fields={clientId === "codex" ? codexFields : grokFields}
-          tables={clientId === "codex" ? codexTables : undefined}
-          describe={
-            clientId === "codex" ? describeCodexPath : describeGrokPath
-          }
-          guarded={doc.guarded}
-          controlRef={treeControlRef}
-          onPendingChange={setTreePending}
-        />
+        <Suspense fallback={<div className="empty">正在读取配置…</div>}>
+          {clientId === "claude" ? (
+            <ClaudeSettings
+              text={text}
+              onChange={update}
+              guarded={doc.guarded}
+            />
+          ) : cli ? (
+            <AntigravityCliSettings text={text} onChange={update} />
+          ) : clientId === "antigravity" ? (
+            <AntigravitySettings text={text} onChange={update} />
+          ) : (
+            <ConfigTreeSettings
+              format="toml"
+              text={text}
+              initialTree={initialTree}
+              onChange={update}
+              fields={clientId === "codex" ? codexFields : grokFields}
+              tables={clientId === "codex" ? codexTables : undefined}
+              describe={
+                clientId === "codex" ? describeCodexPath : describeGrokPath
+              }
+              guarded={doc.guarded}
+              controlRef={treeControlRef}
+              onPendingChange={setTreePending}
+            />
+          )}
+        </Suspense>
       )}
       {diff && (
         <Modal title="配置改动" close={() => setDiff(false)}>

@@ -256,12 +256,28 @@ function ticksOf(start: number, end: number) {
   const marks: number[] = [];
   const at = new Date(start);
   at.setHours(0, 0, 0, 0);
-  while (at.getTime() <= end) {
-    if (at.getTime() >= start) marks.push(at.getTime());
-    if (every) at.setTime(at.getTime() + every);
-    else at.setDate(at.getDate() + days);
+  if (every) {
+    const midnight = at.getTime();
+    const first =
+      midnight + Math.max(0, Math.ceil((start - midnight) / every)) * every;
+    for (let t = first; t <= end; t += every) marks.push(t);
+  } else {
+    if (at.getTime() < start) at.setDate(at.getDate() + days);
+    while (at.getTime() <= end) {
+      marks.push(at.getTime());
+      at.setDate(at.getDate() + days);
+    }
   }
   return marks.map((mark) => ({ at: mark, x: (mark - start) / span }));
+}
+
+function maxBy<T>(items: T[], get: (item: T) => number, floor = 0): number {
+  let best = floor;
+  for (let i = 0; i < items.length; i++) {
+    const value = get(items[i]);
+    if (value > best) best = value;
+  }
+  return best;
 }
 
 /** Everything of the plots that does not move with the pointer. */
@@ -284,18 +300,16 @@ function draw(
   const sure = ratePoints.filter((p) => (p.attempts ?? 0) >= few);
   const rateTop = ceiling(
     rateTops,
-    Math.max(
-      0,
-      ...(sure.length ? sure : ratePoints).map((p) => p.rate ?? 0),
-    ) || rateTops[0],
+    maxBy(sure.length ? sure : ratePoints, (p) => p.rate ?? 0, 0) || rateTops[0],
   );
   const timePoints = points.filter((p) => p.p50 != null);
   const steady = timePoints.filter((p) => p.samples >= few);
   const timeTop = ceiling(
     timeTops,
-    Math.max(
+    maxBy(
+      steady.length ? steady : timePoints,
+      (p) => p.p90 ?? p.p50 ?? 0,
       0,
-      ...(steady.length ? steady : timePoints).map((p) => p.p90 ?? p.p50 ?? 0),
     ) || 1000,
   );
   const rateRun = continuousRun(
@@ -320,7 +334,7 @@ function draw(
   const volumes = points.map(
     (p) => p.ok + (p.failures ? failedOf(p.failures) : 0),
   );
-  const volumeTop = Math.max(1, ...volumes);
+  const volumeTop = maxBy(volumes, (v) => v, 1);
   let peak: Point | null = null;
   if (rateBlind < 1) {
     for (const point of ratePoints)
@@ -623,9 +637,8 @@ const Stage = memo(function Stage({
     event.preventDefault();
     setActive(next);
   };
-  const left = (x: number) => `${x * 100}%`;
   const cross = shown && (
-    <i className="curve-cross" style={{ left: left(shown.x) }} />
+    <i className="curve-cross" style={{ left: pctLeft(shown.x) }} />
   );
   const rateSure = drawn.rateStops.some(thinRate)
     ? `url(#${rateMaskId})`
@@ -633,22 +646,6 @@ const Stage = memo(function Stage({
   const timeSure = drawn.timeStops.some(thinTime)
     ? `url(#${timeMaskId})`
     : undefined;
-  const scale = (top: number, label: (value: number) => string) =>
-    [1, 0.5, 0].map((share) => (
-      <span
-        key={share}
-        className="curve-tick-y"
-        style={{ top: `${(1 - share) * 100}%` }}
-      >
-        {label(top * share)}
-      </span>
-    ));
-  const ink = {
-    viewBox: `0 0 ${wide} ${tall}`,
-    preserveAspectRatio: "none",
-    "aria-hidden": true,
-  } as const;
-  const failed = shown?.failures ? failedOf(shown.failures) : 0;
   return (
     <div
       className="curve-stage"
@@ -675,63 +672,18 @@ const Stage = memo(function Stage({
         onPointerEnter={captureRect}
         onPointerMove={move}
       >
-        {scale(drawn.rateTop, percent)}
-        <svg className="curve-ink" {...ink}>
-          {rateSure && (
-            <Sure
-              id={rateMaskId}
-              points={drawn.rateStops}
-              weak={thinRate}
-            />
-          )}
-          <path className="curve-grid" d={drawn.grid} />
-          <g mask={rateSure}>
-            {drawn.bands.map(
-              ({ key, d }) =>
-                d && (
-                  <path
-                    key={key}
-                    className="curve-band"
-                    data-kind={key}
-                    d={d}
-                  />
-                ),
-            )}
-          </g>
-        </svg>
-        <svg className="curve-ink curve-glow" {...ink}>
-          <g mask={rateSure}>
-            <path className="curve-line" data-line="total" d={drawn.total} />
-          </g>
-        </svg>
-        {drawn.rateBlind > 0 && (
-          <div className="curve-blind" style={{ width: left(drawn.rateBlind) }}>
-            <span>早于运行日志</span>
-          </div>
-        )}
-        {drawn.peak?.failures && (
-          <div
-            className="curve-peak"
-            data-side={drawn.peak.x > 0.6 ? "before" : "after"}
-            style={{ left: left(drawn.peak.x), height: `${drawn.peakY}%` }}
-          >
-            <span>429 峰值 {numeric(drawn.peak.failures.limited)} 次</span>
-          </div>
-        )}
-        {drawn.ratedNone && (
-          <p className="curve-hollow">
-            {drawn.rateBlind >= 1
-              ? "这段时间早于运行日志，失败次数不可知"
-              : "没有已知结果的请求"}
-          </p>
-        )}
+        <RatePlotStatic
+          drawn={drawn}
+          rateMaskId={rateMaskId}
+          rateSure={rateSure}
+        />
         {cross}
         {shown?.rate != null && (
           <i
             className="curve-dot"
             data-of="total"
             style={{
-              left: left(shown.x),
+              left: pctLeft(shown.x),
               top: `${py(shown.rate, drawn.rateTop)}%`,
             }}
           />
@@ -743,21 +695,7 @@ const Stage = memo(function Stage({
         onPointerEnter={captureRect}
         onPointerMove={move}
       >
-        <span className="curve-tick-y" style={{ top: "50%" }}>
-          请求量
-        </span>
-        <svg className="curve-ink" {...ink}>
-          {drawn.bars.map((bar) => (
-            <rect
-              key={bar.at}
-              className="curve-bar"
-              x={bar.x}
-              y={bar.y}
-              width={bar.width}
-              height={bar.height}
-            />
-          ))}
-        </svg>
+        <VolumePlotStatic bars={drawn.bars} />
         {cross}
       </div>
       <div className="curve-caption">
@@ -775,50 +713,12 @@ const Stage = memo(function Stage({
         onPointerEnter={captureRect}
         onPointerMove={move}
       >
-        {scale(drawn.timeTop, seconds)}
-        <svg className="curve-ink" {...ink}>
-          <defs>
-            <linearGradient
-              id={washId}
-              gradientUnits="userSpaceOnUse"
-              x1="0"
-              y1="0"
-              x2="0"
-              y2={tall}
-            >
-              <stop offset="0" className="curve-wash-from" />
-              <stop offset="1" className="curve-wash-to" />
-            </linearGradient>
-          </defs>
-          {timeSure && (
-            <Sure
-              id={timeMaskId}
-              points={drawn.timeStops}
-              weak={thinTime}
-            />
-          )}
-          <path className="curve-grid" d={drawn.grid} />
-          <g mask={timeSure}>
-            <path
-              className="curve-wash"
-              fill={`url(#${washId})`}
-              d={drawn.wash}
-            />
-            <path className="curve-reach" d={drawn.reach} />
-            <path className="curve-line" data-line="p90" d={drawn.slow} />
-          </g>
-        </svg>
-        <svg className="curve-ink curve-glow" {...ink}>
-          <g mask={timeSure}>
-            <path className="curve-line" data-line="p50" d={drawn.middle} />
-          </g>
-        </svg>
-        {drawn.timeBlind > 0 && (
-          <div className="curve-blind" style={{ width: left(drawn.timeBlind) }}>
-            <span>只留有日汇总</span>
-          </div>
-        )}
-        {drawn.timedNone && <p className="curve-hollow">没有首字样本</p>}
+        <TimePlotStatic
+          drawn={drawn}
+          washId={washId}
+          timeMaskId={timeMaskId}
+          timeSure={timeSure}
+        />
         {cross}
         {shown?.p50 != null && (
           <>
@@ -827,7 +727,7 @@ const Stage = memo(function Stage({
                 className="curve-dot"
                 data-of="p90"
                 style={{
-                  left: left(shown.x),
+                  left: pctLeft(shown.x),
                   top: `${py(shown.p90, drawn.timeTop)}%`,
                 }}
               />
@@ -836,81 +736,265 @@ const Stage = memo(function Stage({
               className="curve-dot"
               data-of="p50"
               style={{
-                left: left(shown.x),
+                left: pctLeft(shown.x),
                 top: `${py(shown.p50, drawn.timeTop)}%`,
               }}
             />
           </>
         )}
       </div>
-      <div className="curve-axis" aria-hidden="true">
-        {drawn.ticks.map((tick) => (
-          <span
-            key={tick.at}
-            data-edge={
-              tick.x < 0.04 ? "start" : tick.x > 0.96 ? "end" : undefined
-            }
-            style={{ left: left(tick.x) }}
-          >
-            {mark(tick.at)}
-          </span>
-        ))}
-      </div>
-      {shown && (
-        <div
-          className="curve-tip"
-          role="status"
-          data-side={shown.x > 0.5 ? "before" : "after"}
-          style={{ "--at": shown.x } as CSSProperties}
-        >
-          <strong>{when(shown.at)}</strong>
-          <dl>
-            <div>
-              <dt>错误率</dt>
-              <dd>
-                {!shown.failures
-                  ? "不可知"
-                  : shown.attempts
-                    ? `${percent(shown.rate)}（${numeric(failed)} / ${numeric(shown.attempts)}）`
-                    : "—"}
-              </dd>
-            </div>
-            {kinds.map(
-              ({ key, label }) =>
-                shown.failures &&
-                shown.failures[key] > 0 && (
-                  <div key={key} data-kind={key}>
-                    <dt>
-                      <i />
-                      {label}
-                    </dt>
-                    <dd>{numeric(shown.failures[key])}</dd>
-                  </div>
-                ),
-            )}
-            <div>
-              <dt>成功</dt>
-              <dd>{numeric(shown.ok)}</dd>
-            </div>
-            <div>
-              <dt>首字 P50</dt>
-              <dd>{firstTokenLabel(shown.p50)}</dd>
-            </div>
-            <div>
-              <dt>首字 P90</dt>
-              <dd>{firstTokenLabel(shown.p90)}</dd>
-            </div>
-            <div>
-              <dt>首字样本</dt>
-              <dd>{numeric(shown.samples)}</dd>
-            </div>
-          </dl>
-          {!shown.failures && <p>早于运行日志</p>}
-        </div>
-      )}
+      <AxisStatic ticks={drawn.ticks} daily={daily} />
+      {shown && <ChartTooltip shown={shown} when={when} />}
     </div>
   );
 });
+
+type DrawnChart = ReturnType<typeof draw>;
+const chartInk = {
+  viewBox: `0 0 ${wide} ${tall}`,
+  preserveAspectRatio: "none",
+  "aria-hidden": true,
+} as const;
+const pctLeft = (x: number) => `${x * 100}%`;
+const chartScale = (top: number, label: (value: number) => string) =>
+  [1, 0.5, 0].map((share) => (
+    <span
+      key={share}
+      className="curve-tick-y"
+      style={{ top: `${(1 - share) * 100}%` }}
+    >
+      {label(top * share)}
+    </span>
+  ));
+
+const RatePlotStatic = memo(function RatePlotStatic({
+  drawn,
+  rateMaskId,
+  rateSure,
+}: {
+  drawn: DrawnChart;
+  rateMaskId: string;
+  rateSure: string | undefined;
+}) {
+  return (
+    <>
+      {chartScale(drawn.rateTop, percent)}
+      <svg className="curve-ink" {...chartInk}>
+        {rateSure && (
+          <defs>
+            <Sure id={rateMaskId} points={drawn.rateStops} weak={thinRate} />
+          </defs>
+        )}
+        <path className="curve-grid" d={drawn.grid} />
+        <g mask={rateSure}>
+          {drawn.bands.map(
+            ({ key, d }) =>
+              d && (
+                <path
+                  key={key}
+                  className="curve-band"
+                  data-kind={key}
+                  d={d}
+                />
+              ),
+          )}
+        </g>
+        <g className="curve-glow" mask={rateSure}>
+          <path className="curve-line" data-line="total" d={drawn.total} />
+        </g>
+      </svg>
+      {drawn.rateBlind > 0 && (
+        <div className="curve-blind" style={{ width: pctLeft(drawn.rateBlind) }}>
+          <span>早于运行日志</span>
+        </div>
+      )}
+      {drawn.peak?.failures && (
+        <div
+          className="curve-peak"
+          data-side={drawn.peak.x > 0.6 ? "before" : "after"}
+          style={{ left: pctLeft(drawn.peak.x), height: `${drawn.peakY}%` }}
+        >
+          <span>429 峰值 {numeric(drawn.peak.failures.limited)} 次</span>
+        </div>
+      )}
+      {drawn.ratedNone && (
+        <p className="curve-hollow">
+          {drawn.rateBlind >= 1
+            ? "这段时间早于运行日志，失败次数不可知"
+            : "没有已知结果的请求"}
+        </p>
+      )}
+    </>
+  );
+});
+
+const VolumePlotStatic = memo(function VolumePlotStatic({
+  bars,
+}: {
+  bars: DrawnChart["bars"];
+}) {
+  return (
+    <>
+      <span className="curve-tick-y" style={{ top: "50%" }}>
+        请求量
+      </span>
+      <svg className="curve-ink" {...chartInk}>
+        {bars.map((bar) => (
+          <rect
+            key={bar.at}
+            className="curve-bar"
+            x={bar.x}
+            y={bar.y}
+            width={bar.width}
+            height={bar.height}
+          />
+        ))}
+      </svg>
+    </>
+  );
+});
+
+const TimePlotStatic = memo(function TimePlotStatic({
+  drawn,
+  washId,
+  timeMaskId,
+  timeSure,
+}: {
+  drawn: DrawnChart;
+  washId: string;
+  timeMaskId: string;
+  timeSure: string | undefined;
+}) {
+  return (
+    <>
+      {chartScale(drawn.timeTop, seconds)}
+      <svg className="curve-ink" {...chartInk}>
+        <defs>
+          <linearGradient
+            id={washId}
+            gradientUnits="userSpaceOnUse"
+            x1="0"
+            y1="0"
+            x2="0"
+            y2={tall}
+          >
+            <stop offset="0" className="curve-wash-from" />
+            <stop offset="1" className="curve-wash-to" />
+          </linearGradient>
+          {timeSure && (
+            <Sure id={timeMaskId} points={drawn.timeStops} weak={thinTime} />
+          )}
+        </defs>
+        <path className="curve-grid" d={drawn.grid} />
+        <g mask={timeSure}>
+          <path
+            className="curve-wash"
+            fill={`url(#${washId})`}
+            d={drawn.wash}
+          />
+          <path className="curve-reach" d={drawn.reach} />
+          <path className="curve-line" data-line="p90" d={drawn.slow} />
+        </g>
+        <g className="curve-glow" mask={timeSure}>
+          <path className="curve-line" data-line="p50" d={drawn.middle} />
+        </g>
+      </svg>
+      {drawn.timeBlind > 0 && (
+        <div className="curve-blind" style={{ width: pctLeft(drawn.timeBlind) }}>
+          <span>只留有日汇总</span>
+        </div>
+      )}
+      {drawn.timedNone && <p className="curve-hollow">没有首字样本</p>}
+    </>
+  );
+});
+
+const AxisStatic = memo(function AxisStatic({
+  ticks,
+  daily,
+}: {
+  ticks: DrawnChart["ticks"];
+  daily: boolean;
+}) {
+  const mark = (at: number) => (daily ? date(at) : clock(at));
+  return (
+    <div className="curve-axis" aria-hidden="true">
+      {ticks.map((tick) => (
+        <span
+          key={tick.at}
+          data-edge={
+            tick.x < 0.04 ? "start" : tick.x > 0.96 ? "end" : undefined
+          }
+          style={{ left: pctLeft(tick.x) }}
+        >
+          {mark(tick.at)}
+        </span>
+      ))}
+    </div>
+  );
+});
+
+function ChartTooltip({
+  shown,
+  when,
+}: {
+  shown: Point;
+  when: (at: number) => string;
+}) {
+  const failed = shown.failures ? failedOf(shown.failures) : 0;
+  return (
+    <div
+      className="curve-tip"
+      role="status"
+      data-side={shown.x > 0.5 ? "before" : "after"}
+      style={{ "--at": shown.x } as CSSProperties}
+    >
+      <strong>{when(shown.at)}</strong>
+      <dl>
+        <div>
+          <dt>错误率</dt>
+          <dd>
+            {!shown.failures
+              ? "不可知"
+              : shown.attempts
+                ? `${percent(shown.rate)}（${numeric(failed)} / ${numeric(shown.attempts)}）`
+                : "—"}
+          </dd>
+        </div>
+        {kinds.map(
+          ({ key, label }) =>
+            shown.failures &&
+            shown.failures[key] > 0 && (
+              <div key={key} data-kind={key}>
+                <dt>
+                  <i />
+                  {label}
+                </dt>
+                <dd>{numeric(shown.failures[key])}</dd>
+              </div>
+            ),
+        )}
+        <div>
+          <dt>成功</dt>
+          <dd>{numeric(shown.ok)}</dd>
+        </div>
+        <div>
+          <dt>首字 P50</dt>
+          <dd>{firstTokenLabel(shown.p50)}</dd>
+        </div>
+        <div>
+          <dt>首字 P90</dt>
+          <dd>{firstTokenLabel(shown.p90)}</dd>
+        </div>
+        <div>
+          <dt>首字样本</dt>
+          <dd>{numeric(shown.samples)}</dd>
+        </div>
+      </dl>
+      {!shown.failures && <p>早于运行日志</p>}
+    </div>
+  );
+}
 
 export default function UsageCurvesPanel({
   curves,
@@ -970,16 +1054,17 @@ export default function UsageCurvesPanel({
     [curves, chosen],
   );
   // One scale for every row, so that the rows compare.
-  const sparkTop = useMemo(
-    () =>
-      series
-        ? Math.max(
-            0.02,
-            ...series.flatMap((row) => row.trend.map((share) => share ?? 0)),
-          )
-        : 0.02,
-    [series],
-  );
+  const sparkTop = useMemo(() => {
+    let best = 0.02;
+    if (series) {
+      for (const row of series) {
+        for (const share of row.trend) {
+          if (share != null && share > best) best = share;
+        }
+      }
+    }
+    return best;
+  }, [series]);
   if (!curves || !series)
     return unread ? (
       <div className="usage-empty" role="alert">

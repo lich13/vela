@@ -25,8 +25,54 @@ export const speedColors: Record<string, string> = {
  */
 export function speedLabel(rate: UsageRate): string {
   if (rate.unpriced) return "未定价";
-  const perHour = Number(rate.costPerHour);
-  return `$${perHour.toFixed(perHour >= 100 ? 0 : perHour >= 10 ? 1 : 2)}/h`;
+  const raw = Number(rate.costPerHour);
+  const perHour = Number.isFinite(raw) && raw > 0 ? raw : 0;
+  const digits = perHour >= 99.95 ? 0 : perHour >= 9.995 ? 1 : 2;
+  return `$${perHour.toFixed(digits)}/h`;
+}
+
+function sameRate(a: UsageRate, b: UsageRate): boolean {
+  return (
+    a.costPerHour === b.costPerHour &&
+    a.level === b.level &&
+    a.unpriced === b.unpriced
+  );
+}
+
+function sameSpeed(a: UsageSpeed | null, b: UsageSpeed | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (!sameRate(a, b)) return false;
+  if (a.dial.length !== b.dial.length) return false;
+  for (let i = 0; i < a.dial.length; i++) {
+    if (
+      a.dial[i].label !== b.dial[i].label ||
+      a.dial[i].level !== b.dial[i].level
+    )
+      return false;
+  }
+  if (a.clients.length !== b.clients.length) return false;
+  for (let i = 0; i < a.clients.length; i++) {
+    if (
+      a.clients[i].id !== b.clients[i].id ||
+      !sameRate(a.clients[i], b.clients[i])
+    )
+      return false;
+  }
+  if (a.accounts.length !== b.accounts.length) return false;
+  for (let i = 0; i < a.accounts.length; i++) {
+    const aa = a.accounts[i];
+    const ba = b.accounts[i];
+    if (aa.id !== ba.id || aa.tracks.length !== ba.tracks.length) return false;
+    for (let j = 0; j < aa.tracks.length; j++) {
+      if (
+        aa.tracks[j].id !== ba.tracks[j].id ||
+        !sameRate(aa.tracks[j], ba.tracks[j])
+      )
+        return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -60,7 +106,12 @@ export function useUsageSpeed(wanted: boolean): UsageSpeed | null {
         // go, and come back with the next reading.
       }
       asking = false;
-      if (!stopped) setRead({ instance, speed });
+      if (!stopped)
+        setRead((prev) =>
+          prev && prev.instance === instance && sameSpeed(prev.speed, speed)
+            ? prev
+            : { instance, speed },
+        );
     };
     void ask();
     const timer = setInterval(() => void ask(), 2000);

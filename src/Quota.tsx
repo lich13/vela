@@ -150,20 +150,26 @@ export function useProviderQuota(
     const q = values[p.id];
     return q?.version === p.quotaVersion ? q : (p.quota ?? undefined);
   };
-  const schedule = providers
-    .map((p) => {
-      const q = quotaFor(p);
-      return [q?.state, q?.checkedAt, q?.nextRefreshAt, q?.retryAt].join(":");
-    })
-    .join("|");
+  const delayFor = (q: ProviderQuota | null | undefined) =>
+    q?.state === "unsupported"
+      ? Math.max(refreshSeconds, 86_400)
+      : refreshSeconds;
+  let earliestDeadline = Infinity;
+  for (const p of providers) {
+    const q = quotaFor(p);
+    const at = Math.max(
+      q?.nextRefreshAt ?? (q?.checkedAt ? q.checkedAt + delayFor(q) : 0),
+      q?.retryAt ?? 0,
+    );
+    if (at < earliestDeadline) earliestDeadline = at;
+  }
+  const nextDeadline = Number.isFinite(earliestDeadline)
+    ? earliestDeadline
+    : null;
   useEffect(() => {
     if (!active || !visible || frozen || !identity || refreshSeconds === 0) return;
     let cancelled = false;
     let timer: number;
-    const delayFor = (q: ProviderQuota | null | undefined) =>
-      q?.state === "unsupported"
-        ? Math.max(refreshSeconds, 86_400)
-        : refreshSeconds;
     const tick = async () => {
       const now = Date.now() / 1000;
       let next = Infinity;
@@ -198,7 +204,7 @@ export function useProviderQuota(
     };
     void tick();
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [active, visible, frozen, identity, schedule, refreshSeconds, refresh]);
+  }, [active, visible, frozen, identity, nextDeadline, refreshSeconds, refresh]);
   return { quotaFor, refresh };
 }
 function emptyQuota(p: Provider): ProviderQuota {
@@ -375,12 +381,23 @@ export function QuotaInfo({
   const [, updateRetry] = useState(0);
   const retryAt = quota?.retryAt;
   useEffect(() => {
-    if (!retryAt || retryAt * 1000 <= Date.now()) return;
-    const timer = window.setTimeout(
-      () => updateRetry((value) => value + 1),
-      retryAt * 1000 - Date.now(),
-    );
-    return () => window.clearTimeout(timer);
+    if (!retryAt) return;
+    let timer: number | undefined;
+    const arm = () => {
+      const remaining = retryAt * 1000 - Date.now();
+      if (remaining <= 0) {
+        updateRetry((value) => value + 1);
+        return;
+      }
+      timer = window.setTimeout(
+        arm,
+        Math.min(2_147_483_647, Math.max(0, remaining)),
+      );
+    };
+    if (retryAt * 1000 > Date.now()) arm();
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [retryAt]);
   const loading = quota?.state === "loading";
   const keyStatus = quota?.keyStatus;
@@ -518,7 +535,7 @@ export function QuotaInfo({
       {standalonePlans.length > 0 && <section className="quota-subscription-detail" aria-label="额度窗口"><QuotaPlans plans={standalonePlans} label="额度" /></section>}
       {expiry && <div className="quota-key-expiry">Key 到期 <time title={expiryTitle || undefined}>{expiry}</time></div>}
       {quota && (quota.today || quota.totalUsage) && <details className="quota-usage">
-        <summary tabIndex={0}>用量统计</summary>
+        <summary>用量统计</summary>
         <table><thead><tr><th scope="col">时间</th><th scope="col">请求</th><th scope="col">Token</th><th scope="col">费用</th></tr></thead>
           <tbody>{([["今日", quota.today], ["累计", quota.totalUsage]] as const).map(([label, usage]) => usage && <tr key={label}>
             <th scope="row">{label}</th>

@@ -2,7 +2,6 @@ import ConnectionTestIcon from "./ConnectionTestIcon";
 import Advanced from "./GatewayAdvanced";
 import { preferredDshProfile } from "./dsh-profile";
 import GatewayKeys from "./GatewayKeys";
-import GatewayModels from "./GatewayModels";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
 import { subscriptions } from "./subscriptions";
 import type { GatewayEdit, ProviderAction } from "./bridge-contracts";
@@ -51,6 +50,7 @@ import "./styles/gateway.css";
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
 const DshProfile = lazy(() => import("./DshProfile"));
 const GrokImport = lazy(() => import("./GrokImport"));
+const GatewayModels = lazy(() => import("./GatewayModels"));
 
 function safeUrlHost(raw: string): string {
   try {
@@ -246,27 +246,38 @@ function GatewayContent({
       onFocusHandled?.();
     }
   }, [focusProvider, onFocusHandled, state]);
-  const action = async (fn: () => Promise<void>, surfaceError = true) => {
-    setBusy(true);
-    setError("");
-    try {
-      await fn();
-    } catch (e) {
-      if (surfaceError) setError(errorOf(e).message);
-      throw e;
-    } finally {
-      setBusy(false);
-    }
-  };
-  const edit = async (payload: Edit, expected?: EditRevision) => {
-    if (!state) return;
-    await saveGatewayEdit(clientId, state, payload, expected, setState);
-  };
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const action = useCallback(
+    async (fn: () => Promise<void>, surfaceError = true) => {
+      setBusy(true);
+      setError("");
+      try {
+        await fn();
+      } catch (e) {
+        if (surfaceError) setError(errorOf(e).message);
+        throw e;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [],
+  );
+  const edit = useCallback(
+    async (payload: Edit, expected?: EditRevision) => {
+      const current = stateRef.current;
+      if (!current) return;
+      await saveGatewayEdit(clientId, current, payload, expected, setState);
+    },
+    [clientId],
+  );
   const run = (fn: () => Promise<void>) => {
     void action(fn).catch(() => {});
   };
-  const providerEdit: ProviderCommit = (payload, expected) =>
-    action(() => edit(payload, expected), false);
+  const providerEdit: ProviderCommit = useCallback(
+    (payload, expected) => action(() => edit(payload, expected), false),
+    [action, edit],
+  );
   if (!state)
     return (
       <div className="empty" role="status">
@@ -338,16 +349,17 @@ function GatewayContent({
       return;
     }
     run(async () => {
-      const next = await command(
+      const next =
         state.running || state.recoveryPending
-          ? "stop_gateway"
-          : "start_gateway",
-        {
-          clientId,
-          expectedRevision: state.revision,
-          expectedConfigRevision: state.configRevision,
-        },
-      );
+          ? await command("stop_gateway", {
+              clientId,
+              expectedConfigRevision: state.configRevision,
+            })
+          : await command("start_gateway", {
+              clientId,
+              expectedRevision: state.revision,
+              expectedConfigRevision: state.configRevision,
+            });
       setState(next);
       notify(
         clientId !== "agy"
@@ -780,7 +792,9 @@ function GatewayContent({
             >
               <summary>模型列表</summary>
               {modelsOpen && (
-                <GatewayModels key={clientId} clientId={clientId} />
+                <Suspense fallback={null}>
+                  <GatewayModels key={clientId} clientId={clientId} />
+                </Suspense>
               )}
             </details>
           )}

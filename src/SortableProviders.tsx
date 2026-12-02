@@ -44,6 +44,10 @@ type Content = (
   busy: boolean,
 ) => ReactNode;
 type Drag = { id: string; ids: string[]; revision: string };
+const verticalModifiers = [restrictToVerticalAxis];
+const screenReaderInstructions = {
+  draggable: "按空格拾取，上下键移动，空格确认，Escape 取消。",
+};
 
 // CC Switch a1216b7e: handle-only pointer/keyboard sorting, adapted to revisioned edits.
 export default function SortableProviders({
@@ -165,15 +169,19 @@ export default function SortableProviders({
     }
   };
   const order = pending ?? drag.current?.ids;
-  const rows = order
-    ? [...providers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
-    : providers;
+  const rows = (() => {
+    if (!order) return providers;
+    const rank = new Map(order.map((id, index) => [id, index]));
+    return [...providers].sort(
+      (a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length),
+    );
+  })();
   let priority = 0;
   return (
     <DndContext
       key={generation}
       sensors={sensors}
-      modifiers={[restrictToVerticalAxis]}
+      modifiers={verticalModifiers}
       collisionDetection={collision}
       onDragStart={({ active }) => {
         drag.current = {
@@ -189,9 +197,7 @@ export default function SortableProviders({
         setActive(null);
       }}
       accessibility={{
-        screenReaderInstructions: {
-          draggable: "按空格拾取，上下键移动，空格确认，Escape 取消。",
-        },
+        screenReaderInstructions,
         announcements: {
           onDragStart: () => "已拾取供应商",
           onDragOver: ({ over }) =>

@@ -29,6 +29,8 @@ function ProviderControls({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const composing = useRef(false);
+  const compositionEndedAt = useRef(-Infinity);
   const focusOnClose = useRef<"concurrency" | "rpm" | null>(null);
   const concurrencyRef = useRef<HTMLButtonElement>(null),
     rpmRef = useRef<HTMLButtonElement>(null),
@@ -81,18 +83,21 @@ function ProviderControls({
       const a = activeAnchor()?.getBoundingClientRect(),
         p = popover.current?.getBoundingClientRect();
       if (!a || !p) return;
-      setPosition({
-        left: Math.max(
-          8,
-          Math.min(a.right - p.width, window.innerWidth - p.width - 8),
-        ),
-        top: Math.max(
-          8,
-          a.bottom + p.height + 14 <= window.innerHeight
-            ? a.bottom + 6
-            : a.top - p.height - 6,
-        ),
-      });
+      const nextLeft = Math.max(
+        8,
+        Math.min(a.right - p.width, window.innerWidth - p.width - 8),
+      );
+      const nextTop = Math.max(
+        8,
+        a.bottom + p.height + 14 <= window.innerHeight
+          ? a.bottom + 6
+          : a.top - p.height - 6,
+      );
+      setPosition((prev) =>
+        prev.left === nextLeft && prev.top === nextTop
+          ? prev
+          : { left: nextLeft, top: nextTop },
+      );
     };
     reposition();
     window.addEventListener("resize", reposition);
@@ -267,8 +272,25 @@ function ProviderControls({
             aria-label={`${provider.name} ${draft.kind === "rpm" ? "RPM 上限" : "并发上限"}`}
             className="concurrency-popover"
             style={position}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={() => {
+              composing.current = false;
+              compositionEndedAt.current = performance.now();
+            }}
             onKeyDown={(event) => {
-              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+              if (event.key === "Escape") {
+                if (
+                  composing.current ||
+                  performance.now() - compositionEndedAt.current < 80 ||
+                  event.nativeEvent.isComposing ||
+                  event.keyCode === 229
+                ) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  return;
+                }
                 event.preventDefault();
                 event.stopPropagation();
                 if (!saving) close();

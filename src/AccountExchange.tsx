@@ -41,6 +41,9 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
       const next = await command("preview_account_import", { instance: currentInstance() });
       if (!next) return;
       if (!mounted.current) { void command("cancel_account_exchange", { token: next.token }).catch((e) => { if (mounted.current) setError(errorOf(e).message); }); return; }
+      if (token.current && token.current !== next.token) {
+        void command("cancel_account_exchange", { token: token.current }).catch(() => {});
+      }
       token.current = next.token;
       setPreview(next);
       setStale(false);
@@ -72,7 +75,13 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
       if (next?.token) void command("cancel_account_exchange", { token: next.token }).catch((e) => { if (mounted.current) setError(errorOf(e).message); });
       return false;
     }
-    if (next) { setTemplate(next); templateToken.current = next.token; }
+    if (next) {
+      if (templateToken.current && templateToken.current !== next.token) {
+        void command("cancel_account_exchange", { token: templateToken.current }).catch(() => {});
+      }
+      setTemplate(next);
+      templateToken.current = next.token;
+    }
     return next?.ready === true;
   };
   const save = () => perform(async () => {

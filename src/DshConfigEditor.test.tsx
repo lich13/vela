@@ -25,6 +25,7 @@ vi.mock("./CodeMirrorSurface", () => ({
     />
   ),
 }));
+import * as codeMirrorLoader from "./codeMirrorLoader";
 import DshConfigEditor from "./DshConfigEditor";
 let doc: DshFileView;
 beforeEach(() => {
@@ -246,6 +247,23 @@ it("YAML 文件有可视化模式，并与原文共用草稿", async () => {
   expect(
     mock.command.mock.calls.some(([name]) => name === "save_dsh_file"),
   ).toBe(false);
+});
+
+it("does not enable CodeMirror and reads config tree once when opening valid visual YAML", async () => {
+  doc.text = "enabled: false\n";
+  withTree();
+  const spy = vi.spyOn(codeMirrorLoader, "useCodeMirrorSurface");
+  try {
+    mount();
+    expect(await screen.findByRole("switch", { name: "enabled" })).toBeInTheDocument();
+    expect(spy.mock.calls.length).toBeGreaterThan(0);
+    expect(spy.mock.calls.every(([enabled]) => enabled === false)).toBe(true);
+    expect(
+      mock.command.mock.calls.filter(([name]) => name === "read_config_tree"),
+    ).toHaveLength(1);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it(".env 和凭据文件没有可视化", async () => {

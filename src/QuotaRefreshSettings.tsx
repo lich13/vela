@@ -14,17 +14,11 @@ export default function QuotaRefreshSettings({
     input: string;
   } | null>(null);
   const [committed, setCommitted] = useState<{
-    seq: number;
+    fromSeconds: number;
     value: number;
   } | null>(null);
-  const prevSeconds = useRef(seconds);
-  const propSeq = useRef(0);
-  if (prevSeconds.current !== seconds) {
-    prevSeconds.current = seconds;
-    propSeq.current += 1;
-  }
   const savedSeconds =
-    committed && committed.seq === propSeq.current ? committed.value : seconds;
+    committed && committed.fromSeconds === seconds ? committed.value : seconds;
   const editing = draft !== null;
   const enabled = draft ? draft.enabled : savedSeconds !== 0;
   const input = draft ? draft.input : String(savedSeconds || 60);
@@ -32,7 +26,9 @@ export default function QuotaRefreshSettings({
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(false);
   const baseline = useRef(savedSeconds);
-  if (!editing && !busy && !retry && !error) baseline.current = savedSeconds;
+  useEffect(() => {
+    if (!editing && !busy && !retry && !error) baseline.current = savedSeconds;
+  }, [editing, busy, retry, error, savedSeconds]);
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const updateDraft = (next: { enabled: boolean; input: string }) => {
     if (!retry && error) setError("");
@@ -59,7 +55,7 @@ export default function QuotaRefreshSettings({
       setError("额度刷新间隔需为 10–86400 秒");
       return;
     }
-    const submitSeq = propSeq.current;
+    const submitFrom = seconds;
     setBusy(true);
     setError("");
     try {
@@ -68,7 +64,7 @@ export default function QuotaRefreshSettings({
         expectedSeconds: retry ? savedSeconds : baseline.current,
       });
       baseline.current = value;
-      setCommitted({ seq: submitSeq, value });
+      setCommitted({ fromSeconds: submitFrom, value });
       setRetry(false);
       setDraft(null);
       onDirtyChange?.(false);

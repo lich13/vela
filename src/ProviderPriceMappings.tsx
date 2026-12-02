@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Drawer } from "./Drawer";
 import { readGatewayDirectory } from "./gateway-directory";
@@ -10,7 +10,7 @@ import type {
   ProviderPriceMapping,
 } from "./usage-types";
 import { confirmAction } from "./confirmation";
-import "./styles/gateway.css";
+type MappingEntry = { id: number; rule: ProviderPriceMapping };
 export default function ProviderPriceMappings({
   view,
   busy,
@@ -22,9 +22,15 @@ export default function ProviderPriceMappings({
   save: (config: PricingConfig, revision?: string) => Promise<void>;
   close: () => void;
 }) {
-  const [draft, setDraft] = useState<ProviderPriceMapping[]>(() =>
-    structuredClone(view.config.providerMappings ?? []),
+  const nextId = useRef(0);
+  const [entries, setEntries] = useState<MappingEntry[]>(() =>
+    structuredClone(view.config.providerMappings ?? []).map((rule) => ({
+      id: ++nextId.current,
+      rule,
+    })),
   );
+  const draft = useMemo(() => entries.map((e) => e.rule), [entries]);
+  const modelIds = useMemo(() => Object.keys(view.models), [view.models]);
   const original = useRef(JSON.stringify(draft));
   const baseline = useRef(view.revision);
   const [retry, setRetry] = useState(false),
@@ -55,9 +61,11 @@ export default function ProviderPriceMappings({
       disposed = true;
     };
   }, [instanceKey]);
-  const change = (index: number, patch: Partial<ProviderPriceMapping>) =>
-    setDraft(
-      draft.map((rule, i) => (i === index ? { ...rule, ...patch } : rule)),
+  const change = (id: number, patch: Partial<ProviderPriceMapping>) =>
+    setEntries((prev) =>
+      prev.map((entry) =>
+        entry.id === id ? { ...entry, rule: { ...entry.rule, ...patch } } : entry,
+      ),
     );
   const leave = async () => {
     if (
@@ -94,9 +102,9 @@ export default function ProviderPriceMappings({
         }}
       >
         <div className="price-mapping-list">
-          {draft.map((rule, index) => (
+          {entries.map(({ id, rule }, index) => (
             <fieldset
-              key={index}
+              key={id}
               disabled={busy}
               className="price-mapping-rule"
             >
@@ -107,7 +115,7 @@ export default function ProviderPriceMappings({
                     aria-label={`启用映射 ${index + 1}`}
                     checked={rule.enabled}
                     onChange={(e) =>
-                      change(index, { enabled: e.target.checked })
+                      change(id, { enabled: e.target.checked })
                     }
                   />
                   启用
@@ -116,7 +124,9 @@ export default function ProviderPriceMappings({
                   type="button"
                   className="icon-button"
                   aria-label={`删除映射 ${index + 1}`}
-                  onClick={() => setDraft(draft.filter((_, i) => i !== index))}
+                  onClick={() =>
+                    setEntries((prev) => prev.filter((entry) => entry.id !== id))
+                  }
                 >
                   <Trash2 size={14} />
                 </button>
@@ -127,7 +137,7 @@ export default function ProviderPriceMappings({
                   <select
                     value={rule.client}
                     onChange={(e) =>
-                      change(index, {
+                      change(id, {
                         client: e.target
                           .value as ProviderPriceMapping["client"],
                         provider: "",
@@ -146,7 +156,7 @@ export default function ProviderPriceMappings({
                   <select
                     value={rule.provider}
                     onChange={(e) =>
-                      change(index, { provider: e.target.value })
+                      change(id, { provider: e.target.value })
                     }
                   >
                     <option value="">选择供应商</option>
@@ -169,7 +179,7 @@ export default function ProviderPriceMappings({
                 <select
                   value={rule.matchOn}
                   onChange={(e) =>
-                    change(index, {
+                    change(id, {
                       matchOn: e.target.value as "request" | "response",
                     })
                   }
@@ -184,7 +194,7 @@ export default function ProviderPriceMappings({
                   required
                   maxLength={256}
                   value={rule.fromModel}
-                  onChange={(e) => change(index, { fromModel: e.target.value })}
+                  onChange={(e) => change(id, { fromModel: e.target.value })}
                 />
               </label>
               <label className="usage-field">
@@ -192,18 +202,20 @@ export default function ProviderPriceMappings({
                 <input
                   required
                   maxLength={256}
-                  list={`billing-model-${index}`}
+                  list={`billing-model-${id}`}
                   value={rule.toModel}
-                  onChange={(e) => change(index, { toModel: e.target.value })}
+                  onChange={(e) => change(id, { toModel: e.target.value })}
                 />
-                <datalist id={`billing-model-${index}`}>
-                  {Object.keys(view.models)
-                    .filter((id) =>
-                      id.toLowerCase().includes(rule.toModel.toLowerCase()),
+                <datalist id={`billing-model-${id}`}>
+                  {modelIds
+                    .filter((modelId) =>
+                      modelId
+                        .toLowerCase()
+                        .includes(rule.toModel.toLowerCase()),
                     )
                     .slice(0, 100)
-                    .map((id) => (
-                      <option key={id} value={id} />
+                    .map((modelId) => (
+                      <option key={modelId} value={modelId} />
                     ))}
                 </datalist>
               </label>
@@ -214,15 +226,18 @@ export default function ProviderPriceMappings({
           type="button"
           disabled={busy}
           onClick={() =>
-            setDraft([
-              ...draft,
+            setEntries((prev) => [
+              ...prev,
               {
-                client: "codex",
-                provider: "",
-                enabled: false,
-                matchOn: "request",
-                fromModel: "",
-                toModel: "",
+                id: ++nextId.current,
+                rule: {
+                  client: "codex",
+                  provider: "",
+                  enabled: false,
+                  matchOn: "request",
+                  fromModel: "",
+                  toModel: "",
+                },
               },
             ])
           }

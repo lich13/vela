@@ -144,8 +144,15 @@ export default function ProviderTesting({
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProviderTestDetail | null>(null);
   const [detection, setDetection] = useState<ProviderDetection | null>(null);
+  const [intervalText, setIntervalText] = useState<string | null>(null);
   const [detectionSaved, setDetectionSaved] = useState("");
   const [detectionRevision, setDetectionRevision] = useState("");
+  const detectionRevisionRef = useRef("");
+  const detectionSavedRef = useRef("");
+  detectionRevisionRef.current = detectionRevision;
+  detectionSavedRef.current = detectionSaved;
+  const gatewayRevisionRef = useRef(gateway.revision);
+  gatewayRevisionRef.current = gateway.revision;
   const degradedListId = useId();
   const kind: ProviderTestKind =
     tab === "fingerprint" ? "fingerprint" : "connection";
@@ -165,7 +172,14 @@ export default function ProviderTesting({
     state?.banks[platform?.engine ?? "modelTrace"]?.models ?? []
   ).filter((item) => !item.name.includes("/"));
   const model = chosen[kind];
-  const dirty = !!detection && JSON.stringify(detection) !== detectionSaved;
+  const detectionDirty =
+    !!detection &&
+    (JSON.stringify(detection) !== detectionSaved || intervalText !== null);
+  const degradedDirty =
+    degradedModelEdit !== null &&
+    degradedModelEdit.trim() !==
+      (platform?.degradedModelId ?? DEFAULT_DEGRADED_MODEL);
+  const dirty = detectionDirty || degradedDirty;
   useDirtyReport(dirty, onDirtyChange);
   const catalogEndpoint =
     tab === "detection" ? (detection?.endpoint ?? provider.baseUrl) : endpoint;
@@ -180,7 +194,7 @@ export default function ProviderTesting({
   const stateSequence = useRef(0);
   const mounted = useRef(false);
   const refresh = useCallback(
-    async (resetDetection = false) => {
+    async (resetDetection = false, syncCleanRevision = false) => {
       const sequence = ++stateSequence.current;
       try {
         const current = await command("provider_test_state", {
@@ -191,8 +205,16 @@ export default function ProviderTesting({
         setState(current);
         if (resetDetection) {
           setDetection(structuredClone(current.detection));
+          setIntervalText(null);
           setDetectionSaved(JSON.stringify(current.detection));
           setDetectionRevision(current.revision);
+          detectionRevisionRef.current = current.revision;
+        } else if (
+          syncCleanRevision &&
+          JSON.stringify(current.detection) === detectionSavedRef.current
+        ) {
+          setDetectionRevision(current.revision);
+          detectionRevisionRef.current = current.revision;
         }
         return current;
       } catch (error) {
@@ -286,13 +308,14 @@ export default function ProviderTesting({
       setCatalogLoading(true);
       setCatalogError("");
       try {
-        const current = reload
-          ? await command("get_gateway", { clientId: gateway.clientId })
-          : gateway;
+        const expectedRevision = reload
+          ? (await command("get_gateway", { clientId: gateway.clientId }))
+              .revision
+          : gatewayRevisionRef.current;
         const value = await command("provider_test_models", {
           clientId: gateway.clientId,
           providerId: provider.id,
-          expectedRevision: current.revision,
+          expectedRevision,
           endpoint: catalogEndpoint,
           refresh: reload,
         });
@@ -310,7 +333,7 @@ export default function ProviderTesting({
         if (request === catalogRequest.current) setCatalogLoading(false);
       }
     },
-    [gateway.clientId, provider.id, catalogEndpoint, gateway.revision],
+    [gateway.clientId, provider.id, catalogEndpoint],
   );
   useEffect(() => {
     if (!visible) return;
@@ -319,7 +342,10 @@ export default function ProviderTesting({
       ++catalogRequest.current;
     };
   }, [loadCatalog, visible]);
-  const perform = async (work: () => Promise<void>) => {
+  const perform = async (
+    work: () => Promise<void>,
+    syncCleanRevision = false,
+  ) => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
@@ -327,7 +353,7 @@ export default function ProviderTesting({
     setNotice("");
     try {
       await work();
-      await refresh();
+      await refresh(false, syncCleanRevision);
     } catch (e) {
       fail(e);
     } finally {
@@ -338,7 +364,7 @@ export default function ProviderTesting({
   const leave = async () => {
     if (busy || !(await flushTestPrompt()) || !(await flushDegradedModel()))
       return;
-    if (!dirty || (await confirmAction("放弃未保存的修改？"))) close();
+    if (!detectionDirty || (await confirmAction("放弃未保存的修改？"))) close();
   };
   const scopedJobs =
     state?.jobs.filter(
@@ -444,10 +470,16 @@ export default function ProviderTesting({
     detection?.mode === "smart"
       ? detection.minIntervalMinutes
       : detection?.intervalMinutes;
+  const intervalValue =
+    intervalText !== null
+      ? /^\d+$/.test(intervalText)
+        ? Number(intervalText)
+        : NaN
+      : interval;
   const intervalValid =
-    Number.isInteger(interval) &&
-    interval! >= (detection?.mode === "smart" ? 5 : 1) &&
-    interval! <= (detection?.mode === "smart" ? 30 : 525600);
+    Number.isInteger(intervalValue) &&
+    intervalValue! >= (detection?.mode === "smart" ? 5 : 1) &&
+    intervalValue! <= (detection?.mode === "smart" ? 30 : 525600);
   const endpointSelect = (value: string, change: (value: string) => void) => (
     <label className="provider-test-field provider-test-full">
       <span>端点</span>
@@ -540,7 +572,7 @@ export default function ProviderTesting({
           },
         });
         setDegradedModelEdit(null);
-        await refresh();
+        await refresh(false, true);
         return true;
       } catch (e) {
         fail(e);
@@ -673,7 +705,7 @@ export default function ProviderTesting({
         clientId: gateway.clientId,
         platform: next,
       });
-    });
+    }, true);
   const catalogStatus = (
     <>
       {catalogLoading && (
@@ -918,12 +950,13 @@ export default function ProviderTesting({
                   aria-label="检测模式"
                   value={detection.mode}
                   disabled={busy}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setIntervalText(null);
                     setDetection({
                       ...detection,
                       mode: e.target.value as "smart" | "fixed",
-                    })
-                  }
+                    });
+                  }}
                 >
                   <option value="smart">智能</option>
                   <option value="fixed">固定周期</option>
@@ -943,16 +976,24 @@ export default function ProviderTesting({
                   step="1"
                   min={detection.mode === "smart" ? 5 : 1}
                   max={detection.mode === "smart" ? 30 : 525600}
-                  value={interval}
-                  disabled={busy}
-                  onChange={(e) =>
-                    setDetection({
-                      ...detection,
-                      [detection.mode === "smart"
-                        ? "minIntervalMinutes"
-                        : "intervalMinutes"]: Number(e.target.value),
-                    })
+                  value={
+                    intervalText ?? (interval == null ? "" : String(interval))
                   }
+                  disabled={busy}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (/^\d+$/.test(raw)) {
+                      setIntervalText(null);
+                      setDetection({
+                        ...detection,
+                        [detection.mode === "smart"
+                          ? "minIntervalMinutes"
+                          : "intervalMinutes"]: Number(raw),
+                      });
+                    } else {
+                      setIntervalText(raw);
+                    }
+                  }}
                 />
               </label>
             </div>
@@ -1218,7 +1259,7 @@ export default function ProviderTesting({
                     await command("provider_test_set_detection", {
                       ...scope,
                       detection,
-                      expectedRevision: detectionRevision,
+                      expectedRevision: detectionRevisionRef.current,
                     });
                     await readDetection();
                     setNotice("检测设置已保存");
@@ -1250,6 +1291,10 @@ export default function ProviderTesting({
 function ErrorDetail({ detail }: { detail: ProviderTestError }) {
   const [copied, setCopied] = useState(false),
     [copyError, setCopyError] = useState("");
+  useEffect(() => {
+    setCopied(false);
+    setCopyError("");
+  }, [detail]);
   const text = [
     detail.httpStatus != null ? `HTTP ${detail.httpStatus}` : "",
     detail.message,

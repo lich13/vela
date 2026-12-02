@@ -33,10 +33,36 @@ const fields = [
   ["cache_read_input_token_cost", "缓存读取"],
   ["cache_creation_input_token_cost", "缓存写入"],
 ];
+function shiftDecimal(raw: unknown, shift: number): string | null {
+  if (raw == null) return null;
+  const text = String(raw).trim();
+  if (!text) return null;
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (!match) return null;
+  const [, intPart, fracPart = "", expStr] = match;
+  const digits = (intPart + fracPart).replace(/^0+/, "");
+  if (!digits) return "0";
+  const exp = (expStr ? Number(expStr) : 0) - fracPart.length + shift;
+  if (!Number.isSafeInteger(exp)) return null;
+  if (exp >= 0) return digits + "0".repeat(exp);
+  const pos = digits.length + exp;
+  if (pos > 0) {
+    const frac = digits.slice(pos).replace(/0+$/, "");
+    return frac ? `${digits.slice(0, pos)}.${frac}` : digits.slice(0, pos);
+  }
+  const frac = ("0".repeat(-pos) + digits).replace(/0+$/, "");
+  return frac ? `0.${frac}` : "0";
+}
 function millions(v: unknown) {
-  return v == null
-    ? "—"
-    : (Number(v) * 1e6).toLocaleString("zh-CN", { maximumFractionDigits: 8 });
+  if (v == null) return "—";
+  const shifted = shiftDecimal(v, 6);
+  if (shifted == null)
+    return (Number(v) * 1e6).toLocaleString("zh-CN", {
+      maximumFractionDigits: 8,
+    });
+  const [whole, frac] = shifted.split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return frac ? `${grouped}.${frac.slice(0, 8)}` : grouped;
 }
 export default function Pricing({
   onDirtyChange,
@@ -80,25 +106,39 @@ export default function Pricing({
       events.dispose();
     };
   }, []);
+  const prevSearch = useRef(search);
+  const viewRevision = view?.revision;
   useEffect(() => {
-    if (!view) return;
+    if (!viewRevision) return;
+    const searchChanged = prevSearch.current !== search;
+    prevSearch.current = search;
     const generation = ++searchGeneration.current;
-    setLoading(true);
-    void command("search_pricing", { query: search, offset: 0, limit: 50 })
-      .then((result) => {
-        if (generation === searchGeneration.current) setPage(result);
-      })
-      .catch((e) => {
-        if (generation === searchGeneration.current)
-          setError(errorOf(e).message);
-      })
-      .finally(() => {
-        if (generation === searchGeneration.current) setLoading(false);
-      });
+    const runSearch = () => {
+      setLoading(true);
+      void command("search_pricing", { query: search, offset: 0, limit: 50 })
+        .then((result) => {
+          if (generation === searchGeneration.current) setPage(result);
+        })
+        .catch((e) => {
+          if (generation === searchGeneration.current)
+            setError(errorOf(e).message);
+        })
+        .finally(() => {
+          if (generation === searchGeneration.current) setLoading(false);
+        });
+    };
+    if (!searchChanged) {
+      runSearch();
+      return () => {
+        searchGeneration.current++;
+      };
+    }
+    const timer = window.setTimeout(runSearch, 200);
     return () => {
+      window.clearTimeout(timer);
       searchGeneration.current++;
     };
-  }, [search, view, catalog?.version]);
+  }, [search, viewRevision, catalog?.version]);
   const loadMore = async () => {
     const generation = searchGeneration.current;
     setLoading(true);
@@ -135,10 +175,13 @@ export default function Pricing({
         }),
       );
     } catch (e) {
-      setError(errorOf(e).message);
+      const message = errorOf(e).message;
+      setError(message);
       try {
         setView(await command("get_pricing"));
-      } catch {}
+      } catch (reloadError) {
+        setError(`${message}（重新读取价格失败：${errorOf(reloadError).message}）`);
+      }
       throw e;
     } finally {
       setBusy(false);
@@ -355,7 +398,8 @@ export default function Pricing({
                       disabled={busy || !view}
                       aria-label={`删除价格 ${id}`}
                       onClick={() =>
-                        void confirmAction(`删除 ${id} 的价格？`).then((ok) => {
+                        void confirmAction(`删除 ${id} 的价格？`, "删除").then(
+                          (ok) => {
                           if (ok && view) {
                             const config = structuredClone(view.config);
                             delete config.fixed[id];
@@ -563,17 +607,25 @@ function PriceEditor({
   save: (c: PricingConfig) => Promise<void>;
   onClose: () => void;
 }) {
-  const [name, setName] = useState(model),
-    [values, setValues] = useState(() =>
-      Object.fromEntries(
-        fields.map(([k]) => [
-          k,
-          data[k] == null ? "" : String(Number(data[k]) * 1e6),
-        ]),
-      ),
+  const [initialValues] = useState(() =>
+    Object.fromEntries(
+      fields.map(([k]) => [k, shiftDecimal(data[k], 6) ?? ""]),
     ),
-    [advanced, setAdvanced] = useState(JSON.stringify(data, null, 2)),
+  );
+  const [initialAdvanced] = useState(() => JSON.stringify(data, null, 2));
+  const [name, setName] = useState(model),
+    [values, setValues] = useState(initialValues),
+    [advanced, setAdvanced] = useState(initialAdvanced),
     [error, setError] = useState("");
+  const dirty =
+    name !== model ||
+    advanced !== initialAdvanced ||
+    fields.some(([k]) => values[k] !== initialValues[k]);
+  const close = async () => {
+    if (busy) return;
+    if (dirty && !(await confirmAction("放弃未保存的价格修改？"))) return;
+    onClose();
+  };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -604,7 +656,7 @@ function PriceEditor({
     }
   };
   return (
-    <Drawer title={model ? "编辑价格" : "添加价格"} onClose={onClose}>
+    <Drawer title={model ? "编辑价格" : "添加价格"} onClose={() => void close()}>
       <form onSubmit={(e) => void submit(e)}>
         <label className="usage-field">
           模型 ID
@@ -663,7 +715,7 @@ function PriceEditor({
               恢复自动价格
             </button>
           )}
-          <button type="button" onClick={onClose}>
+          <button type="button" disabled={busy} onClick={() => void close()}>
             取消
           </button>
           <button className="primary" disabled={busy}>
@@ -688,13 +740,25 @@ const SyncPrices = memo(function SyncPrices({
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(() => structuredClone(view.config)),
+    [original] = useState(() => JSON.stringify(view.config)),
     [search, setSearch] = useState(""),
     [error, setError] = useState("");
+  const close = async () => {
+    if (busy) return;
+    if (
+      JSON.stringify(draft) !== original &&
+      !(await confirmAction("放弃未保存的同步设置？"))
+    )
+      return;
+    onClose();
+  };
   const allModelIds = useMemo(() => Object.keys(view.models).sort(), [view.models]);
   const ids = useMemo(() => {
     const q = search.toLowerCase();
     return q ? allModelIds.filter((id) => id.toLowerCase().includes(q)) : allModelIds;
   }, [allModelIds, search]);
+  const idSet = useMemo(() => new Set(ids), [ids]);
+  const excludedSet = useMemo(() => new Set(draft.excluded), [draft.excluded]);
   const selected = useMemo(
     () => new Set(draft.selected ?? allModelIds),
     [draft.selected, allModelIds],
@@ -710,7 +774,7 @@ const SyncPrices = memo(function SyncPrices({
     });
   };
   return (
-    <Drawer title="价格自动同步" onClose={onClose}>
+    <Drawer title="价格自动同步" onClose={() => void close()}>
       <label className="usage-setting">
         自动更新
         <input
@@ -731,7 +795,7 @@ const SyncPrices = memo(function SyncPrices({
             setDraft({
               ...draft,
               selected: [...new Set([...selected, ...ids])],
-              excluded: draft.excluded.filter((id) => !ids.includes(id)),
+              excluded: draft.excluded.filter((id) => !idSet.has(id)),
             })
           }
         >
@@ -741,7 +805,7 @@ const SyncPrices = memo(function SyncPrices({
           onClick={() =>
             setDraft({
               ...draft,
-              selected: [...selected].filter((id) => !ids.includes(id)),
+              selected: [...selected].filter((id) => !idSet.has(id)),
             })
           }
         >
@@ -758,7 +822,7 @@ const SyncPrices = memo(function SyncPrices({
           <label key={id}>
             <input
               type="checkbox"
-              checked={selected.has(id) && !draft.excluded.includes(id)}
+              checked={selected.has(id) && !excludedSet.has(id)}
               onChange={(e) => toggle(id, e.target.checked)}
             />
             <span>{id}</span>

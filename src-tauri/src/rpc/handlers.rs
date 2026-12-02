@@ -634,10 +634,14 @@ pub(crate) async fn stop_gateway(
     expected_config_revision: Option<String>,
 ) -> Result<gateway::View> {
     let result = stop_gateway_for(r, client_id, expected_config_revision.as_deref()).await?;
-    r.notice(&format!(
-        "已写入当前供应商，请重新打开 {}",
-        client_id.name()
-    ));
+    if client_id == ClientId::Agy {
+        r.notice("已停用，新运行的 agy 恢复直连");
+    } else {
+        r.notice(&format!(
+            "已写入当前供应商，请重新打开 {}",
+            client_id.name()
+        ));
+    }
     Ok(result)
 }
 pub(crate) async fn query_provider_quota(

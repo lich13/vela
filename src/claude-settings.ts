@@ -271,7 +271,11 @@ export const fields: Record<string, Field[]> = {
     ).map(envFlag("环境开关")),
   ],
 };
+let lastTreeText: string | null = null;
+let lastTreeNode: Node | null = null;
+
 export function tree(text: string): Node {
+  if (lastTreeText === text && lastTreeNode !== null) return lastTreeNode;
   const errors: ParseError[] = [];
   const node = parseTree(text, errors, {
     allowTrailingComma: false,
@@ -292,6 +296,8 @@ export function tree(text: string): Node {
     n.children?.forEach(visit);
   };
   visit(node);
+  lastTreeText = text;
+  lastTreeNode = node;
   return node;
 }
 export function get(text: string, path: Path): Json | undefined {
