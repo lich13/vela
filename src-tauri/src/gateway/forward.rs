@@ -31,17 +31,39 @@ struct ReceivedAt(i64);
 /// in with the client's own key carries none.
 #[derive(Clone)]
 pub(super) struct EntryKeyId(pub(super) String);
+const MAX_GATEWAY_CONNECTIONS: usize = 1024;
+
 pub async fn serve(
     registry: std::sync::Arc<super::registry::Registry>,
     listener: tokio::net::TcpListener,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_GATEWAY_CONNECTIONS));
     loop {
+        let permit = tokio::select! {
+            _ = shutdown.changed() => break,
+            permit = permits.clone().acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => break,
+            },
+        };
         tokio::select! {
-            _=shutdown.changed()=>break,
-            result=listener.accept()=>{
-                let Ok((socket,_))=result else{break};let registry=registry.clone();let mut stop=shutdown.clone();
-                tokio::spawn(async move{
+            _ = shutdown.changed() => break,
+            result = listener.accept() => {
+                let (socket, _) = match result {
+                    Ok(accepted) => accepted,
+                    Err(_) => {
+                        drop(permit);
+                        tokio::select! {
+                            _ = shutdown.changed() => break,
+                            _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+                        }
+                    }
+                };
+                let registry = registry.clone();
+                let mut stop = shutdown.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
                     let activity = std::sync::Arc::new(super::wire_progress::Activity::default());
                     let (socket, socket_error) = super::wire_progress::observed_tcp(socket, activity.clone());
                     let socket = super::wire_progress::Tracked::new(socket, activity.clone());
@@ -541,6 +563,19 @@ async fn relay(relay: Relay) {
         }
         return;
     }
+    let mut remembered: Option<(String, Option<String>)> = protocol
+        .observation
+        .response_id
+        .as_ref()
+        .map(|id| {
+            (
+                id.clone(),
+                model
+                    .as_deref()
+                    .or(protocol.observation.model.as_deref())
+                    .map(str::to_owned),
+            )
+        });
     loop {
         if end_at_stop && !disconnected && inspected_bytes == 0 && protocol.message_stopped() {
             // The client holds the whole message: bytes inspected ahead of
@@ -608,7 +643,16 @@ async fn relay(relay: Relay) {
                         if neutral { code::HTTP } else { code::OK },
                     );
                 }
-                remember(&protocol, &g, &route, model.as_deref());
+                if let Some(id) = protocol.observation.response_id.as_deref() {
+                    let effective_model = model.as_deref().or(protocol.observation.model.as_deref());
+                    let changed = remembered
+                        .as_ref()
+                        .is_none_or(|(rid, rm)| rid != id || rm.as_deref() != effective_model);
+                    if changed {
+                        remember(&protocol, &g, &route, model.as_deref());
+                        remembered = Some((id.to_owned(), effective_model.map(str::to_owned)));
+                    }
+                }
                 observe_protocol(
                     &protocol,
                     &mut permits,

@@ -192,13 +192,13 @@ pub fn validate_text(text: &str) -> Result<Value> {
 pub(crate) fn config_stamp(home: &Path, cache: &mut Cache<String>) -> Result<String> {
     let path = home.join("config/config.json");
     cache
-        .read(&path, |raw| storage::revision(raw.as_deref()))
+        .read_user(&path, |raw| storage::revision(raw.as_deref()))
         .map(|rev| (*rev).clone())
 }
 
 fn read_at(home: &Path, data: &Path) -> Result<Document> {
     let path = home.join("config/config.json");
-    let raw = storage::read_optional(&path)?;
+    let raw = storage::read_user_optional(&path)?;
     let revision = storage::revision(raw.as_deref());
     let text = String::from_utf8(raw.unwrap_or_else(|| b"{}\n".to_vec()))
         .map_err(|_| AppError::new(code::UTF8, "配置必须使用 UTF-8 编码"))?;
@@ -215,7 +215,7 @@ fn read_at(home: &Path, data: &Path) -> Result<Document> {
 fn save_at(home: &Path, data: &Path, text: &str, expected: &str) -> Result<Document> {
     validate_text(text)?;
     let path = home.join("config/config.json");
-    let previous = storage::read_optional(&path)?;
+    let previous = storage::read_user_optional(&path)?;
     if storage::revision(previous.as_deref()) != expected {
         return Err(AppError::new(
             code::CONFLICT,
@@ -226,7 +226,7 @@ fn save_at(home: &Path, data: &Path, text: &str, expected: &str) -> Result<Docum
         storage::atomic_write(&backup(data), bytes, None)?;
     }
     // The shared atomic writer compares the bytes immediately before replacement.
-    storage::atomic_write(&path, text.as_bytes(), Some(expected))?;
+    storage::atomic_write_user(&path, text.as_bytes(), Some(expected))?;
     Ok(Document {
         client_id: "antigravity",
         text: text.to_owned(),

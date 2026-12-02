@@ -1091,9 +1091,11 @@ fn verify_revision(paths: &Paths, expected: &str) -> Result<AntigravityAuthState
         .then_some(current)
         .ok_or_else(|| err(code::CONFLICT, "Antigravity 凭据状态已变更，请刷新后重试"))
 }
-fn restore_file(path: &Path, prev: Option<&[u8]>) -> Result<()> {
+fn restore_file(path: &Path, prev: Option<&[u8]>, user_file: bool) -> Result<()> {
     match prev {
-        Some(bytes) => write_private_file(path, bytes),
+        Some(bytes) if user_file => write_private_file(path, bytes),
+        Some(bytes) => storage::atomic_write(path, bytes, None),
+        None if user_file => storage::remove_user_file_nofollow(path),
         None => match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1120,12 +1122,13 @@ fn with_lifecycle(
     })?;
     let next = with_lock(|| {
         verify_revision(paths, rev)?;
-        let snapshots: Vec<_> = paths
+        let mut snapshots: Vec<(PathBuf, Option<Vec<u8>>, bool)> = paths
             .watched_files()
             .into_iter()
-            .chain(std::iter::once(paths.vault_file()))
-            .map(|f| storage::read_optional(&f).map(|b| (f, b)))
+            .map(|f| storage::read_user_optional(&f).map(|b| (f, b, true)))
             .collect::<Result<_>>()?;
+        let vault = paths.vault_file();
+        snapshots.push((vault.clone(), storage::read_optional(&vault)?, false));
         #[cfg(target_os = "macos")]
         let keychain = paths
             .system_store()
@@ -1140,8 +1143,8 @@ fn with_lifecycle(
         if let Err(e) = next {
             let res: Vec<_> = snapshots
                 .iter()
-                .filter_map(|(f, p)| {
-                    restore_file(f, p.as_deref())
+                .filter_map(|(f, p, user_file)| {
+                    restore_file(f, p.as_deref(), *user_file)
                         .err()
                         .map(|_| f.display().to_string())
                 })
@@ -1254,11 +1257,7 @@ pub fn delete_account_at(paths: &Paths, id: &str, rev: &str) -> Result<Antigravi
         for f in paths.watched_files() {
             if let Some(raw) = read_text_optional(&f)? {
                 if holds_target(&raw) {
-                    let meta = fs::symlink_metadata(&f).map_err(storage::io_error)?;
-                    if meta.file_type().is_symlink() || !meta.is_file() {
-                        return Err(err(code::SYMLINK, "拒绝删除非普通文件或符号链接的凭据文件"));
-                    }
-                    fs::remove_file(&f).map_err(storage::io_error)?;
+                    storage::remove_user_file_nofollow(&f)?;
                 }
             }
         }
@@ -1534,7 +1533,7 @@ mod retired {
             };
         }
         if !selection.previous.file_existed && object.is_empty() {
-            return restore_file(&file, None);
+            return restore_file(&file, None, true);
         }
         let bytes = serde_json::to_vec_pretty(&settings)
             .map_err(|_| err(code::JSON, "Antigravity App 设置无法保存"))?;

@@ -281,6 +281,7 @@ mod inner_state {
         pub(in crate::gateway) circuits: HashMap<String, Circuit>,
         pub(in crate::gateway) model_circuits: HashMap<String, model_health::Models>,
         pub(in crate::gateway) affinity: HashMap<[u8; 32], (String, Option<String>, Instant)>,
+        pub(in crate::gateway) affinity_last_trim: Option<Instant>,
         pub(in crate::gateway) last_successful: Option<String>,
     }
 
@@ -313,6 +314,7 @@ mod inner_state {
                 circuits: HashMap::new(),
                 model_circuits: HashMap::new(),
                 affinity: HashMap::new(),
+                affinity_last_trim: None,
                 last_successful: None,
             }
         }
@@ -1508,7 +1510,9 @@ impl Gateway {
                 }
             }
         }
-        state.editable_mut().home = Some(home.to_owned());
+        if state.home.as_deref() != Some(home) {
+            state.editable_mut().home = Some(home.to_owned());
+        }
     }
     pub fn read_config(&self, home: &Path) -> Result<crate::configuration::Document> {
         self.client_file()?;
@@ -3224,8 +3228,15 @@ impl Gateway {
         }
         let key = storage::digest_bytes(id.as_bytes());
         let mut s = self.request_state();
-        s.affinity
-            .retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(3600));
+        let now = Instant::now();
+        if s.affinity.len() >= 4096
+            || s.affinity_last_trim
+                .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(60))
+        {
+            s.affinity
+                .retain(|_, (_, _, at)| now.saturating_duration_since(*at) < Duration::from_secs(3600));
+            s.affinity_last_trim = Some(now);
+        }
         if !s.affinity.contains_key(&key) && s.affinity.len() >= 4096 {
             if let Some(old) = s
                 .affinity
@@ -3236,10 +3247,8 @@ impl Gateway {
                 s.affinity.remove(&old);
             }
         }
-        s.affinity.insert(
-            key,
-            (provider.into(), model.map(str::to_owned), Instant::now()),
-        );
+        s.affinity
+            .insert(key, (provider.into(), model.map(str::to_owned), now));
     }
 }
 struct Active(Gateway);

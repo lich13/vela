@@ -72,22 +72,21 @@ impl Gateway {
     ) -> Result<View> {
         let _listener = self.0.registry.lifecycle.lock().await;
         let _lifecycle = self.0.lifecycle.lock().await;
-        let profiles = self
+        let snapshot = self
             .0
             .inner
             .lock()
             .store
             .dsh
-            .as_ref()
-            .map(Snapshot::entries)
+            .clone()
             .ok_or_else(|| error("请先在 DSH 接入面板选择 profile"))?;
+        let profiles = snapshot.entries();
         for profile in profiles.values().filter(|p| p.active) {
             let input = Input::read(home, &profile.options.profile)?;
-            let snapshot = self.0.inner.lock().store.dsh.clone().unwrap();
-            check_owned(
-                &snapshot.for_profile(&profile.options.profile).unwrap(),
-                &input,
-            )?;
+            let owned = snapshot
+                .for_profile(&profile.options.profile)
+                .ok_or_else(|| AppError::new(code::CONFLICT, "DSH 接入配置已变更，请重试"))?;
+            check_owned(&owned, &input)?;
         }
         let mut revision = expected.to_owned();
         for (index, profile) in profiles.values().enumerate() {

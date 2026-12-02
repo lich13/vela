@@ -137,9 +137,13 @@ pub(super) fn rate_delay(base: u64, streak: u32, server: Option<Duration>, salt:
         .min(base.max(60));
     let local = Duration::from_secs(seconds);
     let floor = local.max(server.unwrap_or_default());
-    floor.saturating_add(Duration::from_millis(
-        u64::from(salt % 101).saturating_mul(seconds),
-    ))
+    let jitter = Duration::from_millis(u64::from(salt % 101).saturating_mul(seconds));
+    let with_jitter = floor.saturating_add(jitter);
+    if std::time::Instant::now().checked_add(with_jitter).is_some() {
+        with_jitter
+    } else {
+        floor
+    }
 }
 
 fn structured_codes(error: &Value) -> impl Iterator<Item = &str> {

@@ -343,8 +343,8 @@ impl Store {
         }
         let mut connection = db(Connection::open(&path))?;
         storage::protect(&path, false)?;
-        super::maintenance::configure(&connection)?;
         db(connection.busy_timeout(std::time::Duration::from_secs(3)))?;
+        super::maintenance::configure(&connection)?;
         query::register(&connection)?;
         let version: i64 = db(connection.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
         if version > 15 {

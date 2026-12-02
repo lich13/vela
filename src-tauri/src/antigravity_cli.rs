@@ -110,7 +110,7 @@ pub fn validate_text(text: &str) -> Result<()> {
 
 fn read_at(home: &Path, data: &Path) -> Result<Document> {
     let path = file(home);
-    let raw = storage::read_optional(&path)?;
+    let raw = storage::read_user_optional(&path)?;
     Ok(Document {
         client_id: "antigravity",
         revision: storage::revision(raw.as_deref()),
@@ -128,7 +128,7 @@ fn save_at(home: &Path, data: &Path, text: &str, expected: &str) -> Result<Docum
     let path = file(home);
     // Vela edits an existing file only; a missing one is left for the CLI to create.
     let previous =
-        storage::read_optional(&path)?.ok_or_else(|| AppError::new(code::CONFIG, MISSING))?;
+        storage::read_user_optional(&path)?.ok_or_else(|| AppError::new(code::CONFIG, MISSING))?;
     if storage::digest(&previous) != expected {
         return Err(AppError::new(
             code::CONFLICT,
@@ -137,7 +137,7 @@ fn save_at(home: &Path, data: &Path, text: &str, expected: &str) -> Result<Docum
     }
     storage::atomic_write(&backup(data), &previous, None)?;
     // The shared atomic writer compares the bytes immediately before replacement.
-    storage::atomic_write(&path, text.as_bytes(), Some(expected))?;
+    storage::atomic_write_user(&path, text.as_bytes(), Some(expected))?;
     Ok(Document {
         client_id: "antigravity",
         text: text.to_owned(),

@@ -380,6 +380,67 @@ fn root_managed_user_path_rejects_ancestor_symlinks_to_root_owned_directories() 
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn remove_user_file_nofollow_rejects_symlinks_on_both_desktop_and_root_managed_paths() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let real_target = temp.path().join("real-target.json");
+    fs::write(&real_target, b"keep-me").unwrap();
+
+    // Desktop (non-root) path: rejects symlink without resolving or deleting target.
+    let desktop_link = temp.path().join("desktop-cred-link.json");
+    symlink(&real_target, &desktop_link).unwrap();
+    let err = remove_user_file_nofollow(&desktop_link).unwrap_err();
+    assert_eq!(err.code, code::SYMLINK);
+    assert!(real_target.exists());
+    assert!(fs::symlink_metadata(&desktop_link).is_ok());
+
+    let desktop_regular = temp.path().join("desktop-cred.json");
+    fs::write(&desktop_regular, b"removable").unwrap();
+    remove_user_file_nofollow(&desktop_regular).unwrap();
+    assert!(!desktop_regular.exists());
+    // Missing path is a no-op.
+    remove_user_file_nofollow(&desktop_regular).unwrap();
+
+    // Root-managed path: rejects leaf symlink, rejects owner mismatch, removes owned regular file.
+    let alice = temp.path().join("alice");
+    let cli_dir = alice.join(".gemini").join("antigravity-cli");
+    fs::create_dir_all(&cli_dir).unwrap();
+    let owned_cred = cli_dir.join("antigravity-oauth-token");
+    fs::write(&owned_cred, b"owned").unwrap();
+    let foreign_cred = cli_dir.join("foreign-oauth-token");
+    fs::write(&foreign_cred, b"foreign").unwrap();
+    let root_link = cli_dir.join("link-oauth-token");
+    symlink(&real_target, &root_link).unwrap();
+
+    with_simulated_euid(
+        0,
+        &[
+            (&alice, 1000, 1000),
+            (&alice.join(".gemini"), 1000, 1000),
+            (&cli_dir, 1000, 1000),
+            (&owned_cred, 1000, 1000),
+            (&foreign_cred, 2000, 2000),
+        ],
+        || {
+            assert_eq!(
+                remove_user_file_nofollow(&root_link).unwrap_err().code,
+                code::SYMLINK
+            );
+            assert!(real_target.exists());
+            assert_eq!(
+                remove_user_file_nofollow(&foreign_cred).unwrap_err().code,
+                code::PERMISSIONS
+            );
+            assert!(foreign_cred.exists());
+            remove_user_file_nofollow(&owned_cred).unwrap();
+            assert!(!owned_cred.exists());
+        },
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn atomic_write_fails_when_target_is_open_without_windows_sharing() {

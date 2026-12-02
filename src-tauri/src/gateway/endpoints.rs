@@ -54,7 +54,7 @@ pub struct Service {
     permits: tokio::sync::Semaphore,
     pins: Mutex<HashMap<storage::DigestBytes, Pin>>,
     diagnostics: Mutex<Option<(super::ClientId, crate::events::Service)>>,
-    responses: Mutex<HashMap<storage::DigestBytes, Pin>>,
+    responses: Mutex<(HashMap<storage::DigestBytes, Pin>, Instant)>,
     path: PathBuf,
 }
 fn now() -> u64 {
@@ -109,7 +109,7 @@ impl Service {
             permits: tokio::sync::Semaphore::new(4),
             pins: Mutex::new(pins),
             diagnostics: Mutex::new(None),
-            responses: Mutex::new(HashMap::new()),
+            responses: Mutex::new((HashMap::new(), Instant::now())),
             path,
         }
     }
@@ -213,6 +213,7 @@ impl Service {
         if let Some(previous) = previous {
             let responses = self.responses.lock();
             if let Some(pin) = responses
+                .0
                 .get(&pin_key(provider, "response", previous))
                 .filter(|pin| now().saturating_sub(pin.updated) < 60 * 60 * 1000)
             {
@@ -247,6 +248,7 @@ impl Service {
         if let Some(previous) = previous {
             let responses = self.responses.lock();
             if let Some(pin) = responses
+                .0
                 .get(&pin_key(provider, "response", previous))
                 .filter(|pin| now().saturating_sub(pin.updated) < 60 * 60 * 1000)
             {
@@ -327,8 +329,12 @@ impl Service {
         if response.is_empty() || response.len() > 1024 {
             return;
         }
-        let mut pins = self.responses.lock();
-        trim_pins(&mut pins, 60 * 60 * 1000);
+        let mut guard = self.responses.lock();
+        let (pins, last_trim) = &mut *guard;
+        if pins.len() >= MAX_PINS || last_trim.elapsed() >= Duration::from_secs(60) {
+            trim_pins(pins, 60 * 60 * 1000);
+            *last_trim = Instant::now();
+        }
         pins.insert(
             pin_key(provider, "response", response),
             Pin {

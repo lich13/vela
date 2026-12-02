@@ -770,8 +770,8 @@ fn scan_new_lines(
         offset = file_len - backlog;
         discarding = true;
     }
-    if offset > 0 && !positioned {
-        let _ = file.seek(SeekFrom::Start(offset));
+    if offset > 0 && !positioned && file.seek(SeekFrom::Start(offset)).is_err() {
+        return;
     }
     let mut reader = BufReader::new(file.take(file_len - offset));
     let mut line = Vec::new();
@@ -2974,11 +2974,16 @@ mod routing_visibility_tests {
         ];
         std::fs::write(steps.join("transcript_full.jsonl"), lines.join("\n") + "\n").unwrap();
         std::fs::create_dir_all(cli.join("log")).unwrap();
+        let stamp = (chrono::Local::now() - chrono::Duration::minutes(5))
+            .format("%m%d %H:%M:%S")
+            .to_string();
         std::fs::write(
             cli.join("log/cli-fixture_000000.log"),
-            "I1125 07:41:06.000000      1 server.go:10] Started\n\
-             E1125 07:41:06.000000      1 errorreport.go:282] error getting token source: not signed in\n\
-             E1125 07:41:07.000000      1 errorreport.go:282] transport error (ResourceExhausted): RESOURCE_EXHAUSTED\n",
+            format!(
+                "I{stamp}.000000      1 server.go:10] Started\n\
+                 E{stamp}.000000      1 errorreport.go:282] error getting token source: not signed in\n\
+                 E{stamp}.000000      1 errorreport.go:282] transport error (ResourceExhausted): RESOURCE_EXHAUSTED\n"
+            ),
         )
         .unwrap();
 

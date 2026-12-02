@@ -536,6 +536,66 @@ pub fn remove_user_file(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Removes a user credential/config file without ever following symlinks on
+/// either desktop or root-managed server paths.
+pub fn remove_user_file_nofollow(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if private::unix_user::effective_euid() == 0 {
+        use std::os::fd::AsRawFd;
+        let parent = private::unix_user::open_parent_dir(path, false).map_err(map_managed_io)?;
+        if let Some((expected_uid, _)) = parent.managed {
+            let Some(dir_fd) = parent.dir_fd else {
+                return Ok(());
+            };
+            let raw_dir = dir_fd.as_raw_fd();
+            match private::unix_user::fstatat_nofollow(raw_dir, &parent.leaf) {
+                Ok(lst) => {
+                    if (lst.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                        return Err(AppError::new(
+                            code::SYMLINK,
+                            "拒绝删除非普通文件或符号链接的凭据文件",
+                        ));
+                    }
+                    if (lst.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                        return Err(AppError::new(
+                            code::SYMLINK,
+                            "拒绝删除非普通文件或符号链接的凭据文件",
+                        ));
+                    }
+                    private::unix_user::check_leaf_owner(&lst, expected_uid)
+                        .map_err(map_managed_io)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(io_error(e)),
+            }
+            // SAFETY: raw_dir is open and leaf is a NUL-terminated relative file name.
+            if unsafe { libc::unlinkat(raw_dir, parent.leaf.as_ptr(), 0) } != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    return Err(io_error(err));
+                }
+            }
+            // SAFETY: raw_dir is a valid open directory descriptor.
+            if unsafe { libc::fsync(raw_dir) } != 0 {
+                return Err(io_error(std::io::Error::last_os_error()));
+            }
+            return Ok(());
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => Err(AppError::new(
+            code::SYMLINK,
+            "拒绝删除非普通文件或符号链接的凭据文件",
+        )),
+        Ok(_) => {
+            fs::remove_file(path).map_err(io_error)?;
+            sync_parent(path)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_error(e)),
+    }
+}
 pub fn atomic_write(path: &Path, bytes: &[u8], expected: Option<&str>) -> Result<()> {
     atomic_write_bounded(path, bytes, expected, 16 * 1024 * 1024)
 }

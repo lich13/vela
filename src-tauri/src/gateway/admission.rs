@@ -771,7 +771,9 @@ impl Scheduler {
         max_waiting: usize,
         kind: WaitKind,
     ) -> Result<(), Rejected> {
-        let until = Instant::now() + delay;
+        let Some(until) = Instant::now().checked_add(delay) else {
+            return Err(Rejected::Unavailable);
+        };
         let (ticket, epoch, initial_mode) = {
             let mut s = self.0.state.lock();
             if !s.running {
@@ -1094,7 +1096,9 @@ impl Scheduler {
                     .iter()
                     .filter_map(|route| {
                         let health = route.health_for(requirement);
-                        (health.retry_in > 0).then(|| now + Duration::from_secs(health.retry_in))
+                        (health.retry_in > 0)
+                            .then(|| now.checked_add(Duration::from_secs(health.retry_in)))
+                            .flatten()
                     })
                     .chain(
                         eligible

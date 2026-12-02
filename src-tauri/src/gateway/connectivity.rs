@@ -325,10 +325,8 @@ fn report(gateway: &Gateway, route: &Route, reason: Reason, action: Action, text
         None,
     );
     let provider = crate::events::safe_message(&route.provider.name).unwrap_or_else(|| {
-        format!(
-            "供应商 {}",
-            &route.provider.id[..route.provider.id.len().min(8)]
-        )
+        let short: String = route.provider.id.chars().take(8).collect();
+        format!("供应商 {short}")
     });
     record.notification_message = Some(format!(
         "{} · {provider}：{text}",

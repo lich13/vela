@@ -82,6 +82,7 @@ struct State {
     probe: bool,
     generation: u64,
     retry_until: Option<Instant>,
+    retry_unbounded: bool,
     retry_reason: Option<&'static str>,
     retry_probe: bool,
     retry_generation: u64,
@@ -102,6 +103,7 @@ impl Default for State {
             probe: false,
             generation: 0,
             retry_until: None,
+            retry_unbounded: false,
             retry_reason: None,
             retry_probe: false,
             retry_generation: 0,
@@ -129,6 +131,7 @@ impl State {
             if self.phase == CircuitState::Closed
                 && self.until.is_none()
                 && self.retry_until.is_none()
+                && !self.retry_unbounded
                 && !self.probe
                 && !self.retry_probe
                 && self.failures == 0
@@ -162,12 +165,20 @@ impl State {
         let now = Instant::now();
         !self.probe
             && !self.retry_probe
+            && !self.retry_unbounded
             && self.retry_until.is_none_or(|t| t <= now)
             && (self.phase != CircuitState::Open || self.until.is_none_or(|t| t <= now))
     }
     fn cooldown(&mut self, duration: Duration, reason: &'static str) {
-        let until = Instant::now() + duration;
-        self.retry_until = Some(self.retry_until.map_or(until, |old| old.max(until)));
+        if let Some(until) = Instant::now().checked_add(duration) {
+            if !self.retry_unbounded {
+                self.retry_until = Some(self.retry_until.map_or(until, |old| old.max(until)));
+            }
+        } else {
+            // Unrepresentable monotonic deadline: mark unavailable until manual reset.
+            self.retry_unbounded = true;
+            self.retry_until = None;
+        }
         self.retry_reason = Some(reason);
         self.retry_probe = false;
         self.retry_generation += 1;
@@ -207,6 +218,7 @@ impl Circuit {
         s.phase == CircuitState::Closed
             && s.until.is_none()
             && s.retry_until.is_none()
+            && !s.retry_unbounded
             && !s.probe
             && !s.retry_probe
             && s.failures == 0
@@ -238,7 +250,11 @@ impl Circuit {
         Health {
             state: s.phase,
             failures: s.failures,
-            retry_in: retry.as_millis().div_ceil(1000) as u64,
+            retry_in: if s.retry_unbounded {
+                u64::MAX
+            } else {
+                retry.as_millis().div_ceil(1000) as u64
+            },
             cooldown_reason: if s.phase == CircuitState::Open && s.until.is_some_and(|t| t > now) {
                 Some("circuit_open".into())
             } else {
@@ -257,7 +273,9 @@ impl Circuit {
     pub(super) fn acquire_for(&self, endless: bool) -> Option<Permit> {
         let mut s = self.0.lock();
         let hard = s.retry_reason == Some("hard_rejection")
-            && (s.retry_probe || s.retry_until.is_some_and(|at| at > Instant::now()));
+            && (s.retry_unbounded
+                || s.retry_probe
+                || s.retry_until.is_some_and(|at| at > Instant::now()));
         if !s.available() && (!endless || hard) {
             return None;
         }
@@ -415,6 +433,7 @@ impl Permit {
             Outcome::Success => {
                 if self.retry_probe && self.retry_generation == s.retry_generation {
                     s.retry_until = None;
+                    s.retry_unbounded = false;
                     s.retry_reason = None;
                     s.rate_streak = 0;
                 }
@@ -489,12 +508,17 @@ impl Permit {
                 }
                 if !protected_single_provider && should_open {
                     let opened_at = Instant::now();
-                    let until = opened_at + Duration::from_secs(cfg.cooldown_seconds);
-                    let wait = s
-                        .retry_until
-                        .unwrap_or(until)
-                        .max(until)
-                        .saturating_duration_since(opened_at);
+                    let until = opened_at.checked_add(Duration::from_secs(cfg.cooldown_seconds));
+                    let wait = if s.retry_unbounded {
+                        None
+                    } else {
+                        match (s.retry_until, until) {
+                            (Some(r), Some(u)) => Some(r.max(u).saturating_duration_since(opened_at)),
+                            (Some(r), None) => Some(r.saturating_duration_since(opened_at)),
+                            (None, Some(u)) => Some(u.saturating_duration_since(opened_at)),
+                            (None, None) => None,
+                        }
+                    };
                     if let Some(cause) = self.failure_event.take() {
                         use crate::events::{Action, CircuitEvidence, Reason, Record};
                         let mut event = Record::new(
@@ -512,18 +536,20 @@ impl Permit {
                         event.details.cause_id = Some(cause.id);
                         // The source event may describe a short retry on this
                         // request. Opening the circuit imposes a new deadline.
-                        event.details.wait_seconds =
-                            Some(wait.as_nanos().div_ceil(1_000_000_000) as u64);
+                        event.details.wait_seconds = wait.map(|wait| {
+                            u64::try_from(wait.as_nanos().div_ceil(1_000_000_000))
+                                .unwrap_or(u64::MAX)
+                        });
                         event.details.circuit = Some(CircuitEvidence {
                             cause_reason: Some(cause.reason),
-                            retry_at: Some(
-                                (std::time::SystemTime::now()
+                            retry_at: wait.map(|wait| {
+                                let at = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .unwrap_or_default()
-                                    + wait)
-                                    .as_nanos()
-                                    .div_ceil(1_000_000_000) as u64,
-                            ),
+                                    .saturating_add(wait);
+                                u64::try_from(at.as_nanos().div_ceil(1_000_000_000))
+                                    .unwrap_or(u64::MAX)
+                            }),
                             failures: s.failures,
                             failure_threshold: threshold,
                             failed_requests: s
@@ -548,7 +574,7 @@ impl Permit {
                     s.phase = CircuitState::Open;
                     s.probe = false;
                     s.generation += 1;
-                    s.until = Some(until);
+                    s.until = until;
                 }
             }
         }
@@ -590,9 +616,6 @@ pub(super) fn retry_seconds(value: &str) -> Option<Duration> {
         return None;
     }
     let seconds = whole.parse::<u64>().ok()?;
-    // Keep server deadlines beyond one day. Bound only values that cannot be
-    // represented by the monotonic clock; never replace them with an earlier retry.
-    std::time::Instant::now().checked_add(Duration::from_secs(seconds))?;
     let mut nanos = fraction
         .bytes()
         .take(9)
@@ -601,16 +624,21 @@ pub(super) fn retry_seconds(value: &str) -> Option<Duration> {
     if fraction.bytes().skip(9).any(|b| b != b'0') {
         nanos += 1;
     }
-    Some(Duration::from_secs(seconds) + Duration::from_nanos(nanos as u64))
+    let duration = Duration::from_secs(seconds).checked_add(Duration::from_nanos(nanos as u64))?;
+    // Keep server deadlines beyond one day. Bound only values whose complete
+    // Duration cannot be represented by the monotonic clock; never replace
+    // them with an earlier retry.
+    std::time::Instant::now().checked_add(duration)?;
+    Some(duration)
 }
 pub fn retry_after(value: &str) -> Option<Duration> {
     retry_seconds(value.trim()).or_else(|| {
-        Some(
-            httpdate::parse_http_date(value)
-                .ok()?
-                .duration_since(std::time::SystemTime::now())
-                .unwrap_or_default(),
-        )
+        let duration = httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(std::time::SystemTime::now())
+            .unwrap_or_default();
+        std::time::Instant::now().checked_add(duration)?;
+        Some(duration)
     })
 }
 #[cfg(test)]
@@ -1043,5 +1071,31 @@ mod tolerance_tests {
         assert_eq!(health.failures, 1);
         assert!(health.available);
         assert!(circuit.take_open_event().is_none());
+    }
+
+    #[test]
+    fn unbounded_retry_after_does_not_panic_and_resets_cleanly_while_long_deadlines_remain_intact()
+    {
+        // Multi-month Retry-After stays intact (no artificial 30-day cap).
+        let ninety_days = retry_after("7776000").expect("90-day Retry-After must remain intact");
+        assert_eq!(ninety_days, Duration::from_secs(7_776_000));
+
+        // Unrepresentable Duration::MAX cooldown never panics, marks unavailable, and resets cleanly.
+        let cfg = Settings::default();
+        let circuit = Circuit::default();
+        circuit
+            .acquire()
+            .unwrap()
+            .finish(Outcome::RateLimited(Some(Duration::MAX)), &cfg);
+        let health = circuit.health();
+        assert!(!health.available);
+        assert_eq!(health.retry_in, u64::MAX);
+        assert!(circuit.acquire().is_none());
+
+        circuit.reset();
+        let recovered = circuit.health();
+        assert!(recovered.available);
+        assert_eq!(recovered.retry_in, 0);
+        assert!(circuit.acquire().is_some());
     }
 }
