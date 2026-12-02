@@ -471,53 +471,105 @@ impl Runtime {
                     .gateway
                     .freeze_gate()
                     .resume_due(usage::model::now());
-                match poll_account_state_step(&runtime.core, &runtime.gateway, &mut last) {
-                    PollStateUpdate::StateChanged(s) => {
-                        runtime.publish_gateway(&runtime.gateway);
-                        runtime.publish(s);
+                let poll_runtime = Arc::clone(&runtime);
+                let prev_last = last.take();
+                if let Ok((next_last, update)) = tokio::task::spawn_blocking(move || {
+                    let mut state = prev_last;
+                    let update = poll_account_state_step(
+                        &poll_runtime.core,
+                        &poll_runtime.gateway,
+                        &mut state,
+                    );
+                    (state, update)
+                })
+                .await
+                {
+                    last = next_last;
+                    match update {
+                        PollStateUpdate::StateChanged(s) => {
+                            runtime.publish_gateway(&runtime.gateway);
+                            runtime.publish(s);
+                        }
+                        PollStateUpdate::ErrorChanged(s) => {
+                            runtime.publish(s);
+                        }
+                        PollStateUpdate::Unchanged => {}
                     }
-                    PollStateUpdate::ErrorChanged(s) => {
-                        runtime.publish(s);
-                    }
-                    PollStateUpdate::Unchanged => {}
                 }
                 let sign_ins = runtime.sink.sign_ins();
                 if should_poll_editor_configs(attentive, sign_ins.codex || sign_ins.claude) {
-                    for client in [
-                        gateway::ClientId::Codex,
-                        gateway::ClientId::Claude,
-                        gateway::ClientId::Grok,
-                        gateway::ClientId::Dsh,
-                    ] {
-                        if !attentive
-                            && !((client == gateway::ClientId::Codex && sign_ins.codex)
-                                || (client == gateway::ClientId::Claude && sign_ins.claude))
-                        {
-                            continue;
-                        }
-                        if let Ok(stamp) = runtime.home(client).and_then(|home| {
-                            runtime
-                                .gateway(client)
-                                .config_stamp(&home, config_cache.entry(client).or_default())
-                        }) {
-                            if config_versions.get(&client) != Some(&stamp) {
-                                runtime.publish_config(client, &stamp.1, stamp.2);
-                                config_versions.insert(client, stamp);
-                                if client != gateway::ClientId::Codex {
-                                    runtime.publish_gateway(runtime.gateway(client));
+                    let poll_rt = runtime.clone();
+                    let mut moved_cache = std::mem::take(&mut config_cache);
+                    let mut moved_versions = std::mem::take(&mut config_versions);
+                    let mut moved_agy_cache = std::mem::take(&mut agy_config_cache);
+                    let mut moved_agy_version = agy_config_version.take();
+                    if let Ok((
+                        next_cache,
+                        next_versions,
+                        next_agy_cache,
+                        next_agy_version,
+                        changed_clients,
+                        changed_agy,
+                    )) = tokio::task::spawn_blocking(move || {
+                        let mut changed_clients = Vec::new();
+                        for client in [
+                            gateway::ClientId::Codex,
+                            gateway::ClientId::Claude,
+                            gateway::ClientId::Grok,
+                            gateway::ClientId::Dsh,
+                        ] {
+                            if !attentive
+                                && !((client == gateway::ClientId::Codex && sign_ins.codex)
+                                    || (client == gateway::ClientId::Claude && sign_ins.claude))
+                            {
+                                continue;
+                            }
+                            if let Ok(stamp) = poll_rt.home(client).and_then(|home| {
+                                poll_rt
+                                    .gateway(client)
+                                    .config_stamp(&home, moved_cache.entry(client).or_default())
+                            }) {
+                                if moved_versions.get(&client) != Some(&stamp) {
+                                    changed_clients.push((client, stamp.1.clone(), stamp.2));
+                                    moved_versions.insert(client, stamp);
                                 }
                             }
                         }
-                    }
-                    if attentive {
-                        if let Ok(rev) = antigravity::config_stamp(
-                            &runtime.antigravity_home(),
-                            &mut agy_config_cache,
-                        ) {
-                            if agy_config_version.as_ref() != Some(&rev) {
-                                runtime.sink.emit(Event::Config(&serde_json::json!({"clientId":"antigravity","revision":rev,"guarded":false})));
-                                agy_config_version = Some(rev);
+                        let mut changed_agy = None;
+                        if attentive {
+                            if let Ok(rev) = antigravity::config_stamp(
+                                &poll_rt.antigravity_home(),
+                                &mut moved_agy_cache,
+                            ) {
+                                if moved_agy_version.as_ref() != Some(&rev) {
+                                    changed_agy = Some(rev.clone());
+                                    moved_agy_version = Some(rev);
+                                }
                             }
+                        }
+                        (
+                            moved_cache,
+                            moved_versions,
+                            moved_agy_cache,
+                            moved_agy_version,
+                            changed_clients,
+                            changed_agy,
+                        )
+                    })
+                    .await
+                    {
+                        config_cache = next_cache;
+                        config_versions = next_versions;
+                        agy_config_cache = next_agy_cache;
+                        agy_config_version = next_agy_version;
+                        for (client, revision, guarded) in changed_clients {
+                            runtime.publish_config(client, &revision, guarded);
+                            if client != gateway::ClientId::Codex {
+                                runtime.publish_gateway(runtime.gateway(client));
+                            }
+                        }
+                        if let Some(rev) = changed_agy {
+                            runtime.sink.emit(Event::Config(&serde_json::json!({"clientId":"antigravity","revision":rev,"guarded":false})));
                         }
                     }
                 }
@@ -673,7 +725,19 @@ impl Runtime {
         });
         let runtime = Arc::downgrade(self);
         tokio::spawn(async move {
+            #[cfg(feature = "desktop")]
             let mut hinted = false;
+            #[cfg(not(feature = "desktop"))]
+            let mut hinted = {
+                // Headless server loads models.dev lazily when an unpriced request hints it.
+                let Some(runtime) = runtime.upgrade() else {
+                    return;
+                };
+                let usage = runtime.usage.clone();
+                drop(runtime);
+                usage.wait_price_hint().await;
+                true
+            };
             loop {
                 let Some(runtime) = runtime.upgrade() else {
                     break;
@@ -718,8 +782,25 @@ impl Runtime {
                 if reading {
                     let roots = runtime.usage_roots();
                     let usage = runtime.usage.clone();
-                    let _ =
-                        tokio::task::spawn_blocking(move || usage.sync_roots(roots, None)).await;
+                    if let Err(err) =
+                        tokio::task::spawn_blocking(move || usage.sync_roots(roots, None)).await
+                    {
+                        let mut record = events::Record::new(
+                            None,
+                            None,
+                            None,
+                            events::Reason::ConfigConflict,
+                            events::Action::Stopped,
+                            None,
+                            None,
+                        );
+                        record.details.local_code = Some(code::PROCESS.into());
+                        record.details.message = Some(format!(
+                            "用量后台同步任务异常中断：{}",
+                            if err.is_panic() { "panic" } else { "cancelled" }
+                        ));
+                        runtime.diagnostics.emit(record);
+                    }
                     // A reading announces itself whether or not it found
                     // anything, so its reports are asked instead.
                     take_announced(&mut announced);

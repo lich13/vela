@@ -324,10 +324,16 @@ impl Service {
             Ok(models) => {
                 gateway.verify_test_version(provider, &target.version)?;
                 gateway.test_endpoint(provider, Some(&target.base_url))?;
-                let mut data = lock(&self.0.data);
-                let mut next = data.saved.clone();
-                next.models.insert(key, models.clone());
-                self.save(&mut data, next)?;
+                let svc = self.clone();
+                let models_saved = models.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut data = lock(&svc.0.data);
+                    let mut next = data.saved.clone();
+                    next.models.insert(key, models_saved);
+                    svc.save(&mut data, next)
+                })
+                .await
+                .map_err(|_| failure("模型列表保存任务中断"))??;
                 Ok(models)
             }
             Err(error) => Ok(Models {

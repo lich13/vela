@@ -748,14 +748,21 @@ impl Service {
                 service
                     .gateway(context.target.client_id)
                     .test_endpoint(&context.target.provider_id, Some(&context.target.base_url))?;
-                if service.detail(&id)?.job.automatic {
-                    service.prepare_automatic(&id, &context)?;
-                } else {
-                    service.update(&id, |job, _| {
-                        job.status = "running".into();
-                        job.started_at = Some(service.now());
-                    })?;
-                }
+                let prep_svc = service.clone();
+                let prep_id = id.clone();
+                let prep_ctx = context.clone();
+                tokio::task::spawn_blocking(move || {
+                    if prep_svc.detail(&prep_id)?.job.automatic {
+                        prep_svc.prepare_automatic(&prep_id, &prep_ctx)
+                    } else {
+                        prep_svc.update(&prep_id, |job, _| {
+                            job.status = "running".into();
+                            job.started_at = Some(prep_svc.now());
+                        })
+                    }
+                })
+                .await
+                .map_err(|_| failure("测试任务初始化中断"))??;
                 if context.request.kind == Kind::Fingerprint {
                     service.run_fingerprint(&id, &context).await
                 } else {
@@ -767,12 +774,13 @@ impl Service {
                 result = work => result,
             };
             let cancelled = *cancel.borrow();
-            service.finish(
-                &id,
-                outcome,
-                cancelled,
-                started.elapsed().as_millis() as u64,
-            );
+            let elapsed = started.elapsed().as_millis() as u64;
+            let finish_svc = service.clone();
+            let finish_id = id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                finish_svc.finish(&finish_id, outcome, cancelled, elapsed);
+            })
+            .await;
         });
     }
     fn update(&self, id: &str, change: impl FnOnce(&mut Job, &mut Output)) -> Result<()> {
@@ -1071,37 +1079,46 @@ impl Service {
                 bank::write_cache(&dir, &raw)?;
                 Ok((saved, resource))
             });
-        let mut data = lock(&self.0.data);
-        data.bank_updating = false;
-        let mut next = data.saved.clone();
-        let mut loaded_resource = None;
-        match result {
-            Ok((mut bank, resource)) => {
-                bank.data = None;
-                next.bank = bank;
-                loaded_resource = Some(resource);
+        let commit_svc = self.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            let mut data = lock(&commit_svc.0.data);
+            data.bank_updating = false;
+            let mut next = data.saved.clone();
+            let mut loaded_resource = None;
+            match result {
+                Ok((mut bank, resource)) => {
+                    bank.data = None;
+                    next.bank = bank;
+                    loaded_resource = Some(resource);
+                }
+                Err(error) => {
+                    next.bank.error = Some(error.message);
+                    next.bank.checked_at = Some(now());
+                }
             }
-            Err(error) => {
-                next.bank.error = Some(error.message);
-                next.bank.checked_at = Some(now());
+            commit_svc.save(&mut data, next)?;
+            if let Some(resource) = loaded_resource {
+                data.modeltrace_metadata = Some(resource.metadata.clone());
+                if data.has_active_fingerprint(Some(Engine::ModelTrace)) {
+                    data.bank = Some(resource);
+                } else {
+                    data.bank = None;
+                }
             }
-        }
-        self.save(&mut data, next)?;
-        if let Some(resource) = loaded_resource {
-            data.modeltrace_metadata = Some(resource.metadata.clone());
-            if data.has_active_fingerprint(Some(Engine::ModelTrace)) {
-                data.bank = Some(resource);
-            } else {
-                data.bank = None;
-            }
-        }
-        let checked_at = data.saved.bank.checked_at;
-        let error = data.saved.bank.error.clone();
-        let meta = data.ensure_modeltrace_metadata();
-        let result = bank::Resource::format_status(&meta, checked_at, error.as_deref(), false);
-        drop(data);
+            let checked_at = data.saved.bank.checked_at;
+            let error = data.saved.bank.error.clone();
+            let meta = data.ensure_modeltrace_metadata();
+            Ok(bank::Resource::format_status(
+                &meta,
+                checked_at,
+                error.as_deref(),
+                false,
+            ))
+        })
+        .await
+        .map_err(|_| failure("指纹库更新状态保存中断"))??;
         self.changed();
-        Ok(result)
+        Ok(saved)
     }
 }
 #[cfg(test)]

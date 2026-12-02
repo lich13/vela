@@ -656,11 +656,12 @@ impl Catalog {
     }
 }
 async fn download(source: &str) -> Result<Index> {
+    use std::io::Read;
     let client =
         crate::download::catalog_client().map_err(|_| failure("models.dev 连接初始化失败"))?;
     let mut response = client
         .get(source)
-        .header("accept-encoding", "identity")
+        .header("accept-encoding", "gzip, identity")
         .send()
         .await
         .map_err(|_| failure("models.dev 下载失败"))?;
@@ -672,7 +673,8 @@ async fn download(source: &str) -> Result<Index> {
         .get("content-encoding")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("identity")
-        .to_owned();
+        .trim()
+        .to_ascii_lowercase();
     let bytes = crate::download::body(
         &mut response,
         DOWNLOAD_LIMIT as u64,
@@ -681,11 +683,22 @@ async fn download(source: &str) -> Result<Index> {
     )
     .await
     .map_err(failure)?;
-    // The request asks for an identity body; anything else is not decoded.
-    if !matches!(encoding.as_str(), "identity" | "") {
-        return Err(failure("models.dev 压缩格式不支持"));
-    }
-    crop(&bytes)
+    let decoded = match encoding.as_str() {
+        "identity" | "" => bytes,
+        "gzip" => {
+            let mut plain = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .take((DOWNLOAD_LIMIT + 1) as u64)
+                .read_to_end(&mut plain)
+                .map_err(|_| failure("models.dev 压缩响应损坏"))?;
+            if plain.len() > DOWNLOAD_LIMIT {
+                return Err(failure("models.dev 解压后超过 16 MiB"));
+            }
+            plain
+        }
+        _ => return Err(failure("models.dev 压缩格式不支持")),
+    };
+    crop(&decoded)
 }
 
 /// Generate only reversible naming wrappers; callers still require a known,
@@ -1518,6 +1531,45 @@ mod tests {
                 before
             );
         }
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn refresh_accepts_valid_gzip_response() {
+        use std::io::Write;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/api.json", listener.local_addr().unwrap());
+        let raw = br#"{"fixture":{"models":{"gzip-model":{"cost":{"input":3,"output":6}}}}}"#;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(raw).unwrap();
+        let gzipped = encoder.finish().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            let req = String::from_utf8_lossy(&request[..n]).to_ascii_lowercase();
+            assert!(
+                req.contains("accept-encoding: gzip"),
+                "expected gzip accept-encoding header, got: {req}"
+            );
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n",
+                        gzipped.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(&gzipped).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let cat = Catalog::new(dir.path());
+        let view = cat.refresh_from(true, &address).await.unwrap();
+        assert!(view.error.is_none());
+        assert!(cat.price("gzip-model").is_some());
         task.await.unwrap();
     }
 }

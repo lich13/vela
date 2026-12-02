@@ -68,13 +68,12 @@ pub(crate) async fn quota(home: &Path) -> Option<Quota> {
 impl Billing {
     fn new(origin: String) -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(CONNECT_LIMIT)
-                .timeout(REQUEST_LIMIT)
-                .build()
-                .expect("Grok 额度连接初始化失败"),
+            client: crate::download::direct_client(
+                CONNECT_LIMIT.as_secs(),
+                Some(REQUEST_LIMIT.as_secs()),
+                "",
+            )
+            .expect("Grok 额度连接初始化失败"),
             origin,
             limited: Mutex::default(),
         }

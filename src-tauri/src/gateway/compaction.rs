@@ -241,6 +241,9 @@ pub fn output(value: &Value, projected: bool) -> Option<String> {
                 }
             }
         }
+        if next.is_empty() {
+            break;
+        }
         nodes = next;
     }
     None
@@ -284,6 +287,9 @@ pub fn incompatible(value: &Value) -> bool {
                     next.push(v);
                 }
             }
+        }
+        if next.is_empty() {
+            break;
         }
         nodes = next;
     }
@@ -407,6 +413,7 @@ struct State {
     last_saved: u64,
     save_version: u64,
     settled_version: u64,
+    persist_queued: bool,
     notifications: Vec<PendingReport>,
 }
 #[derive(Clone, Serialize)]
@@ -418,6 +425,7 @@ pub struct HandoffWaiting {
 pub struct Registry {
     path: PathBuf,
     state: Mutex<State>,
+    #[cfg(test)]
     persist: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<()>>>,
     weak: std::sync::OnceLock<std::sync::Weak<Self>>,
     notifications: Mutex<Option<(super::ClientId, crate::events::Service)>>,
@@ -492,6 +500,7 @@ impl Registry {
         let registry = Arc::new(Self {
             path,
             state: Mutex::new(state),
+            #[cfg(test)]
             persist: std::sync::OnceLock::new(),
             weak: std::sync::OnceLock::new(),
             notifications: Mutex::new(None),
@@ -509,49 +518,21 @@ impl Registry {
             .map(|p| (p.id.clone(), p.name.clone()))
             .collect();
     }
-    fn persist_sender(&self) -> Option<&std::sync::mpsc::SyncSender<()>> {
-        self.persist
+    fn shared_persist_sender() -> Option<&'static std::sync::mpsc::Sender<std::sync::Weak<Self>>> {
+        static PERSIST: std::sync::OnceLock<
+            Option<std::sync::mpsc::Sender<std::sync::Weak<Registry>>>,
+        > = std::sync::OnceLock::new();
+        PERSIST
             .get_or_init(|| {
-                let weak = self.weak.get()?.clone();
-                let (persist, changes) = std::sync::mpsc::sync_channel(1);
+                let (persist, changes) = std::sync::mpsc::channel::<std::sync::Weak<Registry>>();
                 std::thread::Builder::new()
                     .name("compaction-owners".into())
                     .spawn(move || {
-                        while changes.recv().is_ok() {
+                        while let Ok(weak) = changes.recv() {
                             let Some(registry) = weak.upgrade() else {
-                                break;
+                                continue;
                             };
-                            let (entries, version) = {
-                                let state = registry.state.lock();
-                                (state.entries.clone(), state.save_version)
-                            };
-                            let saved = serde_json::to_vec(&entries)
-                                .ok()
-                                .and_then(|raw| {
-                                    storage::atomic_write(&registry.path, &raw, None).ok()
-                                })
-                                .is_some();
-                            let notifications = {
-                                let mut state = registry.state.lock();
-                                state.error = (!saved).then(|| "线程归属记录保存失败".into());
-                                if saved {
-                                    state.last_saved = now();
-                                }
-                                let ready: Vec<_> = state
-                                    .notifications
-                                    .iter()
-                                    .filter(|report| report.version <= version)
-                                    .cloned()
-                                    .collect();
-                                state
-                                    .notifications
-                                    .retain(|report| report.version > version);
-                                ready
-                            };
-                            for report in notifications {
-                                report.settle(&registry, saved);
-                            }
-                            registry.state.lock().settled_version = version;
+                            registry.flush_pending();
                         }
                     })
                     .ok()?;
@@ -559,18 +540,87 @@ impl Registry {
             })
             .as_ref()
     }
+    fn flush_pending(&self) {
+        loop {
+            let (entries, version) = {
+                let mut state = self.state.lock();
+                if state.settled_version == state.save_version {
+                    state.persist_queued = false;
+                    break;
+                }
+                (state.entries.clone(), state.save_version)
+            };
+            let saved = serde_json::to_vec(&entries)
+                .ok()
+                .and_then(|raw| storage::atomic_write(&self.path, &raw, None).ok())
+                .is_some();
+            let notifications = {
+                let mut state = self.state.lock();
+                state.error = (!saved).then(|| "线程归属记录保存失败".into());
+                if saved {
+                    state.last_saved = now();
+                }
+                let ready: Vec<_> = state
+                    .notifications
+                    .iter()
+                    .filter(|report| report.version <= version)
+                    .cloned()
+                    .collect();
+                state
+                    .notifications
+                    .retain(|report| report.version > version);
+                ready
+            };
+            for report in notifications {
+                report.settle(self, saved);
+            }
+            let more = {
+                let mut state = self.state.lock();
+                state.settled_version = version;
+                if state.settled_version == state.save_version {
+                    state.persist_queued = false;
+                    false
+                } else {
+                    true
+                }
+            };
+            if !more {
+                break;
+            }
+        }
+    }
     fn save(&self, state: &mut State, force: bool) {
         if !force && now().saturating_sub(state.last_saved) < 60_000 {
             return;
         }
         state.save_version = state.save_version.saturating_add(1);
-        let disconnected = self.persist_sender().is_none_or(|sender| {
-            matches!(
-                sender.try_send(()),
-                Err(std::sync::mpsc::TrySendError::Disconnected(_))
-            )
-        });
+        #[cfg(test)]
+        if let Some(custom) = self.persist.get() {
+            let disconnected = custom.as_ref().is_none_or(|sender| {
+                matches!(
+                    sender.try_send(()),
+                    Err(std::sync::mpsc::TrySendError::Disconnected(_))
+                )
+            });
+            if disconnected {
+                state.error = Some("线程归属记录保存失败".into());
+                for report in std::mem::take(&mut state.notifications) {
+                    report.settle(self, false);
+                }
+                state.settled_version = state.save_version;
+            }
+            return;
+        }
+        let disconnected = if state.persist_queued {
+            false
+        } else {
+            state.persist_queued = true;
+            Self::shared_persist_sender()
+                .zip(self.weak.get())
+                .is_none_or(|(sender, weak)| sender.send(weak.clone()).is_err())
+        };
         if disconnected {
+            state.persist_queued = false;
             state.error = Some("线程归属记录保存失败".into());
             for report in std::mem::take(&mut state.notifications) {
                 report.settle(self, false);

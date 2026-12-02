@@ -141,6 +141,69 @@ pub struct Details {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<RoutingDetails>,
 }
+impl Details {
+    /// Field-by-field merge equality ignoring `last_progress_ms`, `delivery`,
+    /// and `raw_error.id`, without cloning any heap allocations.
+    pub(crate) fn same_for_merge(&self, other: &Self) -> bool {
+        let Self {
+            raw,
+            raw_error,
+            custom_rule_id,
+            rule_conflict,
+            error_basis,
+            quota_check,
+            rpm_wait_reason,
+            health_scope,
+            handoff_scope,
+            upstream_code,
+            upstream_reason,
+            local_code,
+            upstream_type,
+            parameter,
+            message,
+            phase,
+            ws_close_code,
+            counted_failure,
+            wait_seconds,
+            cause_id,
+            circuit,
+            timeout_phase,
+            timeout_seconds,
+            last_progress_ms: _,
+            delivery: _,
+            routing,
+        } = self;
+        let raw_error_eq = match (raw_error, &other.raw_error) {
+            (Some(a), Some(b)) => a.digest == b.digest && a.incomplete == b.incomplete,
+            (None, None) => true,
+            _ => false,
+        };
+        raw == &other.raw
+            && raw_error_eq
+            && custom_rule_id == &other.custom_rule_id
+            && rule_conflict == &other.rule_conflict
+            && error_basis == &other.error_basis
+            && quota_check == &other.quota_check
+            && rpm_wait_reason == &other.rpm_wait_reason
+            && health_scope == &other.health_scope
+            && handoff_scope == &other.handoff_scope
+            && upstream_code == &other.upstream_code
+            && upstream_reason == &other.upstream_reason
+            && local_code == &other.local_code
+            && upstream_type == &other.upstream_type
+            && parameter == &other.parameter
+            && message == &other.message
+            && phase == &other.phase
+            && ws_close_code == &other.ws_close_code
+            && counted_failure == &other.counted_failure
+            && wait_seconds == &other.wait_seconds
+            && cause_id == &other.cause_id
+            && circuit == &other.circuit
+            && timeout_phase == &other.timeout_phase
+            && timeout_seconds == &other.timeout_seconds
+            && routing == &other.routing
+    }
+}
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RoutingOutcome {

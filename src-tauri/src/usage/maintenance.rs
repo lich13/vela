@@ -109,15 +109,22 @@ const WAL_LIMIT: i64 = 8 * 1024 * 1024;
 pub(super) fn configure(connection: &Connection) -> Result<()> {
     // Effective immediately for a new database. An existing database needs the
     // one-time transactional VACUUM in the background maintenance task.
-    connection
-        .execute_batch(
-            "PRAGMA synchronous=NORMAL;
+    #[cfg(feature = "desktop")]
+    const PRAGMAS: &str = "PRAGMA synchronous=NORMAL;
              PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-4000;
              PRAGMA auto_vacuum=INCREMENTAL;
              PRAGMA journal_size_limit=8388608;
-             PRAGMA wal_autocheckpoint=1000;",
-        )
+             PRAGMA wal_autocheckpoint=1000;";
+    #[cfg(not(feature = "desktop"))]
+    const PRAGMAS: &str = "PRAGMA synchronous=NORMAL;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-2000;
+             PRAGMA auto_vacuum=INCREMENTAL;
+             PRAGMA journal_size_limit=8388608;
+             PRAGMA wal_autocheckpoint=1000;";
+    connection
+        .execute_batch(PRAGMAS)
         .map_err(|_| super::model::failure("用量存储维护设置失败"))
 }
 

@@ -66,8 +66,14 @@ impl Held {
             if !whole {
                 return Err(TOO_LARGE);
             }
-            let file = crate::storage::private_tempfile(spool).map_err(|_| TOO_LARGE)?;
-            let writer = file.reopen().map_err(|_| TOO_LARGE)?;
+            let spool_owned = spool.to_path_buf();
+            let (file, writer) = tokio::task::spawn_blocking(move || {
+                let file = crate::storage::private_tempfile(&spool_owned).map_err(|_| TOO_LARGE)?;
+                let writer = file.reopen().map_err(|_| TOO_LARGE)?;
+                Ok::<_, Failure>((file, writer))
+            })
+            .await
+            .map_err(|_| TOO_LARGE)??;
             self.spill = Some((file, tokio::fs::File::from_std(writer), 0));
         }
         let Some((_, writer, written)) = &mut self.spill else {
@@ -462,6 +468,27 @@ fn record_failure(
         attempt,
         details,
     )
+}
+fn projected_value(frame: &Frame) -> Option<(serde_json::Value, bool)> {
+    if !matches!(frame.opcode(), OpCode::Text | OpCode::Binary) {
+        return None;
+    }
+    let payload = frame.payload();
+    let mut projector = super::metadata::Projector::default();
+    projector.feed(payload);
+    let projected = projector.take_value();
+    if let Some(v) = projected {
+        let kind = v.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+        if matches!(kind, "error" | "response.failed") || super::failure_policy::has_error(&v) {
+            return serde_json::from_slice(payload)
+                .ok()
+                .map(|full| (full, false))
+                .or(Some((v, true)));
+        }
+        Some((v, true))
+    } else {
+        serde_json::from_slice(payload).ok().map(|v| (v, false))
+    }
 }
 fn value(frame: &Frame) -> Option<serde_json::Value> {
     if matches!(frame.opcode(), OpCode::Text | OpCode::Binary) {
@@ -3563,11 +3590,11 @@ impl<'a> Session<'a> {
                 u.websocket_progress(frame.payload().len());
             }
         }
-        let parsed = value(&frame);
+        let parsed = projected_value(&frame);
         let mut settled_turn = None;
         let mut failed_whole = false;
         if self.previous_usage.is_some() {
-            if let Some(v) = parsed.as_ref() {
+            if let Some((v, is_projected)) = parsed.as_ref() {
                 let mut observed = super::protocol::Observation::default();
                 observed.value(v);
                 let usage_only = matches!(
@@ -3584,7 +3611,7 @@ impl<'a> Session<'a> {
                         && observed.response_id.is_some()
                         && previous.observation.response_id == observed.response_id
                 }) {
-                    previous.value_raw(v, frame.payload());
+                    previous.value_projected_raw(v, *is_projected, frame.payload());
                     let sending = tokio::time::Instant::now();
                     if let Err(error) = client.send(frame).await {
                         cancelled_usage_tail(
@@ -3606,7 +3633,9 @@ impl<'a> Session<'a> {
             && self.ownership.as_ref().is_some_and(|lease| {
                 lease.handoff && lease.owner.as_deref() != Some(&self.route.provider.id)
             })
-            && parsed.as_ref().is_some_and(super::compaction::incompatible)
+            && parsed
+                .as_ref()
+                .is_some_and(|(v, _)| super::compaction::incompatible(v))
         {
             if let Some(old) = self
                 .ownership
@@ -3626,15 +3655,17 @@ impl<'a> Session<'a> {
                     .map_err(|_| (1013, code::ENDPOINT_AFFINITY))?;
                 if self.ordinary_attempts <= self.cfg.max_retries {
                     if let Some(u) = self.protocol.as_mut() {
-                        if let Some(v) = parsed.as_ref() {
-                            u.value_raw(v, frame.payload());
+                        if let Some((v, is_projected)) = parsed.as_ref() {
+                            u.value_projected_raw(v, *is_projected, frame.payload());
                         }
                         u.finish(Some(101), code::CLIENT_ERROR);
                     }
                     if let Some(mut admission) = self.turn.take() {
                         let details = parsed
                             .as_ref()
-                            .map(|v| super::failure_policy::details_with_rules(v, &self.turn_rules))
+                            .map(|(v, _)| {
+                                super::failure_policy::details_with_rules(v, &self.turn_rules)
+                            })
                             .unwrap_or_default();
                         let emit = || {
                             admission.permits.report(
@@ -3674,7 +3705,7 @@ impl<'a> Session<'a> {
         if self.turn.is_some() && !self.received {
             if let Some(mut failure) = parsed
                 .as_ref()
-                .and_then(|v| {
+                .and_then(|(v, _)| {
                     first_event_failure_value(
                         v,
                         frame.payload(),
@@ -3691,8 +3722,10 @@ impl<'a> Session<'a> {
             {
                 let wait_same = self.prepare_turn_failure(&mut failure);
                 self.record_failed_provider(failure.hard_rejection());
-                if let (Some(u), Some(v)) = (self.protocol.as_mut(), parsed.as_ref()) {
-                    u.value_raw(v, frame.payload());
+                if let (Some(u), Some((v, is_projected))) =
+                    (self.protocol.as_mut(), parsed.as_ref())
+                {
+                    u.value_projected_raw(v, *is_projected, frame.payload());
                 }
                 if let Some(mut admission) = self.turn.take() {
                     let action = if wait_same {
@@ -3730,9 +3763,9 @@ impl<'a> Session<'a> {
             self.deadline =
                 tokio::time::Instant::now() + Duration::from_secs(self.cfg.idle_seconds);
         }
-        if let Some(v) = parsed.as_ref() {
+        if let Some((v, is_projected)) = parsed.as_ref() {
             if let Some(u) = &mut self.protocol {
-                u.value_raw(v, frame.payload());
+                u.value_projected_raw(v, *is_projected, frame.payload());
             }
             if self.request_budget.cancel_requested() {
                 return Err(TURN_CANCELLED);

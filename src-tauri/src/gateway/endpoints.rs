@@ -53,6 +53,7 @@ pub struct Service {
     flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     permits: tokio::sync::Semaphore,
     pins: Mutex<HashMap<storage::DigestBytes, Pin>>,
+    last_refresh_flush: Mutex<Option<Instant>>,
     diagnostics: Mutex<Option<(super::ClientId, crate::events::Service)>>,
     responses: Mutex<(HashMap<storage::DigestBytes, Pin>, Instant)>,
     path: PathBuf,
@@ -108,6 +109,7 @@ impl Service {
             flights: Mutex::new(HashMap::new()),
             permits: tokio::sync::Semaphore::new(4),
             pins: Mutex::new(pins),
+            last_refresh_flush: Mutex::new(None),
             diagnostics: Mutex::new(None),
             responses: Mutex::new((HashMap::new(), Instant::now())),
             path,
@@ -137,6 +139,27 @@ impl Service {
             .min_by_key(|m| m.latency_ms)
             .map(|m| m.base_url.clone())
             .unwrap_or_else(|| provider.base_url.clone())
+    }
+    pub(in crate::gateway) fn view_batch(
+        &self,
+        items: &[(&Provider, Vec<String>)],
+    ) -> Vec<(Vec<Measurement>, String)> {
+        let samples = self.samples.lock();
+        items
+            .iter()
+            .map(|(provider, urls)| {
+                let rows = Self::fresh(&samples, &provider.id, &Self::config(provider, urls))
+                    .map(|b| b.rows.clone())
+                    .unwrap_or_default();
+                let preferred = rows
+                    .iter()
+                    .filter(|m| m.usable())
+                    .min_by_key(|m| m.latency_ms)
+                    .map(|m| m.base_url.clone())
+                    .unwrap_or_else(|| provider.base_url.clone());
+                (rows, preferred)
+            })
+            .collect()
     }
     pub fn due(&self, provider: &Provider, urls: &[String], seconds: u64) -> bool {
         self.wait_until_due(provider, urls, seconds) == Some(Duration::ZERO)
@@ -202,7 +225,18 @@ impl Service {
                 )
             })
     }
-    /// Pure in-memory fast path when no on-disk pin write or refresh is needed.
+    fn should_flush_refresh(&self) -> bool {
+        let mut last = self.last_refresh_flush.lock();
+        if last.is_none_or(|at| at.elapsed() >= PIN_REFRESH) {
+            *last = Some(Instant::now());
+            true
+        } else {
+            false
+        }
+    }
+    /// Pure in-memory fast path when no on-disk initial pin write is needed.
+    /// Existing-pin timestamp refreshes are coalesced to at most one write per
+    /// `PIN_REFRESH` interval across all threads.
     fn select_fast(
         &self,
         provider: &Provider,
@@ -222,11 +256,20 @@ impl Service {
         }
         if let Some(thread) = thread {
             let key = pin_key(provider, "thread", thread);
-            let pins = self.pins.lock();
-            if let Some(pin) = pins.get(&key) {
-                if now().saturating_sub(pin.updated) < PIN_REFRESH.as_millis() as u64 {
-                    return Some(Self::resolve_url(urls, pin.endpoint));
+            let mut pins = self.pins.lock();
+            if let Some(pin) = pins.get_mut(&key) {
+                let resolved = Self::resolve_url(urls, pin.endpoint);
+                let time = now();
+                if resolved.is_ok()
+                    && time.saturating_sub(pin.updated) >= PIN_REFRESH.as_millis() as u64
+                {
+                    if self.should_flush_refresh() {
+                        // Delegate the coalesced flush to `select` on the blocking pool.
+                        return None;
+                    }
+                    pin.updated = time;
                 }
+                return Some(resolved);
             }
             return None;
         }
@@ -266,6 +309,8 @@ impl Service {
                     if Self::write_pins(&self.path, &pins).is_err() {
                         drop(pins);
                         self.refresh_failed(provider);
+                    } else {
+                        *self.last_refresh_flush.lock() = Some(Instant::now());
                     }
                 }
                 return Ok(url);
@@ -281,6 +326,7 @@ impl Service {
             };
             let url = Self::resolve_url(urls, pin.endpoint)?;
             Self::persist_pin(&self.path, &mut pins, key, pin)?;
+            *self.last_refresh_flush.lock() = Some(Instant::now());
             return Ok(url);
         }
         Ok(if previous.is_none() {

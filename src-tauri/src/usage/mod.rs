@@ -62,6 +62,8 @@ use std::{
 };
 use tokio::sync::broadcast;
 
+const MAX_READERS: usize = if cfg!(feature = "desktop") { 2 } else { 1 };
+
 #[derive(Clone)]
 pub struct Service(Arc<Inner>);
 struct Inner {
@@ -306,7 +308,7 @@ impl Service {
                     .ok()
                     .map(|db| db.with_caches(overview_cache.clone(), source_counts_cache.clone())),
             ),
-            readers: Mutex::new(Vec::with_capacity(2)),
+            readers: Mutex::new(Vec::with_capacity(MAX_READERS)),
             overview_cache,
             source_counts_cache,
             prices: prices.ok(),
@@ -559,7 +561,7 @@ impl Service {
         let result = reader.snapshot(|db| f(db));
         if result.is_ok() && reader.connection.is_autocommit() {
             let mut pool = self.0.readers.lock();
-            if pool.len() < 2 {
+            if pool.len() < MAX_READERS {
                 pool.push(reader);
             }
         }
@@ -732,7 +734,7 @@ impl Service {
                     let (merged, pending, historical) = sink.reader.source_counts(&client)?;
                     if sink.reader.connection.is_autocommit() {
                         let mut pool = self.0.readers.lock();
-                        if pool.len() < 2 {
+                        if pool.len() < MAX_READERS {
                             pool.push(sink.reader);
                         }
                     }

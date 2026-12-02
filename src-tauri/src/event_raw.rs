@@ -220,6 +220,19 @@ impl Capture {
             self.memory.shrink_to(16 * 1024);
         }
     }
+    pub fn bytes(&mut self) -> io::Result<std::borrow::Cow<'_, [u8]>> {
+        if let Some(err) = &self.problem {
+            return Err(io::Error::other(err.clone()));
+        }
+        if let Some(writer) = &mut self.disk {
+            writer.flush()?;
+            let mut out = Vec::new();
+            io::BufReader::new(writer.get_ref().reopen()?).read_to_end(&mut out)?;
+            Ok(std::borrow::Cow::Owned(out))
+        } else {
+            Ok(std::borrow::Cow::Borrowed(&self.memory))
+        }
+    }
     pub fn text(&mut self) -> io::Result<std::borrow::Cow<'_, str>> {
         if let Some(err) = &self.problem {
             return Err(io::Error::other(err.clone()));
@@ -396,18 +409,97 @@ impl Raw {
         let mut writer = StoreWriter::new(store.to_path_buf());
         writer.save(self, id)
     }
-    fn encode_packed(&self) -> Result<Vec<u8>, Failure> {
+    fn write_packed_stream_from_reader(
+        &self,
+        conn: &Connection,
+        id: &str,
+        mut reader: Box<dyn Read + '_>,
+    ) -> Result<(), Failure> {
+        const CHUNK_SIZE: usize = 256 * 1024;
+        struct SqliteChunkWriter<'a> {
+            conn: &'a Connection,
+            id: &'a str,
+            buf: Vec<u8>,
+            seq: i64,
+        }
+        impl SqliteChunkWriter<'_> {
+            fn flush_chunk(&mut self) -> io::Result<()> {
+                if self.buf.is_empty() && self.seq > 0 {
+                    return Ok(());
+                }
+                if self.seq == 0 {
+                    self.conn
+                        .prepare_cached("DELETE FROM error_chunks WHERE id=?1")
+                        .and_then(|mut stmt| stmt.execute([self.id]))
+                        .map_err(io::Error::other)?;
+                    self.conn
+                        .prepare_cached("INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)")
+                        .and_then(|mut stmt| stmt.execute((self.id, self.buf.as_slice())))
+                        .map_err(io::Error::other)?;
+                } else {
+                    self.conn
+                        .prepare_cached(
+                            "INSERT OR REPLACE INTO error_chunks(id,seq,chunk) VALUES(?1,?2,?3)",
+                        )
+                        .and_then(|mut stmt| stmt.execute((self.id, self.seq, self.buf.as_slice())))
+                        .map_err(io::Error::other)?;
+                }
+                self.seq += 1;
+                self.buf.clear();
+                Ok(())
+            }
+        }
+        impl Write for SqliteChunkWriter<'_> {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                let mut rest = data;
+                while !rest.is_empty() {
+                    let room = CHUNK_SIZE.saturating_sub(self.buf.len());
+                    if room == 0 {
+                        self.flush_chunk()?;
+                        continue;
+                    }
+                    let take = room.min(rest.len());
+                    self.buf.extend_from_slice(&rest[..take]);
+                    rest = &rest[take..];
+                    if self.buf.len() >= CHUNK_SIZE {
+                        self.flush_chunk()?;
+                    }
+                }
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
         let meta = Meta {
             headers: self.headers.clone(),
             event: self.event.clone(),
             incomplete: self.incomplete(),
         };
-        let mut packed = zstd::Encoder::new(Vec::new(), zstd::DEFAULT_COMPRESSION_LEVEL)?;
+        let writer = SqliteChunkWriter {
+            conn,
+            id,
+            buf: Vec::with_capacity(64 * 1024),
+            seq: 0,
+        };
+        let mut packed = zstd::Encoder::new(writer, zstd::DEFAULT_COMPRESSION_LEVEL)?;
         serde_json::to_writer(&mut packed, &meta)?;
         packed.write_all(b"\n")?;
-        self.copy_to(&mut packed)?;
-        Ok(packed.finish()?)
+        io::copy(&mut reader, &mut packed)?;
+        let mut writer = packed.finish()?;
+        writer.flush_chunk()?;
+        Ok(())
     }
+}
+
+fn has_chunks_table(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='error_chunks')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
 }
 
 fn reclaim_pages(conn: &Connection) -> Result<(), Failure> {
@@ -467,11 +559,14 @@ impl StoreWriter {
     }
     #[cfg(test)]
     pub fn save(&mut self, raw: &Raw, id: &str) -> storage::Result<()> {
+        let reader = raw
+            .reader()
+            .map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文保存失败"))?;
         let result = (|| -> Result<(), Failure> {
-            let packed = raw.encode_packed()?;
-            let conn = self.conn(true)?.expect("created connection");
-            conn.prepare_cached("INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)")?
-                .execute((id, packed))?;
+            let conn = self.begin(true)?.expect("created connection");
+            raw.write_packed_stream_from_reader(conn, id, reader)?;
+            conn.execute_batch("COMMIT;")?;
+            self.in_tx = false;
             Ok(())
         })();
         if result.is_err() {
@@ -483,13 +578,14 @@ impl StoreWriter {
         self.in_tx
     }
     pub fn save_in_batch(&mut self, raw: &Raw, id: &str) -> storage::Result<()> {
-        let packed = raw
-            .encode_packed()
+        // Open the attachment source before entering SQLite so a missing/broken
+        // spill file never closes or rolls back earlier committed-in-batch rows.
+        let reader = raw
+            .reader()
             .map_err(|_| storage::AppError::new(code::LOG_WRITE, "错误原文保存失败"))?;
         let result = (|| -> Result<(), Failure> {
             let conn = self.begin(true)?.expect("created connection");
-            conn.prepare_cached("INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)")?
-                .execute((id, packed))?;
+            raw.write_packed_stream_from_reader(conn, id, reader)?;
             Ok(())
         })();
         if result.is_err() {
@@ -522,10 +618,17 @@ impl StoreWriter {
             let Some(conn) = self.begin(false)? else {
                 return Ok(());
             };
+            let chunks = has_chunks_table(conn);
             {
                 let mut del = conn.prepare_cached("DELETE FROM errors WHERE id=?1")?;
                 for id in ids {
                     del.execute([id])?;
+                }
+            }
+            if chunks {
+                let mut del_chunks = conn.prepare_cached("DELETE FROM error_chunks WHERE id=?1")?;
+                for id in ids {
+                    del_chunks.execute([id])?;
                 }
             }
             conn.execute_batch("COMMIT;")?;
@@ -544,14 +647,24 @@ impl StoreWriter {
             let Some(conn) = self.begin(false)? else {
                 return Ok(());
             };
+            let chunks = has_chunks_table(conn);
             if retained.is_empty() {
                 conn.execute("DELETE FROM errors", [])?;
+                if chunks {
+                    conn.execute("DELETE FROM error_chunks", [])?;
+                }
             } else {
                 let ids_json = serde_json::to_string(retained)?;
                 conn.execute(
                     "DELETE FROM errors WHERE id NOT IN (SELECT value FROM json_each(?1))",
-                    [ids_json],
+                    [&ids_json],
                 )?;
+                if chunks {
+                    conn.execute(
+                        "DELETE FROM error_chunks WHERE id NOT IN (SELECT value FROM json_each(?1))",
+                        [&ids_json],
+                    )?;
+                }
             }
             conn.execute_batch("COMMIT;")?;
             reclaim_pages(conn)?;
@@ -571,14 +684,18 @@ fn open(store: &Path, create: bool) -> Result<Connection, Failure> {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let connection = Connection::open_with_flags(store, flags)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    connection.busy_timeout(std::time::Duration::from_secs(3))?;
+    connection.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-1000;")?;
     if create {
         storage::protect(store, false)?;
         // Set before the table exists, incremental vacuum reclaims freed pages
         // in batches after deletions without shuffling pages on every statement.
         connection.execute_batch(
-            "PRAGMA auto_vacuum=INCREMENTAL;
-             CREATE TABLE IF NOT EXISTS errors(id TEXT PRIMARY KEY,body BLOB NOT NULL);",
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA auto_vacuum=INCREMENTAL;
+             CREATE TABLE IF NOT EXISTS errors(id TEXT PRIMARY KEY,body BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS error_chunks(id TEXT NOT NULL,seq INTEGER NOT NULL,chunk BLOB NOT NULL,PRIMARY KEY(id,seq)) WITHOUT ROWID;",
         )?;
     }
     Ok(connection)
@@ -617,12 +734,63 @@ pub fn read(store: &Path, id: &str) -> storage::Result<View> {
 }
 
 fn read_in(store: &Path, id: &str, spill_dir: Option<&Path>) -> storage::Result<View> {
+    struct ChunkReader<'a> {
+        conn: &'a Connection,
+        id: &'a str,
+        buf: Vec<u8>,
+        pos: usize,
+        next_seq: i64,
+        has_tail: bool,
+    }
+    impl Read for ChunkReader<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            loop {
+                if self.pos < self.buf.len() {
+                    let take = (self.buf.len() - self.pos).min(out.len());
+                    out[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
+                    self.pos += take;
+                    return Ok(take);
+                }
+                if !self.has_tail {
+                    return Ok(0);
+                }
+                let next: Option<Vec<u8>> = self
+                    .conn
+                    .prepare_cached("SELECT chunk FROM error_chunks WHERE id=?1 AND seq=?2")
+                    .and_then(|mut stmt| {
+                        use rusqlite::OptionalExtension;
+                        stmt.query_row((self.id, self.next_seq), |r| r.get(0))
+                            .optional()
+                    })
+                    .map_err(io::Error::other)?;
+                match next {
+                    Some(chunk) => {
+                        self.buf = chunk;
+                        self.pos = 0;
+                        self.next_seq += 1;
+                    }
+                    None => {
+                        self.has_tail = false;
+                        return Ok(0);
+                    }
+                }
+            }
+        }
+    }
     let read = || -> Result<View, Failure> {
-        let packed: Vec<u8> =
-            open(store, false)?.query_row("SELECT body FROM errors WHERE id=?1", [id], |row| {
-                row.get(0)
-            })?;
-        let decoder = zstd::stream::read::Decoder::new(packed.as_slice())?;
+        let conn = open(store, false)?;
+        let first: Vec<u8> =
+            conn.query_row("SELECT body FROM errors WHERE id=?1", [id], |row| row.get(0))?;
+        let has_tail = has_chunks_table(&conn);
+        let chunk_reader = ChunkReader {
+            conn: &conn,
+            id,
+            buf: first,
+            pos: 0,
+            next_seq: 1,
+            has_tail,
+        };
+        let decoder = zstd::stream::read::Decoder::new(chunk_reader)?;
         let mut reader = BufReader::new(decoder);
         let mut meta_line = Vec::new();
         let n = (&mut reader)

@@ -168,6 +168,36 @@ impl Service {
                 view
             })
     }
+    pub(in crate::gateway) fn view_batch(
+        &self,
+        items: &[(String, String)],
+    ) -> Vec<(Option<QuotaView>, bool, Option<crate::events::QuotaCheck>)> {
+        let entries = self.0.entries.lock();
+        let cached: Vec<Option<QuotaView>> = items
+            .iter()
+            .map(|(id, version)| {
+                entries
+                    .get(id)
+                    .filter(|e| e.view.version == *version)
+                    .map(|e| {
+                        let mut view = e.view.clone();
+                        self.schedule(&mut view);
+                        view
+                    })
+            })
+            .collect();
+        drop(entries);
+        let probes = self.0.probes.lock();
+        items
+            .iter()
+            .zip(cached)
+            .map(|((id, version), view)| {
+                let (checking, check) = probes
+                    .probe_view_in_lock(id, version);
+                (view, checking, check)
+            })
+            .collect()
+    }
     pub fn retain(&self, versions: &HashMap<String, String>) {
         self.0.probes.lock().retain(versions);
         self.0

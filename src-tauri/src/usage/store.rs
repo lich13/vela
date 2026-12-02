@@ -397,9 +397,13 @@ impl Store {
             dir.join("usage.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         ))?;
-        db(connection.execute_batch(
-            "PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4000;",
-        ))?;
+        #[cfg(feature = "desktop")]
+        const READER_PRAGMAS: &str =
+            "PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4000;";
+        #[cfg(not(feature = "desktop"))]
+        const READER_PRAGMAS: &str =
+            "PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-2000;";
+        db(connection.execute_batch(READER_PRAGMAS))?;
         query::register(&connection)?;
         db(connection.busy_timeout(std::time::Duration::from_secs(3)))?;
         Ok(Self {
@@ -821,13 +825,11 @@ impl Store {
                 (total, clamped)
             }
         };
-        let mut records = Vec::with_capacity(rids.len());
-        for rid in rids {
-            let mut r: Record = storage_v12::load_record(&self.connection, rid)?;
-            if f.source.as_deref() == Some("proxy") {
+        let mut records = storage_v12::load_records_batch(&self.connection, &rids)?;
+        if f.source.as_deref() == Some("proxy") {
+            for r in &mut records {
                 r.gateway_only();
             }
-            records.push(r);
         }
         Ok(Page {
             rows: records,
@@ -1375,7 +1377,17 @@ impl Store {
             db(rows.collect::<rusqlite::Result<Vec<_>>>())?
         } else {
             let after_rid: i64 = cursor.after.parse().unwrap_or(0);
-            let deepseek_models: Vec<i64> = {
+            let deepseek_done: bool = db(tx
+                .query_row(
+                    "SELECT value=?1 FROM metadata WHERE key='deepseek_builtin_backfill_version'",
+                    [super::builtin_pricing::VERSION],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional())?
+            .unwrap_or(false);
+            let deepseek_models: Vec<i64> = if deepseek_done {
+                Vec::new()
+            } else {
                 let mut stmt = db(tx.prepare_cached(
                     "SELECT id FROM v12_dictionary WHERE id IN (SELECT DISTINCT model FROM v12_dimensions WHERE model IS NOT NULL) AND lower(usage_value(value)) LIKE '%deepseek/%'",
                 ))?;
@@ -1466,6 +1478,12 @@ impl Store {
                 ))?;
             }
             query::changed(&tx)?;
+        }
+        if rows.is_empty() && !cursor.daily {
+            db(tx.execute(
+                "INSERT OR REPLACE INTO metadata VALUES('deepseek_builtin_backfill_version',?1)",
+                [super::builtin_pricing::VERSION],
+            ))?;
         }
         db(tx.commit())?;
         let done = rows.is_empty() && cursor.daily;

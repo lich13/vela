@@ -2,8 +2,9 @@
 //! only detail payloads share a compression frame. Updating or deleting a row
 //! retires its old slot transactionally, without changing any surviving slot.
 use super::*;
+use parking_lot::Mutex;
 use rusqlite::types::Value as Sql;
-use std::{cell::RefCell, collections::VecDeque};
+use std::{collections::VecDeque, sync::LazyLock};
 
 // IDs are valid only for the single SELECT snapshot that owns this cache.
 #[derive(Default)]
@@ -95,12 +96,11 @@ fn read_entry<T>(
     read(tag, &a[1])
 }
 
-type CachedBlock = (Vec<u8>, Value);
-thread_local! {
-    // Cache by the checked compressed bytes, not a database-local ID. This is
-    // safe across connections, rollback, and readers holding an older snapshot.
-    static CACHE: RefCell<VecDeque<CachedBlock>> = const { RefCell::new(VecDeque::new()) };
-}
+type CachedBlock = (Vec<u8>, std::sync::Arc<Value>);
+// Shared bounded LRU keyed by the checked compressed bytes (not DB-local ID),
+// safe across connections, rollback, and readers while bounding process RAM.
+static SHARED_CACHE: LazyLock<Mutex<VecDeque<CachedBlock>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::with_capacity(4)));
 
 pub(super) fn read(c: &Connection, body: Sql) -> Result<(u8, Value)> {
     inspect(c, body, |tag, value| Ok((tag, value.clone())))
@@ -119,20 +119,32 @@ pub(super) fn inspect<T>(
                 c.prepare_cached("SELECT body FROM v12_diagnostics WHERE id=?1")
             )?
             .query_row([reference / 2048], |r| r.get(0)))?;
-            CACHE.with(|cache| -> Result<T> {
-                let mut cache = cache.borrow_mut();
-                let index = if let Some(index) = cache.iter().position(|(b, _)| *b == bytes) {
-                    index
+            let block = {
+                let mut cache = SHARED_CACHE.lock();
+                if let Some(index) = cache.iter().position(|(b, _)| *b == bytes) {
+                    let item = cache.remove(index).expect("checked index");
+                    let arc = item.1.clone();
+                    cache.push_back(item);
+                    Some(arc)
                 } else {
-                    let value = unpack(&bytes)?;
-                    if cache.len() == 4 {
-                        cache.pop_front();
+                    None
+                }
+            };
+            let block = match block {
+                Some(arc) => arc,
+                None => {
+                    let arc = std::sync::Arc::new(unpack(&bytes)?);
+                    let mut cache = SHARED_CACHE.lock();
+                    if !cache.iter().any(|(b, _)| *b == bytes) {
+                        if cache.len() == 4 {
+                            cache.pop_front();
+                        }
+                        cache.push_back((bytes, arc.clone()));
                     }
-                    cache.push_back((bytes, value));
-                    cache.len() - 1
-                };
-                read_entry(&cache[index].1, reference, read)
-            })
+                    arc
+                }
+            };
+            read_entry(&block, reference, read)
         }
         _ => Err(failure("用量诊断引用无效，原数据已保留")),
     }

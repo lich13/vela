@@ -109,12 +109,20 @@ pub async fn serve(
         }
     }
 }
-type ForwardFrame = (
-    Result<hyper::body::Frame<Bytes>, BoxError>,
-    bool,
-    bool,
-    tokio::sync::oneshot::Sender<()>,
-);
+type ForwardFrame = (Result<hyper::body::Frame<Bytes>, BoxError>, bool, bool, u64);
+struct FrameSender {
+    tx: tokio::sync::mpsc::Sender<ForwardFrame>,
+    ack: watch::Receiver<u64>,
+    seq: u64,
+}
+impl FrameSender {
+    fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+    async fn closed(&self) {
+        self.tx.closed().await
+    }
+}
 async fn usage_tail(
     body: &mut WireBody,
     protocol: &mut super::protocol::Protocol,
@@ -158,21 +166,28 @@ async fn finish_delivery(
     }
 }
 async fn send_frame(
-    sender: &tokio::sync::mpsc::Sender<ForwardFrame>,
+    sender: &mut FrameSender,
     frame: Result<hyper::body::Frame<Bytes>, BoxError>,
     terminal: bool,
     complete: bool,
     activity: &super::wire_progress::Activity,
     seconds: u64,
 ) -> Result<(), DownstreamEnd> {
+    sender.seq = sender.seq.saturating_add(1);
+    let seq = sender.seq;
     super::wire_progress::writing(
         async {
-            let (ack, received) = tokio::sync::oneshot::channel();
             sender
-                .send((frame, terminal, complete, ack))
+                .tx
+                .send((frame, terminal, complete, seq))
                 .await
                 .map_err(|_| DownstreamEnd::Closed)?;
-            received.await.map_err(|_| DownstreamEnd::Closed)
+            sender
+                .ack
+                .wait_for(|done| *done >= seq)
+                .await
+                .map(|_| ())
+                .map_err(|_| DownstreamEnd::Closed)
         },
         activity,
         seconds,
@@ -184,7 +199,7 @@ async fn send_frame(
 /// An error frame has the same delivery deadline as data. Its failed handoff
 /// must settle delivery now, not start a second wait after discarding the error.
 async fn send_error_frame(
-    sender: &tokio::sync::mpsc::Sender<ForwardFrame>,
+    sender: &mut FrameSender,
     protocol: &mut super::protocol::Protocol,
     activity: &super::wire_progress::Activity,
     shutdown: &mut Option<watch::Receiver<bool>>,
@@ -441,7 +456,7 @@ struct Relay {
     /// Frames read while inspecting the start of the response.
     prefix: Vec<(hyper::body::Frame<Bytes>, bool, bool)>,
     request_budget: super::wait_budget::WaitBudget,
-    sender: tokio::sync::mpsc::Sender<ForwardFrame>,
+    sender: FrameSender,
     activity: std::sync::Arc<super::wire_progress::Activity>,
     shutdown: Option<watch::Receiver<bool>>,
     ended: bool,
@@ -491,7 +506,7 @@ async fn relay(relay: Relay) {
         attempted,
         prefix,
         request_budget,
-        sender,
+        mut sender,
         activity,
         mut shutdown,
         ended,
@@ -524,9 +539,9 @@ async fn relay(relay: Relay) {
     for (index, (frame, terminal, business)) in prefix.into_iter().enumerate() {
         tokio::select! {
             biased;
-            _ = request_budget.cancelled() => { protocol.finish(Some(status.as_u16()), code::CANCELLED); permits.neutral(&cfg); let _ = send_error_frame(&sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await; return; }
+            _ = request_budget.cancelled() => { protocol.finish(Some(status.as_u16()), code::CANCELLED); permits.neutral(&cfg); let _ = send_error_frame(&mut sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await; return; }
             _ = stopping(&mut shutdown) => { protocol.finish(Some(status.as_u16()), code::GATEWAY_STOPPED); permits.neutral(&cfg); return; }
-            result = send_frame(&sender, Ok(frame), terminal, ended && !failed && index + 1 == prefix_len, &activity, cfg.idle_seconds) => { if let Err(reason) = result { reason.record(&delivery, &mut protocol); disconnected = true; break; } }
+            result = send_frame(&mut sender, Ok(frame), terminal, ended && !failed && index + 1 == prefix_len, &activity, cfg.idle_seconds) => { if let Err(reason) = result { reason.record(&delivery, &mut protocol); disconnected = true; break; } }
         }
         protocol.output_handed(business);
     }
@@ -535,7 +550,7 @@ async fn relay(relay: Relay) {
             // Preserve the received prefix, then expose the transport failure.
             // A clean EOF here would hide an incomplete generation.
             disconnected = send_error_frame(
-                &sender,
+                &mut sender,
                 &mut protocol,
                 &activity,
                 &mut shutdown,
@@ -614,13 +629,13 @@ async fn relay(relay: Relay) {
             _ = request_budget.cancelled() => {
                 protocol.finish(Some(status.as_u16()), code::CANCELLED);
                 permits.neutral(&cfg);
-                disconnected = send_error_frame(&sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await;
+                disconnected = send_error_frame(&mut sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await;
                 break;
             }
             _ = request_budget.wait() => {
                 protocol.timeout("retry_budget", cfg.retry_budget_seconds);
                 protocol.finish(Some(status.as_u16()), code::RETRY_BUDGET_EXHAUSTED);
-                disconnected = send_error_frame(&sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await;
+                disconnected = send_error_frame(&mut sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await;
                 break;
             }
             _ = stopping(&mut shutdown) => { protocol.finish(Some(status.as_u16()), code::GATEWAY_STOPPED); permits.neutral(&cfg); break; }
@@ -666,9 +681,9 @@ async fn relay(relay: Relay) {
                 if !disconnected {
                     tokio::select! {
                         biased;
-                        _ = request_budget.cancelled() => { protocol.finish(Some(status.as_u16()), code::CANCELLED); permits.neutral(&cfg); disconnected = send_error_frame(&sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await; break; }
+                        _ = request_budget.cancelled() => { protocol.finish(Some(status.as_u16()), code::CANCELLED); permits.neutral(&cfg); disconnected = send_error_frame(&mut sender, &mut protocol, &activity, &mut shutdown, status.as_u16(), cfg.idle_seconds).await; break; }
                         _ = stopping(&mut shutdown) => { protocol.finish(Some(status.as_u16()), code::GATEWAY_STOPPED); permits.neutral(&cfg); break; }
-                        result = send_frame(&sender, Ok(frame), protocol.terminal_observed(), complete, &activity, cfg.idle_seconds) => { if let Err(reason) = result { reason.record(&delivery, &mut protocol); disconnected = true; } }
+                        result = send_frame(&mut sender, Ok(frame), protocol.terminal_observed(), complete, &activity, cfg.idle_seconds) => { if let Err(reason) = result { reason.record(&delivery, &mut protocol); disconnected = true; } }
                     }
                     if !disconnected {
                         protocol.output_handed(protocol.business_observed());
@@ -710,7 +725,7 @@ async fn relay(relay: Relay) {
                 protocol.finish(Some(status.as_u16()), category);
                 if !disconnected && protocol.transport_failure() {
                     disconnected = send_error_frame(
-                        &sender,
+                        &mut sender,
                         &mut protocol,
                         &activity,
                         &mut shutdown,
@@ -730,7 +745,7 @@ async fn relay(relay: Relay) {
         && !protocol.terminal_observed()
     {
         disconnected = send_error_frame(
-            &sender,
+            &mut sender,
             &mut protocol,
             &activity,
             &mut shutdown,
@@ -780,6 +795,7 @@ async fn relay(relay: Relay) {
 /// before each frame is yielded.
 fn delivered(
     mut receiver: tokio::sync::mpsc::Receiver<ForwardFrame>,
+    ack: watch::Sender<u64>,
     output_delivery: std::sync::Arc<super::protocol::Delivery>,
     empty: bool,
 ) -> WireBody {
@@ -789,7 +805,7 @@ fn delivered(
     };
     let output = async_stream::stream! {
         let mut guard = guard;
-        while let Some((frame, terminal, complete, ack)) = receiver.recv().await {
+        while let Some((frame, terminal, complete, seq)) = receiver.recv().await {
             let bytes = frame.as_ref().ok().and_then(|f| f.data_ref()).map_or(0, Bytes::len);
             output_delivery.handed(bytes, terminal);
             if frame.is_err() {
@@ -800,7 +816,7 @@ fn delivered(
                 guard.complete = true;
                 output_delivery.body_complete();
             }
-            let _ = ack.send(());
+            let _ = ack.send(seq);
             yield frame;
         }
         guard.complete = true;
@@ -4537,7 +4553,13 @@ impl Exchange<'_> {
             .get::<std::sync::Arc<super::wire_progress::Activity>>()
             .cloned()
             .unwrap_or_default();
-        let (sender, receiver) = tokio::sync::mpsc::channel::<ForwardFrame>(2);
+        let (tx, receiver) = tokio::sync::mpsc::channel::<ForwardFrame>(2);
+        let (ack_tx, ack_rx) = watch::channel(0u64);
+        let sender = FrameSender {
+            tx,
+            ack: ack_rx,
+            seq: 0,
+        };
         let empty = ended && !failed && prefix.is_empty();
         if empty {
             output_delivery.body_complete();
@@ -4577,7 +4599,10 @@ impl Exchange<'_> {
         }));
         // Hyper may drop a Content-Length body immediately after its last frame,
         // without polling it again for None. Mark that frame before yielding it.
-        Response::from_parts(response_parts, delivered(receiver, output_delivery, empty))
+        Response::from_parts(
+            response_parts,
+            delivered(receiver, ack_tx, output_delivery, empty),
+        )
     }
     /// No attempt produced a response to relay.
     fn exhausted(mut self) -> Response<WireBody> {

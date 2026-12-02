@@ -323,9 +323,7 @@ impl Gateway {
         };
         let mut headers = if self.client_id() == ClientId::Codex {
             state
-                .store
-                .successful_codex_identity
-                .as_ref()
+                .effective_codex_identity()
                 .ok_or_else(|| {
                     AppError::new(
                         code::STATE,
@@ -336,9 +334,7 @@ impl Gateway {
         } else {
             let mut headers = HeaderMap::new();
             let user_agent = state
-                .store
-                .successful_user_agent
-                .as_deref()
+                .effective_user_agent()
                 .and_then(|raw| header::HeaderValue::from_bytes(raw).ok())
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {

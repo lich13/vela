@@ -19,6 +19,19 @@ struct ProbeEntry {
     last: Option<QuotaCheck>,
 }
 impl ProbeStore {
+    pub(super) fn probe_view_in_lock(&self, id: &str, version: &str) -> (bool, Option<QuotaCheck>) {
+        self.entries
+            .get(&(id.into(), version.into()))
+            .map_or((false, None), |entry| {
+                (
+                    entry
+                        .flight
+                        .upgrade()
+                        .is_some_and(|f| f.result.lock().is_none()),
+                    entry.last.clone(),
+                )
+            })
+    }
     pub(super) fn retain(&mut self, versions: &HashMap<String, String>) {
         self.entries.retain(|(id, version), entry| {
             let keep = versions.get(id) == Some(version);
@@ -80,6 +93,7 @@ impl Service {
             )
             .filter(|at| *at > now())
     }
+    #[cfg(test)]
     pub(in crate::gateway) fn probe_view(
         &self,
         id: &str,

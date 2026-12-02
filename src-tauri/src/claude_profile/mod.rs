@@ -287,17 +287,42 @@ fn snapshot_view(
         warnings: catalog::external(),
     }
 }
+static BLOCKS_CACHE: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<PathBuf, (storage::UserPathStamp, bool)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn invalidate_blocks_cache(data: &Path) {
+    BLOCKS_CACHE.lock().remove(&directory(data).join(PROFILE));
+}
+
 pub fn blocks(data: &Path) -> bool {
-    directory(data).join(JOURNAL).exists()
-        || storage::read_bounded(&directory(data).join(PROFILE), LIMIT)
-            .map(|b| {
-                b.is_some_and(|b| {
-                    serde_json::from_slice::<Profile>(&b)
-                        .map(|p| p.mode == Mode::Official)
-                        .unwrap_or(true)
-                })
+    if directory(data).join(JOURNAL).exists() {
+        return true;
+    }
+    let file = directory(data).join(PROFILE);
+    let stamp = storage::user_file_stamp(&file, LIMIT).ok();
+    if let Some(stamp) = stamp {
+        if let Some((cached_stamp, blocked)) = BLOCKS_CACHE.lock().get(&file) {
+            if *cached_stamp == stamp {
+                return *blocked;
+            }
+        }
+    }
+    let blocked = storage::read_bounded(&file, LIMIT)
+        .map(|b| {
+            b.is_some_and(|b| {
+                serde_json::from_slice::<Profile>(&b)
+                    .map(|p| p.mode == Mode::Official)
+                    .unwrap_or(true)
             })
-            .unwrap_or(true)
+        })
+        .unwrap_or(true);
+    if let Ok(after) = storage::user_file_stamp(&file, LIMIT) {
+        if Some(after) == stamp {
+            BLOCKS_CACHE.lock().insert(file, (after, blocked));
+        }
+    }
+    blocked
 }
 pub fn guard_save(data: &Path, home: &Path, user_home: &Path, text: &str) -> Result<()> {
     if directory(data).join(JOURNAL).exists() {
@@ -334,7 +359,8 @@ fn set_file(path: &Path, before: Option<&str>, after: Option<&str>) -> Result<()
 }
 fn write_profile(data: &Path, text: Option<&str>, expected: Option<&str>) -> Result<()> {
     let file = directory(data).join(PROFILE);
-    match text {
+    invalidate_blocks_cache(data);
+    let result = match text {
         Some(text) => {
             storage::atomic_write_bounded(&file, text.as_bytes(), Some(&revision(expected)), LIMIT)
         }
@@ -347,7 +373,9 @@ fn write_profile(data: &Path, text: Option<&str>, expected: Option<&str>) -> Res
             }
             Ok(())
         }
-    }
+    };
+    invalidate_blocks_cache(data);
+    result
 }
 fn save_journal(data: &Path, tx: &Transaction) -> Result<()> {
     storage::private_dir(&directory(data))?;

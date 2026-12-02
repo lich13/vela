@@ -60,7 +60,7 @@ impl Pair {
         }
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Journal {
     client: ClientId,
     version: u32,
@@ -453,16 +453,39 @@ fn write_pair(
     }
     Ok(())
 }
+type JournalCacheMap = std::collections::HashMap<PathBuf, (storage::UserPathStamp, Option<Journal>)>;
+static JOURNAL_CACHE: std::sync::LazyLock<parking_lot::Mutex<JournalCacheMap>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn invalidate_journal_cache(data: &Path) {
+    JOURNAL_CACHE.lock().remove(&data.join(FILE));
+}
+
 fn save(data: &Path, record: &Journal) -> Result<()> {
+    let path = data.join(FILE);
     storage::atomic_write(
-        &data.join(FILE),
+        &path,
         &serde_json::to_vec(record)
             .map_err(|_| AppError::new(code::RECOVERY, "无法生成事务记录"))?,
         None,
-    )
+    )?;
+    invalidate_journal_cache(data);
+    Ok(())
 }
 fn load(data: &Path) -> Result<Option<Journal>> {
-    let Some(raw) = storage::read_optional(&data.join(FILE))? else {
+    let path = data.join(FILE);
+    let stamp = storage::user_file_stamp(&path, 2 * 1024 * 1024).ok();
+    if let Some(stamp) = stamp {
+        if let Some((cached_stamp, cached)) = JOURNAL_CACHE.lock().get(&path) {
+            if *cached_stamp == stamp {
+                return Ok(cached.clone());
+            }
+        }
+    }
+    let Some(raw) = storage::read_optional(&path)? else {
+        if let Some(stamp) = stamp {
+            JOURNAL_CACHE.lock().insert(path, (stamp, None));
+        }
         return Ok(None);
     };
     let record: Journal = serde_json::from_slice(&raw)
@@ -472,6 +495,13 @@ fn load(data: &Path) -> Result<Option<Journal>> {
             code::RECOVERY,
             "恢复记录版本不受支持，请保留并检查",
         ));
+    }
+    if let Ok(after) = storage::user_file_stamp(&path, 2 * 1024 * 1024) {
+        if Some(after) == stamp {
+            JOURNAL_CACHE
+                .lock()
+                .insert(path, (after, Some(record.clone())));
+        }
     }
     Ok(Some(record))
 }
@@ -567,6 +597,7 @@ pub fn attach_store_for(
         if read_connection(client, home, &record.connection).is_ok_and(|(_, p)| p != record.applied)
         {
             fs::remove_file(data.join(FILE)).map_err(storage::io_error)?;
+            invalidate_journal_cache(data);
         }
         return Err(e);
     }
@@ -767,6 +798,7 @@ pub fn commit_store_for(
         save(data, &record)?;
         complete_store(data, &mut record, false)?;
         fs::remove_file(data.join(FILE)).map_err(storage::io_error)?;
+        invalidate_journal_cache(data);
     }
     Ok(())
 }
@@ -811,7 +843,9 @@ fn detach_record(data: &Path, mut record: Journal) -> Result<()> {
         _ => {}
     }
     complete_store(data, &mut record, false)?;
-    fs::remove_file(data.join(FILE)).map_err(storage::io_error)
+    fs::remove_file(data.join(FILE)).map_err(storage::io_error)?;
+    invalidate_journal_cache(data);
+    Ok(())
 }
 /// Startup, normal stop and exit all finish the same transaction, preserving unrelated edits.
 pub fn recover(data: &Path) -> Result<()> {

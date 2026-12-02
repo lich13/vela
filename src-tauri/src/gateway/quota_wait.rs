@@ -50,7 +50,7 @@ impl Gateway {
             })
             .and_then(|route| {
                 self.query_input(&route.provider.id).ok().filter(|q| {
-                    q.version == Self::quota_version(&self.0.inner.lock().store, &route.provider)
+                    q.version == self.0.inner.lock().cached_quota_version(&route.provider)
                 })
             });
         // Keep one cancellable waiter while the query is pending, even when

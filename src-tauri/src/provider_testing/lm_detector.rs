@@ -345,37 +345,44 @@ impl Service {
         if let Ok((resource, _)) = &result {
             *lock(&self.0.lm) = Some(resource.clone());
         }
-        let mut data = lock(&self.0.data);
-        data.lm_updating = false;
-        let mut next = data.saved.clone();
-        next.lm_bank.checked_at = Some(self.now());
-        match result {
-            Ok((resource, updated)) => {
-                data.lm_status = Some(resource.metadata.clone());
-                next.lm_bank.error = None;
-                next.lm_bank.result = Some(if updated { "updated" } else { "up-to-date" }.into());
-                if updated {
-                    next.lm_bank.updated_at = next.lm_bank.checked_at;
+        let commit_svc = self.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let mut data = lock(&commit_svc.0.data);
+            data.lm_updating = false;
+            let mut next = data.saved.clone();
+            next.lm_bank.checked_at = Some(commit_svc.now());
+            match result {
+                Ok((resource, updated)) => {
+                    data.lm_status = Some(resource.metadata.clone());
+                    next.lm_bank.error = None;
+                    next.lm_bank.result =
+                        Some(if updated { "updated" } else { "up-to-date" }.into());
+                    if updated {
+                        next.lm_bank.updated_at = next.lm_bank.checked_at;
+                    }
+                }
+                Err(error) => {
+                    next.lm_bank.result = Some("failed".into());
+                    next.lm_bank.error = Some(error.message);
                 }
             }
-            Err(error) => {
-                next.lm_bank.result = Some("failed".into());
-                next.lm_bank.error = Some(error.message);
+            let out = match commit_svc.save(&mut data, next) {
+                Ok(()) => Ok(status(&mut data)),
+                Err(_) => {
+                    let error = failure("检测库更新状态无法保存，请重试");
+                    data.lm_error = Some(error.message.clone());
+                    Err(error)
+                }
+            };
+            let release_lm = !data.has_active_fingerprint(Some(Engine::LmDetector));
+            drop(data);
+            if release_lm {
+                *lock(&commit_svc.0.lm) = None;
             }
-        }
-        let result = match self.save(&mut data, next) {
-            Ok(()) => Ok(status(&mut data)),
-            Err(_) => {
-                let error = failure("检测库更新状态无法保存，请重试");
-                data.lm_error = Some(error.message.clone());
-                Err(error)
-            }
-        };
-        let release_lm = !data.has_active_fingerprint(Some(Engine::LmDetector));
-        drop(data);
-        if release_lm {
-            *lock(&self.0.lm) = None;
-        }
+            out
+        })
+        .await
+        .map_err(|_| failure("检测库更新状态保存中断"))?;
         self.changed();
         result
     }

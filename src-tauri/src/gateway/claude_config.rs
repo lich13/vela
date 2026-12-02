@@ -221,7 +221,7 @@ pub fn patch(text: &str, target: &Pair) -> Result<String> {
 pub const HINT_HEADERS: &str = "CLAUDE_CODE_GATEWAY_HINT_HEADERS";
 pub const STREAM_WATCHDOG: &str = "CLAUDE_ENABLE_STREAM_WATCHDOG";
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct HintSnapshot {
     before: Value,
     existed: bool,

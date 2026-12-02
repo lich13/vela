@@ -1329,8 +1329,17 @@ impl Api {
         if let Some((origin, token)) = TEST_ENDPOINT.with(|endpoint| endpoint.borrow().clone()) {
             return Ok(Some(Self::from_single(loopback_client()?, origin, token)));
         }
-        let port_file = dirs::config_dir().map(|dir| dir.join("Antigravity/DevToolsActivePort"));
-        Self::connect_at(home, port_file.as_deref()).await
+        // Headless Linux vela-server has no desktop Antigravity GUI daemon or DevTools port.
+        #[cfg(all(not(feature = "desktop"), target_os = "linux", not(test)))]
+        {
+            let _ = home;
+            return Ok(None);
+        }
+        #[cfg(not(all(not(feature = "desktop"), target_os = "linux", not(test))))]
+        {
+            let port_file = dirs::config_dir().map(|dir| dir.join("Antigravity/DevToolsActivePort"));
+            Self::connect_at(home, port_file.as_deref()).await
+        }
     }
     async fn connect_at(home: &Path, port_file: Option<&Path>) -> Result<Option<Self>> {
         let http = loopback_client()?;

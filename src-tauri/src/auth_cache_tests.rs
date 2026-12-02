@@ -206,3 +206,88 @@ fn symlink_metadata_falls_back_to_the_bounded_reader() {
     assert_fixture(&recreated, Some("fixture-b"));
     assert_eq!(parses, 2, "a symlink must never reach the parser");
 }
+
+#[cfg(unix)]
+#[test]
+fn root_managed_read_user_hits_cache_caches_missing_and_rejects_owner_change_after_warmup() {
+    use crate::errors::code;
+
+    let temp = tempfile::tempdir().unwrap();
+    let alice = temp.path().join("alice");
+    let codex_dir = alice.join(".codex");
+    fs::create_dir_all(&codex_dir).unwrap();
+    let auth = codex_dir.join("auth.json");
+    let mut cache = Cache::default();
+    let mut parses = 0usize;
+
+    // 1. Missing managed file is cached cleanly under root euid.
+    crate::storage::with_simulated_euid(
+        0,
+        &[(&alice, 1000, 1000), (&codex_dir, 1000, 1000)],
+        || {
+            let m1 = cache
+                .read_user(&auth, |b| {
+                    parses += 1;
+                    b.map(|v| String::from_utf8(v).unwrap())
+                })
+                .unwrap();
+            let m2 = cache
+                .read_user(&auth, |b| {
+                    parses += 1;
+                    b.map(|v| String::from_utf8(v).unwrap())
+                })
+                .unwrap();
+            assert_fixture(&m1, None);
+            assert!(Arc::ptr_eq(&m1, &m2));
+            assert_eq!(parses, 1, "trusted managed Missing should be cached");
+        },
+    );
+
+    // 2. Creating the owned file invalidates Missing and warms the cache.
+    fs::write(&auth, b"owned-auth").unwrap();
+    crate::storage::with_simulated_euid(
+        0,
+        &[
+            (&alice, 1000, 1000),
+            (&codex_dir, 1000, 1000),
+            (&auth, 1000, 1000),
+        ],
+        || {
+            let v1 = cache
+                .read_user(&auth, |b| {
+                    parses += 1;
+                    b.map(|v| String::from_utf8(v).unwrap())
+                })
+                .unwrap();
+            let v2 = cache
+                .read_user(&auth, |b| {
+                    parses += 1;
+                    b.map(|v| String::from_utf8(v).unwrap())
+                })
+                .unwrap();
+            assert_fixture(&v1, Some("owned-auth"));
+            assert!(Arc::ptr_eq(&v1, &v2));
+            assert_eq!(parses, 2, "owned managed file should hit cache on repeat");
+        },
+    );
+
+    // 3. Changing file owner UID after warmup MUST reject instead of serving stale cache!
+    crate::storage::with_simulated_euid(
+        0,
+        &[
+            (&alice, 1000, 1000),
+            (&codex_dir, 1000, 1000),
+            (&auth, 2000, 2000),
+        ],
+        || {
+            let err = cache
+                .read_user(&auth, |b| {
+                    parses += 1;
+                    b.map(|v| String::from_utf8(v).unwrap())
+                })
+                .unwrap_err();
+            assert_eq!(err.code, code::PERMISSIONS);
+            assert_eq!(parses, 2, "owner mismatch must never invoke parser");
+        },
+    );
+}

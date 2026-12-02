@@ -149,6 +149,24 @@ fn difference(field: &str, wei: Decimal, reference: Decimal) -> PriceDifference 
     }
 }
 
+struct LookupIndex {
+    lower: std::collections::HashMap<String, Vec<String>>,
+}
+impl LookupIndex {
+    fn build(fixed: &Catalog, catalog: &Catalog) -> Self {
+        let mut lower: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::with_capacity(fixed.len() + catalog.len());
+        // Preserve `fixed` before `catalog` so case-insensitive lookup keeps
+        // user fixed-price priority while deduplicating identical exact keys.
+        for key in fixed.keys().chain(catalog.keys()) {
+            let entry = lower.entry(key.to_ascii_lowercase()).or_default();
+            if !entry.iter().any(|existing| existing == key) {
+                entry.push(key.clone());
+            }
+        }
+        Self { lower }
+    }
+}
 #[derive(Clone)]
 struct Inner {
     cache: Cache,
@@ -158,6 +176,16 @@ struct Inner {
     syncing: bool,
     revision: String,
     generation: u64,
+    lookup: Arc<std::sync::OnceLock<LookupIndex>>,
+}
+impl Inner {
+    fn lookup_index(&self) -> &LookupIndex {
+        self.lookup
+            .get_or_init(|| LookupIndex::build(&self.config.fixed, &self.cache.catalog))
+    }
+    fn invalidate_lookup(&mut self) {
+        self.lookup = Arc::new(std::sync::OnceLock::new());
+    }
 }
 #[derive(Clone)]
 pub struct Pricing {
@@ -336,6 +364,7 @@ impl Pricing {
                 syncing: false,
                 generation: 0,
                 revision: storage::revision(saved.as_deref()),
+                lookup: Arc::new(std::sync::OnceLock::new()),
             }))),
             sync: Arc::new(tokio::sync::Mutex::new(())),
             config_wake: Arc::new(tokio::sync::Notify::new()),
@@ -383,6 +412,7 @@ impl Pricing {
         s.revision = storage::digest(&bytes);
         s.config = c;
         s.config_error = None;
+        s.invalidate_lookup();
         drop(guard);
         self.config_wake.notify_waiters();
         Ok(self.view())
@@ -490,6 +520,7 @@ impl Pricing {
         s.config = config;
         s.revision = storage::revision(bytes.as_deref());
         s.config_error = None;
+        s.invalidate_lookup();
         drop(guard);
         Ok(self.view())
     }
@@ -516,27 +547,26 @@ impl Pricing {
             "user_alias"
         };
         if !s.config.fixed.contains_key(&canonical) && !s.cache.catalog.contains_key(&canonical) {
+            let index = s.lookup_index();
             let names = crate::models_dev::names(requested, true);
-            let matches: Vec<_> = s
-                .config
-                .fixed
-                .keys()
-                .chain(s.cache.catalog.keys())
-                .filter(|key| names.contains(&key.to_ascii_lowercase()))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+            let mut matches: BTreeSet<&str> = BTreeSet::new();
+            for candidate in &names {
+                if let Some(keys) = index.lower.get(candidate) {
+                    for key in keys {
+                        matches.insert(key.as_str());
+                    }
+                }
+            }
             if matches.len() == 1 {
-                canonical = matches[0].clone();
+                canonical = (*matches.iter().next().expect("single match")).to_owned();
                 if matched_by == "exact" {
                     matched_by = "normalized";
                 }
             } else if let Some(known) = builtin_pricing::canonical_with(requested, |base| {
-                s.config
-                    .fixed
-                    .keys()
-                    .chain(s.cache.catalog.keys())
-                    .find(|key| key.eq_ignore_ascii_case(base))
+                index
+                    .lower
+                    .get(&base.to_ascii_lowercase())
+                    .and_then(|keys| keys.first())
                     .cloned()
                     .or_else(|| {
                         // The bundled tariffs keep their place ahead of models.dev.
@@ -818,10 +848,7 @@ impl Pricing {
         }
     }
     async fn download(&self, source: &str, hash_url: &str, force: bool) -> Result<()> {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        let client = crate::download::direct_client(10, Some(20), "")
             .map_err(|_| failure("价格连接初始化失败"))?;
         let (oldhash, old_catalog_hash) = {
             let s = self.state.read();
@@ -871,7 +898,12 @@ impl Pricing {
             let bytes = serde_json::to_vec(&cache).map_err(|_| failure("价格缓存保存失败"))?;
             storage::atomic_write_bounded(&self.cache_path, &bytes, None, LIMIT)?;
         }
-        Arc::make_mut(&mut self.state.write()).cache = cache;
+        {
+            let mut guard = self.state.write();
+            let s = Arc::make_mut(&mut guard);
+            s.cache = cache;
+            s.invalidate_lookup();
+        }
         Ok(())
     }
 }

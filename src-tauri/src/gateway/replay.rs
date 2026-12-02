@@ -407,8 +407,16 @@ impl Replay {
                         return Err(io::Error::other("请求超过 1 GiB").into());
                     }
                     if writer.is_none() && memory.len() + chunk.len() > MEMORY_LIMIT {
-                        let f = storage::private_tempfile(dir)?;
-                        let mut file = tokio::fs::File::from_std(f.reopen()?);
+                        let dir_owned = dir.to_path_buf();
+                        let (f, std_file) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+                            let f = storage::private_tempfile(&dir_owned)
+                                .map_err(|e| io::Error::other(e.message))?;
+                            let std_file = f.reopen()?;
+                            Ok((f, std_file))
+                        })
+                        .await
+                        .map_err(|_| io::Error::other("创建临时文件任务中断"))??;
+                        let mut file = tokio::fs::File::from_std(std_file);
                         file.write_all(&memory).await?;
                         memory = BytesMut::new();
                         writer = Some(file);
@@ -630,35 +638,68 @@ impl Replay {
             if decoded.len() as u64 > MAX_BODY {
                 return Err(io::Error::other("request too large").into());
             }
-            let mut value: serde_json::Value = serde_json::from_slice(&decoded)?;
-            let object = value
-                .as_object_mut()
-                .ok_or_else(|| io::Error::other("invalid request"))?;
-            if let Some(model) = model {
-                object.insert("model".into(), model.into());
-            }
-            if let Some((holder, level)) = effort {
-                match object
-                    .get_mut(holder)
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    Some(held) => {
-                        held.insert("effort".into(), level.into());
-                    }
-                    // Absent, or the null a client sends for no reasoning.
-                    None => {
-                        object.insert(holder.into(), serde_json::json!({ "effort": level }));
+            if let Some((base, path)) = vertex {
+                let mut value: serde_json::Value = serde_json::from_slice(&decoded)?;
+                let object = value
+                    .as_object_mut()
+                    .ok_or_else(|| io::Error::other("invalid request"))?;
+                if let Some(model) = model {
+                    object.insert("model".into(), model.into());
+                }
+                if let Some((holder, level)) = effort {
+                    match object
+                        .get_mut(holder)
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        Some(held) => {
+                            held.insert("effort".into(), level.into());
+                        }
+                        // Absent, or the null a client sends for no reasoning.
+                        None => {
+                            object.insert(holder.into(), serde_json::json!({ "effort": level }));
+                        }
                     }
                 }
+                let address = super::vertex::request(&base, &path, object)
+                    .ok_or_else(|| io::Error::other("no vertex address"))?;
+                return Ok((Bytes::from(serde_json::to_vec(&value)?), Some(address)));
             }
-            let address = match vertex {
-                Some((base, path)) => Some(
-                    super::vertex::request(&base, &path, object)
-                        .ok_or_else(|| io::Error::other("no vertex address"))?,
-                ),
-                None => None,
-            };
-            Ok((Bytes::from(serde_json::to_vec(&value)?), address))
+            let raw_map: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+                serde_json::from_slice(&decoded)
+                    .map_err(|_| io::Error::other("invalid request"))?;
+            let mut map: std::collections::BTreeMap<
+                String,
+                std::borrow::Cow<'_, serde_json::value::RawValue>,
+            > = raw_map
+                .into_iter()
+                .map(|(k, v)| (k, std::borrow::Cow::Borrowed(v)))
+                .collect();
+            if let Some(model) = model {
+                map.insert(
+                    "model".into(),
+                    std::borrow::Cow::Owned(serde_json::value::to_raw_value(&model)?),
+                );
+            }
+            if let Some((holder, level)) = effort {
+                let updated = match map
+                    .get(holder)
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+                    .and_then(|val| match val {
+                        serde_json::Value::Object(mut obj) => {
+                            obj.insert("effort".into(), level.clone().into());
+                            Some(serde_json::Value::Object(obj))
+                        }
+                        _ => None,
+                    }) {
+                    Some(val) => val,
+                    None => serde_json::json!({ "effort": level }),
+                };
+                map.insert(
+                    holder.into(),
+                    std::borrow::Cow::Owned(serde_json::value::to_raw_value(&updated)?),
+                );
+            }
+            Ok((Bytes::from(serde_json::to_vec(&map)?), None))
         })
         .await
         .map_err(|_| io::Error::other("request rewriting interrupted"))?
@@ -672,17 +713,18 @@ impl Replay {
         if is_identity {
             if let Payload::Memory(bytes) = &self.payload {
                 if bytes.len() as u64 > MAX_BODY
-                    || !bytes
-                        .windows(needle.len())
-                        .any(|window| window == needle.as_bytes())
+                    || memchr::memmem::find(bytes, needle.as_bytes()).is_none()
                 {
                     return None;
                 }
                 let bytes = bytes.clone();
                 return tokio::task::spawn_blocking(move || {
-                    let mut value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-                    value.as_object_mut()?.remove(member)?;
-                    serde_json::to_vec(&value).ok().map(Bytes::from)
+                    let mut map: std::collections::BTreeMap<
+                        String,
+                        &serde_json::value::RawValue,
+                    > = serde_json::from_slice(&bytes).ok()?;
+                    map.remove(member)?;
+                    serde_json::to_vec(&map).ok().map(Bytes::from)
                 })
                 .await
                 .ok()
@@ -694,15 +736,14 @@ impl Replay {
         tokio::task::spawn_blocking(move || {
             let decoded = decode_prefix(&bytes, &encoding, MAX_BODY as usize + 1).ok()?;
             if decoded.len() as u64 > MAX_BODY
-                || !decoded
-                    .windows(needle.len())
-                    .any(|window| window == needle.as_bytes())
+                || memchr::memmem::find(&decoded, needle.as_bytes()).is_none()
             {
                 return None;
             }
-            let mut value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
-            value.as_object_mut()?.remove(member)?;
-            serde_json::to_vec(&value).ok().map(Bytes::from)
+            let mut map: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+                serde_json::from_slice(&decoded).ok()?;
+            map.remove(member)?;
+            serde_json::to_vec(&map).ok().map(Bytes::from)
         })
         .await
         .ok()

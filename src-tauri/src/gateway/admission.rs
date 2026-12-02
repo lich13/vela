@@ -39,6 +39,11 @@ struct Shared {
     wake: Notify,
     events: broadcast::Sender<()>,
 }
+struct WaitingEntry {
+    ticket: u64,
+    providers: Vec<String>,
+    wake: Arc<Notify>,
+}
 #[derive(Default)]
 struct State {
     running: bool,
@@ -55,7 +60,7 @@ struct State {
     intake: HashMap<String, (bool, bool)>,
     active: HashMap<String, usize>,
     rpm: Ledger,
-    waiting: VecDeque<(u64, Vec<String>)>,
+    waiting: VecDeque<WaitingEntry>,
     capacity_waits: HashMap<u64, Wait>,
     resets: HashMap<String, u64>,
     /// Endless-mode retry timing of each provider.
@@ -66,6 +71,12 @@ struct State {
     fixed_share: Option<f64>,
 }
 impl State {
+    fn head_waiter(&self, provider_id: &str) -> Option<Arc<Notify>> {
+        self.waiting
+            .iter()
+            .find(|entry| entry.providers.iter().any(|p| p == provider_id))
+            .map(|entry| entry.wake.clone())
+    }
     fn mode_eligible(&self, id: &str) -> bool {
         if self.manual {
             self.selected.as_deref() == Some(id)
@@ -257,13 +268,15 @@ impl Drop for RpmReservation {
         if self.sent {
             return;
         }
-        self.scheduler
-            .0
-            .state
-            .lock()
-            .rpm
-            .refund(&self.id, self.token);
-        self.scheduler.signal();
+        let target = {
+            let mut s = self.scheduler.0.state.lock();
+            s.rpm.refund(&self.id, self.token);
+            s.head_waiter(&self.id)
+        };
+        if let Some(wake) = target {
+            wake.notify_one();
+        }
+        let _ = self.scheduler.0.events.send(());
     }
 }
 impl Budget {
@@ -310,6 +323,14 @@ impl Budget {
             intake: None,
         }
     }
+}
+pub(super) struct ViewData {
+    pub active: HashMap<String, usize>,
+    pub waiting: usize,
+    pub rpm: Vec<(usize, u64, bool)>,
+    pub capacity: Vec<CapacityRetry>,
+    pub websocket: Vec<CapacityRetry>,
+    pub transient: Vec<CapacityRetry>,
 }
 impl Scheduler {
     pub fn new(events: broadcast::Sender<()>) -> Self {
@@ -643,7 +664,59 @@ impl Scheduler {
             until.saturating_duration_since(now),
         )
     }
+    pub(super) fn view_data(&self, providers: &[Provider]) -> ViewData {
+        let mut s = self.0.state.lock();
+        let active = s.active.clone();
+        let waiting = s.waiting.len() + s.capacity_waits.len();
+        let rpm = providers
+            .iter()
+            .map(|p| {
+                let used = if p.max_rpm == 0 {
+                    0
+                } else {
+                    s.rpm.used(&p.id)
+                };
+                let gate = s.rpm.gate(&p.id, p.max_rpm);
+                (used, gate.map_or(0, seconds), gate.is_some())
+            })
+            .collect();
+        let now = Instant::now();
+        let collect_retries = |kinds: &[WaitKind]| -> Vec<CapacityRetry> {
+            let mut result: Vec<_> = s
+                .capacity_waits
+                .values()
+                .filter(|wait| kinds.contains(&wait.kind))
+                .map(|wait| CapacityRetry {
+                    provider_id: wait.provider.clone(),
+                    existing_owner: wait.kind == WaitKind::ExistingCapacity,
+                    retry_in: wait
+                        .until
+                        .saturating_duration_since(now)
+                        .as_millis()
+                        .div_ceil(1000) as u64,
+                })
+                .collect();
+            result.sort_by(|a, b| {
+                a.provider_id
+                    .cmp(&b.provider_id)
+                    .then(a.retry_in.cmp(&b.retry_in))
+            });
+            result
+        };
+        let capacity = collect_retries(&[WaitKind::Capacity, WaitKind::ExistingCapacity]);
+        let websocket = collect_retries(&[WaitKind::Websocket]);
+        let transient = collect_retries(&[WaitKind::Transient]);
+        ViewData {
+            active,
+            waiting,
+            rpm,
+            capacity,
+            websocket,
+            transient,
+        }
+    }
     /// Sends counted in the current window and seconds until the next one fits.
+    #[cfg(test)]
     pub fn rpm_status(&self, id: &str, limit: u32) -> (usize, u64, bool) {
         let mut s = self.0.state.lock();
         let used = if limit == 0 { 0 } else { s.rpm.used(id) };
@@ -679,17 +752,15 @@ impl Scheduler {
             .map(|route| Self::gate(&mut s, route, requirement))
             .collect()
     }
-    pub fn capacity_retries(&self) -> Vec<CapacityRetry> {
-        let mut retries = self.retries(WaitKind::Capacity);
-        retries.extend(self.retries(WaitKind::ExistingCapacity));
-        retries
-    }
+    #[cfg(test)]
     pub fn websocket_retries(&self) -> Vec<CapacityRetry> {
         self.retries(WaitKind::Websocket)
     }
+    #[cfg(test)]
     pub fn transient_retries(&self) -> Vec<CapacityRetry> {
         self.retries(WaitKind::Transient)
     }
+    #[cfg(test)]
     fn retries(&self, kind: WaitKind) -> Vec<CapacityRetry> {
         let s = self.0.state.lock();
         let mut result: Vec<_> = s
@@ -946,6 +1017,7 @@ impl Scheduler {
         let mut paused = Duration::ZERO;
         let mut freeze_changes = budget.traffic.as_ref().map(|t| t.subscribe());
         let epoch = self.0.state.lock().epoch;
+        let waiter_wake = Arc::new(Notify::new());
         let mut waiting: Option<Waiting> = None;
         let mut deadline = tokio::time::Instant::now() + budget.remaining;
         let mut cooling;
@@ -960,6 +1032,9 @@ impl Scheduler {
             let notified = self.0.wake.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+            let targeted = waiter_wake.notified();
+            tokio::pin!(targeted);
+            targeted.as_mut().enable();
             if budget.traffic.as_ref().is_some_and(|t| t.paused()) {
                 {
                     let mut s = self.0.state.lock();
@@ -972,10 +1047,11 @@ impl Scheduler {
                         }
                         s.next += 1;
                         let ticket = s.next;
-                        s.waiting.push_back((
+                        s.waiting.push_back(WaitingEntry {
                             ticket,
-                            routes.iter().map(|r| r.provider.id.clone()).collect(),
-                        ));
+                            providers: routes.iter().map(|r| r.provider.id.clone()).collect(),
+                            wake: waiter_wake.clone(),
+                        });
                         waiting = Some(Waiting {
                             scheduler: self.clone(),
                             ticket,
@@ -985,6 +1061,7 @@ impl Scheduler {
                 }
                 tokio::select! {
                     _ = notified => {},
+                    _ = targeted => {},
                     _ = super::freeze::changed(&mut freeze_changes) => {},
                 }
                 continue;
@@ -1110,13 +1187,33 @@ impl Scheduler {
                 let mut retry_in = u64::MAX;
                 rate_retry = None;
                 let ticket = waiting.as_ref().map(|w| w.ticket);
+                let mut released_wakes: Vec<Arc<Notify>> = Vec::new();
                 if let Some(ticket) = ticket {
-                    if let Some(entry) = s.waiting.iter_mut().find(|(id, _)| *id == ticket) {
-                        entry.1 = eligible
-                            .iter()
-                            .filter(|r| r.health_for(requirement).available)
-                            .map(|r| r.provider.id.clone())
-                            .collect();
+                    if let Some(pos) = s.waiting.iter().position(|e| e.ticket == ticket) {
+                        let unchanged = {
+                            let mut avail = eligible
+                                .iter()
+                                .filter(|r| r.health_for(requirement).available)
+                                .map(|r| r.provider.id.as_str());
+                            let current = &s.waiting[pos].providers;
+                            current.iter().all(|id| avail.next() == Some(id.as_str()))
+                                && avail.next().is_none()
+                        };
+                        if !unchanged {
+                            let next_providers: Vec<String> = eligible
+                                .iter()
+                                .filter(|r| r.health_for(requirement).available)
+                                .map(|r| r.provider.id.clone())
+                                .collect();
+                            let prev = std::mem::replace(&mut s.waiting[pos].providers, next_providers);
+                            for dropped in prev {
+                                if !s.waiting[pos].providers.contains(&dropped) {
+                                    if let Some(wake) = s.head_waiter(&dropped) {
+                                        released_wakes.push(wake);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 let mut accepted = None;
@@ -1155,8 +1252,8 @@ impl Scheduler {
                     // A waiter pinned to another provider never blocks this provider.
                     if s.waiting
                         .iter()
-                        .take_while(|(id, _)| Some(*id) != ticket)
-                        .any(|(_, ids)| ids.contains(id))
+                        .take_while(|entry| Some(entry.ticket) != ticket)
+                        .any(|entry| entry.providers.contains(id))
                     {
                         // A FIFO follower also waits for this provider's RPM
                         // budget. It must not time out before the head waiter
@@ -1181,11 +1278,19 @@ impl Scheduler {
                     {
                         // Re-enter connection selection before reserving a
                         // slot or RPM; the next admission rechecks all gates.
+                        drop(s);
+                        for wake in released_wakes {
+                            wake.notify_one();
+                        }
                         break 'admission Err(Rejected::Reconnect);
                     }
                     if let Some(permits) = Permits::acquire_for(route, requirement) {
                         if budget.traffic.as_ref().is_some_and(|t| !t.dispatch()) {
                             drop(permits);
+                            drop(s);
+                            for wake in released_wakes {
+                                wake.notify_one();
+                            }
                             continue 'admission;
                         }
                         let limited = s.rpm_limits.get(id).is_some_and(|limit| *limit > 0);
@@ -1215,14 +1320,26 @@ impl Scheduler {
                 }
                 cooling = (!any_ready).then_some(if retry_in == u64::MAX { 1 } else { retry_in });
                 if let Some(admission) = accepted {
+                    drop(s);
+                    for wake in released_wakes {
+                        wake.notify_one();
+                    }
                     break Ok(admission);
                 }
                 if let Some(retry) = rate_retry {
                     if immediate {
+                        drop(s);
+                        for wake in released_wakes {
+                            wake.notify_one();
+                        }
                         break Err(Rejected::RateLimited(retry));
                     }
                 }
                 if immediate {
+                    drop(s);
+                    for wake in released_wakes {
+                        wake.notify_one();
+                    }
                     break Err(cooling.map_or(Rejected::Timeout, Rejected::Cooling));
                 }
                 if waiting.is_none() {
@@ -1231,25 +1348,31 @@ impl Scheduler {
                     }
                     s.next += 1;
                     let ticket = s.next;
-                    s.waiting.push_back((
+                    s.waiting.push_back(WaitingEntry {
                         ticket,
-                        eligible
+                        providers: eligible
                             .iter()
                             .filter(|r| r.health_for(requirement).available)
                             .map(|r| r.provider.id.clone())
                             .collect(),
-                    ));
+                        wake: waiter_wake.clone(),
+                    });
                     waiting = Some(Waiting {
                         scheduler: self.clone(),
                         ticket,
                     });
                     let _ = self.0.events.send(());
                 }
+                drop(s);
+                for wake in released_wakes {
+                    wake.notify_one();
+                }
             }
             tokio::select! {
                 biased;
                 _ = super::freeze::changed(&mut freeze_changes) => {},
                 _ = notified => {},
+                _ = targeted => {},
                 // RPM waits share the request's waiting budget with every other wait.
                 _ = tokio::time::sleep_until(deadline), if !budget.protected_capacity && !budget.endless => break Err(match (rate_retry, cooling) {
                     (Some(retry), _) => Rejected::RateLimited(retry),
@@ -1331,26 +1454,45 @@ impl Retry {
 }
 impl Drop for Slot {
     fn drop(&mut self) {
-        let mut s = self.scheduler.0.state.lock();
-        if let Some(n) = s.active.get_mut(&self.id) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                s.active.remove(&self.id);
+        let target = {
+            let mut s = self.scheduler.0.state.lock();
+            if let Some(n) = s.active.get_mut(&self.id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    s.active.remove(&self.id);
+                }
             }
+            s.head_waiter(&self.id)
+        };
+        if let Some(wake) = target {
+            wake.notify_one();
         }
-        drop(s);
-        self.scheduler.signal();
+        let _ = self.scheduler.0.events.send(());
     }
 }
 impl Drop for Waiting {
     fn drop(&mut self) {
-        self.scheduler
-            .0
-            .state
-            .lock()
-            .waiting
-            .retain(|(id, _)| *id != self.ticket);
-        self.scheduler.signal();
+        let targets: Vec<Arc<Notify>> = {
+            let mut s = self.scheduler.0.state.lock();
+            let removed = s
+                .waiting
+                .iter()
+                .position(|entry| entry.ticket == self.ticket)
+                .and_then(|idx| s.waiting.remove(idx));
+            if let Some(entry) = removed {
+                entry
+                    .providers
+                    .iter()
+                    .filter_map(|id| s.head_waiter(id))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        for wake in targets {
+            wake.notify_one();
+        }
+        let _ = self.scheduler.0.events.send(());
     }
 }
 impl Drop for CapacityWait {
@@ -1361,7 +1503,7 @@ impl Drop for CapacityWait {
             .lock()
             .capacity_waits
             .remove(&self.ticket);
-        self.scheduler.signal();
+        let _ = self.scheduler.0.events.send(());
     }
 }
 

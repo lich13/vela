@@ -617,28 +617,13 @@ impl Record {
         )
     }
     fn same(&self, other: &Self) -> bool {
-        if self.client_id != other.client_id
-            || self.provider_id != other.provider_id
-            || self.model != other.model
-            || self.reason != other.reason
-            || self.status != other.status
-            || self.action != other.action
-        {
-            return false;
-        }
-        let mut details = self.details.clone();
-        let mut other_details = other.details.clone();
-        details.last_progress_ms = None;
-        other_details.last_progress_ms = None;
-        details.delivery = None;
-        other_details.delivery = None;
-        if let Some(raw) = &mut details.raw_error {
-            raw.id.clear();
-        }
-        if let Some(raw) = &mut other_details.raw_error {
-            raw.id.clear();
-        }
-        details == other_details
+        self.client_id == other.client_id
+            && self.provider_id == other.provider_id
+            && self.model == other.model
+            && self.reason == other.reason
+            && self.status == other.status
+            && self.action == other.action
+            && self.details.same_for_merge(&other.details)
     }
 }
 fn safe_id(s: &str) -> Option<String> {
@@ -878,11 +863,18 @@ fn antigravity_files(home: &Path, cutoff: u64) -> (Vec<SourceFile>, [Vec<SourceF
         }
     }
     let mut logs = [Vec::new(), Vec::new(), Vec::new()];
-    for (logs, root) in logs.iter_mut().zip([
-        home.join("Library/Logs/Antigravity"),
-        home.join(".gemini/antigravity/logs"),
-        home.join(".gemini/antigravity-cli/log"),
-    ]) {
+    let roots = [
+        #[cfg(target_os = "macos")]
+        Some(home.join("Library/Logs/Antigravity")),
+        #[cfg(not(target_os = "macos"))]
+        None,
+        Some(home.join(".gemini/antigravity/logs")),
+        Some(home.join(".gemini/antigravity-cli/log")),
+    ];
+    for (logs, root) in logs.iter_mut().zip(roots) {
+        let Some(root) = root else {
+            continue;
+        };
         if let Ok(entries) = std::fs::read_dir(root) {
             logs.extend(
                 entries
@@ -1043,6 +1035,7 @@ const EXPIRY_BATCH: u64 = 3600;
 struct Journal {
     cleared: Option<Arc<ClearMark>>,
     records: VecDeque<Arc<Record>>,
+    known_ids: HashSet<String>,
     /// Lines in the file that a later line with the same id replaces.
     superseded: usize,
     // Runtime health can refer to a just-merged event. Keep bounded aliases for
@@ -1053,6 +1046,10 @@ struct Journal {
     sync_times: SyncTimes,
 }
 impl Journal {
+    fn push_record(&mut self, record: Arc<Record>) {
+        self.known_ids.insert(record.id.clone());
+        self.records.push_back(record);
+    }
     fn has_older_than(&self, cutoff: u64) -> bool {
         self.records.iter().any(|r| r.last_at < cutoff)
     }
@@ -1074,6 +1071,7 @@ impl Journal {
         self.records.retain(|r| {
             let keep = r.last_at >= cutoff;
             if !keep {
+                self.known_ids.remove(&r.id);
                 if let Some(raw) = &r.details.raw_error {
                     evicted_raw.push(raw.id.clone());
                 }
@@ -1081,9 +1079,8 @@ impl Journal {
             keep
         });
         let pruned = self.records.len() != before;
-        let retained: HashSet<_> = self.records.iter().map(|r| r.id.as_str()).collect();
-        self.aliases
-            .retain(|(_, target)| retained.contains(target.as_str()));
+        let known = &self.known_ids;
+        self.aliases.retain(|(_, target)| known.contains(target));
         (pruned, evicted_raw)
     }
     fn retain_since(&mut self, cutoff: u64) -> bool {
@@ -1135,6 +1132,7 @@ enum Job {
         oneshot::Sender<Result<()>>,
     ),
     Prune,
+    IdlePrune,
     #[cfg(any(feature = "desktop", test))]
     NotificationAccepted(String),
 }
@@ -1392,7 +1390,7 @@ fn load(path: &Path) -> Journal {
                             }
                             Entry::Vacant(row) => {
                                 row.insert(j.records.len());
-                                j.records.push_back(Arc::new(r));
+                                j.push_record(Arc::new(r));
                             }
                         }
                     }
@@ -1544,26 +1542,32 @@ impl Service {
                     Some(job) => job,
                     None => match receiver.recv_timeout(std::time::Duration::from_secs(3600)) {
                         Ok(v) => v,
-                        Err(mpsc::RecvTimeoutError::Timeout) => Job::Prune,
+                        Err(mpsc::RecvTimeoutError::Timeout) => Job::IdlePrune,
                         Err(_) => break,
                     },
                 };
-                if matches!(&job, Job::Prune) {
+                if matches!(&job, Job::Prune | Job::IdlePrune) {
+                    let idle = matches!(&job, Job::IdlePrune);
                     let mut current = j.lock();
                     if !current.needs_write(&path) {
-                        if raw_dirty || current.error.is_some() {
+                        let had_error = current.error.is_some();
+                        let mut changed = false;
+                        if raw_dirty || had_error {
                             if raw_writer.retain(&current.retained_raw_ids()).is_err() {
                                 current.error = Some("日志原文清理失败，请重试".into());
+                                changed = true;
                             } else {
                                 raw_dirty = false;
                             }
                         }
                         raw_writer.close();
-                        let _ = events_copy.send(Change {
-                            record: None,
-                            error: current.error.clone(),
-                            notify: false,
-                        });
+                        if !idle || changed || current.error.is_some() {
+                            let _ = events_copy.send(Change {
+                                record: None,
+                                error: current.error.clone(),
+                                notify: false,
+                            });
+                        }
                         continue;
                     }
                 }
@@ -1618,6 +1622,7 @@ impl Service {
                             cursors.clear();
                             current.sync_times.clear();
                             current.records.clear();
+                            current.known_ids.clear();
                             current.aliases.clear();
                             current.dirty = false;
                             current.superseded = 0;
@@ -1637,8 +1642,8 @@ impl Service {
                     let _ = tx.send(result);
                     continue;
                 }
-                let cleanup = matches!(&job, Job::Prune);
-                let prune_only = matches!(&job, Job::Prune);
+                let cleanup = matches!(&job, Job::Prune | Job::IdlePrune);
+                let prune_only = matches!(&job, Job::Prune | Job::IdlePrune);
                 let append = matches!(&job, Job::Append(_));
                 let mut jobs = vec![job];
                 if append {
@@ -1714,13 +1719,23 @@ impl Service {
                                     &journal.aliases,
                                     journal.records.iter().map(Arc::as_ref),
                                 );
-                                if let Some(old_arc) =
-                                    journal.records.iter_mut().rev().find(|old| {
-                                        old.same(&r)
-                                            && r.last_at.saturating_sub(old.first_at)
-                                                < r.merge_seconds()
-                                    })
-                                {
+                                let merge_window = r.merge_seconds();
+                                let mut matched = None;
+                                for old in journal.records.iter_mut().rev() {
+                                    if old.same(&r)
+                                        && r.last_at.saturating_sub(old.first_at) < merge_window
+                                    {
+                                        matched = Some(old);
+                                        break;
+                                    }
+                                    if old.client_id.is_none_or(|c| c.active().is_some())
+                                        && r.last_at.saturating_sub(old.last_at) >= merge_window
+                                        && r.last_at.saturating_sub(old.first_at) >= merge_window
+                                    {
+                                        break;
+                                    }
+                                }
+                                if let Some(old_arc) = matched {
                                     superseded += 1;
                                     let old = Arc::make_mut(old_arc);
                                     old.last_at = r.last_at;
@@ -1741,7 +1756,7 @@ impl Service {
                                     Ok(snapshot)
                                 } else if raw.is_none() {
                                     let snapshot = r.clone();
-                                    journal.records.push_back(Arc::new(r));
+                                    journal.push_record(Arc::new(r));
                                     Ok(snapshot)
                                 } else {
                                     Err(r)
@@ -1775,7 +1790,7 @@ impl Service {
                                             Some("错误原文保存失败，请检查文件权限与空间".into());
                                     }
                                     changed = Some(r.clone());
-                                    journal.records.push_back(Arc::new(r));
+                                    journal.push_record(Arc::new(r));
                                 }
                             }
                         }
@@ -1789,7 +1804,7 @@ impl Service {
                                 superseded += 1;
                             }
                         }
-                        Job::Clear(..) | Job::Prune => (),
+                        Job::Clear(..) | Job::Prune | Job::IdlePrune => (),
                     }
                     changes.push((changed, notify));
                 }
@@ -2144,14 +2159,12 @@ impl Service {
             return;
         }
         let mut guard = self.journal.lock();
-        let mut known: HashSet<String> = guard.records.iter().map(|r| r.id.clone()).collect();
         let before = guard.records.len();
-        guard.records.extend(
-            discovered
-                .into_iter()
-                .filter(|r| known.insert(r.id.clone()))
-                .map(Arc::new),
-        );
+        for record in discovered {
+            if guard.known_ids.insert(record.id.clone()) {
+                guard.records.push_back(Arc::new(record));
+            }
+        }
         if guard.records.len() != before {
             guard.dirty = true;
             let _ = self.sender.try_send(Job::Prune);

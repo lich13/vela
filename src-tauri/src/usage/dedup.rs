@@ -266,10 +266,28 @@ pub(super) fn reconcile_with(
 fn save_projection(c: &Connection, r: &Record) -> Result<()> {
     storage_v12::update(c, r)
 }
+fn attempt_supplement_eq(a: Option<&Attempt>, b: Option<&Attempt>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            a.tokens == b.tokens
+                && a.usage_sources == b.usage_sources
+                && a.usage_status == b.usage_status
+                && a.response_model == b.response_model
+                && a.pricing_model == b.pricing_model
+                && a.availability == b.availability
+                && a.price == b.price
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
 pub(super) fn supplement(c: &Connection, id: &str) -> Result<()> {
     let mut current = storage_v12::record(c, id)?.ok_or_else(|| failure("用量关联记录缺失"))?;
-    let before = serde_json::to_value(&current).map_err(|_| failure("用量元数据无效"))?;
-    let previous_price = current.final_attempt().and_then(|a| a.price.clone());
+    let prev_merged_sources = current.merged_sources.clone();
+    let prev_deduplication = current.deduplication.clone();
+    let prev_has_gateway_reported = current.gateway_reported.is_some();
+    let prev_final_attempt = current.final_attempt().cloned();
+    let previous_price = prev_final_attempt.as_ref().and_then(|a| a.price.clone());
     current.gateway_only();
     let peers = storage_v12::peers(c, id)?;
     current.merged_sources = peers.iter().map(|r| r.source.clone()).collect();
@@ -388,7 +406,11 @@ pub(super) fn supplement(c: &Connection, id: &str) -> Result<()> {
             current.gateway_reported = Some(original);
         }
     }
-    if serde_json::to_value(&current).map_err(|_| failure("用量元数据无效"))? != before {
+    let changed = current.merged_sources != prev_merged_sources
+        || current.deduplication != prev_deduplication
+        || current.gateway_reported.is_some() != prev_has_gateway_reported
+        || !attempt_supplement_eq(current.final_attempt(), prev_final_attempt.as_ref());
+    if changed {
         save_projection(c, &current)?;
     }
     Ok(())

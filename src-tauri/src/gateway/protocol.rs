@@ -162,15 +162,42 @@ impl Observation {
         self.responses_seen |= event.starts_with("response.")
             || outer.get("response_id").is_some()
             || outer.get("response").is_some_and(Value::is_object);
-        self.compaction_incompatible |= super::compaction::incompatible(outer);
-        if let Some(fingerprint) = super::compaction::output(outer, projected) {
-            self.compaction_fingerprint = Some(fingerprint);
+        let benign_delta = self.http_status.is_none_or(|s| s < 400)
+            && matches!(
+                event,
+                "response.output_text.delta"
+                    | "response.reasoning_summary_text.delta"
+                    | "response.function_call_arguments.delta"
+                    | "response.audio.delta"
+                    | "response.refusal.delta"
+                    | "content_block_delta"
+                    | "ping"
+                    | "heartbeat"
+                    | "keepalive"
+            )
+            && status.is_empty()
+            && outer.get("error").is_none()
+            && outer.get("code").is_none()
+            && outer.get("message").is_none()
+            && outer.get("output").is_none()
+            && outer.get("item").is_none()
+            && outer.get("response").is_none()
+            && outer.get("data").is_none()
+            && outer.get("result").is_none()
+            && outer.get("success").is_none();
+        if !benign_delta {
+            self.compaction_incompatible |= super::compaction::incompatible(outer);
+            if let Some(fingerprint) = super::compaction::output(outer, projected) {
+                self.compaction_fingerprint = Some(fingerprint);
+            }
         }
         self.meter.observe(outer, 0);
         if self.meter.model.is_some() {
             self.model = self.meter.model.clone();
         }
-        let (details, retry) = if let Some(status) = self.http_status.filter(|s| *s >= 400) {
+        let (details, retry) = if benign_delta {
+            (crate::events::Details::default(), None)
+        } else if let Some(status) = self.http_status.filter(|s| *s >= 400) {
             super::failure_policy::http_value_with_rules(
                 status,
                 &self.limit_headers,
@@ -433,7 +460,6 @@ impl Sink {
         }
     }
     fn data(&mut self, bytes: &[u8]) {
-        self.raw.feed(bytes);
         self.data_prefix.extend(
             bytes
                 .iter()
@@ -441,6 +467,10 @@ impl Sink {
         );
         self.data_len = self.data_len.saturating_add(bytes.len());
         self.json.feed(bytes);
+    }
+    fn sse_data_bytes(&mut self) -> Option<Vec<u8>> {
+        let wire = self.raw_wire.bytes().ok()?;
+        Some(extract_sse_data(&wire))
     }
     fn event(&mut self) {
         if self.data_len == 0 {
@@ -454,21 +484,21 @@ impl Sink {
             self.observation.done();
         } else {
             let projected = self.json.take_value().or_else(|| {
+                let data = self.sse_data_bytes()?;
+                let text = std::str::from_utf8(&data).ok()?;
                 let event_name = self.event.as_str();
-                self.raw
-                    .text()
-                    .ok()
-                    .filter(|text| {
-                        matches!(event_name, "error" | "response.failed")
-                            || super::failure_policy::bare_capacity(text)
-                    })
-                    .map(|text| serde_json::json!({"type":"error", "message":text.as_ref()}))
+                (matches!(event_name, "error" | "response.failed")
+                    || super::failure_policy::bare_capacity(text))
+                .then(|| serde_json::json!({"type":"error", "message":text}))
             });
             if let Some(mut v) = projected {
                 if matches!(self.event.as_str(), "error" | "response.failed")
                     || super::failure_policy::has_error(&v)
                 {
-                    if let Some(full) = self.raw.value() {
+                    if let Some(full) = self
+                        .sse_data_bytes()
+                        .and_then(|data| serde_json::from_slice(&data).ok())
+                    {
                         v = full;
                     }
                 }
@@ -504,7 +534,6 @@ impl Sink {
                         );
             }
         }
-        self.raw.reset();
         if !faulted {
             self.raw_wire.reset();
         }
@@ -653,9 +682,7 @@ impl Write for Sink {
                     let skip = self.skip_space && b == b' ';
                     self.skip_space = false;
                     if !skip {
-                        let end = bytes[offset..]
-                            .iter()
-                            .position(|b| matches!(b, b'\r' | b'\n'))
+                        let end = memchr::memchr2(b'\r', b'\n', &bytes[offset..])
                             .map_or(bytes.len(), |n| offset + n);
                         self.data(&bytes[offset..end]);
                         offset = end;
@@ -673,6 +700,89 @@ impl Write for Sink {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+fn extract_sse_data(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut field = Vec::new();
+    let mut line_kind = 0u8;
+    let mut skip_space = false;
+    let mut after_cr = false;
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let b = bytes[offset];
+        if after_cr {
+            after_cr = false;
+            if b == b'\n' {
+                offset += 1;
+                if line_kind == 1 {
+                    out.push(b'\n');
+                }
+                field.clear();
+                line_kind = 0;
+                skip_space = false;
+                continue;
+            }
+            if line_kind == 1 {
+                out.push(b'\n');
+            }
+            field.clear();
+            line_kind = 0;
+            skip_space = false;
+        }
+        if b == b'\r' {
+            after_cr = true;
+            offset += 1;
+            continue;
+        }
+        if b == b'\n' {
+            offset += 1;
+            if line_kind == 1 {
+                out.push(b'\n');
+            }
+            field.clear();
+            line_kind = 0;
+            skip_space = false;
+            continue;
+        }
+        match line_kind {
+            0 => {
+                if b == b':' {
+                    line_kind = match field.as_slice() {
+                        b"data" => 1,
+                        b"event" => 2,
+                        _ => 3,
+                    };
+                    field.clear();
+                    skip_space = true;
+                } else if b == b'{' && field.is_empty() {
+                    line_kind = 1;
+                    skip_space = false;
+                    continue;
+                } else if field.len() < 32 {
+                    field.push(b);
+                } else {
+                    line_kind = 3;
+                }
+            }
+            1 => {
+                let skip = skip_space && b == b' ';
+                skip_space = false;
+                if !skip {
+                    let end = memchr::memchr2(b'\r', b'\n', &bytes[offset..])
+                        .map_or(bytes.len(), |n| offset + n);
+                    out.extend_from_slice(&bytes[offset..end]);
+                    offset = end;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        offset += 1;
+    }
+    if after_cr || line_kind == 1 {
+        out.push(b'\n');
+    }
+    out
 }
 pub struct Observer {
     decoder: super::response_decoder::Decoder<Sink>,
@@ -1455,8 +1565,11 @@ impl Protocol {
         expected.starts_with(&text) || super::failure_policy::bare_capacity(&text)
     }
     pub fn value_raw(&mut self, value: &Value, bytes: &[u8]) {
+        self.value_projected_raw(value, false, bytes);
+    }
+    pub fn value_projected_raw(&mut self, value: &Value, projected: bool, bytes: &[u8]) {
         let sequence = self.observation.fault_sequence;
-        self.observation.value_projected(value, false);
+        self.observation.value_projected(value, projected);
         if self.observation.fault_sequence != sequence {
             self.observation.error.raw = Some(std::sync::Arc::new(crate::event_raw::Raw::bytes(
                 bytes,

@@ -501,7 +501,10 @@ pub(super) async fn codex_file(
 ) -> Option<Vec<u8>> {
     let models = gateway.model_union(None).ok().filter(|m| !m.is_empty())?;
     // Ask as Codex would: providers answer a catalog request by client.
-    let agent = gateway.request_state().store.successful_user_agent.clone();
+    let agent = gateway
+        .request_state()
+        .effective_user_agent()
+        .map(ToOwned::to_owned);
     let agent = agent.and_then(|raw| header::HeaderValue::from_bytes(&raw).ok());
     let version = agent
         .as_ref()

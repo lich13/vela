@@ -252,7 +252,7 @@ fn pack(v: &Value) -> Result<Vec<u8>> {
         return Err(failure("用量元数据超过安全上限"));
     }
     let mut encoder =
-        zstd::stream::write::Encoder::with_dictionary(Vec::new(), 6, diagnostic_dictionary())
+        zstd::stream::write::Encoder::with_prepared_dictionary(Vec::new(), diagnostic_cdict())
             .map_err(|_| failure("用量压缩失败"))?;
     encoder
         .include_checksum(true)
@@ -273,7 +273,7 @@ fn unpack(bytes: &[u8]) -> Result<Value> {
         return Err(failure("用量诊断编码无效，原数据已保留"));
     }
     let decoder =
-        zstd::stream::read::Decoder::with_dictionary(&bytes[1..], diagnostic_dictionary())
+        zstd::stream::read::Decoder::with_prepared_dictionary(&bytes[1..], diagnostic_ddict())
             .map_err(|_| failure("用量诊断损坏，原数据已保留"))?;
     let mut plain = Vec::new();
     decoder
@@ -292,6 +292,16 @@ fn diagnostic_dictionary() -> &'static [u8] {
             .expect("immutable diagnostic dictionary");
         wire::encode(&source)
     })
+}
+fn diagnostic_cdict() -> &'static zstd::dict::EncoderDictionary<'static> {
+    static CDICT: std::sync::OnceLock<zstd::dict::EncoderDictionary<'static>> =
+        std::sync::OnceLock::new();
+    CDICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(diagnostic_dictionary(), 6))
+}
+fn diagnostic_ddict() -> &'static zstd::dict::DecoderDictionary<'static> {
+    static DDICT: std::sync::OnceLock<zstd::dict::DecoderDictionary<'static>> =
+        std::sync::OnceLock::new();
+    DDICT.get_or_init(|| zstd::dict::DecoderDictionary::copy(diagnostic_dictionary()))
 }
 fn relative_times(value: &mut Value, anchor: i64, restore: bool) -> Result<()> {
     match value {
@@ -829,6 +839,8 @@ fn create_tables(c: &Connection) -> Result<()> {
       CREATE INDEX v12_signature ON v12_rows(signature,source) WHERE signature IS NOT NULL;
       CREATE INDEX v12_duplicate ON v12_rows(duplicate) WHERE duplicate IS NOT NULL;
       CREATE INDEX v12_archived_duplicate ON v12_rows(archived_duplicate,time) WHERE archived_duplicate IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS v12_effective_time ON v12_rows(effective,time);
+      CREATE INDEX IF NOT EXISTS v12_client_effective_time ON v12_rows(client,effective,time);
       CREATE INDEX IF NOT EXISTS v12_source_non_effective ON v12_rows(source,effective) WHERE effective IN (0,2);"))?;
     db(c.execute_batch("CREATE TABLE v12_measures(id INTEGER PRIMARY KEY,hint INTEGER NOT NULL,
       inclusive_input INTEGER,input INTEGER,output INTEGER,cache_read INTEGER,cache_write INTEGER,cache_write_5m INTEGER,cache_write_1h INTEGER,image_input INTEGER,image_output INTEGER,audio_input INTEGER,audio_output INTEGER,
@@ -943,7 +955,9 @@ fn has_entry_column(c: &Connection, table: &str) -> Result<bool> {
 /// both, at the same version: what it holds reads the same with and without.
 pub(super) fn ensure_indexes(c: &Connection) -> Result<()> {
     db(c.execute_batch(
-        "CREATE INDEX IF NOT EXISTS v12_source_non_effective ON v12_rows(source,effective) WHERE effective IN (0,2);",
+        "CREATE INDEX IF NOT EXISTS v12_effective_time ON v12_rows(effective,time);
+         CREATE INDEX IF NOT EXISTS v12_client_effective_time ON v12_rows(client,effective,time);
+         CREATE INDEX IF NOT EXISTS v12_source_non_effective ON v12_rows(source,effective) WHERE effective IN (0,2);",
     ))
 }
 
@@ -1277,13 +1291,14 @@ fn sparse_original(c: &Connection, table: &str, owner: i64, ordinal: i64) -> Res
     }
     Ok(())
 }
-fn load_attempt(c: &Connection, table: &str, owner: i64, ordinal: i64, r: &Value) -> Result<Value> {
-    let mut stmt = db(c.prepare_cached(&format!(
-        "SELECT * FROM {table} WHERE owner=?1 AND ordinal=?2"
-    )))?;
-    let mut rows = db(stmt.query(params![owner, ordinal]))?;
-    let row = db(rows.next())?.ok_or_else(|| failure("用量尝试缺失"))?;
-    let mut value = dictionary(c, db(row.get(2))?)?;
+fn load_attempt_row(
+    c: &Connection,
+    row: &rusqlite::Row<'_>,
+    r: &Value,
+    dict: &mut std::collections::HashMap<i64, Value>,
+) -> Result<Value> {
+    let shape_id: i64 = db(row.get(2))?;
+    let mut value = dictionary_cached(c, shape_id, dict)?;
     let obj = value
         .as_object_mut()
         .ok_or_else(|| failure("用量尝试无效"))?;
@@ -1357,11 +1372,40 @@ fn load_attempt(c: &Connection, table: &str, owner: i64, ordinal: i64, r: &Value
     obj.insert("repeatCount".into(), json!(db(row.get::<_, u64>(19))?));
     Ok(value)
 }
-pub(super) fn load(c: &Connection, owner: i64) -> Result<Value> {
-    let mut stmt = db(c.prepare_cached("SELECT * FROM v12_records WHERE rid=?1"))?;
-    let mut rows = db(stmt.query([owner]))?;
-    let row = db(rows.next())?.ok_or_else(|| failure("用量记录不存在"))?;
-    let mut r = dictionary(c, db(row.get(15))?)?;
+fn dictionary_cached(
+    c: &Connection,
+    id: i64,
+    cache: &mut std::collections::HashMap<i64, Value>,
+) -> Result<Value> {
+    if let Some(value) = cache.get(&id) {
+        return Ok(value.clone());
+    }
+    let value = dictionary(c, id)?;
+    cache.insert(id, value.clone());
+    Ok(value)
+}
+fn load_attempt(
+    c: &Connection,
+    table: &str,
+    owner: i64,
+    ordinal: i64,
+    r: &Value,
+    dict: &mut std::collections::HashMap<i64, Value>,
+) -> Result<Value> {
+    let mut stmt = db(c.prepare_cached(&format!(
+        "SELECT * FROM {table} WHERE owner=?1 AND ordinal=?2"
+    )))?;
+    let mut rows = db(stmt.query(params![owner, ordinal]))?;
+    let row = db(rows.next())?.ok_or_else(|| failure("用量尝试缺失"))?;
+    load_attempt_row(c, row, r, dict)
+}
+fn build_record_shell(
+    c: &Connection,
+    row: &rusqlite::Row<'_>,
+    dup_target: Option<&[u8]>,
+    dict: &mut std::collections::HashMap<i64, Value>,
+) -> Result<(Value, String, i64, bool)> {
+    let mut r = dictionary_cached(c, db(row.get(15))?, dict)?;
     let obj = r.as_object_mut().ok_or_else(|| failure("用量记录无效"))?;
     let time: i64 = db(row.get(4))?;
     let absolute = |delta: i64| {
@@ -1398,32 +1442,36 @@ pub(super) fn load(c: &Connection, owner: i64) -> Result<Value> {
     if let Some(entry) = identifier(db(row.get(22))?)? {
         obj.insert("entryKey".into(), json!(entry));
     }
-    let target: Option<Vec<u8>> = db(c
-        .query_row(
-            "SELECT coalesce(d.key,usage_key(r.archived_duplicate)) FROM v12_records r LEFT JOIN v12_rows d ON d.rid=r.duplicate WHERE r.rid=?1",
-            [owner],
-            |r| r.get(0),
-        )
-        )?;
     obj.insert(
         "duplicateOf".into(),
-        json!(target
-            .as_deref()
+        json!(dup_target
             .map(|v| text(v).ok_or_else(|| failure("用量关联标识损坏")))
             .transpose()?),
     );
     let last: i64 = db(row.get(14))?;
+    let original: bool = db(row.get(18))?;
+    Ok((r, source, last, original))
+}
+pub(super) fn load(c: &Connection, owner: i64) -> Result<Value> {
+    let mut dict = std::collections::HashMap::new();
+    let mut stmt = db(c.prepare_cached(
+        "SELECT r.*, coalesce(d.key,usage_key(r.archived_duplicate)) FROM v12_records r LEFT JOIN v12_rows d ON d.rid=r.duplicate WHERE r.rid=?1",
+    ))?;
+    let mut rows = db(stmt.query([owner]))?;
+    let row = db(rows.next())?.ok_or_else(|| failure("用量记录不存在"))?;
+    let target: Option<Vec<u8>> = db(row.get(23))?;
+    let (mut r, source, last, original) =
+        build_record_shell(c, row, target.as_deref(), &mut dict)?;
     let table = if matches!(source.as_str(), "proxy" | "grok") {
         "v12_attempts"
     } else {
         "v12_sessions"
     };
     let attempts = (0..=last)
-        .map(|i| load_attempt(c, table, owner, i, &r))
+        .map(|i| load_attempt(c, table, owner, i, &r, &mut dict))
         .collect::<Result<Vec<_>>>()?;
-    let original: bool = db(row.get(18))?;
     if original {
-        r["gatewayReported"] = load_attempt(c, "v12_raw_attempts", owner, last, &r)?;
+        r["gatewayReported"] = load_attempt(c, "v12_raw_attempts", owner, last, &r, &mut dict)?;
     }
     r["attempts"] = json!(attempts);
     r.as_object_mut().unwrap().remove("responseId");
@@ -1431,6 +1479,119 @@ pub(super) fn load(c: &Connection, owner: i64) -> Result<Value> {
 }
 pub(super) fn load_record(c: &Connection, owner: i64) -> Result<Record> {
     serde_json::from_value(load(c, owner)?).map_err(json_error)
+}
+/// Batch-loads a page of records (e.g. `logs()`) in ~4 SQLite queries total
+/// while sharing decoded dictionary shapes across the page.
+pub(super) fn load_records_batch(c: &Connection, rids: &[i64]) -> Result<Vec<Record>> {
+    if rids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids_json = serde_json::to_string(rids).map_err(json_error)?;
+    let mut dict = std::collections::HashMap::new();
+    let mut shells: std::collections::HashMap<i64, (Value, String, i64, bool)> =
+        std::collections::HashMap::with_capacity(rids.len());
+    {
+        let mut stmt = db(c.prepare_cached(
+            "SELECT r.*, coalesce(d.key,usage_key(r.archived_duplicate))
+             FROM v12_records r
+             LEFT JOIN v12_rows d ON d.rid=r.duplicate
+             WHERE r.rid IN (SELECT value FROM json_each(?1))",
+        ))?;
+        let mut rows = db(stmt.query([&ids_json]))?;
+        while let Some(row) = db(rows.next())? {
+            let rid: i64 = db(row.get(0))?;
+            let target: Option<Vec<u8>> = db(row.get(23))?;
+            let shell = build_record_shell(c, row, target.as_deref(), &mut dict)?;
+            shells.insert(rid, shell);
+        }
+    }
+    let mut attempts_by_owner: std::collections::HashMap<i64, Vec<(i64, Value)>> =
+        std::collections::HashMap::with_capacity(rids.len());
+    let mut proxy_ids = Vec::new();
+    let mut session_ids = Vec::new();
+    let mut original_ids = Vec::new();
+    for &rid in rids {
+        let Some((_, source, _, original)) = shells.get(&rid) else {
+            return Err(failure("用量记录不存在"));
+        };
+        if matches!(source.as_str(), "proxy" | "grok") {
+            proxy_ids.push(rid);
+        } else {
+            session_ids.push(rid);
+        }
+        if *original {
+            original_ids.push(rid);
+        }
+    }
+    for (table, group) in [("v12_attempts", &proxy_ids), ("v12_sessions", &session_ids)] {
+        if group.is_empty() {
+            continue;
+        }
+        let group_json = serde_json::to_string(group).map_err(json_error)?;
+        let mut stmt = db(c.prepare_cached(&format!(
+            "SELECT * FROM {table} WHERE owner IN (SELECT value FROM json_each(?1)) ORDER BY owner, ordinal"
+        )))?;
+        let mut rows = db(stmt.query([&group_json]))?;
+        while let Some(row) = db(rows.next())? {
+            let owner: i64 = db(row.get(0))?;
+            let ordinal: i64 = db(row.get(1))?;
+            let Some((shell, _, _, _)) = shells.get(&owner) else {
+                continue;
+            };
+            let attempt = load_attempt_row(c, row, shell, &mut dict)?;
+            attempts_by_owner
+                .entry(owner)
+                .or_default()
+                .push((ordinal, attempt));
+        }
+    }
+    let mut reported_by_owner: std::collections::HashMap<i64, Value> =
+        std::collections::HashMap::with_capacity(original_ids.len());
+    if !original_ids.is_empty() {
+        let orig_json = serde_json::to_string(&original_ids).map_err(json_error)?;
+        let mut stmt = db(c.prepare_cached(
+            "SELECT * FROM v12_raw_attempts WHERE owner IN (SELECT value FROM json_each(?1))",
+        ))?;
+        let mut rows = db(stmt.query([&orig_json]))?;
+        while let Some(row) = db(rows.next())? {
+            let owner: i64 = db(row.get(0))?;
+            let ordinal: i64 = db(row.get(1))?;
+            let Some((shell, _, last, _)) = shells.get(&owner) else {
+                continue;
+            };
+            if ordinal == *last {
+                reported_by_owner.insert(owner, load_attempt_row(c, row, shell, &mut dict)?);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(rids.len());
+    for &rid in rids {
+        let (mut r, _, last, original) = shells
+            .remove(&rid)
+            .ok_or_else(|| failure("用量记录不存在"))?;
+        let mut attempts_raw = attempts_by_owner.remove(&rid).unwrap_or_default();
+        attempts_raw.sort_by_key(|(ord, _)| *ord);
+        let expected_len = usize::try_from(last + 1).map_err(|_| failure("用量尝试缺失"))?;
+        if attempts_raw.len() != expected_len
+            || attempts_raw
+                .iter()
+                .enumerate()
+                .any(|(i, (ord, _))| *ord != i as i64)
+        {
+            return Err(failure("用量尝试缺失"));
+        }
+        let attempts: Vec<Value> = attempts_raw.into_iter().map(|(_, v)| v).collect();
+        if original {
+            let reported = reported_by_owner
+                .remove(&rid)
+                .ok_or_else(|| failure("用量尝试缺失"))?;
+            r["gatewayReported"] = reported;
+        }
+        r["attempts"] = json!(attempts);
+        r.as_object_mut().unwrap().remove("responseId");
+        out.push(serde_json::from_value(r).map_err(json_error)?);
+    }
+    Ok(out)
 }
 pub(super) fn owner(c: &Connection, id: &str) -> Result<Option<i64>> {
     db(c.query_row(

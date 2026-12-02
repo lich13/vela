@@ -97,13 +97,12 @@ pub(super) async fn quota(login: &QuotaLogin) -> Answer<Periods> {
 impl Cloud {
     fn new(hosts: Vec<String>) -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(CONNECT_LIMIT)
-                .timeout(REQUEST_LIMIT)
-                .build()
-                .expect("Antigravity 额度连接初始化失败"),
+            client: crate::download::direct_client(
+                CONNECT_LIMIT.as_secs(),
+                Some(REQUEST_LIMIT.as_secs()),
+                "",
+            )
+            .expect("Antigravity 额度连接初始化失败"),
             hosts,
             kept: Mutex::default(),
         }

@@ -25,7 +25,7 @@ pub fn observed_tcp(
     activity: Arc<Activity>,
 ) -> (Tcp, impl std::future::Future<Output = std::io::Error>) {
     const MIN_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
-    const MAX_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+    const MAX_DELAY: std::time::Duration = std::time::Duration::from_millis(2_500);
     let (read, write) = socket.into_split();
     let read = Arc::new(read);
     let drained = Arc::new(tokio::sync::Notify::new());
@@ -158,9 +158,21 @@ impl ReadProgress {
         }
     }
 }
+fn monotonic_origin() -> Instant {
+    static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *ORIGIN.get_or_init(Instant::now)
+}
+fn now_offset_ns() -> u64 {
+    Instant::now()
+        .saturating_duration_since(monotonic_origin())
+        .as_nanos()
+        .min(u64::MAX as u128) as u64
+}
 pub struct Activity {
     read: Mutex<ReadProgress>,
-    write: Mutex<Instant>,
+    write_ns: std::sync::atomic::AtomicU64,
+    read_bytes: std::sync::atomic::AtomicU64,
+    socket_written_bytes: std::sync::atomic::AtomicU64,
     websocket: std::sync::atomic::AtomicBool,
     io_error: std::sync::atomic::AtomicU8,
     evidence: Mutex<crate::usage::model::ConnectionEvidence>,
@@ -172,7 +184,9 @@ impl Default for Activity {
     fn default() -> Self {
         Self {
             read: Mutex::new(ReadProgress::default()),
-            write: Mutex::new(Instant::now()),
+            write_ns: std::sync::atomic::AtomicU64::new(now_offset_ns()),
+            read_bytes: Default::default(),
+            socket_written_bytes: Default::default(),
             websocket: Default::default(),
             io_error: Default::default(),
             evidence: Mutex::new(crate::usage::model::ConnectionEvidence {
@@ -226,6 +240,10 @@ impl Activity {
     pub fn snapshot(&self, request_sequence: u64) -> crate::usage::model::ConnectionEvidence {
         let mut snapshot = self.evidence.lock().clone();
         snapshot.request_sequence = request_sequence;
+        snapshot.read_bytes = self.read_bytes.load(std::sync::atomic::Ordering::Relaxed);
+        snapshot.socket_written_bytes = self
+            .socket_written_bytes
+            .load(std::sync::atomic::Ordering::Relaxed);
         snapshot
     }
     pub fn event(&self, kind: &str) {
@@ -277,7 +295,10 @@ impl Activity {
         self.read.lock().at
     }
     pub fn write_at(&self) -> Instant {
-        *self.write.lock()
+        monotonic_origin()
+            + std::time::Duration::from_nanos(
+                self.write_ns.load(std::sync::atomic::Ordering::Relaxed),
+            )
     }
 }
 pub struct Tracked<S> {
@@ -302,8 +323,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for Tracked<S> {
         }
         if matches!(result, Poll::Ready(Ok(()))) {
             let size = buf.filled().len() - before;
-            self.activity.evidence.lock().read_bytes += size as u64;
-            if size == 0 && buf.remaining() > 0 {
+            if size > 0 {
+                self.activity
+                    .read_bytes
+                    .fetch_add(size as u64, std::sync::atomic::Ordering::Relaxed);
+            } else if buf.remaining() > 0 {
                 self.activity.read_eof();
             }
         }
@@ -330,8 +354,12 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Tracked<S> {
         }
         if let Poll::Ready(Ok(n)) = &result {
             if *n > 0 {
-                *self.activity.write.lock() = Instant::now();
-                self.activity.evidence.lock().socket_written_bytes += *n as u64;
+                self.activity
+                    .write_ns
+                    .store(now_offset_ns(), std::sync::atomic::Ordering::Relaxed);
+                self.activity
+                    .socket_written_bytes
+                    .fetch_add(*n as u64, std::sync::atomic::Ordering::Relaxed);
             }
         }
         result
@@ -359,15 +387,21 @@ pub async fn writing<F: std::future::Future>(
     seconds: u64,
 ) -> Result<F::Output, ()> {
     let start = Instant::now();
-    let mut deadline = start + std::time::Duration::from_secs(seconds);
+    let timeout = std::time::Duration::from_secs(seconds);
+    let sleep = tokio::time::sleep_until(start + timeout);
     tokio::pin!(future);
+    tokio::pin!(sleep);
     loop {
         tokio::select! {
             result = &mut future => return Ok(result),
-            _ = tokio::time::sleep_until(deadline) => {
+            _ = &mut sleep => {
                 let progress = activity.write_at();
-                let next = progress + std::time::Duration::from_secs(seconds);
-                if progress > start && next > Instant::now() { deadline = next; } else { return Err(()); }
+                let next = progress + timeout;
+                if progress > start && next > Instant::now() {
+                    sleep.as_mut().reset(next);
+                } else {
+                    return Err(());
+                }
             }
         }
     }

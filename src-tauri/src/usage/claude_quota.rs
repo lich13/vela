@@ -45,11 +45,7 @@ impl Default for Service {
     fn default() -> Self {
         Self {
             cache: Default::default(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(10))
-                .build()
+            client: crate::download::direct_client(10, Some(10), "")
                 .expect("Claude 额度连接初始化失败"),
         }
     }

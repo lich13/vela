@@ -315,7 +315,7 @@ impl Service {
                         changed = freeze.changed() => if changed.is_err() { break; },
                     }
                 } else {
-                    let sleep_dur = Duration::from_secs(5);
+                    let sleep_dur = service.next_due_sleep(now());
                     let sleep_ms = sleep_dur.as_millis() as i64;
                     let before_sleep = now();
                     let expected_wake = before_sleep.saturating_add(sleep_ms);
@@ -375,6 +375,49 @@ impl Service {
             }
         });
     }
+    fn next_due_sleep(&self, wall: i64) -> Duration {
+        let data = lock(&self.0.data);
+        // Active automatic jobs or never-ticked enabled detections wake promptly.
+        if data.saved.jobs.iter().any(|j| j.automatic && !j.terminal()) {
+            return Duration::from_secs(5);
+        }
+        let mut earliest_ms: Option<i64> = None;
+        let mut any_smart = false;
+        let mut needs_immediate_eval = false;
+        for (key, config) in &data.saved.detection {
+            if !config.enabled {
+                continue;
+            }
+            if config.mode == "smart" {
+                any_smart = true;
+            }
+            let Some(status) = data.detection_status.get(key) else {
+                needs_immediate_eval = true;
+                break;
+            };
+            if let Some(next_at) = status.next_at {
+                let rem = next_at.saturating_sub(wall).max(0);
+                earliest_ms = Some(earliest_ms.map_or(rem, |cur| cur.min(rem)));
+            }
+            if let Some(cooldown) = status.cooldown_until {
+                let rem = cooldown.saturating_sub(wall).max(0);
+                earliest_ms = Some(earliest_ms.map_or(rem, |cur| cur.min(rem)));
+            }
+        }
+        if needs_immediate_eval {
+            return Duration::from_secs(1);
+        }
+        if any_smart {
+            let freq_rem = data
+                .frequency_sampled_at
+                .map(|sampled| sampled.saturating_add(300_000).saturating_sub(wall).max(0))
+                .unwrap_or(0);
+            earliest_ms = Some(earliest_ms.map_or(freq_rem, |cur| cur.min(freq_rem)));
+        }
+        let wait_ms = earliest_ms.unwrap_or(60_000).clamp(1_000, 3_600_000) as u64;
+        Duration::from_millis(wait_ms)
+    }
+
     pub(super) fn sync_disabled_if_idle(&self) -> bool {
         {
             let data = lock(&self.0.data);

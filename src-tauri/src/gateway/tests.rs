@@ -1576,3 +1576,62 @@ async fn quota_freeze_suppresses_automatic_queries_but_preserves_manual_and_star
     g.query_quota(&id, true).await.unwrap();
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_business_identity_persist_and_entry_key_revocation_never_lose_updates() {
+    let (t, g) = fixture(vec!["https://a.test/v1".into()]).await;
+    // Create an entry key first.
+    let created = g
+        .edit_checked(
+            Edit::SaveEntryKey {
+                id: None,
+                name: "ci-key".into(),
+            },
+            &g.view().revision,
+            t.path(),
+            None,
+        )
+        .unwrap();
+    let key_id = created.entry_keys[0].id.clone();
+
+    // Concurrently hammer remember_business_identity and revoke the entry key.
+    let g_id = g.clone();
+    let id_task = tokio::spawn(async move {
+        for i in 0..20 {
+            g_id.remember_business_identity(testing::BusinessIdentity {
+                user_agent: format!("codex-cli/0.1.{i}").into_bytes(),
+                codex: None,
+            });
+            tokio::task::yield_now().await;
+        }
+    });
+    // Retry revocation on revision conflict (since identity writes advance revision),
+    // verifying that once DeleteEntryKey succeeds, the key stays permanently revoked on disk.
+    loop {
+        let rev = g.view().revision;
+        match g.edit_checked(
+            Edit::DeleteEntryKey { id: key_id.clone() },
+            &rev,
+            t.path(),
+            None,
+        ) {
+            Ok(_) => break,
+            Err(err) if err.code == "CONFLICT" => {
+                tokio::task::yield_now().await;
+            }
+            Err(err) => panic!("unexpected revoke error: {err:?}"),
+        }
+    }
+    id_task.await.unwrap();
+    // Wait briefly for any spawned blocking identity writes to settle.
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        g.view().entry_keys.is_empty(),
+        "revoked entry key must never be resurrected by concurrent business identity persist"
+    );
+    let (reloaded, _) = Store::load(&t.path().join("gateway.json")).unwrap();
+    assert!(reloaded.entry_keys.is_empty());
+    assert!(reloaded.successful_user_agent.is_some());
+}

@@ -259,6 +259,120 @@ fn read_managed_leaf_at(
     }
     read_file_bounded(file, limit).map(Some)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserStamp {
+    pub len: u64,
+    pub modified_sec: i64,
+    pub modified_nsec: u32,
+    pub file: Option<(u64, u64)>,
+    pub owner_uid: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserPathStamp {
+    Missing,
+    File(UserStamp),
+}
+
+fn system_time_stamp(time: Option<std::time::SystemTime>) -> (i64, u32) {
+    let Some(t) = time else {
+        return (0, 0);
+    };
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
+        Err(e) => {
+            let d = e.duration();
+            (-(d.as_secs() as i64), d.subsec_nanos())
+        }
+    }
+}
+
+/// Returns a permission- and owner-verified metadata stamp for a user file
+/// (using the same `open_parent_dir` / `O_NOFOLLOW` / `check_leaf_owner` checks
+/// as `read_user_bounded` when running as root). Distinguishes trusted absence
+/// (`Ok(UserPathStamp::Missing)`) from symlink, owner, or permission errors.
+pub fn user_file_stamp(path: &Path, limit: u64) -> Result<UserPathStamp> {
+    #[cfg(unix)]
+    if private::unix_user::effective_euid() == 0 {
+        use std::os::fd::AsRawFd;
+        let parent = private::unix_user::open_parent_dir(path, false).map_err(map_managed_io)?;
+        if let Some((expected_uid, _)) = parent.managed {
+            let Some(dir_fd) = parent.dir_fd else {
+                return Ok(UserPathStamp::Missing);
+            };
+            let raw_dir = dir_fd.as_raw_fd();
+            let st = match private::unix_user::fstatat_nofollow(raw_dir, &parent.leaf) {
+                Ok(st) => st,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(UserPathStamp::Missing);
+                }
+                Err(e) => return Err(io_error(e)),
+            };
+            if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                return Err(AppError::new(
+                    code::SYMLINK,
+                    "受管用户路径包含符号链接，已拒绝访问",
+                ));
+            }
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                return Err(AppError::new(
+                    code::FILE_TYPE,
+                    "文件不是普通文件或超过允许大小",
+                ));
+            }
+            private::unix_user::check_leaf_owner(&st, expected_uid).map_err(map_managed_io)?;
+            if (st.st_size as u64) > limit {
+                return Err(AppError::new(
+                    code::FILE_TYPE,
+                    "文件不是普通文件或超过允许大小",
+                ));
+            }
+            return Ok(UserPathStamp::File(UserStamp {
+                len: st.st_size as u64,
+                modified_sec: st.st_mtime as i64,
+                modified_nsec: st.st_mtime_nsec as u32,
+                file: Some((st.st_dev as u64, st.st_ino as u64)),
+                owner_uid: Some(expected_uid),
+            }));
+        }
+    }
+    let resolved = resolve_desktop_user_path(path)?;
+    let meta = match fs::symlink_metadata(&resolved) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(UserPathStamp::Missing),
+        Err(e) => return Err(io_error(e)),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(AppError::new(
+            code::SYMLINK,
+            "目标文件是符号链接，请选择实际文件所在目录",
+        ));
+    }
+    if !meta.is_file() || meta.len() > limit {
+        return Err(AppError::new(
+            code::FILE_TYPE,
+            "文件不是普通文件或超过允许大小",
+        ));
+    }
+    let (modified_sec, modified_nsec) = system_time_stamp(meta.modified().ok());
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    };
+    #[cfg(windows)]
+    let file = fs::File::open(&resolved)
+        .ok()
+        .and_then(|file| file_id(&file));
+    Ok(UserPathStamp::File(UserStamp {
+        len: meta.len(),
+        modified_sec,
+        modified_nsec,
+        file,
+        owner_uid: None,
+    }))
+}
+
 pub fn read_user_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     read_user_bounded(path, 2 * 1024 * 1024)
 }

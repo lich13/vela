@@ -1401,11 +1401,31 @@ fn push_span(spans: &mut Vec<ActivationSpan>, id: &str, fb_ms: i64) -> bool {
 }
 pub fn provider_timeline(data_dir: &Path, gemini_home: Option<&Path>) -> ProviderTimeline {
     let v_file = data_dir.join("antigravity-accounts.json");
-    let Ok(Some(b)) = storage::read_optional(&v_file) else {
-        return ProviderTimeline::default();
-    };
-    let Some(vault) = parse_vault(&b) else {
-        return ProviderTimeline::default();
+    let fp = vault_fingerprint(&v_file);
+    let vault = if let Some((cached_fp, cached_vault, _)) = VAULT_CACHE.lock().as_ref() {
+        if *cached_fp == fp {
+            cached_vault.clone()
+        } else {
+            let Ok(Some(b)) = storage::read_optional(&v_file) else {
+                return ProviderTimeline::default();
+            };
+            let Some(vault) = parse_vault(&b) else {
+                return ProviderTimeline::default();
+            };
+            let rev = storage::revision(Some(&b));
+            *VAULT_CACHE.lock() = Some((fp, vault.clone(), rev));
+            vault
+        }
+    } else {
+        let Ok(Some(b)) = storage::read_optional(&v_file) else {
+            return ProviderTimeline::default();
+        };
+        let Some(vault) = parse_vault(&b) else {
+            return ProviderTimeline::default();
+        };
+        let rev = storage::revision(Some(&b));
+        *VAULT_CACHE.lock() = Some((fp, vault.clone(), rev));
+        vault
     };
     let mut spans = vault.activations;
     let paths = match gemini_home {
@@ -1448,12 +1468,47 @@ pub fn poll_state(
 ) -> Result<Option<AntigravityAuthState>> {
     poll_state_attentive(paths, last_stamp, true)
 }
+fn file_only_stamp(paths: &Paths) -> Result<String> {
+    let mut stamp = String::from("file;");
+    for path in paths.watched_files() {
+        match storage::user_file_stamp(&path, CREDENTIAL_LIMIT)? {
+            storage::UserPathStamp::Missing => stamp.push_str("0;"),
+            storage::UserPathStamp::File(st) => {
+                stamp.push_str(&format!(
+                    "1:{}:{}:{}:{:?}:{:?};",
+                    st.len, st.modified_sec, st.modified_nsec, st.file, st.owner_uid
+                ));
+            }
+        }
+    }
+    let vault = paths.vault_file();
+    if let Ok(m) = fs::metadata(&vault) {
+        let ns = m.modified().ok().map_or(0, |t| epoch_dur(t).as_nanos());
+        stamp.push_str(&format!("v1:{}:{ns};", m.len()));
+    } else {
+        stamp.push_str("v0;");
+    }
+    Ok(stamp)
+}
 pub(crate) fn poll_state_attentive(
     paths: &Paths,
     last_stamp: &mut Option<String>,
     attentive: bool,
 ) -> Result<Option<AntigravityAuthState>> {
     with_lock(|| {
+        if !paths.system_store() {
+            let fast = file_only_stamp(paths)?;
+            if last_stamp.as_ref() == Some(&fast) {
+                return Ok(None);
+            }
+            let oauth = read_oauth_mode(paths, false, !attentive)?;
+            let (state, clean) = state_with_oauth(paths, oauth)?;
+            if clean {
+                // State observation may have saved a new account or activation.
+                *last_stamp = Some(file_only_stamp(paths)?);
+            }
+            return Ok(Some(state));
+        }
         let oauth = read_oauth_mode(paths, false, !attentive)?;
         let oauth_revision = storage::revision(oauth.as_deref().map(str::as_bytes));
         let stamp = auth_stamp(paths, &oauth_revision);

@@ -56,13 +56,12 @@ pub(crate) async fn quota(login: &QuotaLogin) -> Result<Quota> {
 impl ChatGpt {
     fn new(endpoint: String) -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(CONNECT_LIMIT)
-                .timeout(REQUEST_LIMIT)
-                .build()
-                .expect("Codex 额度连接初始化失败"),
+            client: crate::download::direct_client(
+                CONNECT_LIMIT.as_secs(),
+                Some(REQUEST_LIMIT.as_secs()),
+                "",
+            )
+            .expect("Codex 额度连接初始化失败"),
             endpoint,
             limited: Mutex::default(),
         }

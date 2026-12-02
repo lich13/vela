@@ -274,6 +274,8 @@ mod inner_state {
     pub(in crate::gateway) struct Inner {
         editable: EditableState,
         editable_digest: OnceLock<String>,
+        quota_versions: OnceLock<HashMap<String, String>>,
+        pair_hashes: OnceLock<HashMap<(String, String), String>>,
         pub(in crate::gateway) routes_cache: Option<(u16, Arc<HashMap<String, Route>>)>,
         pub(in crate::gateway) revision: String,
         pub(in crate::gateway) shutdown: Option<watch::Sender<bool>>,
@@ -283,6 +285,7 @@ mod inner_state {
         pub(in crate::gateway) affinity: HashMap<[u8; 32], (String, Option<String>, Instant)>,
         pub(in crate::gateway) affinity_last_trim: Option<Instant>,
         pub(in crate::gateway) last_successful: Option<String>,
+        pub(in crate::gateway) pending_business_identity: Option<super::testing::BusinessIdentity>,
     }
 
     impl Deref for Inner {
@@ -307,6 +310,8 @@ mod inner_state {
                     home: None,
                 },
                 editable_digest: OnceLock::new(),
+                quota_versions: OnceLock::new(),
+                pair_hashes: OnceLock::new(),
                 routes_cache: None,
                 revision,
                 shutdown: None,
@@ -316,6 +321,7 @@ mod inner_state {
                 affinity: HashMap::new(),
                 affinity_last_trim: None,
                 last_successful: None,
+                pending_business_identity: None,
             }
         }
 
@@ -350,8 +356,78 @@ mod inner_state {
 
         pub(in crate::gateway) fn editable_mut(&mut self) -> &mut EditableState {
             self.editable_digest.take();
+            self.quota_versions.take();
+            self.pair_hashes.take();
             self.routes_cache = None;
             &mut self.editable
+        }
+
+        pub(in crate::gateway) fn cached_quota_version(&self, p: &super::model::Provider) -> String {
+            let map = self.quota_versions.get_or_init(|| {
+                self.editable
+                    .store
+                    .providers
+                    .iter()
+                    .map(|prov| {
+                        let version = storage::digest(
+                            &serde_json::to_vec(&(
+                                &prov.version,
+                                &prov.base_url,
+                                self.editable.store.quota_access_tokens.get(&prov.id),
+                            ))
+                            .expect("quota credentials serialize"),
+                        );
+                        (prov.id.clone(), version)
+                    })
+                    .collect()
+            });
+            map.get(&p.id).cloned().unwrap_or_else(|| {
+                storage::digest(
+                    &serde_json::to_vec(&(
+                        &p.version,
+                        &p.base_url,
+                        self.editable.store.quota_access_tokens.get(&p.id),
+                    ))
+                    .expect("quota credentials serialize"),
+                )
+            })
+        }
+
+        pub(in crate::gateway) fn effective_user_agent(&self) -> Option<&[u8]> {
+            self.pending_business_identity
+                .as_ref()
+                .map(|id| id.user_agent.as_slice())
+                .or(self.editable.store.successful_user_agent.as_deref())
+        }
+
+        pub(in crate::gateway) fn effective_codex_identity(
+            &self,
+        ) -> Option<&super::testing::CodexIdentity> {
+            self.pending_business_identity
+                .as_ref()
+                .and_then(|id| id.codex.as_ref())
+                .filter(|id| id.matches_home(self.editable.home.as_deref()))
+                .or(self.editable.store.successful_codex_identity.as_ref())
+        }
+
+        pub(in crate::gateway) fn cached_pair_hash(&self, p: &super::model::Provider) -> String {
+            let map = self.pair_hashes.get_or_init(|| {
+                self.editable
+                    .store
+                    .providers
+                    .iter()
+                    .map(|prov| {
+                        let hash = super::takeover::Pair::new(&prov.base_url, &prov.token)
+                            .fingerprint();
+                        ((prov.id.clone(), prov.version.clone()), hash)
+                    })
+                    .collect()
+            });
+            map.get(&(p.id.clone(), p.version.clone()))
+                .cloned()
+                .unwrap_or_else(|| {
+                    super::takeover::Pair::new(&p.base_url, &p.token).fingerprint()
+                })
         }
 
         pub(in crate::gateway) fn invalidate_routes(&mut self) {
@@ -426,6 +502,27 @@ struct ViewConfigCache {
     grok_status: Option<GrokStatusCache>,
     dsh_status: Option<DshStatusCache>,
 }
+struct LazySpool {
+    data: PathBuf,
+    dir: std::sync::OnceLock<storage::PrivateTempDir>,
+}
+impl LazySpool {
+    fn new(data: PathBuf) -> Self {
+        Self {
+            data,
+            dir: std::sync::OnceLock::new(),
+        }
+    }
+    pub(in crate::gateway) fn path(&self) -> &Path {
+        self.dir
+            .get_or_init(|| {
+                storage::private_tempdir(&self.data, "gateway-spool-")
+                    .expect("gateway spool tempdir")
+            })
+            .path()
+    }
+}
+
 struct Shared {
     // Scripted routing fixtures have no discovery endpoint. Catalog tests opt in
     // explicitly so automatic metadata requests cannot consume business scripts.
@@ -449,7 +546,7 @@ struct Shared {
     official_source: Mutex<Option<String>>,
     clients: Mutex<HashMap<String, HttpClient>>,
     data: PathBuf,
-    spool: storage::PrivateTempDir,
+    spool: LazySpool,
     pending_requests: wait_budget::Registry,
     active: AtomicUsize,
     events: broadcast::Sender<()>,
@@ -766,7 +863,7 @@ impl Gateway {
                 (revision != "missing").then_some(store.settings.port),
             )?),
         };
-        let spool = storage::private_tempdir(&data, "gateway-spool-")?;
+        let spool = LazySpool::new(data.clone());
         let (events, _) = broadcast::channel(32);
         let admission = admission::Scheduler::new(events.clone());
         admission.configure_store(&store, false);
@@ -1045,7 +1142,28 @@ impl Gateway {
     fn view_snapshot(&self) -> Result<(View, Option<PathBuf>, Store)> {
         let listener = self.0.registry.listener.view()?;
         let s = self.request_state();
-        let (occupied, waiting) = self.0.admission.counts();
+        let admission::ViewData {
+            active: occupied,
+            waiting,
+            rpm: rpm_rows,
+            capacity: capacity_retries,
+            websocket: websocket_retries,
+            transient: transient_retries,
+        } = self.0.admission.view_data(&s.store.providers);
+        let quota_keys: Vec<(String, String)> = s
+            .store
+            .providers
+            .iter()
+            .map(|p| (p.id.clone(), s.cached_quota_version(p)))
+            .collect();
+        let quota_rows = self.0.quota.view_batch(&quota_keys);
+        let endpoint_inputs: Vec<(&Provider, Vec<String>)> = s
+            .store
+            .providers
+            .iter()
+            .map(|p| (p, Self::endpoint_urls(&s.store, p)))
+            .collect();
+        let endpoint_rows = self.0.endpoints.view_batch(&endpoint_inputs);
         let health = |key: &str| s.circuits.get(key).cloned().unwrap_or_default().health();
         let official = self.0.official.lock().clone();
         let view = View {
@@ -1087,15 +1205,13 @@ impl Gateway {
                 .store
                 .providers
                 .iter()
-                .map(|p| {
-                    let (rpm_used, rpm_retry_in, rpm_limited) =
-                        self.0.admission.rpm_status(&p.id, p.max_rpm);
-                    let quota_version = Self::quota_version(&s.store, p);
-                    let urls = Self::endpoint_urls(&s.store, p);
+                .enumerate()
+                .map(|(idx, p)| {
+                    let (rpm_used, rpm_retry_in, rpm_limited) = rpm_rows[idx];
+                    let quota_version = quota_keys[idx].1.clone();
                     let key = pkey(p);
-                    let (quota_checking, quota_check) =
-                        self.0.quota.probe_view(&p.id, &quota_version);
-                    let quota = self.0.quota.cached(&p.id, &quota_version);
+                    let (quota, quota_checking, quota_check) = quota_rows[idx].clone();
+                    let (endpoint_measurements, preferred_base_url) = endpoint_rows[idx].clone();
                     let delegate = s.store.delegates.get(&p.id).cloned().unwrap_or_default();
                     ProviderView {
                         protocol: (matches!(
@@ -1119,8 +1235,8 @@ impl Gateway {
                             .get(&p.id)
                             .cloned()
                             .unwrap_or_default(),
-                        endpoint_measurements: self.0.endpoints.measurements(p, &urls),
-                        preferred_base_url: self.0.endpoints.preferred(p, &urls),
+                        endpoint_measurements,
+                        preferred_base_url,
                         queued: p.queued,
                         health: health(&key),
                         model_health: s
@@ -1174,9 +1290,9 @@ impl Gateway {
             active_connections: self.0.active.load(Ordering::Relaxed),
             waiting_requests: waiting,
             pending_requests: self.0.pending_requests.view(),
-            capacity_retries: self.0.admission.capacity_retries(),
-            websocket_retries: self.0.admission.websocket_retries(),
-            transient_retries: self.0.admission.transient_retries(),
+            capacity_retries,
+            websocket_retries,
+            transient_retries,
             handoff_waiting: if matches!(self.0.client, ClientId::Codex | ClientId::Claude)
                 && s.store.mode == "auto"
             {
@@ -2082,7 +2198,7 @@ impl Gateway {
             &s.store
                 .providers
                 .iter()
-                .map(|p| (p.id.clone(), Self::quota_version(&s.store, p)))
+                .map(|p| (p.id.clone(), s.cached_quota_version(p)))
                 .collect(),
         );
         // A key is nothing of how a provider is reached or of what it serves:
@@ -2090,17 +2206,18 @@ impl Gateway {
         // client's own file stay as they are.
         let catalog = !key_edit && (catalog_edit || s.store.model_catalog);
         let connect_seconds = s.store.settings.connect_seconds;
-        let mut valid_client_keys = std::collections::HashSet::with_capacity(keys.len() + 2);
-        for key in &keys {
-            valid_client_keys.insert(format!("{key}:{connect_seconds}"));
-        }
+        let has_providers = !keys.is_empty();
         drop(s);
         self.0.registry.update_ports()?;
         if !key_edit {
             if port_change.is_some() {
                 self.0.clients.lock().clear();
             } else {
+                let mut valid_client_keys = std::collections::HashSet::with_capacity(4);
                 if let Ok(listener) = self.try_listener_view() {
+                    if has_providers {
+                        valid_client_keys.insert(format!("route:{connect_seconds}:{}", listener.port));
+                    }
                     valid_client_keys.insert(format!("query:{}", listener.port));
                     valid_client_keys.insert(format!("probe:{}", listener.port));
                 }
@@ -2504,13 +2621,11 @@ impl Gateway {
                     self.0.client,
                     ClientId::Agy | ClientId::Grok | ClientId::Dsh
                 )
-                && {
-                    let target = takeover::Pair::new(&canonical.base_url, &canonical.token);
-                    !s.store
-                        .resume
-                        .as_ref()
-                        .is_some_and(|r| r.pair_hash == target.fingerprint())
-                };
+                && !s
+                    .store
+                    .resume
+                    .as_ref()
+                    .is_some_and(|r| r.pair_hash == s.cached_pair_hash(canonical));
             if !needs_disk {
                 if s.last_successful.as_deref() != Some(provider.id.as_str()) {
                     s.last_successful = Some(provider.id.clone());
@@ -2615,16 +2730,6 @@ impl Gateway {
             self.changed();
         }
     }
-    fn quota_version(store: &Store, p: &Provider) -> String {
-        storage::digest(
-            &serde_json::to_vec(&(
-                &p.version,
-                &p.base_url,
-                store.quota_access_tokens.get(&p.id),
-            ))
-            .expect("quota credentials serialize"),
-        )
-    }
     pub fn quota_events(&self) -> broadcast::Receiver<QuotaView> {
         self.0.quota.subscribe()
     }
@@ -2644,7 +2749,7 @@ impl Gateway {
             .store
             .providers
             .iter()
-            .any(|p| p.id == id && Self::quota_version(&s.store, p) == version)
+            .any(|p| p.id == id && s.cached_quota_version(p) == version)
         {
             return Err(AppError::new(
                 code::STALE,
@@ -2687,7 +2792,7 @@ impl Gateway {
                 client_id: self.0.client,
                 id: p.id.clone(),
                 version: if quota {
-                    Self::quota_version(&s.store, p)
+                    s.cached_quota_version(p)
                 } else {
                     p.version.clone()
                 },
@@ -3082,7 +3187,48 @@ impl Gateway {
         if raw.is_empty() || raw.len() > 8192 {
             return;
         }
+        {
+            let mut s = self.request_state();
+            let codex = identity
+                .codex
+                .as_ref()
+                .filter(|id| id.matches_home(s.home.as_deref()));
+            if s.effective_user_agent() == Some(raw)
+                && codex.is_none_or(|id| s.effective_codex_identity() == Some(id))
+            {
+                return;
+            }
+            s.pending_business_identity = Some(identity);
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let gateway = self.clone();
+            handle.spawn_blocking(move || gateway.flush_business_identity());
+        } else {
+            self.flush_business_identity();
+        }
+    }
+    fn flush_business_identity(&self) {
         let mut s = self.request_state();
+        let Some(identity) = s.pending_business_identity.take() else {
+            return;
+        };
+        self.persist_business_identity_locked(&mut s, identity);
+    }
+    #[cfg(test)]
+    fn persist_business_identity(&self, identity: testing::BusinessIdentity) {
+        let mut s = self.request_state();
+        s.pending_business_identity = None;
+        self.persist_business_identity_locked(&mut s, identity);
+    }
+    fn persist_business_identity_locked(
+        &self,
+        s: &mut Inner,
+        identity: testing::BusinessIdentity,
+    ) {
+        let raw = identity.user_agent.as_slice();
+        if raw.is_empty() || raw.len() > 8192 {
+            return;
+        }
         let codex = identity
             .codex
             .filter(|identity| identity.matches_home(s.home.as_deref()));
@@ -3125,19 +3271,9 @@ impl Gateway {
         }
         self.sync_single_protection(&s);
         let mut clients = self.0.clients.lock();
-        let mut out = HashMap::with_capacity(selected.len());
-        for mut provider in selected {
-            let id = provider.id.clone();
-            let dsh_models = (self.0.client == ClientId::Dsh)
-                .then(|| Arc::new(s.store.dsh_models.get(&id).cloned().unwrap_or_default()));
-            if let Some(mapping) = &dsh_models {
-                provider.allowed_models = Some(mapping.allowed());
-            }
-            let circuit_key = pkey(&provider);
-            let provider_circuit = s.circuits[&circuit_key].clone();
-            let model_circuits = s.model_circuits[&circuit_key].clone();
-            let client_key = format!("{circuit_key}:{connect_seconds}");
-            let client = clients
+        let client_key = format!("route:{connect_seconds}:{port}");
+        let shared_client = (!selected.is_empty()).then(|| {
+            clients
                 .entry(client_key)
                 .or_insert_with(|| {
                     Client::builder(TokioExecutor::new())
@@ -3149,7 +3285,21 @@ impl Gateway {
                                 .with_shared_port(self.0.registry.port.clone()),
                         )
                 })
-                .clone();
+                .clone()
+        });
+        drop(clients);
+        let mut out = HashMap::with_capacity(selected.len());
+        for mut provider in selected {
+            let id = provider.id.clone();
+            let dsh_models = (self.0.client == ClientId::Dsh)
+                .then(|| Arc::new(s.store.dsh_models.get(&id).cloned().unwrap_or_default()));
+            if let Some(mapping) = &dsh_models {
+                provider.allowed_models = Some(mapping.allowed());
+            }
+            let circuit_key = pkey(&provider);
+            let provider_circuit = s.circuits[&circuit_key].clone();
+            let model_circuits = s.model_circuits[&circuit_key].clone();
+            let client = shared_client.clone().expect("shared gateway client");
             let model_map = Arc::new(s.store.model_maps.get(&id).cloned().unwrap_or_default());
             let delegate = s.store.delegates.get(&id).cloned().unwrap_or_default();
             let grok = matches!(
@@ -3183,7 +3333,6 @@ impl Gateway {
                 },
             );
         }
-        drop(clients);
         let shared = Arc::new(out);
         s.routes_cache = Some((port, shared.clone()));
         Some(shared)

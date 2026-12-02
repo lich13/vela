@@ -18,27 +18,10 @@ pub(crate) struct Stamp {
     file: Option<(u64, u64)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PathState {
-    Missing,
-    File(Stamp),
-}
+pub(crate) type PathState = storage::UserPathStamp;
 
 pub(crate) fn user_path_state(path: &Path) -> Option<PathState> {
-    if storage::managed_user_uid(path).ok()?.is_some() {
-        return None;
-    }
-    match fs::symlink_metadata(path) {
-        Ok(m) => {
-            if m.file_type().is_symlink() {
-                let resolved = storage::resolve_user_path(path).ok()?;
-                return stamp(&resolved).map(PathState::File);
-            }
-            stamp(path).map(PathState::File)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(PathState::Missing),
-        Err(_) => None,
-    }
+    storage::user_file_stamp(path, 2 * 1024 * 1024).ok()
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -62,8 +45,14 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CachedStamp {
+    Local(Stamp),
+    User(storage::UserPathStamp),
+}
+
 pub struct Cache<T> {
-    entry: Option<(PathBuf, Stamp, Arc<T>)>,
+    entry: Option<(PathBuf, CachedStamp, Arc<T>)>,
 }
 impl<T> Default for Cache<T> {
     fn default() -> Self {
@@ -79,13 +68,29 @@ impl<T> Cache<T> {
         path: &Path,
         parse: impl FnOnce(Option<Vec<u8>>) -> T,
     ) -> Result<Arc<T>> {
-        if storage::managed_user_uid(path)?.is_some() {
-            self.clear();
-            let bytes = storage::read_user_optional(path)?;
-            return Ok(Arc::new(parse(bytes)));
+        let before = match storage::user_file_stamp(path, 2 * 1024 * 1024) {
+            Ok(stamp) => stamp,
+            Err(err) => {
+                self.clear();
+                return Err(err);
+            }
+        };
+        if let Some((saved_path, CachedStamp::User(saved_stamp), value)) = self.entry.as_ref() {
+            if path == saved_path && before == *saved_stamp {
+                return Ok(value.clone());
+            }
         }
-        let resolved = storage::resolve_user_path(path)?;
-        self.read(&resolved, parse)
+        self.clear();
+        let bytes = match before {
+            storage::UserPathStamp::Missing => None,
+            storage::UserPathStamp::File(_) => storage::read_user_optional(path)?,
+        };
+        let after = storage::user_file_stamp(path, 2 * 1024 * 1024).ok();
+        let value = Arc::new(parse(bytes));
+        if after == Some(before) {
+            self.entry = Some((path.to_owned(), CachedStamp::User(before), value.clone()));
+        }
+        Ok(value)
     }
     pub fn read(
         &mut self,
@@ -93,7 +98,8 @@ impl<T> Cache<T> {
         parse: impl FnOnce(Option<Vec<u8>>) -> T,
     ) -> Result<Arc<T>> {
         let before = stamp(path);
-        if let (Some(saved), Some((saved_path, saved_stamp, value))) = (before, self.entry.as_ref())
+        if let (Some(saved), Some((saved_path, CachedStamp::Local(saved_stamp), value))) =
+            (before, self.entry.as_ref())
         {
             if path == saved_path && saved == *saved_stamp {
                 return Ok(value.clone());
@@ -104,7 +110,7 @@ impl<T> Cache<T> {
         let after = stamp(path);
         let value = Arc::new(parse(bytes));
         if let Some(saved) = before.filter(|v| Some(*v) == after) {
-            self.entry = Some((path.to_owned(), saved, value.clone()));
+            self.entry = Some((path.to_owned(), CachedStamp::Local(saved), value.clone()));
         }
         Ok(value)
     }

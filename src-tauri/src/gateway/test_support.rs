@@ -36,9 +36,7 @@ impl Gateway {
     }
     pub(crate) fn successful_user_agent(&self) -> Result<hyper::header::HeaderValue> {
         self.request_state()
-            .store
-            .successful_user_agent
-            .as_deref()
+            .effective_user_agent()
             .and_then(|raw| hyper::header::HeaderValue::from_bytes(raw).ok())
             .filter(|v| !v.is_empty())
             .ok_or_else(|| {
@@ -55,14 +53,14 @@ impl Gateway {
         self.0.usage.lock().clone().unwrap()
     }
     pub(crate) fn remember_test_user_agent(&self, raw: &[u8]) {
-        self.remember_business_identity(testing::BusinessIdentity {
+        self.persist_business_identity(testing::BusinessIdentity {
             user_agent: raw.to_vec(),
             codex: None,
         });
     }
     pub(crate) fn remember_test_identity(&self, headers: &HeaderMap) {
         if let Some(identity) = self.business_identity(headers) {
-            self.remember_business_identity(identity);
+            self.persist_business_identity(identity);
         }
     }
 }
