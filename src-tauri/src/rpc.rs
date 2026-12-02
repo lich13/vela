@@ -20,6 +20,7 @@ use crate::{
     errors::code,
     runtime::Runtime,
     storage::{AppError, Result},
+    tray_quota_rpc::get_tray_quota,
     usage::commands::{
         calculate_usage_cost, compare_model_prices, configure_pricing, get_antigravity_usage_stats,
         get_claude_requested_models, get_claude_usage_quota, get_claude_usage_stats,
@@ -197,6 +198,7 @@ commands! {
     async refresh_antigravity_usage_quota();
     async get_claude_usage_stats(filter);
     async get_claude_usage_quota(refresh);
+    async get_tray_quota(client, ask, account_key);
     async get_usage_logs(filter);
     async get_usage_detail(id);
     blocking set_usage_settings(settings);

@@ -1185,3 +1185,59 @@ async fn a_damaged_file_is_an_error_until_it_is_repaired() {
         assert_eq!(bench.seen.take(), ["local local"]);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn call_fresh_recomputes_capabilities_on_reconnect_and_distinguishes_protocol_mismatch() {
+    let bench = Bench::new();
+    let id = bench.add("Tokyo", HOST).await;
+    bench.select(&id).await.unwrap();
+    // Connected old server lacks `start_gateway`.
+    assert!(bench
+        .service
+        .is_command_unsupported_live(&id, "start_gateway"));
+    assert_eq!(
+        bench
+            .service
+            .call_fresh(&id, "start_gateway", json!({}))
+            .await
+            .unwrap_err()
+            .code,
+        code::UNSUPPORTED
+    );
+    assert_eq!(bench.fleet.dialed().len(), 1);
+
+    // Server disconnects and is upgraded to support `start_gateway`.
+    bench.fleet.hang_up();
+    settle().await;
+    *bench.fleet.commands.lock() = vec!["get_state", "refuse", "start_gateway"];
+    assert!(!bench
+        .service
+        .is_command_unsupported_live(&id, "start_gateway"));
+    // `call_fresh` dials and recomputes capabilities instead of blocking on stale list.
+    let answer = bench
+        .service
+        .call_fresh(&id, "start_gateway", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(answer["host"], json!(HOST));
+    assert_eq!(bench.fleet.dialed().len(), 2);
+    assert!(!bench
+        .service
+        .is_command_unsupported_live(&id, "start_gateway"));
+
+    // Disconnect again; remote protocol becomes newer than local.
+    bench.fleet.hang_up();
+    settle().await;
+    *bench.fleet.protocol.lock() = wire::PROTOCOL + 1;
+    let err = bench
+        .service
+        .call_fresh(&id, "start_gateway", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, code::UNSUPPORTED);
+    assert!(err.message.contains("请升级本机的 Vela"), "{err}");
+    // Must NOT report as live missing-command unsupported.
+    assert!(!bench
+        .service
+        .is_command_unsupported_live(&id, "start_gateway"));
+}

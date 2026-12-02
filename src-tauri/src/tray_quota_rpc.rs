@@ -1,0 +1,402 @@
+//! Desensitized official account quota reads shared by the desktop tray menu
+//! and remote Vela instances (`vela-server` or remote Mac app). Credentials
+//! never leave the machine that holds them.
+use crate::{
+    gateway::ClientId,
+    runtime::Runtime,
+    storage::Result,
+    usage::{
+        antigravity::quota::{Periods, Without},
+        claude_quota, codex_quota, commands, grok_quota,
+        model::{decimal_from_f64, failure, now as now_ms},
+        Remaining,
+    },
+};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TrayQuotaClient {
+    Codex,
+    Claude,
+    Antigravity,
+    Grok,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub(crate) enum TrayQuotaBounds {
+    Range { start: i64, end: i64 },
+    Until { end: i64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrayQuotaPeriod {
+    pub label: String,
+    pub remaining: Option<Decimal>,
+    pub bounds: Option<TrayQuotaBounds>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrayQuotaTrack {
+    pub name: Option<String>,
+    pub periods: Vec<TrayQuotaPeriod>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrayQuotaAccount {
+    pub id: String,
+    pub name: Option<String>,
+    pub plan: Option<String>,
+    pub current: bool,
+    pub refreshed_at: Option<i64>,
+    pub tracks: Vec<TrayQuotaTrack>,
+    pub note: Option<String>,
+    pub expired: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrayQuotaResponse {
+    pub accounts: Vec<TrayQuotaAccount>,
+    pub partial: bool,
+}
+
+/// Masks an email-shaped display name (such as an auto-imported Antigravity
+/// default account name) before it crosses RPC while preserving custom names.
+pub(crate) fn mask_email_display_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if !trimmed.chars().any(char::is_whitespace) {
+        if let Some((local, domain)) = trimmed.split_once('@') {
+            if !local.is_empty()
+                && !domain.is_empty()
+                && !domain.contains('@')
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+            {
+                if let Some(masked) = claude_quota::masked(trimmed) {
+                    return masked;
+                }
+            }
+        }
+    }
+    name.to_owned()
+}
+
+fn capitalized(plan: &str) -> String {
+    let mut letters = plan.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+fn codex_track(periods: Vec<Remaining>) -> TrayQuotaTrack {
+    TrayQuotaTrack {
+        name: None,
+        periods: periods
+            .into_iter()
+            .map(|period| TrayQuotaPeriod {
+                label: period.label,
+                remaining: Some(period.remaining),
+                bounds: period
+                    .window
+                    .map(|(start, end)| TrayQuotaBounds::Range { start, end }),
+            })
+            .collect(),
+    }
+}
+
+fn claude_periods(windows: &[claude_quota::Window]) -> Vec<TrayQuotaPeriod> {
+    [
+        ("five_hour", "5H", 5 * 3_600_000_i64),
+        ("seven_day", "7D", 7 * 86_400_000_i64),
+    ]
+    .into_iter()
+    .filter_map(|(id, label, duration_ms)| {
+        let window = windows.iter().find(|window| window.id == id)?;
+        let remaining = if window.used_decimal <= Decimal::ZERO {
+            Decimal::ONE_HUNDRED
+        } else if window.used_decimal >= Decimal::ONE_HUNDRED {
+            Decimal::ZERO
+        } else {
+            Decimal::ONE_HUNDRED
+                .checked_sub(window.used_decimal)?
+                .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
+                .normalize()
+        };
+        let bounds = window
+            .resets_at
+            .filter(|end| *end > 0)
+            .map(|end| TrayQuotaBounds::Range {
+                start: end.saturating_sub(duration_ms),
+                end,
+            });
+        Some(TrayQuotaPeriod {
+            label: label.to_owned(),
+            remaining: Some(remaining),
+            bounds,
+        })
+    })
+    .collect()
+}
+
+fn antigravity_tracks(periods: &Periods) -> Vec<TrayQuotaTrack> {
+    [
+        ("Gemini", "gemini-5h", "gemini-weekly"),
+        ("Claude / GPT", "3p-5h", "3p-weekly"),
+    ]
+    .into_iter()
+    .map(|(name, burst, weekly)| TrayQuotaTrack {
+        name: Some(name.to_owned()),
+        periods: [("5H", burst), ("7D", weekly)]
+            .into_iter()
+            .filter_map(|(label, key)| {
+                let period = periods
+                    .get(key)
+                    .filter(|period| period.without != Some(Without::Disabled))?;
+                let remaining = period.remaining_decimal();
+                let bounds = (period.without.is_none()
+                    && remaining.is_some()
+                    && period.start < period.end
+                    && period.end >= 60_000)
+                    .then_some(TrayQuotaBounds::Range {
+                        start: period.start,
+                        end: period.end,
+                    });
+                Some(TrayQuotaPeriod {
+                    label: label.to_owned(),
+                    remaining,
+                    bounds,
+                })
+            })
+            .collect(),
+    })
+    .collect()
+}
+
+pub(crate) async fn get_tray_quota(
+    runtime: &Arc<Runtime>,
+    client: TrayQuotaClient,
+    ask: bool,
+    account_key: Option<String>,
+) -> Result<TrayQuotaResponse> {
+    match client {
+        TrayQuotaClient::Codex => codex(runtime, ask, account_key).await,
+        TrayQuotaClient::Claude => claude(runtime, ask).await,
+        TrayQuotaClient::Antigravity => antigravity(runtime, ask).await,
+        TrayQuotaClient::Grok => grok(runtime, ask).await,
+    }
+}
+
+async fn codex(
+    runtime: &Arc<Runtime>,
+    ask: bool,
+    account_key: Option<String>,
+) -> Result<TrayQuotaResponse> {
+    let rt = runtime.clone();
+    let logins = tokio::task::spawn_blocking(move || rt.core.lock().quota_logins())
+        .await
+        .map_err(|_| failure("Codex 账号列表读取中断"))?;
+    if !ask {
+        let accounts = logins
+            .into_iter()
+            .map(|login| TrayQuotaAccount {
+                id: login.key,
+                name: Some(login.name),
+                plan: login.plan,
+                current: login.current,
+                refreshed_at: None,
+                tracks: Vec::new(),
+                note: None,
+                expired: false,
+            })
+            .collect();
+        return Ok(TrayQuotaResponse {
+            accounts,
+            partial: false,
+        });
+    }
+    if let Some(key) = account_key {
+        let Some(login) = logins.into_iter().find(|login| login.key == key) else {
+            return Ok(TrayQuotaResponse {
+                accounts: Vec::new(),
+                partial: true,
+            });
+        };
+        let account = ask_codex_login(&login).await;
+        return Ok(TrayQuotaResponse {
+            accounts: vec![account],
+            partial: true,
+        });
+    }
+    let accounts = futures_util::future::join_all(logins.iter().map(ask_codex_login)).await;
+    Ok(TrayQuotaResponse {
+        accounts,
+        partial: false,
+    })
+}
+
+async fn ask_codex_login(login: &crate::core::QuotaLogin) -> TrayQuotaAccount {
+    let answer = codex_quota::quota(login).await;
+    let fetched_at = now_ms();
+    match answer {
+        Ok(quota) => TrayQuotaAccount {
+            id: login.key.clone(),
+            name: Some(login.name.clone()),
+            plan: quota.plan.or_else(|| login.plan.clone()),
+            current: login.current,
+            refreshed_at: Some(fetched_at),
+            tracks: vec![codex_track(quota.periods)],
+            note: None,
+            expired: false,
+        },
+        Err(error) => {
+            let expired = error.message == codex_quota::OVER;
+            TrayQuotaAccount {
+                id: login.key.clone(),
+                name: Some(login.name.clone()),
+                plan: login.plan.clone(),
+                current: login.current,
+                refreshed_at: None,
+                tracks: Vec::new(),
+                note: Some(error.message),
+                expired,
+            }
+        }
+    }
+}
+
+async fn claude(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> {
+    if !ask {
+        return Ok(TrayQuotaResponse::default());
+    }
+    let view = commands::get_claude_usage_quota(runtime, true).await?;
+    if view.error.as_deref() == Some(claude_quota::SIGNED_OUT) {
+        return Ok(TrayQuotaResponse::default());
+    }
+    let periods = claude_periods(&view.windows);
+    Ok(TrayQuotaResponse {
+        accounts: vec![TrayQuotaAccount {
+            id: String::new(),
+            name: view.account,
+            plan: view.plan.as_deref().map(capitalized),
+            current: false,
+            refreshed_at: view.updated_at,
+            tracks: vec![TrayQuotaTrack {
+                name: None,
+                periods,
+            }],
+            note: view.error,
+            expired: false,
+        }],
+        partial: false,
+    })
+}
+
+async fn antigravity(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> {
+    let round = if ask {
+        Some(
+            runtime
+                .usage
+                .refresh_antigravity_quota()
+                .await
+                .map_err(|error| error.message),
+        )
+    } else {
+        None
+    };
+    let usage = runtime.usage.clone();
+    let saved = tokio::task::spawn_blocking(move || usage.antigravity_quotas())
+        .await
+        .map_err(|_| failure("Antigravity 额度读取中断"))??;
+    let accounts = saved
+        .into_iter()
+        .map(|(account, periods, refreshed_at)| {
+            let tracks = antigravity_tracks(&periods);
+            let current = matches!(
+                &round,
+                Some(Ok(round)) if round.current.as_deref() == Some(account.id.as_str())
+            );
+            let note = match &round {
+                None => None,
+                Some(Ok(round)) => round.failed.get(&account.id).cloned(),
+                Some(Err(error)) => Some(error.clone()),
+            };
+            TrayQuotaAccount {
+                id: account.id,
+                name: Some(mask_email_display_name(&account.name)),
+                plan: None,
+                current,
+                refreshed_at,
+                tracks,
+                note,
+                expired: false,
+            }
+        })
+        .collect();
+    Ok(TrayQuotaResponse {
+        accounts,
+        partial: false,
+    })
+}
+
+async fn grok(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> {
+    if !ask {
+        return Ok(TrayQuotaResponse::default());
+    }
+    let home = runtime.home(ClientId::Grok)?;
+    let Some(quota) = grok_quota::quota(&home).await else {
+        return Ok(TrayQuotaResponse::default());
+    };
+    let fetched_at = now_ms();
+    let week_rem = quota
+        .week_remaining
+        .or_else(|| quota.week.and_then(decimal_from_f64));
+    let month_rem = quota
+        .month_remaining
+        .or_else(|| quota.month.and_then(decimal_from_f64));
+    let expired = quota.failed.as_deref() == Some(grok_quota::OVER);
+    let refreshed_at = (!expired
+        && (week_rem.is_some() || month_rem.is_some() || quota.failed.is_none()))
+    .then_some(fetched_at);
+    let mut periods = Vec::new();
+    if let Some(remaining) = week_rem {
+        periods.push(TrayQuotaPeriod {
+            label: "周".to_owned(),
+            remaining: Some(remaining),
+            bounds: quota
+                .week_period
+                .map(|(start, end)| TrayQuotaBounds::Range { start, end }),
+        });
+    }
+    if let Some(remaining) = month_rem {
+        periods.push(TrayQuotaPeriod {
+            label: "月".to_owned(),
+            remaining: Some(remaining),
+            bounds: quota.month_end.map(|end| TrayQuotaBounds::Until { end }),
+        });
+    }
+    Ok(TrayQuotaResponse {
+        accounts: vec![TrayQuotaAccount {
+            id: quota.login,
+            name: None,
+            plan: None,
+            current: false,
+            refreshed_at,
+            tracks: vec![TrayQuotaTrack {
+                name: None,
+                periods,
+            }],
+            note: quota.failed,
+            expired,
+        }],
+        partial: false,
+    })
+}

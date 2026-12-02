@@ -552,7 +552,8 @@ export default function Usage({
     // Whoever asked, the periods on the page are no longer the saved ones.
     // They are read again and nothing is asked: the question this page has
     // out is still answered to it.
-    events.watch("antigravity-quota", () => {
+    events.watch("antigravity-quota", (payload) => {
+      if (payload?.changed === false) return;
       quotaHeard.current++;
       void readClientStats(true);
     });

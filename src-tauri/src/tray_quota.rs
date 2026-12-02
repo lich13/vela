@@ -5,8 +5,14 @@
 //! Antigravity account meanwhile is listed.
 use crate::{
     core,
+    errors::code,
     gateway::ClientId,
+    instances,
     runtime::Runtime,
+    tray_quota_rpc::{
+        TrayQuotaAccount, TrayQuotaBounds, TrayQuotaClient, TrayQuotaPeriod, TrayQuotaResponse,
+        TrayQuotaTrack,
+    },
     usage::{
         antigravity::quota::{Periods, Without},
         claude_quota, codex_quota, commands, grok_quota,
@@ -18,9 +24,13 @@ use chrono::{Datelike, Local, TimeZone, Timelike};
 use parking_lot::Mutex;
 use rust_decimal::Decimal;
 use serde::Serialize;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
+use serde_json::json;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
 };
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -42,6 +52,9 @@ const CELLS: usize = 8;
 const DRAWN: usize = 12;
 const READING: &str = "读取中…";
 const NOBODY: &str = "没有已登录的官方账号";
+const UNSUPPORTED_TRAY_QUOTA: &str = "当前实例版本过低，升级后支持";
+const OFFLINE_TRAY_QUOTA: &str = "实例未连接，打开菜单时重连";
+const TRAY_QUOTA_CMD: &str = "get_tray_quota";
 /// What a named track heading starts with in plain text.
 const TRACK_INDENT: &str = "  ";
 /// What every period or note row under a title starts with.
@@ -249,12 +262,23 @@ enum Tone {
 }
 impl Left {
     fn from_decimal(value: Decimal) -> Self {
-        let clamped = value.clamp(Decimal::ZERO, Decimal::ONE_HUNDRED).normalize();
-        let percent = format!("{clamped}%");
-        let filled = filled_decimal(clamped, DRAWN);
-        let tone = if clamped <= Decimal::from(10) {
+        use rust_decimal::RoundingStrategy;
+        let clamped = value.clamp(Decimal::ZERO, Decimal::ONE_HUNDRED);
+        let shown = if clamped <= Decimal::ZERO {
+            Decimal::ZERO
+        } else if clamped >= Decimal::ONE_HUNDRED {
+            Decimal::ONE_HUNDRED
+        } else {
+            clamped
+                .round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+                .clamp(Decimal::new(1, 2), Decimal::new(9999, 2))
+                .normalize()
+        };
+        let percent = format!("{shown}%");
+        let filled = filled_decimal(shown, DRAWN);
+        let tone = if shown <= Decimal::from(10) {
             Tone::Red
-        } else if clamped <= Decimal::from(20) {
+        } else if shown <= Decimal::from(20) {
             Tone::Orange
         } else {
             Tone::Normal
@@ -540,6 +564,7 @@ fn entries_at(accounts: &[Account], current_ms: i64) -> Vec<Entry> {
     }
     entries
 }
+#[cfg(test)]
 fn entries(accounts: &[Account]) -> Vec<Entry> {
     entries_at(accounts, now_ms())
 }
@@ -681,6 +706,571 @@ fn listed(earlier: &[Account], id: String, title: Title) -> Account {
     }
 }
 
+/// Identifies the actual remote machine target behind an instance ID so edits
+/// to host, fallback, kind, or sudo invalidate cached quota and in-flight reads
+/// even when the instance ID itself stays the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TargetFingerprint {
+    id: String,
+    kind: instances::Kind,
+    ssh_host: String,
+    fallback_host: Option<String>,
+    use_sudo: bool,
+}
+
+impl From<&instances::Machine> for TargetFingerprint {
+    fn from(machine: &instances::Machine) -> Self {
+        Self {
+            id: machine.id.clone(),
+            kind: machine.kind,
+            ssh_host: machine.ssh_host.clone(),
+            fallback_host: machine.fallback_host.clone(),
+            use_sudo: machine.use_sudo,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ActiveTarget {
+    Loading,
+    Invalid(String),
+    Local,
+    Remote {
+        id: String,
+        name: String,
+        status: instances::Status,
+        conn_error: Option<String>,
+        lacks_tray_quota: bool,
+        fingerprint: TargetFingerprint,
+    },
+}
+
+#[derive(Clone, Debug, Default)]
+struct InstanceCache {
+    accounts: [Vec<Account>; 4],
+    /// What the last asking of local Antigravity accounts came to.
+    antigravity: Option<Result<QuotaRound, String>>,
+    /// Error from the last remote tray quota request on this instance.
+    remote_error: Option<String>,
+    /// Whether at least one listing/query has completed for this instance.
+    loaded: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Transition {
+    redraw: bool,
+    passive_list: bool,
+}
+
+struct TrayState {
+    target: ActiveTarget,
+    generation: u64,
+    fingerprints: HashMap<String, TargetFingerprint>,
+    caches: HashMap<String, InstanceCache>,
+    reading: [Reading; 4],
+}
+
+impl Default for TrayState {
+    fn default() -> Self {
+        Self {
+            target: ActiveTarget::Loading,
+            generation: 0,
+            fingerprints: HashMap::new(),
+            caches: HashMap::new(),
+            reading: [Reading::Idle; 4],
+        }
+    }
+}
+
+impl TrayState {
+    fn active_id(&self) -> Option<&str> {
+        match &self.target {
+            ActiveTarget::Local => Some(instances::LOCAL),
+            ActiveTarget::Remote { id, .. } => Some(id.as_str()),
+            ActiveTarget::Loading | ActiveTarget::Invalid(_) => None,
+        }
+    }
+
+    fn is_local(&self) -> bool {
+        matches!(self.target, ActiveTarget::Local)
+    }
+
+    fn matches(&self, instance: &str, generation: u64) -> bool {
+        self.generation == generation && self.active_id() == Some(instance)
+    }
+
+    fn apply_invalid(&mut self, error: String) -> bool {
+        let next = ActiveTarget::Invalid(error);
+        if self.target == next {
+            return false;
+        }
+        self.target = next;
+        self.generation = self.generation.wrapping_add(1);
+        self.reading = [Reading::Idle; 4];
+        true
+    }
+
+    fn apply_instances(&mut self, state: &instances::InstanceState) -> Transition {
+        let mut known_ids = HashSet::with_capacity(state.machines.len());
+        let mut changed_ids = HashSet::new();
+        for machine in &state.machines {
+            known_ids.insert(machine.id.as_str());
+            let fp = TargetFingerprint::from(machine);
+            if self
+                .fingerprints
+                .get(&machine.id)
+                .is_some_and(|prev| *prev != fp)
+            {
+                changed_ids.insert(machine.id.clone());
+                self.caches.remove(&machine.id);
+            }
+            self.fingerprints.insert(machine.id.clone(), fp);
+        }
+        self.fingerprints
+            .retain(|id, _| known_ids.contains(id.as_str()));
+        self.caches
+            .retain(|id, _| id == instances::LOCAL || known_ids.contains(id.as_str()));
+
+        let next = if state.active == instances::LOCAL {
+            ActiveTarget::Local
+        } else if let Some(machine) = state.machines.iter().find(|m| m.id == state.active) {
+            let lacks_tray_quota = state.connection.status == instances::Status::Connected
+                && state
+                    .connection
+                    .unsupported
+                    .iter()
+                    .any(|cmd| cmd == TRAY_QUOTA_CMD);
+            ActiveTarget::Remote {
+                id: machine.id.clone(),
+                name: machine.name.clone(),
+                status: state.connection.status,
+                conn_error: state.connection.error.clone(),
+                lacks_tray_quota,
+                fingerprint: TargetFingerprint::from(machine),
+            }
+        } else {
+            ActiveTarget::Invalid("当前实例不存在，请刷新后重试".into())
+        };
+
+        let target_switched = match (&self.target, &next) {
+            (ActiveTarget::Local, ActiveTarget::Local) => false,
+            (
+                ActiveTarget::Remote {
+                    id: prev_id,
+                    fingerprint: prev_fp,
+                    ..
+                },
+                ActiveTarget::Remote {
+                    id: next_id,
+                    fingerprint: next_fp,
+                    ..
+                },
+            ) => prev_id != next_id || prev_fp != next_fp || changed_ids.contains(next_id),
+            (ActiveTarget::Invalid(prev), ActiveTarget::Invalid(next_err)) => prev != next_err,
+            _ => true,
+        };
+        let just_connected_remote = matches!(
+            (&self.target, &next),
+            (
+                ActiveTarget::Remote {
+                    id: prev_id,
+                    status: prev_status,
+                    ..
+                },
+                ActiveTarget::Remote {
+                    id: next_id,
+                    status: instances::Status::Connected,
+                    lacks_tray_quota: false,
+                    ..
+                },
+            ) if prev_id == next_id && *prev_status != instances::Status::Connected
+        );
+
+        let redraw = target_switched || self.target != next;
+        self.target = next;
+        if target_switched {
+            self.generation = self.generation.wrapping_add(1);
+            self.reading = [Reading::Idle; 4];
+        }
+        if just_connected_remote {
+            if let ActiveTarget::Remote { id, .. } = &self.target {
+                if let Some(cache) = self.caches.get_mut(id) {
+                    cache.remote_error = None;
+                }
+            }
+        }
+        let passive_list = match &self.target {
+            ActiveTarget::Local => target_switched,
+            ActiveTarget::Remote {
+                status: instances::Status::Connected,
+                lacks_tray_quota: false,
+                ..
+            } => target_switched || just_connected_remote,
+            _ => false,
+        };
+        Transition {
+            redraw,
+            passive_list,
+        }
+    }
+
+    fn begin_reading(&mut self, client: Client, ask: bool) -> Option<(String, u64, bool)> {
+        let (instance, is_local) = match &self.target {
+            ActiveTarget::Local => (instances::LOCAL.to_owned(), true),
+            ActiveTarget::Remote {
+                id,
+                status,
+                lacks_tray_quota,
+                ..
+            } => {
+                if *status == instances::Status::Connected && *lacks_tray_quota {
+                    return None;
+                }
+                if !ask && *status != instances::Status::Connected {
+                    return None;
+                }
+                (id.clone(), false)
+            }
+            ActiveTarget::Loading | ActiveTarget::Invalid(_) => return None,
+        };
+        let (next, go) = self.reading[client as usize].begin(ask);
+        self.reading[client as usize] = next;
+        go.then_some((instance, self.generation, is_local))
+    }
+
+    fn end_reading(&mut self, instance: &str, generation: u64, client: Client) -> bool {
+        if !self.matches(instance, generation) {
+            return false;
+        }
+        let (next, go) = self.reading[client as usize].end();
+        self.reading[client as usize] = next;
+        go
+    }
+
+    fn set_accounts(
+        &mut self,
+        instance: &str,
+        generation: u64,
+        client: Client,
+        change: impl FnOnce(&mut Vec<Account>),
+    ) -> bool {
+        if !self.matches(instance, generation) {
+            return false;
+        }
+        let cache = self.caches.entry(instance.to_owned()).or_default();
+        change(&mut cache.accounts[client as usize]);
+        cache.loaded = true;
+        cache.remote_error = None;
+        true
+    }
+
+    fn set_remote_error(
+        &mut self,
+        instance: &str,
+        generation: u64,
+        error: String,
+        unsupported_live: bool,
+    ) -> bool {
+        if !self.matches(instance, generation) {
+            return false;
+        }
+        if unsupported_live {
+            if let ActiveTarget::Remote {
+                lacks_tray_quota, ..
+            } = &mut self.target
+            {
+                *lacks_tray_quota = true;
+            }
+            if let Some(cache) = self.caches.get_mut(instance) {
+                cache.remote_error = None;
+            }
+        } else {
+            let cache = self.caches.entry(instance.to_owned()).or_default();
+            cache.remote_error = Some(error);
+            cache.loaded = true;
+        }
+        true
+    }
+
+    fn any_reading(&self) -> bool {
+        self.reading.iter().any(|r| *r != Reading::Idle)
+    }
+
+    fn entries_at(&self, current_ms: i64) -> Vec<Entry> {
+        let plain = |text: String| {
+            vec![Entry::Row(Row {
+                text,
+                enabled: false,
+                style: Style::Plain,
+            })]
+        };
+        match &self.target {
+            ActiveTarget::Loading => plain(READING.into()),
+            ActiveTarget::Invalid(error) => plain(error.clone()),
+            ActiveTarget::Local => {
+                let cache = self.caches.get(instances::LOCAL);
+                let accounts = cache
+                    .map(|cache| cache.accounts.concat())
+                    .unwrap_or_default();
+                let loaded = cache.is_some_and(|cache| cache.loaded);
+                if accounts.is_empty() && !loaded && self.any_reading() {
+                    plain(READING.into())
+                } else {
+                    entries_at(&accounts, current_ms)
+                }
+            }
+            ActiveTarget::Remote {
+                id,
+                name,
+                status,
+                conn_error,
+                lacks_tray_quota,
+                ..
+            } => {
+                let header_title = Title {
+                    client: "实例",
+                    name: Some(name.clone()),
+                    plan: None,
+                    current: false,
+                    refreshed_at: None,
+                };
+                let mut rows = vec![
+                    Entry::Row(Row {
+                        text: header_title.text(),
+                        enabled: false,
+                        style: Style::Title(header_title),
+                    }),
+                    Entry::Separator,
+                ];
+                if *status == instances::Status::Connected && *lacks_tray_quota {
+                    rows.push(Entry::Row(Row {
+                        text: UNSUPPORTED_TRAY_QUOTA.into(),
+                        enabled: false,
+                        style: Style::Plain,
+                    }));
+                    return rows;
+                }
+                let cache = self.caches.get(id);
+                let accounts = cache
+                    .map(|cache| cache.accounts.concat())
+                    .unwrap_or_default();
+                let remote_error = cache.and_then(|cache| cache.remote_error.as_ref());
+                if accounts.is_empty() {
+                    let message = if self.any_reading() || *status == instances::Status::Connecting
+                    {
+                        READING.to_owned()
+                    } else if let Some(err) = remote_error.or(conn_error.as_ref()) {
+                        err.clone()
+                    } else if *status == instances::Status::Offline {
+                        OFFLINE_TRAY_QUOTA.to_owned()
+                    } else {
+                        NOBODY.to_owned()
+                    };
+                    rows.push(Entry::Row(Row {
+                        text: message,
+                        enabled: false,
+                        style: Style::Plain,
+                    }));
+                    return rows;
+                }
+                rows.extend(entries_at(&accounts, current_ms));
+                let trailing_error = remote_error.or_else(|| {
+                    (*status == instances::Status::Offline)
+                        .then_some(conn_error.as_ref())
+                        .flatten()
+                });
+                if let Some(err) = trailing_error {
+                    rows.push(Entry::Separator);
+                    rows.push(Entry::Row(Row {
+                        text: err.clone(),
+                        enabled: false,
+                        style: Style::Plain,
+                    }));
+                }
+                rows
+            }
+        }
+    }
+}
+
+fn track_name(name: Option<&str>) -> Option<&'static str> {
+    match name {
+        Some("Gemini") => Some("Gemini"),
+        Some("Claude / GPT") => Some("Claude / GPT"),
+        _ => None,
+    }
+}
+
+fn convert_remote_period(period: TrayQuotaPeriod) -> PeriodItem {
+    PeriodItem {
+        label: period.label,
+        bounds: period.bounds.map(|b| match b {
+            TrayQuotaBounds::Range { start, end } => Bounds::Range(start, end),
+            TrayQuotaBounds::Until { end } => Bounds::Until(end),
+        }),
+        remaining: period.remaining,
+    }
+}
+
+fn convert_remote_tracks(tracks: Vec<TrayQuotaTrack>) -> Vec<Track> {
+    tracks
+        .into_iter()
+        .map(|track| Track {
+            name: track_name(track.name.as_deref()),
+            periods: track
+                .periods
+                .into_iter()
+                .map(convert_remote_period)
+                .collect(),
+        })
+        .collect()
+}
+
+fn apply_remote_codex_list(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount>) {
+    let several = remote.len() > 1;
+    let next = remote
+        .into_iter()
+        .map(|item| {
+            let t = title(
+                ClientId::Codex,
+                item.name.as_deref(),
+                item.plan.as_deref(),
+                item.current && several,
+            );
+            listed(accounts, item.id, t)
+        })
+        .collect();
+    *accounts = next;
+}
+
+fn apply_remote_codex_account(accounts: &mut [Account], item: TrayQuotaAccount) {
+    let several = accounts.len() > 1;
+    let Some(account) = accounts.iter_mut().find(|account| account.id == item.id) else {
+        return;
+    };
+    if let Some(why) = item.note {
+        account.failed(why, item.expired);
+    } else {
+        account.title = title(
+            ClientId::Codex,
+            item.name.as_deref(),
+            item.plan.as_deref(),
+            item.current && several,
+        );
+        account.refreshed_at = item.refreshed_at;
+        account.tracks = convert_remote_tracks(item.tracks);
+        account.note = None;
+    }
+}
+
+fn apply_remote_claude(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount>) {
+    accounts.clear();
+    for item in remote {
+        accounts.push(Account {
+            id: item.id,
+            title: title(
+                ClientId::Claude,
+                item.name.as_deref(),
+                item.plan.as_deref(),
+                false,
+            ),
+            refreshed_at: item.refreshed_at,
+            tracks: convert_remote_tracks(item.tracks),
+            note: item.note,
+        });
+    }
+}
+
+fn apply_remote_antigravity(
+    accounts: &mut Vec<Account>,
+    remote: Vec<TrayQuotaAccount>,
+    asked: bool,
+) {
+    let several = remote.len() > 1;
+    let next = remote
+        .into_iter()
+        .map(|item| {
+            let earlier = accounts.iter().find(|account| account.id == item.id);
+            let tracks = convert_remote_tracks(item.tracks);
+            let current = if asked {
+                item.current
+            } else {
+                earlier.is_some_and(|e| e.title.current)
+            };
+            let note = if asked {
+                item.note
+            } else if tracks.iter().all(|track| track.periods.is_empty()) {
+                earlier
+                    .and_then(|e| e.note.clone())
+                    .or_else(|| Some(READING.to_owned()))
+            } else {
+                earlier
+                    .and_then(|e| e.note.clone())
+                    .filter(|n| n != READING)
+            };
+            Account {
+                id: item.id,
+                title: title(ClientId::Agy, item.name.as_deref(), None, current && several),
+                refreshed_at: item.refreshed_at,
+                tracks,
+                note,
+            }
+        })
+        .collect();
+    *accounts = next;
+}
+
+fn apply_remote_grok(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount>) {
+    let earlier = accounts.pop();
+    let Some(item) = remote.into_iter().next() else {
+        return;
+    };
+    let mut account = earlier
+        .filter(|earlier| earlier.id == item.id)
+        .unwrap_or_else(|| Account {
+            id: item.id.clone(),
+            title: title(ClientId::Grok, None, None, false),
+            ..Account::default()
+        });
+    let incoming: Vec<PeriodItem> = item
+        .tracks
+        .into_iter()
+        .flat_map(|track| track.periods)
+        .map(convert_remote_period)
+        .collect();
+    if incoming.is_empty() {
+        if let Some(why) = item.note {
+            account.failed(why, item.expired);
+            accounts.push(account);
+            return;
+        }
+    }
+    if item.refreshed_at.is_some() {
+        account.refreshed_at = item.refreshed_at;
+    }
+    let read = account
+        .tracks
+        .pop()
+        .map(|track| track.periods)
+        .unwrap_or_default();
+    let mut periods = Vec::new();
+    for label in ["周", "月"] {
+        if let Some(found) = incoming.iter().find(|p| p.label == label) {
+            periods.push(found.clone());
+        } else if item.note.is_some() {
+            if let Some(prev) = read.iter().find(|p| p.label == label) {
+                periods.push(prev.clone());
+            }
+        }
+    }
+    account.tracks = vec![Track {
+        name: None,
+        periods,
+    }];
+    account.note = item.note;
+    accounts.push(account);
+}
+
 enum ShownItem {
     Separator(PredefinedMenuItem<Wry>),
     Row { row: Row, item: MenuItem<Wry> },
@@ -698,17 +1288,13 @@ impl ShownItem {
 pub(crate) struct Tray {
     app: AppHandle,
     runtime: Arc<Runtime>,
+    instances: Arc<instances::Service>,
     menu: Menu<Wry>,
-    /// Each client's accounts, the clients in the order they are listed.
-    accounts: Mutex<[Vec<Account>; 4]>,
+    state: Mutex<TrayState>,
     /// The entries as the menu has them, above its Quit separator. They are
     /// touched on the main thread alone.
     shown: Mutex<Vec<ShownItem>>,
     next_id: AtomicU64,
-    /// What is being done about each client's accounts.
-    reading: Mutex<[Reading; 4]>,
-    /// What the last asking of the Antigravity accounts came to.
-    antigravity: Mutex<Option<Result<QuotaRound, String>>>,
     /// One listing of the Antigravity accounts at a time, so that what an
     /// earlier one read does not replace what a later one did.
     listing: tokio::sync::Mutex<()>,
@@ -722,9 +1308,16 @@ fn claude_periods(windows: &[claude_quota::Window]) -> Vec<PeriodItem> {
     .into_iter()
     .filter_map(|(id, label, duration_ms)| {
         let window = windows.iter().find(|window| window.id == id)?;
-        let remaining = (Decimal::ONE_HUNDRED - window.used_decimal)
-            .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
-            .normalize();
+        let remaining = if window.used_decimal <= Decimal::ZERO {
+            Decimal::ONE_HUNDRED
+        } else if window.used_decimal >= Decimal::ONE_HUNDRED {
+            Decimal::ZERO
+        } else {
+            Decimal::ONE_HUNDRED
+                .checked_sub(window.used_decimal)?
+                .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
+                .normalize()
+        };
         let bounds = window
             .resets_at
             .filter(|end| *end > 0)
@@ -739,9 +1332,14 @@ fn claude_periods(windows: &[claude_quota::Window]) -> Vec<PeriodItem> {
 }
 
 impl Tray {
-    /// Builds the menu, with the accounts that can be listed without asking
-    /// anyone. Called on the main thread.
-    pub(crate) fn new(app: &AppHandle, runtime: Arc<Runtime>) -> tauri::Result<Arc<Self>> {
+    /// Builds the menu without blindly listing local accounts; the actual
+    /// active instance (local or remote) is populated once `instances` reports
+    /// its state. Called on the main thread.
+    pub(crate) fn new(
+        app: &AppHandle,
+        runtime: Arc<Runtime>,
+        instances: Arc<instances::Service>,
+    ) -> tauri::Result<Arc<Self>> {
         let menu = Menu::new(app)?;
         menu.append(&PredefinedMenuItem::separator(app)?)?;
         menu.append(&MenuItem::with_id(
@@ -754,34 +1352,105 @@ impl Tray {
         let tray = Arc::new(Self {
             app: app.clone(),
             runtime,
+            instances,
             menu,
-            accounts: Mutex::default(),
+            state: Mutex::default(),
             shown: Mutex::default(),
             next_id: AtomicU64::new(0),
-            reading: Mutex::default(),
-            antigravity: Mutex::default(),
             listing: Default::default(),
         });
         tray.draw()?;
-        tray.read(false);
-        // Whoever asked, the menu shows what is saved: the usage page and the
-        // reading of the sessions save an account's periods as well, and an
-        // asking saves each account's as it is answered.
+        // Local Antigravity quota broadcasts only update the menu while the
+        // local instance is selected.
         let mut saved = tray.runtime.usage.subscribe_antigravity_quota();
         let listener = tray.clone();
         tauri::async_runtime::spawn(async move {
             while let Ok(_) | Err(RecvError::Lagged(_)) = saved.recv().await {
-                listener.antigravity_saved().await;
+                let target = {
+                    let state = listener.state.lock();
+                    state.is_local().then_some(state.generation)
+                };
+                if let Some(generation) = target {
+                    listener.antigravity_saved_local(generation).await;
+                }
             }
         });
         Ok(tray)
     }
+
     pub(crate) fn menu(&self) -> &Menu<Wry> {
         &self.menu
     }
-    /// The menu is about to open: every client's accounts are asked.
+
+    /// Reads the current `instances` state when not already notified by the
+    /// `instances::Sink` (for example, if `instances.json` failed to load).
+    /// Must NOT be called from inside `instances::Sink`.
+    pub(crate) fn sync_instances(self: &Arc<Self>) {
+        match self.instances.state() {
+            Ok(state) => self.instances_changed(&state),
+            Err(error) => {
+                if self.state.lock().apply_invalid(error.message) {
+                    self.schedule_draw();
+                }
+            }
+        }
+    }
+
+    /// Called by `instances::Sink::state` while `instances::Service` holds its
+    /// lock. Strictly non-reentrant: only updates `self.state` and spawns work.
+    pub(crate) fn instances_changed(self: &Arc<Self>, state: &instances::InstanceState) {
+        let transition = self.state.lock().apply_instances(state);
+        if transition.redraw {
+            self.schedule_draw();
+        }
+        if transition.passive_list {
+            self.read(false);
+        }
+    }
+
+    /// Called by `instances::Sink::remote` for `antigravity-quota` events
+    /// (including timestamp-only refreshes). Strictly non-reentrant.
+    pub(crate) fn remote_antigravity_changed(self: &Arc<Self>, instance: &str) {
+        let target = {
+            let state = self.state.lock();
+            match &state.target {
+                ActiveTarget::Remote {
+                    id,
+                    status: instances::Status::Connected,
+                    lacks_tray_quota: false,
+                    ..
+                } if id == instance => Some((id.clone(), state.generation)),
+                _ => None,
+            }
+        };
+        if let Some((instance, generation)) = target {
+            let tray = self.clone();
+            tauri::async_runtime::spawn(async move {
+                tray.antigravity_remote_saved(&instance, generation).await;
+            });
+        }
+    }
+
+    /// The menu is about to open: every client's accounts on the active
+    /// instance are asked.
     pub(crate) fn opened(self: &Arc<Self>) {
+        let unready = matches!(
+            self.state.lock().target,
+            ActiveTarget::Loading | ActiveTarget::Invalid(_)
+        );
+        if unready {
+            self.sync_instances();
+        }
         self.read(true);
+    }
+
+    fn schedule_draw(self: &Arc<Self>) {
+        let tray = self.clone();
+        // The main thread takes this while the menu is open as well: see
+        // `tray_macos::context_menu`.
+        let _ = self.app.run_on_main_thread(move || {
+            let _ = tray.draw();
+        });
     }
 
     /// Lists every client's accounts again and, with `ask`, asks each for its
@@ -794,48 +1463,105 @@ impl Tray {
             Client::Antigravity,
             Client::Grok,
         ] {
-            if !self.step(client, |reading| reading.begin(ask)) {
+            let Some((instance, generation, is_local)) =
+                self.state.lock().begin_reading(client, ask)
+            else {
                 continue;
-            }
+            };
             let tray = self.clone();
             tauri::async_runtime::spawn(async move {
                 let mut ask = ask;
                 loop {
-                    match client {
-                        Client::Codex => tray.codex(ask).await,
-                        Client::Antigravity => tray.antigravity(ask).await,
-                        // Whether these two are signed in is only learned by
-                        // asking.
-                        Client::Claude if ask => tray.claude().await,
-                        Client::Grok if ask => tray.grok().await,
-                        Client::Claude | Client::Grok => {}
+                    if is_local {
+                        match client {
+                            Client::Codex => tray.codex_local(generation, ask).await,
+                            Client::Antigravity => tray.antigravity_local(generation, ask).await,
+                            Client::Claude if ask => tray.claude_local(generation).await,
+                            Client::Grok if ask => tray.grok_local(generation).await,
+                            Client::Claude | Client::Grok => {}
+                        }
+                    } else {
+                        match client {
+                            Client::Codex => tray.codex_remote(&instance, generation, ask).await,
+                            Client::Antigravity => {
+                                tray.antigravity_remote(&instance, generation, ask).await
+                            }
+                            Client::Claude if ask => tray.claude_remote(&instance, generation).await,
+                            Client::Grok if ask => tray.grok_remote(&instance, generation).await,
+                            Client::Claude | Client::Grok => {}
+                        }
                     }
-                    if !tray.step(client, Reading::end) {
+                    if !tray.state.lock().end_reading(&instance, generation, client) {
                         break;
                     }
                     ask = true;
                 }
+                if tray.state.lock().matches(&instance, generation) {
+                    tray.schedule_draw();
+                }
             });
         }
-    }
-    /// Moves what is being done about `client` on as `how` says, and tells
-    /// what it says to do next. Both are one hold of the lock, so that a menu
-    /// opened in between is neither lost nor answered twice.
-    fn step(&self, client: Client, how: impl FnOnce(Reading) -> (Reading, bool)) -> bool {
-        let mut reading = self.reading.lock();
-        let (next, go) = how(reading[client as usize]);
-        reading[client as usize] = next;
-        go
+        self.schedule_draw();
     }
 
-    fn set(self: &Arc<Self>, client: Client, change: impl FnOnce(&mut Vec<Account>)) {
-        change(&mut self.accounts.lock()[client as usize]);
-        let tray = self.clone();
-        // The main thread takes this while the menu is open as well: see
-        // `tray_macos::context_menu`.
-        let _ = self.app.run_on_main_thread(move || {
-            let _ = tray.draw();
+    fn set(
+        self: &Arc<Self>,
+        instance: &str,
+        generation: u64,
+        client: Client,
+        change: impl FnOnce(&mut Vec<Account>),
+    ) {
+        if self
+            .state
+            .lock()
+            .set_accounts(instance, generation, client, change)
+        {
+            self.schedule_draw();
+        }
+    }
+
+    fn record_remote_error(
+        self: &Arc<Self>,
+        instance: &str,
+        generation: u64,
+        error: crate::storage::AppError,
+    ) {
+        if error.code == code::STALE {
+            return;
+        }
+        let unsupported_live = error.code == code::UNSUPPORTED
+            && self
+                .instances
+                .is_command_unsupported_live(instance, TRAY_QUOTA_CMD);
+        if self
+            .state
+            .lock()
+            .set_remote_error(instance, generation, error.message, unsupported_live)
+        {
+            self.schedule_draw();
+        }
+    }
+
+    async fn call_remote_quota(
+        &self,
+        instance: &str,
+        client: TrayQuotaClient,
+        ask: bool,
+        account_key: Option<&str>,
+    ) -> crate::storage::Result<TrayQuotaResponse> {
+        let mut args = json!({
+            "client": client,
+            "ask": ask,
         });
+        if let Some(key) = account_key {
+            args["accountKey"] = json!(key);
+        }
+        let raw = self
+            .instances
+            .call_fresh(instance, TRAY_QUOTA_CMD, args)
+            .await?;
+        serde_json::from_value(raw)
+            .map_err(|_| crate::storage::AppError::new(code::JSON, "远端额度响应无法解析"))
     }
 
     fn build_item(&self, entry: &Entry) -> tauri::Result<ShownItem> {
@@ -868,11 +1594,11 @@ impl Tray {
         }
     }
 
-    /// Makes the menu's rows what the accounts are now. An item stays where
-    /// there is one of the same kind, so a menu that is open changes in place.
-    /// Called on the main thread.
+    /// Makes the menu's rows what the active instance's accounts are now. An
+    /// item stays where there is one of the same kind, so a menu that is open
+    /// changes in place. Called on the main thread.
     pub(crate) fn draw(&self) -> tauri::Result<()> {
-        let current = entries(&self.accounts.lock().concat());
+        let current = self.state.lock().entries_at(now_ms());
         let mut shown = self.shown.lock();
         for (index, entry) in current.iter().enumerate() {
             let Some(existing) = shown.get_mut(index) else {
@@ -918,7 +1644,7 @@ impl Tray {
         Ok(())
     }
 
-    async fn codex(self: &Arc<Self>, ask: bool) {
+    async fn codex_local(self: &Arc<Self>, generation: u64, ask: bool) {
         let runtime = self.runtime.clone();
         let Ok(logins) =
             tauri::async_runtime::spawn_blocking(move || runtime.core.lock().quota_logins()).await
@@ -933,7 +1659,7 @@ impl Tray {
                 login.current && logins.len() > 1,
             )
         };
-        self.set(Client::Codex, |accounts| {
+        self.set(instances::LOCAL, generation, Client::Codex, |accounts| {
             *accounts = logins
                 .iter()
                 .map(|login| {
@@ -948,7 +1674,7 @@ impl Tray {
         futures_util::future::join_all(logins.iter().map(|login| async {
             let answer = codex_quota::quota(login).await;
             let fetched_at = now_ms();
-            self.set(Client::Codex, |accounts| {
+            self.set(instances::LOCAL, generation, Client::Codex, |accounts| {
                 let Some(account) = accounts.iter_mut().find(|account| account.id == login.key)
                 else {
                     return;
@@ -970,11 +1696,58 @@ impl Tray {
         .await;
     }
 
-    async fn claude(self: &Arc<Self>) {
+    async fn codex_remote(self: &Arc<Self>, instance: &str, generation: u64, ask: bool) {
+        let listed_resp = match self
+            .call_remote_quota(instance, TrayQuotaClient::Codex, false, None)
+            .await
+        {
+            Ok(resp) => resp,
+            Err(error) => {
+                self.record_remote_error(instance, generation, error);
+                return;
+            }
+        };
+        let keys: Vec<String> = listed_resp
+            .accounts
+            .iter()
+            .map(|account| account.id.clone())
+            .collect();
+        self.set(instance, generation, Client::Codex, |accounts| {
+            apply_remote_codex_list(accounts, listed_resp.accounts);
+        });
+        if !ask || keys.is_empty() {
+            return;
+        }
+        futures_util::future::join_all(keys.into_iter().map(|key| async move {
+            match self
+                .call_remote_quota(instance, TrayQuotaClient::Codex, true, Some(&key))
+                .await
+            {
+                Ok(resp) => {
+                    if let Some(item) = resp.accounts.into_iter().next() {
+                        self.set(instance, generation, Client::Codex, |accounts| {
+                            apply_remote_codex_account(accounts, item);
+                        });
+                    }
+                }
+                Err(error) if error.code == code::STALE => {}
+                Err(error) => {
+                    self.set(instance, generation, Client::Codex, |accounts| {
+                        if let Some(account) = accounts.iter_mut().find(|a| a.id == key) {
+                            account.failed(error.message, false);
+                        }
+                    });
+                }
+            }
+        }))
+        .await;
+    }
+
+    async fn claude_local(self: &Arc<Self>, generation: u64) {
         let Ok(view) = commands::get_claude_usage_quota(&self.runtime, true).await else {
             return;
         };
-        self.set(Client::Claude, |accounts| {
+        self.set(instances::LOCAL, generation, Client::Claude, |accounts| {
             accounts.clear();
             if view.error.as_deref() == Some(claude_quota::SIGNED_OUT) {
                 return;
@@ -998,18 +1771,43 @@ impl Tray {
         });
     }
 
-    async fn antigravity(self: &Arc<Self>, ask: bool) {
-        self.antigravity_saved().await;
+    async fn claude_remote(self: &Arc<Self>, instance: &str, generation: u64) {
+        match self
+            .call_remote_quota(instance, TrayQuotaClient::Claude, true, None)
+            .await
+        {
+            Ok(resp) => {
+                self.set(instance, generation, Client::Claude, |accounts| {
+                    apply_remote_claude(accounts, resp.accounts);
+                });
+            }
+            Err(error) => self.record_remote_error(instance, generation, error),
+        }
+    }
+
+    async fn antigravity_local(self: &Arc<Self>, generation: u64, ask: bool) {
+        self.antigravity_saved_local(generation).await;
         if !ask {
             return;
         }
         let round = self.runtime.usage.refresh_antigravity_quota().await;
-        *self.antigravity.lock() = Some(round.map_err(|error| error.message));
-        self.antigravity_saved().await;
+        {
+            let mut state = self.state.lock();
+            if !state.matches(instances::LOCAL, generation) {
+                return;
+            }
+            state
+                .caches
+                .entry(instances::LOCAL.to_owned())
+                .or_default()
+                .antigravity = Some(round.map_err(|error| error.message));
+        }
+        self.antigravity_saved_local(generation).await;
     }
-    /// Lists the saved accounts with the periods last saved for each, which
-    /// the usage page and the session reading save as well.
-    async fn antigravity_saved(self: &Arc<Self>) {
+
+    /// Lists the local saved Antigravity accounts with the periods last saved
+    /// for each, which the usage page and the session reading save as well.
+    async fn antigravity_saved_local(self: &Arc<Self>, generation: u64) {
         let _one = self.listing.lock().await;
         let usage = self.runtime.usage.clone();
         let Ok(Ok(saved)) =
@@ -1017,47 +1815,113 @@ impl Tray {
         else {
             return;
         };
-        let round = self.antigravity.lock().clone();
+        let round = {
+            let state = self.state.lock();
+            if !state.matches(instances::LOCAL, generation) {
+                return;
+            }
+            state
+                .caches
+                .get(instances::LOCAL)
+                .and_then(|cache| cache.antigravity.clone())
+        };
         let several = saved.len() > 1;
-        self.set(Client::Antigravity, |accounts| {
-            *accounts = saved
-                .into_iter()
-                .map(|(account, periods, refreshed_at)| {
-                    let tracks = antigravity_tracks(&periods);
-                    let current = matches!(
-                        &round,
-                        Some(Ok(round)) if round.current.as_deref() == Some(account.id.as_str())
-                    );
-                    let note = match &round {
-                        None if tracks.iter().all(|track| track.periods.is_empty()) => {
-                            Some(READING.to_owned())
+        self.set(
+            instances::LOCAL,
+            generation,
+            Client::Antigravity,
+            |accounts| {
+                *accounts = saved
+                    .into_iter()
+                    .map(|(account, periods, refreshed_at)| {
+                        let tracks = antigravity_tracks(&periods);
+                        let current = matches!(
+                            &round,
+                            Some(Ok(round)) if round.current.as_deref() == Some(account.id.as_str())
+                        );
+                        let note = match &round {
+                            None if tracks.iter().all(|track| track.periods.is_empty()) => {
+                                Some(READING.to_owned())
+                            }
+                            None => None,
+                            Some(Ok(round)) => round.failed.get(&account.id).cloned(),
+                            Some(Err(error)) => Some(error.clone()),
+                        };
+                        Account {
+                            title: title(
+                                ClientId::Agy,
+                                Some(&account.name),
+                                None,
+                                current && several,
+                            ),
+                            id: account.id,
+                            refreshed_at,
+                            tracks,
+                            note,
                         }
-                        None => None,
-                        Some(Ok(round)) => round.failed.get(&account.id).cloned(),
-                        Some(Err(error)) => Some(error.clone()),
-                    };
-                    Account {
-                        title: title(ClientId::Agy, Some(&account.name), None, current && several),
-                        id: account.id,
-                        refreshed_at,
-                        tracks,
-                        note,
-                    }
-                })
-                .collect();
-        });
+                    })
+                    .collect();
+            },
+        );
     }
 
-    async fn grok(self: &Arc<Self>) {
+    async fn antigravity_remote(self: &Arc<Self>, instance: &str, generation: u64, ask: bool) {
+        self.antigravity_remote_saved(instance, generation).await;
+        if !ask {
+            return;
+        }
+        match self
+            .call_remote_quota(instance, TrayQuotaClient::Antigravity, true, None)
+            .await
+        {
+            Ok(resp) => {
+                self.set(instance, generation, Client::Antigravity, |accounts| {
+                    apply_remote_antigravity(accounts, resp.accounts, true);
+                });
+            }
+            Err(error) => self.record_remote_error(instance, generation, error),
+        }
+    }
+
+    async fn antigravity_remote_saved(self: &Arc<Self>, instance: &str, generation: u64) {
+        let _one = self.listing.lock().await;
+        match self
+            .call_remote_quota(instance, TrayQuotaClient::Antigravity, false, None)
+            .await
+        {
+            Ok(resp) => {
+                self.set(instance, generation, Client::Antigravity, |accounts| {
+                    apply_remote_antigravity(accounts, resp.accounts, false);
+                });
+            }
+            Err(error) => self.record_remote_error(instance, generation, error),
+        }
+    }
+
+    async fn grok_local(self: &Arc<Self>, generation: u64) {
         let Ok(home) = self.runtime.home(ClientId::Grok) else {
             return;
         };
         let quota = grok_quota::quota(&home).await;
         let fetched_at = now_ms();
-        self.set(Client::Grok, |accounts| {
+        self.set(instances::LOCAL, generation, Client::Grok, |accounts| {
             let account = grok_account(accounts.pop(), quota, Some(fetched_at));
             accounts.extend(account);
         });
+    }
+
+    async fn grok_remote(self: &Arc<Self>, instance: &str, generation: u64) {
+        match self
+            .call_remote_quota(instance, TrayQuotaClient::Grok, true, None)
+            .await
+        {
+            Ok(resp) => {
+                self.set(instance, generation, Client::Grok, |accounts| {
+                    apply_remote_grok(accounts, resp.accounts);
+                });
+            }
+            Err(error) => self.record_remote_error(instance, generation, error),
+        }
     }
 }
 

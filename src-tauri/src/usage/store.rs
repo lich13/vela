@@ -948,7 +948,6 @@ impl Store {
             .transpose()?
             .unwrap_or_default())
     }
-    #[cfg(any(feature = "desktop", test))]
     fn antigravity_quota_refreshed(&self, id: &str) -> Result<Option<i64>> {
         let raw: Option<String> = db(self
             .connection
@@ -962,7 +961,6 @@ impl Store {
     }
     /// The saved accounts in their order, each with the saved periods that
     /// are running at `now_ms` and when its quota was last refreshed.
-    #[cfg(any(feature = "desktop", test))]
     pub(super) fn antigravity_quotas(
         &self,
         now_ms: i64,

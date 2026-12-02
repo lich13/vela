@@ -9,8 +9,6 @@ mod calculator;
 pub(crate) mod claude_quota;
 #[cfg(test)]
 mod claude_stats_tests;
-// The tray menu shows these, and only the desktop app has one.
-#[cfg(feature = "desktop")]
 pub(crate) mod codex_quota;
 pub mod commands;
 mod curves;
@@ -25,7 +23,6 @@ mod disconnect_tests;
 mod event_time_tests;
 #[cfg(test)]
 mod first_token_tests;
-#[cfg(feature = "desktop")]
 pub(crate) mod grok_quota;
 #[cfg(test)]
 mod grok_usage_tests;
@@ -114,7 +111,6 @@ pub(crate) struct QuotaRound {
 }
 /// One period of an account's quota as the tray menu shows it: what the
 /// period is called, its remaining percentage and its observed bounds.
-#[cfg(feature = "desktop")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Remaining {
     pub label: String,
@@ -615,7 +611,6 @@ impl Service {
     }
     /// The saved accounts in their order, each with the quota periods last
     /// read for it that are still running and when it was last refreshed.
-    #[cfg(feature = "desktop")]
     pub(crate) fn antigravity_quotas(
         &self,
     ) -> Result<

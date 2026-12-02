@@ -96,3 +96,52 @@ fn an_absent_argument_is_none_when_optional_and_reported_otherwise() {
     assert!(Args::new(serde_json::json!([1])).is_err());
     assert!(Args::new(Value::Null).is_ok());
 }
+
+#[tokio::test]
+async fn get_tray_quota_returns_desensitized_payload_without_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".vela")).unwrap();
+    let raw_vault = serde_json::json!({
+        "schema": 1,
+        "entries": [{
+            "id": "ag-1",
+            "name": "alice@example.invalid",
+            "kind": "oauth",
+            "sourceType": "oauth",
+            "email": "alice@example.invalid",
+            "payload": "{\"access_token\":\"secret-tok-123\",\"refresh_token\":\"secret-ref-456\"}",
+            "updatedAt": 1
+        }]
+    });
+    std::fs::write(
+        root.join(".vela/antigravity-accounts.json"),
+        raw_vault.to_string(),
+    )
+    .unwrap();
+    struct NullSink;
+    impl crate::runtime::Sink for NullSink {
+        fn emit(&self, _: crate::runtime::Event<'_>) {}
+        fn attentive(&self) -> bool {
+            false
+        }
+    }
+    let rt = crate::runtime::Runtime::at(
+        Arc::new(NullSink),
+        root.to_path_buf(),
+        root.join(".codex"),
+    )
+    .unwrap();
+    let answer = call(
+        &rt,
+        "get_tray_quota",
+        serde_json::json!({"client": "antigravity", "ask": false}),
+    )
+    .await
+    .unwrap();
+    let serialized = serde_json::to_string(&answer).unwrap();
+    assert!(!serialized.contains("secret-tok-123"));
+    assert!(!serialized.contains("secret-ref-456"));
+    assert!(!serialized.contains("alice@example.invalid"));
+    assert_eq!(answer["accounts"][0]["name"], "a***@example.invalid");
+}

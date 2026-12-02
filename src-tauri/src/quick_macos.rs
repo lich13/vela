@@ -668,15 +668,6 @@ impl Host {
         ) else {
             return;
         };
-        let selected = self.current_selected_client();
-        if let Some(cid) = selected {
-            if selected != panel.snapshot().selected_client {
-                let _ = panel.sync_selected_client(cid);
-            }
-            if let Ok(home) = r.home(cid) {
-                r.gateway(cid).observe_home(&home);
-            }
-        }
         if self.state.lock().instances.is_none() {
             let told = self
                 .app
@@ -684,6 +675,17 @@ impl Host {
                 .and_then(|service| service.state().ok());
             if let Some(state) = told {
                 self.state.lock().instances.get_or_insert(state);
+            }
+        }
+        let selected = self.current_selected_client();
+        if let Some(cid) = selected {
+            if selected != panel.snapshot().selected_client {
+                let _ = panel.sync_selected_client(cid);
+            }
+            if self.server().is_none() {
+                if let Ok(home) = r.home(cid) {
+                    r.gateway(cid).observe_home(&home);
+                }
             }
         }
         self.read_server();

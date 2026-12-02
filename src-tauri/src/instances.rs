@@ -158,11 +158,22 @@ impl Sink for tauri::AppHandle {
     fn state(&self, state: &InstanceState) {
         #[cfg(target_os = "macos")]
         crate::quick_macos::instances_changed(state);
+        if let Some(tray) = tauri::Manager::try_state::<Arc<crate::tray_quota::Tray>>(self) {
+            tray.instances_changed(state);
+        }
         let _ = tauri::Emitter::emit(self, "instance-state", state);
     }
     fn remote(&self, event: &RemoteEvent<'_>) {
         #[cfg(target_os = "macos")]
         crate::quick_macos::server_event(event.instance, event.event, event.payload);
+        if event.event == "antigravity-quota" {
+            if let Some(tray) = tauri::Manager::try_state::<Arc<crate::tray_quota::Tray>>(self) {
+                tray.remote_antigravity_changed(event.instance);
+            }
+            if event.payload.get("changed").and_then(Value::as_bool) == Some(false) {
+                return;
+            }
+        }
         let _ = tauri::Emitter::emit(self, "remote-event", event);
     }
 }
@@ -465,7 +476,39 @@ impl Service {
         if crate::rpc::internal(name) {
             return Err(crate::rpc::unsupported());
         }
-        self.selected(instance, name, args, false).await
+        self.selected(instance, name, args, false, false).await
+    }
+
+    /// Runs a shared command on the selected server, recomputing capabilities
+    /// on reconnect when the channel is offline instead of failing early on
+    /// stale pre-disconnect unsupported command records.
+    pub(crate) async fn call_fresh(
+        &self,
+        instance: &str,
+        name: &str,
+        args: Value,
+    ) -> Result<Value> {
+        if crate::rpc::internal(name) {
+            return Err(crate::rpc::unsupported());
+        }
+        self.selected(instance, name, args, false, true).await
+    }
+
+    /// Whether a live, protocol-compatible handshake on `instance` currently
+    /// confirms that `name` is missing from the server's command table.
+    pub(crate) fn is_command_unsupported_live(&self, instance: &str, name: &str) -> bool {
+        let inner = self.inner.lock();
+        inner.stored.active == instance
+            && inner.connection.status == Status::Connected
+            && inner
+                .channel
+                .as_ref()
+                .is_some_and(|(_, channel)| channel.is_open())
+            && inner
+                .connection
+                .unsupported
+                .iter()
+                .any(|known| known == name)
     }
 
     async fn selected(
@@ -474,6 +517,7 @@ impl Service {
         name: &str,
         args: Value,
         internal: bool,
+        fresh_on_offline: bool,
     ) -> Result<Value> {
         let (number, channel) = {
             let inner = self.loaded()?;
@@ -481,15 +525,17 @@ impl Service {
             if instance == LOCAL || inner.stored.active != instance {
                 return Err(switched());
             }
-            if inner
-                .connection
-                .unsupported
-                .iter()
-                .any(|known| known == name)
+            let (number, channel) = inner.channel.clone().ok_or_else(switched)?;
+            if (!fresh_on_offline || channel.is_open())
+                && inner
+                    .connection
+                    .unsupported
+                    .iter()
+                    .any(|known| known == name)
             {
                 return Err(unsupported());
             }
-            inner.channel.clone().ok_or_else(switched)?
+            (number, channel)
         };
         // An offline channel connects here, once, before anything is sent.
         let capabilities = match channel.connect().await {
@@ -519,7 +565,7 @@ impl Service {
             }
         };
         let Some(target) = target else {
-            return self.selected(machine, name, args, true).await;
+            return self.selected(machine, name, args, true, false).await;
         };
         let channel = Channel::new(target, self.dialer.clone(), Arc::new(remote::Silent));
         let answer = async {

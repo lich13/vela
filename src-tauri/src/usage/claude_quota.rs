@@ -13,7 +13,6 @@ pub struct Window {
     pub label: String,
     pub used_percent: f64,
     #[serde(skip_serializing)]
-    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     pub used_decimal: rust_decimal::Decimal,
     pub resets_at: Option<i64>,
 }

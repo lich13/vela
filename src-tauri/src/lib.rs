@@ -63,6 +63,7 @@ mod storage;
 mod tray_macos;
 #[cfg(feature = "desktop")]
 mod tray_quota;
+mod tray_quota_rpc;
 #[cfg(feature = "desktop")]
 mod update;
 mod usage;
@@ -455,9 +456,11 @@ impl runtime::Sink for Host {
             Event::Usage => emit_if_main_visible(app, MainSignal::UsageState, ()),
             Event::Pricing => emit_if_main_visible(app, MainSignal::PricingState, ()),
             // A page that was hidden reads the periods again when it is shown.
-            Event::AntigravityQuota => {
-                if let Some(window) = main_visible_window(app) {
-                    let _ = window.emit(name, ());
+            Event::AntigravityQuota { changed } => {
+                if *changed {
+                    if let Some(window) = main_visible_window(app) {
+                        let _ = window.emit(name, serde_json::json!({ "changed": true }));
+                    }
                 }
             }
         }
@@ -1463,7 +1466,10 @@ pub fn run() {
                 Arc::new(app.handle().clone()),
             );
             app.manage(instances.clone());
+            let quota = tray_quota::Tray::new(app.handle(), runtime.clone(), instances.clone())?;
+            app.manage(quota.clone());
             instances.start();
+            quota.sync_instances();
             #[cfg(target_os = "macos")]
             quick_macos::connect(app.handle());
             notifications::connect(app.handle(), &runtime.diagnostics);
@@ -1496,8 +1502,6 @@ pub fn run() {
             if !start_silently {
                 let _ = show(app.handle(), None);
             }
-            let quota = tray_quota::Tray::new(app.handle(), runtime.clone())?;
-            app.manage(quota.clone());
             let mut tray = TrayIconBuilder::with_id("switch")
                 .menu(quota.menu())
                 .show_menu_on_left_click(false)

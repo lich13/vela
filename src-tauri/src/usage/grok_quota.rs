@@ -127,7 +127,7 @@ impl Billing {
         // What one answer gives is told though the other failed. A failure
         // is why a period is missing; where both answered, the account has
         // no such period.
-        if quota.week.is_none() || quota.month.is_none() {
+        if quota.week_remaining.is_none() || quota.month_remaining.is_none() {
             quota.failed = [credits, money]
                 .into_iter()
                 .find_map(Result::err)
@@ -187,8 +187,15 @@ fn week(config: &Value) -> Option<f64> {
 fn week_decimal(config: &Value) -> Option<rust_decimal::Decimal> {
     use rust_decimal::Decimal;
     let used = decimal_number(named(config, "creditUsagePercent", "credit_usage_percent"))?;
+    if used <= Decimal::ZERO {
+        return Some(Decimal::ONE_HUNDRED);
+    }
+    if used >= Decimal::ONE_HUNDRED {
+        return Some(Decimal::ZERO);
+    }
     Some(
-        (Decimal::ONE_HUNDRED - used)
+        Decimal::ONE_HUNDRED
+            .checked_sub(used)?
             .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
             .normalize(),
     )
@@ -209,9 +216,20 @@ fn month(config: &Value) -> Option<f64> {
 }
 
 fn month_decimal(config: &Value) -> Option<rust_decimal::Decimal> {
+    use rust_decimal::Decimal;
     let limit = decimal_amount(named(config, "monthlyLimit", "monthly_limit"))?;
     let used = decimal_amount(&config["used"])?;
-    crate::usage::model::ratio_percent(limit - used, limit)
+    if limit <= Decimal::ZERO {
+        return None;
+    }
+    if used <= Decimal::ZERO {
+        return Some(Decimal::ONE_HUNDRED);
+    }
+    if used >= limit {
+        return Some(Decimal::ZERO);
+    }
+    let remaining = limit.checked_sub(used)?;
+    crate::usage::model::ratio_percent(remaining, limit)
 }
 
 fn month_end(config: &Value) -> Option<i64> {

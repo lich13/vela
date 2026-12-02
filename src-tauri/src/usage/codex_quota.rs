@@ -157,9 +157,16 @@ fn periods(limit: &Value) -> Vec<Remaining> {
         .filter_map(|(name, usual)| {
             let window = &limit[*name];
             let used_dec = json_decimal(&window["used_percent"])?;
-            let remaining = (Decimal::ONE_HUNDRED - used_dec)
-                .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
-                .normalize();
+            let remaining = if used_dec <= Decimal::ZERO {
+                Decimal::ONE_HUNDRED
+            } else if used_dec >= Decimal::ONE_HUNDRED {
+                Decimal::ZERO
+            } else {
+                Decimal::ONE_HUNDRED
+                    .checked_sub(used_dec)?
+                    .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
+                    .normalize()
+            };
             let percent = remaining.to_string().parse::<f64>().ok()?;
             let seconds = window["limit_window_seconds"]
                 .as_i64()

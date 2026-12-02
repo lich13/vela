@@ -160,7 +160,6 @@ fn parse_account_subscription(raw: &str) -> Option<(Option<String>, String, Opti
     let exp = token.as_ref().and_then(|v| v["exp"].as_u64());
     Some((plan_type, label, exp))
 }
-#[cfg(any(feature = "desktop", test))]
 fn account_subscription(raw: &str) -> Option<AccountSubscription> {
     let (plan_type, label, exp) = parse_account_subscription(raw)?;
     Some(AccountSubscription {
@@ -170,7 +169,6 @@ fn account_subscription(raw: &str) -> Option<AccountSubscription> {
     })
 }
 /// What asking ChatGPT for an account's quota takes. It never leaves Rust.
-#[cfg(feature = "desktop")]
 pub(crate) struct QuotaLogin {
     /// What tells the account from every other for as long as Vela runs: the
     /// saved account's ID, or the digest of whose a login is and in which
@@ -187,7 +185,6 @@ pub(crate) struct QuotaLogin {
     /// When the access token ends, in Unix seconds.
     pub expires_at: Option<u64>,
 }
-#[cfg(feature = "desktop")]
 fn quota_login(id: Option<&str>, name: &str, current: bool, raw: &str) -> Option<QuotaLogin> {
     let document: Value = serde_json::from_str(raw).ok()?;
     let info = auth_info_value(&document)
@@ -1178,7 +1175,6 @@ impl Core {
     /// account comes with the login as it is on disk, which Codex renews in
     /// place; a file that cannot be read leaves the saved accounts as they
     /// were saved.
-    #[cfg(feature = "desktop")]
     pub(crate) fn quota_logins(&mut self) -> Vec<QuotaLogin> {
         let home = self.home();
         // Under the gateway the file holds its key, not a login.
@@ -1409,7 +1405,6 @@ mod tests {
     fn oauth(subject: &str, refresh: &str) -> String {
         json!({"auth_mode":"chatgpt","tokens":{"account_id":"workspace","id_token":jwt(subject),"access_token":jwt(subject),"refresh_token":refresh},"future":{"keep":true}}).to_string()
     }
-    #[cfg(feature = "desktop")]
     #[test]
     fn a_quota_is_asked_with_the_saved_logins_and_with_the_one_codex_holds_that_is_not_saved() {
         let (_t, mut c) = setup();

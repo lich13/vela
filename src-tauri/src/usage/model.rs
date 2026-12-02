@@ -1657,56 +1657,36 @@ pub(crate) fn decimal_from_f64(value: f64) -> Option<rust_decimal::Decimal> {
         .ok()
 }
 
-#[cfg(feature = "desktop")]
 pub(crate) fn ratio_percent(
     remaining: rust_decimal::Decimal,
     limit: rust_decimal::Decimal,
 ) -> Option<rust_decimal::Decimal> {
-    use rust_decimal::{Decimal, RoundingStrategy};
+    use rust_decimal::Decimal;
     if limit <= Decimal::ZERO {
         return None;
     }
-    let num = remaining.clamp(Decimal::ZERO, limit) * Decimal::ONE_HUNDRED;
-    if num.is_zero() {
+    if remaining <= Decimal::ZERO {
         return Some(Decimal::ZERO);
     }
-    if num == limit * Decimal::ONE_HUNDRED {
+    if remaining >= limit {
         return Some(Decimal::ONE_HUNDRED);
     }
-    let raw = num.checked_div(limit)?;
-    let terminates = (|| -> Option<bool> {
-        let sn = num.scale();
-        let sd = limit.scale();
-        let a = u128::try_from(num.mantissa())
-            .ok()?
-            .checked_mul(10u128.checked_pow(sd)?)?;
-        let b = u128::try_from(limit.mantissa())
-            .ok()?
-            .checked_mul(10u128.checked_pow(sn)?)?;
-        if b == 0 {
-            return None;
-        }
-        let (mut x, mut y) = (a, b);
-        while y != 0 {
-            let r = x % y;
-            x = y;
-            y = r;
-        }
-        let mut den = b / x;
-        den >>= den.trailing_zeros();
-        while den % 5 == 0 {
-            den /= 5;
-        }
-        Some(den == 1 && raw.checked_mul(limit) == Some(num))
-    })()
-    .unwrap_or(false);
-    let normalized = if terminates {
-        raw.normalize()
-    } else {
-        raw.round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero)
-            .normalize()
+    let raw = match remaining.checked_mul(Decimal::ONE_HUNDRED) {
+        Some(num) => num.checked_div(limit)?,
+        None => remaining
+            .checked_div(limit)?
+            .checked_mul(Decimal::ONE_HUNDRED)?,
     };
-    Some(normalized.clamp(Decimal::ZERO, Decimal::ONE_HUNDRED))
+    // Preserve strict interior (0, 100) even when Decimal rounding at the 28th
+    // digit would collapse a near-boundary fraction to 0 or 100.
+    let bounded = if raw <= Decimal::ZERO {
+        Decimal::new(1, 2)
+    } else if raw >= Decimal::ONE_HUNDRED {
+        Decimal::new(9999, 2)
+    } else {
+        raw
+    };
+    Some(bounded.normalize())
 }
 
 #[cfg(test)]

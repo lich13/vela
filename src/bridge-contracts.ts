@@ -973,6 +973,36 @@ export type SharedCommands = {
   >;
   get_claude_usage_stats: Call<{ filter: UsageFilter }, AntigravityUsageStats>;
   get_claude_usage_quota: Call<{ refresh: boolean }, ClaudeUsageQuota>;
+  get_tray_quota: Call<
+    {
+      client: "codex" | "claude" | "antigravity" | "grok";
+      ask: boolean;
+      accountKey?: string | null;
+    },
+    {
+      accounts: {
+        id: string;
+        name: string | null;
+        plan: string | null;
+        current: boolean;
+        refreshedAt: number | null;
+        tracks: {
+          name: string | null;
+          periods: {
+            label: string;
+            remaining: string | null;
+            bounds:
+              | { kind: "range"; start: number; end: number }
+              | { kind: "until"; end: number }
+              | null;
+          }[];
+        }[];
+        note: string | null;
+        expired: boolean;
+      }[];
+      partial: boolean;
+    }
+  >;
   get_usage_logs: Call<{ filter: UsageFilter }, UsagePage>;
   get_usage_detail: Call<{ id: string }, UsageRecord>;
   set_usage_settings: Call<{ settings: UsageSettings }, UsageState>;
@@ -1139,6 +1169,7 @@ export const sharedCommands = names<SharedCommands>()([
   "refresh_antigravity_usage_quota",
   "get_claude_usage_stats",
   "get_claude_usage_quota",
+  "get_tray_quota",
   "get_usage_logs",
   "get_usage_detail",
   "set_usage_settings",
@@ -1214,8 +1245,8 @@ type SharedEvents = {
   "provider-tests": null;
   "usage-state": null;
   "pricing-state": null;
-  /** The quota periods saved for an Antigravity account changed. */
-  "antigravity-quota": null;
+  /** The quota periods saved for an Antigravity account changed or were refreshed. */
+  "antigravity-quota": { changed?: boolean } | null;
   /** The journal changed; the log page reloads rather than read the payload. */
   "app-event": unknown;
 };

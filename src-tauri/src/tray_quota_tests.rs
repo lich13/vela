@@ -656,14 +656,14 @@ fn refreshed_time_and_local_period_ranges_align_with_decimal_percentages() {
     );
     assert_eq!(
         Left::from_decimal(Decimal::from_str_exact("99.875").unwrap()).percent,
-        "99.875%"
+        "99.88%"
     );
     assert_eq!(
         Left::from_decimal(
             crate::usage::model::ratio_percent(Decimal::from(200), Decimal::from(300)).unwrap()
         )
         .percent,
-        "66.6667%"
+        "66.67%"
     );
 }
 
@@ -786,10 +786,10 @@ fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_r
     let ag_gauges = build_gauges(&antigravity_tracks(&reloaded_ag)[0], 1_767_848_400_000);
     let near_full = ag_gauges[0].left.as_ref().unwrap();
     let near_zero = ag_gauges[1].left.as_ref().unwrap();
-    assert_eq!(near_full.percent, "99.9999999999999999%");
+    assert_eq!(near_full.percent, "99.99%");
     assert_eq!(near_full.filled, DRAWN - 1);
     assert!(near_full.text().ends_with("▰▰▰▰▰▰▰▱"));
-    assert_eq!(near_zero.percent, "0.0000000000000001%");
+    assert_eq!(near_zero.percent, "0.01%");
     assert_eq!(near_zero.filled, 1);
     assert_eq!(near_zero.tone, Tone::Red);
     assert!(near_zero.text().ends_with("▰▱▱▱▱▱▱▱"));
@@ -818,14 +818,348 @@ fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_r
         },
         7 * 86_400_000,
     );
-    assert_eq!(
-        claude_gauges[0].left.as_ref().unwrap().percent,
-        "99.9999999999999999%"
-    );
+    assert_eq!(claude_gauges[0].left.as_ref().unwrap().percent, "99.99%");
     assert_eq!(claude_gauges[0].left.as_ref().unwrap().filled, DRAWN - 1);
-    assert_eq!(
-        claude_gauges[1].left.as_ref().unwrap().percent,
-        "0.0000000000000001%"
-    );
+    assert_eq!(claude_gauges[1].left.as_ref().unwrap().percent, "0.01%");
     assert_eq!(claude_gauges[1].left.as_ref().unwrap().filled, 1);
+}
+
+#[test]
+fn two_decimal_rounding_clamping_tone_and_no_double_rounding() {
+    let cases = [
+        ("0", "0%", 0usize, 0usize, Tone::Red),
+        ("0.004", "0.01%", 1, 1, Tone::Red),
+        ("0.005", "0.01%", 1, 1, Tone::Red),
+        ("10.004", "10%", 1, 1, Tone::Red),
+        ("10.005", "10.01%", 1, 1, Tone::Orange),
+        ("12.50", "12.5%", 2, 1, Tone::Orange),
+        ("20.004", "20%", 2, 2, Tone::Orange),
+        ("20.005", "20.01%", 2, 2, Tone::Normal),
+        ("33.3333333", "33.33%", 4, 3, Tone::Normal),
+        ("50", "50%", 6, 4, Tone::Normal),
+        ("99.875", "99.88%", 11, 7, Tone::Normal),
+        ("99.994", "99.99%", 11, 7, Tone::Normal),
+        ("99.996", "99.99%", 11, 7, Tone::Normal),
+        ("100", "100%", 12, 8, Tone::Normal),
+    ];
+    for (raw, expected_pct, expected_drawn, expected_cells, expected_tone) in cases {
+        let left = Left::from_decimal(Decimal::from_str_exact(raw).unwrap());
+        assert_eq!(left.percent, expected_pct, "raw={raw}");
+        assert_eq!(left.filled, expected_drawn, "raw={raw}");
+        assert_eq!(left.tone, expected_tone, "raw={raw}");
+        let bar = format!(
+            "{}{}",
+            "▰".repeat(expected_cells),
+            "▱".repeat(CELLS - expected_cells)
+        );
+        assert!(
+            left.text().ends_with(&bar),
+            "raw={raw} text={} expected bar={bar}",
+            left.text()
+        );
+    }
+
+    // Double-rounding regression: 1004496 / 10000001 * 100 = 10.044958995...
+    // Rounding once to 2 decimals gives 10.04%, NOT 10.05% (which 4-dp pre-rounding produced).
+    let ratio =
+        crate::usage::model::ratio_percent(Decimal::from(1_004_496), Decimal::from(10_000_001))
+            .unwrap();
+    assert_eq!(Left::from_decimal(ratio).percent, "10.04%");
+}
+
+#[test]
+fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_change() {
+    use crate::instances::{Connection, InstanceState, Kind, Machine, Status, LOCAL};
+
+    let mut state = TrayState::default();
+    // Before instances resolve, menu shows loading and never lists local accounts.
+    assert_eq!(texts(&state.entries_at(1000)), [(READING, false)]);
+    assert!(state.begin_reading(Client::Codex, false).is_none());
+
+    // Damaged instances.json reports the actual error, never local.
+    assert!(state.apply_invalid("实例配置 instances.json 已损坏".into()));
+    assert_eq!(
+        texts(&state.entries_at(1000)),
+        [("实例配置 instances.json 已损坏", false)]
+    );
+
+    let machine = |host: &str, fallback: Option<&str>, sudo: bool| Machine {
+        id: "srv-1".into(),
+        name: "Tokyo".into(),
+        kind: Kind::Linux,
+        ssh_host: host.into(),
+        fallback_host: fallback.map(str::to_owned),
+        use_sudo: sudo,
+    };
+    let connected = |unsupported: Vec<&str>| Connection {
+        status: Status::Connected,
+        version: Some("0.53.0".into()),
+        error: None,
+        unsupported: unsupported.into_iter().map(str::to_owned).collect(),
+    };
+
+    // Resolve to Local first and populate a local account.
+    let local_state = InstanceState {
+        revision: "r1".into(),
+        active: LOCAL.into(),
+        machines: vec![machine("tokyo-a", None, true)],
+        connection: Connection {
+            status: Status::Local,
+            version: None,
+            error: None,
+            unsupported: Vec::new(),
+        },
+    };
+    let t = state.apply_instances(&local_state);
+    assert!(t.redraw && t.passive_list);
+    let local_gen = state.generation;
+    assert!(state.set_accounts(LOCAL, local_gen, Client::Codex, |accounts| {
+        accounts.push(account(
+            "local-codex",
+            title(ClientId::Codex, Some("local-work"), Some("Pro"), false),
+            vec![Track::of(vec![Remaining {
+                label: "5H".into(),
+                percent: 80.0,
+                remaining: Decimal::from(80),
+                window: None,
+            }])],
+            None,
+        ));
+    }));
+    // Local menu has zero instance header rows.
+    let local_entries = state.entries_at(1000);
+    let local_rows = texts(&local_entries);
+    assert!(local_rows.iter().all(|(text, _)| !text.starts_with("实例")));
+    assert!(local_rows
+        .iter()
+        .any(|(text, _)| text.contains("local-work")));
+
+    // Switch to remote srv-1.
+    let remote_state = InstanceState {
+        revision: "r2".into(),
+        active: "srv-1".into(),
+        machines: vec![machine("tokyo-a", None, true)],
+        connection: connected(vec![]),
+    };
+    let t = state.apply_instances(&remote_state);
+    assert!(t.redraw && t.passive_list);
+    let remote_gen = state.generation;
+    assert_ne!(remote_gen, local_gen);
+
+    // Late response from local_gen is discarded and cannot bleed into remote menu.
+    assert!(!state.set_accounts(LOCAL, local_gen, Client::Codex, |accounts| {
+        accounts.clear();
+    }));
+
+    // Populate remote account; top row is disabled `实例 · Tokyo` + separator.
+    assert!(state.set_accounts("srv-1", remote_gen, Client::Codex, |accounts| {
+        accounts.push(account(
+            "remote-codex",
+            title(ClientId::Codex, Some("remote-work"), Some("Plus"), false),
+            vec![Track::of(vec![Remaining {
+                label: "5H".into(),
+                percent: 50.0,
+                remaining: Decimal::from(50),
+                window: None,
+            }])],
+            None,
+        ));
+    }));
+    let remote_entries = state.entries_at(1000);
+    assert!(matches!(
+        &remote_entries[0],
+        Entry::Row(Row {
+            text,
+            enabled: false,
+            style: Style::Title(Title { client: "实例", .. }),
+        }) if text == "实例 · Tokyo"
+    ));
+    assert_eq!(remote_entries[1], Entry::Separator);
+    assert!(texts(&remote_entries)
+        .iter()
+        .any(|(text, _)| text.contains("remote-work")));
+    assert!(texts(&remote_entries)
+        .iter()
+        .all(|(text, _)| !text.contains("local-work")));
+
+    // Editing the SAME instance ID's ssh_host invalidates its cache and bumps generation.
+    let moved_active = InstanceState {
+        revision: "r3".into(),
+        active: "srv-1".into(),
+        machines: vec![machine("tokyo-b", None, true)],
+        connection: Connection {
+            status: Status::Offline,
+            version: None,
+            error: Some("连接设置已修改，请重新连接".into()),
+            unsupported: Vec::new(),
+        },
+    };
+    let t = state.apply_instances(&moved_active);
+    assert!(t.redraw && !t.passive_list);
+    assert_ne!(state.generation, remote_gen);
+    // Late response from tokyo-a (old generation) is rejected.
+    assert!(!state.set_accounts("srv-1", remote_gen, Client::Codex, |_| {}));
+    let moved_entries = state.entries_at(1000);
+    let moved_rows = texts(&moved_entries);
+    assert!(moved_rows
+        .iter()
+        .all(|(text, _)| !text.contains("remote-work")));
+    assert!(moved_rows
+        .iter()
+        .any(|(text, _)| *text == "连接设置已修改，请重新连接"));
+
+    // Editing an INACTIVE instance's host also purges its cache before switching back.
+    let reconnected = InstanceState {
+        revision: "r4".into(),
+        active: "srv-1".into(),
+        machines: vec![machine("tokyo-b", None, true)],
+        connection: connected(vec![]),
+    };
+    state.apply_instances(&reconnected);
+    let b_gen = state.generation;
+    assert!(state.set_accounts("srv-1", b_gen, Client::Codex, |accounts| {
+        accounts.push(account(
+            "b-codex",
+            title(ClientId::Codex, Some("host-b"), None, false),
+            vec![],
+            None,
+        ));
+    }));
+    // Switch back to local, edit srv-1 host to tokyo-c while inactive, then switch back.
+    state.apply_instances(&InstanceState {
+        revision: "r5".into(),
+        active: LOCAL.into(),
+        machines: vec![machine("tokyo-b", None, true)],
+        connection: Connection {
+            status: Status::Local,
+            version: None,
+            error: None,
+            unsupported: Vec::new(),
+        },
+    });
+    state.apply_instances(&InstanceState {
+        revision: "r6".into(),
+        active: LOCAL.into(),
+        machines: vec![machine("tokyo-c", None, true)],
+        connection: Connection {
+            status: Status::Local,
+            version: None,
+            error: None,
+            unsupported: Vec::new(),
+        },
+    });
+    state.apply_instances(&InstanceState {
+        revision: "r7".into(),
+        active: "srv-1".into(),
+        machines: vec![machine("tokyo-c", None, true)],
+        connection: connected(vec![]),
+    });
+    let c_entries = state.entries_at(1000);
+    let c_rows = texts(&c_entries);
+    assert!(c_rows.iter().all(|(text, _)| !text.contains("host-b")));
+
+    // Live handshake lacking get_tray_quota displays the upgrade prompt (never local).
+    state.apply_instances(&InstanceState {
+        revision: "r8".into(),
+        active: "srv-1".into(),
+        machines: vec![machine("tokyo-c", None, true)],
+        connection: connected(vec![TRAY_QUOTA_CMD]),
+    });
+    assert_eq!(
+        texts(&state.entries_at(1000)),
+        [
+            ("实例 · Tokyo", false),
+            ("---", false),
+            (UNSUPPORTED_TRAY_QUOTA, false),
+        ]
+    );
+
+    // Offline protocol-newer error shows the actual error, NOT server-too-old or local.
+    state.apply_instances(&InstanceState {
+        revision: "r9".into(),
+        active: "srv-1".into(),
+        machines: vec![machine("tokyo-c", None, true)],
+        connection: Connection {
+            status: Status::Offline,
+            version: None,
+            error: Some("服务器版本不兼容（服务器为 0.99.0），请升级本机的 Vela".into()),
+            unsupported: Vec::new(),
+        },
+    });
+    assert_eq!(
+        texts(&state.entries_at(1000)),
+        [
+            ("实例 · Tokyo", false),
+            ("---", false),
+            (
+                "服务器版本不兼容（服务器为 0.99.0），请升级本机的 Vela",
+                false
+            ),
+        ]
+    );
+}
+
+#[test]
+fn progressive_remote_codex_updates_fast_account_independently_and_masks_antigravity_email() {
+    assert_eq!(
+        crate::tray_quota_rpc::mask_email_display_name("alice@example.invalid"),
+        "a***@example.invalid"
+    );
+    assert_eq!(
+        crate::tray_quota_rpc::mask_email_display_name("work-main"),
+        "work-main"
+    );
+    assert_eq!(
+        crate::tray_quota_rpc::mask_email_display_name("team @ ops"),
+        "team @ ops"
+    );
+
+    let mut accounts = Vec::new();
+    apply_remote_codex_list(
+        &mut accounts,
+        vec![
+            TrayQuotaAccount {
+                id: "fast".into(),
+                name: Some("fast-acc".into()),
+                plan: Some("Pro".into()),
+                current: true,
+                ..Default::default()
+            },
+            TrayQuotaAccount {
+                id: "slow".into(),
+                name: Some("slow-acc".into()),
+                plan: Some("Plus".into()),
+                current: false,
+                ..Default::default()
+            },
+        ],
+    );
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts[0].note.as_deref(), Some(READING));
+    assert_eq!(accounts[1].note.as_deref(), Some(READING));
+
+    // Fast account arrives first; slow account stays in READING state undisturbed.
+    apply_remote_codex_account(
+        &mut accounts,
+        TrayQuotaAccount {
+            id: "fast".into(),
+            name: Some("fast-acc".into()),
+            plan: Some("Pro".into()),
+            current: true,
+            refreshed_at: Some(1_700_000_000_000),
+            tracks: vec![TrayQuotaTrack {
+                name: None,
+                periods: vec![TrayQuotaPeriod {
+                    label: "5H".into(),
+                    remaining: Some(Decimal::from_str_exact("87.5").unwrap()),
+                    bounds: None,
+                }],
+            }],
+            note: None,
+            expired: false,
+        },
+    );
+    assert_eq!(accounts[0].note, None);
+    assert_eq!(accounts[0].tracks[0].periods[0].label, "5H");
+    assert_eq!(accounts[1].note.as_deref(), Some(READING));
 }

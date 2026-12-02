@@ -271,7 +271,7 @@ async fn the_login_is_not_carried_to_wherever_the_service_points() {
 }
 
 #[tokio::test]
-async fn periods_and_decimal_precision_keep_finite_fractions_and_round_repeating_to_four_places() {
+async fn periods_and_decimal_precision_preserve_full_decimal_without_overflow() {
     let service = serve(|request| match request.path.as_str() {
         WEEK => (
             200,
@@ -299,7 +299,39 @@ async fn periods_and_decimal_precision_keep_finite_fractions_and_round_repeating
     let home = signed_in("fixture-key");
     let quota = service.billing().quota(home.path()).await.unwrap();
     assert_eq!(quota.week_remaining.unwrap().to_string(), "99.875");
-    assert_eq!(quota.month_remaining.unwrap().to_string(), "66.6667");
+    let month = quota.month_remaining.unwrap();
+    assert!(month.to_string().starts_with("66.666666"));
     assert!(quota.week_period.is_some());
     assert!(quota.month_end.is_some());
+
+    // Extreme boundary values must never panic via unchecked Decimal arithmetic.
+    let max = rust_decimal::Decimal::MAX.to_string();
+    let min = rust_decimal::Decimal::MIN.to_string();
+    assert_eq!(
+        month_decimal(&json!({"monthlyLimit": {"val": max}, "used": {"val": "-1"}})),
+        Some(rust_decimal::Decimal::ONE_HUNDRED)
+    );
+    assert_eq!(
+        month_decimal(&json!({"monthlyLimit": {"val": max}, "used": {"val": min}})),
+        Some(rust_decimal::Decimal::ONE_HUNDRED)
+    );
+    assert_eq!(
+        month_decimal(&json!({"monthlyLimit": {"val": max}, "used": {"val": max}})),
+        Some(rust_decimal::Decimal::ZERO)
+    );
+    assert_eq!(
+        month_decimal(&json!({"monthlyLimit": {"val": "0"}, "used": {"val": "10"}})),
+        None
+    );
+    let near_full = month_decimal(&json!({"monthlyLimit": {"val": max}, "used": {"val": "1"}}))
+        .expect("near-full huge limit");
+    assert!(near_full > rust_decimal::Decimal::ZERO && near_full < rust_decimal::Decimal::ONE_HUNDRED);
+    assert_eq!(
+        week_decimal(&json!({"creditUsagePercent": min})),
+        Some(rust_decimal::Decimal::ONE_HUNDRED)
+    );
+    assert_eq!(
+        week_decimal(&json!({"creditUsagePercent": max})),
+        Some(rust_decimal::Decimal::ZERO)
+    );
 }

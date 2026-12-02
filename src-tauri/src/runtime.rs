@@ -46,8 +46,9 @@ pub(crate) enum Event<'a> {
     ProviderTests,
     Usage,
     Pricing,
-    /// The quota periods saved for an Antigravity account changed.
-    AntigravityQuota,
+    /// The quota periods saved for an Antigravity account changed (`changed = true`)
+    /// or were refreshed with unchanged periods (`changed = false`).
+    AntigravityQuota { changed: bool },
 }
 impl Event<'_> {
     pub(crate) const fn name(&self) -> &'static str {
@@ -65,7 +66,7 @@ impl Event<'_> {
             Self::ProviderTests => "provider-tests",
             Self::Usage => "usage-state",
             Self::Pricing => "pricing-state",
-            Self::AntigravityQuota => "antigravity-quota",
+            Self::AntigravityQuota { .. } => "antigravity-quota",
         }
     }
 }
@@ -87,8 +88,9 @@ impl serde::Serialize for Event<'_> {
             Self::Notice(message) => message.serialize(serializer),
             Self::ClaudeProfile(view) => view.serialize(serializer),
             Self::Journal(change) => change.serialize(serializer),
-            Self::ProviderTests | Self::Usage | Self::Pricing | Self::AntigravityQuota => {
-                serializer.serialize_unit()
+            Self::ProviderTests | Self::Usage | Self::Pricing => serializer.serialize_unit(),
+            Self::AntigravityQuota { changed } => {
+                serde_json::json!({"changed": changed}).serialize(serializer)
             }
         }
     }
@@ -613,8 +615,10 @@ impl Runtime {
         tokio::spawn(async move {
             loop {
                 match quota.recv().await {
-                    Ok(true) | Err(RecvError::Lagged(_)) => sink.emit(Event::AntigravityQuota),
-                    Ok(false) => {}
+                    Ok(changed) => sink.emit(Event::AntigravityQuota { changed }),
+                    Err(RecvError::Lagged(_)) => {
+                        sink.emit(Event::AntigravityQuota { changed: true })
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }
