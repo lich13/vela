@@ -108,6 +108,8 @@ export default function Pricing({
   }, []);
   const prevSearch = useRef(search);
   const viewRevision = view?.revision;
+  const viewVersion = view?.version;
+  const viewUpdatedAt = view?.updatedAt;
   useEffect(() => {
     if (!viewRevision) return;
     const searchChanged = prevSearch.current !== search;
@@ -138,7 +140,7 @@ export default function Pricing({
       window.clearTimeout(timer);
       searchGeneration.current++;
     };
-  }, [search, viewRevision, catalog?.version]);
+  }, [search, viewRevision, viewVersion, viewUpdatedAt, catalog?.version]);
   const loadMore = async () => {
     const generation = searchGeneration.current;
     setLoading(true);

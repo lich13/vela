@@ -304,10 +304,26 @@ impl Activity {
 pub struct Tracked<S> {
     inner: S,
     pub activity: Arc<Activity>,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 impl<S> Tracked<S> {
     pub fn new(inner: S, activity: Arc<Activity>) -> Self {
-        Self { inner, activity }
+        Self {
+            inner,
+            activity,
+            _permit: None,
+        }
+    }
+    pub fn with_permit(
+        inner: S,
+        activity: Arc<Activity>,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Self {
+        Self {
+            inner,
+            activity,
+            _permit: Some(permit),
+        }
     }
 }
 impl<S: AsyncRead + Unpin> AsyncRead for Tracked<S> {

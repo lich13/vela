@@ -913,19 +913,21 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
     let t = state.apply_instances(&local_state);
     assert!(t.redraw && t.passive_list);
     let local_gen = state.generation;
-    assert!(state.set_accounts(LOCAL, local_gen, Client::Codex, |accounts| {
-        accounts.push(account(
-            "local-codex",
-            title(ClientId::Codex, Some("local-work"), Some("Pro"), false),
-            vec![Track::of(vec![Remaining {
-                label: "5H".into(),
-                percent: 80.0,
-                remaining: Decimal::from(80),
-                window: None,
-            }])],
-            None,
-        ));
-    }));
+    assert!(
+        state.set_accounts(LOCAL, local_gen, Client::Codex, |accounts| {
+            accounts.push(account(
+                "local-codex",
+                title(ClientId::Codex, Some("local-work"), Some("Pro"), false),
+                vec![Track::of(vec![Remaining {
+                    label: "5H".into(),
+                    percent: 80.0,
+                    remaining: Decimal::from(80),
+                    window: None,
+                }])],
+                None,
+            ));
+        })
+    );
     // Local menu has zero instance header rows.
     let local_entries = state.entries_at(1000);
     let local_rows = texts(&local_entries);
@@ -947,24 +949,28 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
     assert_ne!(remote_gen, local_gen);
 
     // Late response from local_gen is discarded and cannot bleed into remote menu.
-    assert!(!state.set_accounts(LOCAL, local_gen, Client::Codex, |accounts| {
-        accounts.clear();
-    }));
+    assert!(
+        !state.set_accounts(LOCAL, local_gen, Client::Codex, |accounts| {
+            accounts.clear();
+        })
+    );
 
     // Populate remote account; top row is disabled `实例 · Tokyo` + separator.
-    assert!(state.set_accounts("srv-1", remote_gen, Client::Codex, |accounts| {
-        accounts.push(account(
-            "remote-codex",
-            title(ClientId::Codex, Some("remote-work"), Some("Plus"), false),
-            vec![Track::of(vec![Remaining {
-                label: "5H".into(),
-                percent: 50.0,
-                remaining: Decimal::from(50),
-                window: None,
-            }])],
-            None,
-        ));
-    }));
+    assert!(
+        state.set_accounts("srv-1", remote_gen, Client::Codex, |accounts| {
+            accounts.push(account(
+                "remote-codex",
+                title(ClientId::Codex, Some("remote-work"), Some("Plus"), false),
+                vec![Track::of(vec![Remaining {
+                    label: "5H".into(),
+                    percent: 50.0,
+                    remaining: Decimal::from(50),
+                    window: None,
+                }])],
+                None,
+            ));
+        })
+    );
     let remote_entries = state.entries_at(1000);
     assert!(matches!(
         &remote_entries[0],
@@ -1017,14 +1023,16 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
     };
     state.apply_instances(&reconnected);
     let b_gen = state.generation;
-    assert!(state.set_accounts("srv-1", b_gen, Client::Codex, |accounts| {
-        accounts.push(account(
-            "b-codex",
-            title(ClientId::Codex, Some("host-b"), None, false),
-            vec![],
-            None,
-        ));
-    }));
+    assert!(
+        state.set_accounts("srv-1", b_gen, Client::Codex, |accounts| {
+            accounts.push(account(
+                "b-codex",
+                title(ClientId::Codex, Some("host-b"), None, false),
+                vec![],
+                None,
+            ));
+        })
+    );
     // Switch back to local, edit srv-1 host to tokyo-c while inactive, then switch back.
     state.apply_instances(&InstanceState {
         revision: "r5".into(),
@@ -1162,4 +1170,77 @@ fn progressive_remote_codex_updates_fast_account_independently_and_masks_antigra
     assert_eq!(accounts[0].note, None);
     assert_eq!(accounts[0].tracks[0].periods[0].label, "5H");
     assert_eq!(accounts[1].note.as_deref(), Some(READING));
+}
+
+#[test]
+fn remote_error_on_one_client_is_not_cleared_by_another_clients_success() {
+    let mut state = TrayState::default();
+    let server = instances::InstanceState {
+        active: "srv-1".into(),
+        machines: vec![instances::Machine {
+            id: "srv-1".into(),
+            name: "Prod".into(),
+            kind: instances::Kind::Linux,
+            ssh_host: "prod".into(),
+            fallback_host: None,
+            use_sudo: true,
+        }],
+        connection: instances::Connection {
+            status: instances::Status::Connected,
+            version: Some("0.53.0".into()),
+            unsupported: vec![],
+            error: None,
+        },
+        revision: "rev-1".into(),
+    };
+    state.apply_instances(&server);
+    let gen = state.generation;
+
+    // Codex fails, then Claude succeeds — Codex's error must remain visible.
+    assert!(state.set_remote_error("srv-1", gen, Client::Codex, "Codex 超时".into(), false,));
+    assert!(
+        state.set_accounts("srv-1", gen, Client::Claude, |accounts| {
+            accounts.push(Account {
+                id: "claude".into(),
+                title: title(ClientId::Claude, Some("Alice"), Some("Max"), false),
+                refreshed_at: Some(1_700_000_000_000),
+                tracks: vec![Track {
+                    name: None,
+                    periods: vec![PeriodItem {
+                        label: "5H".into(),
+                        bounds: None,
+                        remaining: Some(Decimal::from(80)),
+                    }],
+                }],
+                note: None,
+            });
+        })
+    );
+
+    let texts: Vec<String> = state
+        .entries_at(1_700_000_000_000)
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Row(r) => Some(r.text),
+            Entry::Separator => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("Codex · Codex 超时")),
+        "expected Codex error row to remain visible, got {texts:?}"
+    );
+
+    // When Codex later succeeds, only Codex's error clears.
+    assert!(state.set_accounts("srv-1", gen, Client::Codex, |accounts| {
+        accounts.clear();
+    }));
+    let texts_after: Vec<String> = state
+        .entries_at(1_700_000_000_000)
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Row(r) => Some(r.text),
+            Entry::Separator => None,
+        })
+        .collect();
+    assert!(!texts_after.iter().any(|t| t.contains("Codex 超时")));
 }

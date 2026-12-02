@@ -706,7 +706,10 @@ impl Service {
                 },
                 true,
             ) {
-                if let Some(status) = self.0.data.lock()
+                if let Some(status) = self
+                    .0
+                    .data
+                    .lock()
                     .detection_status
                     .get_mut(&scope_key(client, &provider_id))
                 {

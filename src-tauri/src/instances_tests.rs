@@ -1241,3 +1241,44 @@ async fn call_fresh_recomputes_capabilities_on_reconnect_and_distinguishes_proto
         .service
         .is_command_unsupported_live(&id, "start_gateway"));
 }
+
+#[tokio::test]
+async fn call_on_channel_rejects_stale_channel_after_same_id_host_change() {
+    let bench = Bench::new();
+    let added = bench
+        .service
+        .save(
+            &bench.service.state().unwrap().revision,
+            input(None, "Prod", HOST),
+        )
+        .await
+        .unwrap();
+    let id = added.machines[0].id.clone();
+    let connected = bench.service.select(&added.revision, &id).await.unwrap();
+    let (ch1, first) = bench
+        .service
+        .call_on_channel(&id, None, "get_state", json!({}), false)
+        .await
+        .unwrap();
+    assert_eq!(first["host"], json!(HOST));
+    assert_eq!(bench.service.active_channel(&id), Some(ch1));
+
+    // Edit the active server's SSH host in place (same ID).
+    bench
+        .service
+        .save(&connected.revision, input(Some(&id), "Prod", "other-host"))
+        .await
+        .unwrap();
+    let ch2 = bench.service.active_channel(&id).unwrap();
+    assert_ne!(ch1, ch2);
+
+    // Stage-2 calls bound to ch1 must fail with STALE without ever dialing the new host.
+    let dialed_before = bench.fleet.dialed().len();
+    let err = bench
+        .service
+        .call_on_channel(&id, Some(ch1), "get_state", json!({}), true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, code::STALE);
+    assert_eq!(bench.fleet.dialed().len(), dialed_before);
+}

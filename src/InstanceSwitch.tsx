@@ -142,9 +142,12 @@ function InstanceMenu({
 /** Sidebar: which Vela the pages show, the connection to it and the machine list. */
 export default function InstanceSwitch({
   confirm,
+  onDirtyChange,
 }: {
   /** Asked before another instance replaces the pages and their drafts. */
   confirm: () => Promise<boolean>;
+  /** Reports whether the server management form holds unsaved edits. */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const instances = useInstanceSelect(confirm);
   const { state, select, status, error } = instances;
@@ -193,7 +196,10 @@ export default function InstanceSwitch({
       )}
       {managing && (
         <Suspense fallback={null}>
-          <InstanceManager close={() => setManaging(false)} />
+          <InstanceManager
+            close={() => setManaging(false)}
+            onDirtyChange={onDirtyChange}
+          />
         </Suspense>
       )}
     </div>

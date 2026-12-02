@@ -513,7 +513,9 @@ impl Permit {
                         None
                     } else {
                         match (s.retry_until, until) {
-                            (Some(r), Some(u)) => Some(r.max(u).saturating_duration_since(opened_at)),
+                            (Some(r), Some(u)) => {
+                                Some(r.max(u).saturating_duration_since(opened_at))
+                            }
                             (Some(r), None) => Some(r.saturating_duration_since(opened_at)),
                             (None, Some(u)) => Some(u.saturating_duration_since(opened_at)),
                             (None, None) => None,
@@ -625,10 +627,10 @@ pub(super) fn retry_seconds(value: &str) -> Option<Duration> {
         nanos += 1;
     }
     let duration = Duration::from_secs(seconds).checked_add(Duration::from_nanos(nanos as u64))?;
-    // Keep server deadlines beyond one day. Bound only values whose complete
-    // Duration cannot be represented by the monotonic clock; never replace
-    // them with an earlier retry.
-    std::time::Instant::now().checked_add(duration)?;
+    // Keep server deadlines beyond one day, including durations that cannot be
+    // represented by the platform monotonic clock; `State::cooldown` converts
+    // unrepresentable deadlines into an unbounded cooldown until manual reset
+    // rather than falling back to a shorter local retry.
     Some(duration)
 }
 pub fn retry_after(value: &str) -> Option<Duration> {
@@ -637,7 +639,6 @@ pub fn retry_after(value: &str) -> Option<Duration> {
             .ok()?
             .duration_since(std::time::SystemTime::now())
             .unwrap_or_default();
-        std::time::Instant::now().checked_add(duration)?;
         Some(duration)
     })
 }

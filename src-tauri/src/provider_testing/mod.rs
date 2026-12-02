@@ -554,7 +554,10 @@ impl Service {
         if request.kind == Kind::Fingerprint {
             self.check_cached_model(&target, &request.model)?;
         }
-        let platform = self.0.data.lock()
+        let platform = self
+            .0
+            .data
+            .lock()
             .saved
             .platforms
             .get(client_key(request.client_id))
@@ -734,7 +737,10 @@ impl Service {
                     .acquire_owned()
                     .await
                     .map_err(|_| failure("测试调度已停止"))?;
-                let context = service.0.data.lock()
+                let context = service
+                    .0
+                    .data
+                    .lock()
                     .contexts
                     .get(&id)
                     .cloned()

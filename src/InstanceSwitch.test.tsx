@@ -616,3 +616,22 @@ it("the quick panel reports an offline server and retries it", async () => {
   );
   expect(server.connection.status).toBe("connected");
 });
+
+it("reports unsaved instance manager edits via onDirtyChange and clears on unmount", async () => {
+  serve();
+  const dirtyChanges: boolean[] = [];
+  const user = userEvent.setup();
+  const { unmount } = render(
+    <InstanceSwitch
+      confirm={async () => true}
+      onDirtyChange={(dirty) => dirtyChanges.push(dirty)}
+    />,
+  );
+  await openMenu(user);
+  await user.click(screen.getByRole("button", { name: "管理实例" }));
+  await user.click(await screen.findByRole("button", { name: "添加服务器" }));
+  await user.type(screen.getByLabelText("名称"), "新建节点");
+  await waitFor(() => expect(dirtyChanges.at(-1)).toBe(true));
+  unmount();
+  expect(dirtyChanges.at(-1)).toBe(false);
+});

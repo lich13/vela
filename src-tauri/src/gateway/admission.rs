@@ -671,11 +671,7 @@ impl Scheduler {
         let rpm = providers
             .iter()
             .map(|p| {
-                let used = if p.max_rpm == 0 {
-                    0
-                } else {
-                    s.rpm.used(&p.id)
-                };
+                let used = if p.max_rpm == 0 { 0 } else { s.rpm.used(&p.id) };
                 let gate = s.rpm.gate(&p.id, p.max_rpm);
                 (used, gate.map_or(0, seconds), gate.is_some())
             })
@@ -1205,7 +1201,8 @@ impl Scheduler {
                                 .filter(|r| r.health_for(requirement).available)
                                 .map(|r| r.provider.id.clone())
                                 .collect();
-                            let prev = std::mem::replace(&mut s.waiting[pos].providers, next_providers);
+                            let prev =
+                                std::mem::replace(&mut s.waiting[pos].providers, next_providers);
                             for dropped in prev {
                                 if !s.waiting[pos].providers.contains(&dropped) {
                                     if let Some(wake) = s.head_waiter(&dropped) {

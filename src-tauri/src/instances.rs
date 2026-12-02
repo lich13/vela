@@ -467,6 +467,15 @@ impl Service {
         })
     }
 
+    /// Returns the active channel generation number when `instance` is the
+    /// currently selected remote server.
+    pub(crate) fn active_channel(&self, instance: &str) -> Option<u64> {
+        let inner = self.inner.lock();
+        (instance != LOCAL && inner.stored.active == instance)
+            .then(|| inner.channel.as_ref().map(|(number, _)| *number))
+            .flatten()
+    }
+
     /// Runs a shared command on the selected server and answers what the
     /// server answered, its errors included. `instance` is the one the caller
     /// believes is selected. This is the way of whatever a window asked for:
@@ -476,22 +485,49 @@ impl Service {
         if crate::rpc::internal(name) {
             return Err(crate::rpc::unsupported());
         }
-        self.selected(instance, name, args, false, false).await
+        self.selected(instance, None, name, args, false, false)
+            .await
+            .map(|(_, value)| value)
     }
 
     /// Runs a shared command on the selected server, recomputing capabilities
     /// on reconnect when the channel is offline instead of failing early on
     /// stale pre-disconnect unsupported command records.
+    #[cfg(test)]
     pub(crate) async fn call_fresh(
         &self,
         instance: &str,
         name: &str,
         args: Value,
     ) -> Result<Value> {
+        self.call_on_channel(instance, None, name, args, true)
+            .await
+            .map(|(_, value)| value)
+    }
+
+    /// Runs a shared command on the selected server bound to an optional
+    /// channel generation number, atomically rejecting with `STALE` if the
+    /// active instance or its host target changed before sending.
+    pub(crate) async fn call_on_channel(
+        &self,
+        instance: &str,
+        expected_channel: Option<u64>,
+        name: &str,
+        args: Value,
+        fresh_on_offline: bool,
+    ) -> Result<(u64, Value)> {
         if crate::rpc::internal(name) {
             return Err(crate::rpc::unsupported());
         }
-        self.selected(instance, name, args, false, true).await
+        self.selected(
+            instance,
+            expected_channel,
+            name,
+            args,
+            false,
+            fresh_on_offline,
+        )
+        .await
     }
 
     /// Whether a live, protocol-compatible handshake on `instance` currently
@@ -514,18 +550,22 @@ impl Service {
     async fn selected(
         &self,
         instance: &str,
+        expected_channel: Option<u64>,
         name: &str,
         args: Value,
         internal: bool,
         fresh_on_offline: bool,
-    ) -> Result<Value> {
+    ) -> Result<(u64, Value)> {
+        let switched = || AppError::new(code::STALE, "实例已切换，请重试");
         let (number, channel) = {
             let inner = self.loaded()?;
-            let switched = || AppError::new(code::STALE, "实例已切换，请重试");
             if instance == LOCAL || inner.stored.active != instance {
                 return Err(switched());
             }
             let (number, channel) = inner.channel.clone().ok_or_else(switched)?;
+            if expected_channel.is_some_and(|expected| expected != number) {
+                return Err(switched());
+            }
             if (!fresh_on_offline || channel.is_open())
                 && inner
                     .connection
@@ -548,7 +588,19 @@ impl Service {
         if self.local.contains(&name) && !capabilities.commands.iter().any(|known| known == name) {
             return Err(unsupported());
         }
-        channel.call(name, args, internal).await
+        {
+            let inner = self.inner.lock();
+            if inner.stored.active != instance
+                || !inner
+                    .channel
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == number)
+            {
+                return Err(switched());
+            }
+        }
+        let value = channel.call(name, args, internal).await?;
+        Ok((number, value))
     }
 
     /// Runs a command this app's Rust asks for itself on a machine of the
@@ -565,7 +617,10 @@ impl Service {
             }
         };
         let Some(target) = target else {
-            return self.selected(machine, name, args, true, false).await;
+            return self
+                .selected(machine, None, name, args, true, false)
+                .await
+                .map(|(_, value)| value);
         };
         let channel = Channel::new(target, self.dialer.clone(), Arc::new(remote::Silent));
         let answer = async {

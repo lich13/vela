@@ -558,3 +558,33 @@ fn sse_multibyte_split_escaped_error_key_after_large_stream_captures_terminal_er
         assert_eq!(raw_text, terminal_error);
     }
 }
+
+#[test]
+fn spilled_sse_error_event_streams_json_and_keeps_raw_wire() {
+    // Frame > 256 KiB triggers Capture disk spill, exercising streaming SseDataReader.
+    let pad = "x".repeat(300 * 1024);
+    let payload = format!(
+        "{{\"type\":\"error\",\"error\":{{\"code\":\"rate_limit_exceeded\",\"message\":\"spilled error\",\"padding\":\"{pad}\"}}}}"
+    );
+    let wire = format!("event: error\r\ndata: {payload}\r\n\r\n");
+
+    let mut protocol = Protocol::new(true);
+    protocol.response(200, true, "identity");
+    protocol.feed(wire.as_bytes());
+    protocol.finish(Some(200), "OK");
+
+    assert_eq!(protocol.observation.terminal, Some(Terminal::Failure));
+    assert_eq!(
+        protocol.observation.error.message.as_deref(),
+        Some("spilled error")
+    );
+    let raw_text = protocol
+        .observation
+        .error
+        .raw
+        .as_ref()
+        .expect("spilled error raw preserved")
+        .text()
+        .unwrap();
+    assert_eq!(raw_text, wire);
+}

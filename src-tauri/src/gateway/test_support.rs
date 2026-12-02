@@ -782,9 +782,7 @@ pub(crate) mod downstream {
         .unwrap()
     }
 
-    pub(crate) async fn accept_ws(
-        mut stream: TcpStream,
-    ) -> io::Result<yawc::WebSocket<TcpStream>> {
+    pub(crate) async fn accept_ws(mut stream: TcpStream) -> io::Result<yawc::WebSocket<TcpStream>> {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         use sha1::{Digest, Sha1};
         use tokio::io::AsyncWriteExt;
@@ -849,7 +847,10 @@ pub(crate) mod downstream {
             header.push(byte[0]);
         }
         let head = String::from_utf8_lossy(&header);
-        assert!(head.starts_with("HTTP/1.1 101 "), "unexpected upgrade: {head}");
+        assert!(
+            head.starts_with("HTTP/1.1 101 "),
+            "unexpected upgrade: {head}"
+        );
         let mask = [0x12u8, 0x34, 0x56, 0x78];
         for &(first_byte, payload) in fragments {
             assert!(payload.len() < 126);

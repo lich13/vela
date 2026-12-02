@@ -48,7 +48,9 @@ pub(crate) enum Event<'a> {
     Pricing,
     /// The quota periods saved for an Antigravity account changed (`changed = true`)
     /// or were refreshed with unchanged periods (`changed = false`).
-    AntigravityQuota { changed: bool },
+    AntigravityQuota {
+        changed: bool,
+    },
 }
 impl Event<'_> {
     pub(crate) const fn name(&self) -> &'static str {

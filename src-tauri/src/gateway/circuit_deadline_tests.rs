@@ -151,3 +151,33 @@ fn single_provider_protection_still_suppresses_circuit_open_events() {
     assert!(health.retry_in >= 29);
     assert!(circuit.take_open_event().is_none());
 }
+
+#[test]
+fn retry_after_header_overflowing_instant_marks_unbounded_cooldown_not_local_backoff() {
+    let mut headers = hyper::HeaderMap::new();
+    headers.insert(
+        hyper::header::RETRY_AFTER,
+        hyper::header::HeaderValue::from_static("18446744073709551615"),
+    );
+    let (details, wait) = super::super::failure_policy::http_with_rules(
+        429,
+        &headers,
+        br#"{"error":{"message":"rate limited"}}"#,
+        &[],
+    );
+    assert_eq!(wait, Some(Duration::from_secs(u64::MAX)));
+
+    let circuit = Circuit::default();
+    let cfg = Settings::default();
+    let permit = circuit.acquire().expect("initial permit");
+    permit.finish(
+        super::super::failure_policy::outcome(Some(429), &details, wait),
+        &cfg,
+    );
+    // Must honor the unrepresentable server deadline (unavailable until manual reset),
+    // never replacing it with a shorter local backoff.
+    assert!(circuit.acquire().is_none());
+    assert!(circuit.0.lock().retry_unbounded);
+    circuit.reset();
+    assert!(circuit.acquire().is_some());
+}

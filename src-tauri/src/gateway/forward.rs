@@ -63,10 +63,12 @@ pub async fn serve(
                 let registry = registry.clone();
                 let mut stop = shutdown.clone();
                 tokio::spawn(async move {
-                    let _permit = permit;
                     let activity = std::sync::Arc::new(super::wire_progress::Activity::default());
                     let (socket, socket_error) = super::wire_progress::observed_tcp(socket, activity.clone());
-                    let socket = super::wire_progress::Tracked::new(socket, activity.clone());
+                    // Bind the connection permit to the downstream socket so upgraded
+                    // WebSocket/tunnel connections retain their slot until final close.
+                    let socket =
+                        super::wire_progress::Tracked::with_permit(socket, activity.clone(), permit);
                     let connection_activity = activity.clone();
                     let service=hyper::service::service_fn(move|mut request: Request<Incoming>|{
                         let routed = super::listener::route(request.uri(), request.headers(), &registry).and_then(|(client, uri)| {
@@ -578,11 +580,8 @@ async fn relay(relay: Relay) {
         }
         return;
     }
-    let mut remembered: Option<(String, Option<String>)> = protocol
-        .observation
-        .response_id
-        .as_ref()
-        .map(|id| {
+    let mut remembered: Option<(String, Option<String>)> =
+        protocol.observation.response_id.as_ref().map(|id| {
             (
                 id.clone(),
                 model
@@ -659,7 +658,8 @@ async fn relay(relay: Relay) {
                     );
                 }
                 if let Some(id) = protocol.observation.response_id.as_deref() {
-                    let effective_model = model.as_deref().or(protocol.observation.model.as_deref());
+                    let effective_model =
+                        model.as_deref().or(protocol.observation.model.as_deref());
                     let changed = remembered
                         .as_ref()
                         .is_none_or(|(rid, rm)| rid != id || rm.as_deref() != effective_model);
@@ -3654,14 +3654,18 @@ impl Exchange<'_> {
                             );
                             let tail_stream =
                                 futures_util::stream::unfold(upstream, |upstream| async move {
-                                    upstream.frame().await.map(|res| {
-                                        (res.map_err(std::io::Error::other), upstream)
-                                    })
+                                    upstream
+                                        .frame()
+                                        .await
+                                        .map(|res| (res.map_err(std::io::Error::other), upstream))
                                 });
                             let remainder: std::pin::Pin<
                                 Box<
                                     dyn futures_util::Stream<
-                                            Item = Result<hyper::body::Frame<Bytes>, std::io::Error>,
+                                            Item = Result<
+                                                hyper::body::Frame<Bytes>,
+                                                std::io::Error,
+                                            >,
                                         > + Send
                                         + '_,
                                 >,
@@ -3669,8 +3673,8 @@ impl Exchange<'_> {
                                 prefix_stream,
                                 tail_stream,
                             ));
-                            let mut remainder = StreamBody::new(remainder)
-                                .map_err(|error: std::io::Error| error);
+                            let mut remainder =
+                                StreamBody::new(remainder).map_err(|error: std::io::Error| error);
                             Replay::capture_until(
                                 &mut remainder,
                                 self.gateway.0.spool.path(),
@@ -3844,8 +3848,8 @@ impl Exchange<'_> {
                         Ok(Some(Ok(frame))) => {
                             if frame.data_ref().is_some_and(|data| !data.is_empty()) {
                                 *received = true;
-                                deadline = tokio::time::Instant::now()
-                                    + Duration::from_secs(idle_seconds);
+                                deadline =
+                                    tokio::time::Instant::now() + Duration::from_secs(idle_seconds);
                             }
                             Some((
                                 Ok::<_, std::io::Error>(frame),
@@ -3860,13 +3864,12 @@ impl Exchange<'_> {
                         Err(cause) => {
                             *quiet = Some(cause);
                             // Keep-alives are not a compaction's output.
-                            *failure_kind = if *received
-                                && !matches!(silence, Silence::Compaction(Some(_)))
-                            {
-                                code::STREAM_TIMEOUT
-                            } else {
-                                code::FIRST_BYTE_TIMEOUT
-                            };
+                            *failure_kind =
+                                if *received && !matches!(silence, Silence::Compaction(Some(_))) {
+                                    code::STREAM_TIMEOUT
+                                } else {
+                                    code::FIRST_BYTE_TIMEOUT
+                                };
                             Some((
                                 Err(std::io::Error::new(
                                     std::io::ErrorKind::TimedOut,

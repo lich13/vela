@@ -468,9 +468,19 @@ impl Sink {
         self.data_len = self.data_len.saturating_add(bytes.len());
         self.json.feed(bytes);
     }
-    fn sse_data_bytes(&mut self) -> Option<Vec<u8>> {
-        let wire = self.raw_wire.bytes().ok()?;
-        Some(extract_sse_data(&wire))
+    fn sse_json_value(&mut self) -> Option<Value> {
+        let reader = self.raw_wire.reader().ok()?;
+        serde_json::from_reader(SseDataReader::new(reader)).ok()
+    }
+    fn sse_data_snippet(&mut self, limit: usize) -> Option<String> {
+        use std::io::Read;
+        let reader = self.raw_wire.reader().ok()?;
+        let mut out = Vec::new();
+        SseDataReader::new(reader)
+            .take(limit as u64)
+            .read_to_end(&mut out)
+            .ok()?;
+        String::from_utf8(out).ok()
     }
     fn event(&mut self) {
         if self.data_len == 0 {
@@ -483,22 +493,23 @@ impl Sink {
         if self.data_len <= 16 && self.data_prefix.trim_ascii() == b"[DONE]" {
             self.observation.done();
         } else {
+            let mut from_raw = false;
             let projected = self.json.take_value().or_else(|| {
-                let data = self.sse_data_bytes()?;
-                let text = std::str::from_utf8(&data).ok()?;
+                let text = self.sse_data_snippet(64 * 1024)?;
                 let event_name = self.event.as_str();
                 (matches!(event_name, "error" | "response.failed")
-                    || super::failure_policy::bare_capacity(text))
-                .then(|| serde_json::json!({"type":"error", "message":text}))
+                    || super::failure_policy::bare_capacity(&text))
+                .then(|| {
+                    from_raw = true;
+                    serde_json::json!({"type":"error", "message":text})
+                })
             });
             if let Some(mut v) = projected {
-                if matches!(self.event.as_str(), "error" | "response.failed")
-                    || super::failure_policy::has_error(&v)
+                if !from_raw
+                    && (matches!(self.event.as_str(), "error" | "response.failed")
+                        || super::failure_policy::has_error(&v))
                 {
-                    if let Some(full) = self
-                        .sse_data_bytes()
-                        .and_then(|data| serde_json::from_slice(&data).ok())
-                    {
+                    if let Some(full) = self.sse_json_value() {
                         v = full;
                     }
                 }
@@ -701,88 +712,143 @@ impl Write for Sink {
         Ok(())
     }
 }
-fn extract_sse_data(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut field = Vec::new();
-    let mut line_kind = 0u8;
-    let mut skip_space = false;
-    let mut after_cr = false;
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let b = bytes[offset];
-        if after_cr {
-            after_cr = false;
-            if b == b'\n' {
+struct SseDataReader<R> {
+    inner: R,
+    field: Vec<u8>,
+    line_kind: u8,
+    skip_space: bool,
+    after_cr: bool,
+    pending_nl: bool,
+    eof: bool,
+}
+
+impl<R: std::io::BufRead> SseDataReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            field: Vec::new(),
+            line_kind: 0,
+            skip_space: false,
+            after_cr: false,
+            pending_nl: false,
+            eof: false,
+        }
+    }
+}
+
+impl<R: std::io::BufRead> std::io::Read for SseDataReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let mut written = 0;
+        loop {
+            if self.pending_nl {
+                out[written] = b'\n';
+                written += 1;
+                self.pending_nl = false;
+                if written == out.len() {
+                    return Ok(written);
+                }
+            }
+            if self.eof {
+                return Ok(written);
+            }
+            let buf = self.inner.fill_buf()?;
+            if buf.is_empty() {
+                self.eof = true;
+                if self.line_kind == 1 {
+                    self.line_kind = 0;
+                    self.after_cr = false;
+                    self.pending_nl = true;
+                    continue;
+                }
+                return Ok(written);
+            }
+            let mut offset = 0;
+            while offset < buf.len() && written < out.len() {
+                let b = buf[offset];
+                if self.after_cr {
+                    self.after_cr = false;
+                    let emit_nl = self.line_kind == 1;
+                    self.field.clear();
+                    self.line_kind = 0;
+                    self.skip_space = false;
+                    if b == b'\n' {
+                        offset += 1;
+                    }
+                    if emit_nl {
+                        out[written] = b'\n';
+                        written += 1;
+                        if written == out.len() {
+                            break;
+                        }
+                    }
+                    if b == b'\n' {
+                        continue;
+                    }
+                }
+                if b == b'\r' {
+                    self.after_cr = true;
+                    offset += 1;
+                    continue;
+                }
+                if b == b'\n' {
+                    offset += 1;
+                    let emit_nl = self.line_kind == 1;
+                    self.field.clear();
+                    self.line_kind = 0;
+                    self.skip_space = false;
+                    if emit_nl {
+                        out[written] = b'\n';
+                        written += 1;
+                    }
+                    continue;
+                }
+                match self.line_kind {
+                    0 => {
+                        if b == b':' {
+                            self.line_kind = match self.field.as_slice() {
+                                b"data" => 1,
+                                b"event" => 2,
+                                _ => 3,
+                            };
+                            self.field.clear();
+                            self.skip_space = true;
+                        } else if b == b'{' && self.field.is_empty() {
+                            self.line_kind = 1;
+                            self.skip_space = false;
+                            continue;
+                        } else if self.field.len() < 32 {
+                            self.field.push(b);
+                        } else {
+                            self.line_kind = 3;
+                        }
+                    }
+                    1 => {
+                        let skip = self.skip_space && b == b' ';
+                        self.skip_space = false;
+                        if !skip {
+                            let end = memchr::memchr2(b'\r', b'\n', &buf[offset..])
+                                .map_or(buf.len(), |n| offset + n);
+                            let take = (end - offset).min(out.len() - written);
+                            out[written..written + take]
+                                .copy_from_slice(&buf[offset..offset + take]);
+                            written += take;
+                            offset += take;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
                 offset += 1;
-                if line_kind == 1 {
-                    out.push(b'\n');
-                }
-                field.clear();
-                line_kind = 0;
-                skip_space = false;
-                continue;
             }
-            if line_kind == 1 {
-                out.push(b'\n');
+            self.inner.consume(offset);
+            if written > 0 {
+                return Ok(written);
             }
-            field.clear();
-            line_kind = 0;
-            skip_space = false;
         }
-        if b == b'\r' {
-            after_cr = true;
-            offset += 1;
-            continue;
-        }
-        if b == b'\n' {
-            offset += 1;
-            if line_kind == 1 {
-                out.push(b'\n');
-            }
-            field.clear();
-            line_kind = 0;
-            skip_space = false;
-            continue;
-        }
-        match line_kind {
-            0 => {
-                if b == b':' {
-                    line_kind = match field.as_slice() {
-                        b"data" => 1,
-                        b"event" => 2,
-                        _ => 3,
-                    };
-                    field.clear();
-                    skip_space = true;
-                } else if b == b'{' && field.is_empty() {
-                    line_kind = 1;
-                    skip_space = false;
-                    continue;
-                } else if field.len() < 32 {
-                    field.push(b);
-                } else {
-                    line_kind = 3;
-                }
-            }
-            1 => {
-                let skip = skip_space && b == b' ';
-                skip_space = false;
-                if !skip {
-                    let end = memchr::memchr2(b'\r', b'\n', &bytes[offset..])
-                        .map_or(bytes.len(), |n| offset + n);
-                    out.extend_from_slice(&bytes[offset..end]);
-                    offset = end;
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        offset += 1;
     }
-    if after_cr || line_kind == 1 {
-        out.push(b'\n');
-    }
-    out
 }
 pub struct Observer {
     decoder: super::response_decoder::Decoder<Sink>,

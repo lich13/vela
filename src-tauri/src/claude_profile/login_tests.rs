@@ -82,7 +82,10 @@ fn managed_user_session_matching_excludes_root_own_uid() {
 
 #[test]
 fn proc_status_and_claude_cmdline_parsers_cover_native_and_node_launchers() {
-    assert_eq!(parse_proc_uid("Name:\tclaude\nUid:\t1000\t1000\t1000\t1000\n"), Some(1000));
+    assert_eq!(
+        parse_proc_uid("Name:\tclaude\nUid:\t1000\t1000\t1000\t1000\n"),
+        Some(1000)
+    );
     assert_eq!(parse_proc_uid("Name:\tinit\n"), None);
     assert!(matches_claude_proc("claude", b""));
     assert!(matches_claude_proc("claude (deleted)", b""));
@@ -95,5 +98,8 @@ fn proc_status_and_claude_cmdline_parsers_cover_native_and_node_launchers() {
         b"bun\0/home/u/.bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js\0"
     ));
     assert!(!matches_claude_proc("node", b"node\0/srv/app/server.js\0"));
-    assert!(!matches_claude_proc("bash", b"bash\0/@anthropic-ai/claude-code/cli.js\0"));
+    assert!(!matches_claude_proc(
+        "bash",
+        b"bash\0/@anthropic-ai/claude-code/cli.js\0"
+    ));
 }

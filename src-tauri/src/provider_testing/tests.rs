@@ -430,7 +430,9 @@ async fn a_gemini_relay_with_no_list_of_its_own_is_asked_for_the_one_under_v1() 
         async move {
             let uri = r.uri().to_string();
             let key = r.headers().get("authorization").cloned();
-            capture.lock().push((uri.clone(), r.headers().contains_key("x-goog-api-key")));
+            capture
+                .lock()
+                .push((uri.clone(), r.headers().contains_key("x-goog-api-key")));
             let (status, body) = if uri != "/relay/v1/models" {
                 (404, json!({"error":{"message":"Invalid URL"}}))
             } else if key.as_ref().and_then(|v| v.to_str().ok())
@@ -499,7 +501,9 @@ async fn global_prompt_survives_failure_and_restart_across_clients() {
         async move {
             let body = r.into_body().collect().await.unwrap().to_bytes();
             let value: Value = serde_json::from_slice(&body).unwrap();
-            capture.lock().push(value["input"][0]["content"][0]["text"].clone());
+            capture
+                .lock()
+                .push(value["input"][0]["content"][0]["text"].clone());
             response(
                 403,
                 "application/json",
@@ -1350,7 +1354,10 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     }
     service.retry(&job.id).unwrap();
     assert_eq!(
-        service.0.data.lock()
+        service
+            .0
+            .data
+            .lock()
             .contexts
             .get(&job.id)
             .map(|c| c.challenges.clone()),
@@ -1409,7 +1416,10 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
     service
         .set_detection(ClientId::Codex, &id, detection, &state.revision)
         .unwrap();
-    service.0.data.lock()
+    service
+        .0
+        .data
+        .lock()
         .saved
         .detection_timing
         .get_mut(&scope_key(ClientId::Codex, &id))
@@ -2702,7 +2712,10 @@ async fn lm_mixed_evidence_only_dequeues_automatic_jobs_in_their_own_platform() 
                 assert!(matches!(mark.basis, Some(DegradationBasis::SampleFamily)));
                 assert_eq!(mark.group_indexes, vec![2]);
                 assert_eq!(
-                    service.0.data.lock()
+                    service
+                        .0
+                        .data
+                        .lock()
                         .saved
                         .degraded
                         .keys()
@@ -3302,7 +3315,10 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
 
     service.retry(&job.id).unwrap();
     assert_eq!(
-        service.0.data.lock()
+        service
+            .0
+            .data
+            .lock()
             .contexts
             .get(&job.id)
             .map(|c| c.challenges.clone()),

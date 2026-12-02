@@ -325,7 +325,9 @@ async fn periods_and_decimal_precision_preserve_full_decimal_without_overflow() 
     );
     let near_full = month_decimal(&json!({"monthlyLimit": {"val": max}, "used": {"val": "1"}}))
         .expect("near-full huge limit");
-    assert!(near_full > rust_decimal::Decimal::ZERO && near_full < rust_decimal::Decimal::ONE_HUNDRED);
+    assert!(
+        near_full > rust_decimal::Decimal::ZERO && near_full < rust_decimal::Decimal::ONE_HUNDRED
+    );
     assert_eq!(
         week_decimal(&json!({"creditUsagePercent": min})),
         Some(rust_decimal::Decimal::ONE_HUNDRED)

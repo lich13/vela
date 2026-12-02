@@ -478,7 +478,10 @@ fn projected_value(frame: &Frame) -> Option<(serde_json::Value, bool)> {
     projector.feed(payload);
     let projected = projector.take_value();
     if let Some(v) = projected {
-        let kind = v.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+        let kind = v
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
         if matches!(kind, "error" | "response.failed") || super::failure_policy::has_error(&v) {
             return serde_json::from_slice(payload)
                 .ok()

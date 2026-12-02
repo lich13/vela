@@ -1539,3 +1539,34 @@ fn quota_logins_name_the_signed_in_account_and_carry_its_login_as_it_is_now() {
     assert_eq!(logins[1].access_token.as_deref(), Some("tok-2"));
     assert_eq!(fs::read(paths.vault_file()).unwrap(), vault);
 }
+
+#[test]
+fn provider_timeline_does_not_bypass_future_vault_schema_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        gemini_home: dir.path().join("gemini"),
+        data_dir: dir.path().join("data"),
+    };
+    storage::private_dir(&paths.data_dir).unwrap();
+    let login = serde_json::json!({
+        "access_token": "tok-future",
+        "refresh_token": "ref-future",
+        "id_token_email": "future@example.invalid",
+    });
+    write_private_file(&paths.oauth_file(), login.to_string().as_bytes()).unwrap();
+    let initial = state_at(&paths).unwrap();
+    assert_eq!(initial.accounts.len(), 1);
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(paths.vault_file()).unwrap()).unwrap();
+    raw["schema"] = serde_json::json!(2);
+    raw["future_field"] = serde_json::json!("preserve-me");
+    fs::write(paths.vault_file(), serde_json::to_vec(&raw).unwrap()).unwrap();
+
+    // Reading timeline first must NOT populate VAULT_CACHE with an unsupported schema.
+    let timeline = provider_timeline(&paths.data_dir, Some(&paths.gemini_home));
+    assert!(timeline.spans.is_empty());
+
+    // Subsequent vault load/edit must still reject with STORE_VERSION.
+    let err = load_vault(&paths).expect_err("future schema must be rejected");
+    assert_eq!(err.code, code::STORE_VERSION);
+}

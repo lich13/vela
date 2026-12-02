@@ -218,9 +218,8 @@ pub fn running_sessions(home: &Path) -> Result<bool> {
     } else {
         None
     };
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Ok(false);
-    };
+    let entries =
+        std::fs::read_dir("/proc").map_err(|_| fail("无法检查运行中的 Claude Code 会话"))?;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid_str) = name.to_str() else {

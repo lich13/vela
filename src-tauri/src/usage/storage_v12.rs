@@ -1461,8 +1461,7 @@ pub(super) fn load(c: &Connection, owner: i64) -> Result<Value> {
     let mut rows = db(stmt.query([owner]))?;
     let row = db(rows.next())?.ok_or_else(|| failure("用量记录不存在"))?;
     let target: Option<Vec<u8>> = db(row.get(23))?;
-    let (mut r, source, last, original) =
-        build_record_shell(c, row, target.as_deref(), &mut dict)?;
+    let (mut r, source, last, original) = build_record_shell(c, row, target.as_deref(), &mut dict)?;
     let table = if matches!(source.as_str(), "proxy" | "grok") {
         "v12_attempts"
     } else {

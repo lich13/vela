@@ -611,11 +611,13 @@ mod tests {
         service.0.clock.fetch_add(1000, Ordering::SeqCst);
         let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
         assert_eq!(updated["result"], "updated");
-        assert!(requests.lock()
+        assert!(requests
+            .lock()
             .iter()
             .all(|path| !path.contains("recursive")));
         assert_eq!(
-            requests.lock()
+            requests
+                .lock()
                 .iter()
                 .filter(|path| path.contains("/data/"))
                 .count(),

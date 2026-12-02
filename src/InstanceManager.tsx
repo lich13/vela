@@ -3,6 +3,7 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { command } from "./bridge";
 import type { Machine } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
+import { useDirtyReport } from "./draft-report";
 import { setInstanceState, useInstance } from "./instance";
 import { reloadInstances } from "./InstanceSwitch";
 import Modal from "./Modal";
@@ -118,7 +119,13 @@ function AliasField({
 }
 
 /** The servers this app can control over SSH: add, edit, test and delete. */
-export default function InstanceManager({ close }: { close: () => void }) {
+export default function InstanceManager({
+  close,
+  onDirtyChange,
+}: {
+  close: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const { state } = useInstance();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [savedDraft, setSavedDraft] = useState("");
@@ -154,6 +161,7 @@ export default function InstanceManager({ close }: { close: () => void }) {
     if (next) void command("list_ssh_hosts").then(setHosts, () => setHosts([]));
   };
   const draftDirty = draft !== null && JSON.stringify(draft) !== savedDraft;
+  useDirtyReport(draftDirty, onDirtyChange);
   const closeForm = async (leaveModal: boolean) => {
     if (busy) return;
     if (draftDirty && !(await confirmAction("放弃未保存的修改？"))) return;

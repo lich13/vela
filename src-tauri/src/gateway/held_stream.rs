@@ -294,7 +294,9 @@ pub(super) async fn waiting(
         };
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let _ = tx.send(Ok(response_error_frame(call, response, status).await)).await;
+            let _ = tx
+                .send(Ok(response_error_frame(call, response, status).await))
+                .await;
             return;
         }
         let is_sse = response
@@ -309,7 +311,9 @@ pub(super) async fn waiting(
             });
         // A streamed request must get events; JSON cannot be spliced into an SSE body.
         if !is_sse {
-            let _ = tx.send(Ok(response_error_frame(call, response, 502).await)).await;
+            let _ = tx
+                .send(Ok(response_error_frame(call, response, 502).await))
+                .await;
             return;
         }
         let encoding = response

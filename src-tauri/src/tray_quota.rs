@@ -750,10 +750,19 @@ struct InstanceCache {
     accounts: [Vec<Account>; 4],
     /// What the last asking of local Antigravity accounts came to.
     antigravity: Option<Result<QuotaRound, String>>,
-    /// Error from the last remote tray quota request on this instance.
-    remote_error: Option<String>,
+    /// Per-client error from the last remote tray quota request on this instance.
+    remote_errors: [Option<String>; 4],
     /// Whether at least one listing/query has completed for this instance.
     loaded: bool,
+}
+
+fn client_label(client: Client) -> &'static str {
+    match client {
+        Client::Codex => "Codex",
+        Client::Claude => "Claude Code",
+        Client::Antigravity => "Antigravity",
+        Client::Grok => "Grok Build",
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -895,7 +904,7 @@ impl TrayState {
         if just_connected_remote {
             if let ActiveTarget::Remote { id, .. } = &self.target {
                 if let Some(cache) = self.caches.get_mut(id) {
-                    cache.remote_error = None;
+                    cache.remote_errors = Default::default();
                 }
             }
         }
@@ -960,7 +969,7 @@ impl TrayState {
         let cache = self.caches.entry(instance.to_owned()).or_default();
         change(&mut cache.accounts[client as usize]);
         cache.loaded = true;
-        cache.remote_error = None;
+        cache.remote_errors[client as usize] = None;
         true
     }
 
@@ -968,6 +977,7 @@ impl TrayState {
         &mut self,
         instance: &str,
         generation: u64,
+        client: Client,
         error: String,
         unsupported_live: bool,
     ) -> bool {
@@ -982,11 +992,11 @@ impl TrayState {
                 *lacks_tray_quota = true;
             }
             if let Some(cache) = self.caches.get_mut(instance) {
-                cache.remote_error = None;
+                cache.remote_errors = Default::default();
             }
         } else {
             let cache = self.caches.entry(instance.to_owned()).or_default();
-            cache.remote_error = Some(error);
+            cache.remote_errors[client as usize] = Some(error);
             cache.loaded = true;
         }
         true
@@ -1054,12 +1064,30 @@ impl TrayState {
                 let accounts = cache
                     .map(|cache| cache.accounts.concat())
                     .unwrap_or_default();
-                let remote_error = cache.and_then(|cache| cache.remote_error.as_ref());
+                let client_errors: Vec<(Client, &str)> = cache
+                    .map(|cache| {
+                        [
+                            Client::Codex,
+                            Client::Claude,
+                            Client::Antigravity,
+                            Client::Grok,
+                        ]
+                        .into_iter()
+                        .filter_map(|client| {
+                            cache.remote_errors[client as usize]
+                                .as_deref()
+                                .map(|err| (client, err))
+                        })
+                        .collect()
+                    })
+                    .unwrap_or_default();
                 if accounts.is_empty() {
                     let message = if self.any_reading() || *status == instances::Status::Connecting
                     {
                         READING.to_owned()
-                    } else if let Some(err) = remote_error.or(conn_error.as_ref()) {
+                    } else if let Some((_, err)) = client_errors.first() {
+                        (*err).to_owned()
+                    } else if let Some(err) = conn_error.as_ref() {
                         err.clone()
                     } else if *status == instances::Status::Offline {
                         OFFLINE_TRAY_QUOTA.to_owned()
@@ -1074,18 +1102,28 @@ impl TrayState {
                     return rows;
                 }
                 rows.extend(entries_at(&accounts, current_ms));
-                let trailing_error = remote_error.or_else(|| {
-                    (*status == instances::Status::Offline)
-                        .then_some(conn_error.as_ref())
-                        .flatten()
-                });
-                if let Some(err) = trailing_error {
+                if !client_errors.is_empty() {
                     rows.push(Entry::Separator);
-                    rows.push(Entry::Row(Row {
-                        text: err.clone(),
-                        enabled: false,
-                        style: Style::Plain,
-                    }));
+                    let mut seen = HashSet::new();
+                    for (client, err) in client_errors {
+                        let line = format!("{} · {}", client_label(client), err);
+                        if seen.insert(line.clone()) {
+                            rows.push(Entry::Row(Row {
+                                text: line,
+                                enabled: false,
+                                style: Style::Plain,
+                            }));
+                        }
+                    }
+                } else if *status == instances::Status::Offline {
+                    if let Some(err) = conn_error.as_ref() {
+                        rows.push(Entry::Separator);
+                        rows.push(Entry::Row(Row {
+                            text: err.clone(),
+                            enabled: false,
+                            style: Style::Plain,
+                        }));
+                    }
                 }
                 rows
             }
@@ -1210,7 +1248,12 @@ fn apply_remote_antigravity(
             };
             Account {
                 id: item.id,
-                title: title(ClientId::Agy, item.name.as_deref(), None, current && several),
+                title: title(
+                    ClientId::Agy,
+                    item.name.as_deref(),
+                    None,
+                    current && several,
+                ),
                 refreshed_at: item.refreshed_at,
                 tracks,
                 note,
@@ -1426,7 +1469,7 @@ impl Tray {
         if let Some((instance, generation)) = target {
             let tray = self.clone();
             tauri::async_runtime::spawn(async move {
-                tray.antigravity_remote_saved(&instance, generation).await;
+                let _ = tray.antigravity_remote_saved(&instance, generation).await;
             });
         }
     }
@@ -1486,7 +1529,9 @@ impl Tray {
                             Client::Antigravity => {
                                 tray.antigravity_remote(&instance, generation, ask).await
                             }
-                            Client::Claude if ask => tray.claude_remote(&instance, generation).await,
+                            Client::Claude if ask => {
+                                tray.claude_remote(&instance, generation).await
+                            }
                             Client::Grok if ask => tray.grok_remote(&instance, generation).await,
                             Client::Claude | Client::Grok => {}
                         }
@@ -1524,6 +1569,7 @@ impl Tray {
         self: &Arc<Self>,
         instance: &str,
         generation: u64,
+        client: Client,
         error: crate::storage::AppError,
     ) {
         if error.code == code::STALE {
@@ -1533,11 +1579,13 @@ impl Tray {
             && self
                 .instances
                 .is_command_unsupported_live(instance, TRAY_QUOTA_CMD);
-        if self
-            .state
-            .lock()
-            .set_remote_error(instance, generation, error.message, unsupported_live)
-        {
+        if self.state.lock().set_remote_error(
+            instance,
+            generation,
+            client,
+            error.message,
+            unsupported_live,
+        ) {
             self.schedule_draw();
         }
     }
@@ -1545,10 +1593,11 @@ impl Tray {
     async fn call_remote_quota(
         &self,
         instance: &str,
+        expected_channel: Option<u64>,
         client: TrayQuotaClient,
         ask: bool,
         account_key: Option<&str>,
-    ) -> crate::storage::Result<TrayQuotaResponse> {
+    ) -> crate::storage::Result<(u64, TrayQuotaResponse)> {
         let mut args = json!({
             "client": client,
             "ask": ask,
@@ -1556,12 +1605,13 @@ impl Tray {
         if let Some(key) = account_key {
             args["accountKey"] = json!(key);
         }
-        let raw = self
+        let (channel, raw) = self
             .instances
-            .call_fresh(instance, TRAY_QUOTA_CMD, args)
+            .call_on_channel(instance, expected_channel, TRAY_QUOTA_CMD, args, true)
             .await?;
-        serde_json::from_value(raw)
-            .map_err(|_| crate::storage::AppError::new(code::JSON, "远端额度响应无法解析"))
+        let resp = serde_json::from_value(raw)
+            .map_err(|_| crate::storage::AppError::new(code::JSON, "远端额度响应无法解析"))?;
+        Ok((channel, resp))
     }
 
     fn build_item(&self, entry: &Entry) -> tauri::Result<ShownItem> {
@@ -1697,13 +1747,13 @@ impl Tray {
     }
 
     async fn codex_remote(self: &Arc<Self>, instance: &str, generation: u64, ask: bool) {
-        let listed_resp = match self
-            .call_remote_quota(instance, TrayQuotaClient::Codex, false, None)
+        let (channel, listed_resp) = match self
+            .call_remote_quota(instance, None, TrayQuotaClient::Codex, false, None)
             .await
         {
             Ok(resp) => resp,
             Err(error) => {
-                self.record_remote_error(instance, generation, error);
+                self.record_remote_error(instance, generation, Client::Codex, error);
                 return;
             }
         };
@@ -1720,10 +1770,16 @@ impl Tray {
         }
         futures_util::future::join_all(keys.into_iter().map(|key| async move {
             match self
-                .call_remote_quota(instance, TrayQuotaClient::Codex, true, Some(&key))
+                .call_remote_quota(
+                    instance,
+                    Some(channel),
+                    TrayQuotaClient::Codex,
+                    true,
+                    Some(&key),
+                )
                 .await
             {
-                Ok(resp) => {
+                Ok((_, resp)) => {
                     if let Some(item) = resp.accounts.into_iter().next() {
                         self.set(instance, generation, Client::Codex, |accounts| {
                             apply_remote_codex_account(accounts, item);
@@ -1773,15 +1829,15 @@ impl Tray {
 
     async fn claude_remote(self: &Arc<Self>, instance: &str, generation: u64) {
         match self
-            .call_remote_quota(instance, TrayQuotaClient::Claude, true, None)
+            .call_remote_quota(instance, None, TrayQuotaClient::Claude, true, None)
             .await
         {
-            Ok(resp) => {
+            Ok((_, resp)) => {
                 self.set(instance, generation, Client::Claude, |accounts| {
                     apply_remote_claude(accounts, resp.accounts);
                 });
             }
-            Err(error) => self.record_remote_error(instance, generation, error),
+            Err(error) => self.record_remote_error(instance, generation, Client::Claude, error),
         }
     }
 
@@ -1866,35 +1922,53 @@ impl Tray {
     }
 
     async fn antigravity_remote(self: &Arc<Self>, instance: &str, generation: u64, ask: bool) {
-        self.antigravity_remote_saved(instance, generation).await;
+        let Some(channel) = self.antigravity_remote_saved(instance, generation).await else {
+            return;
+        };
         if !ask {
             return;
         }
         match self
-            .call_remote_quota(instance, TrayQuotaClient::Antigravity, true, None)
+            .call_remote_quota(
+                instance,
+                Some(channel),
+                TrayQuotaClient::Antigravity,
+                true,
+                None,
+            )
             .await
         {
-            Ok(resp) => {
+            Ok((_, resp)) => {
                 self.set(instance, generation, Client::Antigravity, |accounts| {
                     apply_remote_antigravity(accounts, resp.accounts, true);
                 });
             }
-            Err(error) => self.record_remote_error(instance, generation, error),
+            Err(error) => {
+                self.record_remote_error(instance, generation, Client::Antigravity, error);
+            }
         }
     }
 
-    async fn antigravity_remote_saved(self: &Arc<Self>, instance: &str, generation: u64) {
+    async fn antigravity_remote_saved(
+        self: &Arc<Self>,
+        instance: &str,
+        generation: u64,
+    ) -> Option<u64> {
         let _one = self.listing.lock().await;
         match self
-            .call_remote_quota(instance, TrayQuotaClient::Antigravity, false, None)
+            .call_remote_quota(instance, None, TrayQuotaClient::Antigravity, false, None)
             .await
         {
-            Ok(resp) => {
+            Ok((channel, resp)) => {
                 self.set(instance, generation, Client::Antigravity, |accounts| {
                     apply_remote_antigravity(accounts, resp.accounts, false);
                 });
+                Some(channel)
             }
-            Err(error) => self.record_remote_error(instance, generation, error),
+            Err(error) => {
+                self.record_remote_error(instance, generation, Client::Antigravity, error);
+                None
+            }
         }
     }
 
@@ -1912,15 +1986,15 @@ impl Tray {
 
     async fn grok_remote(self: &Arc<Self>, instance: &str, generation: u64) {
         match self
-            .call_remote_quota(instance, TrayQuotaClient::Grok, true, None)
+            .call_remote_quota(instance, None, TrayQuotaClient::Grok, true, None)
             .await
         {
-            Ok(resp) => {
+            Ok((_, resp)) => {
                 self.set(instance, generation, Client::Grok, |accounts| {
                     apply_remote_grok(accounts, resp.accounts);
                 });
             }
-            Err(error) => self.record_remote_error(instance, generation, error),
+            Err(error) => self.record_remote_error(instance, generation, Client::Grok, error),
         }
     }
 }

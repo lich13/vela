@@ -1805,3 +1805,27 @@ it("refreshes dashboard and visible request costs after pricing changes", async 
     expect(screen.getAllByText(/12\.345/).length).toBeGreaterThan(0);
   });
 });
+
+it("refreshes pricing rows and PriceEditor values when only Sub2API version updates", async () => {
+  await renderUsage();
+  fireEvent.click(screen.getByRole("tab", { name: "定价" }));
+  await flush();
+  const searchesBefore = calls("search_pricing").length;
+  const updatedPricing = {
+    ...pricing,
+    version: "sub2api-hash-v2",
+    updatedAt: 1_767_226_000_000,
+    models: {
+      ...pricing.models,
+      "gpt-5.2": { input_cost_per_token: 0.000009, output_cost_per_token: 0.000018 },
+    },
+  };
+  pricing = updatedPricing;
+  act(() => mock.listeners.get("pricing-state")?.(updatedPricing));
+  await waitFor(() => {
+    expect(calls("search_pricing").length).toBeGreaterThan(searchesBefore);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "gpt-5.2" }));
+  const inputField = await screen.findByLabelText(/输入/);
+  expect(inputField).toHaveValue("9");
+});

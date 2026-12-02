@@ -1337,7 +1337,8 @@ impl Api {
         }
         #[cfg(not(all(not(feature = "desktop"), target_os = "linux", not(test))))]
         {
-            let port_file = dirs::config_dir().map(|dir| dir.join("Antigravity/DevToolsActivePort"));
+            let port_file =
+                dirs::config_dir().map(|dir| dir.join("Antigravity/DevToolsActivePort"));
             Self::connect_at(home, port_file.as_deref()).await
         }
     }

@@ -126,6 +126,7 @@ function Shell() {
   const dialogCloseDirty = useRef(false);
   const agDirty = useRef(false);
   const exchangeDirty = useRef(false);
+  const instanceDirty = useRef(false);
   const providerImportDirty = useRef(false);
   const closingMain = useRef(false);
   const usageDraftChanged = useCallback((value: boolean) => {
@@ -142,6 +143,9 @@ function Shell() {
   }, []);
   const exchangeDraftChanged = useCallback((value: boolean) => {
     exchangeDirty.current = value;
+  }, []);
+  const instanceDraftChanged = useCallback((value: boolean) => {
+    instanceDirty.current = value;
   }, []);
   const providerImportDraftChanged = useCallback((value: boolean) => {
     providerImportDirty.current = value;
@@ -173,7 +177,8 @@ function Shell() {
         dirtyRef.current ||
         dialogDirty.current ||
         agDirty.current ||
-        exchangeDirty.current
+        exchangeDirty.current ||
+        instanceDirty.current
       ) ||
         confirmAction("切换实例会丢弃未保存的修改。")),
     [],
@@ -238,7 +243,8 @@ function Shell() {
       dirtyRef.current ||
       dialogDirty.current ||
       agDirty.current ||
-      exchangeDirty.current;
+      exchangeDirty.current ||
+      instanceDirty.current;
     const readyWatches = Promise.all([
       events.watch("switch-state", (next) => {
         receivedAccountState = true;
@@ -487,7 +493,10 @@ function Shell() {
             <strong>Vela</strong>
           </div>
         </div>
-        <InstanceSwitch confirm={leaveInstance} />
+        <InstanceSwitch
+          confirm={leaveInstance}
+          onDirtyChange={instanceDraftChanged}
+        />
         <nav aria-label="主导航">
           <button
             data-nav="accounts"

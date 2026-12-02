@@ -94,7 +94,9 @@ impl Service {
         )
     }
     pub(super) fn default_connection_model(&self, target: &Target) -> String {
-        self.0.data.lock()
+        self.0
+            .data
+            .lock()
             .saved
             .models
             .get(&Self::models_key(
@@ -117,7 +119,10 @@ impl Service {
         let gateway = self.gateway(client_id);
         let endpoint = gateway.test_endpoint(provider, endpoint)?;
         let key = Self::models_key(client_id, provider, &endpoint);
-        let cached = self.0.data.lock()
+        let cached = self
+            .0
+            .data
+            .lock()
             .saved
             .models
             .get(&key)

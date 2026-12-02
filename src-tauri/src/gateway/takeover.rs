@@ -453,7 +453,8 @@ fn write_pair(
     }
     Ok(())
 }
-type JournalCacheMap = std::collections::HashMap<PathBuf, (storage::UserPathStamp, Option<Journal>)>;
+type JournalCacheMap =
+    std::collections::HashMap<PathBuf, (storage::UserPathStamp, Option<Journal>)>;
 static JOURNAL_CACHE: std::sync::LazyLock<parking_lot::Mutex<JournalCacheMap>> =
     std::sync::LazyLock::new(Default::default);
 

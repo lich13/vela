@@ -189,13 +189,15 @@ pub(crate) struct RawDoc {
     pub missing: bool,
 }
 
+const CONFIG_FILE_LIMIT: u64 = 16 * 1024 * 1024;
+
 pub(crate) fn read_file_doc(
     path: &Path,
     backup_path: &Path,
     default_bytes: &[u8],
     require_existing_for_restore: bool,
 ) -> Result<RawDoc> {
-    let raw = storage::read_user_optional(path)?;
+    let raw = storage::read_user_bounded(path, CONFIG_FILE_LIMIT)?;
     let missing = raw.is_none();
     let revision = storage::revision(raw.as_deref());
     let text = String::from_utf8(raw.unwrap_or_else(|| default_bytes.to_vec()))
@@ -227,7 +229,7 @@ pub(crate) fn save_file_doc(
     require_existing_msg: Option<&str>,
     conflict_msg: &str,
 ) -> Result<RawDoc> {
-    let previous = storage::read_user_optional(path)?;
+    let previous = storage::read_user_bounded(path, CONFIG_FILE_LIMIT)?;
     if let Some(msg) = require_existing_msg {
         if previous.is_none() {
             return Err(AppError::new(code::CONFIG, msg));
@@ -262,7 +264,12 @@ pub fn read(client: ClientId, home: &Path, data: &Path, guarded: bool) -> Result
     } else {
         b""
     };
-    let doc = read_file_doc(&client.config(home), &backup(client, data), default_bytes, false)?;
+    let doc = read_file_doc(
+        &client.config(home),
+        &backup(client, data),
+        default_bytes,
+        false,
+    )?;
     Ok(Document {
         client_id: client,
         text: doc.text,
@@ -437,5 +444,21 @@ mod tests {
             std::fs::read_to_string(&real).unwrap(),
             "{\"language\":\"zh\"}\n"
         );
+    }
+
+    #[test]
+    fn file_doc_read_save_supports_files_between_2mb_and_16mb() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let backup = dir.path().join("backup.json");
+        let pad = "a".repeat(2 * 1024 * 1024 + 4096);
+        let large = format!("{{\"note\":\"{pad}\"}}\n");
+        let initial = read_file_doc(&path, &backup, b"{}\n", false).unwrap();
+        let saved =
+            save_file_doc(&path, &backup, &large, &initial.revision, None, "conflict").unwrap();
+        assert_eq!(saved.text.len(), large.len());
+        let reread = read_file_doc(&path, &backup, b"{}\n", false).unwrap();
+        assert_eq!(reread.text.len(), large.len());
+        assert_eq!(reread.revision, saved.revision);
     }
 }

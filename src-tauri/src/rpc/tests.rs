@@ -126,12 +126,9 @@ async fn get_tray_quota_returns_desensitized_payload_without_credentials() {
             false
         }
     }
-    let rt = crate::runtime::Runtime::at(
-        Arc::new(NullSink),
-        root.to_path_buf(),
-        root.join(".codex"),
-    )
-    .unwrap();
+    let rt =
+        crate::runtime::Runtime::at(Arc::new(NullSink), root.to_path_buf(), root.join(".codex"))
+            .unwrap();
     let answer = call(
         &rt,
         "get_tray_quota",

@@ -408,14 +408,15 @@ impl Replay {
                     }
                     if writer.is_none() && memory.len() + chunk.len() > MEMORY_LIMIT {
                         let dir_owned = dir.to_path_buf();
-                        let (f, std_file) = tokio::task::spawn_blocking(move || -> io::Result<_> {
-                            let f = storage::private_tempfile(&dir_owned)
-                                .map_err(|e| io::Error::other(e.message))?;
-                            let std_file = f.reopen()?;
-                            Ok((f, std_file))
-                        })
-                        .await
-                        .map_err(|_| io::Error::other("创建临时文件任务中断"))??;
+                        let (f, std_file) =
+                            tokio::task::spawn_blocking(move || -> io::Result<_> {
+                                let f = storage::private_tempfile(&dir_owned)
+                                    .map_err(|e| io::Error::other(e.message))?;
+                                let std_file = f.reopen()?;
+                                Ok((f, std_file))
+                            })
+                            .await
+                            .map_err(|_| io::Error::other("创建临时文件任务中断"))??;
                         let mut file = tokio::fs::File::from_std(std_file);
                         file.write_all(&memory).await?;
                         memory = BytesMut::new();
@@ -762,10 +763,8 @@ impl Replay {
                 }
                 let bytes = bytes.clone();
                 return tokio::task::spawn_blocking(move || {
-                    let mut map: std::collections::BTreeMap<
-                        String,
-                        &serde_json::value::RawValue,
-                    > = serde_json::from_slice(&bytes).ok()?;
+                    let mut map: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+                        serde_json::from_slice(&bytes).ok()?;
                     map.remove(member)?;
                     serde_json::to_vec(&map).ok().map(Bytes::from)
                 })

@@ -220,19 +220,6 @@ impl Capture {
             self.memory.shrink_to(16 * 1024);
         }
     }
-    pub fn bytes(&mut self) -> io::Result<std::borrow::Cow<'_, [u8]>> {
-        if let Some(err) = &self.problem {
-            return Err(io::Error::other(err.clone()));
-        }
-        if let Some(writer) = &mut self.disk {
-            writer.flush()?;
-            let mut out = Vec::new();
-            io::BufReader::new(writer.get_ref().reopen()?).read_to_end(&mut out)?;
-            Ok(std::borrow::Cow::Owned(out))
-        } else {
-            Ok(std::borrow::Cow::Borrowed(&self.memory))
-        }
-    }
     pub fn text(&mut self) -> io::Result<std::borrow::Cow<'_, str>> {
         if let Some(err) = &self.problem {
             return Err(io::Error::other(err.clone()));
@@ -246,6 +233,19 @@ impl Capture {
             std::str::from_utf8(&self.memory)
                 .map(std::borrow::Cow::Borrowed)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
+    }
+    pub fn reader(&mut self) -> io::Result<CaptureReader<'_>> {
+        if let Some(err) = &self.problem {
+            return Err(io::Error::other(err.clone()));
+        }
+        if let Some(writer) = &mut self.disk {
+            writer.flush()?;
+            Ok(CaptureReader::Disk(BufReader::new(
+                writer.get_ref().reopen()?,
+            )))
+        } else {
+            Ok(CaptureReader::Memory(io::Cursor::new(&self.memory)))
         }
     }
     pub fn value(&mut self) -> Option<serde_json::Value> {
@@ -701,8 +701,82 @@ fn open(store: &Path, create: bool) -> Result<Connection, Failure> {
     Ok(connection)
 }
 
-fn verify_packed(packed: &[u8]) -> Result<(), Failure> {
-    let decoder = zstd::stream::read::Decoder::new(packed)?;
+pub enum CaptureReader<'a> {
+    Memory(io::Cursor<&'a [u8]>),
+    Disk(BufReader<std::fs::File>),
+}
+
+impl Read for CaptureReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Memory(cursor) => cursor.read(buf),
+            Self::Disk(reader) => reader.read(buf),
+        }
+    }
+}
+
+impl io::BufRead for CaptureReader<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self {
+            Self::Memory(cursor) => cursor.fill_buf(),
+            Self::Disk(reader) => reader.fill_buf(),
+        }
+    }
+    fn consume(&mut self, amt: usize) {
+        match self {
+            Self::Memory(cursor) => cursor.consume(amt),
+            Self::Disk(reader) => reader.consume(amt),
+        }
+    }
+}
+
+struct ChunkReader<'a> {
+    conn: &'a Connection,
+    id: &'a str,
+    buf: Vec<u8>,
+    pos: usize,
+    next_seq: i64,
+    has_tail: bool,
+}
+
+impl Read for ChunkReader<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.pos < self.buf.len() {
+                let take = (self.buf.len() - self.pos).min(out.len());
+                out[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
+                self.pos += take;
+                return Ok(take);
+            }
+            if !self.has_tail {
+                return Ok(0);
+            }
+            let next: Option<Vec<u8>> = self
+                .conn
+                .prepare_cached("SELECT chunk FROM error_chunks WHERE id=?1 AND seq=?2")
+                .and_then(|mut stmt| {
+                    use rusqlite::OptionalExtension;
+                    stmt.query_row((self.id, self.next_seq), |r| r.get(0))
+                        .optional()
+                })
+                .map_err(io::Error::other)?;
+            match next {
+                Some(chunk) => {
+                    self.buf = chunk;
+                    self.pos = 0;
+                    self.next_seq += 1;
+                }
+                None => {
+                    self.has_tail = false;
+                    return Ok(0);
+                }
+            }
+        }
+    }
+}
+
+fn verify_packed_reader(input: impl Read) -> Result<(), Failure> {
+    let decoder = zstd::stream::read::Decoder::new(input)?;
     let mut reader = BufReader::new(decoder);
     let mut meta_line = Vec::new();
     let n = (&mut reader)
@@ -727,6 +801,25 @@ fn verify_packed(packed: &[u8]) -> Result<(), Failure> {
     Ok(())
 }
 
+fn verify_packed(packed: &[u8]) -> Result<(), Failure> {
+    verify_packed_reader(packed)
+}
+
+fn verify_stored(conn: &Connection, id: &str) -> Result<(), Failure> {
+    let first: Vec<u8> = conn.query_row("SELECT body FROM errors WHERE id=?1", [id], |row| {
+        row.get(0)
+    })?;
+    let has_tail = has_chunks_table(conn);
+    verify_packed_reader(ChunkReader {
+        conn,
+        id,
+        buf: first,
+        pos: 0,
+        next_seq: 1,
+        has_tail,
+    })
+}
+
 pub fn read(store: &Path, id: &str) -> storage::Result<View> {
     let configured = SPILL_DIR.read().clone();
     let derived = store.parent().map(|dir| dir.join(SPILL_DIR_NAME));
@@ -734,53 +827,12 @@ pub fn read(store: &Path, id: &str) -> storage::Result<View> {
 }
 
 fn read_in(store: &Path, id: &str, spill_dir: Option<&Path>) -> storage::Result<View> {
-    struct ChunkReader<'a> {
-        conn: &'a Connection,
-        id: &'a str,
-        buf: Vec<u8>,
-        pos: usize,
-        next_seq: i64,
-        has_tail: bool,
-    }
-    impl Read for ChunkReader<'_> {
-        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-            loop {
-                if self.pos < self.buf.len() {
-                    let take = (self.buf.len() - self.pos).min(out.len());
-                    out[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
-                    self.pos += take;
-                    return Ok(take);
-                }
-                if !self.has_tail {
-                    return Ok(0);
-                }
-                let next: Option<Vec<u8>> = self
-                    .conn
-                    .prepare_cached("SELECT chunk FROM error_chunks WHERE id=?1 AND seq=?2")
-                    .and_then(|mut stmt| {
-                        use rusqlite::OptionalExtension;
-                        stmt.query_row((self.id, self.next_seq), |r| r.get(0))
-                            .optional()
-                    })
-                    .map_err(io::Error::other)?;
-                match next {
-                    Some(chunk) => {
-                        self.buf = chunk;
-                        self.pos = 0;
-                        self.next_seq += 1;
-                    }
-                    None => {
-                        self.has_tail = false;
-                        return Ok(0);
-                    }
-                }
-            }
-        }
-    }
     let read = || -> Result<View, Failure> {
         let conn = open(store, false)?;
         let first: Vec<u8> =
-            conn.query_row("SELECT body FROM errors WHERE id=?1", [id], |row| row.get(0))?;
+            conn.query_row("SELECT body FROM errors WHERE id=?1", [id], |row| {
+                row.get(0)
+            })?;
         let has_tail = has_chunks_table(&conn);
         let chunk_reader = ChunkReader {
             conn: &conn,
@@ -902,14 +954,11 @@ pub fn adopt(store: &Path, directory: &Path) -> storage::Result<()> {
                 let mut candidates = Vec::with_capacity(batch.len());
                 let tx = connection.transaction()?;
                 {
-                    let mut existing = tx.prepare("SELECT body FROM errors WHERE id=?1")?;
+                    let mut del_chunks = tx.prepare("DELETE FROM error_chunks WHERE id=?1")?;
                     let mut upsert =
                         tx.prepare("INSERT OR REPLACE INTO errors(id,body) VALUES(?1,?2)")?;
                     for (id, path) in batch {
-                        let already_valid = existing
-                            .query_row([id], |row| row.get::<_, Vec<u8>>(0))
-                            .ok()
-                            .is_some_and(|stored| verify_packed(&stored).is_ok());
+                        let already_valid = verify_stored(&tx, id).is_ok();
                         if already_valid {
                             candidates.push((id.as_str(), path.as_path()));
                             continue;
@@ -922,18 +971,14 @@ pub fn adopt(store: &Path, directory: &Path) -> storage::Result<()> {
                             verification_failed = true;
                             continue;
                         }
+                        del_chunks.execute([id])?;
                         upsert.execute((id, packed))?;
                         candidates.push((id.as_str(), path.as_path()));
                     }
                 }
                 tx.commit()?;
                 for (id, path) in candidates {
-                    let stored: Vec<u8> = connection.query_row(
-                        "SELECT body FROM errors WHERE id=?1",
-                        [id],
-                        |row| row.get(0),
-                    )?;
-                    if verify_packed(&stored).is_ok() {
+                    if verify_stored(&connection, id).is_ok() {
                         std::fs::remove_file(path)?;
                     } else {
                         verification_failed = true;
@@ -1350,5 +1395,77 @@ mod tests {
         #[cfg(unix)]
         assert!(!has_open_fd(&store));
         assert_eq!(read(&store, "id-3").unwrap().body, "third");
+    }
+
+    #[test]
+    fn adopt_preserves_valid_chunked_entries_and_clears_stale_tail_chunks_on_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("diagnostic-errors.sqlite");
+        let legacy_dir = dir.path().join("diagnostic-errors");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+
+        // Build incompressible payload (> 300 KiB compressed) so it spans errors.body + error_chunks.
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let big: Vec<u8> = (0..420 * 1024)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x & 0xff) as u8
+            })
+            .collect();
+        let valid_id = uuid::Uuid::new_v4().to_string();
+        Raw::bytes(&big, vec![], None)
+            .save(&store, &valid_id)
+            .unwrap();
+        let conn = open(&store, false).unwrap();
+        let tail_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM error_chunks WHERE id=?1",
+                [&valid_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(tail_count > 0, "fixture must span error_chunks");
+
+        // Legacy file with same ID as valid chunked entry: adopt must keep chunked entry intact.
+        let legacy_valid = legacy_dir.join(format!("{valid_id}.error"));
+        std::fs::write(&legacy_valid, b"{\"headers\":[]}\nlegacy-older-copy").unwrap();
+
+        // Corrupt existing chunked entry + valid legacy replacement: adopt must delete stale tail chunks.
+        let corrupt_id = uuid::Uuid::new_v4().to_string();
+        Raw::bytes(&big, vec![], None)
+            .save(&store, &corrupt_id)
+            .unwrap();
+        conn.execute(
+            "UPDATE errors SET body=?2 WHERE id=?1",
+            (&corrupt_id, b"corrupt".as_slice()),
+        )
+        .unwrap();
+        drop(conn);
+        let legacy_replace = legacy_dir.join(format!("{corrupt_id}.error"));
+        std::fs::write(&legacy_replace, b"{\"headers\":[]}\nreplacement-body").unwrap();
+
+        adopt(&store, &legacy_dir).unwrap();
+        assert!(!legacy_valid.exists());
+        assert!(!legacy_replace.exists());
+
+        // Valid chunked entry stayed intact (base64 because random bytes).
+        let kept = read(&store, &valid_id).unwrap();
+        assert!(kept.base64);
+        assert_eq!(STANDARD.decode(&kept.body).unwrap(), big);
+
+        // Replaced entry has clean body and zero leftover tail chunks.
+        let replaced = read(&store, &corrupt_id).unwrap();
+        assert_eq!(replaced.body, "replacement-body");
+        let conn = open(&store, false).unwrap();
+        let remaining_chunks: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM error_chunks WHERE id=?1",
+                [&corrupt_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_chunks, 0);
     }
 }

@@ -362,7 +362,10 @@ mod inner_state {
             &mut self.editable
         }
 
-        pub(in crate::gateway) fn cached_quota_version(&self, p: &super::model::Provider) -> String {
+        pub(in crate::gateway) fn cached_quota_version(
+            &self,
+            p: &super::model::Provider,
+        ) -> String {
             let map = self.quota_versions.get_or_init(|| {
                 self.editable
                     .store
@@ -417,17 +420,15 @@ mod inner_state {
                     .providers
                     .iter()
                     .map(|prov| {
-                        let hash = super::takeover::Pair::new(&prov.base_url, &prov.token)
-                            .fingerprint();
+                        let hash =
+                            super::takeover::Pair::new(&prov.base_url, &prov.token).fingerprint();
                         ((prov.id.clone(), prov.version.clone()), hash)
                     })
                     .collect()
             });
             map.get(&(p.id.clone(), p.version.clone()))
                 .cloned()
-                .unwrap_or_else(|| {
-                    super::takeover::Pair::new(&p.base_url, &p.token).fingerprint()
-                })
+                .unwrap_or_else(|| super::takeover::Pair::new(&p.base_url, &p.token).fingerprint())
         }
 
         pub(in crate::gateway) fn invalidate_routes(&mut self) {
@@ -2216,7 +2217,8 @@ impl Gateway {
                 let mut valid_client_keys = std::collections::HashSet::with_capacity(4);
                 if let Ok(listener) = self.try_listener_view() {
                     if has_providers {
-                        valid_client_keys.insert(format!("route:{connect_seconds}:{}", listener.port));
+                        valid_client_keys
+                            .insert(format!("route:{connect_seconds}:{}", listener.port));
                     }
                     valid_client_keys.insert(format!("query:{}", listener.port));
                     valid_client_keys.insert(format!("probe:{}", listener.port));
@@ -3220,11 +3222,7 @@ impl Gateway {
         s.pending_business_identity = None;
         self.persist_business_identity_locked(&mut s, identity);
     }
-    fn persist_business_identity_locked(
-        &self,
-        s: &mut Inner,
-        identity: testing::BusinessIdentity,
-    ) {
+    fn persist_business_identity_locked(&self, s: &mut Inner, identity: testing::BusinessIdentity) {
         let raw = identity.user_agent.as_slice();
         if raw.is_empty() || raw.len() > 8192 {
             return;
@@ -3382,8 +3380,9 @@ impl Gateway {
             || s.affinity_last_trim
                 .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(60))
         {
-            s.affinity
-                .retain(|_, (_, _, at)| now.saturating_duration_since(*at) < Duration::from_secs(3600));
+            s.affinity.retain(|_, (_, _, at)| {
+                now.saturating_duration_since(*at) < Duration::from_secs(3600)
+            });
             s.affinity_last_trim = Some(now);
         }
         if !s.affinity.contains_key(&key) && s.affinity.len() >= 4096 {

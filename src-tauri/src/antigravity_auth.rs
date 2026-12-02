@@ -389,7 +389,10 @@ static KEYCHAIN_CACHE: Mutex<Option<(KeychainFingerprint, std::time::Instant, Op
     Mutex::new(None);
 #[cfg(windows)]
 static WINDOWS_CRED_CACHE: Mutex<Option<(std::time::Instant, Option<String>)>> = Mutex::new(None);
-type VaultFingerprint = (PathBuf, Option<(u64, Option<SystemTime>, Option<(u64, u64)>)>);
+type VaultFingerprint = (
+    PathBuf,
+    Option<(u64, Option<SystemTime>, Option<(u64, u64)>)>,
+);
 static VAULT_CACHE: Mutex<Option<(VaultFingerprint, Vault, String)>> = Mutex::new(None);
 
 fn file_meta_id(path: &Path, meta: &fs::Metadata) -> Option<(u64, u64)> {
@@ -1433,10 +1436,9 @@ pub fn provider_timeline(data_dir: &Path, gemini_home: Option<&Path>) -> Provide
             let Ok(Some(b)) = storage::read_optional(&v_file) else {
                 return ProviderTimeline::default();
             };
-            let Some(vault) = parse_vault(&b) else {
+            let Ok((vault, rev)) = decode_vault_bytes(Some(&b)) else {
                 return ProviderTimeline::default();
             };
-            let rev = storage::revision(Some(&b));
             let after = vault_fingerprint(&v_file);
             if after == before {
                 *VAULT_CACHE.lock() = Some((after, vault.clone(), rev));
@@ -1485,8 +1487,8 @@ pub fn poll_state(
 ) -> Result<Option<AntigravityAuthState>> {
     poll_state_attentive(paths, last_stamp, true)
 }
-fn file_only_stamp(paths: &Paths) -> Result<String> {
-    let mut stamp = String::from("file;");
+fn oauth_file_stamp(paths: &Paths) -> Result<String> {
+    let mut stamp = String::from("oauth;");
     for path in paths.watched_files() {
         match storage::user_file_stamp(&path, CREDENTIAL_LIMIT)? {
             storage::UserPathStamp::Missing => stamp.push_str("0;"),
@@ -1498,15 +1500,17 @@ fn file_only_stamp(paths: &Paths) -> Result<String> {
             }
         }
     }
+    Ok(stamp)
+}
+fn vault_file_stamp(paths: &Paths) -> String {
     let vault = paths.vault_file();
     if let Ok(m) = fs::metadata(&vault) {
         let ns = m.modified().ok().map_or(0, |t| epoch_dur(t).as_nanos());
         let id = file_meta_id(&vault, &m);
-        stamp.push_str(&format!("v1:{}:{ns}:{id:?};", m.len()));
+        format!("v1:{}:{ns}:{id:?};", m.len())
     } else {
-        stamp.push_str("v0;");
+        String::from("v0;")
     }
-    Ok(stamp)
 }
 pub(crate) fn poll_state_attentive(
     paths: &Paths,
@@ -1515,17 +1519,31 @@ pub(crate) fn poll_state_attentive(
 ) -> Result<Option<AntigravityAuthState>> {
     with_lock(|| {
         if !paths.system_store() {
-            let fast = file_only_stamp(paths)?;
-            if last_stamp.as_ref() == Some(&fast) {
-                return Ok(None);
+            for attempt in 0..2 {
+                let oauth_before = oauth_file_stamp(paths)?;
+                let vault_before = vault_file_stamp(paths);
+                let combined_before = format!("file;{oauth_before}|{vault_before}");
+                if attempt == 0 && last_stamp.as_ref() == Some(&combined_before) {
+                    return Ok(None);
+                }
+                let oauth = read_oauth_mode(paths, false, !attentive)?;
+                let (state, clean) = state_with_oauth(paths, oauth)?;
+                let oauth_after = oauth_file_stamp(paths)?;
+                if oauth_after == oauth_before {
+                    if clean {
+                        // State observation may have saved a new account or activation;
+                        // refresh only the vault stamp while preserving the verified OAuth stamp.
+                        *last_stamp =
+                            Some(format!("file;{oauth_before}|{}", vault_file_stamp(paths)));
+                    }
+                    return Ok(Some(state));
+                }
+                if attempt == 1 {
+                    // OAuth files changed during both reads; never stamp old state with new metadata.
+                    *last_stamp = None;
+                    return Ok(Some(state));
+                }
             }
-            let oauth = read_oauth_mode(paths, false, !attentive)?;
-            let (state, clean) = state_with_oauth(paths, oauth)?;
-            if clean {
-                // State observation may have saved a new account or activation.
-                *last_stamp = Some(file_only_stamp(paths)?);
-            }
-            return Ok(Some(state));
         }
         let oauth = read_oauth_mode(paths, false, !attentive)?;
         let oauth_revision = storage::revision(oauth.as_deref().map(str::as_bytes));

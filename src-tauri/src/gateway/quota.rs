@@ -192,8 +192,7 @@ impl Service {
             .iter()
             .zip(cached)
             .map(|((id, version), view)| {
-                let (checking, check) = probes
-                    .probe_view_in_lock(id, version);
+                let (checking, check) = probes.probe_view_in_lock(id, version);
                 (view, checking, check)
             })
             .collect()
