@@ -7,6 +7,7 @@ import type { EditRevision } from "./gateway-edit";
 import { currentInstance, useInstance } from "./instance";
 import Modal from "./Modal";
 import { errorOf, type ClientId, type EntryKey } from "./types";
+import { useTransientError } from "./transient-error";
 
 type Save = (edit: GatewayEdit, revision?: EditRevision) => Promise<void>;
 
@@ -136,7 +137,7 @@ function KeyDialog({
   // writes against whatever is there by then.
   const [expected, setExpected] = useState<EditRevision>(revision);
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   return (
     <Modal
       compact

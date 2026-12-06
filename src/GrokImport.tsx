@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type { GrokImportPreview } from "./bridge-contracts";
 import { errorOf, type GatewayState } from "./types";
+import { useTransientError } from "./transient-error";
 import Modal from "./Modal";
 
 export default function GrokImport({
@@ -15,7 +16,10 @@ export default function GrokImport({
 }) {
   const [preview, setPreview] = useState<GrokImportPreview | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
+  // Without a preview there is nothing to import, so its failure stays until
+  // the next read.
+  const [previewError, setPreviewError] = useState("");
   const generation = useRef(0),
     token = useRef<string | null>(null);
   async function load(selected?: string) {
@@ -25,6 +29,7 @@ export default function GrokImport({
     setPreview(null);
     setBusy(true);
     setError("");
+    setPreviewError("");
     if (previous)
       void command("cancel_grok_import", { token: previous }).catch(() => {});
     try {
@@ -39,7 +44,7 @@ export default function GrokImport({
       token.current = next.token;
       setPreview(next);
     } catch (e) {
-      if (current === generation.current) setError(errorOf(e).message);
+      if (current === generation.current) setPreviewError(errorOf(e).message);
     } finally {
       if (current === generation.current) setBusy(false);
     }
@@ -94,9 +99,9 @@ export default function GrokImport({
           <p key={message}>{message}</p>
         ))}
       </details>
-      {(error || preview?.error || model?.error) && (
+      {(error || previewError || preview?.error || model?.error) && (
         <p className="form-error" role="alert">
-          {error || preview?.error || model?.error}
+          {error || previewError || preview?.error || model?.error}
         </p>
       )}
       <footer className="modal-actions">

@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
+import { useTransientError } from "./transient-error";
 import "./styles/gateway.css";
 
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
@@ -191,7 +192,10 @@ function GatewayContent({
     [onDirtyChange],
   );
   const [state, setState] = useState<GatewayState | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
+  // The page has nothing to show without a first state, so a failed first
+  // read stays; later failures go after a while.
+  const [readError, setReadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const quota = useProviderQuota(
@@ -205,15 +209,19 @@ function GatewayContent({
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
+    let received = false;
     const events = subscriptions((e) => setError(errorOf(e).message));
     const refresh = async () => {
       const request = ++sequence;
       try {
         const value = await command("get_gateway", { clientId });
-        if (!disposed && request === sequence && value.clientId === clientId)
+        if (!disposed && request === sequence && value.clientId === clientId) {
+          received = true;
           setState(value);
+        }
       } catch (e) {
-        if (!disposed && request === sequence) setError(errorOf(e).message);
+        if (!disposed && request === sequence)
+          (received ? setError : setReadError)(errorOf(e).message);
       }
     };
     void refresh();
@@ -224,6 +232,7 @@ function GatewayContent({
     events.watch("gateway-state", (s) => {
       if (s.clientId === clientId) {
         sequence++;
+        received = true;
         setState(s);
       }
     });
@@ -301,7 +310,7 @@ function GatewayContent({
   if (!state)
     return (
       <div className="empty" role="status">
-        {error || "正在读取网关…"}
+        {error || readError || "正在读取网关…"}
       </div>
     );
   const importDsh = () =>

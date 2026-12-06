@@ -4,6 +4,7 @@ import { Drawer } from "./Drawer";
 import { readGatewayDirectory } from "./gateway-directory";
 import { currentInstance, useInstance } from "./instance";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 import type {
   PricingConfig,
   PricingView,
@@ -34,7 +35,7 @@ export default function ProviderPriceMappings({
   const original = useRef(JSON.stringify(draft));
   const baseline = useRef(view.revision);
   const [retry, setRetry] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   const { key: instanceKey } = useInstance();
   const [providers, setProviders] = useState<
     Record<ProviderPriceMapping["client"], { id: string; name: string }[]>

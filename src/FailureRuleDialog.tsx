@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import Modal from "./Modal";
 import { errorOf, type ClientId, type GatewayState } from "./types";
+import { useTransientError } from "./transient-error";
 import { failureCategories, type FailureRule } from "./failure-policy-types";
 
 export default function FailureRuleDialog({
@@ -25,7 +26,9 @@ export default function FailureRuleDialog({
   const [revision, setRevision] = useState<string | null>(null);
   const [ready, setReady] = useState(false),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError(),
+    // The form cannot save without the revision, so this one stays.
+    [readError, setReadError] = useState("");
   useEffect(() => {
     let active = true;
     void command("get_gateway", { clientId })
@@ -35,7 +38,7 @@ export default function FailureRuleDialog({
         setReady(true);
       })
       .catch((e) => {
-        if (active) setError(errorOf(e).message);
+        if (active) setReadError(errorOf(e).message);
       });
     return () => {
       active = false;
@@ -118,9 +121,9 @@ export default function FailureRuleDialog({
             ))}
           </select>
         </label>
-        {error && (
+        {(error || readError) && (
           <div role="alert" className="form-error">
-            {error}
+            {error || readError}
           </div>
         )}
         <div className="modal-actions">

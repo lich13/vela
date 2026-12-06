@@ -15,6 +15,7 @@ import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { useInstance } from "./instance";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
 import ProviderPriceMappings from "./ProviderPriceMappings";
 import UsageCostCalculator from "./UsageCostCalculator";
@@ -80,7 +81,10 @@ export default function Pricing({
     [mapping, setMapping] = useState(false),
     [billing, setBilling] = useState(false),
     [calculator, setCalculator] = useState(false),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
+    // Without the prices the page has nothing to show, so a failed read
+    // stays until one succeeds.
+    [readError, setReadError] = useState(""),
     [busy, setBusy] = useState(false),
     [page, setPage] = useState<PricingSearchPage>({ rows: [], total: 0 }),
     [loading, setLoading] = useState(false);
@@ -95,9 +99,12 @@ export default function Pricing({
         .catch((e) => !disposed && setError(errorOf(e).message));
       void command("get_pricing")
         .then((s) => {
-          if (!disposed) setView(s);
+          if (!disposed) {
+            setView(s);
+            setReadError("");
+          }
         })
-        .catch((e) => !disposed && setError(errorOf(e).message));
+        .catch((e) => !disposed && setReadError(errorOf(e).message));
     };
     read();
     events.watch("pricing-state", read);
@@ -334,9 +341,9 @@ export default function Pricing({
           {catalog.error}
         </p>
       )}
-      {(error || view?.error) && (
+      {(error || (view ? "" : readError) || view?.error) && (
         <p role="alert" className="form-error">
-          {error || view?.error}
+          {error || (view ? "" : readError) || view?.error}
         </p>
       )}
       <div className="usage-table-scroll">
@@ -510,7 +517,7 @@ function PriceReference({
 }) {
   const [context, setContext] = useState("0"),
     [view, setView] = useState<PriceComparison | null>(null),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   useEffect(() => {
     let active = true;
     const count = Number(context);
@@ -618,7 +625,7 @@ function PriceEditor({
   const [name, setName] = useState(model),
     [values, setValues] = useState(initialValues),
     [advanced, setAdvanced] = useState(initialAdvanced),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   const dirty =
     name !== model ||
     advanced !== initialAdvanced ||
@@ -744,7 +751,7 @@ const SyncPrices = memo(function SyncPrices({
   const [draft, setDraft] = useState(() => structuredClone(view.config)),
     [original] = useState(() => JSON.stringify(view.config)),
     [search, setSearch] = useState(""),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   const close = async () => {
     if (busy) return;
     if (
@@ -883,7 +890,9 @@ function BillingSettings({
       pricingModel: "request" | "response";
       multiplier: string;
     } | null>(null),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
+    // The form has nothing to edit without the settings, so this one stays.
+    [readError, setReadError] = useState(""),
     [busy, setBusy] = useState(false);
   const [original, setOriginal] = useState("");
   useEffect(() => {
@@ -899,7 +908,7 @@ function BillingSettings({
           setOriginal(JSON.stringify(d));
         }
       })
-      .catch((e) => !disposed && setError(errorOf(e).message));
+      .catch((e) => !disposed && setReadError(errorOf(e).message));
     return () => {
       disposed = true;
     };
@@ -976,9 +985,9 @@ function BillingSettings({
             供应商映射
           </button>
         </div>
-        {error && (
+        {(error || readError) && (
           <p role="alert" className="form-error">
-            {error}
+            {error || readError}
           </p>
         )}
         <div className="usage-form-actions">

@@ -35,9 +35,12 @@ export default function QuickControls({
       setState(next);
       setReadError("");
     });
-    events.watch("clamshell-error", (next) =>
-      setPowerAlert(next?.message ?? ""),
-    );
+    // Rust sends null after a power change succeeds, which also answers an
+    // earlier failure.
+    events.watch("clamshell-error", (next) => {
+      setPowerAlert(next?.message ?? "");
+      if (!next) setToggleError("");
+    });
     return events.dispose;
   }, []);
   // A device without the control never gains it: one answer is enough.

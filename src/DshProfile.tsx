@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type { DshPreview } from "./bridge-contracts";
 import { errorOf, type GatewayState } from "./types";
+import { useTransientError } from "./transient-error";
 import Modal from "./Modal";
 import { useDshCatalog } from "./dsh-catalog";
 import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
@@ -57,7 +58,10 @@ export default function DshProfile({
   const normalizedProfile = useRef<string | null>(null);
   const [preview, setPreview] = useState<DshPreview | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
+  // Without a preview the form cannot go on, so its failure stays until
+  // another profile is read.
+  const [previewError, setPreviewError] = useState("");
   useEffect(() => {
     const normalized = normalizedProfile.current;
     normalizedProfile.current = null;
@@ -66,6 +70,7 @@ export default function DshProfile({
     setPreview(null);
     setChangeModel(false);
     setError("");
+    setPreviewError("");
     void command("preview_dsh_profile", {
       profile,
     })
@@ -78,7 +83,7 @@ export default function DshProfile({
         }
       })
       .catch((e) => {
-        if (!gone) setError(errorOf(e).message);
+        if (!gone) setPreviewError(errorOf(e).message);
       });
     return () => {
       gone = true;
@@ -179,9 +184,9 @@ export default function DshProfile({
               ))}
           </ul>
         )}
-        {error && (
+        {(error || previewError) && (
           <p className="banner error" role="alert">
-            {error}
+            {error || previewError}
           </p>
         )}
         <footer className="modal-actions">

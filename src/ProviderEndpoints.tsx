@@ -11,6 +11,7 @@ import {
   type GatewayState,
   type Provider,
 } from "./types";
+import { useTransientError } from "./transient-error";
 
 export default function ProviderEndpoints({
   provider,
@@ -37,7 +38,7 @@ export default function ProviderEndpoints({
   const [saved, setSaved] = useState(JSON.stringify(provider.extraBaseUrls));
   const [busy, setBusy] = useState(false);
   const [probing, setProbing] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const [notice, setNotice] = useState("");
   const [failedSwap, setFailedSwap] = useState<string | null>(null);
   const baseline = useRef<EditRevision>(revision);

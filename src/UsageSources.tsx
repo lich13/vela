@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Drawer } from "./Drawer";
 import { command } from "./bridge";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
 import { date } from "./usage-format";
 import { clientName, numeric, type UsageState } from "./usage-types";
@@ -19,7 +20,7 @@ export default function Sources({
 }) {
   const [draft, setDraft] = useState(state.settings),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   const run = async (
     name: "set_usage_settings" | "sync_usage",
     args: { rebuild?: string } = {},

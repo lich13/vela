@@ -5,6 +5,7 @@ import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { currentInstance } from "./instance";
 import { errorOf, type ViewState } from "./types";
+import { useTransientError } from "./transient-error";
 
 import type { AccountImportPreview as Preview, AccountExportPreview as ExportPreview } from "./bridge-contracts";
 const formatName = (format: string) => ({ codex: "Codex", sub2api: "Sub2API", cliproxyapi: "CLIProxyAPI" }[format] ?? format);
@@ -22,7 +23,7 @@ export default function AccountExchange({ mode, close, update, notify, onDirtyCh
   const [format, setFormat] = useState("sub2api");
   const [template, setTemplate] = useState<PreparedTemplate | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const [stale, setStale] = useState(false);
   const isDirty = preview !== null || template !== null;
   useDirtyReport(isDirty, onDirtyChange);

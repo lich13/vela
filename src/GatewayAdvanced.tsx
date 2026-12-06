@@ -9,6 +9,7 @@ import {
   type GatewaySettings,
   type GatewayListener,
 } from "./types";
+import { useTransientError } from "./transient-error";
 import type { EditRevision } from "./gateway-edit";
 
 type NumberField = Exclude<
@@ -48,7 +49,7 @@ export default function Advanced({
   const [localDraft, setLocalDraft] = useState<GatewaySettings | null>(null),
     [rawValues, setRawValues] = useState<DraftValues>({}),
     [retrySave, setRetrySave] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const editing = localDraft !== null || Object.keys(rawValues).length > 0;
   const draft = localDraft ?? settings;
@@ -301,7 +302,7 @@ function FailureRules({
 }) {
   const [editing, setEditing] = useState<Partial<FailureRule> | null>(null),
     [deleting, setDeleting] = useState(""),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   return (
     <div className="failure-catalog">
       {error && (

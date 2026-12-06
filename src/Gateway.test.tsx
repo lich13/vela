@@ -1484,3 +1484,57 @@ it("shows the platforms the instance has on, and the first of them where the sto
     screen.queryByRole("navigation", { name: "客户端" }),
   ).not.toBeInTheDocument();
 });
+
+describe("page errors", () => {
+  it("lets an operation error go after eight seconds and keeps the gateway's own error until it clears", async () => {
+    const { rerender } = render(
+      <Gateway notify={() => {}} quotaRefreshSeconds={0} />,
+    );
+    await screen.findByText(state.providers[0].name, {
+      selector: ".provider-title",
+    });
+    vi.useFakeTimers();
+    try {
+      rerender(
+        <Gateway
+          notify={() => {}}
+          quotaRefreshSeconds={0}
+          focusProvider={{ id: "missing", clientId: "codex", sequence: 1 }}
+        />,
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "该供应商已不存在，请刷新后重试",
+      );
+      act(() => vi.advanceTimersByTime(7999));
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      act(() =>
+        mock.listeners.get("gateway-state")!({ ...state, error: "端口被占用" }),
+      );
+      act(() => vi.advanceTimersByTime(20_000));
+      expect(screen.getByRole("alert")).toHaveTextContent("端口被占用");
+      act(() => mock.listeners.get("gateway-state")!({ ...state }));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a failed first read until a state arrives", async () => {
+    mock.command.mockImplementation(async (name: string) => {
+      if (name === "get_gateway") throw { code: "IO", message: "读取网关失败" };
+    });
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    expect(await screen.findByText("读取网关失败")).toBeInTheDocument();
+    vi.useFakeTimers();
+    try {
+      act(() => vi.advanceTimersByTime(20_000));
+      expect(screen.getByText("读取网关失败")).toBeInTheDocument();
+      act(() => mock.listeners.get("gateway-state")!({ ...state }));
+      expect(screen.queryByText("读取网关失败")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

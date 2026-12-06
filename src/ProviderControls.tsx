@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Gauge, LoaderCircle, Plus } from "lucide-react";
 import { errorOf, type Provider, type ClientId } from "./types";
+import { useTransientError } from "./transient-error";
 import type { ProviderCommit } from "./SortableProviders";
 
 function ProviderControls({
@@ -26,7 +27,7 @@ function ProviderControls({
     value: string;
     revision: string | null;
   } | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
   const composing = useRef(false);

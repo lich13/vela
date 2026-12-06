@@ -26,6 +26,7 @@ import { AppModal } from "./AppDialogs";
 import { confirmAction } from "./confirmation";
 import Modal from "./Modal";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 
 type Props = {
   /** The page title and client switch, which open this page's heading row. */
@@ -60,8 +61,13 @@ export default function AntigravityAccounts({
 
   const [name, setName] = useState("");
   const sequence = useRef(0);
+  const received = useRef(false);
+  received.current = state !== null;
 
-  const [dialogError, setDialogError] = useState("");
+  const [dialogError, setDialogError] = useTransientError();
+  // Without a first state the list has nothing to show, so a failed first
+  // read stays in its place; later failures go to the banner.
+  const [loadError, setLoadError] = useState("");
   const isDialogDirty = dialog?.type === "rename" && name !== dialog.item.name;
   useDirtyReport(isDialogDirty, onDirtyChange);
   const closeDialog = () => {
@@ -86,7 +92,8 @@ export default function AntigravityAccounts({
       const next = await command("get_antigravity_auth_state");
       if (id === sequence.current) setState(next);
     } catch (e) {
-      if (id === sequence.current) setError(errorOf(e).message);
+      if (id === sequence.current)
+        (received.current ? setError : setLoadError)(errorOf(e).message);
     }
   }, [setError]);
 
@@ -275,10 +282,16 @@ export default function AntigravityAccounts({
 
       <div className="account-list" aria-label="Antigravity 账号列表">
         {!state ? (
-          <div className="empty">
-            <LoaderCircle className="spin" />
-            正在读取 Antigravity 账号…
-          </div>
+          loadError ? (
+            <div className="empty" role="alert">
+              {loadError}
+            </div>
+          ) : (
+            <div className="empty">
+              <LoaderCircle className="spin" />
+              正在读取 Antigravity 账号…
+            </div>
+          )
         ) : shown.length === 0 ? (
           <div className="empty">
             <Users size={30} />

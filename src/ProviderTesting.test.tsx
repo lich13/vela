@@ -1183,3 +1183,32 @@ it("switches between strict and relaxed verdict modes and persists the degraded 
     }),
   );
 });
+it("lets a failed save go after eight seconds and keeps the state's own error until a read clears it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const id = gateway.providers[0].id;
+    open();
+    await user.click(screen.getByRole("tab", { name: "定时检测" }));
+    const input = await screen.findByRole("spinbutton", { name: "最小间隔" });
+    await user.clear(input);
+    await user.type(input, "12");
+    states[id].revision = "changed-by-another-window";
+    await emit();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "检测设置已变化",
+    );
+    act(() => vi.advanceTimersByTime(8000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    states[id].error = "检测服务不可用";
+    await emit();
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("检测服务不可用");
+    states[id].error = null;
+    await emit();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});

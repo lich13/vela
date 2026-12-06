@@ -2,6 +2,7 @@ import { useState } from "react";
 import Modal from "./Modal";
 import { command } from "./bridge";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 import { localSecond } from "./usage-format";
 import type { BillExport } from "./usage-types";
 
@@ -32,7 +33,7 @@ export default function UsageBill({
   const [to, setTo] = useState(localSecond(end ?? Date.now()));
   const [clean, setClean] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const first = billTime(from, "start"),
     last = billTime(to, "end");
