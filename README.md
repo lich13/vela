@@ -21,7 +21,7 @@
 
 针对日常同时使用 **Codex**、**Claude Code**、**Grok Build**、**DSH** 及 **Antigravity**（App 与 `agy` CLI）的开发者，Vela 提供了一套统一的本地解决方案：集中管理多平台账号与 API 密钥、按客户端独立调度网关流量与故障转移、安全编辑本地配置文件，并提供实时的配额监控与精细化用量账单核算。
 
-> **隐私与安全承诺**：所有账号凭据、API 密钥与配置文件均严格保存在本机当前系统账户的私有目录下（`~/.vela`，权限 `0700`/`0600`）。**零遥测、零云端同步，不向任何第三方或项目服务器上传数据**。官方与第三方 API 配置隔离仅作用于本机文件层面，不承诺规避上游平台风控。
+> **隐私与安全承诺**：所有账号凭据、API 密钥与配置文件均严格保存在本机当前系统账户的私有目录下（`~/.vela`，权限 `0700`/`0600`）。**零遥测、零云端同步，不向任何第三方或项目服务器上传数据**。Codex 官方直连与第三方 API 的配置隔离仅作用于本机文件层面，不承诺规避上游平台风控。
 
 ---
 
@@ -46,7 +46,6 @@
 ### 4. 多平台账号管理与双模式配置中心
 - **集中式账号管理**：
   - **Codex**：支持浏览器 OAuth、设备码登录、指定账号无损刷新、官方直连模式，以及 Codex / Sub2API / CLIProxyAPI / CC Switch 格式的批量导入与导出。
-  - **Claude Code**：支持「官方直连 / 第三方 API」配置档隔离切换，互不覆盖。
   - **Antigravity**：自动识别在 App 内登录的 OAuth 账号，支持多账号一键切换、重命名与删除；`agy` CLI 与 App 共用同一份登录，有 `agy` 会话在运行时会提示。
 - **可视化表单 + 代码双模式编辑**：
   - **Claude Code**（`settings.json`）与 **Antigravity**（App 的 `config.json`、CLI 的 `settings.json`）提供分组可视化表单与 JSON 树双模式同步编辑，**无损保留未知自定义字段与插件配置**，内置敏感值遮蔽、脱敏 Diff 预览与一键「恢复上次配置」。
@@ -67,7 +66,7 @@
 | 客户端 | 快捷面板标识 | 默认本地网关入口 | 接入与认证机制 | 配置编辑支持 | 用量采集与配额透视 |
 | --- | --- | --- | --- | --- | --- |
 | **Codex** | `Codex` | `127.0.0.1:43721/v1` | Bearer 或 API Key 跨文件事务接管；ChatGPT OAuth 账号库与官方直连；可一键接管模型列表 | `config.toml` 语法校验、受管字段保护与备份恢复 | 网关实时计量 + 本机活跃/归档会话双向去重 |
-| **Claude Code** | `Claude` | `127.0.0.1:43721` | `settings.json` 环境变量接入；官方 / API 配置档隔离切换；供应商可用 Vertex AI Key | `settings.json` **可视化表单（5 分组）+ JSON** 双模式 | **官方 5h/7d/Sonnet 剩余配额百分比** + 主/子代理会话去重 + **账单导出** |
+| **Claude Code** | `Claude` | `127.0.0.1:43721` | `settings.json` 环境变量接入；供应商可用 Vertex AI Key | `settings.json` **可视化表单（5 分组）+ JSON** 双模式 | **官方 5h/7d/Sonnet 剩余配额百分比** + 主/子代理会话去重 + **账单导出** |
 | **Antigravity** | `agy` | `127.0.0.1:43721`（仅 `agy` CLI；App 直连不经网关） | 在 shell 启动文件写入 `agy` 函数接入网关，Gemini API Key 或 Vertex AI Key 供应商；App 自动识别 OAuth 账号并多账号切换 | App `config.json` 与 CLI `settings.json` **可视化表单 + JSON** 双模式 | **Gemini & Claude/GPT 双轨剩余配额百分比** + 网关计量与 App / CLI 会话去重 + **账单导出** |
 | **Grok Build** | `Grok` | `127.0.0.1:43721/v1` | 独立受管 API 模型接入，保留原生官方 OAuth 模型自由切换；可一键接管模型列表 | `config.toml` 校验与 `endpoint.env` 导入预览 | 网关实时计量 + 原生多模型按轮次独立统计 |
 | **DSH** | `DSH` | `127.0.0.1:43721/v1` | Chat Completions 协议；全 profile 事务同步与官方模型目录映射 | `desktop` / 各 profile YAML patch 编辑与恢复 | 网关实时请求与模型调用计量 |
