@@ -11,14 +11,6 @@ describe("production bundle CSS & chunk preload integrity", () => {
     );
     expect(mainSource).not.toMatch(/\?\s*import\s*\(/);
 
-    const indexHtmlSource = readFileSync(
-      resolve(process.cwd(), "index.html"),
-      "utf8",
-    );
-    expect(indexHtmlSource).toContain(
-      "@layer tokens, base, layout, pages, modifiers;",
-    );
-
     const result = await build({
       logLevel: "silent",
       build: { write: false },
@@ -40,6 +32,26 @@ describe("production bundle CSS & chunk preload integrity", () => {
     const htmlCode =
       htmlAsset && htmlAsset.type === "asset" ? String(htmlAsset.source) : "";
     const jsChunks = outputs.filter((item) => item.type === "chunk");
+
+    // An inline <style> makes Tauri add a nonce to style-src, which voids
+    // 'unsafe-inline' and blocks the styles CodeMirror injects at runtime. The
+    // layer order therefore ships in the stylesheet index.html links directly.
+    expect(htmlCode).not.toMatch(/<style/i);
+    const linkedCss = (htmlCode.match(/<link\b[^>]*>/g) ?? [])
+      .filter((tag) => /\brel=["']?stylesheet\b/.test(tag))
+      .map((tag) => /\bhref=["']?\/?([^"'\s>]+)/.exec(tag)?.[1])
+      .map((href) => {
+        const asset = outputs.find(
+          (item) => item.type === "asset" && item.fileName === href,
+        );
+        return asset && asset.type === "asset" ? String(asset.source) : "";
+      })
+      .join("\n")
+      .replace(/\s*,\s*/g, ",");
+    const layerOrder = "@layer tokens,base,layout,pages,modifiers";
+    expect(linkedCss).toContain(layerOrder);
+    expect(linkedCss.indexOf("@layer")).toBe(linkedCss.indexOf(layerOrder));
+
     const combinedCode =
       htmlCode + "\n" + jsChunks.map((chunk) => chunk.code).join("\n");
 
