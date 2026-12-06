@@ -1981,9 +1981,15 @@ mod tests {
         let text = format!(
             "[model_providers.custom]\nenv_key = \"FIXTURE_KEY\"\nexperimental_bearer_token = \"{secret}\"\nenv_http_headers = {{ \"X-Api-Key\" = \"FIXTURE_HEADER\", Authorization = \"FIXTURE_AUTH\" }}\nhttp_headers = {{ Authorization = \"{secret}\" }}\n\n[mcp_servers.a]\nbearer_token_env_var = \"FIXTURE_MCP\"\n"
         );
-        let wire = serde_json::to_string(&read_config_tree(Format::Toml, text.clone()).unwrap()).unwrap();
+        let wire =
+            serde_json::to_string(&read_config_tree(Format::Toml, text.clone()).unwrap()).unwrap();
         assert!(!wire.contains(secret));
-        for name in ["FIXTURE_KEY", "FIXTURE_HEADER", "FIXTURE_AUTH", "FIXTURE_MCP"] {
+        for name in [
+            "FIXTURE_KEY",
+            "FIXTURE_HEADER",
+            "FIXTURE_AUTH",
+            "FIXTURE_MCP",
+        ] {
             assert!(wire.contains(name), "{name}");
         }
         assert!(wire.contains("[\"experimental_bearer_token\",{\"kind\":\"secret\"}]"));
@@ -1991,17 +1997,29 @@ mod tests {
 
         for segments in [
             vec!["model_providers", "custom", "env_key"],
-            vec!["model_providers", "custom", "env_http_headers", "Authorization"],
+            vec![
+                "model_providers",
+                "custom",
+                "env_http_headers",
+                "Authorization",
+            ],
             vec!["mcp_servers", "a", "bearer_token_env_var"],
         ] {
-            let after = patch(Format::Toml, &text, &path(&segments), Some(&json!("NEW_NAME"))).unwrap();
+            let after = patch(
+                Format::Toml,
+                &text,
+                &path(&segments),
+                Some(&json!("NEW_NAME")),
+            )
+            .unwrap();
             assert!(after.contains("NEW_NAME"), "{segments:?}");
         }
         for segments in [
             vec!["model_providers", "custom", "experimental_bearer_token"],
             vec!["model_providers", "custom", "http_headers", "Authorization"],
         ] {
-            let error = patch(Format::Toml, &text, &path(&segments), Some(&json!("x"))).unwrap_err();
+            let error =
+                patch(Format::Toml, &text, &path(&segments), Some(&json!("x"))).unwrap_err();
             assert_eq!(error.code, code::CONFIG, "{segments:?}");
         }
     }
