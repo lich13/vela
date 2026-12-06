@@ -219,7 +219,8 @@ const providerTables: [string, ConfigTreeNode][] = [
         "query_params",
         table([["api-version", { kind: "string", value: "1" }]]),
       ],
-      ["env_key", { kind: "secret" }],
+      ["env_key", { kind: "string", value: "RELAY_KEY" }],
+      ["experimental_bearer_token", { kind: "secret" }],
       ["http_headers", table([["X-Fixture", { kind: "secret" }]])],
       ["future_flag", { kind: "boolean", value: true }],
     ]),
@@ -293,13 +294,17 @@ it("键值表逐键打补丁", async () => {
 
 it("子表里的凭据键只读，并提示在原文中编辑", async () => {
   const user = await named("模型供应商");
-  const row = screen.getByText("API Key 环境变量").closest(".setting-row")!;
+  const row = screen.getByText("Bearer 令牌").closest(".setting-row")!;
   expect(row).toHaveTextContent("已设置");
   expect(row).toHaveTextContent("在原文中编辑");
   expect(row.querySelector("input")).toBeNull();
   expect(
-    screen.getByText("Bearer 令牌").closest(".setting-row"),
-  ).toHaveTextContent("未设置");
+    screen.getByText("请求头").closest(".setting-row"),
+  ).toHaveTextContent("已设置");
+  // Environment variable names are plain settings.
+  expect(screen.getByLabelText("relay API Key 环境变量")).toHaveValue(
+    "RELAY_KEY",
+  );
   expect(screen.queryByLabelText(/X-Fixture/)).toBeNull();
   expect(
     screen.queryByRole("button", { name: /http_headers 添加字段/ }),

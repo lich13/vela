@@ -18,7 +18,11 @@ import {
   sourceOnly,
   type Editing,
 } from "./ClaudeSettings";
-import { credentialKey, type NamedTables } from "./config-fields";
+import {
+  credentialKey,
+  credentialPath,
+  type NamedTables,
+} from "./config-fields";
 import type { PathDescriber } from "./config-descriptions";
 import {
   nodeAt,
@@ -142,7 +146,7 @@ function AddField({
         添加字段
       </button>
     );
-  const credential = credentialKey(key);
+  const credential = credentialPath([...path, key]);
   const valid =
     key.trim() !== "" &&
     !credential &&
@@ -238,7 +242,7 @@ function Children({
             ),
         )}
         {/* Rust patches nothing below a credential key. */}
-        {!path.some((seg) => credentialKey(String(seg))) && (
+        {!credentialPath(path) && (
           <AddField
             path={path}
             taken={node.entries.map(([key]) => key)}

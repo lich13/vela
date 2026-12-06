@@ -10,11 +10,15 @@ export const configClients: readonly ConfigClientId[] = [
   "dsh",
 ];
 
+/** Keys that hold environment variable names, not the secrets themselves. */
+const envNames = ["env_key", "env_http_headers", "bearer_token_env_var"];
+
 /**
  * Whether a key names a credential, by the same word rules as `sensitive()` in
  * `config_tree.rs`: Rust hides such values and refuses to patch them.
  */
 export function credentialKey(key: string) {
+  if (envNames.includes(key)) return false;
   const words = key
     .replace(/([a-z\d])([A-Z])/g, "$1 $2")
     .toLowerCase()
@@ -30,6 +34,18 @@ export function credentialKey(key: string) {
     /^(token|credentials?|apikey|headers?)$/.test(last) ||
     (/^keys?$/.test(last) && words.length > 1)
   );
+}
+
+/**
+ * Whether Rust refuses to patch a path, like `credential_path()` there: a
+ * credential key on the way, but nothing below `env_http_headers`.
+ */
+export function credentialPath(path: readonly (string | number)[]) {
+  for (const seg of path) {
+    if (seg === "env_http_headers") return false;
+    if (typeof seg === "string" && credentialKey(seg)) return true;
+  }
+  return false;
 }
 
 /**
@@ -325,6 +341,12 @@ export const codexTables: NamedTables[] = [
         hint: "建立 WebSocket 握手连接的最大等待时长",
       },
       {
+        label: "API Key 环境变量",
+        path: ["env_key"],
+        kind: "text",
+        hint: "读取该供应商 API 密钥的环境变量名",
+      },
+      {
         label: "缺少密钥时的提示",
         path: ["env_key_instructions"],
         kind: "text",
@@ -336,20 +358,20 @@ export const codexTables: NamedTables[] = [
         kind: "map",
         hint: "附加到每次上游请求地址末尾的固定查询参数键值表",
       },
+      {
+        label: "取自环境变量的请求头",
+        path: ["env_http_headers"],
+        kind: "map",
+        hint: "从指定环境变量读取值并附加的 HTTP 头映射",
+      },
     ],
     source: [
-      ["API Key 环境变量", "env_key", "读取该供应商 API 密钥的环境变量名"],
       [
         "Bearer 令牌",
         "experimental_bearer_token",
         "用于 Authorization: Bearer 的静态令牌，网关托管时自动管理",
       ],
       ["请求头", "http_headers", "附加到上游请求的固定自定义 HTTP 头"],
-      [
-        "取自环境变量的请求头",
-        "env_http_headers",
-        "从指定环境变量读取值并附加的 HTTP 头映射",
-      ],
     ],
   },
   {
@@ -526,19 +548,21 @@ export const codexTables: NamedTables[] = [
         kind: "list",
         hint: "黑名单：隐藏列出工具，不提供给模型调用",
       },
+      {
+        label: "Bearer 令牌环境变量",
+        path: ["bearer_token_env_var"],
+        kind: "text",
+        hint: "读取远程 MCP 服务 Bearer 认证令牌的环境变量名",
+      },
+      {
+        label: "取自环境变量的请求头",
+        path: ["env_http_headers"],
+        kind: "map",
+        hint: "从环境变量读取值并附加给远程 MCP 服务的 HTTP 头",
+      },
     ],
     source: [
-      [
-        "Bearer 令牌环境变量",
-        "bearer_token_env_var",
-        "读取远程 MCP 服务 Bearer 认证令牌的环境变量名",
-      ],
       ["请求头", "http_headers", "访问远程 MCP 服务时附加的固定 HTTP 头"],
-      [
-        "取自环境变量的请求头",
-        "env_http_headers",
-        "从环境变量读取值并附加给远程 MCP 服务的 HTTP 头",
-      ],
     ],
   },
 ];
