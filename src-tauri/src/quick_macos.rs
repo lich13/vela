@@ -162,6 +162,15 @@ pub const ALL_CLIENTS: [ClientId; 5] = [
     ClientId::Dsh,
 ];
 
+/// The platforms the panel shows for an instance, in the order of the tabs.
+pub fn shown_clients(prefs: &quick::Preferences, instance: &str) -> Vec<ClientId> {
+    let hidden = prefs.hidden_for(instance);
+    ALL_CLIENTS
+        .into_iter()
+        .filter(|id| !hidden.contains(id))
+        .collect()
+}
+
 pub fn quick_client_label(client: ClientId) -> &'static str {
     match client {
         ClientId::Codex => "Codex",
@@ -1075,10 +1084,8 @@ impl Host {
         let r = self.app.try_state::<Arc<Runtime>>()?;
         let panel = self.app.try_state::<quick::Panel>()?;
         let prefs = panel.snapshot();
-        let visible_clients: Vec<ClientId> = ALL_CLIENTS
-            .into_iter()
-            .filter(|id| !prefs.hidden_clients.contains(id))
-            .collect();
+        let server = self.server();
+        let visible_clients = shown_clients(&prefs, server.as_deref().unwrap_or(instances::LOCAL));
         let selected_client = prefs
             .selected_client
             .filter(|id| visible_clients.contains(id))
@@ -1095,7 +1102,6 @@ impl Host {
             _ => "system".to_owned(),
         };
 
-        let server = self.server();
         let server_channel = server
             .as_deref()
             .and_then(|instance| self.active_server_channel(instance));
@@ -1292,13 +1298,12 @@ impl Host {
         });
     }
 
+    /// Locks the panel's state to learn the instance shown: not to be called
+    /// while that is held.
     fn current_selected_client(&self) -> Option<ClientId> {
         let panel = self.app.try_state::<quick::Panel>()?;
         let prefs = panel.snapshot();
-        let visible_clients: Vec<ClientId> = ALL_CLIENTS
-            .into_iter()
-            .filter(|id| !prefs.hidden_clients.contains(id))
-            .collect();
+        let visible_clients = shown_clients(&prefs, &self.active_instance_id());
         prefs
             .selected_client
             .filter(|id| visible_clients.contains(id))
@@ -2125,11 +2130,12 @@ impl Host {
             }
             Err(e) => {
                 if still_same_instance {
+                    let selected = self.current_selected_client();
                     let mut st = self.state.lock();
                     if surface_in_banner {
                         st.local_error = Some(e.message);
                         st.local_error_from_startup = false;
-                    } else if self.current_selected_client() == Some(client_id) {
+                    } else if selected == Some(client_id) {
                         st.limit_error = Some(e.message);
                     }
                 }

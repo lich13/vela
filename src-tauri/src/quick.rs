@@ -3,6 +3,7 @@ use crate::errors::code;
 use crate::storage::{self, AppError, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 #[cfg(any(not(target_os = "macos"), test))]
 use std::time::Duration;
@@ -21,10 +22,35 @@ pub const QUICK_READY_FALLBACK: Duration = Duration::from_millis(400);
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
     pub pinned: bool,
+    /// The one list there was before each instance had its own. An instance
+    /// that was never given a list goes by it; nothing writes it any more.
     #[serde(default)]
     pub hidden_clients: Vec<crate::gateway::ClientId>,
+    /// The platforms an instance does not have, by the instance's id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hidden_clients_by_instance: BTreeMap<String, Vec<crate::gateway::ClientId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_client: Option<crate::gateway::ClientId>,
+}
+
+impl Preferences {
+    /// The platforms that are not shown for an instance. A list of its own
+    /// stands even when it is empty.
+    pub fn hidden_for(&self, instance: &str) -> &[crate::gateway::ClientId] {
+        self.hidden_clients_by_instance
+            .get(instance)
+            .unwrap_or(&self.hidden_clients)
+    }
+
+    fn hide_for(&mut self, instance: String, hidden: Vec<crate::gateway::ClientId>) {
+        let hidden = hidden.into_iter().fold(Vec::new(), |mut ids, id| {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            ids
+        });
+        self.hidden_clients_by_instance.insert(instance, hidden);
+    }
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
@@ -151,11 +177,12 @@ impl Panel {
         self.preferences.lock().clone()
     }
 
+    /// `hidden` is an instance's id and the platforms not shown for it.
     pub fn update(
         &self,
         app: &tauri::AppHandle,
         pinned: Option<bool>,
-        hidden_clients: Option<Vec<crate::gateway::ClientId>>,
+        hidden: Option<(String, Vec<crate::gateway::ClientId>)>,
         selected_client: Option<crate::gateway::ClientId>,
     ) -> Result<Preferences> {
         let mut prefs = self.preferences.lock();
@@ -163,13 +190,8 @@ impl Panel {
         if let Some(pinned) = pinned {
             next.pinned = pinned;
         }
-        if let Some(hidden) = hidden_clients {
-            next.hidden_clients = hidden.into_iter().fold(Vec::new(), |mut ids, id| {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-                ids
-            });
+        if let Some((instance, hidden)) = hidden {
+            next.hide_for(instance, hidden);
         }
         if let Some(selected) = selected_client {
             next.selected_client = Some(selected);
@@ -538,10 +560,17 @@ pub fn set_quick(
     app: tauri::AppHandle,
     panel: tauri::State<'_, Panel>,
     pinned: Option<bool>,
+    instance: Option<String>,
     hidden_clients: Option<Vec<crate::gateway::ClientId>>,
     selected_client: Option<crate::gateway::ClientId>,
 ) -> Result<Preferences> {
-    panel.update(&app, pinned, hidden_clients, selected_client)
+    let hidden = hidden_clients.map(|hidden| {
+        (
+            instance.unwrap_or_else(|| crate::instances::LOCAL.to_owned()),
+            hidden,
+        )
+    });
+    panel.update(&app, pinned, hidden, selected_client)
 }
 
 #[tauri::command]
@@ -765,6 +794,43 @@ mod preference_tests {
         assert!(loaded.pinned);
         assert_eq!(loaded.hidden_clients, prefs.hidden_clients);
         assert_eq!(loaded.selected_client, Some(crate::gateway::ClientId::Grok));
+    }
+    #[test]
+    fn an_instance_goes_by_its_own_hidden_platforms_and_otherwise_by_the_earlier_list() {
+        use crate::gateway::ClientId::{Agy, Codex, Dsh, Grok};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("quick.json"),
+            r#"{"pinned":false,"hiddenClients":["dsh"]}"#,
+        )
+        .unwrap();
+        let mut prefs = Panel::new(dir.path()).unwrap().snapshot();
+        assert_eq!(prefs.hidden_for("local"), [Dsh]);
+        assert_eq!(prefs.hidden_for("server"), [Dsh]);
+
+        prefs.hide_for("server".into(), vec![Agy, Grok, Agy]);
+        assert_eq!(prefs.hidden_for("server"), [Agy, Grok]);
+        assert_eq!(prefs.hidden_for("local"), [Dsh]);
+        assert_eq!(prefs.hidden_clients, [Dsh]);
+
+        // A list of its own that is empty shows every platform.
+        prefs.hide_for("local".into(), Vec::new());
+        assert!(prefs.hidden_for("local").is_empty());
+        assert_eq!(prefs.hidden_for("another"), [Dsh]);
+
+        std::fs::write(
+            dir.path().join("quick.json"),
+            serde_json::to_vec(&prefs).unwrap(),
+        )
+        .unwrap();
+        let reopened = Panel::new(dir.path()).unwrap().snapshot();
+        assert_eq!(reopened, prefs);
+        assert_eq!(
+            serde_json::to_value(&reopened).unwrap()["hiddenClientsByInstance"]["server"],
+            serde_json::json!(["agy", "grok"])
+        );
+        prefs.hide_for("server".into(), vec![Codex]);
+        assert_eq!(prefs.hidden_for("server"), [Codex]);
     }
     #[test]
     fn sync_selected_client_persists_fallback_without_app_handle_reentry() {
