@@ -5,7 +5,6 @@ mod antigravity;
 #[cfg(feature = "desktop")]
 use crate::errors::code;
 mod auth_cache;
-mod claude_profile;
 mod cleanup_spool;
 #[cfg(feature = "desktop")]
 mod commands;

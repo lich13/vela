@@ -252,11 +252,11 @@ async fn a_profile_file_left_by_an_older_version_is_neither_read_nor_touched() {
         "version": 1,
         "home": home.to_string_lossy(),
         "mode": "official",
-        "apiSettings": null,
-        "apiLegacy": null,
-        "officialSettings": "{\"env\":{}}",
-        "primaryKey": null,
-        "apiApprovals": null
+        "api_settings": null,
+        "api_legacy": null,
+        "official_settings": "{\"env\":{}}",
+        "primary_key": null,
+        "api_approvals": null
     });
     let profile_path = data.join("claude/official-profile.json");
     let bytes = serde_json::to_vec_pretty(&profile).unwrap();

@@ -145,10 +145,27 @@ pub(crate) fn masked(email: &str) -> Option<String> {
     let (name, domain) = email.split_once('@')?;
     Some(format!("{}***@{domain}", name.chars().next()?))
 }
+/// Claude Code's global file for the settings directory `home`: beside the
+/// default directory, inside any other. A directory named `.claude` that has
+/// no such file while its parent does is the default directory of another
+/// user, as a server finds it when it manages the client that user runs.
+fn global_file(home: &Path, user_home: Option<&Path>) -> PathBuf {
+    let beside = |home: &Path| home.parent().map(|parent| parent.join(".claude.json"));
+    if user_home.is_some_and(|user| home == user.join(".claude")) {
+        return beside(home).unwrap_or_else(|| home.join(".claude.json"));
+    }
+    let inside = home.join(".claude.json");
+    if inside.exists() || home.file_name() != Some(std::ffi::OsStr::new(".claude")) {
+        return inside;
+    }
+    beside(home)
+        .filter(|beside| beside.is_file())
+        .unwrap_or(inside)
+}
 /// The account Claude Code recorded in its global file, null where it
 /// recorded none.
 fn oauth_account(home: &Path) -> Value {
-    let global = crate::claude_profile::global_file(home, dirs::home_dir().as_deref());
+    let global = global_file(home, dirs::home_dir().as_deref());
     storage::read_user_optional(&global)
         .ok()
         .flatten()
@@ -379,6 +396,39 @@ impl Service {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn the_global_file_is_beside_a_default_directory_and_inside_any_other() {
+        let root = tempfile::tempdir().unwrap();
+        let user = root.path().join("user");
+        let other = root.path().join("other");
+        for dir in [
+            user.join(".claude"),
+            other.join(".claude"),
+            other.join("custom"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let file = |home: &Path| global_file(home, Some(&user));
+        assert_eq!(file(&user.join(".claude")), user.join(".claude.json"));
+        assert_eq!(
+            file(&other.join("custom")),
+            other.join("custom/.claude.json")
+        );
+        // Another user's directory with nothing to tell where its file is.
+        assert_eq!(
+            file(&other.join(".claude")),
+            other.join(".claude/.claude.json")
+        );
+        // That user runs Claude Code without naming the directory.
+        std::fs::write(other.join(".claude.json"), "{}").unwrap();
+        assert_eq!(file(&other.join(".claude")), other.join(".claude.json"));
+        // And with it named, which moves the file inside.
+        std::fs::write(other.join(".claude/.claude.json"), "{}").unwrap();
+        assert_eq!(
+            file(&other.join(".claude")),
+            other.join(".claude/.claude.json")
+        );
+    }
     #[test]
     fn parses_reported_windows_and_keeps_unknown_reset_empty() {
         let windows = parse(&json!({"five_hour":{"utilization":0,"resets_at":"2026-11-06T12:00:00Z"},"seven_day":{"utilization":42.5,"resets_at":null},"seven_day_opus":null})).unwrap();
