@@ -30,8 +30,8 @@ import { useDirtyReport } from "./draft-report";
 import { useInstance } from "./instance";
 import { useDialogFocus } from "./Modal";
 import NotificationPermission from "./NotificationPermission";
+import PlatformSettings from "./PlatformSettings";
 import PowerSettings from "./PowerSettings";
-import QuickPlatformSettings from "./QuickPlatformSettings";
 import StartupSettings from "./StartupSettings";
 import {
   errorOf,
@@ -333,12 +333,15 @@ export function SettingsForm({
   onThemePreview,
   onDirtyChange,
   onCloseDirtyChange,
+  confirmPlatformHide,
   onDone,
 }: {
   preferences: Preferences;
   onThemePreview: (theme: Preferences["theme"] | null) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onCloseDirtyChange?: (dirty: boolean) => void;
+  /** Asked before the instance shown loses a platform its pages may be on. */
+  confirmPlatformHide?: () => Promise<boolean>;
   onDone: (s: ViewState) => void;
 }) {
   const [prefs, setPrefs] = useState(preferences),
@@ -440,7 +443,7 @@ export function SettingsForm({
           </label>
         )}
       </div>
-      <QuickPlatformSettings />
+      <PlatformSettings confirmHide={confirmPlatformHide} />
       <StartupSettings />
       {error && (
         <p className="form-error" role="alert">

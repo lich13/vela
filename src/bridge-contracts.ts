@@ -67,7 +67,10 @@ type DshOfficialCatalog = {
 export type QuickPreferences = {
   pinned: boolean;
   visible?: boolean;
+  /** The list from before instances had their own: one without an entry falls back to it. */
   hiddenClients?: ClientId[];
+  /** By instance id: `local` for this machine, a machine's id otherwise. */
+  hiddenClientsByInstance?: Record<string, ClientId[]>;
   selectedClient?: ClientId;
 };
 export type NotificationState = {
@@ -594,6 +597,8 @@ type DesktopCommands = {
   set_quick: Call<
     {
       pinned?: boolean;
+      /** With `instance`, only that instance's entry changes. */
+      instance?: string;
       hiddenClients?: ClientId[];
       selectedClient?: ClientId;
     },

@@ -791,6 +791,51 @@ describe("user workflows", () => {
     );
     expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
   });
+  it("shows the config page the platforms this instance has on, and asks before its draft loses one", async () => {
+    const u = userEvent.setup();
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(
+      async (name: string, args: Record<string, unknown>) =>
+        name === "get_quick"
+          ? {
+              pinned: false,
+              hiddenClients: ["dsh"],
+              hiddenClientsByInstance: { local: ["claude"] },
+            }
+          : original(name, args),
+    );
+    render(<App />);
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+    await u.click(screen.getByRole("button", { name: "配置" }));
+    const editor = await screen.findByLabelText("TOML 编辑器");
+    expect(
+      within(screen.getByRole("navigation", { name: "客户端" }))
+        .getAllByRole("button")
+        .map((tab) => tab.dataset.client),
+    ).toEqual(["codex", "antigravity", "grok", "dsh"]);
+    fireEvent.change(editor, { target: { value: 'model="draft"' } });
+    await u.click(screen.getByRole("button", { name: /^设置/ }));
+    const grok = await screen.findByRole("checkbox", { name: "本机 Grok" });
+    await waitFor(() => expect(grok).toBeEnabled());
+    await u.click(grok);
+    const ask = await screen.findByRole("dialog", { name: "确认操作" });
+    expect(ask).toHaveTextContent("隐藏平台会丢弃当前页面未保存的修改。");
+    await u.click(within(ask).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(grok).toBeEnabled());
+    const writes = () =>
+      mocks.command.mock.calls.filter(([name]) => name === "set_quick");
+    expect(writes()).toHaveLength(0);
+    // Turning one on takes nothing from the page.
+    await u.click(screen.getByRole("checkbox", { name: "本机 Claude" }));
+    await waitFor(() =>
+      expect(writes()).toEqual([
+        ["set_quick", { instance: "local", hiddenClients: [] }],
+      ]),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "确认操作" }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe("quota and notification settings", () => {

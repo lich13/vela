@@ -7,6 +7,7 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -36,6 +37,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { command } from "./bridge";
+import { enabledClients, useQuickPreferences } from "./enabled-clients";
 import { useInstance } from "./instance";
 import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
@@ -82,7 +84,13 @@ function Shell() {
   // Signing in acts on this machine only. Account files are picked, read and
   // written here for the instance shown, which takes in and hands out their
   // documents; a server too old to do so gets no import or export.
-  const { remote, supports } = useInstance();
+  const { remote, supports, state: instance } = useInstance();
+  // The gateway and config pages show the platforms this instance has on.
+  const quick = useQuickPreferences();
+  const enabled = useMemo(
+    () => enabledClients(quick, instance.active),
+    [quick, instance.active],
+  );
   const exchanges =
     supports("preview_account_documents") &&
     supports("export_account_documents");
@@ -208,6 +216,16 @@ function Shell() {
       setFocusProvider(null);
       if (next !== "config") setDirty(false);
     },
+    [],
+  );
+  // The gateway or config page under the settings leaves a platform that
+  // goes off, and its draft with it.
+  const confirmPlatformHide = useCallback(
+    async () =>
+      !(
+        (pageRef.current === "gateway" && gatewayDirty.current) ||
+        (pageRef.current === "config" && dirtyRef.current)
+      ) || confirmAction("隐藏平台会丢弃当前页面未保存的修改。"),
     [],
   );
   useEffect(() => {
@@ -882,6 +900,7 @@ function Shell() {
               onFocusHandled={() => setFocusProvider(null)}
               notify={notify}
               onDirtyChange={gatewayDraftChanged}
+              enabledClients={enabled}
             />
           </Suspense>
         ) : (
@@ -895,6 +914,7 @@ function Shell() {
                 theme={theme}
                 onDirty={setDirty}
                 onMessage={notify}
+                enabledClients={enabled}
               />
             </Suspense>
           )
@@ -976,6 +996,7 @@ function Shell() {
               onThemePreview={setThemePreview}
               onDirtyChange={dialogDraftChanged}
               onCloseDirtyChange={dialogCloseDraftChanged}
+              confirmPlatformHide={confirmPlatformHide}
               onDone={(s) => {
                 // Saved on this machine, which is not what a server's pages show.
                 if (remote) keepPreferences(s.preferences);

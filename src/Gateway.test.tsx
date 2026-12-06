@@ -1441,3 +1441,33 @@ it("shows the API tab the address an endpoint swap made primary", async () => {
   await user.click(dialog.getByRole("button", { name: "API" }));
   expect(dialog.getByRole("textbox", { name: "base_url" })).toHaveValue(backup);
 });
+
+it("shows the platforms the instance has on, and the first of them where the stored one is off", async () => {
+  localStorage.setItem("vela.main.client", "codex");
+  const view = render(
+    <Gateway notify={() => {}} enabledClients={["claude", "grok"]} />,
+  );
+  await screen.findByLabelText(`${claudeState.providers[0].name} 操作`);
+  expect(
+    within(screen.getByRole("navigation", { name: "客户端" }))
+      .getAllByRole("button")
+      .map((tab) => tab.dataset.client),
+  ).toEqual(["claude", "grok"]);
+  expect(screen.getByRole("button", { name: "Claude Code" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(mock.command).not.toHaveBeenCalledWith("get_gateway", {
+    clientId: "codex",
+  });
+  // The stored choice stays for an instance that still shows it.
+  expect(localStorage.getItem("vela.main.client")).toBe("codex");
+
+  view.rerender(<Gateway notify={() => {}} enabledClients={[]} />);
+  expect(
+    screen.getByText("当前实例未启用任何平台，请在设置的“启用平台”中勾选"),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("navigation", { name: "客户端" }),
+  ).not.toBeInTheDocument();
+});

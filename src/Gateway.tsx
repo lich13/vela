@@ -11,7 +11,7 @@ import ClientSelection, {
   useClientSelection,
   clientName,
 } from "./ClientSelection";
-import type { ClientId } from "./types";
+import { GATEWAY_CLIENTS, type ClientId } from "./types";
 import { saveGatewayEdit, type EditRevision } from "./gateway-edit";
 import { confirmAction } from "./confirmation";
 import ProviderControls from "./ProviderControls";
@@ -82,9 +82,17 @@ type GatewayProps = {
     clientId: ClientId;
     action?: ProviderAction;
   } | null;
+  /** The platforms the instance shown has on; every one where it is not said. */
+  enabledClients?: readonly ClientId[];
 };
-export default function Gateway(props: GatewayProps) {
-  const [clientId, select] = useClientSelection("main");
+export default function Gateway({
+  enabledClients = GATEWAY_CLIENTS,
+  ...props
+}: GatewayProps) {
+  const [stored, select] = useClientSelection("main");
+  // A choice the instance has off gives way to the first it has on, and is
+  // kept: another instance may still show it.
+  const clientId = enabledClients.includes(stored) ? stored : enabledClients[0];
   const dirty = useRef(false);
   const changed = useCallback(
     (value: boolean) => {
@@ -98,18 +106,26 @@ export default function Gateway(props: GatewayProps) {
       // App has already confirmed discarding drafts for explicit navigation.
       select(props.focusProvider.clientId);
   }, [props.focusProvider?.sequence]);
+  if (!clientId)
+    return (
+      <div className="empty">
+        当前实例未启用任何平台，请在设置的“启用平台”中勾选
+      </div>
+    );
   return (
     <GatewayContent
       key={clientId}
       {...props}
       clientId={clientId}
+      visibleClients={enabledClients}
       focusProvider={
         props.focusProvider && props.focusProvider.clientId === clientId
           ? props.focusProvider
           : null
       }
       onClientChange={(id) => {
-        select(id, dirty.current);
+        // The one shown may not be the one stored: choosing it changes nothing.
+        if (id !== clientId) select(id, dirty.current);
       }}
       onDirtyChange={changed}
     />
@@ -118,6 +134,7 @@ export default function Gateway(props: GatewayProps) {
 function GatewayContent({
   quotaRefreshSeconds = 60,
   clientId,
+  visibleClients,
   onClientChange,
   notify,
   onDirtyChange,
@@ -126,6 +143,7 @@ function GatewayContent({
 }: {
   quotaRefreshSeconds?: number;
   clientId: ClientId;
+  visibleClients: readonly ClientId[];
   onClientChange: (id: ClientId) => void;
   notify: (s: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
@@ -415,6 +433,7 @@ function GatewayContent({
           client={clientId}
           select={onClientChange}
           disabled={busy}
+          visibleClients={visibleClients}
         />
         <div className="gateway-client-actions">
           {clientId === "agy" && remote && (
