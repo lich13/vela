@@ -137,6 +137,7 @@ it("keeps invalid source, and protects drafts from other-client and external eve
     }),
   );
   expect(source).toHaveValue('{"env":');
+  doc.revision = "new";
   await act(async () =>
     mocks.listeners.get("config-state")?.({
       clientId: "claude",
@@ -144,7 +145,11 @@ it("keeps invalid source, and protects drafts from other-client and external eve
       guarded: true,
     }),
   );
-  expect(screen.getByText(/磁盘配置已变化/)).toBeInTheDocument();
+  expect(
+    await screen.findByText(
+      "配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。",
+    ),
+  ).toBeInTheDocument();
   expect(source).toHaveValue('{"env":');
 });
 it("locks managed connection fields and keeps preferences editable", async () => {
@@ -345,6 +350,7 @@ it("edits Antigravity app config across visual and JSON modes, diffs, restores b
   );
 
   // External config-state event for antigravity marks conflict without losing draft.
+  appDoc.revision = "external-r2";
   await act(async () =>
     mocks.listeners.get("config-state")?.({
       clientId: "antigravity",
@@ -352,7 +358,7 @@ it("edits Antigravity app config across visual and JSON modes, diffs, restores b
       guarded: false,
     }),
   );
-  expect(screen.getByText(/磁盘配置已变化/)).toBeInTheDocument();
+  expect(await screen.findByText(/已被其他操作修改/)).toBeInTheDocument();
 
   // Save uses save_antigravity_config and preserves draft on CONFLICT.
   await u.click(screen.getByRole("button", { name: "保存" }));
@@ -663,11 +669,11 @@ it("Codex 与 Grok TOML 视图在表单和全部设置中展示中文释义", as
   });
   const first = mount();
   expect(
-    await screen.findByText("默认对话与编码使用的模型 ID"),
+    await screen.findByTitle("默认对话与编码使用的模型 ID"),
   ).toBeInTheDocument();
   await u.click(screen.getByRole("button", { name: "全部设置" }));
   expect(
-    screen.getByText(/当前激活的模型供应商名称/),
+    screen.getAllByTitle(/当前激活的模型供应商名称/)[0],
   ).toBeInTheDocument();
   first.unmount();
 
@@ -698,12 +704,12 @@ it("Codex 与 Grok TOML 视图在表单和全部设置中展示中文释义", as
   });
   mount();
   expect(
-    await screen.findByText("新会话启动时直接进入自动权限审批模式"),
+    await screen.findByTitle("新会话启动时直接进入自动权限审批模式"),
   ).toBeInTheDocument();
   await u.click(screen.getByRole("button", { name: "全部设置" }));
   await u.click(screen.getByRole("button", { name: "features" }));
   expect(
-    screen.getByText("启用两阶段上下文压缩以提高摘要质量"),
+    screen.getAllByTitle(/启用两阶段上下文压缩以提高摘要质量/)[0],
   ).toBeInTheDocument();
 });
 
@@ -765,4 +771,140 @@ it("shows the platforms the instance has on, Antigravity by agy, and the first o
   expect(
     screen.queryByRole("navigation", { name: "客户端" }),
   ).not.toBeInTheDocument();
+});
+
+const banner =
+  "配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。";
+const reads = () => names().filter((name) => name === "read_config").length;
+function pendingSave() {
+  const gate: { open?: () => void } = {};
+  mocks.command.mockImplementation(async (name, args) => {
+    if (name === "read_config") return { ...doc };
+    if (name === "read_config_tree") return { kind: "table", entries: [] };
+    if (name === "save_config") {
+      await new Promise<void>((resolve) => (gate.open = resolve));
+      doc = { ...doc, text: args.text, revision: "r2" };
+      return { ...doc };
+    }
+  });
+  return gate;
+}
+
+it("does not flag its own save when the notice arrives before the save returns", async () => {
+  const u = userEvent.setup();
+  const gate = pendingSave();
+  mount();
+  fireEvent.change(await screen.findByLabelText("默认模型"), {
+    target: { value: "manual-model" },
+  });
+  await u.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(gate.open).toBeDefined());
+  const notice = () =>
+    mocks.listeners.get("config-state")?.({
+      clientId: "claude",
+      revision: "r2",
+      guarded: false,
+    });
+  await act(async () => notice());
+  // Again once the save has returned but before the page has re-rendered.
+  await act(async () => {
+    gate.open!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    notice();
+  });
+  await waitFor(() =>
+    expect(screen.queryByText("未保存")).not.toBeInTheDocument(),
+  );
+  expect(screen.queryByText(banner)).toBeNull();
+  expect(reads()).toBe(1);
+});
+
+it("does not flag a Codex save whose revision reaches the page first", async () => {
+  const u = userEvent.setup();
+  localStorage.setItem("vela.config.client", "codex");
+  doc = { ...doc, clientId: "codex", text: "model = 1\n" };
+  const gate = pendingSave();
+  const editor = (revision: string) => (
+    <ConfigEditor
+      revision={revision}
+      home="/codex"
+      claudeHome="/claude"
+      grokHome="/grok"
+      theme="dark"
+      onDirty={vi.fn()}
+      onMessage={vi.fn()}
+    />
+  );
+  const view = render(editor("r1"));
+  await u.click(await screen.findByRole("button", { name: "原文" }));
+  fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+    target: { value: "model = 2\n" },
+  });
+  await u.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(gate.open).toBeDefined());
+  view.rerender(editor("r2"));
+  await act(async () => gate.open!());
+  await waitFor(() =>
+    expect(screen.queryByText("未保存")).not.toBeInTheDocument(),
+  );
+  expect(screen.queryByText(banner)).toBeNull();
+  expect(reads()).toBe(1);
+});
+
+it("keeps a draft quiet on a stale notice and flags a real change, even back to older content", async () => {
+  const u = userEvent.setup();
+  mount();
+  const model = await screen.findByLabelText("默认模型");
+  fireEvent.change(model, { target: { value: "manual-model" } });
+  // The file on disk is still r1: the notice is stale.
+  await act(async () =>
+    mocks.listeners.get("config-state")?.({
+      clientId: "claude",
+      revision: "stale",
+      guarded: false,
+    }),
+  );
+  await waitFor(() => expect(reads()).toBe(2));
+  expect(screen.queryByText(banner)).toBeNull();
+  expect(screen.getByLabelText("默认模型")).toHaveValue("manual-model");
+  await u.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(screen.queryByText("未保存")).not.toBeInTheDocument(),
+  );
+  fireEvent.change(screen.getByLabelText("默认模型"), {
+    target: { value: "second-draft" },
+  });
+  // Something else puts the file back as it was before the save.
+  doc = { ...doc, revision: "r1" };
+  await act(async () =>
+    mocks.listeners.get("config-state")?.({
+      clientId: "claude",
+      revision: "r1",
+      guarded: false,
+    }),
+  );
+  expect(await screen.findByText(banner)).toBeInTheDocument();
+  expect(screen.getByLabelText("默认模型")).toHaveValue("second-draft");
+});
+
+it("the Antigravity CLI page ignores the app config's notices", async () => {
+  const u = userEvent.setup();
+  antigravityFiles();
+  mount();
+  await screen.findByLabelText("Antigravity 配置分组");
+  await u.selectOptions(file(), "CLI 配置");
+  const form = await screen.findByLabelText("CLI 表单");
+  fireEvent.change(form, { target: { value: '{"notifications":false}' } });
+  await act(async () =>
+    mocks.listeners.get("config-state")?.({
+      clientId: "antigravity",
+      revision: "app-r9",
+      guarded: false,
+    }),
+  );
+  expect(screen.queryByText(banner)).toBeNull();
+  expect(
+    names().filter((name) => name === "read_antigravity_cli_config"),
+  ).toHaveLength(1);
+  expect(form).toHaveValue('{"notifications":false}');
 });

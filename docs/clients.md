@@ -68,9 +68,9 @@ Vela 不为 Antigravity app 提供网关或转发，App 的请求由 App 自行�
 
 配置页的客户端切换依次为 Codex、Claude Code、Antigravity、Grok Build、DeepSeek Harness，每个视图都能切到其余四个。所有平台的配置文件都有“可视化”与原文两种模式，共用同一份内存草稿；切换模式不保存，保存、校验、恢复上次配置与各平台原有的保护（网关接管中的受管字段、外部修改冲突等）不变。
 
-- **Codex 与 Grok 的 `config.toml`、DSH 的 YAML 文件**：“可视化｜原文”。可视化先列出该平台的常用设置分组（文件里还没有的键也能直接设置），最后的“全部设置”按实际类型列出文件里的所有键：第二层分栏为“顶层字段”和每个顶层表或数组各一栏，嵌套的表直接显示，不需要展开。Codex 与 Grok 的 TOML 常用表单、具名子表与“全部设置”结构树均为已知字段、子表及常见动态路径提供精炼中文释义。DSH 的 patch 文件没有固定键，只有“全部设置”；`.env` 与凭据文件维持只读。
+- **Codex 与 Grok 的 `config.toml`、DSH 的 YAML 文件**：“可视化｜原文”。可视化先列出该平台的常用设置分组（文件里还没有的键也能直接设置），最后的“全部设置”按实际类型列出文件里的所有键：第二层分栏为“顶层字段”和每个顶层表或数组各一栏，嵌套的表直接显示，不需要展开。Codex 与 Grok 的 TOML 常用表单、具名子表与“全部设置”结构树均为已知字段、子表及常见动态路径提供精炼中文释义，悬浮在名称上查看。DSH 的 patch 文件没有固定键，只有“全部设置”；`.env` 与凭据文件维持只读。
 - **Codex 的具名子表**：另有“模型供应商”（`[model_providers.<名称>]`）、“配置档”（`[profiles.<名称>]`）和“MCP 服务器”（`[mcp_servers.<名称>]`）三个分页，分页内以第二层分栏列出各子表，选中的子表直接显示该类子表的常用字段和它的其余字段。分页底部可填名称和首个字段新增子表（新增后自动选中），子表内的“添加字段”可加入未列出的键（文本、数字或开关）。凭据类的键只读，新增凭据类字段同样需到原文模式。
-- **Antigravity**：文件选择“App 配置｜CLI 配置”，分别是 App 的 `config.json` 与 Antigravity CLI 的 `~/.gemini/antigravity-cli/settings.json`，都有“可视化｜JSON”。表单字段、权限工具选项及高级树均附精炼中文释义。CLI 表单分为外观与交互、执行与安全（含权限规则）、模型、状态栏与标题、高级；CLI 不从该文件读取的 `enableTelemetry` 与 `hooks` 不提供。CLI 配置文件不存在时显示“尚未找到 Antigravity CLI 配置文件，首次运行 agy 后生成”，Vela 不会创建它。切换文件前会确认未保存的修改。
+- **Antigravity**：文件选择“App 配置｜CLI 配置”，分别是 App 的 `config.json` 与 Antigravity CLI 的 `~/.gemini/antigravity-cli/settings.json`，都有“可视化｜JSON”。表单字段、权限工具选项及高级树均附精炼中文释义，悬浮在名称上查看。CLI 表单分为外观与交互、执行与安全（含权限规则）、模型、状态栏与标题、高级；CLI 不从该文件读取的 `enableTelemetry` 与 `hooks` 不提供。CLI 配置文件不存在时显示“尚未找到 Antigravity CLI 配置文件，首次运行 agy 后生成”，Vela 不会创建它。切换文件前会确认未保存的修改。
 - **开关**：布尔值一律显示为开关；Claude 的“模型”“偏好”分组列出常用环境开关（使用 Amazon Bedrock／Google Vertex AI，停用遥测、错误上报、自动更新、非必要网络请求、非必要模型调用、费用提醒和终端标题更新），未设置时为关，打开写入 `"1"`；其中 `DISABLE_TELEMETRY`、`DISABLE_ERROR_REPORTING`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`（以及环境变量页与高级树中的 `CLAUDE_CODE_TMUX_TRUECOLOR`、`IS_DEMO`）按 Claude 非空生效规则回显（任意非空值包括 `"0"` 均显示为开），关闭时直接删除该键；未列出的环境变量值为 `0`／`1`／`true`／`false` 时也自动显示为开关；值恰为 `0`／`1`、`"0"`／`"1"` 或 `"true"`／`"false"` 的标志也显示为开关，写回时保持原来的写法，旁边可改回输入框；名称表示数量的键（超时、次数、大小等）仍按数字编辑。“默认”表示未设置，恢复默认只删除该键。
 - **保留原文**：TOML／YAML 的每次修改只改动对应的一处，注释、未知键、顺序、缩进和换行（含 CRLF）不变。日期、空值、多行文本、数组里的表以及 YAML 标签和别名显示“在原文中编辑”。
 - **凭据**：名称像凭据的键（token、secret、password、authorization、api key 等）在 TOML／YAML 的可视化里只显示“已设置”，不显示也不能修改，需到原文模式编辑。
@@ -78,7 +78,7 @@ Vela 不为 Antigravity app 提供网关或转发，App 的请求由 App 自行�
 
 ## Claude 可视化配置
 
-配置页选择 Claude Code，仅编辑当前 `CLAUDE_CONFIG_DIR` 或 `~/.claude` 中的全局 `settings.json`。默认以模型、权限、偏好、环境变量和高级分组编辑，各表单字段、权限工具、环境变量（含中文说明搜索与未配置变量的中文候选联想）及高级树（含 Hook 事件与嵌套规则字段）均附精炼中文释义；“高级”以第二层分栏列出“顶层字段”和每个顶层对象或数组，嵌套内容直接显示（Antigravity 的 App 与 CLI 配置相同）；JSON 模式提供原文、高亮、查找、折叠及显式格式化。两种方式共用内存草稿，切换不会自动保存。项目、组织配置和 `~/.claude.json` 不在编辑范围。
+配置页选择 Claude Code，仅编辑当前 `CLAUDE_CONFIG_DIR` 或 `~/.claude` 中的全局 `settings.json`。默认以模型、权限、偏好、环境变量和高级分组编辑，各表单字段、权限工具、环境变量（含中文说明搜索与未配置变量的中文候选联想）及高级树（含 Hook 事件与嵌套规则字段）均附精炼中文释义，悬浮在名称上查看；“高级”以第二层分栏列出“顶层字段”和每个顶层对象或数组，嵌套内容直接显示（Antigravity 的 App 与 CLI 配置相同）；JSON 模式提供原文、高亮、查找、折叠及显式格式化。两种方式共用内存草稿，切换不会自动保存。项目、组织配置和 `~/.claude.json` 不在编辑范围。
 
 默认模型支持供应商列表与完整 ID 手填；已有 `ANTHROPIC_MODEL` 优先于根节点模型，推理强度写入支持 `max` 的 `CLAUDE_CODE_EFFORT_LEVEL`。“模型”分组内置“提示缓存”小节，可配置主对话 `promptCacheTtl` 与子代理 `subagentPromptCacheTtl`（`5m`／`1h`／默认自动）；两者仅写顶层字段、不写 `env`，以保留命令行环境变量（如 `CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude`）的临时覆盖能力，遇到本版未识别的字符串值会原样保留并标示。权限规则可通过工具、匹配内容、处理方式添加或原文修改，不自动放宽权限。未知字段通过高级树增删，已有插件、Hook 和状态栏配置完整保留；编辑不会安装插件或执行 Hook。
 

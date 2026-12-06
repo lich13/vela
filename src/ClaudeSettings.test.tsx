@@ -89,7 +89,7 @@ it("提示缓存 TTL 读写顶层字段不写 env，并保留标示未识别自�
   });
   expect(main).toHaveValue("30m");
   expect(
-    screen.getByRole("option", { name: "未识别值（30m，当前版本不支持）" }),
+    screen.getByRole("option", { name: "未列出的值（30m），保存时原样保留" }),
   ).toBeInTheDocument();
   expect(sub).toHaveValue("__default__");
 
@@ -162,7 +162,7 @@ it("非空生效开关在值为空字符串时回显为关闭，开启后写入�
 it("权限规则未切换工具直接提交默认首项 Bash 生成正确规则", async () => {
   const user = await open({}, "权限");
   expect(
-    screen.getByText(/优先级：拒绝 > 询问 > 允许；匹配内容留空表示匹配整个工具/),
+    screen.getAllByTitle(/优先级：拒绝 > 询问 > 允许；匹配内容留空表示匹配整个工具/)[0],
   ).toBeInTheDocument();
   expect(
     screen.getByRole("option", { name: "Bash · 终端命令" }),
@@ -187,7 +187,7 @@ it("环境变量展示中文释义、支持中文搜索但不索引值、只读�
     "环境变量",
   );
   expect(
-    screen.getByText(/请求重试看门狗开关/),
+    screen.getAllByTitle(/请求重试看门狗开关/)[0],
   ).toBeInTheDocument();
   expect(screen.queryByLabelText("ANTHROPIC_CUSTOM_HEADERS")).toBeNull();
   expect(screen.getByText("••••••••")).toBeInTheDocument();
@@ -248,7 +248,7 @@ it("高级 JSON 树渲染 attribution.sessionUrl 与多层 hooks 中文释义并
     },
     "高级",
   );
-  expect(screen.getByText(/主对话缓存有效期/)).toBeInTheDocument();
+  expect(screen.getAllByTitle(/主对话缓存有效期/)[0]).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "添加字段" }));
   expect(
     screen.getByRole("option", { name: "空值（null）" }),
@@ -256,24 +256,24 @@ it("高级 JSON 树渲染 attribution.sessionUrl 与多层 hooks 中文释义并
   await user.click(screen.getByRole("button", { name: "取消" }));
 
   await user.click(screen.getByRole("button", { name: "attribution" }));
-  expect(screen.getByText("是否在署名中附加当前会话链接")).toBeInTheDocument();
+  expect(screen.getAllByTitle(/是否在署名中附加当前会话链接/)[0]).toBeInTheDocument();
 
   const hooksTab = screen.getByRole("button", { name: "hooks" });
   expect(hooksTab).toHaveAttribute("title", expect.stringContaining("钩子"));
   await user.click(hooksTab);
   expect(
-    screen.getByText("一批并行工具调用全部完成后触发"),
+    screen.getAllByTitle(/一批并行工具调用全部完成后触发/)[0],
   ).toBeInTheDocument();
   expect(
-    screen.getByText(/MCP 工具向用户发起交互式补充信息请求/),
+    screen.getAllByTitle(/MCP 工具向用户发起交互式补充信息请求/)[0],
   ).toBeInTheDocument();
-  expect(screen.getByText(/工具名或事件匹配条件/)).toBeInTheDocument();
-  expect(screen.getByText(/钩子动作类型/)).toBeInTheDocument();
-  expect(screen.getByText(/异步后台执行/)).toBeInTheDocument();
-  expect(screen.getByText(/单次钩子执行超时时间/)).toBeInTheDocument();
-  expect(screen.getByText(/状态提示文案/)).toBeInTheDocument();
+  expect(screen.getAllByTitle(/工具名或事件匹配条件/)[0]).toBeInTheDocument();
+  expect(screen.getAllByTitle(/钩子动作类型/)[0]).toBeInTheDocument();
+  expect(screen.getAllByTitle(/异步后台执行/)[0]).toBeInTheDocument();
+  expect(screen.getAllByTitle(/单次钩子执行超时时间/)[0]).toBeInTheDocument();
+  expect(screen.getAllByTitle(/状态提示文案/)[0]).toBeInTheDocument();
   expect(
-    document.querySelectorAll(".json-node-title.has-hint").length,
+    document.querySelectorAll(".json-node-title > span[title]").length,
   ).toBeGreaterThan(0);
   // Existing control interaction still works on nested hook fields.
   await user.click(
@@ -467,8 +467,8 @@ it("CLAUDE_CODE_TMUX_TRUECOLOR 与 IS_DEMO 在环境变量页和高级树中按�
     },
     "环境变量",
   );
-  expect(screen.getByText(/真彩色/)).toBeInTheDocument();
-  expect(screen.getByText(/演示模式/)).toBeInTheDocument();
+  expect(screen.getAllByTitle(/真彩色/)[0]).toBeInTheDocument();
+  expect(screen.getAllByTitle(/演示模式/)[0]).toBeInTheDocument();
   const tmux = screen.getByRole("switch", {
     name: "CLAUDE_CODE_TMUX_TRUECOLOR",
   });

@@ -600,7 +600,7 @@ function Shell() {
         )}
         {page === "freeze" ? (
           <Suspense fallback={null}>
-            <FreezePanel />
+            <FreezePanel enabledClients={enabled} />
           </Suspense>
         ) : page === "usage" ? (
           <Suspense fallback={null}>

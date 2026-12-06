@@ -163,6 +163,9 @@ function EditorContent({
     treePendingRef = useRef(false),
     saveRef = useRef(() => {}),
     loadSeq = useRef(0),
+    checkSeq = useRef(0),
+    // The newest revision heard while a save was running, judged once it ends.
+    heard = useRef<string | null>(null),
     saving = useRef(false);
   docRef.current = doc;
   textRef.current = text;
@@ -172,15 +175,21 @@ function EditorContent({
     onDirty(dirty);
     return () => onDirty(false);
   }, [dirty, onDirty]);
-  const load = useCallback(async () => {
-    const seq = ++loadSeq.current;
-    treeControlRef.current?.discard();
-    try {
-      const d = await (cli
+  const read = useCallback(
+    () =>
+      cli
         ? command("read_antigravity_cli_config")
         : clientId === "antigravity"
           ? command("read_antigravity_config")
-          : command("read_config", { clientId }));
+          : command("read_config", { clientId }),
+    [clientId, cli],
+  );
+  const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    checkSeq.current++;
+    treeControlRef.current?.discard();
+    try {
+      const d = await read();
       // A draft the form cannot read opens in the source editor, with the reason.
       let unreadable: AppError | null = null;
       let loadedTree: { text: string; tree: ConfigTreeNode } | null = null;
@@ -207,39 +216,62 @@ function EditorContent({
     } catch (e) {
       if (seq === loadSeq.current) setError(errorOf(e));
     }
-  }, [clientId, jsonDualMode, cli]);
+  }, [read, jsonDualMode]);
   useEffect(() => {
     void load();
     return () => {
       loadSeq.current++;
     };
   }, [load, home]);
+  // Notices can be stale (our own save, a poll of another file), so a draft is
+  // only flagged when the file on disk really differs from the one it started from.
+  const verify = useCallback(async () => {
+    const seq = ++checkSeq.current;
+    let disk: string | null = null;
+    try {
+      disk = (await read()).revision;
+    } catch {
+      /* An unreadable file is a change too. */
+    }
+    const current = docRef.current;
+    if (seq !== checkSeq.current || !current || disk === current.revision)
+      return;
+    if (treePendingRef.current || textRef.current !== current.text)
+      setConflict(true);
+    else void load();
+  }, [read, load]);
+  const observe = useCallback(
+    (next: string) => {
+      if (saving.current) {
+        heard.current = next;
+        return;
+      }
+      const current = docRef.current;
+      if (!current || next === current.revision) return;
+      if (treePendingRef.current || textRef.current !== current.text)
+        void verify();
+      else void load();
+    },
+    [load, verify],
+  );
+  const observeRef = useRef(observe);
+  observeRef.current = observe;
   useEffect(() => {
+    // The CLI file has no notices; Antigravity's are about the app's config.json.
+    if (cli) return;
     const events = subscriptions((e) => setError(errorOf(e)));
     events.watch("config-state", (s) => {
       if (s.clientId !== clientId) return;
       setDoc((d) => (d ? { ...d, guarded: s.guarded } : d));
-      if (docRef.current && s.revision !== docRef.current.revision) {
-        if (treePendingRef.current || textRef.current !== docRef.current.text)
-          setConflict(true);
-        else void load();
-      }
+      observeRef.current(s.revision);
     });
     return () => {
       events.dispose();
     };
-  }, [clientId, load]);
+  }, [clientId, cli]);
   useEffect(() => {
-    if (
-      clientId === "codex" &&
-      docRef.current &&
-      revision !== docRef.current.revision
-    ) {
-      if (treePendingRef.current || textRef.current !== docRef.current.text)
-        setConflict(true);
-      else void load();
-    }
-  }, [revision, clientId, load]);
+    if (clientId === "codex") observeRef.current(revision);
+  }, [revision, clientId]);
   const save = useCallback(async () => {
     const current = docRef.current;
     if (!current || saving.current) return;
@@ -255,6 +287,8 @@ function EditorContent({
     }
     if (textRef.current === current.text) return;
     saving.current = true;
+    heard.current = null;
+    checkSeq.current++;
     const submitted = textRef.current;
     setBusy(true);
     setError(null);
@@ -294,6 +328,8 @@ function EditorContent({
               return true;
             }
           }));
+      docRef.current = d;
+      if (textRef.current === submitted) textRef.current = d.text;
       setDoc(d);
       setText((draft) => (draft === submitted ? d.text : draft));
       setConflict(false);
@@ -307,8 +343,11 @@ function EditorContent({
     } finally {
       saving.current = false;
       setBusy(false);
+      const next = heard.current;
+      heard.current = null;
+      if (next !== null) observe(next);
     }
-  }, [clientId, cli, onMessage]);
+  }, [clientId, cli, onMessage, observe]);
   saveRef.current = () => {
     void save();
   };
@@ -549,7 +588,7 @@ function EditorContent({
       </div>
       {conflict && error?.code !== "CONFLICT" && (
         <div className="banner warning" role="alert">
-          磁盘配置已变化，草稿已保留。请重新读取后合并。
+          配置文件已被其他操作修改（如网关接管），草稿已保留。请重新读取后合并。
         </div>
       )}
       {error && (

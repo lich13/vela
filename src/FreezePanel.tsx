@@ -3,7 +3,7 @@ import { CalendarClock, Pause, Play, Snowflake, X } from "lucide-react";
 import { useGatewayFreeze } from "./QuickFreeze";
 import { clientName } from "./ClientSelection";
 import type { ClientFreeze } from "./bridge-contracts";
-import { errorOf } from "./types";
+import { errorOf, type ClientId } from "./types";
 import { localSecond } from "./usage-format";
 import "./styles/freeze.css";
 
@@ -158,8 +158,16 @@ function Platform({
     </section>
   );
 }
-export default function FreezePanel() {
+export default function FreezePanel({
+  enabledClients,
+}: {
+  enabledClients?: readonly ClientId[];
+}) {
   const control = useGatewayFreeze("main");
+  // The page follows the instance's platform list; global freeze still covers all.
+  const shown = control.state?.clients.filter(
+    (c) => !enabledClients || enabledClients.includes(c.clientId),
+  );
   return (
     <section className="freeze-page">
       <div className="page-heading">
@@ -174,11 +182,17 @@ export default function FreezePanel() {
           </button>
         </div>
       )}
-      <div className="freeze-platforms">
-        {control.state?.clients.map((state) => (
-          <Platform key={state.clientId} state={state} control={control} />
-        ))}
-      </div>
+      {shown?.length === 0 ? (
+        <div className="empty">
+          当前实例未启用任何平台，请在设置的“启用平台”中勾选
+        </div>
+      ) : (
+        <div className="freeze-platforms">
+          {shown?.map((state) => (
+            <Platform key={state.clientId} state={state} control={control} />
+          ))}
+        </div>
+      )}
     </section>
   );
 }

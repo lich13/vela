@@ -734,7 +734,7 @@ describe("user workflows", () => {
       ...state,
       configRevision: "external",
     });
-    expect(await screen.findByText(/磁盘配置已变化/)).toBeInTheDocument();
+    expect(await screen.findByText(/已被其他操作修改/)).toBeInTheDocument();
     await u.click(screen.getByRole("button", { name: /保存/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("草稿已保留");
     expect(edit).toHaveValue('# my draft\nmodel="draft"');

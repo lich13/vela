@@ -223,9 +223,17 @@ pub fn tree(format: Format, text: &str) -> Result<Node> {
     }
 }
 
+/// Keys that hold environment variable names, not the secrets themselves.
+/// Everything under `env_http_headers` maps header names to variable names.
+const ENV_NAMES: &[&str] = &["env_key", "env_http_headers", "bearer_token_env_var"];
+const ENV_HEADERS: &str = "env_http_headers";
+
 /// Whether a key names a credential. Words that ordinary settings share
 /// (`token_limit`, `credentials_store`, `apiKeyEnv`) count only at the end of the key.
 fn sensitive(key: &str) -> bool {
+    if ENV_NAMES.contains(&key) {
+        return false;
+    }
     const ANYWHERE: &[&str] = &[
         "secret",
         "secrets",
@@ -285,11 +293,27 @@ fn sensitive(key: &str) -> bool {
         || (count > 1 && (last.eq_ignore_ascii_case("key") || last.eq_ignore_ascii_case("keys")))
 }
 
+/// Whether a path passes a credential key before reaching `env_http_headers`.
+fn credential_path(path: &[Seg]) -> bool {
+    for seg in path {
+        match seg {
+            Seg::Key(key) if key == ENV_HEADERS => return false,
+            Seg::Key(key) if sensitive(key) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Hide every value below a credential key.
 fn mask(node: &mut Node, hidden: bool) {
     match node {
         Node::Table { entries } => {
             for (key, child) in entries.iter_mut() {
+                // Header names below it hold variable names, so none is hidden.
+                if !hidden && key == ENV_HEADERS {
+                    continue;
+                }
                 mask(child, hidden || sensitive(key));
             }
         }
@@ -306,10 +330,7 @@ pub fn patch(
     value: Option<&serde_json::Value>,
 ) -> Result<String> {
     // Credentials are edited in the source only, where nothing has to echo them back.
-    if path
-        .iter()
-        .any(|seg| matches!(seg, Seg::Key(key) if sensitive(key)))
-    {
+    if credential_path(path) {
         return Err(unsupported());
     }
     let value = value.map(|v| requested(v, false)).transpose()?;
@@ -1952,6 +1973,55 @@ mod tests {
             ),
             toml_text.replace("name = \"x\"", "name = \"y\"")
         );
+    }
+
+    #[test]
+    fn environment_variable_names_are_shown_and_patchable() {
+        let secret = "fixture-secret-token-value";
+        let text = format!(
+            "[model_providers.custom]\nenv_key = \"FIXTURE_KEY\"\nexperimental_bearer_token = \"{secret}\"\nenv_http_headers = {{ \"X-Api-Key\" = \"FIXTURE_HEADER\", Authorization = \"FIXTURE_AUTH\" }}\nhttp_headers = {{ Authorization = \"{secret}\" }}\n\n[mcp_servers.a]\nbearer_token_env_var = \"FIXTURE_MCP\"\n"
+        );
+        let wire =
+            serde_json::to_string(&read_config_tree(Format::Toml, text.clone()).unwrap()).unwrap();
+        assert!(!wire.contains(secret));
+        for name in [
+            "FIXTURE_KEY",
+            "FIXTURE_HEADER",
+            "FIXTURE_AUTH",
+            "FIXTURE_MCP",
+        ] {
+            assert!(wire.contains(name), "{name}");
+        }
+        assert!(wire.contains("[\"experimental_bearer_token\",{\"kind\":\"secret\"}]"));
+        assert!(wire.contains("[\"Authorization\",{\"kind\":\"secret\"}]"));
+
+        for segments in [
+            vec!["model_providers", "custom", "env_key"],
+            vec![
+                "model_providers",
+                "custom",
+                "env_http_headers",
+                "Authorization",
+            ],
+            vec!["mcp_servers", "a", "bearer_token_env_var"],
+        ] {
+            let after = patch(
+                Format::Toml,
+                &text,
+                &path(&segments),
+                Some(&json!("NEW_NAME")),
+            )
+            .unwrap();
+            assert!(after.contains("NEW_NAME"), "{segments:?}");
+        }
+        for segments in [
+            vec!["model_providers", "custom", "experimental_bearer_token"],
+            vec!["model_providers", "custom", "http_headers", "Authorization"],
+        ] {
+            let error =
+                patch(Format::Toml, &text, &path(&segments), Some(&json!("x"))).unwrap_err();
+            assert_eq!(error.code, code::CONFIG, "{segments:?}");
+        }
     }
 
     #[test]

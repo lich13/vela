@@ -137,3 +137,19 @@ it("keeps draining controls disabled and retains failed schedule input for retry
   );
   expect(codex.getByLabelText("恢复时间")).toHaveValue("2099-01-01T00:00");
 });
+it("lists only the platforms enabled on the current instance", async () => {
+  render(<FreezePanel enabledClients={["claude", "grok"]} />);
+  expect(
+    await screen.findByRole("region", { name: "Claude Code" }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Grok Build" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Codex" })).toBeNull();
+  expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(2);
+});
+it("shows an empty state when the instance has no platform enabled", async () => {
+  render(<FreezePanel enabledClients={[]} />);
+  expect(
+    await screen.findByText("当前实例未启用任何平台，请在设置的“启用平台”中勾选"),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Codex" })).toBeNull();
+});

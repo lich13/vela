@@ -103,7 +103,7 @@ it("插件概览显示中文类型名，高级树渲染已知路径中文释义"
     />,
   );
   expect(
-    screen.getByText(/控制应用界面的明暗外观/),
+    screen.getAllByTitle(/控制应用界面的明暗外观/)[0],
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "远程与插件" }));
   expect(screen.getByText("1 个字段")).toBeInTheDocument();
@@ -116,11 +116,11 @@ it("插件概览显示中文类型名，高级树渲染已知路径中文释义"
   await user.click(screen.getByRole("button", { name: "高级" }));
   await user.click(screen.getByRole("button", { name: "userSettings" }));
   expect(
-    screen.getByText(/Antigravity App 用户偏好与安全策略集合/),
+    screen.getAllByTitle(/Antigravity App 用户偏好与安全策略集合/)[0],
   ).toBeInTheDocument();
-  expect(screen.getByText(/Google Cloud ADC/)).toBeInTheDocument();
+  expect(screen.getAllByTitle(/Google Cloud ADC/)[0]).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "plugins" }));
-  expect(screen.getByText("是否启用该插件")).toBeInTheDocument();
+  expect(screen.getAllByTitle(/是否启用该插件/)[0]).toBeInTheDocument();
 });
 
 it("所有精选表单分组的每个字段均渲染非空中文释义", async () => {
@@ -132,7 +132,7 @@ it("所有精选表单分组的每个字段均渲染非空中文释义", async (
     const rows = Array.from(container.querySelectorAll(".setting-row"));
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
-      const hint = row.querySelector("label > small")?.textContent?.trim() ?? "";
+      const hint = row.querySelector("label")?.getAttribute("title") ?? "";
       expect(hint).toMatch(/[\u4e00-\u9fff]/);
     }
     totalRows += rows.length;

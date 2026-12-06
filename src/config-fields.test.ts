@@ -3,6 +3,7 @@ import {
   codexFields,
   codexTables,
   credentialKey,
+  credentialPath,
   dshFields,
   grokFields,
 } from "./config-fields";
@@ -16,13 +17,10 @@ import {
 
 it("凭据键按词判断，与 Rust 的规则一致", () => {
   for (const key of [
-    "env_key",
     "api_key",
     "apiKey",
     "http_headers",
-    "env_http_headers",
     "experimental_bearer_token",
-    "bearer_token_env_var",
     "client_secret_file",
     "Authorization",
     "accessToken",
@@ -39,8 +37,27 @@ it("凭据键按词判断，与 Rust 的规则一致", () => {
     "env_key_instructions",
     "max_tokens",
     "query_params",
+    // These hold environment variable names, not the secrets.
+    "env_key",
+    "env_http_headers",
+    "bearer_token_env_var",
   ])
     expect(credentialKey(key), key).toBe(false);
+});
+
+it("env_http_headers 之下的请求头名称不算凭据，其他凭据键之下仍算", () => {
+  expect(
+    credentialPath(["model_providers", "x", "env_http_headers", "Authorization"]),
+  ).toBe(false);
+  expect(credentialPath(["mcp_servers", "a", "bearer_token_env_var"])).toBe(
+    false,
+  );
+  expect(
+    credentialPath(["model_providers", "x", "http_headers", "Authorization"]),
+  ).toBe(true);
+  expect(
+    credentialPath(["model_providers", "x", "experimental_bearer_token"]),
+  ).toBe(true);
 });
 
 describe.each([

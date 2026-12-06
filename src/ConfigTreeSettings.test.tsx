@@ -219,7 +219,8 @@ const providerTables: [string, ConfigTreeNode][] = [
         "query_params",
         table([["api-version", { kind: "string", value: "1" }]]),
       ],
-      ["env_key", { kind: "secret" }],
+      ["env_key", { kind: "string", value: "RELAY_KEY" }],
+      ["experimental_bearer_token", { kind: "secret" }],
       ["http_headers", table([["X-Fixture", { kind: "secret" }]])],
       ["future_flag", { kind: "boolean", value: true }],
     ]),
@@ -293,13 +294,17 @@ it("键值表逐键打补丁", async () => {
 
 it("子表里的凭据键只读，并提示在原文中编辑", async () => {
   const user = await named("模型供应商");
-  const row = screen.getByText("API Key 环境变量").closest(".setting-row")!;
+  const row = screen.getByText("Bearer 令牌").closest(".setting-row")!;
   expect(row).toHaveTextContent("已设置");
   expect(row).toHaveTextContent("在原文中编辑");
   expect(row.querySelector("input")).toBeNull();
   expect(
-    screen.getByText("Bearer 令牌").closest(".setting-row"),
-  ).toHaveTextContent("未设置");
+    screen.getByText("请求头").closest(".setting-row"),
+  ).toHaveTextContent("已设置");
+  // Environment variable names are plain settings.
+  expect(screen.getByLabelText("relay API Key 环境变量")).toHaveValue(
+    "RELAY_KEY",
+  );
   expect(screen.queryByLabelText(/X-Fixture/)).toBeNull();
   expect(
     screen.queryByRole("button", { name: /http_headers 添加字段/ }),
@@ -688,7 +693,7 @@ it("不可视化修改的字段报错后还原回已提交原值可解除阻塞�
   );
 });
 
-it("传入 describe 时 TOML 全部设置与具名子表展示中文释义，未传入时不附加 has-hint", async () => {
+it("传入 describe 时 TOML 全部设置与具名子表的中文释义放在悬浮提示里，不常驻显示", async () => {
   trees = {
     base: table([
       ["model_provider", { kind: "string", value: "custom" }],
@@ -729,37 +734,161 @@ it("传入 describe 时 TOML 全部设置与具名子表展示中文释义，未
     <Host shown={{}} tables={codexTables} describe={describeCodexPath} />,
   );
 
-  // Named sub-table credential row shows Chinese hint alongside raw key.
+  // Named sub-table credential row keeps its hint and raw key in the hover text.
   await user.click(await screen.findByRole("button", { name: "模型供应商" }));
   expect(
-    screen.getByText(
+    screen.getByTitle(
       "用于 Authorization: Bearer 的静态令牌，网关托管时自动管理（experimental_bearer_token）",
     ),
-  ).toBeInTheDocument();
+  ).toHaveTextContent("Bearer 令牌");
 
   // Everything tree shows descriptions on top-level scalars, subtabs and nested nodes.
   await user.click(screen.getByRole("button", { name: "全部设置" }));
-  expect(screen.getByText(/当前激活的模型供应商名称/)).toBeInTheDocument();
+  expect(screen.getByTitle(/当前激活的模型供应商名称/)).toHaveTextContent(
+    "model_provider",
+  );
   const featuresTab = screen.getByRole("button", { name: "features" });
   expect(featuresTab).toHaveAttribute(
     "title",
     expect.stringContaining("实验性特性"),
   );
   await user.click(featuresTab);
-  expect(container.querySelector(".config-subtab-hint")).toHaveTextContent(
-    "实验性特性与可选功能开关表",
+  expect(screen.getByTitle(/在界面中展示推荐插件提示/)).toHaveTextContent(
+    "recommended_plugins",
   );
-  expect(screen.getByText("在界面中展示推荐插件提示")).toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "hooks" }));
   expect(
-    container.querySelectorAll(".json-node-title.has-hint").length,
+    container.querySelectorAll(".json-node-title > span[title]").length,
   ).toBeGreaterThan(0);
-  expect(screen.getByText("是否启用该钩子条目")).toBeInTheDocument();
+  expect(screen.getByTitle(/是否启用该钩子条目/)).toBeInTheDocument();
+  // No description stays on the page as text.
+  expect(container.querySelector("small")).toBeNull();
+  expect(screen.queryByText(/是否启用该钩子条目/)).toBeNull();
   unmount();
 
-  // Without describe (e.g. DSH YAML), .has-hint is not applied.
+  // Without describe (e.g. DSH YAML), node titles carry no hover text.
   const plainRender = render(<Host shown={{}} />);
   await user.click(await screen.findByRole("button", { name: "hooks" }));
-  expect(plainRender.container.querySelector(".json-node-title.has-hint")).toBeNull();
+  expect(
+    plainRender.container.querySelector(".json-node-title > span[title]"),
+  ).toBeNull();
+});
+
+function PendingHost({
+  controlRef,
+  pending,
+}: {
+  controlRef: { current: ConfigTreeControl | null };
+  pending: boolean[];
+}) {
+  const [text, setText] = useState("base");
+  return (
+    <ConfigTreeSettings
+      format="toml"
+      text={text}
+      fields={fields}
+      controlRef={controlRef}
+      onPendingChange={(p) => pending.push(p)}
+      onChange={(next) => {
+        changed(next);
+        setText(next);
+      }}
+    />
+  );
+}
+
+it("一次 flush 会处理刷写期间新加入的修改", async () => {
+  let release: (() => void) | null = null;
+  mock.command.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree") return base;
+    if (name === "patch_config_tree") {
+      if (args.value === "slow")
+        await new Promise<void>((resolve) => (release = resolve));
+      return `${args.text}+[${args.path.join(".")}=${JSON.stringify(args.value)}]`;
+    }
+    throw Error("unexpected fixture command");
+  });
+  const controlRef: { current: ConfigTreeControl | null } = { current: null };
+  const pending: boolean[] = [];
+  render(<PendingHost controlRef={controlRef} pending={pending} />);
+  const input = await screen.findByLabelText("名称");
+  fireEvent.change(input, { target: { value: "slow" } });
+  const flushed = controlRef.current!.flush();
+  await waitFor(() => expect(release).not.toBeNull());
+  fireEvent.change(input, { target: { value: "later" } });
+  release!();
+  await expect(flushed).resolves.toBe('base+[name="slow"]+[name="later"]');
+  expect(pending.at(-1)).toBe(false);
+});
+
+it("卸载时丢弃待刷写修改并告知没有待处理修改", async () => {
+  const controlRef: { current: ConfigTreeControl | null } = { current: null };
+  const pending: boolean[] = [];
+  const { unmount } = render(
+    <PendingHost controlRef={controlRef} pending={pending} />,
+  );
+  fireEvent.change(await screen.findByLabelText("名称"), {
+    target: { value: "dropped" },
+  });
+  expect(pending.at(-1)).toBe(true);
+  unmount();
+  expect(pending.at(-1)).toBe(false);
+});
+
+it("与文件相同的值（1 写成 01）不算修改", async () => {
+  const controlRef: { current: ConfigTreeControl | null } = { current: null };
+  const pending: boolean[] = [];
+  const user = userEvent.setup();
+  render(<PendingHost controlRef={controlRef} pending={pending} />);
+  await user.click(await screen.findByRole("button", { name: "全部设置" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "timeout" }), {
+    target: { value: "01" },
+  });
+  await new Promise((r) => setTimeout(r, 220));
+  expect(pending).not.toContain(true);
+  expect(patches()).toEqual([]);
+});
+
+it("表单字段遇到表值时指向“全部设置”，而不是原文", async () => {
+  trees = {
+    base: table([
+      [
+        "approval_policy",
+        table([["granular", table([["sandbox_approval", { kind: "boolean", value: true }]])]]),
+      ],
+    ]),
+  };
+  const user = userEvent.setup();
+  render(
+    <Host
+      shown={{
+        权限: [
+          {
+            label: "审批策略",
+            path: ["approval_policy"],
+            kind: "select",
+            options: [["never", "从不"]],
+            hint: "决定执行命令前的确认时机",
+          },
+        ],
+      }}
+    />,
+  );
+  const row = (await screen.findByText("审批策略")).closest(".setting-row")!;
+  expect(row).toHaveTextContent("在“全部设置”中编辑");
+  expect(row).not.toHaveTextContent("在原文中编辑");
+  expect(row).not.toHaveTextContent("决定执行命令前的确认时机");
+  expect(screen.getByText("审批策略")).toHaveAttribute(
+    "title",
+    "决定执行命令前的确认时机",
+  );
+  // The table is editable there.
+  await user.click(screen.getByRole("button", { name: "全部设置" }));
+  await user.click(screen.getByRole("button", { name: "approval_policy" }));
+  expect(
+    screen.getByRole("switch", {
+      name: "approval_policy.granular.sandbox_approval",
+    }),
+  ).toBeChecked();
 });
