@@ -24,8 +24,12 @@ const names: Record<DshFileKey, string> = {
   credentials: ".credentials.yaml · 只读",
 };
 
-/** Codes of errors that describe the draft itself rather than an action. */
-const draftCodes = ["TOML", "JSON", "YAML", "CONFIG_TYPE"];
+/**
+ * Codes of errors that describe the draft itself rather than an action. DSH
+ * reports YAML syntax, document shape and duplicate keys as `CONFIG`, without
+ * a line.
+ */
+const draftCodes = ["TOML", "JSON", "YAML", "CONFIG_TYPE", "CONFIG"];
 
 export default function DshConfigEditor({
   select,

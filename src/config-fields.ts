@@ -38,14 +38,22 @@ export function credentialKey(key: string) {
 
 /**
  * Whether Rust refuses to patch a path, like `credential_path()` there: a
- * credential key on the way, but nothing below `env_http_headers`.
+ * credential key on the way. Only the header names right below a provider's or
+ * MCP server's `env_http_headers` name variables and do not count; a table
+ * merely named so elsewhere is judged like any other.
  */
 export function credentialPath(path: readonly (string | number)[]) {
-  for (const seg of path) {
-    if (seg === "env_http_headers") return false;
-    if (typeof seg === "string" && credentialKey(seg)) return true;
-  }
-  return false;
+  const [root, name, table] = path;
+  const headers =
+    (root === "model_providers" || root === "mcp_servers") &&
+    typeof name === "string" &&
+    table === "env_http_headers";
+  return path.some(
+    (seg, i) =>
+      typeof seg === "string" &&
+      credentialKey(seg) &&
+      !(i === 3 && headers),
+  );
 }
 
 /**

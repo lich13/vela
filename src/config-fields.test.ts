@@ -58,6 +58,14 @@ it("env_http_headers 之下的请求头名称不算凭据，其他凭据键之�
   expect(
     credentialPath(["model_providers", "x", "experimental_bearer_token"]),
   ).toBe(true);
+  // A table only named env_http_headers keeps its credentials.
+  for (const path of [
+    ["model_providers", "env_http_headers", "experimental_bearer_token"],
+    ["model_providers", "env_http_headers", "http_headers", "Authorization"],
+    ["env_http_headers", "Authorization"],
+    ["other", "x", "env_http_headers", "Authorization"],
+  ])
+    expect(credentialPath(path), path.join(".")).toBe(true);
 });
 
 describe.each([

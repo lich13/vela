@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DshFileView } from "./bridge-contracts";
@@ -98,6 +104,34 @@ it("keeps the draft after conflict and confirms before profile/file switches", a
     "# draft\n[]\n",
   );
   expect(screen.getByLabelText("DSH 配置 profile")).toHaveValue("desktop");
+});
+it("keeps a YAML error of a failed save until the draft changes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const fixture = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(async (name, args) => {
+      if (name === "save_dsh_file")
+        throw { code: "CONFIG", message: "DSH YAML 格式不支持，请手动处理后重试" };
+      return fixture(name, args);
+    });
+    const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mount();
+    const source = await screen.findByRole("textbox", {
+      name: "DSH 配置内容",
+    });
+    await waitFor(() => expect(source).toHaveValue("[]\n"));
+    fireEvent.change(source, { target: { value: "a: [\n" } });
+    await u.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "DSH YAML 格式不支持",
+    );
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("DSH YAML 格式不支持");
+    fireEvent.change(source, { target: { value: "a: []\n" } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 it("restores through the revision-checked command and makes credentials readonly", async () => {
   mount();

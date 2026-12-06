@@ -293,31 +293,53 @@ fn sensitive(key: &str) -> bool {
         || (count > 1 && (last.eq_ignore_ascii_case("key") || last.eq_ignore_ascii_case("keys")))
 }
 
-/// Whether a path passes a credential key before reaching `env_http_headers`.
-fn credential_path(path: &[Seg]) -> bool {
-    for seg in path {
-        match seg {
-            Seg::Key(key) if key == ENV_HEADERS => return false,
-            Seg::Key(key) if sensitive(key) => return true,
-            _ => {}
-        }
-    }
-    false
+/// The Codex tables whose entries carry `env_http_headers`.
+const ENV_HEADER_ROOTS: &[&str] = &["model_providers", "mcp_servers"];
+
+/// Whether the keys from the root are exactly a provider's or MCP server's
+/// `env_http_headers`, whose entries map header names (`Authorization` among
+/// them) to variable names. Only there are such names not credentials: a
+/// table that merely has that name elsewhere is judged like any other.
+fn env_headers(keys: &[Option<&str>]) -> bool {
+    matches!(keys, [Some(root), Some(_), Some(table)]
+        if ENV_HEADER_ROOTS.contains(root) && *table == ENV_HEADERS)
 }
 
-/// Hide every value below a credential key.
-fn mask(node: &mut Node, hidden: bool) {
+/// Whether a path passes a credential key.
+fn credential_path(path: &[Seg]) -> bool {
+    let keys: Vec<Option<&str>> = path
+        .iter()
+        .map(|seg| match seg {
+            Seg::Key(key) => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    keys.iter()
+        .enumerate()
+        .any(|(i, key)| key.is_some_and(sensitive) && !(i == 3 && env_headers(&keys[..3])))
+}
+
+/// Hide every value below a credential key. `keys` leads from the root to
+/// `node`, `None` standing for a list item.
+fn mask(node: &mut Node, hidden: bool, keys: &mut Vec<Option<String>>) {
     match node {
         Node::Table { entries } => {
+            let view: Vec<Option<&str>> = keys.iter().map(Option::as_deref).collect();
+            let header_names = env_headers(&view);
             for (key, child) in entries.iter_mut() {
-                // Header names below it hold variable names, so none is hidden.
-                if !hidden && key == ENV_HEADERS {
-                    continue;
-                }
-                mask(child, hidden || sensitive(key));
+                let secret = hidden || (!header_names && sensitive(key));
+                keys.push(Some(key.clone()));
+                mask(child, secret, keys);
+                keys.pop();
             }
         }
-        Node::Array { items } => items.iter_mut().for_each(|child| mask(child, hidden)),
+        Node::Array { items } => {
+            for child in items.iter_mut() {
+                keys.push(None);
+                mask(child, hidden, keys);
+                keys.pop();
+            }
+        }
         scalar if hidden => *scalar = Node::Secret,
         _ => {}
     }
@@ -353,7 +375,7 @@ pub fn patch(
 
 pub fn read_config_tree(format: Format, text: String) -> Result<Node> {
     let mut node = tree(format, &text)?;
-    mask(&mut node, false);
+    mask(&mut node, false, &mut Vec::new());
     Ok(node)
 }
 
@@ -2017,6 +2039,36 @@ mod tests {
         for segments in [
             vec!["model_providers", "custom", "experimental_bearer_token"],
             vec!["model_providers", "custom", "http_headers", "Authorization"],
+        ] {
+            let error =
+                patch(Format::Toml, &text, &path(&segments), Some(&json!("x"))).unwrap_err();
+            assert_eq!(error.code, code::CONFIG, "{segments:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_only_named_env_http_headers_keeps_its_credentials_hidden() {
+        let secret = "fixture-secret-token-value";
+        let text = format!(
+            "[model_providers.env_http_headers]\nexperimental_bearer_token = \"{secret}\"\nhttp_headers = {{ Authorization = \"{secret}\" }}\n\n[env_http_headers]\nAuthorization = \"{secret}\"\n\n[other.x.env_http_headers]\nAuthorization = \"{secret}\"\n"
+        );
+        let wire =
+            serde_json::to_string(&read_config_tree(Format::Toml, text.clone()).unwrap()).unwrap();
+        assert!(!wire.contains(secret));
+        for segments in [
+            vec![
+                "model_providers",
+                "env_http_headers",
+                "experimental_bearer_token",
+            ],
+            vec![
+                "model_providers",
+                "env_http_headers",
+                "http_headers",
+                "Authorization",
+            ],
+            vec!["env_http_headers", "Authorization"],
+            vec!["other", "x", "env_http_headers", "Authorization"],
         ] {
             let error =
                 patch(Format::Toml, &text, &path(&segments), Some(&json!("x"))).unwrap_err();

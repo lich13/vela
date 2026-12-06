@@ -38,6 +38,17 @@ extern "C" {
 }
 
 pub const NOTICE_TTL: Duration = Duration::from_millis(6500);
+/// How long the failure of one action stays shown; lasting states (the
+/// startup message, an offline server) are not set through `expire`.
+const ERROR_TTL: Duration = Duration::from_secs(8);
+
+/// The places a one-off failure is shown in the panel.
+#[derive(Clone, Copy)]
+enum ErrorSlot {
+    Banner,
+    Limit,
+    Freeze,
+}
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 static PANEL_HOST: OnceLock<Arc<Host>> = OnceLock::new();
@@ -715,6 +726,8 @@ struct EphemeralState {
     notice_seq: u64,
     limit_error: Option<String>,
     limit_close_seq: u64,
+    /// Bumped by every one-off failure of a slot, so only its newest timer clears it.
+    error_seqs: [u64; 3],
     cancelling_waits: HashSet<String>,
     quotas: HashMap<(ClientId, String), QuotaView>,
     in_flight_quotas: HashSet<(ClientId, String, String)>,
@@ -1072,6 +1085,7 @@ impl Host {
             st.local_error = Some(text);
             st.local_error_from_startup = false;
         }
+        expire(ErrorSlot::Banner);
         self.render_if_visible();
     }
 
@@ -1421,7 +1435,11 @@ impl Host {
                         let mut st = self.state.lock();
                         st.freeze_busy = false;
                         st.freeze_error = res.and_then(|res| res.err()).map(|e| e.message);
+                        let failed = st.freeze_error.is_some();
                         drop(st);
+                        if failed {
+                            expire(ErrorSlot::Freeze);
+                        }
                         self.bump_wake();
                         self.render_if_visible();
                     }
@@ -1826,6 +1844,7 @@ impl Host {
                     Ok(v) => v,
                     Err(msg) => {
                         self.state.lock().limit_error = Some(msg.into());
+                        expire(ErrorSlot::Limit);
                         self.render_if_visible();
                         return;
                     }
@@ -2130,8 +2149,12 @@ impl Host {
                     if surface_in_banner {
                         st.local_error = Some(e.message);
                         st.local_error_from_startup = false;
+                        drop(st);
+                        expire(ErrorSlot::Banner);
                     } else if selected == Some(client_id) {
                         st.limit_error = Some(e.message);
+                        drop(st);
+                        expire(ErrorSlot::Limit);
                     }
                 }
                 self.bump_wake();
@@ -2257,6 +2280,8 @@ impl Host {
                 if let Some(msg) = force_banner_err {
                     st.local_error = Some(msg);
                     st.local_error_from_startup = false;
+                    drop(st);
+                    expire(ErrorSlot::Banner);
                 }
             }
             host.bump_wake();
@@ -2731,6 +2756,42 @@ pub fn push_quota(app: &tauri::AppHandle, client_id: ClientId, quota: QuotaView)
 pub fn push_notice(_app: &tauri::AppHandle, message: String) {
     if let Some(host) = PANEL_HOST.get() {
         host.set_notice(message);
+    }
+}
+
+/// Clears the failure just shown in `slot` after `ERROR_TTL`, unless a newer
+/// one took its place. Call right after setting it.
+fn expire(slot: ErrorSlot) {
+    let Some(host) = PANEL_HOST.get().cloned() else {
+        return;
+    };
+    let seq = bump_error(&mut host.state.lock(), slot);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(ERROR_TTL).await;
+        let cleared = clear_error(&mut host.state.lock(), slot, seq);
+        if cleared {
+            host.render_if_visible();
+        }
+    });
+}
+
+fn bump_error(st: &mut EphemeralState, slot: ErrorSlot) -> u64 {
+    let seq = &mut st.error_seqs[slot as usize];
+    *seq += 1;
+    *seq
+}
+
+/// Whether the failure of `slot` numbered `seq` was still shown and is now gone.
+fn clear_error(st: &mut EphemeralState, slot: ErrorSlot, seq: u64) -> bool {
+    if st.error_seqs[slot as usize] != seq {
+        return false;
+    }
+    match slot {
+        // The startup message is a lasting state that replaced it.
+        ErrorSlot::Banner if st.local_error_from_startup => false,
+        ErrorSlot::Banner => st.local_error.take().is_some(),
+        ErrorSlot::Limit => st.limit_error.take().is_some(),
+        ErrorSlot::Freeze => st.freeze_error.take().is_some(),
     }
 }
 
@@ -3871,5 +3932,33 @@ mod tests {
         assert!(st.server.is_none());
         assert!(st.speed.is_none());
         assert!(st.freeze_error.is_none());
+    }
+
+    #[test]
+    fn only_the_newest_failure_of_a_slot_is_cleared_and_never_the_startup_message() {
+        let mut st = EphemeralState {
+            limit_error: Some("first".into()),
+            ..Default::default()
+        };
+        let first = bump_error(&mut st, ErrorSlot::Limit);
+        st.limit_error = Some("second".into());
+        let second = bump_error(&mut st, ErrorSlot::Limit);
+        // The first failure's timer leaves the newer one shown.
+        assert!(!clear_error(&mut st, ErrorSlot::Limit, first));
+        assert_eq!(st.limit_error.as_deref(), Some("second"));
+        assert!(clear_error(&mut st, ErrorSlot::Limit, second));
+        assert!(st.limit_error.is_none());
+
+        st.freeze_error = Some("freeze".into());
+        let freeze = bump_error(&mut st, ErrorSlot::Freeze);
+        assert!(clear_error(&mut st, ErrorSlot::Freeze, freeze));
+        assert!(st.freeze_error.is_none());
+
+        st.local_error = Some("failed".into());
+        let banner = bump_error(&mut st, ErrorSlot::Banner);
+        st.local_error = Some("startup".into());
+        st.local_error_from_startup = true;
+        assert!(!clear_error(&mut st, ErrorSlot::Banner, banner));
+        assert_eq!(st.local_error.as_deref(), Some("startup"));
     }
 }
