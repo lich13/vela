@@ -35,7 +35,9 @@ pub struct Preferences {
 
 impl Preferences {
     /// The platforms that are not shown for an instance. A list of its own
-    /// stands even when it is empty.
+    /// stands even when it is empty. Only the native panel asks here: the
+    /// panel that is a window works it out from the preferences it is sent.
+    #[cfg(any(target_os = "macos", test))]
     pub fn hidden_for(&self, instance: &str) -> &[crate::gateway::ClientId] {
         self.hidden_clients_by_instance
             .get(instance)
