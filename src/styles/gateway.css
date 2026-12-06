@@ -76,16 +76,6 @@
   min-width: 0;
 }
 
-.gateway-client-actions .claude-profile {
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.gateway-client-actions .claude-profile-controls {
-  flex-wrap: wrap;
-}
-
 .gateway-waiting {
   font-size: 12px;
   color: var(--warning);

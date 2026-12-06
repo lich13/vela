@@ -21,7 +21,7 @@
 
 Designed for developers working across **Codex**, **Claude Code**, **Grok Build**, **DSH**, and **Antigravity** (the app and the `agy` CLI), Vela provides a unified local workbench to manage multi-platform credentials, route local traffic with automatic failover, safely edit client configurations, and track real-time quotas and granular token usage.
 
-> **Security & Privacy Commitment**: All account credentials, provider API keys, and configuration files are stored strictly inside your local user directory (`~/.vela` with `0700`/`0600` permissions). **Zero telemetry, zero cloud sync, and no data is ever uploaded to any third-party or project server.** Official vs. third-party API profile isolation operates strictly on local files and does not guarantee bypassing upstream platform risk controls.
+> **Security & Privacy Commitment**: All account credentials, provider API keys, and configuration files are stored strictly inside your local user directory (`~/.vela` with `0700`/`0600` permissions). **Zero telemetry, zero cloud sync, and no data is ever uploaded to any third-party or project server.** Codex's official direct mode keeps official and third-party API settings apart strictly on local files and does not guarantee bypassing upstream platform risk controls.
 
 ---
 
@@ -46,7 +46,6 @@ Designed for developers working across **Codex**, **Claude Code**, **Grok Build*
 ### 4. Multi-Platform Account Vault & Dual-Mode Configuration Center
 - **Centralized Account Vault**:
   - **Codex**: Supports browser OAuth, device-code login, lossless token refresh, official direct mode, and batch import/export for Codex / Sub2API / CLIProxyAPI / CC Switch formats.
-  - **Claude Code**: Supports isolated **Official vs. API** profile switching without configuration collisions.
   - **Antigravity**: Automatically picks up OAuth accounts signed in inside the app, with one-click switching, rename, and delete across multiple accounts. The `agy` CLI shares the same sign-in, and Vela warns when `agy` sessions are still running.
 - **Visual Form + Code Dual-Mode Editor**:
   - **Claude Code** (`settings.json`) and **Antigravity** (the app's `config.json` and the CLI's `settings.json`) offer synchronized grouped forms and JSON tree editors that **losslessly preserve unknown custom fields and plugin settings**, complete with secret masking, redacted diff previews, and one-click backup restore.
@@ -67,7 +66,7 @@ Designed for developers working across **Codex**, **Claude Code**, **Grok Build*
 | Client | Quick Panel | Default Local Gateway | Auth & Integration | Configuration Editor | Usage & Quota Analytics |
 | --- | --- | --- | --- | --- | --- |
 | **Codex** | `Codex` | `127.0.0.1:43721/v1` | Cross-file Bearer or API Key transactions; ChatGPT OAuth vault & official direct mode; one-switch model list takeover | `config.toml` validation, managed field guards & backup restore | Live gateway metering + active/archived local session deduplication |
-| **Claude Code** | `Claude` | `127.0.0.1:43721` | `settings.json` env integration; isolated Official / API profile switching; providers may use a Vertex AI Key | `settings.json` **Visual (5 groups) + JSON** dual-mode editor | **Official 5h/7d/Sonnet remaining %** + main/subagent deduplication + **Bill export** |
+| **Claude Code** | `Claude` | `127.0.0.1:43721` | `settings.json` env integration; providers may use a Vertex AI Key | `settings.json` **Visual (5 groups) + JSON** dual-mode editor | **Official 5h/7d/Sonnet remaining %** + main/subagent deduplication + **Bill export** |
 | **Antigravity** | `agy` | `127.0.0.1:43721` (`agy` CLI only; the app connects directly) | An `agy` shell function written to your shell startup file routes the CLI through the gateway, with Gemini API Key or Vertex AI Key providers; the app's OAuth accounts are auto-detected with multi-account switching | App `config.json` and CLI `settings.json` **Visual + JSON** dual-mode editor | **Gemini & Claude/GPT dual-track remaining %** + gateway metering deduplicated against app / CLI sessions + **Bill export** |
 | **Grok Build** | `Grok` | `127.0.0.1:43721/v1` | Dedicated managed API model coexisting with native official OAuth models; one-switch model list takeover | `config.toml` validation & `endpoint.env` import preview | Live gateway metering + per-turn multi-model session stats |
 | **DSH** | `DSH` | `127.0.0.1:43721/v1` | Chat Completions protocol; multi-profile sync & official model catalog mapping | `desktop` / per-profile YAML patch editor & recovery | Live gateway request & model invocation metering |

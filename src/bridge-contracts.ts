@@ -75,19 +75,6 @@ export type NotificationState = {
   error: string | null;
   delivery?: "idle" | "pending" | "accepted" | "failed";
 };
-export type ClaudeProfileState = {
-  mode: "official" | "api";
-  revision: string;
-  initialized: boolean;
-  conflict: string | null;
-  files: { role: string; exists: boolean; revision: string }[];
-  warnings: string[];
-};
-export type ClaudeLoginState = {
-  phase: string;
-  authenticated: boolean;
-  error: string | null;
-};
 export type AntigravityAccountItem = {
   id: string;
   name: string;
@@ -650,9 +637,6 @@ type DesktopCommands = {
   cancel_login: Call<None, void>;
   open_login_url: Call<None, void>;
   copy_login_value: Call<{ kind: "url" | "code" }, void>;
-  claude_login_status: Call<None, ClaudeLoginState>;
-  start_claude_login: Call<None, ClaudeLoginState>;
-  cancel_claude_login: Call<None, void>;
   export_usage_bill: Call<{ request: BillRequest }, BillExport | null>;
   /**
    * Account files are picked, read and written on this machine for
@@ -938,12 +922,6 @@ export type SharedCommands = {
     { engine: DetectionEngine },
     FingerprintBankState
   >;
-  get_claude_profile: Call<None, ClaudeProfileState>;
-  switch_claude_profile: Call<
-    Revision & { mode: "official" | "api" },
-    ClaudeProfileState
-  >;
-  recover_claude_profile: Call<None, ClaudeProfileState>;
   get_usage_state: Call<None, UsageState>;
   get_usage_dashboard: Call<{ filter: UsageFilter }, Dashboard>;
   /**
@@ -1058,9 +1036,6 @@ export const desktopCommands = names<DesktopCommands>()([
   "cancel_login",
   "open_login_url",
   "copy_login_value",
-  "claude_login_status",
-  "start_claude_login",
-  "cancel_claude_login",
   "export_antigravity_accounts",
   "import_antigravity_accounts",
   "export_usage_bill",
@@ -1158,9 +1133,6 @@ export const sharedCommands = names<SharedCommands>()([
   "provider_test_clear_mark",
   "provider_test_models",
   "provider_test_update_bank",
-  "get_claude_profile",
-  "switch_claude_profile",
-  "recover_claude_profile",
   "get_usage_state",
   "get_usage_dashboard",
   "get_usage_curves",
@@ -1240,7 +1212,6 @@ type SharedEvents = {
     revision: string;
     guarded: boolean;
   };
-  "claude-profile-state": ClaudeProfileState;
   "antigravity-auth-state": AntigravityAuthState;
   "provider-tests": null;
   "usage-state": null;
@@ -1257,7 +1228,6 @@ type DesktopEvents = {
   "clamshell-state": PowerState;
   "clamshell-error": AppError | null;
   "notification-state": NotificationState;
-  "claude-login-state": ClaudeLoginState;
   "quick-state": QuickPreferences;
   "app-visibility": boolean;
   "panel-visibility": boolean;
@@ -1279,7 +1249,6 @@ export const sharedEvents = names<SharedEvents>()([
   "gateway-freeze",
   "provider-quota",
   "config-state",
-  "claude-profile-state",
   "antigravity-auth-state",
   "provider-tests",
   "usage-state",
@@ -1293,7 +1262,6 @@ const desktopEvents = names<DesktopEvents>()([
   "clamshell-state",
   "clamshell-error",
   "notification-state",
-  "claude-login-state",
   "quick-state",
   "app-visibility",
   "panel-visibility",

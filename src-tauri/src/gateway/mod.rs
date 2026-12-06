@@ -676,15 +676,6 @@ impl Gateway {
         }
     }
 
-    fn claude_official(&self) -> bool {
-        self.0.client == ClientId::Claude
-            && self
-                .0
-                .data
-                .parent()
-                .is_some_and(crate::claude_profile::blocks)
-    }
-
     pub fn set_usage(&self, service: crate::usage::Service) {
         *self.0.usage.lock() = Some(service);
     }
@@ -1567,6 +1558,15 @@ impl Gateway {
             // stays an error.
             _ if lacks_custom && !view.running => current::Current::new(current::Kind::Official),
             _ => match &config {
+                // Claude Code whose settings name no address, or that has no
+                // settings yet, talks to Anthropic, under the same rule.
+                Some(Ok((_, pair)))
+                    if self.0.client == ClientId::Claude
+                        && !view.running
+                        && pair.base_url.is_none() =>
+                {
+                    current::Current::new(current::Kind::Official)
+                }
                 Some(Ok((_, pair))) => current::pair(self.0.client, pair, store, &ports),
                 Some(Err(e)) => current::Current::unknown(&e.message),
                 None => current::Current::unknown("尚未找到客户端配置"),
@@ -1648,7 +1648,7 @@ impl Gateway {
     }
     fn config_guarded(&self) -> bool {
         let running = self.0.inner.lock().running;
-        running || self.0.data.join("gateway-recovery.json").exists() || self.claude_official()
+        running || self.0.data.join("gateway-recovery.json").exists()
     }
     pub(crate) fn config_stamp(
         &self,
@@ -1682,16 +1682,6 @@ impl Gateway {
         let s = self.0.inner.lock();
         self.client_file()?;
         crate::configuration::validate(self.0.client, text)?;
-        if self.0.client == ClientId::Claude {
-            if let Some(data) = self.0.data.parent() {
-                crate::claude_profile::guard_save(
-                    data,
-                    home,
-                    &crate::claude_profile::user_home()?,
-                    text,
-                )?;
-            }
-        }
         let guarded = s.running || self.0.data.join("gateway-recovery.json").exists();
         if guarded {
             let current = takeover::read_connection(self.0.client, home, &s.store.connection)?.1;
@@ -1993,12 +1983,6 @@ impl Gateway {
         }
 
         let direct_select = !s.running && matches!(&edit, Edit::Select { .. });
-        if direct_select && self.claude_official() {
-            return Err(AppError::new(
-                code::CLAUDE_OFFICIAL,
-                "请先切换到 Claude API 配置",
-            ));
-        }
         if direct_select
             && self.0.client == ClientId::Codex
             && crate::official::blocks_gateway(&self.0.data)
@@ -2256,12 +2240,6 @@ impl Gateway {
                 "请先关闭官方账号连接，再启动 Codex 网关",
             ));
         }
-        if self.claude_official() {
-            return Err(AppError::new(
-                code::CLAUDE_OFFICIAL,
-                "请先切换到 Claude API 配置，再启用网关",
-            ));
-        }
         let _listener_guard = self.0.registry.lifecycle.lock().await;
         let _guard = self.0.lifecycle.lock().await;
         let token = {
@@ -2389,9 +2367,6 @@ impl Gateway {
         self.stop_internal(None, true).await
     }
     pub async fn resume(&self, home: &Path) -> Result<()> {
-        if self.claude_official() {
-            return Ok(());
-        }
         if self.0.inner.lock().running {
             return Ok(());
         }

@@ -739,6 +739,8 @@ describe("client isolation", () => {
     expect(mock.command).not.toHaveBeenCalledWith("get_gateway", {
       clientId: "codex",
     });
+    // The page no longer switches Claude Code between official and API settings.
+    expect(screen.queryByLabelText("Claude 配置来源")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "添加" }));
     const dialog = screen.getByRole("dialog", { name: "添加供应商" });
     expect(

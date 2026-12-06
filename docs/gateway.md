@@ -144,7 +144,7 @@ Codex 已有归属时，普通服务故障及临时建连失败沿用原供应�
 
 ## Claude Code
 
-默认读取 `CLAUDE_CONFIG_DIR` 或 `~/.claude`；旧安装中的目录偏好继续兼容。首次从现有 `settings.json` 导入供应商，网关保持关闭。添加表单仅填写 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`。
+默认读取 `CLAUDE_CONFIG_DIR` 或 `~/.claude`；旧安装中的目录偏好继续兼容。首次从现有 `settings.json` 导入供应商，网关保持关闭。添加表单仅填写 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`。`settings.json` 不存在或其中没有 `ANTHROPIC_BASE_URL` 且网关未启用时，网关页按官方连接显示，不报错，供应商照常添加、编辑和删除。
 
 网关管理 `settings.json` 中 `env` 下的地址和 Token。接管期间同时将 `CLAUDE_CODE_GATEWAY_HINT_HEADERS` 设为 `"1"`、`CLAUDE_ENABLE_STREAM_WATCHDOG` 设为 `"0"`（避免客户端事件级看门狗在心跳持续 10 分钟后误断线，真断流由网关自身首字／静默时限与客户端字节级看门狗保护）；停用或恢复事务时仅当这两项仍等于受管值才还原原值（原先没有则移除），若用户已在外部改为其他值则保留外部修改，不报错拦截。首次导入和关闭状态下换商不修改这两项开关。缺少文件、env 或字段时补齐必要结构；其他字段、顺序、缩进和换行保留。无效 JSON、重复受管键或非字符串值停止操作。不会修改 shell 启动文件、环境变量、模型、权限和插件。检测到的其他认证来源仅提示，项目或组织的更高优先级配置仍由 Claude Code 决定。
 

@@ -249,10 +249,7 @@ impl Record {
         error: &AppError,
         startup: bool,
     ) -> Option<Self> {
-        let reason = if matches!(
-            error.code.as_str(),
-            code::CONFLICT | code::RESUME_CONFLICT | code::CLAUDE_PROFILE_CONFLICT
-        ) {
+        let reason = if matches!(error.code.as_str(), code::CONFLICT | code::RESUME_CONFLICT) {
             Reason::ConfigConflict
         } else if startup {
             Reason::StartupRecovery
@@ -2381,11 +2378,7 @@ mod diagnostic_record_tests {
     }
     #[test]
     fn configuration_diagnostics_preserve_actual_codes_and_safe_causes() {
-        for code in [
-            code::CONFLICT,
-            code::RESUME_CONFLICT,
-            code::CLAUDE_PROFILE_CONFLICT,
-        ] {
+        for code in [code::CONFLICT, code::RESUME_CONFLICT] {
             let error = AppError::new(
                 code,
                 "受管字段被外部修改 settings.json https://example.invalid/v1 \"model\"",

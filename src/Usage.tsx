@@ -613,17 +613,11 @@ export default function Usage({
     events.watch("antigravity-quota", (payload) => onAgQuotaEvent(payload));
     return () => events.dispose();
   }, [visible, activeTab]);
-  const onClaudeLoginEvent = useEffectEvent((value: { phase: string }) => {
-    if (value.phase === "complete") void loadClaudeQuota(true);
-  });
   useEffect(() => {
     if (!visible || activeTab !== "claude") return;
     void loadClaudeQuota();
-    const events = subscriptions((e) => setError(errorOf(e).message));
-    events.watch("claude-login-state", (value) => onClaudeLoginEvent(value));
     return () => {
       claudeQuotaSequence.current++;
-      events.dispose();
     };
   }, [visible, activeTab, loadClaudeQuota]);
   const reloadAccountStats = useEffectEvent(() => {

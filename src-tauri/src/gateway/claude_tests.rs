@@ -110,6 +110,72 @@ async fn claude_missing_settings_are_created_without_other_fields() {
 }
 
 #[tokio::test]
+async fn providers_are_listed_and_deleted_while_claude_has_no_settings_and_the_gateway_is_off() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let codex = Gateway::new(data.clone()).unwrap();
+    // A store that kept its providers after another tool rewrote its settings.
+    let mut store = serde_json::to_value(Store::default()).unwrap();
+    store["initialized"] = true.into();
+    store["providers"] = serde_json::json!([
+        {"id":"first","name":"First","baseUrl":"https://one.example.invalid/v1","token":"fixture-one","queued":true,"version":"one"},
+        {"id":"second","name":"Second","baseUrl":"https://two.example.invalid/v1","token":"fixture-two","queued":true,"version":"two"}
+    ]);
+    store["settings"] = serde_json::json!({"port": 43721});
+    storage::atomic_write(
+        &data.join("claude/gateway.json"),
+        &serde_json::to_vec(&store).unwrap(),
+        None,
+    )
+    .unwrap();
+    let claude = codex.companion(data.join("claude")).unwrap();
+    // Claude Code was never set up: its directory is not there.
+    let home = temp.path().join("claude-home");
+    claude.import_initial(&home).unwrap();
+
+    let view = claude.view();
+    assert!(!view.running);
+    assert_eq!(view.config_error, None);
+    assert_eq!(view.current.state, current::Kind::Official);
+    let listed: Vec<_> = view.providers.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(listed, ["first", "second"]);
+    for id in ["first", "second"] {
+        let view = claude
+            .edit(
+                Edit::DeleteProvider { id: id.into() },
+                &claude.view().revision,
+                &home,
+            )
+            .unwrap();
+        assert_eq!(view.config_error, None);
+    }
+    assert!(claude.view().providers.is_empty());
+    assert!(!home.exists());
+}
+
+#[tokio::test]
+async fn unreadable_claude_settings_and_an_address_lost_under_a_running_gateway_stay_errors() {
+    let (_temp, _codex, claude, home) =
+        claude_fixture("https://fixture.example.invalid/root", "fixture-key").await;
+    let path = home.join("settings.json");
+    let original = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{\"env\":").unwrap();
+    assert!(claude.view().config_error.is_some());
+    std::fs::write(&path, &original).unwrap();
+    assert_eq!(claude.view().config_error, None);
+
+    claude.start(&claude.view().revision, &home).await.unwrap();
+    let managed = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{}").unwrap();
+    assert_eq!(
+        claude.view().config_error.as_deref(),
+        Some("未找到可识别的连接地址")
+    );
+    std::fs::write(&path, managed).unwrap();
+    claude.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn visual_config_save_keeps_gateway_fields_and_conflicts_do_not_lose_drafts() {
     let (_temp, codex, claude, home) =
         claude_fixture("https://fixture.invalid/sub", "fixture-token").await;

@@ -8,7 +8,6 @@ vi.mock("./bridge", async () => ({
 }));
 import App from "./App";
 import AntigravityAccounts from "./AntigravityAccounts";
-import ClaudeProfile from "./ClaudeProfile";
 import Gateway from "./Gateway";
 import QuickPanel from "./QuickPanel";
 import type { InstanceState } from "./bridge-contracts";
@@ -69,17 +68,6 @@ beforeEach(() => {
           return { pinned: false, visible: true };
         case "get_clamshell_state":
           return { supported: true, enabled: false, batterySleep: 0, revision: "p" };
-        case "get_claude_profile":
-          return {
-            mode: "official",
-            revision: "profile",
-            initialized: true,
-            conflict: null,
-            files: [],
-            warnings: [],
-          };
-        case "claude_login_status":
-          return { phase: "idle", authenticated: false, error: null };
         case "get_antigravity_auth_state":
           return {
             revision: "ag",
@@ -166,18 +154,6 @@ it("Antigravity accounts of a server are imported and exported unless it cannot 
   await screen.findByRole("button", { name: "刷新 Antigravity 认证状态" });
   for (const name of ["导入 Antigravity 账号", "导出 Antigravity 账号"])
     expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
-});
-
-it("the official Claude sign-in is left to the server", async () => {
-  render(<ClaudeProfile notify={() => {}} />);
-  expect(
-    await screen.findByText("官方登录请在服务器上完成"),
-  ).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /官方登录|已登录官方账号/ })).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "刷新官方登录状态" }),
-  ).not.toBeInTheDocument();
-  expect(calls("claude_login_status")).toHaveLength(0);
 });
 
 it("the agy gateway of a server says it cannot take over and locks the switch", async () => {

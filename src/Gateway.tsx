@@ -6,7 +6,6 @@ import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
 import { subscriptions } from "./subscriptions";
 import type { GatewayEdit, ProviderAction } from "./bridge-contracts";
 import QuotaRefreshSettings from "./QuotaRefreshSettings";
-import ClaudeProfile from "./ClaudeProfile";
 import { useInstance } from "./instance";
 import ClientSelection, {
   useClientSelection,
@@ -418,9 +417,6 @@ function GatewayContent({
           disabled={busy}
         />
         <div className="gateway-client-actions">
-          {clientId === "claude" && (
-            <ClaudeProfile disabled={busy || !!dialog} notify={notify} />
-          )}
           {clientId === "agy" && remote && (
             <span className="muted">服务器版暂不支持接管 agy</span>
           )}
