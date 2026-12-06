@@ -713,87 +713,91 @@ export default function ConfigTreeSettings({
     }
     const epoch = epochRef.current;
     const run = queue.current.then(async () => {
-      if (epoch !== epochRef.current) return latest.current;
-      if (pendingList.current.length === 0) {
-        if (lastFlushError.current !== null) {
-          throw lastFlushError.current;
+      // Changes made while a batch is applied join the next round; flushing
+      // only ends once nothing is left, so callers see every queued change.
+      for (;;) {
+        if (epoch !== epochRef.current) return latest.current;
+        if (pendingList.current.length === 0) {
+          if (lastFlushError.current !== null) {
+            throw lastFlushError.current;
+          }
+          return latest.current;
         }
-        return latest.current;
-      }
-      const snapshot = coalescePatches(pendingList.current);
-      pendingList.current = snapshot.map((item) => ({ ...item }));
-      const activeIds = new Set(snapshot.map((item) => item.id));
-      inFlightIds.current = activeIds;
-      let cur = latest.current;
-      const appliedIds = new Set<number>();
-      let failedItem: PendingPatch | null = null;
-      const syncApplied = () => {
-        if (appliedIds.size === 0) return;
-        pendingList.current = pendingList.current.filter(
-          (item) => !appliedIds.has(item.id),
-        );
-        latest.current = cur;
-        seen.current = cur;
-        setPendingValues((prev) => {
-          const next = { ...prev };
+        const snapshot = coalescePatches(pendingList.current);
+        pendingList.current = snapshot.map((item) => ({ ...item }));
+        const activeIds = new Set(snapshot.map((item) => item.id));
+        inFlightIds.current = activeIds;
+        let cur = latest.current;
+        const appliedIds = new Set<number>();
+        let failedItem: PendingPatch | null = null;
+        const syncApplied = () => {
+          if (appliedIds.size === 0) return;
+          pendingList.current = pendingList.current.filter(
+            (item) => !appliedIds.has(item.id),
+          );
+          latest.current = cur;
+          seen.current = cur;
+          setPendingValues((prev) => {
+            const next = { ...prev };
+            for (const item of snapshot) {
+              if (
+                appliedIds.has(item.id) &&
+                !pendingList.current.some((p) => p.key === item.key)
+              ) {
+                delete next[item.key];
+              }
+            }
+            return next;
+          });
+          changed.current(cur);
+        };
+        try {
           for (const item of snapshot) {
-            if (
-              appliedIds.has(item.id) &&
-              !pendingList.current.some((p) => p.key === item.key)
-            ) {
-              delete next[item.key];
+            if (epoch !== epochRef.current) return latest.current;
+            failedItem = item;
+            cur = await command("patch_config_tree", {
+              format,
+              text: cur,
+              path: item.path,
+              value: item.value,
+            });
+            failedItem = null;
+            appliedIds.add(item.id);
+          }
+          if (epoch !== epochRef.current) return latest.current;
+          syncApplied();
+          lastFlushError.current = null;
+          setError("");
+          if (pendingList.current.length === 0) {
+            pendingCb.current?.(false);
+            return cur;
+          }
+        } catch (e) {
+          if (epoch === epochRef.current) {
+            syncApplied();
+            const superseded =
+              failedItem !== null &&
+              !isArrayRemoval(failedItem.path, failedItem.value) &&
+              pendingList.current.some(
+                (p) =>
+                  p.id > failedItem!.id &&
+                  p.key === failedItem!.key &&
+                  !isArrayRemoval(p.path, p.value),
+              );
+            if (superseded && failedItem !== null) {
+              pendingList.current = pendingList.current.filter(
+                (p) => p.id !== failedItem!.id,
+              );
+            } else {
+              lastFlushError.current = e;
+              setError(errorOf(e).message);
             }
           }
-          return next;
-        });
-        changed.current(cur);
-      };
-      try {
-        for (const item of snapshot) {
-          if (epoch !== epochRef.current) return latest.current;
-          failedItem = item;
-          cur = await command("patch_config_tree", {
-            format,
-            text: cur,
-            path: item.path,
-            value: item.value,
-          });
-          failedItem = null;
-          appliedIds.add(item.id);
-        }
-        if (epoch !== epochRef.current) return latest.current;
-        syncApplied();
-        lastFlushError.current = null;
-        if (pendingList.current.length === 0) {
-          pendingCb.current?.(false);
-        }
-        setError("");
-        return cur;
-      } catch (e) {
-        if (epoch === epochRef.current) {
-          syncApplied();
-          const superseded =
-            failedItem !== null &&
-            !isArrayRemoval(failedItem.path, failedItem.value) &&
-            pendingList.current.some(
-              (p) =>
-                p.id > failedItem!.id &&
-                p.key === failedItem!.key &&
-                !isArrayRemoval(p.path, p.value),
-            );
-          if (superseded && failedItem !== null) {
-            pendingList.current = pendingList.current.filter(
-              (p) => p.id !== failedItem!.id,
-            );
-          } else {
-            lastFlushError.current = e;
-            setError(errorOf(e).message);
+          throw e;
+        } finally {
+          if (inFlightIds.current === activeIds) {
+            inFlightIds.current = new Set();
           }
-        }
-        throw e;
-      } finally {
-        if (inFlightIds.current === activeIds) {
-          inFlightIds.current = new Set();
         }
       }
     });
@@ -819,6 +823,8 @@ export default function ConfigTreeSettings({
         window.clearTimeout(timerRef.current);
         timerRef.current = undefined;
       }
+      // The dropped queue must not leave the parent thinking a change is pending.
+      pendingCb.current?.(false);
     };
   }, [controlRef, flushPending, discardPending]);
 
@@ -895,13 +901,18 @@ export default function ConfigTreeSettings({
         : undefined;
       const checkPath =
         typeof path.at(-1) === "number" ? path.slice(0, -1) : path;
+      // A value equal to the file's (1 typed as 01) is no change: it drops a
+      // queued edit of the same field, or is never queued at all.
       if (
-        existing &&
         !removable &&
         inFlightIds.current.size === 0 &&
         tree !== null &&
         treeTextRef.current === latest.current &&
-        !list.some((p) => p.key !== key && pathsOverlap(p.path, checkPath))
+        !list.some(
+          (p) =>
+            (existing ? p.key !== key : true) &&
+            pathsOverlap(p.path, checkPath),
+        )
       ) {
         const committedNode = nodeAt(tree, path);
         const matchesCommitted =
@@ -911,7 +922,8 @@ export default function ConfigTreeSettings({
               display !== undefined &&
               typeof display !== "object" &&
               Object.is(committedNode.value, display);
-        if (matchesCommitted) {
+        if (matchesCommitted && !existing) return;
+        if (matchesCommitted && existing) {
           pendingList.current = list.filter((p) => p.id !== existing.id);
           setPendingValues((prev) => {
             if (!Object.prototype.hasOwnProperty.call(prev, key)) return prev;

@@ -763,3 +763,78 @@ it("传入 describe 时 TOML 全部设置与具名子表展示中文释义，未
   await user.click(await screen.findByRole("button", { name: "hooks" }));
   expect(plainRender.container.querySelector(".json-node-title.has-hint")).toBeNull();
 });
+
+function PendingHost({
+  controlRef,
+  pending,
+}: {
+  controlRef: { current: ConfigTreeControl | null };
+  pending: boolean[];
+}) {
+  const [text, setText] = useState("base");
+  return (
+    <ConfigTreeSettings
+      format="toml"
+      text={text}
+      fields={fields}
+      controlRef={controlRef}
+      onPendingChange={(p) => pending.push(p)}
+      onChange={(next) => {
+        changed(next);
+        setText(next);
+      }}
+    />
+  );
+}
+
+it("一次 flush 会处理刷写期间新加入的修改", async () => {
+  let release: (() => void) | null = null;
+  mock.command.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree") return base;
+    if (name === "patch_config_tree") {
+      if (args.value === "slow")
+        await new Promise<void>((resolve) => (release = resolve));
+      return `${args.text}+[${args.path.join(".")}=${JSON.stringify(args.value)}]`;
+    }
+    throw Error("unexpected fixture command");
+  });
+  const controlRef: { current: ConfigTreeControl | null } = { current: null };
+  const pending: boolean[] = [];
+  render(<PendingHost controlRef={controlRef} pending={pending} />);
+  const input = await screen.findByLabelText("名称");
+  fireEvent.change(input, { target: { value: "slow" } });
+  const flushed = controlRef.current!.flush();
+  await waitFor(() => expect(release).not.toBeNull());
+  fireEvent.change(input, { target: { value: "later" } });
+  release!();
+  await expect(flushed).resolves.toBe('base+[name="slow"]+[name="later"]');
+  expect(pending.at(-1)).toBe(false);
+});
+
+it("卸载时丢弃待刷写修改并告知没有待处理修改", async () => {
+  const controlRef: { current: ConfigTreeControl | null } = { current: null };
+  const pending: boolean[] = [];
+  const { unmount } = render(
+    <PendingHost controlRef={controlRef} pending={pending} />,
+  );
+  fireEvent.change(await screen.findByLabelText("名称"), {
+    target: { value: "dropped" },
+  });
+  expect(pending.at(-1)).toBe(true);
+  unmount();
+  expect(pending.at(-1)).toBe(false);
+});
+
+it("与文件相同的值（1 写成 01）不算修改", async () => {
+  const controlRef: { current: ConfigTreeControl | null } = { current: null };
+  const pending: boolean[] = [];
+  const user = userEvent.setup();
+  render(<PendingHost controlRef={controlRef} pending={pending} />);
+  await user.click(await screen.findByRole("button", { name: "全部设置" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "timeout" }), {
+    target: { value: "01" },
+  });
+  await new Promise((r) => setTimeout(r, 220));
+  expect(pending).not.toContain(true);
+  expect(patches()).toEqual([]);
+});
