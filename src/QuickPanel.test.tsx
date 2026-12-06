@@ -525,6 +525,7 @@ it("synchronizes hidden platforms, falls back, and never stops a gateway", async
         : original(name, args),
   );
   const user = userEvent.setup();
+  localStorage.setItem("vela.quick.client", "codex");
   render(<QuickPanel />);
   await screen.findByRole("navigation", { name: "客户端" });
   hiddenClients = ["codex"];
@@ -545,6 +546,8 @@ it("synchronizes hidden platforms, falls back, and never stops a gateway", async
       screen.queryByRole("button", { name: "Codex" }),
     ).not.toBeInTheDocument(),
   );
+  // The choice is kept for an instance that still shows it.
+  expect(localStorage.getItem("vela.quick.client")).toBe("codex");
   hiddenClients = ["codex", "claude", "agy", "grok", "dsh"];
   act(() =>
     mock.listeners.get("quick-state")?.({

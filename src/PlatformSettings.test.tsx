@@ -120,36 +120,38 @@ it("writes the list of the instance changed, starting from what that instance sh
   expect(box("东京 Claude")).toBeChecked();
 });
 
-it("asks before the instance shown loses a platform, and keeps it on when refused", async () => {
+it("asks before the platforms of the instance shown change, and leaves them when refused", async () => {
   const user = userEvent.setup();
-  const confirmHide = vi.fn(async () => false);
+  const confirmChange = vi.fn(async () => false);
   act(() => setInstanceState(shown("m1")));
-  render(<PlatformSettings confirmHide={confirmHide} />);
+  render(<PlatformSettings confirmChange={confirmChange} />);
   await ready();
   await user.click(box("东京 Claude"));
   await ready();
-  expect(confirmHide).toHaveBeenCalledTimes(1);
-  expect(writes()).toHaveLength(0);
+  expect(confirmChange).toHaveBeenCalledTimes(1);
   expect(box("东京 Claude")).toBeChecked();
-
-  // Turning one on asks nothing, nor does another instance's row.
+  // One that comes on can move the pages as well, back to the one chosen.
   await user.click(box("东京 Codex"));
-  await waitFor(() => expect(box("东京 Codex")).toBeChecked());
   await ready();
+  expect(confirmChange).toHaveBeenCalledTimes(2);
+  expect(box("东京 Codex")).not.toBeChecked();
+  expect(writes()).toHaveLength(0);
+
+  // Another instance's row asks nothing.
   await user.click(box("本机 Claude"));
   await waitFor(() => expect(box("本机 Claude")).not.toBeChecked());
-  expect(confirmHide).toHaveBeenCalledTimes(1);
-  expect(writes()).toHaveLength(2);
+  expect(confirmChange).toHaveBeenCalledTimes(2);
+  expect(writes()).toHaveLength(1);
 
   // Agreed to, it goes off.
-  confirmHide.mockResolvedValue(true);
+  confirmChange.mockResolvedValue(true);
   await ready();
   await user.click(box("东京 Claude"));
   await waitFor(() => expect(box("东京 Claude")).not.toBeChecked());
-  expect(confirmHide).toHaveBeenCalledTimes(2);
+  expect(confirmChange).toHaveBeenCalledTimes(3);
   expect(mock.command).toHaveBeenLastCalledWith("set_quick", {
     instance: "m1",
-    hiddenClients: ["dsh", "claude"],
+    hiddenClients: ["codex", "dsh", "claude"],
   });
 });
 

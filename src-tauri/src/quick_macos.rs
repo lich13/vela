@@ -789,13 +789,12 @@ impl Host {
         self.power_wake_tx.send_modify(|seq| *seq += 1);
     }
 
-    /// Settles what a render only reads: a hidden selected client falls back
-    /// to a visible one and the gateway learns the client's home directory.
+    /// Settles what a render only reads: the gateway learns the home
+    /// directory of the client shown. A selected client the instance has
+    /// hidden gives way to a visible one and stays the selected: another
+    /// instance may still show it.
     fn prepare(&self) {
-        let (Some(r), Some(panel)) = (
-            self.app.try_state::<Arc<Runtime>>(),
-            self.app.try_state::<quick::Panel>(),
-        ) else {
+        let Some(r) = self.app.try_state::<Arc<Runtime>>() else {
             return;
         };
         if self.state.lock().instances.is_none() {
@@ -807,11 +806,7 @@ impl Host {
                 self.state.lock().instances.get_or_insert(state);
             }
         }
-        let selected = self.current_selected_client();
-        if let Some(cid) = selected {
-            if selected != panel.snapshot().selected_client {
-                let _ = panel.sync_selected_client(cid);
-            }
+        if let Some(cid) = self.current_selected_client() {
             if self.server().is_none() {
                 if let Ok(home) = r.home(cid) {
                     r.gateway(cid).observe_home(&home);

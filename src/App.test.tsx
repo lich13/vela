@@ -791,7 +791,7 @@ describe("user workflows", () => {
     );
     expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
   });
-  it("shows the config page the platforms this instance has on, and asks before its draft loses one", async () => {
+  it("shows the config page the platforms this instance has on, and asks before they change under its draft", async () => {
     const u = userEvent.setup();
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(
@@ -819,22 +819,27 @@ describe("user workflows", () => {
     await waitFor(() => expect(grok).toBeEnabled());
     await u.click(grok);
     const ask = await screen.findByRole("dialog", { name: "确认操作" });
-    expect(ask).toHaveTextContent("隐藏平台会丢弃当前页面未保存的修改。");
+    expect(ask).toHaveTextContent(
+      "更改启用平台可能会丢弃当前页面未保存的修改。",
+    );
     await u.click(within(ask).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(grok).toBeEnabled());
     const writes = () =>
       mocks.command.mock.calls.filter(([name]) => name === "set_quick");
     expect(writes()).toHaveLength(0);
-    // Turning one on takes nothing from the page.
+    // One that comes on can move the page too: it asks, and is saved when agreed to.
     await u.click(screen.getByRole("checkbox", { name: "本机 Claude" }));
+    await u.click(
+      within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
+        "button",
+        { name: "放弃修改" },
+      ),
+    );
     await waitFor(() =>
       expect(writes()).toEqual([
         ["set_quick", { instance: "local", hiddenClients: [] }],
       ]),
     );
-    expect(
-      screen.queryByRole("dialog", { name: "确认操作" }),
-    ).not.toBeInTheDocument();
   });
 });
 

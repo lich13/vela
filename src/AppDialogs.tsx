@@ -333,15 +333,15 @@ export function SettingsForm({
   onThemePreview,
   onDirtyChange,
   onCloseDirtyChange,
-  confirmPlatformHide,
+  confirmPlatformChange,
   onDone,
 }: {
   preferences: Preferences;
   onThemePreview: (theme: Preferences["theme"] | null) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onCloseDirtyChange?: (dirty: boolean) => void;
-  /** Asked before the instance shown loses a platform its pages may be on. */
-  confirmPlatformHide?: () => Promise<boolean>;
+  /** Asked before the platforms of the instance shown change under its pages. */
+  confirmPlatformChange?: () => Promise<boolean>;
   onDone: (s: ViewState) => void;
 }) {
   const [prefs, setPrefs] = useState(preferences),
@@ -443,7 +443,7 @@ export function SettingsForm({
           </label>
         )}
       </div>
-      <PlatformSettings confirmHide={confirmPlatformHide} />
+      <PlatformSettings confirmChange={confirmPlatformChange} />
       <StartupSettings />
       {error && (
         <p className="form-error" role="alert">

@@ -10,10 +10,10 @@ import { errorOf, type ClientId } from "./types";
  * config pages show those of the instance they are on.
  */
 export default function PlatformSettings({
-  confirmHide,
+  confirmChange,
 }: {
-  /** Asked before the instance shown loses a platform; `false` keeps it on. */
-  confirmHide?: () => Promise<boolean>;
+  /** Asked before the platforms of the instance shown change; `false` leaves them. */
+  confirmChange?: () => Promise<boolean>;
 }) {
   const { state } = useInstance();
   const [busy, setBusy] = useState(false),
@@ -27,12 +27,12 @@ export default function PlatformSettings({
     setBusy(true);
     setError("");
     try {
-      // The pages of the instance shown leave a platform as it goes off.
+      // The pages of the instance shown may move to another platform: off
+      // the one that goes off, or back to the one chosen as it comes on.
       if (
-        !on &&
         instance === state.active &&
-        confirmHide &&
-        !(await confirmHide())
+        confirmChange &&
+        !(await confirmChange())
       )
         return;
       await command("set_quick", { instance, hiddenClients: next });

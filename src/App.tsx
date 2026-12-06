@@ -218,14 +218,14 @@ function Shell() {
     },
     [],
   );
-  // The gateway or config page under the settings leaves a platform that
-  // goes off, and its draft with it.
-  const confirmPlatformHide = useCallback(
+  // The gateway or config page under the settings may move to another
+  // platform as this instance's platforms change, and lose its draft.
+  const confirmPlatformChange = useCallback(
     async () =>
       !(
         (pageRef.current === "gateway" && gatewayDirty.current) ||
         (pageRef.current === "config" && dirtyRef.current)
-      ) || confirmAction("隐藏平台会丢弃当前页面未保存的修改。"),
+      ) || confirmAction("更改启用平台可能会丢弃当前页面未保存的修改。"),
     [],
   );
   useEffect(() => {
@@ -996,7 +996,7 @@ function Shell() {
               onThemePreview={setThemePreview}
               onDirtyChange={dialogDraftChanged}
               onCloseDirtyChange={dialogCloseDraftChanged}
-              confirmPlatformHide={confirmPlatformHide}
+              confirmPlatformChange={confirmPlatformChange}
               onDone={(s) => {
                 // Saved on this machine, which is not what a server's pages show.
                 if (remote) keepPreferences(s.preferences);

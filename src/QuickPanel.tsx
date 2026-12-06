@@ -78,10 +78,12 @@ function QuickShell({
     matchMedia("(prefers-color-scheme: dark)").matches,
   );
   const visibleClients = enabledClients(prefs, useInstance().state.active);
-  const clientVisible = visibleClients.includes(clientId);
-  useEffect(() => {
-    if (!clientVisible && visibleClients[0]) onClientChange(visibleClients[0]);
-  }, [clientVisible, visibleClients.join(","), onClientChange]);
+  // A choice the instance has off gives way to the first it has on, and is
+  // kept: another instance may still show it.
+  const shown = visibleClients.includes(clientId)
+    ? clientId
+    : (visibleClients[0] ?? clientId);
+  const clientVisible = visibleClients.includes(shown);
   useEffect(() => {
     let disposed = false;
     let receivedAccountState = false;
@@ -186,9 +188,12 @@ function QuickShell({
   }, []);
   return (
     <QuickContent
-      key={`${instance}:${clientId}`}
-      clientId={clientId}
-      onClientChange={onClientChange}
+      key={`${instance}:${shown}`}
+      clientId={shown}
+      // The one shown may not be the one stored: choosing it changes nothing.
+      onClientChange={(id) => {
+        if (id !== shown) onClientChange(id);
+      }}
       accounts={accounts}
       prefs={prefs}
       setPrefs={setPrefs}
@@ -352,7 +357,7 @@ function QuickContent({
       <header className="quick-toolbar">
         {visibleClients.length > 0 && (
           <ClientSelection
-            client={clientVisible ? clientId : visibleClients[0]}
+            client={clientId}
             visibleClients={visibleClients}
             disabled={busy}
             select={onClientChange}
