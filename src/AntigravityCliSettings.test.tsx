@@ -114,7 +114,7 @@ describe("Antigravity CLI 配置表单", () => {
     );
     tab("执行与安全");
     expect(
-      screen.getByText(/优先级：拒绝 > 询问 > 允许；须填写匹配内容/),
+      screen.getAllByTitle(/优先级：拒绝 > 询问 > 允许；须填写匹配内容/)[0],
     ).toBeInTheDocument();
     expect(
       screen.getByRole("option", { name: "command · 执行命令" }),
@@ -154,9 +154,9 @@ describe("Antigravity CLI 配置表单", () => {
     ]);
 
     tab("高级");
-    expect(screen.getByText(/启动新会话时默认进入的代理执行模式/)).toBeInTheDocument();
+    expect(screen.getAllByTitle(/启动新会话时默认进入的代理执行模式/)[0]).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "statusLine" }));
-    expect(screen.getByText(/自定义状态栏上方预留的空白行数/)).toBeInTheDocument();
+    expect(screen.getAllByTitle(/自定义状态栏上方预留的空白行数/)[0]).toBeInTheDocument();
   });
 
   it("所有精选表单分组的全部 32 个字段均渲染非空中文释义", () => {
@@ -167,8 +167,7 @@ describe("Antigravity CLI 配置表单", () => {
       const rows = Array.from(container.querySelectorAll(".setting-row"));
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) {
-        const hint =
-          row.querySelector("label > small")?.textContent?.trim() ?? "";
+        const hint = row.querySelector("label")?.getAttribute("title") ?? "";
         expect(hint).toMatch(/[\u4e00-\u9fff]/);
       }
       totalRows += rows.length;

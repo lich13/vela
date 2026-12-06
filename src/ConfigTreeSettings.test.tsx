@@ -693,7 +693,7 @@ it("不可视化修改的字段报错后还原回已提交原值可解除阻塞�
   );
 });
 
-it("传入 describe 时 TOML 全部设置与具名子表展示中文释义，未传入时不附加 has-hint", async () => {
+it("传入 describe 时 TOML 全部设置与具名子表的中文释义放在悬浮提示里，不常驻显示", async () => {
   trees = {
     base: table([
       ["model_provider", { kind: "string", value: "custom" }],
@@ -734,39 +734,45 @@ it("传入 describe 时 TOML 全部设置与具名子表展示中文释义，未
     <Host shown={{}} tables={codexTables} describe={describeCodexPath} />,
   );
 
-  // Named sub-table credential row shows Chinese hint alongside raw key.
+  // Named sub-table credential row keeps its hint and raw key in the hover text.
   await user.click(await screen.findByRole("button", { name: "模型供应商" }));
   expect(
-    screen.getByText(
+    screen.getByTitle(
       "用于 Authorization: Bearer 的静态令牌，网关托管时自动管理（experimental_bearer_token）",
     ),
-  ).toBeInTheDocument();
+  ).toHaveTextContent("Bearer 令牌");
 
   // Everything tree shows descriptions on top-level scalars, subtabs and nested nodes.
   await user.click(screen.getByRole("button", { name: "全部设置" }));
-  expect(screen.getByText(/当前激活的模型供应商名称/)).toBeInTheDocument();
+  expect(screen.getByTitle(/当前激活的模型供应商名称/)).toHaveTextContent(
+    "model_provider",
+  );
   const featuresTab = screen.getByRole("button", { name: "features" });
   expect(featuresTab).toHaveAttribute(
     "title",
     expect.stringContaining("实验性特性"),
   );
   await user.click(featuresTab);
-  expect(container.querySelector(".config-subtab-hint")).toHaveTextContent(
-    "实验性特性与可选功能开关表",
+  expect(screen.getByTitle(/在界面中展示推荐插件提示/)).toHaveTextContent(
+    "recommended_plugins",
   );
-  expect(screen.getByText("在界面中展示推荐插件提示")).toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "hooks" }));
   expect(
-    container.querySelectorAll(".json-node-title.has-hint").length,
+    container.querySelectorAll(".json-node-title > span[title]").length,
   ).toBeGreaterThan(0);
-  expect(screen.getByText("是否启用该钩子条目")).toBeInTheDocument();
+  expect(screen.getByTitle(/是否启用该钩子条目/)).toBeInTheDocument();
+  // No description stays on the page as text.
+  expect(container.querySelector("small")).toBeNull();
+  expect(screen.queryByText(/是否启用该钩子条目/)).toBeNull();
   unmount();
 
-  // Without describe (e.g. DSH YAML), .has-hint is not applied.
+  // Without describe (e.g. DSH YAML), node titles carry no hover text.
   const plainRender = render(<Host shown={{}} />);
   await user.click(await screen.findByRole("button", { name: "hooks" }));
-  expect(plainRender.container.querySelector(".json-node-title.has-hint")).toBeNull();
+  expect(
+    plainRender.container.querySelector(".json-node-title > span[title]"),
+  ).toBeNull();
 });
 
 function PendingHost({
@@ -842,4 +848,47 @@ it("与文件相同的值（1 写成 01）不算修改", async () => {
   await new Promise((r) => setTimeout(r, 220));
   expect(pending).not.toContain(true);
   expect(patches()).toEqual([]);
+});
+
+it("表单字段遇到表值时指向“全部设置”，而不是原文", async () => {
+  trees = {
+    base: table([
+      [
+        "approval_policy",
+        table([["granular", table([["sandbox_approval", { kind: "boolean", value: true }]])]]),
+      ],
+    ]),
+  };
+  const user = userEvent.setup();
+  render(
+    <Host
+      shown={{
+        权限: [
+          {
+            label: "审批策略",
+            path: ["approval_policy"],
+            kind: "select",
+            options: [["never", "从不"]],
+            hint: "决定执行命令前的确认时机",
+          },
+        ],
+      }}
+    />,
+  );
+  const row = (await screen.findByText("审批策略")).closest(".setting-row")!;
+  expect(row).toHaveTextContent("在“全部设置”中编辑");
+  expect(row).not.toHaveTextContent("在原文中编辑");
+  expect(row).not.toHaveTextContent("决定执行命令前的确认时机");
+  expect(screen.getByText("审批策略")).toHaveAttribute(
+    "title",
+    "决定执行命令前的确认时机",
+  );
+  // The table is editable there.
+  await user.click(screen.getByRole("button", { name: "全部设置" }));
+  await user.click(screen.getByRole("button", { name: "approval_policy" }));
+  expect(
+    screen.getByRole("switch", {
+      name: "approval_policy.granular.sandbox_approval",
+    }),
+  ).toBeChecked();
 });

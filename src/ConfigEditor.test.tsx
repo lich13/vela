@@ -669,11 +669,11 @@ it("Codex 与 Grok TOML 视图在表单和全部设置中展示中文释义", as
   });
   const first = mount();
   expect(
-    await screen.findByText("默认对话与编码使用的模型 ID"),
+    await screen.findByTitle("默认对话与编码使用的模型 ID"),
   ).toBeInTheDocument();
   await u.click(screen.getByRole("button", { name: "全部设置" }));
   expect(
-    screen.getByText(/当前激活的模型供应商名称/),
+    screen.getAllByTitle(/当前激活的模型供应商名称/)[0],
   ).toBeInTheDocument();
   first.unmount();
 
@@ -704,12 +704,12 @@ it("Codex 与 Grok TOML 视图在表单和全部设置中展示中文释义", as
   });
   mount();
   expect(
-    await screen.findByText("新会话启动时直接进入自动权限审批模式"),
+    await screen.findByTitle("新会话启动时直接进入自动权限审批模式"),
   ).toBeInTheDocument();
   await u.click(screen.getByRole("button", { name: "全部设置" }));
   await u.click(screen.getByRole("button", { name: "features" }));
   expect(
-    screen.getByText("启用两阶段上下文压缩以提高摘要质量"),
+    screen.getAllByTitle(/启用两阶段上下文压缩以提高摘要质量/)[0],
   ).toBeInTheDocument();
 });
 

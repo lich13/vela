@@ -243,10 +243,13 @@ export function Setting({
   field,
   editing,
   flagUnknown,
+  fixedText,
 }: {
   field: Field;
   editing: Editing;
   flagUnknown?: boolean;
+  /** Where a value the form cannot hold is edited; the source by default. */
+  fixedText?: string;
 }) {
   const path =
     field.override && editing.get(field.override) !== undefined
@@ -274,20 +277,24 @@ export function Setting({
     : flagUnknown && typeof value === "string" && value.endsWith("_UNSPECIFIED")
       ? "未指定（默认）"
       : field.warnUnknown
-        ? `未识别值（${String(value)}，当前版本不支持）`
+        ? `未列出的值（${String(value)}），保存时原样保留`
         : flagUnknown
           ? `未知当前值（${String(value)}）`
           : String(value);
   const initial = field.options?.find(([v]) => v === field.initial)?.[1];
   return (
     <div className="setting-row">
-      <label htmlFor={path.join(".")}>
+      {/* Descriptions are hover text: the page keeps only what needs acting on. */}
+      <label htmlFor={path.join(".")} title={field.hint}>
         {field.label}
-        {field.hint && <small>{field.hint}</small>}
       </label>
       <div className="setting-value">
         {fixed ? (
-          sourceOnly
+          fixedText ? (
+            <span className="config-readonly">{fixedText}</span>
+          ) : (
+            sourceOnly
+          )
         ) : field.kind === "select" ? (
           <select
             id={path.join(".")}
@@ -338,17 +345,24 @@ export function Settings({
   fields,
   editing,
   flagUnknown,
+  fixedText,
 }: {
   fields: Field[];
   editing: Editing;
   flagUnknown?: boolean;
+  fixedText?: string;
 }) {
   return fields.map((field, i) => (
     <Fragment key={field.path.join(".")}>
       {field.section && field.section !== fields[i - 1]?.section && (
         <h3 className="settings-section">{field.section}</h3>
       )}
-      <Setting field={field} editing={editing} flagUnknown={flagUnknown} />
+      <Setting
+        field={field}
+        editing={editing}
+        flagUnknown={flagUnknown}
+        fixedText={fixedText}
+      />
     </Fragment>
   ));
 }
@@ -378,10 +392,7 @@ function StringList({
     entries.some((entry) => typeof entry !== "string");
   return (
     <section className="settings-list-group">
-      <h3>
-        {label}
-        {hint && <small>{hint}</small>}
-      </h3>
+      <h3 title={hint}>{label}</h3>
       {fixed && sourceOnly}
       {!fixed &&
         entries.map((entry, i) => (
@@ -451,10 +462,7 @@ function StringMap({
   const valid = key.trim() !== "" && !rows.some(([k]) => k === key.trim());
   return (
     <section className="settings-list-group">
-      <h3>
-        {label}
-        {hint && <small>{hint}</small>}
-      </h3>
+      <h3 title={hint}>{label}</h3>
       {fixed && sourceOnly}
       {rows.map(([k, v]) => (
         <div className="environment-row" key={k}>
@@ -552,13 +560,14 @@ export function Rules({
   return (
     <>
       <section className="settings-list-group">
-        <h3>
-          权限规则
-          <small>
-            {bare
+        <h3
+          title={
+            bare
               ? "优先级：拒绝 > 询问 > 允许；匹配内容留空表示匹配整个工具"
-              : "优先级：拒绝 > 询问 > 允许；须填写匹配内容（如 example.com，* 匹配全部目标）"}
-          </small>
+              : "优先级：拒绝 > 询问 > 允许；须填写匹配内容（如 example.com，* 匹配全部目标）"
+          }
+        >
+          权限规则
         </h3>
         <form
           className="rule-builder"
@@ -788,8 +797,8 @@ function JsonNode({
         role="group"
         aria-label={path.join(".") || label}
       >
-        <div className={`json-node-title${desc ? " has-hint" : ""}`}>
-          <span>{label}</span>
+        <div className="json-node-title">
+          <span title={desc}>{label}</span>
           <span className="node-count">{shown.length}</span>
           {path.length > 0 && (
             <button
@@ -801,7 +810,6 @@ function JsonNode({
               <Trash2 size={14} />
             </button>
           )}
-          {desc && <small className="json-node-hint">{desc}</small>}
         </div>
         <div className="json-children">
           {shown.map(([key, v]) => (
@@ -821,9 +829,8 @@ function JsonNode({
   }
   return (
     <div className="setting-row tree-scalar">
-      <span title={path.join(".")}>
+      <span title={desc ? `${path.join(".")}\n${desc}` : path.join(".")}>
         {label}
-        {desc && <small>{desc}</small>}
       </span>
       <div className="setting-value">
         {value === null ? (
@@ -973,10 +980,7 @@ function Environment({ editing }: { editing: Editing }) {
             const desc = describeClaudeEnv(key);
             return (
               <div className="environment-row" key={key}>
-                <label title={key}>
-                  {key}
-                  {desc && <small>{desc}</small>}
-                </label>
+                <label title={desc ? `${key}\n${desc}` : key}>{key}</label>
                 {v !== null && typeof v === "object" ? (
                   sourceOnly
                 ) : sourceOnlySecret(["env", key], v, editing) ? (
@@ -992,7 +996,7 @@ function Environment({ editing }: { editing: Editing }) {
                     {!field.options?.some(([value]) => value === v) && (
                       <option value={String(v)}>
                         {field.warnUnknown
-                          ? `未识别值（${String(v)}，当前版本不支持）`
+                          ? `未列出的值（${String(v)}），保存时原样保留`
                           : String(v)}
                       </option>
                     )}

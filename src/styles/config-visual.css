@@ -121,30 +121,6 @@
   font-size: 13px;
 }
 
-.settings-content .setting-row > label small,
-.settings-content .setting-row > span small,
-.settings-content .environment-row > label small,
-.settings-list-group h3 small {
-  display: block;
-  margin-top: 3px;
-  font-size: 11.5px;
-  font-weight: 400;
-  line-height: 1.5;
-  color: var(--muted);
-}
-
-.json-node-hint,
-.config-subtab-hint {
-  font-size: 11.5px;
-  font-weight: 400;
-  line-height: 1.5;
-  color: var(--muted);
-}
-
-.config-subtab-hint {
-  margin: 0 0 6px;
-}
-
 .settings-section {
   margin: 20px 0 2px;
   font-size: 11.5px;

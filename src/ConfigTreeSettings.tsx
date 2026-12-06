@@ -33,6 +33,8 @@ import {
 } from "./config-tree";
 
 const everything = "全部设置";
+/** A table where a form expects a value is edited in the structure tree. */
+const inTree = `在“${everything}”中编辑`;
 type Leaf = Extract<ConfigTreeNode, { value: unknown }>;
 const leaf = (node: ConfigTreeNode): node is Leaf => "value" in node;
 
@@ -49,9 +51,12 @@ function Row({
   const last = path.at(-1);
   return (
     <div className="setting-row tree-scalar">
-      <span title={path.join(".")}>
+      <span
+        title={
+          description ? `${path.join(".")}\n${description}` : path.join(".")
+        }
+      >
         {typeof last === "number" ? `第 ${last + 1} 项` : last}
-        {description && <small>{description}</small>}
       </span>
       <div className="setting-value">{children}</div>
     </div>
@@ -320,12 +325,11 @@ function TreeNode({
     );
   return (
     <div className="json-node" role="group" aria-label={path.join(".")}>
-      <div className={`json-node-title${desc ? " has-hint" : ""}`}>
-        <span>{path.at(-1)}</span>
+      <div className="json-node-title">
+        <span title={desc}>{path.at(-1)}</span>
         <span className="node-count">
           {node.kind === "table" ? node.entries.length : node.items.length}
         </span>
-        {desc && <small className="json-node-hint">{desc}</small>}
       </div>
       <div className="json-children">
         <Children
@@ -431,14 +435,12 @@ function Table({
           key={field.path.join(".")}
           field={{ ...field, path: [...path, ...field.path], section: name }}
           editing={editing}
+          fixedText={inTree}
         />
       ))}
       {spec.source.map(([label, key, hint]) => (
         <div className="setting-row" key={key}>
-          <label>
-            {label}
-            <small>{hint ? `${hint}（${key}）` : key}</small>
-          </label>
+          <label title={hint ? `${hint}（${key}）` : key}>{label}</label>
           <div className="setting-value">
             {node.entries.some(([k]) => k === key) ? (
               secretRow
@@ -551,7 +553,6 @@ function Everything({
       : [],
   );
   const shown = nested.find(([key]) => key === picked);
-  const shownDesc = shown ? describe?.([shown[0]]) : undefined;
   return (
     <>
       {nested.length > 0 && (
@@ -564,16 +565,13 @@ function Everything({
         />
       )}
       {shown ? (
-        <>
-          {shownDesc && <p className="config-subtab-hint">{shownDesc}</p>}
-          <Children
-            key={shown[0]}
-            node={shown[1]}
-            path={[shown[0]]}
-            editing={editing}
-            describe={describe}
-          />
-        </>
+        <Children
+          key={shown[0]}
+          node={shown[1]}
+          path={[shown[0]]}
+          editing={editing}
+          describe={describe}
+        />
       ) : (
         <Children
           node={tree}
@@ -1015,7 +1013,11 @@ export default function ConfigTreeSettings({
         {!tree ? (
           !unreadable && <div className="empty">正在读取配置结构…</div>
         ) : fields[shown] ? (
-          <Settings fields={fields[shown]} editing={editing} />
+          <Settings
+            fields={fields[shown]}
+            editing={editing}
+            fixedText={inTree}
+          />
         ) : shown !== everything ? (
           <Tables
             key={shown}
