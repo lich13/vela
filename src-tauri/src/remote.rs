@@ -468,6 +468,10 @@ impl Channel {
         self.open().is_some()
     }
 
+    pub(crate) fn target(&self) -> &Target {
+        &self.target
+    }
+
     /// What the server answered in the handshake, connecting first when the
     /// channel is offline.
     pub(crate) async fn connect(&self) -> Result<Capabilities> {

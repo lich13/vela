@@ -12,14 +12,19 @@ use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 /// The instance that is this machine; every other one is a machine id.
 pub(crate) const LOCAL: &str = "local";
 const FILE: &str = "instances.json";
 const NAME_LIMIT: usize = 64;
+/// How long the channel of a server switched away from stays open, so that
+/// switching back needs no new SSH connection.
+const PARKED_FOR: Duration = Duration::from_secs(15 * 60);
 
 /// What runs Vela on a machine. A file from before there were Macs lists
 /// Linux servers only.
@@ -189,9 +194,29 @@ struct Inner {
     /// every earlier one. There is one exactly while a server is selected.
     channel: Option<(u64, Arc<Channel>)>,
     channels: u64,
+    /// The channels of servers switched away from, by machine id. Nothing
+    /// listens to them until they are selected again.
+    parked: HashMap<String, Parked>,
+    /// Gives every park a generation of its own, so the timer of an earlier
+    /// one leaves a channel parked again alone.
+    parks: u64,
+}
+
+struct Parked {
+    number: u64,
+    channel: Arc<Channel>,
+    generation: u64,
 }
 
 impl Inner {
+    /// Ends the parked channel of `id`, which would reach a machine that is
+    /// gone or moved.
+    fn unpark(&mut self, id: &str) {
+        if let Some(parked) = self.parked.remove(id) {
+            parked.channel.close();
+        }
+    }
+
     fn view(&self) -> InstanceState {
         InstanceState {
             revision: self.revision.clone(),
@@ -287,6 +312,8 @@ impl Service {
                 connection: Connection::new(Status::Local),
                 channel: None,
                 channels: 0,
+                parked: HashMap::new(),
+                parks: 0,
             }),
             changing: tokio::sync::Mutex::new(()),
         })
@@ -303,8 +330,9 @@ impl Service {
         Ok(self.loaded()?.view())
     }
 
-    /// Adds a machine or changes one. A new address for the selected server
-    /// ends its connection; the next call or a retry connects again.
+    /// Adds a machine or changes one. A new address ends the machine's
+    /// connection, parked or not; for the selected server the next call or a
+    /// retry connects again.
     pub(crate) async fn save(&self, expected: &str, input: MachineInput) -> Result<InstanceState> {
         let _changing = self.changing.lock().await;
         let mut inner = self.loaded()?;
@@ -342,11 +370,15 @@ impl Service {
                     .ok_or_else(missing)?;
                 let moved = known.target() != machine.target();
                 *known = machine.clone();
-                moved && stored.active == *id
+                moved
             }
         };
+        let selected = stored.active == machine.id;
         self.write(&mut inner, stored)?;
-        if moved {
+        if moved && !selected {
+            inner.unpark(&machine.id);
+        }
+        if moved && selected {
             self.open(&mut inner, &machine);
             inner.connection = Connection {
                 error: Some("连接设置已修改，请重新连接".into()),
@@ -357,7 +389,8 @@ impl Service {
         Ok(inner.view())
     }
 
-    /// Removes a machine. Without the selected one, this machine is selected.
+    /// Removes a machine and ends its connection. Without the selected one,
+    /// this machine is selected.
     pub(crate) async fn delete(&self, expected: &str, id: &str) -> Result<InstanceState> {
         let _changing = self.changing.lock().await;
         let mut inner = self.loaded()?;
@@ -374,6 +407,8 @@ impl Service {
         self.write(&mut inner, stored)?;
         if selected {
             self.leave(&mut inner);
+        } else {
+            inner.unpark(id);
         }
         self.sink.state(&inner.view());
         Ok(inner.view())
@@ -381,7 +416,9 @@ impl Service {
 
     /// Selects this machine at once and a server only after it answered the
     /// handshake; until then, and when it does not, the selection stays what
-    /// it was. Selecting the selected server again connects to it again.
+    /// it was. Selecting the selected server again connects to it again. The
+    /// channel of the server switched away from is parked, and switching back
+    /// to it while it is takes it up again.
     pub(crate) async fn select(&self, expected: &str, id: &str) -> Result<InstanceState> {
         let _changing = self.changing.lock().await;
         let (number, channel, selected) = {
@@ -389,12 +426,16 @@ impl Service {
             inner.check(expected)?;
             if id == LOCAL {
                 if inner.stored.active != LOCAL {
+                    let former = inner.stored.active.clone();
                     let stored = Stored {
                         active: LOCAL.into(),
                         machines: inner.stored.machines.clone(),
                     };
                     self.write(&mut inner, stored)?;
-                    self.leave(&mut inner);
+                    if let Some((number, channel)) = inner.channel.take() {
+                        self.park(&mut inner, former, number, channel);
+                    }
+                    inner.connection = Connection::new(Status::Local);
                     self.sink.state(&inner.view());
                 }
                 return Ok(inner.view());
@@ -402,7 +443,17 @@ impl Service {
             let machine = inner.stored.machine(id).cloned().ok_or_else(missing)?;
             if inner.stored.active != id {
                 // Not the selected channel yet: the one in use stays in use.
-                let (number, channel) = self.channel(&mut inner, &machine);
+                let (number, channel) = match inner.parked.remove(id) {
+                    Some(parked) if *parked.channel.target() == machine.target() => {
+                        (parked.number, parked.channel)
+                    }
+                    stale => {
+                        if let Some(stale) = stale {
+                            stale.channel.close();
+                        }
+                        self.channel(&mut inner, &machine)
+                    }
+                };
                 (number, channel, false)
             } else {
                 let (number, channel) = match inner.channel.clone() {
@@ -426,12 +477,15 @@ impl Service {
             Err(error) => {
                 if selected {
                     self.lost(number, &error);
+                } else {
+                    channel.close();
                 }
                 return Err(error);
             }
         };
         let mut inner = self.inner.lock();
         if !selected {
+            let former = inner.stored.active.clone();
             let stored = Stored {
                 active: id.into(),
                 machines: inner.stored.machines.clone(),
@@ -440,8 +494,10 @@ impl Service {
                 channel.close();
                 return Err(error);
             }
-            if let Some((_, former)) = inner.channel.replace((number, channel.clone())) {
-                former.close();
+            if let Some((former_number, former_channel)) =
+                inner.channel.replace((number, channel.clone()))
+            {
+                self.park(&mut inner, former, former_number, former_channel);
             }
             inner.connection = if channel.is_open() {
                 self.connected(&capabilities)
@@ -707,12 +763,46 @@ impl Service {
         opened
     }
 
-    /// Back to this machine.
+    /// Back to this machine, ending the selected server's connection.
     fn leave(&self, inner: &mut Inner) {
         if let Some((_, former)) = inner.channel.take() {
             former.close();
         }
         inner.connection = Connection::new(Status::Local);
+    }
+
+    /// Keeps the channel of server `id`, just switched away from, open for
+    /// `PARKED_FOR`. It keeps its number, so selecting it again makes its
+    /// reports heard again.
+    fn park(&self, inner: &mut Inner, id: String, number: u64, channel: Arc<Channel>) {
+        inner.parks += 1;
+        let generation = inner.parks;
+        let parked = Parked {
+            number,
+            channel,
+            generation,
+        };
+        if let Some(former) = inner.parked.insert(id.clone(), parked) {
+            former.channel.close();
+        }
+        let service = self.me.clone();
+        // Counted from now, not from whenever the task first runs.
+        let until = tokio::time::Instant::now() + PARKED_FOR;
+        tokio::spawn(async move {
+            tokio::time::sleep_until(until).await;
+            let Some(service) = service.upgrade() else {
+                return;
+            };
+            let mut inner = service.inner.lock();
+            // Taken back since, and maybe parked again.
+            if inner
+                .parked
+                .get(&id)
+                .is_some_and(|parked| parked.generation == generation)
+            {
+                inner.unpark(&id);
+            }
+        });
     }
 
     fn connected(&self, capabilities: &Capabilities) -> Connection {

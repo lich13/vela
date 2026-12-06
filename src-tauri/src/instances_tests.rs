@@ -91,7 +91,17 @@ impl Fleet {
 
     /// Pushes an event on the newest connection.
     async fn event(&self, event: &str, payload: Value) {
-        let writer = self.lines.lock().last().unwrap().writer.clone();
+        let alias = self.lines.lock().last().unwrap().alias.clone();
+        self.event_on(&alias, event, payload).await;
+    }
+
+    /// Pushes an event on the newest connection to `alias`.
+    async fn event_on(&self, alias: &str, event: &str, payload: Value) {
+        let writer = {
+            let lines = self.lines.lock();
+            let line = lines.iter().rev().find(|line| line.alias == alias);
+            line.unwrap().writer.clone()
+        };
         let event = wire::Reply::Event {
             event: event.into(),
             payload,
@@ -570,13 +580,13 @@ async fn a_server_is_selected_once_it_answered_the_handshake() {
     assert!(bench.seen.take().is_empty());
     assert_eq!(bench.fleet.dialed().len(), 1);
 
-    // This machine is selected at once, and the connection ends.
+    // This machine is selected at once; the connection is parked.
     let local = bench.select(LOCAL).await.unwrap();
     assert_eq!(local.active, LOCAL);
     assert_eq!(local.connection, Connection::new(Status::Local));
     assert_eq!(bench.on_disk()["active"], json!(LOCAL));
     assert_eq!(bench.seen.take(), ["local local"]);
-    assert!(bench.fleet.connected().await.is_empty());
+    assert_eq!(bench.fleet.connected().await, [HOST]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -617,13 +627,14 @@ async fn a_server_that_does_not_answer_is_not_selected() {
     assert_eq!(bench.state(), selected);
     assert_eq!(bench.fleet.connected().await, [HOST]);
 
-    // Once it answers, the former server's connection ends.
+    // Once it answers, it is selected and the former server's connection is
+    // parked.
     *bench.fleet.protocol.lock() = wire::PROTOCOL;
     let moved = bench.select(&osaka).await.unwrap();
     assert_eq!(moved.active, osaka);
     assert_eq!(bench.on_disk()["active"], json!(osaka));
     assert_eq!(bench.seen.take(), [format!("{osaka} connected")]);
-    assert_eq!(bench.fleet.connected().await, [OTHER]);
+    assert_eq!(bench.fleet.connected().await, [HOST, OTHER]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1011,6 +1022,152 @@ async fn a_servers_event_goes_out_under_its_machine() {
         bench.seen.events.lock()[1],
         json!({"instance": osaka, "event": "switch-state", "payload": null})
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_back_to_a_server_takes_up_its_parked_connection() {
+    let bench = Bench::new();
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    bench.select(&osaka).await.unwrap();
+    // Tokyo's connection stays open while Osaka is selected.
+    assert_eq!(bench.fleet.connected().await, [HOST, OTHER]);
+    bench.seen.take();
+
+    let back = bench.select(&tokyo).await.unwrap();
+    assert_eq!(back.active, tokyo);
+    assert_eq!(back.connection.status, Status::Connected);
+    assert_eq!(bench.on_disk()["active"], json!(tokyo));
+    assert_eq!(bench.seen.take(), [format!("{tokyo} connected")]);
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER]);
+    let answer = bench.service.call(&tokyo, "get_state", json!({})).await;
+    assert_eq!(answer.unwrap()["host"], json!(HOST));
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER]);
+    assert_eq!(bench.fleet.connected().await, [HOST, OTHER]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_back_from_this_machine_takes_up_the_parked_connection() {
+    let bench = Bench::new();
+    let tokyo = bench.add("Tokyo", HOST).await;
+    bench.select(&tokyo).await.unwrap();
+
+    let local = bench.select(LOCAL).await.unwrap();
+    assert_eq!(local.connection.status, Status::Local);
+    assert_eq!(bench.state().connection.status, Status::Local);
+    assert_eq!(bench.fleet.connected().await, [HOST]);
+    let error = bench.service.call(&tokyo, "get_state", json!({})).await;
+    assert_eq!(error.unwrap_err().code, code::STALE);
+
+    let back = bench.select(&tokyo).await.unwrap();
+    assert_eq!(back.connection.status, Status::Connected);
+    assert_eq!(back.connection.unsupported, ["start_gateway"]);
+    assert_eq!(bench.fleet.dialed(), [HOST]);
+    let answer = bench.service.call(&tokyo, "get_state", json!({})).await;
+    assert_eq!(answer.unwrap()["host"], json!(HOST));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parked_server_is_heard_again_only_once_it_is_selected_again() {
+    let bench = Bench::new();
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    bench.select(&osaka).await.unwrap();
+    bench.seen.take();
+
+    bench.fleet.event_on(HOST, "gateway-state", json!(1)).await;
+    settle().await;
+    assert!(bench.seen.events.lock().is_empty());
+    assert!(bench.seen.take().is_empty());
+
+    bench.select(&tokyo).await.unwrap();
+    bench.fleet.event_on(HOST, "gateway-state", json!(2)).await;
+    bench.fleet.event_on(OTHER, "gateway-state", json!(3)).await;
+    settle().await;
+    assert_eq!(
+        *bench.seen.events.lock(),
+        [json!({"instance": tokyo, "event": "gateway-state", "payload": 2})]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parked_connection_ends_after_the_parking_time() {
+    let bench = Bench::new();
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    bench.select(&osaka).await.unwrap();
+    bench.seen.take();
+
+    tokio::time::advance(PARKED_FOR - Duration::from_secs(1)).await;
+    assert_eq!(bench.fleet.connected().await, [HOST, OTHER]);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(bench.fleet.connected().await, [OTHER]);
+    // Quietly: the windows still show Osaka connected.
+    assert!(bench.seen.take().is_empty());
+
+    // Switching back now connects again.
+    let back = bench.select(&tokyo).await.unwrap();
+    assert_eq!(back.connection.status, Status::Connected);
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER, HOST]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_parked_again_gets_the_whole_parking_time_again() {
+    let bench = Bench::new();
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    bench.select(&osaka).await.unwrap();
+
+    tokio::time::advance(Duration::from_secs(10 * 60)).await;
+    bench.select(&tokyo).await.unwrap();
+    bench.select(&osaka).await.unwrap();
+    // The first park's time is up, the second's is not.
+    tokio::time::advance(Duration::from_secs(5 * 60)).await;
+    assert_eq!(bench.fleet.connected().await, [HOST, OTHER]);
+    tokio::time::advance(Duration::from_secs(10 * 60)).await;
+    assert_eq!(bench.fleet.connected().await, [OTHER]);
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parked_connection_ends_with_a_new_address_or_its_machine() {
+    let bench = Bench::new();
+    let moved = "new.example.invalid";
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    bench.select(&osaka).await.unwrap();
+
+    // A new name is not a new address.
+    let revision = bench.state().revision;
+    let renamed = input(Some(&tokyo), "Tokyo 2", HOST);
+    bench.service.save(&revision, renamed).await.unwrap();
+    assert_eq!(bench.fleet.connected().await, [HOST, OTHER]);
+
+    let revision = bench.state().revision;
+    let changed = input(Some(&tokyo), "Tokyo 2", moved);
+    bench.service.save(&revision, changed).await.unwrap();
+    assert_eq!(bench.fleet.connected().await, [OTHER]);
+    // Switching back goes to the new address.
+    let back = bench.select(&tokyo).await.unwrap();
+    assert_eq!(back.connection.status, Status::Connected);
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER, moved]);
+    assert_eq!(bench.fleet.connected().await, [OTHER, moved]);
+
+    // Osaka, parked now, goes with its machine.
+    let revision = bench.state().revision;
+    bench.service.delete(&revision, &osaka).await.unwrap();
+    assert_eq!(bench.fleet.connected().await, [moved]);
+
+    // And the selected machine with its own.
+    let revision = bench.state().revision;
+    let state = bench.service.delete(&revision, &tokyo).await.unwrap();
+    assert_eq!(state.active, LOCAL);
+    assert!(bench.fleet.connected().await.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
