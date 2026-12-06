@@ -28,7 +28,9 @@ pub struct View {
 }
 struct Credentials {
     token: String,
-    plan: Option<String>,
+    subscription: Option<String>,
+    rate_limit_tier: Option<String>,
+    account_uuid: Option<String>,
 }
 struct Cached {
     home: PathBuf,
@@ -74,9 +76,12 @@ fn credentials(value: Value) -> Result<Credentials> {
     {
         return Err(fail("Claude 登录缺少额度读取权限，请使用官方账号登录"));
     }
+    let text = |key: &str| oauth[key].as_str().map(str::to_owned);
     Ok(Credentials {
         token: token.into(),
-        plan: oauth["subscriptionType"].as_str().map(str::to_owned),
+        subscription: text("subscriptionType"),
+        rate_limit_tier: text("rateLimitTier"),
+        account_uuid: text("accountUuid"),
     })
 }
 
@@ -140,11 +145,43 @@ pub(crate) fn masked(email: &str) -> Option<String> {
     let (name, domain) = email.split_once('@')?;
     Some(format!("{}***@{domain}", name.chars().next()?))
 }
-fn account_label(home: &Path) -> Option<String> {
+/// The account Claude Code recorded in its global file, null where it
+/// recorded none.
+fn oauth_account(home: &Path) -> Value {
     let global = crate::claude_profile::global_file(home, dirs::home_dir().as_deref());
-    let raw = storage::read_user_optional(&global).ok()??;
-    let value: Value = serde_json::from_slice(&raw).ok()?;
-    masked(value.pointer("/oauthAccount/emailAddress")?.as_str()?)
+    storage::read_user_optional(&global)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|mut value| value.get_mut("oauthAccount").map(Value::take))
+        .unwrap_or_default()
+}
+fn account_label(account: &Value) -> Option<String> {
+    masked(account["emailAddress"].as_str()?)
+}
+/// The plan under the name Claude Code recorded for this login; without one
+/// it is told from the rate limit tier, then from the subscription type.
+fn plan_name(auth: &Credentials, account: &Value) -> Option<String> {
+    let recorded = |key: &str| account[key].as_str().filter(|s| !s.is_empty());
+    let login = auth.account_uuid.as_deref().filter(|s| !s.is_empty());
+    // The global file may still describe another account than the login.
+    let other_account = matches!(
+        (login, recorded("accountUuid")),
+        (Some(login), Some(recorded)) if login != recorded
+    );
+    if let Some(name) = recorded("planDisplayName").filter(|_| !other_account) {
+        return Some(name.to_owned());
+    }
+    let tier = auth.rate_limit_tier.as_deref().unwrap_or_default();
+    if tier.contains("max_20x") {
+        return Some("Max 20x".into());
+    }
+    if tier.contains("max_5x") {
+        return Some("Max 5x".into());
+    }
+    let mut letters = auth.subscription.as_deref()?.chars();
+    let first = letters.next()?;
+    Some(first.to_uppercase().chain(letters).collect())
 }
 
 fn reset(value: &Value) -> Option<i64> {
@@ -152,6 +189,20 @@ fn reset(value: &Value) -> Option<i64> {
         .as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.timestamp_millis())
+}
+/// A used share as the exact decimal the tray reads and the float the page
+/// shows.
+fn used(value: &Value) -> Option<(rust_decimal::Decimal, f64)> {
+    if !value.is_number() {
+        return None;
+    }
+    let decimal = super::model::json_decimal(value)?;
+    let percent = decimal
+        .to_string()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())?;
+    Some((decimal.normalize(), percent))
 }
 fn parse(value: &Value) -> Result<Vec<Window>> {
     let mut windows = Vec::new();
@@ -162,27 +213,56 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
         ("seven_day_sonnet", "Sonnet · 当前 7d"),
         ("seven_day_oauth_apps", "OAuth 应用 · 当前 7d"),
     ] {
-        let utilization = &value[id]["utilization"];
-        if !utilization.is_number() {
-            continue;
-        }
-        let Some(used_decimal) = super::model::json_decimal(utilization) else {
-            continue;
-        };
-        let Some(percent) = used_decimal
-            .to_string()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
+        let period = &value[id];
+        // `utilization` is the precise figure rounded up to a whole percent.
+        let Some((used_decimal, used_percent)) =
+            used(&period["utilization_precise"]).or_else(|| used(&period["utilization"]))
         else {
             continue;
         };
         windows.push(Window {
             id: id.into(),
             label: label.into(),
-            used_percent: percent,
-            used_decimal: used_decimal.normalize(),
-            resets_at: reset(&value[id]["resets_at"]),
+            used_percent,
+            used_decimal,
+            resets_at: reset(&period["resets_at"]),
+        });
+    }
+    // A limit scoped to a model or a surface is a window of its own; the
+    // unscoped ones repeat the periods above.
+    for limit in value["limits"].as_array().into_iter().flatten() {
+        let scope = &limit["scope"];
+        let Some(name) = [
+            &scope["model"]["display_name"],
+            &scope["surface"]["display_name"],
+            &scope["surface"],
+        ]
+        .into_iter()
+        .find_map(|name| name.as_str().filter(|s| !s.is_empty())) else {
+            continue;
+        };
+        let lower = name.to_lowercase();
+        let id = format!("{}:{lower}", limit["kind"].as_str().unwrap_or_default());
+        let named_period = format!("seven_day_{lower}");
+        if windows.iter().any(|w| w.id == named_period || w.id == id) {
+            continue;
+        }
+        let Some((used_decimal, used_percent)) =
+            used(&limit["percent_precise"]).or_else(|| used(&limit["percent"]))
+        else {
+            continue;
+        };
+        let label = match limit["group"].as_str() {
+            Some("weekly") => format!("{name} · 当前 7d"),
+            Some(group) if !group.is_empty() => format!("{name} · {group}"),
+            _ => name.to_owned(),
+        };
+        windows.push(Window {
+            id,
+            label,
+            used_percent,
+            used_decimal,
+            resets_at: reset(&limit["resets_at"]),
         });
     }
     if windows.is_empty() {
@@ -240,8 +320,9 @@ impl Service {
             .filter(|c| c.home == home && c.fingerprint == fingerprint)
             .map(|c| c.view.clone())
             .unwrap_or_default();
-        view.account = account_label(&home);
-        view.plan = auth.plan;
+        let account = oauth_account(&home);
+        view.account = account_label(&account);
+        view.plan = plan_name(&auth, &account);
         view.error = None;
         let mut retry_at = None;
         let result = async {
@@ -326,6 +407,169 @@ mod tests {
         assert!(serialized.get("usedDecimal").is_none());
     }
     #[test]
+    fn model_scoped_limits_become_windows_with_precise_figures() {
+        let windows = parse(&json!({
+            "five_hour": null,
+            "seven_day": {"utilization": 2.0, "utilization_precise": 1.2, "resets_at": "2026-12-12T05:59:59.698404+00:00", "limit_dollars": null, "used_dollars": null, "remaining_dollars": null, "locked_reason": null},
+            "seven_day_oauth_apps": null, "seven_day_opus": null, "seven_day_sonnet": null, "seven_day_cowork": null,
+            "extra_usage": {"is_enabled": false, "monthly_limit": null, "used_credits": null, "utilization": null},
+            "limits": [
+                {"kind": "weekly_all", "group": "weekly", "percent": 2, "severity": "normal", "resets_at": "2026-12-12T05:59:59.698404+00:00", "scope": null, "is_active": false, "percent_precise": 1.2},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 3, "severity": "normal", "resets_at": "2026-12-13T06:00:00.250000+00:00", "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null}, "is_active": true, "percent_precise": 2.2}
+            ],
+            "weekly_scoped_shares": [{"limit_index": 1, "used_percent_of_weekly": 2, "allowance_percent_of_weekly": 50}]
+        }))
+        .unwrap();
+        let [week, fable] = &windows[..] else {
+            panic!("expected the week and the Fable limit, got {windows:?}");
+        };
+        assert_eq!(
+            (week.id.as_str(), week.label.as_str()),
+            ("seven_day", "当前 7d")
+        );
+        assert_eq!(week.used_percent, 1.2);
+        assert_eq!(week.used_decimal.to_string(), "1.2");
+        assert_eq!(week.resets_at, Some(1_797_055_199_698));
+        assert_eq!(
+            (fable.id.as_str(), fable.label.as_str()),
+            ("weekly_scoped:fable", "Fable · 当前 7d")
+        );
+        assert_eq!(fable.used_percent, 2.2);
+        assert_eq!(fable.used_decimal.to_string(), "2.2");
+        assert_eq!(fable.resets_at, Some(1_797_141_600_250));
+    }
+    #[test]
+    fn limit_already_reported_as_a_named_period_appears_once() {
+        let windows = parse(&json!({
+            "seven_day": {"utilization": 10, "resets_at": null},
+            "seven_day_opus": {"utilization": 20, "utilization_precise": 19.5, "resets_at": null},
+            "limits": [
+                {"kind": "weekly_all", "group": "weekly", "percent": 10, "scope": null},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 20, "percent_precise": 19.5, "scope": {"model": {"id": null, "display_name": "Opus"}, "surface": null}},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 4, "scope": {"model": {"display_name": "Fable"}}},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 5, "scope": {"model": {"display_name": "Fable"}}}
+            ]
+        }))
+        .unwrap();
+        let ids: Vec<_> = windows.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, ["seven_day", "seven_day_opus", "weekly_scoped:fable"]);
+        assert_eq!(windows[1].used_percent, 19.5);
+        assert_eq!(windows[2].used_percent, 4.0);
+    }
+    #[test]
+    fn rounded_figures_stand_in_and_unusable_limits_are_skipped() {
+        let windows = parse(&json!({
+            "seven_day": {"utilization": 7, "utilization_precise": null, "resets_at": null},
+            "limits": [
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 3, "percent_precise": null, "scope": {"model": {"display_name": "Fable"}}},
+                {"kind": "session_scoped", "group": "session", "percent": 4, "scope": {"model": null, "surface": {"display_name": "Cowork"}}},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 5, "scope": {"surface": "Chrome"}},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 6, "scope": {"model": {"display_name": ""}, "surface": null}},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 6, "scope": {}},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": null, "scope": {"model": {"display_name": "Haiku"}}},
+                "unexpected",
+                null
+            ]
+        }))
+        .unwrap();
+        let shown: Vec<_> = windows
+            .iter()
+            .map(|w| (w.id.as_str(), w.label.as_str(), w.used_percent))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("seven_day", "当前 7d", 7.0),
+                ("weekly_scoped:fable", "Fable · 当前 7d", 3.0),
+                ("session_scoped:cowork", "Cowork · session", 4.0),
+                ("weekly_scoped:chrome", "Chrome · 当前 7d", 5.0),
+            ]
+        );
+        for limits in [
+            json!(null),
+            json!({"kind": "weekly_scoped"}),
+            json!("weekly"),
+        ] {
+            let windows = parse(
+                &json!({"seven_day": {"utilization": 7, "resets_at": null}, "limits": limits}),
+            )
+            .unwrap();
+            assert_eq!(windows.len(), 1);
+        }
+        assert!(parse(
+            &json!({"limits": [{"kind": "weekly_all", "group": "weekly", "percent": 2, "scope": null}]})
+        )
+        .is_err());
+    }
+    #[test]
+    fn plan_is_the_recorded_name_then_the_tier_then_the_subscription() {
+        let login = |mut oauth: Value| {
+            oauth["accessToken"] = json!("fixture");
+            credentials(json!({"claudeAiOauth": oauth})).unwrap()
+        };
+        let plan = |oauth: Value, account: Value| plan_name(&login(oauth), &account);
+        let max = || json!({"subscriptionType": "max", "rateLimitTier": "default_claude_max_20x", "accountUuid": "fixture-account"});
+        assert_eq!(
+            plan(
+                max(),
+                json!({"planDisplayName": "Ultra", "accountUuid": "fixture-account"})
+            )
+            .as_deref(),
+            Some("Ultra")
+        );
+        assert_eq!(
+            plan(max(), json!({"planDisplayName": "Ultra"})).as_deref(),
+            Some("Ultra")
+        );
+        assert_eq!(
+            plan(
+                json!({"subscriptionType": "pro"}),
+                json!({"planDisplayName": "Ultra", "accountUuid": "fixture-account"})
+            )
+            .as_deref(),
+            Some("Ultra")
+        );
+        // The global file describes another account than the login.
+        assert_eq!(
+            plan(
+                max(),
+                json!({"planDisplayName": "Ultra", "accountUuid": "fixture-other"})
+            )
+            .as_deref(),
+            Some("Max 20x")
+        );
+        assert_eq!(
+            plan(max(), json!({"planDisplayName": ""})).as_deref(),
+            Some("Max 20x")
+        );
+        assert_eq!(
+            plan(
+                json!({"subscriptionType": "max", "rateLimitTier": "default_claude_max_5x"}),
+                Value::Null
+            )
+            .as_deref(),
+            Some("Max 5x")
+        );
+        for (subscription, name) in [
+            ("pro", "Pro"),
+            ("max", "Max"),
+            ("team", "Team"),
+            ("enterprise", "Enterprise"),
+            ("fixture_plan", "Fixture_plan"),
+        ] {
+            assert_eq!(
+                plan(
+                    json!({"subscriptionType": subscription, "rateLimitTier": "default_claude_ai"}),
+                    Value::Null
+                )
+                .as_deref(),
+                Some(name)
+            );
+        }
+        assert_eq!(plan(json!({"subscriptionType": ""}), Value::Null), None);
+        assert_eq!(plan(json!({}), json!({"planDisplayName": 1})), None);
+    }
+    #[test]
     fn missing_expired_and_inference_only_credentials_report_errors() {
         assert!(credentials(json!({})).is_err());
         assert!(
@@ -397,13 +641,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let write = |token: &str| {
-            std::fs::write(home.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":token,"subscriptionType":"max","scopes":["user:profile"]}}).to_string()).unwrap()
+            std::fs::write(home.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":token,"subscriptionType":"max","accountUuid":"fixture-account","scopes":["user:profile"]}}).to_string()).unwrap()
         };
-        std::fs::write(
-            home.join(".claude.json"),
-            json!({"oauthAccount":{"emailAddress":"fixture@example.invalid"}}).to_string(),
-        )
-        .unwrap();
+        let record = |account: &str| {
+            std::fs::write(
+                home.join(".claude.json"),
+                json!({"oauthAccount":{"emailAddress":"fixture@example.invalid","accountUuid":account,"planDisplayName":"Ultra"}}).to_string(),
+            )
+            .unwrap()
+        };
+        record("fixture-account");
         let service = Service::default();
         let absent = service
             .get_at(home.clone(), false, &endpoint, async {
@@ -419,6 +666,7 @@ mod tests {
             })
             .await;
         assert_eq!(first.account.as_deref(), Some("f***@example.invalid"));
+        assert_eq!(first.plan.as_deref(), Some("Ultra"));
         assert_eq!(first.windows.len(), 2);
         assert!(first.error.is_none());
         service
@@ -460,13 +708,15 @@ mod tests {
         assert!(cached.error.unwrap().contains("受限"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         // Manual refresh reads the new account without inheriting the old throttle.
-        assert!(service
+        record("fixture-other");
+        let switched = service
             .get_at(home.clone(), true, &endpoint, async {
                 file_credentials(&home)
             })
-            .await
-            .error
-            .is_none());
+            .await;
+        assert!(switched.error.is_none());
+        // The name recorded for another account is not this login's plan.
+        assert_eq!(switched.plan.as_deref(), Some("Max"));
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         let expired = service
             .get_at(home.clone(), true, &endpoint, async {
