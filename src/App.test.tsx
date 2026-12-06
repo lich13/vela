@@ -897,6 +897,65 @@ it("shows association errors recorded before frontend event subscriptions", asyn
   ).toBeInTheDocument();
 });
 
+describe("global error banner", () => {
+  it("lets an operation error go after eight seconds", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+    vi.useFakeTimers();
+    try {
+      act(() => mocks.listeners.get("switch-error")?.({ message: "切换失败" }));
+      expect(screen.getByText("切换失败")).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(7999));
+      expect(screen.getByText("切换失败")).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.queryByText("切换失败")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a backend state error until the state no longer has it", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+    vi.useFakeTimers();
+    try {
+      act(() =>
+        mocks.listeners.get("switch-state")?.({
+          ...state,
+          error: "auth.json 无法读取",
+        }),
+      );
+      act(() => vi.advanceTimersByTime(20_000));
+      expect(screen.getByText("auth.json 无法读取")).toBeInTheDocument();
+      act(() => mocks.listeners.get("switch-state")?.({ ...state }));
+      expect(screen.queryByText("auth.json 无法读取")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a failed first read on screen until a state arrives", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(
+      async (name: string, args: Record<string, unknown>) => {
+        if (name === "get_state") throw { code: "IO", message: "读取状态失败" };
+        return original(name, args);
+      },
+    );
+    render(<App />);
+    expect(await screen.findByText("读取状态失败")).toBeInTheDocument();
+    vi.useFakeTimers();
+    try {
+      act(() => vi.advanceTimersByTime(20_000));
+      expect(screen.getByText("读取状态失败")).toBeInTheDocument();
+      act(() => mocks.listeners.get("switch-state")?.({ ...state }));
+      expect(screen.queryByText("读取状态失败")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("window lifecycle and close draft guard", () => {
   it("destroys clean main window immediately on main-close-requested", async () => {
     render(<App />);
