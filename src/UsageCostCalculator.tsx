@@ -9,6 +9,7 @@ import {
   type EntryKey,
   type GatewayState,
 } from "./types";
+import { useTransientError } from "./transient-error";
 import {
   numeric,
   ownEntryKey,
@@ -78,7 +79,7 @@ export default function UsageCostCalculator({
   const [result, setResult] = useState<
     (CostCalculation & { tokens: FiveTuple }) | null
   >(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const [busy, setBusy] = useState(false);
 
   /** Shows what a gateway offers, and answers with the keys it hands out. */

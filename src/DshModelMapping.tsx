@@ -4,6 +4,7 @@ import { useBusyReport, useDirtyReport } from "./draft-report";
 import type { GatewayEdit } from "./bridge-contracts";
 import type { EditRevision } from "./gateway-edit";
 import { errorOf, type Provider } from "./types";
+import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
 import { useDshCatalog } from "./dsh-catalog";
 
@@ -29,7 +30,10 @@ export default function DshModelMapping({
   });
   const [manual, setManual] = useState<Set<string>>(new Set());
   const [models, setModels] = useState<string[]>([]);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
+  // What the last read of the provider's models said; it stays until a read
+  // succeeds.
+  const [listError, setListError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const baseline = useRef<EditRevision>(revision);
@@ -47,10 +51,10 @@ export default function DshModelMapping({
       });
       if (seq === generation.current) {
         setModels(result.models);
-        setError(result.error ?? "");
+        setListError(result.error ?? "");
       }
     } catch (e) {
-      if (seq === generation.current) setError(errorOf(e).message);
+      if (seq === generation.current) setListError(errorOf(e).message);
     } finally {
       if (seq === generation.current) setLoading(false);
     }
@@ -164,9 +168,9 @@ export default function DshModelMapping({
           刷新供应商模型
         </button>
       </div>
-      {(catalog.error || error) && (
+      {(catalog.error || listError || error) && (
         <p className="form-error" role="alert">
-          {[catalog.error, error].filter(Boolean).join("；")}
+          {[catalog.error, listError, error].filter(Boolean).join("；")}
         </p>
       )}
       <footer className="modal-actions">

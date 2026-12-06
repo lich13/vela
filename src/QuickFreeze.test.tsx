@@ -134,6 +134,43 @@ it("retries failed reads and refreshes status when the panel reopens", async () 
   expect(await screen.findByText("未冻结")).toBeInTheDocument();
 });
 
+it("keeps an unreadable state past eight seconds until an event arrives", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mock.command.mockRejectedValueOnce(new Error("fixture failure"));
+    render(<QuickFreeze />);
+    await screen.findByRole("alert");
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("fixture failure");
+    expect(screen.getByText("状态异常")).toBeInTheDocument();
+    act(() => mock.listeners.get("gateway-freeze")?.(idle));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("未冻结")).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("lets a failed toggle go after eight seconds and keeps the state shown", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<QuickFreeze />);
+    await screen.findByText("未冻结");
+    mock.command.mockRejectedValueOnce({ message: "冻结失败" });
+    await user.click(screen.getByRole("button", { name: "全局冻结" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("冻结失败");
+    expect(screen.getByText("未冻结")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "全局冻结" })).toBeEnabled();
+    act(() => vi.advanceTimersByTime(7000));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("uses the same status in the main window and never replays ice after reopening", async () => {
   vi.spyOn(window, "matchMedia").mockReturnValue({
     ...window.matchMedia(""),

@@ -6,6 +6,7 @@ import type {
   ModelSearch,
 } from "./bridge-contracts";
 import { errorOf, sortEfforts, type ClientId } from "./types";
+import { useTransientError } from "./transient-error";
 import { compact } from "./usage-types";
 
 const price = (value: string | null | undefined) =>
@@ -19,7 +20,9 @@ const priceSource = (source: string) =>
 
 export default function GatewayModels({ clientId }: { clientId: ClientId }) {
   const [view, setView] = useState<ModelView | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
+  // Without the list the page has nothing to show, so a failed read stays.
+  const [readError, setReadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [manual, setManual] = useState("");
@@ -40,12 +43,13 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
     setSearch("");
     setManual("");
     setError("");
+    setReadError("");
     void command("get_gateway_models", { clientId })
       .then((value) => {
         if (!gone) setView(value);
       })
       .catch((e) => {
-        if (!gone) setError(errorOf(e).message);
+        if (!gone) setReadError(errorOf(e).message);
       });
     return () => {
       gone = true;
@@ -155,9 +159,9 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
           )}
         </div>
       </div>
-      {(error || view?.error) && (
+      {(error || readError || view?.error) && (
         <p className="banner error" role="alert">
-          {error || view?.error}
+          {error || readError || view?.error}
         </p>
       )}
       {view && (

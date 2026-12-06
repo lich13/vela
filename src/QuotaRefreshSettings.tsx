@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 
 export default function QuotaRefreshSettings({
   seconds,
@@ -23,7 +24,7 @@ export default function QuotaRefreshSettings({
   const enabled = draft ? draft.enabled : savedSeconds !== 0;
   const input = draft ? draft.input : String(savedSeconds || 60);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const [retry, setRetry] = useState(false);
   const baseline = useRef(savedSeconds);
   useEffect(() => {

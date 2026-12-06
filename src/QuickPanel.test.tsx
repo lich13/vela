@@ -515,6 +515,34 @@ it("keeps a gateway event that arrives before the initial panel reads", async ()
   ).toBeInTheDocument();
 });
 
+it("lets an operation error go after eight seconds and keeps the gateway's own error until it clears", async () => {
+  render(<QuickPanel />);
+  await screen.findByText(gatewayDemo.providers[0].name);
+  vi.useFakeTimers();
+  try {
+    act(() => mock.listeners.get("switch-error")!({ message: "切换失败" }));
+    expect(screen.getByText("切换失败")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(7999));
+    expect(screen.getByText("切换失败")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByText("切换失败")).not.toBeInTheDocument();
+    act(() =>
+      mock.listeners.get("gateway-state")!({
+        ...structuredClone(gatewayDemo),
+        error: "端口被占用",
+      }),
+    );
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.getByText("端口被占用")).toBeInTheDocument();
+    act(() =>
+      mock.listeners.get("gateway-state")!(structuredClone(gatewayDemo)),
+    );
+    expect(screen.queryByText("端口被占用")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("synchronizes hidden platforms, falls back, and never stops a gateway", async () => {
   let hiddenClients: string[] = [];
   const original = mock.command.getMockImplementation()!;

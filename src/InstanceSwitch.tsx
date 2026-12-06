@@ -10,6 +10,7 @@ import {
 import { command } from "./bridge";
 import { setInstanceState, useInstance } from "./instance";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 const InstanceManager = lazy(() => import("./InstanceManager"));
 
 /** The store follows the list again after another window changed it. */
@@ -23,7 +24,9 @@ export const reloadInstances = async () =>
 function useInstanceSelect(confirm?: () => Promise<boolean>) {
   const { state, remote } = useInstance();
   const [pending, setPending] = useState<string | null>(null);
-  const [failure, setFailure] = useState("");
+  // A failed switch goes after a while; an offline connection's error stays
+  // with the offline status and leaves once it reconnects.
+  const [failure, setFailure] = useTransientError();
   const offline = remote && state.connection.status === "offline";
   const select = async (id: string) => {
     if (pending || (id === state.active && !offline)) return;

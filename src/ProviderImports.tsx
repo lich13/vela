@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { errorOf, type ClientId, type GrokProtocol } from "./types";
+import { useTransientError } from "./transient-error";
 import { clients, clientName } from "./ClientSelection";
 import { clientProtocols, protocolNames } from "./client-protocols";
 import Modal from "./Modal";
@@ -23,7 +24,9 @@ export default function ProviderImports({
     [protocol, setProtocol] = useState<GrokProtocol | "">(""),
     [revision, setRevision] = useState(""),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
+    // Without the revision the import cannot go on, so this one stays.
+    [revisionError, setRevisionError] = useState(""),
     [available, setAvailable] = useState(false);
   const refresh = useCallback(() => {
     void command("get_provider_imports")
@@ -78,6 +81,7 @@ export default function ProviderImports({
   }, [queue, active, available, blocked]);
   useEffect(() => {
     setRevision("");
+    setRevisionError("");
     if (active?.provider && clientId) {
       let disposed = false;
       void command("get_gateway", { clientId })
@@ -85,7 +89,7 @@ export default function ProviderImports({
           if (!disposed) setRevision(s.revision);
         })
         .catch((e) => {
-          if (!disposed) setError(errorOf(e).message);
+          if (!disposed) setRevisionError(errorOf(e).message);
         });
       return () => {
         disposed = true;
@@ -188,9 +192,9 @@ export default function ProviderImports({
           </div>
         </dl>
       )}
-      {(error || active.importError) && (
+      {(error || revisionError || active.importError) && (
         <div role="alert" className="form-error">
-          {error || active.importError}
+          {error || revisionError || active.importError}
         </div>
       )}
       <div className="modal-actions">

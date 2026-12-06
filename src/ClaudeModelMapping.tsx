@@ -13,6 +13,7 @@ import type { GatewayEdit } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
 import type { EditRevision } from "./gateway-edit";
 import { errorOf, isInvalidModelId, type Provider } from "./types";
+import { useTransientError } from "./transient-error";
 
 const MANUAL = "__manual_model__";
 const FAMILY_PREFIX = "family:";
@@ -114,7 +115,7 @@ export default function ClaudeModelMapping({
     { model: string; count: number; family?: string | null }[] | null
   >(null);
   const [catalogError, setCatalogError] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const baseline = useRef<EditRevision>(revision);

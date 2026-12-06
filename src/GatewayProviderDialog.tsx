@@ -16,6 +16,7 @@ import {
   type GatewayState,
   type Provider,
 } from "./types";
+import { useTransientError } from "./transient-error";
 import type { GatewayEdit } from "./bridge-contracts";
 import type { EditRevision } from "./gateway-edit";
 import Modal from "./Modal";
@@ -164,7 +165,7 @@ function ProviderApiForm({
   const baseline = useRef<EditRevision>(revision);
   const { remote } = useInstance();
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   useEffect(() => {
     onBusyChange(busy);
   }, [busy, onBusyChange]);

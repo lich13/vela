@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type EntryKey } from "./types";
+import { useTransientError } from "./transient-error";
 import { localSecond } from "./usage-format";
 import { confirmAction } from "./confirmation";
 import {
@@ -230,7 +231,10 @@ export default function Usage({
     [handedOut, setHandedOut] = useState<Record<string, EntryKey[]>>({}),
     [selected, setSelected] = useState<UsageRecord | null>(null),
     [sheet, setSheet] = useState(false),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
+    // The overview, curves and statistics that cannot be read stay reported
+    // until a later read of them succeeds.
+    [loadError, setLoadError] = useState(""),
     [busy, setBusy] = useState(false),
     [timeOpen, setTimeOpen] = useState(false),
     [rowsBusy, setRowsBusy] = useState(false);
@@ -402,10 +406,10 @@ export default function Usage({
       });
       if (id === sequence.current) {
         setData(overview);
-        setError("");
+        setLoadError("");
       }
     } catch (e) {
-      if (id === sequence.current) setError(errorOf(e).message);
+      if (id === sequence.current) setLoadError(errorOf(e).message);
     } finally {
       if (id === sequence.current) setBusy(false);
     }
@@ -431,12 +435,12 @@ export default function Usage({
         if (id === curveSequence.current) {
           setCurves({ scope: curveScope, data });
           setCurvesLost(null);
-          setError("");
+          setLoadError("");
         }
       } catch (e) {
         if (id === curveSequence.current) {
           setCurvesLost(curveScope);
-          setError(errorOf(e).message);
+          setLoadError(errorOf(e).message);
         }
       } finally {
         if (id === curveSequence.current) {
@@ -480,11 +484,11 @@ export default function Usage({
         const stats = await request(name, params);
         if (id === agSequence.current) {
           setAgStats(stats);
-          setError("");
+          setLoadError("");
         }
         return true;
       } catch (e) {
-        if (id === agSequence.current) setError(errorOf(e).message);
+        if (id === agSequence.current) setLoadError(errorOf(e).message);
         return false;
       } finally {
         if (id === agSequence.current) setAgBusy(false);
@@ -1071,9 +1075,9 @@ export default function Usage({
           }}
         />
       )}
-      {(error || state?.error) && (
+      {(error || loadError || state?.error) && (
         <p role="alert" className="form-error">
-          {error || state?.error}
+          {error || loadError || state?.error}
         </p>
       )}
       <div className="usage-navigation">
@@ -1321,7 +1325,7 @@ function TimeRange({
   }) => void;
 }) {
   const [draft, setDraft] = useState({ range, from, to, live }),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   const {
     ref,
     onKeyDown,

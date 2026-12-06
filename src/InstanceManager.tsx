@@ -8,6 +8,7 @@ import { setInstanceState, useInstance } from "./instance";
 import { reloadInstances } from "./InstanceSwitch";
 import Modal from "./Modal";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 
 type Draft = {
   id: string | null;
@@ -131,7 +132,7 @@ export default function InstanceManager({
   const [savedDraft, setSavedDraft] = useState("");
   /** What is in flight, as the status line shows it. */
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const [tested, setTested] = useState("");
   /** The aliases of this machine's SSH configuration, as last read. */
   const [hosts, setHosts] = useState<string[]>([]);

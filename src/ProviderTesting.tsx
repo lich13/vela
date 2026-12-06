@@ -8,6 +8,7 @@ import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
 import Modal from "./Modal";
 import { errorOf, type GatewayState, type Provider } from "./types";
+import { useTransientError } from "./transient-error";
 import type {
   DetectionEngine,
   DetectionPlatform,
@@ -139,7 +140,10 @@ export default function ProviderTesting({
   const catalogRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
+  // Until the first state arrives the dialog has nothing to test with, so a
+  // failed read stays until one succeeds.
+  const [readError, setReadError] = useState("");
   const [notice, setNotice] = useState("");
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProviderTestDetail | null>(null);
@@ -203,6 +207,7 @@ export default function ProviderTesting({
         });
         if (!mounted.current || sequence !== stateSequence.current) return;
         setState(current);
+        setReadError("");
         if (resetDetection) {
           setDetection(structuredClone(current.detection));
           setIntervalText(null);
@@ -225,7 +230,11 @@ export default function ProviderTesting({
   );
   useEffect(() => {
     mounted.current = true;
-    if (visible) void refresh().catch(fail);
+    if (visible)
+      void refresh().catch((e) => {
+        fail(e);
+        setReadError(errorOf(e).message);
+      });
     const events = subscriptions(fail);
     events.watch("provider-tests", async () => {
       if (visible) await refresh();
@@ -1187,9 +1196,9 @@ export default function ProviderTesting({
         )}
       </div>
       <footer className="provider-test-footer">
-        {(error || state?.error) && (
+        {(error || (state ? "" : readError) || state?.error) && (
           <p className="provider-test-error" role="alert">
-            {error || state?.error}
+            {error || (state ? "" : readError) || state?.error}
           </p>
         )}
         {notice && <p role="status">{notice}</p>}
@@ -1290,7 +1299,7 @@ export default function ProviderTesting({
 
 function ErrorDetail({ detail }: { detail: ProviderTestError }) {
   const [copied, setCopied] = useState(false),
-    [copyError, setCopyError] = useState("");
+    [copyError, setCopyError] = useTransientError();
   useEffect(() => {
     setCopied(false);
     setCopyError("");
@@ -1346,7 +1355,7 @@ function ConnectionReply({
   loading?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState("");
+  const [copyError, setCopyError] = useTransientError();
   const job = detail?.job;
   const output = detail?.output;
   const text = output?.text ?? "";

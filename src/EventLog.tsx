@@ -28,6 +28,7 @@ import { confirmAction } from "./confirmation";
 import { readGatewayDirectory } from "./gateway-directory";
 import { currentInstance, useInstance } from "./instance";
 import { errorOf, type ClientId, type GatewayState } from "./types";
+import { useTransientError } from "./transient-error";
 import "./styles/event-log.css";
 
 const reasons = {
@@ -428,7 +429,9 @@ export default function EventLog({
   });
   const [origin, setOrigin] = useState<EventOrigin>("upstream");
   const [page, setPage] = useState(1);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
+  // A list that cannot be read stays reported until a read succeeds.
+  const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [providers, setProviders] = useState<
     Record<string, { name: string; clientId: ClientId }>
@@ -506,10 +509,10 @@ export default function EventLog({
         });
         if (request === sequence.current) {
           setData(result);
-          setError("");
+          setLoadError("");
         }
       } catch (e) {
-        if (request === sequence.current) setError(errorOf(e).message);
+        if (request === sequence.current) setLoadError(errorOf(e).message);
       }
     },
     [filters, page, origin],
@@ -820,9 +823,9 @@ export default function EventLog({
           ))}
         </select>
       </div>
-      {(error || data.error) && (
+      {(error || loadError || data.error) && (
         <div className="form-error" role="alert">
-          {error || data.error}
+          {error || loadError || data.error}
         </div>
       )}
       <div className="event-table-wrap">
@@ -895,13 +898,17 @@ function EventDetail({
   onClose: () => void;
 }) {
   const [raw, setRaw] = useState<ErrorResponse | null>(null);
+  // A response that cannot be read stays reported for this record; a failed
+  // copy goes after a while.
   const [rawError, setRawError] = useState("");
+  const [copyError, setCopyError] = useTransientError();
   const [copiedRaw, setCopiedRaw] = useState(false);
   const copiedTimer = useRef<number | null>(null);
   useEffect(() => {
     let active = true;
     setRaw(null);
     setRawError("");
+    setCopyError("");
     setCopiedRaw(false);
     if (copiedTimer.current != null) {
       window.clearTimeout(copiedTimer.current);
@@ -974,9 +981,9 @@ function EventDetail({
               </button>
             )}
         </div>
-        {rawError && (
+        {(copyError || rawError) && (
           <div role="alert" className="form-error">
-            {rawError}
+            {copyError || rawError}
           </div>
         )}
         {r.details?.rawError?.incomplete && (
@@ -1004,7 +1011,7 @@ function EventDetail({
                       setCopiedRaw(false);
                     }, 2000);
                   })
-                  .catch((error) => setRawError(errorOf(error).message));
+                  .catch((error) => setCopyError(errorOf(error).message));
               }}
             >
               {copiedRaw ? "已复制" : "复制完整错误"}

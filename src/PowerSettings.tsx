@@ -2,6 +2,7 @@ import { subscriptions } from "./subscriptions";
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 export type PowerState = {
   supported: boolean;
   enabled: boolean;
@@ -18,8 +19,13 @@ const labels: Record<string, string> = {
 };
 export default function PowerSettings() {
   const [state, setState] = useState<PowerState | null>(null),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
+    // A first read that failed leaves nothing to show, and Rust's alert after a
+    // background change stays until it sends null: both stay.
+    [readError, setReadError] = useState(""),
+    [alert, setAlert] = useState(""),
     [busy, setBusy] = useState(false);
+  const shownError = error || alert || (state ? "" : readError);
   useEffect(() => {
     let disposed = false;
     const events = subscriptions((e) => setError(errorOf(e).message));
@@ -28,12 +34,17 @@ export default function PowerSettings() {
         if (!disposed) setState(s);
       })
       .catch((e) => {
-        if (!disposed) setError(errorOf(e).message);
+        if (!disposed) setReadError(errorOf(e).message);
       });
     events.watch("clamshell-state", (next) => {
       setState(next);
     });
-    events.watch("clamshell-error", (next) => setError(next?.message ?? ""));
+    // Rust sends null after a power change succeeds, which also answers an
+    // earlier failure.
+    events.watch("clamshell-error", (next) => {
+      setAlert(next?.message ?? "");
+      if (!next) setError("");
+    });
     return () => {
       disposed = true;
       events.dispose();
@@ -42,6 +53,7 @@ export default function PowerSettings() {
   const action = async (op: "install_power_helper" | "remove_power_helper") => {
     setBusy(true);
     setError("");
+    setAlert("");
     try {
       setState(await command(op));
     } catch (e) {
@@ -77,9 +89,9 @@ export default function PowerSettings() {
           移除
         </button>
       </div>
-      {error && (
+      {shownError && (
         <p className="form-error" role="alert">
-          {error}
+          {shownError}
         </p>
       )}
     </fieldset>

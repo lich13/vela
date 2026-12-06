@@ -258,6 +258,36 @@ it("keeps a failed enable visible across polling and reopening", async () => {
   }
 });
 
+it("lets a failed toggle go after eight seconds but keeps the alert Rust sends", async () => {
+  vi.useFakeTimers();
+  try {
+    mock.command.mockImplementation(async (name: string) => {
+      if (name === "get_clamshell_state") return original;
+      throw { code: "POWER_AUTH", message: "已取消系统授权" };
+    });
+    render(<QuickControls notify={vi.fn()} error={vi.fn()} visible />);
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "合盖不休眠" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("已取消系统授权");
+    act(() => vi.advanceTimersByTime(8000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    act(() =>
+      mock.listeners.get("clamshell-error")?.({
+        code: "POWER_HELPER",
+        message: "助手修复失败",
+      }),
+    );
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("助手修复失败");
+    act(() => mock.listeners.get("clamshell-error")?.(null));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("reads state once on open without background polling and hides unsupported controls", async () => {
   vi.useFakeTimers();
   try {

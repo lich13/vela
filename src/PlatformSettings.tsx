@@ -4,6 +4,7 @@ import { clientName, clients, quickClientName } from "./ClientSelection";
 import { hiddenClients, useQuickPreferences } from "./enabled-clients";
 import { useInstance } from "./instance";
 import { errorOf, type ClientId } from "./types";
+import { useTransientError } from "./transient-error";
 
 /**
  * The platforms each instance has on: the quick panel and the gateway and
@@ -17,7 +18,7 @@ export default function PlatformSettings({
 }) {
   const { state } = useInstance();
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   // A change comes back as the event every window hears.
   const prefs = useQuickPreferences((e) => setError(errorOf(e).message));
   const rows = [{ id: "local", name: "本机" }, ...state.machines];

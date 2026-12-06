@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import { errorOf, type StartupState } from "./types";
+import { useTransientError } from "./transient-error";
 
 export default function StartupSettings() {
   const [state, setState] = useState<StartupState | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
+  // Without the first state there is nothing to change, so its failure stays.
+  const [readError, setReadError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let disposed = false;
@@ -13,7 +16,7 @@ export default function StartupSettings() {
         if (!disposed) setState(s);
       })
       .catch((e) => {
-        if (!disposed) setError(errorOf(e).message);
+        if (!disposed) setReadError(errorOf(e).message);
       });
     return () => {
       disposed = true;
@@ -46,9 +49,9 @@ export default function StartupSettings() {
         />
         开机静默启动
       </label>
-      {error && (
+      {(error || (!state && readError)) && (
         <p className="form-error" role="alert">
-          {error}
+          {error || readError}
         </p>
       )}
     </fieldset>

@@ -1,6 +1,7 @@
 import QuickFreeze from "./QuickFreeze";
 import { flushTestPrompt } from "./provider-test-prompt";
 import { subscriptions } from "./subscriptions";
+import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
 import {
   Suspense,
@@ -106,7 +107,10 @@ function Shell() {
     >("accounts"),
     [search, setSearch] = useState(""),
     [dialog, setDialog] = useState<Dialog>(null),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
+    // Without a first state the window has nothing to show, so this stays
+    // until a state arrives.
+    [loadError, setLoadError] = useState(""),
     [dismissedStateError, setDismissedStateError] = useState<string | null>(
       null,
     ),
@@ -125,7 +129,8 @@ function Shell() {
   }, [state?.error]);
   const visibleStateError =
     state?.error && state.error !== dismissedStateError ? state.error : "";
-  const bannerError = error || visibleStateError;
+  const bannerError =
+    error || (state ? "" : loadError) || visibleStateError;
   const dirtyRef = useRef(false),
     pageRef = useRef(page);
   const gatewayDirty = useRef(false);
@@ -375,7 +380,7 @@ function Shell() {
       })
       .catch((e) => {
         if (!disposed) {
-          setError(errorOf(e).message);
+          setLoadError(errorOf(e).message);
           void readyWatches.then(() => {
             if (!disposed) void command("frontend_ready").catch(() => {});
           });
@@ -591,6 +596,7 @@ function Shell() {
               aria-label="关闭提示"
               onClick={() => {
                 setError("");
+                setLoadError("");
                 if (state?.error) setDismissedStateError(state.error);
               }}
             >

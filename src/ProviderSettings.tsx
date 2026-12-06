@@ -7,6 +7,7 @@ import { confirmAction } from "./confirmation";
 import { command } from "./bridge";
 import { useBusyReport, useDirtyReport } from "./draft-report";
 import { errorOf, isInvalidModelId, sortEfforts } from "./types";
+import { useTransientError } from "./transient-error";
 import type { ClientId, ModelCatalog, Provider } from "./types";
 function StandardProviderSettings({
   provider,
@@ -38,7 +39,7 @@ function StandardProviderSettings({
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const [catalogError, setCatalogError] = useState("");
   const baseline = useRef<EditRevision>(revision);
   const snapshot = (models: string[] | null) => JSON.stringify(models);

@@ -41,6 +41,7 @@ import {
   type UpdateInfo,
   type ViewState,
 } from "./types";
+import { useTransientError } from "./transient-error";
 
 export function AppModal({
   title,
@@ -108,7 +109,7 @@ export function AddAccount({
   onDone: (s: ViewState) => void;
 }) {
   const [tab, setTab] = useState<"login" | "import">("login"),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
     [busy, setBusy] = useState(false);
   const running = ["starting", "waiting", "cancelling"].includes(login.phase);
   const started = useRef(false);
@@ -345,7 +346,7 @@ export function SettingsForm({
   onDone: (s: ViewState) => void;
 }) {
   const [prefs, setPrefs] = useState(preferences),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
     [busy, setBusy] = useState(false),
     [checking, setChecking] = useState(false),
     [update, setUpdate] = useState<UpdateInfo | null>(null);
@@ -497,7 +498,7 @@ export function AccountEdit({
   onDone: (s: ViewState) => void;
 }) {
   const [name, setName] = useState(dialog.account.name),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
     [busy, setBusy] = useState(false);
   const isDirty = dialog.action === "rename" && name !== dialog.account.name;
   useDirtyReport(isDirty, onDirtyChange);
