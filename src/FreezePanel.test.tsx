@@ -137,6 +137,23 @@ it("keeps draining controls disabled and retains failed schedule input for retry
   );
   expect(codex.getByLabelText("恢复时间")).toHaveValue("2099-01-01T00:00");
 });
+it("lets a failed action go after eight seconds", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<FreezePanel />);
+    const codex = within(await screen.findByRole("region", { name: "Codex" }));
+    mock.command.mockRejectedValueOnce({ message: "冻结失败" });
+    await user.click(codex.getByRole("button", { name: "冻结" }));
+    expect(await codex.findByRole("alert")).toHaveTextContent("冻结失败");
+    act(() => vi.advanceTimersByTime(7000));
+    expect(codex.getByRole("alert")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(codex.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 it("lists only the platforms enabled on the current instance", async () => {
   render(<FreezePanel enabledClients={["claude", "grok"]} />);
   expect(

@@ -17,6 +17,7 @@ import {
   type ClientId,
   type ConfigClientId,
 } from "./types";
+import { useTransientError } from "./transient-error";
 import ClientSelection, {
   clientName,
   useClientSelection,
@@ -55,6 +56,9 @@ type Props = {
 };
 /** Antigravity keeps two files: the app's and the `agy` CLI's. */
 type AntigravityFile = "app" | "cli";
+/** Codes of errors that describe the draft itself rather than an action. */
+const draftCodes = ["TOML", "JSON", "YAML", "CONFIG_TYPE"];
+
 export default function ConfigEditor({ enabledClients, ...props }: Props) {
   const [stored, select] = useClientSelection("config");
   // Antigravity's files go with `agy`, the gateway's name for it.
@@ -145,14 +149,32 @@ function EditorContent({
       text: string;
       tree: ConfigTreeNode;
     } | null>(null),
-    [error, setError] = useState<AppError | null>(null),
+    // What is wrong with the file or the draft (unreadable, syntax, type)
+    // stays until the text changes or reads cleanly; a failed action goes
+    // after a while.
+    [problem, setProblem] = useState<AppError | null>(null),
+    [failure, setFailure] = useTransientError<AppError | null>(null),
     [busy, setBusy] = useState(false),
     [conflict, setConflict] = useState(false),
     [visual, setVisual] = useState(true),
     [revealed, setRevealed] = useState(false),
     [diff, setDiff] = useState(false);
+  const error = failure ?? problem;
+  const fail = useCallback(
+    (e: unknown) => {
+      const found = errorOf(e);
+      if (found.line != null || draftCodes.includes(found.code))
+        setProblem(found);
+      else setFailure(found);
+    },
+    [setFailure],
+  );
+  const clearErrors = useCallback(() => {
+    setProblem(null);
+    setFailure(null);
+  }, [setFailure]);
   const handleEditorLoadError = useCallback(
-    (e: unknown) => setError(errorOf(e)),
+    (e: unknown) => setProblem(errorOf(e)),
     [],
   );
   const Surface = useCodeMirrorSurface(!visual, handleEditorLoadError);
@@ -210,13 +232,15 @@ function EditorContent({
       setDoc(d);
       setText(d.text);
       setInitialTree(loadedTree);
-      setError(unreadable?.message ? unreadable : null);
+      setFailure(null);
+      setProblem(unreadable?.message ? unreadable : null);
       setConflict(false);
       if (unreadable) setVisual(false);
     } catch (e) {
-      if (seq === loadSeq.current) setError(errorOf(e));
+      // Without a document there is nothing else to show, so this stays.
+      if (seq === loadSeq.current) setProblem(errorOf(e));
     }
-  }, [read, jsonDualMode]);
+  }, [read, jsonDualMode, setFailure]);
   useEffect(() => {
     void load();
     return () => {
@@ -259,7 +283,7 @@ function EditorContent({
   useEffect(() => {
     // The CLI file has no notices; Antigravity's are about the app's config.json.
     if (cli) return;
-    const events = subscriptions((e) => setError(errorOf(e)));
+    const events = subscriptions((e) => setFailure(errorOf(e)));
     events.watch("config-state", (s) => {
       if (s.clientId !== clientId) return;
       setDoc((d) => (d ? { ...d, guarded: s.guarded } : d));
@@ -268,7 +292,7 @@ function EditorContent({
     return () => {
       events.dispose();
     };
-  }, [clientId, cli]);
+  }, [clientId, cli, setFailure]);
   useEffect(() => {
     if (clientId === "codex") observeRef.current(revision);
   }, [revision, clientId]);
@@ -291,7 +315,7 @@ function EditorContent({
     checkSeq.current++;
     const submitted = textRef.current;
     setBusy(true);
-    setError(null);
+    clearErrors();
     try {
       const d = await (cli
         ? command("save_antigravity_cli_config", {
@@ -339,7 +363,7 @@ function EditorContent({
           : "配置已保存",
       );
     } catch (e) {
-      setError(errorOf(e));
+      fail(e);
     } finally {
       saving.current = false;
       setBusy(false);
@@ -347,7 +371,7 @@ function EditorContent({
       heard.current = null;
       if (next !== null) observe(next);
     }
-  }, [clientId, cli, onMessage, observe]);
+  }, [clientId, cli, onMessage, observe, clearErrors, fail]);
   saveRef.current = () => {
     void save();
   };
@@ -395,9 +419,10 @@ function EditorContent({
           });
           setInitialTree({ text, tree });
         }
-        setError(null);
+        clearErrors();
       } catch (e) {
-        setError(errorOf(e));
+        // The form cannot take a draft that does not parse.
+        setProblem(errorOf(e));
         return;
       }
     }
@@ -407,7 +432,7 @@ function EditorContent({
     setText(
       doc?.text.includes("\r\n") ? value.replace(/\r?\n/g, "\r\n") : value,
     );
-    setError(null);
+    clearErrors();
   };
   let delta: ReturnType<typeof changes> = [];
   if (diff && doc)
@@ -511,7 +536,8 @@ function EditorContent({
                   changes(doc!.text, text);
                   setDiff(true);
                 } catch (e) {
-                  setError(errorOf(e));
+                  // Only a draft that does not parse fails here.
+                  setProblem(errorOf(e));
                 }
               }}
             >
@@ -528,7 +554,7 @@ function EditorContent({
                   try {
                     update(JSON.stringify(get(text, []), null, 2) + "\n");
                   } catch (e) {
-                    setError(errorOf(e));
+                    setProblem(errorOf(e));
                   }
                 }}
               >
@@ -564,7 +590,7 @@ function EditorContent({
                     : command("read_previous_config", { clientId })
               )
                 .then(update)
-                .catch((e) => setError(errorOf(e)));
+                .catch((e) => setFailure(errorOf(e)));
             }}
           >
             <History size={16} />

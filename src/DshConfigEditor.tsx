@@ -11,6 +11,7 @@ import ConfigTreeSettings, {
 } from "./ConfigTreeSettings";
 import type { ConfigTreeNode } from "./config-tree";
 import { errorOf, type ConfigClientId } from "./types";
+import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
 import Modal from "./Modal";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
@@ -22,6 +23,9 @@ const names: Record<DshFileKey, string> = {
   environment: ".env · 只读",
   credentials: ".credentials.yaml · 只读",
 };
+
+/** Codes of errors that describe the draft itself rather than an action. */
+const draftCodes = ["TOML", "JSON", "YAML", "CONFIG_TYPE"];
 
 export default function DshConfigEditor({
   select,
@@ -55,12 +59,30 @@ export default function DshConfigEditor({
     text: string;
     tree: ConfigTreeNode;
   } | null>(null);
-  const [error, setError] = useState("");
+  // What is wrong with the file or the draft (unreadable, YAML syntax) stays
+  // until the text changes or reads cleanly; a failed action goes after a while.
+  const [problem, setProblem] = useState("");
+  const [failure, setFailure] = useTransientError();
+  const error = failure || problem;
+  const clearErrors = useCallback(() => {
+    setProblem("");
+    setFailure("");
+  }, [setFailure]);
+  const fail = (e: unknown) => {
+    const found = errorOf(e);
+    if (found.line != null || draftCodes.includes(found.code))
+      setProblem(found.message);
+    else setFailure(found.message);
+  };
+  const edit = (next: string) => {
+    setText(next);
+    setProblem("");
+  };
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [previous, setPrevious] = useState<string | null>(null);
   const handleEditorLoadError = useCallback(
-    (e: unknown) => setError(errorOf(e).message),
+    (e: unknown) => setProblem(errorOf(e).message),
     [],
   );
   const treeControlRef = useRef<ConfigTreeControl | null>(null);
@@ -86,9 +108,9 @@ export default function DshConfigEditor({
       try {
         const tree = await command("read_config_tree", { format: "yaml", text });
         setInitialTree({ text, tree });
-        setError("");
+        clearErrors();
       } catch (e) {
-        setError(errorOf(e).message);
+        setProblem(errorOf(e).message);
         return;
       }
     setVisual(next);
@@ -100,7 +122,7 @@ export default function DshConfigEditor({
     if (normalized?.profile === profile && normalized.key === key) return;
     let gone = false;
     setLoading(true);
-    setError("");
+    clearErrors();
     void command("read_dsh_file", { profile: profile || null, key })
       .then(async (value) => {
         const isYaml =
@@ -133,7 +155,7 @@ export default function DshConfigEditor({
           setInitialTree(loadedTree);
           if (unreadable) {
             setVisual(false);
-            setError(unreadable);
+            setProblem(unreadable);
           }
           setProfile(value.profile ?? "");
           setKey(value.key);
@@ -142,7 +164,8 @@ export default function DshConfigEditor({
       })
       .catch((e) => {
         if (!gone) {
-          setError(errorOf(e).message);
+          // Without a document there is nothing else to show, so this stays.
+          setProblem(errorOf(e).message);
           setDoc(null);
         }
       })
@@ -196,7 +219,7 @@ export default function DshConfigEditor({
       treeControlRef.current?.discard();
     }
     setBusy(true);
-    setError("");
+    clearErrors();
     try {
       const args = {
         profile: profile || null,
@@ -213,7 +236,7 @@ export default function DshConfigEditor({
       setPrevious(null);
       onMessage(restore ? "DSH 配置已恢复" : "DSH 配置已保存");
     } catch (e) {
-      setError(errorOf(e).message);
+      fail(e);
     } finally {
       setBusy(false);
     }
@@ -222,7 +245,7 @@ export default function DshConfigEditor({
     if (dirty && !(await confirmAction("重新读取会丢弃未保存草稿。"))) return;
     treeControlRef.current?.discard();
     setBusy(true);
-    setError("");
+    clearErrors();
     try {
       const next = await command("read_dsh_file", {
         profile: profile || null,
@@ -233,7 +256,7 @@ export default function DshConfigEditor({
       setChoices(next);
       setText(next.text);
     } catch (e) {
-      setError(errorOf(e).message);
+      setFailure(errorOf(e).message);
     } finally {
       setBusy(false);
     }
@@ -332,7 +355,7 @@ export default function DshConfigEditor({
                 key,
               })
                 .then(setPrevious)
-                .catch((e) => setError(errorOf(e).message))
+                .catch((e) => setFailure(errorOf(e).message))
                 .finally(() => setBusy(false));
             }}
           >
@@ -369,7 +392,7 @@ export default function DshConfigEditor({
             format="yaml"
             text={text}
             initialTree={initialTree}
-            onChange={setText}
+            onChange={edit}
             fields={key === "settings" ? {} : dshFields}
             controlRef={treeControlRef}
             onPendingChange={setTreePending}
@@ -381,7 +404,7 @@ export default function DshConfigEditor({
             value={text}
             theme={theme}
             editable={!busy && !loading && !!doc && !doc.readOnly}
-            onChange={setText}
+            onChange={edit}
           />
         ) : (
           <div className="empty">正在加载编辑器…</div>

@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 import {
   countable,
   fields,
@@ -1128,7 +1129,7 @@ export default function ClaudeSettings({
   guarded: boolean;
 }) {
   const [group, setGroup] = useState<(typeof groups)[number]>("模型"),
-    [error, setError] = useState(""),
+    [error, setError] = useTransientError(),
     [models, setModels] = useState<string[]>([]),
     [loading, setLoading] = useState(false);
   let value: Json;

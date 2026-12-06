@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTransientError } from "./transient-error";
 import { get, type Field, type Json, type Path } from "./claude-settings";
 import { JsonRoot, Settings, jsonEditing } from "./ClaudeSettings";
 import { describeFromFields } from "./config-descriptions";
@@ -180,7 +181,7 @@ export default function AntigravitySettings({
 }) {
   const [group, setGroup] =
       useState<(typeof antigravityGroups)[number]>("外观与交互"),
-    [error, setError] = useState("");
+    [error, setError] = useTransientError();
   let value: Json;
   try {
     value = get(text, [])!;

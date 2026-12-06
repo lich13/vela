@@ -4,6 +4,7 @@ import { useGatewayFreeze } from "./QuickFreeze";
 import { clientName } from "./ClientSelection";
 import type { ClientFreeze } from "./bridge-contracts";
 import { errorOf, type ClientId } from "./types";
+import { useTransientError } from "./transient-error";
 import { localSecond } from "./usage-format";
 import "./styles/freeze.css";
 
@@ -25,7 +26,7 @@ function Platform({
 }) {
   const [editing, setEditing] = useState(false);
   const [time, setTime] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
   const draining = state.frozen && state.draining > 0;
   const ready = state.frozen && !draining;
   const label = !state.frozen ? "未冻结" : draining ? "等待收尾" : "已冻结";

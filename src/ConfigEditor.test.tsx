@@ -908,3 +908,34 @@ it("the Antigravity CLI page ignores the app config's notices", async () => {
   ).toHaveLength(1);
   expect(form).toHaveValue('{"notifications":false}');
 });
+it("lets a failed save go after eight seconds and keeps a syntax error until the draft changes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mount();
+    await screen.findByLabelText("默认模型");
+    await u.click(screen.getByRole("button", { name: "JSON" }));
+    const source = await screen.findByLabelText("JSON 编辑器");
+    fireEvent.change(source, { target: { value: '{"model":"draft"}' } });
+    doc.revision = "elsewhere";
+    await u.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "配置已变化，草稿已保留",
+    );
+    act(() => vi.advanceTimersByTime(7000));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(source).toHaveValue('{"model":"draft"}');
+
+    fireEvent.change(source, { target: { value: '{"env":' } });
+    await u.click(screen.getByRole("button", { name: "可视化" }));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    fireEvent.change(source, { target: { value: '{"env":{}}' } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
