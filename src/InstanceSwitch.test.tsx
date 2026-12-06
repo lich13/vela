@@ -1,4 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mock } from "./test-bridge";
@@ -525,6 +531,49 @@ it("shows connecting while the server answers and the reason when it does not", 
   );
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
   expect(currentInstance()).toBe("local");
+});
+
+it("lets a failed switch go after eight seconds", async () => {
+  serve({ machines: [tokyo] });
+  failure.select_instance = { code: "SSH", message: "无法连接 tokyo：超时" };
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<InstanceSwitch confirm={confirm} />);
+    await openMenu(user);
+    await user.click(screen.getByRole("button", { name: "东京" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "无法连接 tokyo：超时",
+    );
+    act(() => vi.advanceTimersByTime(7000));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps an offline server's error until it is connected again", () => {
+  serve({
+    active: "m1",
+    machines: [tokyo],
+    connection: connection("offline", "与 tokyo 的连接已断开"),
+  });
+  vi.useFakeTimers();
+  try {
+    render(<QuickInstances />);
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "离线：与 tokyo 的连接已断开",
+    );
+    act(() =>
+      setInstanceState({ ...server, connection: connection("connected") }),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("retries an offline server", async () => {
