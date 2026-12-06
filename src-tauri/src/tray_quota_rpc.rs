@@ -113,38 +113,53 @@ fn codex_track(periods: Vec<Remaining>) -> TrayQuotaTrack {
     }
 }
 
-fn claude_periods(windows: &[claude_quota::Window]) -> Vec<TrayQuotaPeriod> {
-    [
-        ("five_hour", "5H", 5 * 3_600_000_i64),
-        ("seven_day", "7D", 7 * 86_400_000_i64),
+/// The two periods of the whole account, then each model's own week under
+/// the model's name, in the order the windows came in. The tray of this
+/// machine lists the same periods as one that asks another.
+pub(crate) fn claude_periods(windows: &[claude_quota::Window]) -> Vec<TrayQuotaPeriod> {
+    const WEEK_MS: i64 = 7 * 86_400_000;
+    let whole = [
+        ("five_hour", "5H", 5 * 3_600_000),
+        ("seven_day", "7D", WEEK_MS),
     ]
     .into_iter()
-    .filter_map(|(id, label, duration_ms)| {
+    .filter_map(|(id, label, length_ms)| {
         let window = windows.iter().find(|window| window.id == id)?;
-        let remaining = if window.used_decimal <= Decimal::ZERO {
-            Decimal::ONE_HUNDRED
-        } else if window.used_decimal >= Decimal::ONE_HUNDRED {
-            Decimal::ZERO
-        } else {
-            Decimal::ONE_HUNDRED
-                .checked_sub(window.used_decimal)?
-                .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
-                .normalize()
-        };
-        let bounds = window
-            .resets_at
-            .filter(|end| *end > 0)
-            .map(|end| TrayQuotaBounds::Range {
-                start: end.saturating_sub(duration_ms),
-                end,
-            });
-        Some(TrayQuotaPeriod {
-            label: label.to_owned(),
-            remaining: Some(remaining),
-            bounds,
-        })
+        claude_period(window, label, length_ms)
+    });
+    let models = windows
+        .iter()
+        .filter_map(|window| claude_period(window, window.weekly_model.as_deref()?, WEEK_MS));
+    whole.chain(models).collect()
+}
+
+fn claude_period(
+    window: &claude_quota::Window,
+    label: &str,
+    length_ms: i64,
+) -> Option<TrayQuotaPeriod> {
+    let remaining = if window.used_decimal <= Decimal::ZERO {
+        Decimal::ONE_HUNDRED
+    } else if window.used_decimal >= Decimal::ONE_HUNDRED {
+        Decimal::ZERO
+    } else {
+        Decimal::ONE_HUNDRED
+            .checked_sub(window.used_decimal)?
+            .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
+            .normalize()
+    };
+    let bounds = window
+        .resets_at
+        .filter(|end| *end > 0)
+        .map(|end| TrayQuotaBounds::Range {
+            start: end.saturating_sub(length_ms),
+            end,
+        });
+    Some(TrayQuotaPeriod {
+        label: label.to_owned(),
+        remaining: Some(remaining),
+        bounds,
     })
-    .collect()
 }
 
 fn antigravity_tracks(periods: &Periods) -> Vec<TrayQuotaTrack> {

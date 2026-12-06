@@ -1344,34 +1344,10 @@ pub(crate) struct Tray {
 }
 
 fn claude_periods(windows: &[claude_quota::Window]) -> Vec<PeriodItem> {
-    [
-        ("five_hour", "5H", 5 * 3_600_000_i64),
-        ("seven_day", "7D", 7 * 86_400_000_i64),
-    ]
-    .into_iter()
-    .filter_map(|(id, label, duration_ms)| {
-        let window = windows.iter().find(|window| window.id == id)?;
-        let remaining = if window.used_decimal <= Decimal::ZERO {
-            Decimal::ONE_HUNDRED
-        } else if window.used_decimal >= Decimal::ONE_HUNDRED {
-            Decimal::ZERO
-        } else {
-            Decimal::ONE_HUNDRED
-                .checked_sub(window.used_decimal)?
-                .clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
-                .normalize()
-        };
-        let bounds = window
-            .resets_at
-            .filter(|end| *end > 0)
-            .map(|end| Bounds::Range(end.saturating_sub(duration_ms), end));
-        Some(PeriodItem {
-            label: label.to_owned(),
-            bounds,
-            remaining: Some(remaining),
-        })
-    })
-    .collect()
+    crate::tray_quota_rpc::claude_periods(windows)
+        .into_iter()
+        .map(convert_remote_period)
+        .collect()
 }
 
 impl Tray {

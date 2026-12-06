@@ -802,6 +802,7 @@ fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_r
             used_percent: 0.0,
             used_decimal: Decimal::from_str_exact("0.0000000000000001").unwrap(),
             resets_at: Some(5 * 3_600_000),
+            weekly_model: None,
         },
         claude_quota::Window {
             id: "seven_day".into(),
@@ -809,6 +810,7 @@ fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_r
             used_percent: 100.0,
             used_decimal: Decimal::from_str_exact("99.9999999999999999").unwrap(),
             resets_at: Some(7 * 86_400_000),
+            weekly_model: None,
         },
     ]);
     let claude_gauges = build_gauges(
@@ -822,6 +824,72 @@ fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_r
     assert_eq!(claude_gauges[0].left.as_ref().unwrap().filled, DRAWN - 1);
     assert_eq!(claude_gauges[1].left.as_ref().unwrap().percent, "0.01%");
     assert_eq!(claude_gauges[1].left.as_ref().unwrap().filled, 1);
+}
+
+#[test]
+fn claude_lists_each_models_week_under_the_two_periods_of_the_account() {
+    const WEEK_MS: i64 = 7 * 86_400_000;
+    let window =
+        |id: &str, used: &str, resets_at: Option<i64>, model: Option<&str>| claude_quota::Window {
+            id: id.into(),
+            label: String::new(),
+            used_percent: 0.0,
+            used_decimal: Decimal::from_str_exact(used).unwrap(),
+            resets_at,
+            weekly_model: model.map(str::to_owned),
+        };
+    // A surface's week and a session are windows of the page, not rows here.
+    let listed = claude_periods(&[
+        window("five_hour", "20", None, None),
+        window("seven_day", "1.2", None, None),
+        window("seven_day_oauth_apps", "9", None, None),
+        window(
+            "weekly_scoped:fable",
+            "2.2",
+            Some(2 * WEEK_MS),
+            Some("Fable"),
+        ),
+        window("session_scoped:cowork", "4", None, None),
+        window("weekly_scoped:chrome", "5", None, None),
+    ]);
+    let labels: Vec<_> = listed.iter().map(|period| period.label.as_str()).collect();
+    assert_eq!(labels, ["5H", "7D", "Fable"]);
+    assert_eq!(listed[2].remaining, Decimal::from_str_exact("97.8").ok());
+    assert_eq!(listed[2].bounds, Some(Bounds::Range(WEEK_MS, 2 * WEEK_MS)));
+
+    let two = claude_periods(&[
+        window("five_hour", "20", None, None),
+        window("seven_day", "1.2", None, None),
+    ]);
+    assert_eq!(two.len(), 2);
+
+    // The longer name moves what follows it to the right in every row alike.
+    let rows = entries_at(
+        &[account(
+            "",
+            titled("Claude Code"),
+            vec![Track {
+                name: None,
+                periods: listed,
+            }],
+            None,
+        )],
+        2 * WEEK_MS,
+    );
+    let rows = texts(&rows);
+    assert_eq!(
+        rows[..3],
+        [
+            ("Claude Code", false),
+            (
+                "    5H\u{2007}\u{2007}\u{2007}  \u{2007}\u{2007}80% ▰▰▰▰▰▰▱▱",
+                true
+            ),
+            ("    7D\u{2007}\u{2007}\u{2007}  98.8% ▰▰▰▰▰▰▰▱", true),
+        ]
+    );
+    assert!(rows[3].0.starts_with("    Fable  97.8% ▰▰▰▰▰▰▰▱  "));
+    assert_eq!(rows.len(), 4);
 }
 
 #[test]

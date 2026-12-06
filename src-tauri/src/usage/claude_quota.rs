@@ -15,6 +15,10 @@ pub struct Window {
     #[serde(skip_serializing)]
     pub used_decimal: rust_decimal::Decimal,
     pub resets_at: Option<i64>,
+    /// The model whose weekly limit this is, for the tray, which lists those
+    /// under the two periods of the whole account.
+    #[serde(skip_serializing)]
+    pub weekly_model: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -223,12 +227,12 @@ fn used(value: &Value) -> Option<(rust_decimal::Decimal, f64)> {
 }
 fn parse(value: &Value) -> Result<Vec<Window>> {
     let mut windows = Vec::new();
-    for (id, label) in [
-        ("five_hour", "当前 5h"),
-        ("seven_day", "当前 7d"),
-        ("seven_day_opus", "Opus · 当前 7d"),
-        ("seven_day_sonnet", "Sonnet · 当前 7d"),
-        ("seven_day_oauth_apps", "OAuth 应用 · 当前 7d"),
+    for (id, label, weekly_model) in [
+        ("five_hour", "当前 5h", None),
+        ("seven_day", "当前 7d", None),
+        ("seven_day_opus", "Opus · 当前 7d", Some("Opus")),
+        ("seven_day_sonnet", "Sonnet · 当前 7d", Some("Sonnet")),
+        ("seven_day_oauth_apps", "OAuth 应用 · 当前 7d", None),
     ] {
         let period = &value[id];
         // `utilization` is the precise figure rounded up to a whole percent.
@@ -243,19 +247,21 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
             used_percent,
             used_decimal,
             resets_at: reset(&period["resets_at"]),
+            weekly_model: weekly_model.map(str::to_owned),
         });
     }
     // A limit scoped to a model or a surface is a window of its own; the
     // unscoped ones repeat the periods above.
     for limit in value["limits"].as_array().into_iter().flatten() {
         let scope = &limit["scope"];
-        let Some(name) = [
-            &scope["model"]["display_name"],
-            &scope["surface"]["display_name"],
-            &scope["surface"],
-        ]
-        .into_iter()
-        .find_map(|name| name.as_str().filter(|s| !s.is_empty())) else {
+        fn named(name: &Value) -> Option<&str> {
+            name.as_str().filter(|s| !s.is_empty())
+        }
+        let model = named(&scope["model"]["display_name"]);
+        let Some(name) = model
+            .or_else(|| named(&scope["surface"]["display_name"]))
+            .or_else(|| named(&scope["surface"]))
+        else {
             continue;
         };
         let lower = name.to_lowercase();
@@ -269,6 +275,7 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
         else {
             continue;
         };
+        let weekly = limit["group"].as_str() == Some("weekly");
         let label = match limit["group"].as_str() {
             Some("weekly") => format!("{name} · 当前 7d"),
             Some(group) if !group.is_empty() => format!("{name} · {group}"),
@@ -280,6 +287,7 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
             used_percent,
             used_decimal,
             resets_at: reset(&limit["resets_at"]),
+            weekly_model: model.filter(|_| weekly).map(str::to_owned),
         });
     }
     if windows.is_empty() {
@@ -487,6 +495,8 @@ mod tests {
         assert_eq!(fable.used_percent, 2.2);
         assert_eq!(fable.used_decimal.to_string(), "2.2");
         assert_eq!(fable.resets_at, Some(1_797_141_600_250));
+        assert_eq!(week.weekly_model, None);
+        assert_eq!(fable.weekly_model.as_deref(), Some("Fable"));
     }
     #[test]
     fn limit_already_reported_as_a_named_period_appears_once() {
@@ -505,6 +515,8 @@ mod tests {
         assert_eq!(ids, ["seven_day", "seven_day_opus", "weekly_scoped:fable"]);
         assert_eq!(windows[1].used_percent, 19.5);
         assert_eq!(windows[2].used_percent, 4.0);
+        let models: Vec<_> = windows.iter().map(|w| w.weekly_model.as_deref()).collect();
+        assert_eq!(models, [None, Some("Opus"), Some("Fable")]);
     }
     #[test]
     fn rounded_figures_stand_in_and_unusable_limits_are_skipped() {
@@ -535,6 +547,9 @@ mod tests {
                 ("weekly_scoped:chrome", "Chrome · 当前 7d", 5.0),
             ]
         );
+        // Only a model's week is one: not a surface's, nor a session.
+        let models: Vec<_> = windows.iter().map(|w| w.weekly_model.as_deref()).collect();
+        assert_eq!(models, [None, Some("Fable"), None, None]);
         for limits in [
             json!(null),
             json!({"kind": "weekly_scoped"}),
