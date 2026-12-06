@@ -25,11 +25,14 @@ const names: Record<DshFileKey, string> = {
 
 export default function DshConfigEditor({
   select,
+  visibleClients = configClients,
   theme,
   onDirty,
   onMessage,
 }: {
   select: (id: ConfigClientId) => void;
+  /** The switcher's platforms; every one where it is not said. */
+  visibleClients?: readonly ConfigClientId[];
   theme: "light" | "dark";
   onDirty: (dirty: boolean) => void;
   onMessage: (message: string) => void;
@@ -247,7 +250,7 @@ export default function DshConfigEditor({
     >
       <div className="config-heading">
         <ClientSelection
-          visibleClients={configClients}
+          visibleClients={visibleClients}
           client="dsh"
           select={select}
           disabled={busy || loading}

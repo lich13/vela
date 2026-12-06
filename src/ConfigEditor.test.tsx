@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, it, expect, vi } from "vitest";
-import type { ConfigDocument } from "./types";
+import type { ClientId, ConfigDocument } from "./types";
 import { mock as mocks } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./CodeMirrorSurface", () => ({
@@ -705,4 +705,64 @@ it("Codex 与 Grok TOML 视图在表单和全部设置中展示中文释义", as
   expect(
     screen.getByText("启用两阶段上下文压缩以提高摘要质量"),
   ).toBeInTheDocument();
+});
+
+it("shows the platforms the instance has on, Antigravity by agy, and the first of them where the stored one is off", async () => {
+  const u = userEvent.setup();
+  mocks.command.mockImplementation(async (name) => {
+    if (name === "read_antigravity_config")
+      return {
+        ...doc,
+        clientId: "antigravity",
+        path: "/fixture/config.json",
+        text: "{}\n",
+      };
+    if (name === "read_dsh_file")
+      return {
+        profiles: ["desktop"],
+        profile: "desktop",
+        key: "profilePatch",
+        files: ["profilePatch"],
+        text: "[]\n",
+        revision: "d1",
+        readOnly: false,
+        canRestore: false,
+      };
+  });
+  const editor = (enabledClients: ClientId[]) => (
+    <ConfigEditor
+      revision="codex-only"
+      home="/codex"
+      claudeHome="/claude"
+      grokHome="/grok"
+      theme="dark"
+      onDirty={vi.fn()}
+      onMessage={vi.fn()}
+      enabledClients={enabledClients}
+    />
+  );
+  // Claude is the stored choice, and this instance has it off.
+  const view = render(editor(["agy", "dsh"]));
+  expect(await screen.findByLabelText("Antigravity 配置分组")).toBeVisible();
+  expect(switcher()).toEqual(["Antigravity", "DSH"]);
+  expect(screen.getByRole("button", { name: "Antigravity" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(localStorage.getItem("vela.config.client")).toBe("claude");
+  expect(mocks.command.mock.calls.some(([name]) => name === "read_config")).toBe(
+    false,
+  );
+  // The DSH view offers the same platforms.
+  await u.click(screen.getByRole("button", { name: "DSH" }));
+  expect(await screen.findByLabelText("DSH 配置 profile")).toBeVisible();
+  expect(switcher()).toEqual(["Antigravity", "DSH"]);
+
+  view.rerender(editor([]));
+  expect(
+    screen.getByText("当前实例未启用任何平台，请在设置的“启用平台”中勾选"),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("navigation", { name: "客户端" }),
+  ).not.toBeInTheDocument();
 });

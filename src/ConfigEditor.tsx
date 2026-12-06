@@ -14,6 +14,7 @@ import {
   errorOf,
   type ConfigDocument,
   type AppError,
+  type ClientId,
   type ConfigClientId,
 } from "./types";
 import ClientSelection, {
@@ -49,11 +50,21 @@ type Props = {
   theme: "light" | "dark";
   onDirty: (value: boolean) => void;
   onMessage: (s: string) => void;
+  /** The platforms the instance shown has on; every one where it is not said. */
+  enabledClients?: readonly ClientId[];
 };
 /** Antigravity keeps two files: the app's and the `agy` CLI's. */
 type AntigravityFile = "app" | "cli";
-export default function ConfigEditor(props: Props) {
-  const [clientId, select] = useClientSelection("config");
+export default function ConfigEditor({ enabledClients, ...props }: Props) {
+  const [stored, select] = useClientSelection("config");
+  // Antigravity's files go with `agy`, the gateway's name for it.
+  const visibleClients = enabledClients
+    ? configClients.filter((id) =>
+        enabledClients.includes(id === "antigravity" ? "agy" : id),
+      )
+    : configClients;
+  // A choice the instance has off gives way to the first it has on, and is kept.
+  const clientId = visibleClients.includes(stored) ? stored : visibleClients[0];
   const [file, setFile] = useState<AntigravityFile>("app");
   const dirty = useRef(false);
   const changed = useCallback(
@@ -63,18 +74,29 @@ export default function ConfigEditor(props: Props) {
     },
     [props.onDirty],
   );
+  // The one shown may not be the one stored: choosing it changes nothing.
+  const choose = (id: ConfigClientId) => {
+    if (id !== clientId) void select(id, dirty.current);
+  };
   const home =
     clientId === "claude"
       ? props.claudeHome
       : clientId === "grok"
         ? props.grokHome
         : props.home;
+  if (!clientId)
+    return (
+      <div className="empty">
+        当前实例未启用任何平台，请在设置的“启用平台”中勾选
+      </div>
+    );
   if (clientId === "dsh")
     return (
       <Suspense fallback={null}>
         <DshConfigEditor
           theme={props.theme}
-          select={(id) => select(id, dirty.current)}
+          visibleClients={visibleClients}
+          select={choose}
           onDirty={changed}
           onMessage={props.onMessage}
         />
@@ -86,9 +108,10 @@ export default function ConfigEditor(props: Props) {
       {...props}
       home={home}
       clientId={clientId}
+      visibleClients={visibleClients}
       file={file}
       setFile={setFile}
-      select={(id) => select(id, dirty.current)}
+      select={choose}
       onDirty={changed}
     />
   );
@@ -97,6 +120,7 @@ function EditorContent({
   revision,
   home,
   clientId,
+  visibleClients,
   select,
   file,
   setFile,
@@ -105,6 +129,7 @@ function EditorContent({
   onMessage,
 }: Props & {
   clientId: ConfigClientId;
+  visibleClients: readonly ConfigClientId[];
   select: (id: ConfigClientId) => void;
   file: AntigravityFile;
   setFile: (file: AntigravityFile) => void;
@@ -374,7 +399,7 @@ function EditorContent({
     <section className="config-page">
       <div className="config-heading">
         <ClientSelection
-          visibleClients={configClients}
+          visibleClients={visibleClients}
           client={clientId}
           select={select}
           disabled={busy}
