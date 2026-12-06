@@ -750,9 +750,9 @@ it("shows the platforms the instance has on, Antigravity by agy, and the first o
     "true",
   );
   expect(localStorage.getItem("vela.config.client")).toBe("claude");
-  expect(mocks.command.mock.calls.some(([name]) => name === "read_config")).toBe(
-    false,
-  );
+  expect(
+    mocks.command.mock.calls.some(([name]) => name === "read_config"),
+  ).toBe(false);
   // The DSH view offers the same platforms.
   await u.click(screen.getByRole("button", { name: "DSH" }));
   expect(await screen.findByLabelText("DSH 配置 profile")).toBeVisible();

@@ -603,7 +603,9 @@ it("hides by the shown instance's own list, and by the earlier shared one where 
   try {
     render(<QuickPanel />);
     // This machine has no list of its own.
-    await waitFor(() => expect(tabs()).toEqual(["claude", "agy", "grok", "dsh"]));
+    await waitFor(() =>
+      expect(tabs()).toEqual(["claude", "agy", "grok", "dsh"]),
+    );
     act(() => setInstanceState(shown("m1")));
     await waitFor(() => expect(tabs()).toEqual(["codex", "agy", "dsh"]));
     // An empty list of its own shows every platform, whatever the shared one says.
