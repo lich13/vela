@@ -2,6 +2,21 @@
 
 最新版本置顶。每个版本只记录功能变化、修复、兼容性和必要的已知限制；下载文件请以对应 GitHub Release 为准。
 
+## v0.55.0 · 2026-12-06
+
+- 修复配置页原文编辑器（JSON／TOML／YAML）版面错乱：自 v0.51.0 起 `index.html` 的内联层顺序声明使 Tauri 给 `style-src` 加上 nonce，CodeMirror 运行时注入的样式被 CSP 拦截，行号与正文挤在一起、主题失效；层顺序改由入口样式表声明，页面不再含内联 `<style>`。
+- 移除 Claude“官方｜API”配置切换与应用内官方登录：网关页与配置页不再显示切换开关，后端的切换事务与登录命令一并移除，Vela 不再整份替换 `settings.json`；官方登录改在终端用 Claude Code 自己的登录完成，官方额度显示不受影响。见 [docs/clients.md](docs/clients.md)。
+- 修复 Claude 网关页报“网关存储无法读取，请保留原文件”且无法删除供应商：
+  - `gateway.json` 的 `settings` 缺少字段时按默认值载入；语法或类型错误仍报错并保留原文件。
+  - Claude Code 未安装或没有连接地址、且网关未运行时显示为官方连接，不再报“未找到可识别的连接地址”；网关运行期间地址被拿掉仍按异常提示。
+- Claude 官方额度的套餐与按模型周额度：
+  - 套餐名改取 Claude Code 为当前登录账号记录的显示名（如 Ultra）；没有记录或记录属于另一账号时，按额度档位（Max 20x／Max 5x）或订阅类型推定。
+  - 新增官方按模型单列的周额度（如“Fable · 当前 7d”），已用比例优先取官方给出的精确值。见 [docs/usage.md](docs/usage.md)。
+- 兼容性：数据存储格式无变化。RPC 移除 `get_claude_profile`、`switch_claude_profile`、`recover_claude_profile`；早于 v0.55.0 的桌面端连接新版 `vela-server` 或远端 Mac 时，Claude 网关页与配置页原切换开关处提示操作不支持，其余功能正常。升级前停在“官方”模式的用户请先用旧版切回 API；已升级者的原 API 设置仍在 `~/.vela/claude/official-profile.json`（`api_settings`、`api_legacy`、`primary_key`、`api_approvals`），新版不读、不删，取回所需内容并确认不再需要后可自行删除。
+- 已知限制：
+  - 托盘右键额度仍只列 5H／7D，不含按模型周额度。
+  - 配置页编辑器版面、Claude 网关页与官方额度显示待真机验收。
+
 ## v0.54.0 · 2026-12-03
 
 - LM Detector 上游同步至 `59ce13d`（离线 Rust SDK `lmfpd` `0.2.1`）：
