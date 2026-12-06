@@ -8,8 +8,10 @@ import {
 import { gatewayPreview } from "./gateway-preview";
 import { instanceCommands, instancePreview } from "./instance-preview";
 import { providerTestingPreview } from "./provider-testing-preview";
+import type { QuickPreferences } from "./bridge-contracts";
 import {
   GATEWAY_CLIENTS,
+  type ClientId,
   type ViewState,
   type ConfigDocument,
   type LoginState,
@@ -215,7 +217,7 @@ let login: LoginState = {
 let startup = {
   launchOnBoot: false,
 };
-let quick = {
+let quick: QuickPreferences = {
   pinned: false,
   visible: true,
   hiddenClients:
@@ -313,7 +315,16 @@ export async function run(
   if (instanceCommands.includes(name)) return instancePreview(name, args, emit);
   if (name === "get_quick") return { ...quick };
   if (name === "set_quick") {
-    quick = { ...quick, ...args };
+    // With an instance named, the list is that instance's and no other's.
+    const { instance, hiddenClients, ...rest } = args;
+    const hidden = hiddenClients as ClientId[] | undefined;
+    quick = { ...quick, ...rest };
+    if (hidden && typeof instance === "string")
+      quick.hiddenClientsByInstance = {
+        ...quick.hiddenClientsByInstance,
+        [instance]: hidden,
+      };
+    else if (hidden) quick.hiddenClients = hidden;
     emit("quick-state", { ...quick });
     return { ...quick };
   }

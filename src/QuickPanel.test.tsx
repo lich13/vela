@@ -8,6 +8,8 @@ const mock = vi.hoisted(() => ({
 vi.mock("./bridge", () => ({
   preview: true,
   command: mock.command,
+  // A server's panel reads this machine's own look.
+  local: { command: mock.command },
   subscribe: async (name: string, fn: (v: unknown) => void) => {
     const previous = mock.listeners.get(name);
     const listener = (v: unknown) => {
@@ -24,6 +26,8 @@ vi.mock("./bridge", () => ({
   },
 }));
 import QuickPanel from "./QuickPanel";
+import type { InstanceState } from "./bridge-contracts";
+import { setInstanceState } from "./instance";
 import { demo } from "./preview";
 import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
 import type { GatewayState, ProviderQuota } from "./types";
@@ -559,6 +563,63 @@ it("synchronizes hidden platforms, falls back, and never stops a gateway", async
       ([name]) => name === "stop_gateway" || name === "set_quick",
     ),
   ).toBe(false);
+});
+
+it("hides by the shown instance's own list, and by the earlier shared one where it has none", async () => {
+  const shown = (active: string): InstanceState => ({
+    revision: `r-${active}`,
+    active,
+    machines: [
+      {
+        id: "m1",
+        name: "东京",
+        kind: "linux",
+        sshHost: "tokyo",
+        fallbackHost: null,
+        useSudo: false,
+      },
+    ],
+    connection:
+      active === "local"
+        ? { status: "local", version: null, error: null, unsupported: [] }
+        : { status: "connected", version: null, error: null, unsupported: [] },
+  });
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(
+    (name: string, args: Record<string, unknown> = {}) =>
+      name === "get_quick"
+        ? {
+            pinned: false,
+            visible: true,
+            hiddenClients: ["codex"],
+            hiddenClientsByInstance: { m1: ["claude", "grok"] },
+          }
+        : original(name, args),
+  );
+  const tabs = () =>
+    within(screen.getByRole("navigation", { name: "客户端" }))
+      .getAllByRole("button")
+      .map((tab) => tab.dataset.client);
+  try {
+    render(<QuickPanel />);
+    // This machine has no list of its own.
+    await waitFor(() => expect(tabs()).toEqual(["claude", "agy", "grok", "dsh"]));
+    act(() => setInstanceState(shown("m1")));
+    await waitFor(() => expect(tabs()).toEqual(["codex", "agy", "dsh"]));
+    // An empty list of its own shows every platform, whatever the shared one says.
+    act(() =>
+      mock.listeners.get("quick-state")?.({
+        pinned: false,
+        hiddenClients: ["codex"],
+        hiddenClientsByInstance: { m1: [] },
+      }),
+    );
+    await waitFor(() =>
+      expect(tabs()).toEqual(["codex", "claude", "agy", "grok", "dsh"]),
+    );
+  } finally {
+    act(() => setInstanceState({ ...shown("local"), machines: [] }));
+  }
 });
 
 it("refreshes the shown panel and ignores a resumed read older than a gateway event", async () => {

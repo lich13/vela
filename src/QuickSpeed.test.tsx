@@ -138,6 +138,34 @@ it("leaves out a platform the panel hides, while the total still counts it", asy
   expect(asked()).toBe(reads);
 });
 
+it("goes by the shown instance's own list where it has one", async () => {
+  quick = {
+    pinned: false,
+    visible: true,
+    hiddenClients: ["claude", "agy"],
+    hiddenClientsByInstance: { m1: ["codex"] },
+  };
+  render(<QuickSpeed />);
+  await pass(0);
+  // This machine has none, and keeps to the earlier shared list.
+  expect(platforms()).toEqual(["Codex 速率", "Grok 速率", "DSH 速率"]);
+
+  act(() =>
+    setInstanceState({
+      ...local,
+      active: "m1",
+      connection: { ...local.connection, status: "connected" },
+    }),
+  );
+  await pass(0);
+  expect(platforms()).toEqual([
+    "Claude 速率",
+    "agy 速率",
+    "Grok 速率",
+    "DSH 速率",
+  ]);
+});
+
 it("is not there, and asks nothing, for an instance that cannot say how fast it spends", async () => {
   act(() =>
     setInstanceState({

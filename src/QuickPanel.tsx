@@ -7,8 +7,8 @@ import ClientSelection, {
   useClientSelection,
   clientName,
   quickClientName,
-  clients,
 } from "./ClientSelection";
+import { enabledClients } from "./enabled-clients";
 import { saveGatewayEdit, type EditRevision } from "./gateway-edit";
 import type { ClientId } from "./types";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -77,9 +77,7 @@ function QuickShell({
   const [systemDark, setSystemDark] = useState(
     matchMedia("(prefers-color-scheme: dark)").matches,
   );
-  const visibleClients = clients.filter(
-    (id) => !prefs.hiddenClients?.includes(id),
-  );
+  const visibleClients = enabledClients(prefs, useInstance().state.active);
   const clientVisible = visibleClients.includes(clientId);
   useEffect(() => {
     if (!clientVisible && visibleClients[0]) onClientChange(visibleClients[0]);
