@@ -96,7 +96,6 @@ use tauri::{
 pub(crate) struct Shell {
     imports: Mutex<links::Imports>,
     login: Mutex<login::Session>,
-    claude_login: Mutex<claude_profile::login::Session>,
     startup: startup::Service,
     force_quitting: AtomicBool,
     power: power::Service,
@@ -115,7 +114,6 @@ impl Shell {
         Self {
             imports: Mutex::new(links::Imports::default()),
             login: Mutex::new(Default::default()),
-            claude_login: Mutex::new(Default::default()),
             startup: startup::Service::new(),
             force_quitting: AtomicBool::new(false),
             power: power::Service::new(),
@@ -448,9 +446,6 @@ impl runtime::Sink for Host {
             }
             Event::AntigravityAuth(state) => emit_antigravity_auth_state(app, state),
             Event::Notice(message) => emit_switch_notice(app, *message),
-            Event::ClaudeProfile(view) => {
-                let _ = app.emit(name, view);
-            }
             Event::Journal(change) => emit_main_app_event(app, change),
             Event::ProviderTests => emit_if_main_visible(app, MainSignal::ProviderTests, ()),
             Event::Usage => emit_if_main_visible(app, MainSignal::UsageState, ()),
@@ -478,14 +473,9 @@ impl runtime::Sink for Host {
         };
         let codex = r.shell.login.lock().state.clone();
         let active = login_active(&codex);
-        let claude = matches!(
-            r.shell.claude_login.lock().state.phase.as_str(),
-            "waiting" | "cancelling"
-        );
         runtime::SignIns {
             codex: active,
             codex_account: codex.target_account_id.filter(|_| active),
-            claude,
         }
     }
     fn tick(&self) {
@@ -1689,9 +1679,6 @@ pub fn run() {
             commands::remove_power_helper,
             commands::force_quit_agent_clients,
             commands::get_startup_error,
-            claude_profile::commands::claude_login_status,
-            claude_profile::commands::start_claude_login,
-            claude_profile::commands::cancel_claude_login,
             notifications::notification_permission,
             notifications::test_notification,
             notifications::open_notification_settings,

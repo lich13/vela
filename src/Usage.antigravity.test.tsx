@@ -640,12 +640,6 @@ describe("Usage Antigravity statistics tab", () => {
     const hiddenReads = reads();
     await act(async () =>
       mock.listeners
-        .get("claude-login-state")
-        ?.forEach((listener) => listener({ phase: "complete" })),
-    );
-    expect(reads()).toBe(hiddenReads);
-    await act(async () =>
-      mock.listeners
         .get("app-visibility")
         ?.forEach((listener) => listener(true)),
     );

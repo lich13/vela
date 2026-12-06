@@ -1,7 +1,7 @@
 //! The shared commands that belong to no single service: accounts,
 //! preferences, the clients' configuration files, the gateways and the journal.
 use crate::{
-    claude_profile, configuration,
+    configuration,
     core::{exchange, Preferences, ViewState},
     errors::code,
     events, exchange_template, gateway,
@@ -209,8 +209,6 @@ pub(crate) async fn save_config(
     let home = r.home(client_id)?;
     if client_id == ClientId::Codex {
         official::guard_save(&r.data, &home, &text)?;
-    } else if client_id == ClientId::Claude {
-        claude_profile::guard_save(&r.data, &home, &r.user_home, &text)?;
     }
     let doc = r
         .gateway(client_id)
@@ -235,14 +233,7 @@ pub(crate) async fn set_preferences(
     mut preferences: Preferences,
 ) -> Result<ViewState> {
     let _official_guard = r.official_tx.lock().await;
-    let sign_ins = r.sign_ins();
-    if sign_ins.claude && r.core.lock().preferences().claude_home != preferences.claude_home {
-        return Err(AppError::new(
-            code::LOGIN_BUSY,
-            "请先完成或取消 Claude 登录",
-        ));
-    }
-    if sign_ins.codex {
+    if r.sign_ins().codex {
         return Err(AppError::new(code::LOGIN_BUSY, "请先完成或取消登录"));
     }
     if (r.gateway.guarded_home() || official::blocks_gateway(&r.data))
@@ -253,8 +244,7 @@ pub(crate) async fn set_preferences(
             "更换 Codex 目录前请先停用网关并恢复配置",
         ));
     }
-    if (r.claude.guarded_home() || claude_profile::blocks(&r.data))
-        && r.core.lock().preferences().claude_home != preferences.claude_home
+    if r.claude.guarded_home() && r.core.lock().preferences().claude_home != preferences.claude_home
     {
         return Err(AppError::new(
             code::GATEWAY,

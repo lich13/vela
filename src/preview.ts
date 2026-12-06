@@ -244,17 +244,6 @@ let imports = importPreview
       },
     ]
   : [];
-let claudeProfile = {
-  mode: "api",
-  revision: "preview-profile",
-  initialized: false,
-  conflict: null,
-  files: [],
-  warnings: [],
-};
-let claudeLogin = { phase: "idle", authenticated: false, error: null };
-let apiProfileText = claudeDoc.text;
-let officialProfileText = '{\n  "env": {}\n}\n';
 export async function run(
   name: string,
   args: Record<string, unknown>,
@@ -303,41 +292,6 @@ export async function run(
     )
       emit("provider-tests", null);
     return result;
-  }
-  if (name === "get_claude_profile" || name === "recover_claude_profile")
-    return structuredClone(claudeProfile);
-  if (name === "switch_claude_profile") {
-    const official = args.mode === "official";
-    if (official) apiProfileText = claudeDoc.text;
-    else officialProfileText = claudeDoc.text;
-    claudeDoc = {
-      ...claudeDoc,
-      text: official ? officialProfileText : apiProfileText,
-      guarded: official,
-      revision: `preview-claude-${Date.now()}`,
-    };
-    claudeProfile = {
-      ...claudeProfile,
-      mode: official ? "official" : "api",
-      initialized: true,
-      revision: `preview-profile-${Date.now()}`,
-    };
-    emit("claude-profile-state", claudeProfile);
-    emit("config-state", {
-      clientId: "claude",
-      revision: claudeDoc.revision,
-      guarded: official,
-    });
-    return structuredClone(claudeProfile);
-  }
-  if (name === "claude_login_status") return structuredClone(claudeLogin);
-  if (name === "start_claude_login" || name === "cancel_claude_login") {
-    claudeLogin = {
-      ...claudeLogin,
-      phase: name === "start_claude_login" ? "waiting" : "cancelled",
-    };
-    emit("claude-login-state", claudeLogin);
-    return structuredClone(claudeLogin);
   }
 
   if (name === "get_provider_imports") return structuredClone(imports);

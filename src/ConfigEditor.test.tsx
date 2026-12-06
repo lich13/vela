@@ -94,6 +94,8 @@ it("shares visual/source drafts, edits the effective model, and saves once with 
   mount();
   const model = await screen.findByLabelText("默认模型");
   expect(model).toHaveValue("effective");
+  // The page no longer switches Claude Code between official and API settings.
+  expect(screen.queryByLabelText("Claude 配置来源")).not.toBeInTheDocument();
   fireEvent.change(model, { target: { value: "manual-model" } });
   await u.click(screen.getByRole("button", { name: "JSON" }));
   const source = (await screen.findByLabelText(

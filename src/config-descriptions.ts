@@ -74,7 +74,7 @@ const claudeEnvCatalog: Record<string, string> = {
   DISABLE_PROMPT_CACHING_OPUS: "仅为 Opus 系列模型关闭提示缓存",
   DISABLE_PROMPT_CACHING_FABLE: "仅为 Fable 系列模型关闭提示缓存",
 
-  // 网关、认证与云平台（与 src-tauri/src/claude_profile/catalog.rs 对齐）
+  // 网关、认证与云平台
   ANTHROPIC_BASE_URL: "Claude API 上游基地址（网关运行期间由 Vela 自动管理）",
   ANTHROPIC_AUTH_TOKEN: "Bearer 认证令牌（网关运行期间由 Vela 自动管理）",
   ANTHROPIC_API_KEY: "Anthropic API 密钥（x-api-key 方式认证）",

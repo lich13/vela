@@ -1,5 +1,4 @@
 import { subscriptions } from "./subscriptions";
-import ClaudeProfile from "./ClaudeProfile";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   Save,
@@ -373,16 +372,6 @@ function EditorContent({
   );
   return (
     <section className="config-page">
-      {clientId === "claude" && (
-        <ClaudeProfile
-          disabled={busy}
-          beforeChange={async () =>
-            !dirty || (await confirmAction("切换配置会丢弃未保存的修改。"))
-          }
-          onChanged={() => void load()}
-          notify={onMessage}
-        />
-      )}
       <div className="config-heading">
         <ClientSelection
           visibleClients={configClients}

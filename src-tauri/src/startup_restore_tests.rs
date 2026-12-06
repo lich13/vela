@@ -246,7 +246,7 @@ async fn resumable_claude() -> (tempfile::TempDir, PathBuf, PathBuf, Gateway, Ga
 }
 
 #[tokio::test]
-async fn official_claude_profile_blocks_startup_resume() {
+async fn a_profile_file_left_by_an_older_version_is_neither_read_nor_touched() {
     let (_temp, data, home, _codex, claude) = resumable_claude().await;
     let profile = serde_json::json!({
         "version": 1,
@@ -259,9 +259,11 @@ async fn official_claude_profile_blocks_startup_resume() {
         "apiApprovals": null
     });
     let profile_path = data.join("claude/official-profile.json");
-    std::fs::write(&profile_path, serde_json::to_vec_pretty(&profile).unwrap()).unwrap();
+    let bytes = serde_json::to_vec_pretty(&profile).unwrap();
+    std::fs::write(&profile_path, &bytes).unwrap();
 
     claude.resume(&home).await.unwrap();
-    assert!(!claude.view().running);
-    assert!(crate::claude_profile::blocks(&data));
+    assert!(claude.view().running);
+    assert_eq!(std::fs::read(&profile_path).unwrap(), bytes);
+    claude.stop().await.unwrap();
 }

@@ -15,7 +15,6 @@ use crate::{
         read_antigravity_config, read_previous_antigravity_config, save_antigravity_config,
         validate_antigravity_config,
     },
-    claude_profile::commands::{get_claude_profile, recover_claude_profile, switch_claude_profile},
     configuration::tree::{patch_config_tree, read_config_tree},
     errors::code,
     runtime::Runtime,
@@ -187,9 +186,6 @@ commands! {
     blocking provider_test_clear_mark(client_id, provider_id, expected_revision);
     async provider_test_models(client_id, provider_id, expected_revision, endpoint, refresh);
     async provider_test_update_bank(engine);
-    blocking get_claude_profile();
-    async switch_claude_profile(mode, expected_revision);
-    async recover_claude_profile();
     blocking get_usage_state();
     async get_usage_dashboard(filter);
     async get_usage_curves(filter);

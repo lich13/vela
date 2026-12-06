@@ -2,7 +2,7 @@
 //! them, the desktop shell or a headless server, builds one `Runtime` and hands
 //! it a `Sink` for what the services have to say.
 use crate::{
-    antigravity, auth_cache, claude_profile, cleanup_spool,
+    antigravity, auth_cache, cleanup_spool,
     core::{Core, ViewState},
     errors::code,
     events, gateway, migrations, official, provider_testing,
@@ -38,7 +38,6 @@ pub(crate) enum Event<'a> {
     AntigravityAuth(&'a antigravity::auth::AntigravityAuthState),
     /// A sentence telling the user what a change they just made means.
     Notice(&'a str),
-    ClaudeProfile(&'a claude_profile::View),
     /// The journal gained a record or failed to keep one.
     Journal(&'a events::Change),
     /// Provider test results, usage or prices changed. Nothing rides along:
@@ -63,7 +62,6 @@ impl Event<'_> {
             Self::Config(_) => "config-state",
             Self::AntigravityAuth(_) => "antigravity-auth-state",
             Self::Notice(_) => "switch-notice",
-            Self::ClaudeProfile(_) => "claude-profile-state",
             Self::Journal(_) => "app-event",
             Self::ProviderTests => "provider-tests",
             Self::Usage => "usage-state",
@@ -88,7 +86,6 @@ impl serde::Serialize for Event<'_> {
             Self::Config(state) => state.serialize(serializer),
             Self::AntigravityAuth(state) => state.serialize(serializer),
             Self::Notice(message) => message.serialize(serializer),
-            Self::ClaudeProfile(view) => view.serialize(serializer),
             Self::Journal(change) => change.serialize(serializer),
             Self::ProviderTests | Self::Usage | Self::Pricing => serializer.serialize_unit(),
             Self::AntigravityQuota { changed } => {
@@ -131,8 +128,6 @@ pub(crate) struct SignIns {
     pub(crate) codex: bool,
     /// The saved account that sign-in refreshes.
     pub(crate) codex_account: Option<String>,
-    /// A Claude sign-in is waiting or being cancelled.
-    pub(crate) claude: bool,
 }
 
 pub(crate) struct Runtime {
@@ -201,24 +196,9 @@ impl Runtime {
         grok.set_usage(usage.clone());
         dsh.set_usage(usage.clone());
         let codex_import_error = gateway.import_initial(&core.home()).err();
-        let claude_import_error = {
-            let home = PathBuf::from(core.preferences().claude_home);
-            let recovery = if claude_profile::recovery_pending(&data)
-                && claude_profile::login::running_sessions(&home)?
-            {
-                Err(AppError::new(
-                    code::CLAUDE_RUNNING,
-                    "请先退出 Claude Code，再恢复配置切换事务",
-                ))
-            } else {
-                claude_profile::recover(&data, &home, &user_home)
-            };
-            match recovery {
-                Err(e) => Some(e),
-                Ok(()) if !claude_profile::blocks(&data) => claude.import_initial(&home).err(),
-                Ok(()) => None,
-            }
-        };
+        let claude_import_error = claude
+            .import_initial(&PathBuf::from(core.preferences().claude_home))
+            .err();
         let grok_import_error = grok
             .import_initial(&PathBuf::from(core.preferences().grok_home))
             .err();
@@ -305,9 +285,7 @@ impl Runtime {
                     {
                         break;
                     }
-                    if (client == gateway::ClientId::Codex && official::blocks_gateway(&r.data))
-                        || (client == gateway::ClientId::Claude && claude_profile::blocks(&r.data))
-                    {
+                    if client == gateway::ClientId::Codex && official::blocks_gateway(&r.data) {
                         continue;
                     }
                     let outcome = match r.home(client) {
@@ -499,7 +477,7 @@ impl Runtime {
                     }
                 }
                 let sign_ins = runtime.sink.sign_ins();
-                if should_poll_editor_configs(attentive, sign_ins.codex || sign_ins.claude) {
+                if should_poll_editor_configs(attentive, sign_ins.codex) {
                     let poll_rt = runtime.clone();
                     let mut moved_cache = std::mem::take(&mut config_cache);
                     let mut moved_versions = std::mem::take(&mut config_versions);
@@ -520,9 +498,7 @@ impl Runtime {
                             gateway::ClientId::Grok,
                             gateway::ClientId::Dsh,
                         ] {
-                            if !attentive
-                                && !((client == gateway::ClientId::Codex && sign_ins.codex)
-                                    || (client == gateway::ClientId::Claude && sign_ins.claude))
+                            if !attentive && !(client == gateway::ClientId::Codex && sign_ins.codex)
                             {
                                 continue;
                             }
