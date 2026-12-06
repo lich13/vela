@@ -102,9 +102,12 @@ export default function Gateway({
     [props.onDirtyChange],
   );
   useEffect(() => {
-    if (props.focusProvider)
-      // App has already confirmed discarding drafts for explicit navigation.
+    if (!props.focusProvider) return;
+    // App has already confirmed discarding drafts for explicit navigation.
+    if (enabledClients.includes(props.focusProvider.clientId))
       select(props.focusProvider.clientId);
+    // A platform the instance has off has no page to show the provider on.
+    else props.onFocusHandled?.();
   }, [props.focusProvider?.sequence]);
   if (!clientId)
     return (

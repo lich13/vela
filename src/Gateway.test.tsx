@@ -1463,6 +1463,19 @@ it("shows the platforms the instance has on, and the first of them where the sto
   // The stored choice stays for an instance that still shows it.
   expect(localStorage.getItem("vela.main.client")).toBe("codex");
 
+  // A provider of a platform that is off is not gone to, and not kept for later.
+  const handled = vi.fn();
+  view.rerender(
+    <Gateway
+      notify={() => {}}
+      enabledClients={["claude", "grok"]}
+      focusProvider={{ id: "p", clientId: "dsh", sequence: 1 }}
+      onFocusHandled={handled}
+    />,
+  );
+  expect(handled).toHaveBeenCalledTimes(1);
+  expect(localStorage.getItem("vela.main.client")).toBe("codex");
+
   view.rerender(<Gateway notify={() => {}} enabledClients={[]} />);
   expect(
     screen.getByText("当前实例未启用任何平台，请在设置的“启用平台”中勾选"),
