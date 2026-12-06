@@ -1275,6 +1275,51 @@ fn a_provider_once_kept_for_searches_is_loaded_as_one_that_takes_them_over() {
 }
 
 #[test]
+fn settings_that_lost_their_fields_load_with_the_defaults_for_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.json");
+    let mut value = serde_json::to_value(Store::default()).unwrap();
+    value["providers"] = json!([
+        {"id":"kept","name":"Kept","baseUrl":"https://one.example.invalid","token":"fixture","queued":true,"version":"one"}
+    ]);
+    // What another tool left of the settings.
+    value["settings"] = json!({"port": 43999});
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let (store, _) = Store::load(&path).unwrap();
+    assert_eq!(
+        store.settings,
+        Settings {
+            port: 43999,
+            ..Default::default()
+        }
+    );
+    assert_eq!(store.providers[0].id, "kept");
+
+    // A value that is there is still checked.
+    value["settings"] = json!({"port": 0});
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    assert_eq!(Store::load(&path).err().unwrap().code, "SETTINGS");
+}
+
+#[test]
+fn a_store_that_cannot_be_read_is_refused_and_left_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.json");
+    let mut mistyped = serde_json::to_value(Store::default()).unwrap();
+    mistyped["settings"] = json!({"port": "43999"});
+    for bytes in [
+        br#"{"schema": 2, "settings": {"port": 43999"#.to_vec(),
+        serde_json::to_vec(&mistyped).unwrap(),
+    ] {
+        fs::write(&path, &bytes).unwrap();
+        let error = Store::load(&path).err().unwrap();
+        assert_eq!(error.code, "STORE");
+        assert_eq!(error.message, "网关存储无法读取，请保留原文件");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn a_new_provider_that_names_nothing_takes_every_kind_its_client_hands_over() {
     let form = |op: &str, extra: serde_json::Value| -> Edit {
         let mut form = json!({

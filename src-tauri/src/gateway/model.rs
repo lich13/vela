@@ -403,8 +403,10 @@ const DEFAULT_RETRY_BUDGET_SECONDS: u64 = 300;
 const DEFAULT_CONNECT_SECONDS: u64 = 300;
 pub(super) const USAGE_TAIL_DEADLINE: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// A field the saved settings lack takes its default, so that a store whose
+/// settings another tool rewrote still loads.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     #[serde(default)]
     pub custom_failure_rules: Vec<super::failure_rules::Rule>,
