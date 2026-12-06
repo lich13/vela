@@ -1558,6 +1558,15 @@ impl Gateway {
             // stays an error.
             _ if lacks_custom && !view.running => current::Current::new(current::Kind::Official),
             _ => match &config {
+                // Claude Code whose settings name no address, or that has no
+                // settings yet, talks to Anthropic, under the same rule.
+                Some(Ok((_, pair)))
+                    if self.0.client == ClientId::Claude
+                        && !view.running
+                        && pair.base_url.is_none() =>
+                {
+                    current::Current::new(current::Kind::Official)
+                }
                 Some(Ok((_, pair))) => current::pair(self.0.client, pair, store, &ports),
                 Some(Err(e)) => current::Current::unknown(&e.message),
                 None => current::Current::unknown("尚未找到客户端配置"),
