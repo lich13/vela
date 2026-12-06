@@ -26,6 +26,7 @@ import { useInstance } from "./instance";
 import { useOwnPreferences } from "./own-preferences";
 import { QuickInstances } from "./InstanceSwitch";
 import { errorOf, type GatewayState, type ViewState } from "./types";
+import { useTransientError } from "./transient-error";
 import { QuotaInfo, useProviderQuota } from "./Quota";
 import {
   providerRuntimeStatus,
@@ -72,7 +73,10 @@ function QuickShell({
     pinned: false,
   });
   const [visible, setVisible] = useState(preview);
-  const [shellError, setShellError] = useState("");
+  const [shellError, setShellError] = useTransientError();
+  // Without the accounts' first state the panel has nothing to show for them,
+  // so a failed first read stays until a state arrives.
+  const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
   const [systemDark, setSystemDark] = useState(
     matchMedia("(prefers-color-scheme: dark)").matches,
@@ -114,7 +118,7 @@ function QuickShell({
         }
       })
       .catch((e) => {
-        if (!disposed) setShellError(errorOf(e).message);
+        if (!disposed) setLoadError(errorOf(e).message);
       });
     void command("get_startup_error")
       .then((e) => {
@@ -144,6 +148,7 @@ function QuickShell({
           : "light"
         : own.theme;
   }, [themeKnown, own?.theme, systemDark]);
+  const clearShellError = useCallback(() => setShellError(""), [setShellError]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 6500);
@@ -200,8 +205,8 @@ function QuickShell({
       visible={visible}
       visibleClients={visibleClients}
       clientVisible={clientVisible}
-      shellError={shellError}
-      clearShellError={() => setShellError("")}
+      shellError={shellError || (accounts ? "" : loadError)}
+      clearShellError={clearShellError}
       notice={notice}
       setNotice={setNotice}
     />
@@ -236,7 +241,10 @@ function QuickContent({
 }) {
   const { remote, takeover } = useInstance();
   const [gateway, setGateway] = useState<GatewayState | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useTransientError();
+  // Without a first gateway state the panel has nothing to act on, so a failed
+  // read stays until a state arrives; later failed reads go after a while.
+  const [readError, setReadError] = useState("");
   const [busy, setBusy] = useState(false);
   const quota = useProviderQuota(
     gateway?.providers ?? [],
@@ -249,11 +257,15 @@ function QuickContent({
   useEffect(() => {
     let disposed = false;
     let gatewaySequence = 0;
+    let received = false;
+    const readFailed = (e: unknown) =>
+      (received ? setError : setReadError)(errorOf(e).message);
     const events = subscriptions((e) => setError(errorOf(e).message));
     const watch = events.watch;
     watch("gateway-state", (s) => {
       if (s.clientId === clientId) {
         gatewaySequence++;
+        received = true;
         setGateway(s);
       }
     });
@@ -266,10 +278,13 @@ function QuickContent({
       const request = ++gatewaySequence;
       void command("get_gateway", { clientId })
         .then((next) => {
-          if (!disposed && request === gatewaySequence) setGateway(next);
+          if (!disposed && request === gatewaySequence) {
+            received = true;
+            setGateway(next);
+          }
         })
         .catch((e) => {
-          if (!disposed) setError(errorOf(e).message);
+          if (!disposed) readFailed(e);
         });
     });
     watch("panel-visibility", (value) => {
@@ -277,26 +292,31 @@ function QuickContent({
         const request = ++gatewaySequence;
         void command("get_gateway", { clientId })
           .then((next) => {
-            if (!disposed && request === gatewaySequence) setGateway(next);
+            if (!disposed && request === gatewaySequence) {
+              received = true;
+              setGateway(next);
+            }
           })
           .catch((e) => {
-            if (!disposed && request === gatewaySequence)
-              setError(errorOf(e).message);
+            if (!disposed && request === gatewaySequence) readFailed(e);
           });
       }
     });
     void command("get_gateway", { clientId })
       .then((g) => {
-        if (!disposed && gatewaySequence === 0) setGateway(g);
+        if (!disposed && gatewaySequence === 0) {
+          received = true;
+          setGateway(g);
+        }
       })
       .catch((e) => {
-        if (!disposed) setError(errorOf(e).message);
+        if (!disposed) readFailed(e);
       });
     return () => {
       disposed = true;
       events.dispose();
     };
-  }, [clientId]);
+  }, [clientId, setError]);
   const gatewayRef = useRef(gateway);
   gatewayRef.current = gateway;
   const action = useCallback(
@@ -351,7 +371,12 @@ function QuickContent({
     !!shell && !shell.profiles.length && !shell.command;
   const agyUnwiredText =
     "未找到 PowerShell 配置文件，agy 仍直连；创建 Microsoft.PowerShell_profile.ps1 后重新启用";
-  const feedbackError = error || shellError || gateway?.error || accounts?.error;
+  const feedbackError =
+    error ||
+    shellError ||
+    (gateway ? "" : readError) ||
+    gateway?.error ||
+    accounts?.error;
   return (
     <>
       <header className="quick-toolbar">

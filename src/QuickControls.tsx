@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Moon, SquarePower, X } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf } from "./types";
+import { useTransientError } from "./transient-error";
 type State = {
   supported: boolean;
   enabled: boolean;
@@ -22,7 +23,11 @@ export default function QuickControls({
     [powerBusy, setPowerBusy] = useState(false),
     [quitBusy, setQuitBusy] = useState<"codex" | "claude" | null>(null),
     [readError, setReadError] = useState(""),
-    [powerError, setPowerError] = useState("");
+    // A failed toggle goes after a while; the alert Rust sends after a
+    // background change stays until it sends null or it is closed.
+    [toggleError, setToggleError] = useTransientError(),
+    [powerAlert, setPowerAlert] = useState("");
+  const powerError = toggleError || powerAlert;
   const lock = useRef(false);
   useEffect(() => {
     const events = subscriptions((e) => setReadError(errorOf(e).message));
@@ -31,7 +36,7 @@ export default function QuickControls({
       setReadError("");
     });
     events.watch("clamshell-error", (next) =>
-      setPowerError(next?.message ?? ""),
+      setPowerAlert(next?.message ?? ""),
     );
     return events.dispose;
   }, []);
@@ -61,7 +66,8 @@ export default function QuickControls({
     if (!state || lock.current) return;
     lock.current = true;
     setPowerBusy(true);
-    setPowerError("");
+    setToggleError("");
+    setPowerAlert("");
     try {
       const next = await command("set_clamshell_awake", {
         enabled: !state.enabled,
@@ -70,7 +76,7 @@ export default function QuickControls({
       setState(next);
       notify(next.enabled ? "已开启合盖不休眠" : "已恢复电池休眠设置");
     } catch (e) {
-      setPowerError(errorOf(e).message);
+      setToggleError(errorOf(e).message);
     } finally {
       lock.current = false;
       setPowerBusy(false);
@@ -97,7 +103,10 @@ export default function QuickControls({
           <button
             type="button"
             aria-label="关闭电源告警"
-            onClick={() => setPowerError("")}
+            onClick={() => {
+              setToggleError("");
+              setPowerAlert("");
+            }}
           >
             <X size={16} />
           </button>

@@ -4,6 +4,7 @@ import { command } from "./bridge";
 import type { GatewayFreeze } from "./bridge-contracts";
 import { subscriptions } from "./subscriptions";
 import { errorOf, type ClientId } from "./types";
+import { useTransientError } from "./transient-error";
 import "./styles/freeze-surface.css";
 
 const FREEZE_DURATION_MS = 1500;
@@ -13,7 +14,11 @@ const CORNERS = ["nw", "ne", "se", "sw"] as const;
 export function useGatewayFreeze(surface: "quick" | "main") {
   const [state, setState] = useState<GatewayFreeze | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  // An unreadable state stays, with 重试, until a read or event succeeds; a
+  // failed toggle is shown for a while and leaves the state as it was.
+  const [readError, setReadError] = useState("");
+  const [actionError, setActionError] = useTransientError();
+  const error = readError || actionError;
   const [refresh, setRefresh] = useState(0);
   const [motion, setMotion] = useState<"still" | "freeze" | "thaw">("still");
   const previous = useRef<GatewayFreeze | null>(null);
@@ -51,11 +56,11 @@ export function useGatewayFreeze(surface: "quick" | "main") {
   const locked = useRef(false);
   useEffect(() => {
     let disposed = false;
-    const events = subscriptions((e) => setError(errorOf(e).message));
+    const events = subscriptions((e) => setReadError(errorOf(e).message));
     const ready = events.watch("gateway-freeze", (next) => {
       version.current++;
       accept(next, true);
-      setError("");
+      setReadError("");
     });
     const read = () => {
       if (disposed) return;
@@ -66,7 +71,7 @@ export function useGatewayFreeze(surface: "quick" | "main") {
         })
         .catch((e) => {
           if (!disposed && initial === version.current)
-            setError(errorOf(e).message);
+            setReadError(errorOf(e).message);
         });
     };
     const visibility = (shown: boolean) => {
@@ -89,7 +94,7 @@ export function useGatewayFreeze(surface: "quick" | "main") {
     };
   }, [refresh, surface]);
   const draining = !!state?.frozen && state.draining > 0;
-  const tone = error
+  const tone = readError
     ? "red"
     : !state
       ? "neutral"
@@ -100,7 +105,7 @@ export function useGatewayFreeze(surface: "quick" | "main") {
           : draining
             ? "yellow"
             : "ice";
-  const label = error
+  const label = readError
     ? "状态异常"
     : !state
       ? "读取状态"
@@ -119,7 +124,8 @@ export function useGatewayFreeze(surface: "quick" | "main") {
     try {
       const next = await action();
       if (current === version.current) accept(next, true);
-      setError("");
+      setReadError("");
+      setActionError("");
     } finally {
       locked.current = false;
       setBusy(false);
@@ -136,25 +142,27 @@ export function useGatewayFreeze(surface: "quick" | "main") {
     edit(() => command("set_gateway_freeze_resume", { clientId, resumeAt }));
   const retry = () => {
     setState(null);
-    setError("");
+    setReadError("");
+    setActionError("");
     setRefresh((value) => value + 1);
   };
   const toggle = async () => {
     if (locked.current || draining) return;
-    if (!state || error) {
+    if (!state || readError) {
       retry();
       return;
     }
     try {
       await setFrozen(!state.frozen);
     } catch (e) {
-      setError(errorOf(e).message);
+      setActionError(errorOf(e).message);
     }
   };
   return {
     state,
     busy,
     error,
+    readError,
     draining,
     tone,
     label,
@@ -227,8 +235,17 @@ export default function QuickFreeze({
 }: {
   surface?: "quick" | "main";
 }) {
-  const { state, busy, error, draining, tone, label, toggle, motion } =
-    useGatewayFreeze(surface);
+  const {
+    state,
+    busy,
+    error,
+    readError,
+    draining,
+    tone,
+    label,
+    toggle,
+    motion,
+  } = useGatewayFreeze(surface);
   const stages =
     state &&
     [
@@ -253,11 +270,11 @@ export default function QuickFreeze({
           </strong>
           <button
             type="button"
-            disabled={(!state && !error) || busy || draining}
+            disabled={(!state && !readError) || busy || draining}
             onClick={() => void toggle()}
           >
             {state?.frozen ? <Play size={16} /> : <Pause size={16} />}
-            {error ? "重试" : state?.frozen ? "解冻" : "全局冻结"}
+            {readError ? "重试" : state?.frozen ? "解冻" : "全局冻结"}
           </button>
         </div>
         {surface === "quick" && !!stages?.length && (
