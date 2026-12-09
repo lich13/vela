@@ -77,6 +77,13 @@ beforeEach(() => {
             appRestarted: false,
             accounts: [],
           };
+        case "get_claude_auth_state":
+          return {
+            revision: "claude",
+            loginPresent: false,
+            loginUnidentified: false,
+            accounts: [],
+          };
       }
     },
   );
@@ -154,6 +161,48 @@ it("Antigravity accounts of a server are imported and exported unless it cannot 
   await screen.findByRole("button", { name: "刷新 Antigravity 认证状态" });
   for (const name of ["导入 Antigravity 账号", "导出 Antigravity 账号"])
     expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+});
+
+it("Claude accounts of a server are imported and exported unless it cannot be handed their file, which hides nothing else", async () => {
+  const page = render(<App />);
+  await screen.findAllByRole("button", { name: /^切换到 / });
+  await userEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+  await screen.findByRole("heading", { name: "尚无已保存的 Claude 账号" });
+  expect(
+    within(screen.getByRole("group", { name: "账号导入导出" }))
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label")),
+  ).toEqual(["导入 Claude 账号", "导出 Claude 账号"]);
+  page.unmount();
+
+  // A server whose command list holds the accounts but not their document.
+  const limited = instances("m1");
+  limited.connection.unsupported = [
+    "export_claude_account_document",
+    "import_claude_account_document",
+  ];
+  setInstanceState(limited);
+  render(<App />);
+  await screen.findAllByRole("button", { name: /^切换到 / });
+  await userEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+  await screen.findByRole("heading", { name: "尚无已保存的 Claude 账号" });
+  expect(
+    screen.queryByRole("group", { name: "账号导入导出" }),
+  ).not.toBeInTheDocument();
+  for (const name of ["导入 Claude 账号", "导出 Claude 账号"])
+    expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "刷新 Claude 账号" })).toBeEnabled();
+
+  // The other clients' files are handed over as before.
+  await userEvent.click(screen.getByRole("button", { name: "Antigravity" }));
+  for (const name of ["导入 Antigravity 账号", "导出 Antigravity 账号"])
+    expect(screen.getByRole("button", { name })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Codex" }));
+  expect(
+    within(screen.getByRole("group", { name: "账号导入导出" })).getAllByRole(
+      "button",
+    ),
+  ).toHaveLength(2);
 });
 
 it("the agy gateway of a server says it cannot take over and locks the switch", async () => {

@@ -32,6 +32,58 @@ import App from "./App";
 import { gatewayDemo, claudeGatewayDemo } from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
 import { clients } from "./ClientSelection";
+import { setInstanceState } from "./instance";
+import type {
+  AntigravityAuthState,
+  ClaudeAuthState,
+  InstanceState,
+} from "./bridge-contracts";
+const claudeAuth: ClaudeAuthState = {
+  revision: "claude-1",
+  loginPresent: true,
+  loginUnidentified: false,
+  accounts: [
+    {
+      id: "claude-a",
+      name: "Claude 工作账号",
+      email: "w***@example.invalid",
+      organization: null,
+      plan: "Max 20x",
+      current: true,
+      expired: false,
+      updatedAt: 1,
+    },
+  ],
+};
+const antigravityAuth: AntigravityAuthState = {
+  revision: "ag-1",
+  oauthPresent: true,
+  oauthEmail: "ag@example.invalid",
+  oauthAuthMethod: "google-oauth",
+  accounts: [
+    {
+      id: "ag-a",
+      name: "Antigravity 账号",
+      email: "ag@example.invalid",
+      sourceType: "google-oauth",
+      current: true,
+      updatedAt: 1,
+      credentialRevision: "ag-cred-1",
+    },
+  ],
+};
+/** Has the commands answer with a Claude and an Antigravity account as well. */
+const withClientAccounts = () => {
+  const answer = mocks.command.getMockImplementation()!;
+  mocks.command.mockImplementation(
+    async (name: string, args: Record<string, unknown>) =>
+      name === "get_claude_auth_state"
+        ? structuredClone(claudeAuth)
+        : name === "get_antigravity_auth_state"
+          ? structuredClone(antigravityAuth)
+          : answer(name, args),
+  );
+};
 let state: ViewState;
 let doc: ConfigDocument;
 let pendingImports: import("./bridge-contracts").PendingImport[];
@@ -235,7 +287,7 @@ describe("settings presentation", () => {
   });
 });
 describe("user workflows", () => {
-  it("keeps the title and the client switch in one heading row for either client's accounts", async () => {
+  it("keeps the title and the client switch in one heading row for any client's accounts", async () => {
     const user = userEvent.setup();
     const view = render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
@@ -251,15 +303,49 @@ describe("user workflows", () => {
         "button",
         { name },
       );
+    const pressed = () =>
+      within(heading().getByRole("group", { name: "账号客户端" }))
+        .getAllByRole("button")
+        .map((button) => [
+          button.textContent,
+          button.getAttribute("aria-pressed"),
+        ]);
     const exchange = () =>
       within(heading().getByRole("group", { name: "账号导入导出" }))
         .getAllByRole("button")
         .map((button) => button.textContent);
+    expect(pressed()).toEqual([
+      ["Codex", "true"],
+      ["Claude Code", "false"],
+      ["Antigravity", "false"],
+    ]);
     expect(exchange()).toEqual(["导入", "导出"]);
     expect(heading().getByRole("button", { name: "添加账号" })).toBeEnabled();
 
+    await user.click(client("Claude Code"));
+    expect(pressed()).toEqual([
+      ["Codex", "false"],
+      ["Claude Code", "true"],
+      ["Antigravity", "false"],
+    ]);
+    expect(heading().getByRole("heading", { level: 1 })).toHaveTextContent(
+      "账号",
+    );
+    expect(exchange()).toEqual(["导入", "导出"]);
+    expect(
+      heading().getByRole("button", { name: "刷新 Claude 账号" }),
+    ).toHaveTextContent("刷新");
+    expect(
+      heading().queryByRole("button", { name: "添加账号" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Claude 账号列表")).toBeInTheDocument();
+
     await user.click(client("Antigravity"));
-    expect(client("Antigravity")).toHaveAttribute("aria-pressed", "true");
+    expect(pressed()).toEqual([
+      ["Codex", "false"],
+      ["Claude Code", "false"],
+      ["Antigravity", "true"],
+    ]);
     expect(heading().getByRole("heading", { level: 1 })).toHaveTextContent(
       "账号",
     );
@@ -270,10 +356,167 @@ describe("user workflows", () => {
     expect(
       heading().queryByRole("button", { name: "添加账号" }),
     ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Claude 账号列表")).not.toBeInTheDocument();
 
     await user.click(client("Codex"));
     expect(client("Codex")).toHaveAttribute("aria-pressed", "true");
     expect(heading().getByRole("button", { name: "添加账号" })).toBeEnabled();
+    // No draft was open on the way, so nothing asked.
+    expect(
+      screen.queryByRole("dialog", { name: "确认操作" }),
+    ).not.toBeInTheDocument();
+  });
+  it("asks before a client switch drops the rename draft of the Claude or the Antigravity accounts", async () => {
+    const user = userEvent.setup();
+    withClientAccounts();
+    render(<App />);
+    await screen.findByRole("heading", { name: "账号", level: 1 });
+    const client = (name: string) =>
+      within(screen.getByRole("group", { name: "账号客户端" })).getByRole(
+        "button",
+        { name },
+      );
+    const draft = async (account: string) => {
+      await user.click(
+        within(
+          (await screen.findByText(account)).closest<HTMLElement>(
+            ".account-row",
+          )!,
+        ).getByText("重命名"),
+      );
+      const input = within(
+        screen.getByRole("dialog", { name: "重命名账号" }),
+      ).getByLabelText("新名称");
+      await user.type(input, "（草稿）");
+      return input;
+    };
+    const decide = async (choice: "取消" | "放弃修改") => {
+      const confirm = await screen.findByRole("dialog", { name: "确认操作" });
+      expect(confirm).toHaveTextContent("切换客户端会丢弃未保存的表单。");
+      await user.click(within(confirm).getByRole("button", { name: choice }));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "确认操作" }),
+        ).not.toBeInTheDocument(),
+      );
+    };
+
+    await user.click(client("Claude Code"));
+    const input = await draft("Claude 工作账号");
+    await user.click(client("Antigravity"));
+    await decide("取消");
+    expect(client("Claude Code")).toHaveAttribute("aria-pressed", "true");
+    expect(input).toHaveValue("Claude 工作账号（草稿）");
+
+    await user.click(client("Antigravity"));
+    await decide("放弃修改");
+    expect(client("Antigravity")).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.queryByRole("dialog", { name: "重命名账号" }),
+    ).not.toBeInTheDocument();
+
+    await draft("Antigravity 账号");
+    await user.click(client("Claude Code"));
+    await decide("放弃修改");
+    expect(client("Claude Code")).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByText("Claude 工作账号")).toBeInTheDocument();
+
+    await draft("Claude 工作账号");
+    await user.click(client("Codex"));
+    await decide("放弃修改");
+    expect(client("Codex")).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.queryByRole("dialog", { name: "重命名账号" }),
+    ).not.toBeInTheDocument();
+  });
+  it("leaves Claude Code out of the account clients of a server that keeps no Claude accounts, and returns to it once one does", async () => {
+    const user = userEvent.setup();
+    withClientAccounts();
+    mocks.local.mockImplementation(async () => structuredClone(state));
+    const server = (unsupported: string[]): InstanceState => ({
+      revision: "server",
+      active: "m1",
+      machines: [
+        {
+          id: "m1",
+          name: "东京",
+          kind: "linux",
+          sshHost: "tokyo",
+          fallbackHost: null,
+          useSudo: false,
+        },
+      ],
+      connection: {
+        status: "connected",
+        version: "0.58.0",
+        error: null,
+        unsupported,
+      },
+    });
+    setInstanceState(server([]));
+    const view = render(<App />);
+    try {
+      const clients = () =>
+        within(screen.getByRole("group", { name: "账号客户端" }))
+          .getAllByRole("button")
+          .map((button) => [
+            button.textContent,
+            button.getAttribute("aria-pressed"),
+          ]);
+      await screen.findByRole("heading", { name: "账号", level: 1 });
+      await user.click(screen.getByRole("button", { name: "Claude Code" }));
+      expect(await screen.findByText("Claude 工作账号")).toBeInTheDocument();
+
+      act(() =>
+        setInstanceState(
+          server([
+            "get_claude_auth_state",
+            "switch_claude_account",
+            "rename_claude_account",
+            "delete_claude_account",
+            "export_claude_account_document",
+            "import_claude_account_document",
+          ]),
+        ),
+      );
+      expect(clients()).toEqual([
+        ["Codex", "true"],
+        ["Antigravity", "false"],
+      ]);
+      expect(screen.getByLabelText("已保存账号")).toBeInTheDocument();
+      expect(
+        screen.queryByLabelText("Claude 账号列表"),
+      ).not.toBeInTheDocument();
+
+      // Codex's accounts are on screen already: the choice is not rewritten.
+      await user.click(
+        within(screen.getByRole("group", { name: "账号客户端" })).getByRole(
+          "button",
+          { name: "Codex" },
+        ),
+      );
+      act(() => setInstanceState(server([])));
+      expect(clients()).toEqual([
+        ["Codex", "false"],
+        ["Claude Code", "true"],
+        ["Antigravity", "false"],
+      ]);
+      expect(await screen.findByText("Claude 工作账号")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      setInstanceState({
+        revision: "",
+        active: "local",
+        machines: [],
+        connection: {
+          status: "local",
+          version: null,
+          error: null,
+          unsupported: [],
+        },
+      });
+      mocks.local.mockReset();
+    }
   });
   it("opens the four-platform freeze page below gateway and receives cross-page login notices", async () => {
     const user = userEvent.setup();

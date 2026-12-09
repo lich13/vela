@@ -43,6 +43,7 @@ import { useInstance } from "./instance";
 import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
 import AntigravityAccounts from "./AntigravityAccounts";
+import ClaudeAccounts from "./ClaudeAccounts";
 import { AccountEdit, AddAccount, AppModal, SettingsForm } from "./AppDialogs";
 import AuthSyncNotice from "./AuthSyncNotice";
 import AccountPlan from "./AccountPlan";
@@ -98,9 +99,9 @@ function Shell() {
   const [exchangeMode, setExchangeMode] = useState<"import" | "export" | null>(
     null,
   );
-  const [accountClient, setAccountClient] = useState<"codex" | "antigravity">(
-    "codex",
-  );
+  const [accountClient, setAccountClient] = useState<
+    "codex" | "claude" | "antigravity"
+  >("codex");
   const [state, setState] = useState<ViewState | null>(null),
     [page, setPage] = useState<
       "accounts" | "config" | "gateway" | "freeze" | "logs" | "usage"
@@ -137,7 +138,7 @@ function Shell() {
   const usageDirty = useRef(false);
   const dialogDirty = useRef(false);
   const dialogCloseDirty = useRef(false);
-  const agDirty = useRef(false);
+  const accountsDirty = useRef(false);
   const exchangeDirty = useRef(false);
   const instanceDirty = useRef(false);
   const providerImportDirty = useRef(false);
@@ -151,8 +152,8 @@ function Shell() {
   const dialogCloseDraftChanged = useCallback((value: boolean) => {
     dialogCloseDirty.current = value;
   }, []);
-  const agDraftChanged = useCallback((value: boolean) => {
-    agDirty.current = value;
+  const accountsDraftChanged = useCallback((value: boolean) => {
+    accountsDirty.current = value;
   }, []);
   const exchangeDraftChanged = useCallback((value: boolean) => {
     exchangeDirty.current = value;
@@ -189,7 +190,7 @@ function Shell() {
         usageDirty.current ||
         dirtyRef.current ||
         dialogDirty.current ||
-        agDirty.current ||
+        accountsDirty.current ||
         exchangeDirty.current ||
         instanceDirty.current
       ) ||
@@ -203,7 +204,9 @@ function Shell() {
       if (next === pageRef.current) return;
       if (!(await flushTestPrompt())) return;
       if (
-        (gatewayDirty.current || usageDirty.current || agDirty.current) &&
+        (gatewayDirty.current ||
+          usageDirty.current ||
+          accountsDirty.current) &&
         !(await confirmAction("离开当前页面会丢弃未保存的表单。"))
       )
         return;
@@ -265,7 +268,7 @@ function Shell() {
       usageDirty.current ||
       dirtyRef.current ||
       dialogDirty.current ||
-      agDirty.current ||
+      accountsDirty.current ||
       exchangeDirty.current ||
       instanceDirty.current;
     const readyWatches = Promise.all([
@@ -464,7 +467,22 @@ function Shell() {
         .toLowerCase()
         .includes(search.toLowerCase()),
     ) ?? [];
-  // The title and the client switch open the heading row of either client's page.
+  // A server from before Claude accounts shows Codex's in their place; the
+  // choice itself stays, for when the instance has them.
+  const claudeAccounts = supports("get_claude_auth_state");
+  const shownAccountClient =
+    accountClient === "claude" && !claudeAccounts ? "codex" : accountClient;
+  // The Claude and Antigravity pages hold a rename draft that goes with them.
+  const chooseAccountClient = async (next: typeof accountClient) => {
+    if (next === shownAccountClient) return;
+    if (
+      accountsDirty.current &&
+      !(await confirmAction("切换客户端会丢弃未保存的表单。"))
+    )
+      return;
+    setAccountClient(next);
+  };
+  // The title and the client switch open the heading row of any client's page.
   const accountHeading = (
     <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
       <h1>账号</h1>
@@ -473,37 +491,27 @@ function Shell() {
         role="group"
         aria-label="账号客户端"
       >
-        <button
-          type="button"
-          className={
-            "exchange-button" + (accountClient === "codex" ? " active" : "")
-          }
-          aria-pressed={accountClient === "codex"}
-          onClick={() => {
-            void (async () => {
-              if (accountClient === "codex") return;
-              if (
-                agDirty.current &&
-                !(await confirmAction("切换客户端会丢弃未保存的表单。"))
-              )
-                return;
-              setAccountClient("codex");
-            })();
-          }}
-        >
-          Codex
-        </button>
-        <button
-          type="button"
-          className={
-            "exchange-button" +
-            (accountClient === "antigravity" ? " active" : "")
-          }
-          aria-pressed={accountClient === "antigravity"}
-          onClick={() => setAccountClient("antigravity")}
-        >
-          Antigravity
-        </button>
+        {(
+          [
+            ["codex", "Codex"],
+            ["claude", "Claude Code"],
+            ["antigravity", "Antigravity"],
+          ] as const
+        )
+          .filter(([id]) => id !== "claude" || claudeAccounts)
+          .map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={
+                "exchange-button" + (shownAccountClient === id ? " active" : "")
+              }
+              aria-pressed={shownAccountClient === id}
+              onClick={() => void chooseAccountClient(id)}
+            >
+              {label}
+            </button>
+          ))}
       </div>
     </div>
   );
@@ -621,12 +629,19 @@ function Shell() {
           </Suspense>
         ) : page === "accounts" ? (
           <section className="accounts-page">
-            {accountClient === "antigravity" ? (
+            {shownAccountClient === "antigravity" ? (
               <AntigravityAccounts
                 heading={accountHeading}
                 notify={notify}
                 setError={setError}
-                onDirtyChange={agDraftChanged}
+                onDirtyChange={accountsDraftChanged}
+              />
+            ) : shownAccountClient === "claude" ? (
+              <ClaudeAccounts
+                heading={accountHeading}
+                notify={notify}
+                setError={setError}
+                onDirtyChange={accountsDraftChanged}
               />
             ) : (
               <>
