@@ -469,6 +469,14 @@ function GatewayContent({
                     : "未能写入 shell 启动文件，可手动运行"}
             </span>
           )}
+          {clientId === "agy" &&
+            !remote &&
+            state.agyShell?.unlistedModel &&
+            state.agyShell.fallbackModel && (
+              <span className="muted">
+                {`agy 已保存的模型“${state.agyShell.unlistedModel}”可能不在网关模型列表中，agy 会改用“${state.agyShell.fallbackModel}”`}
+              </span>
+            )}
           {clientId === "grok" && !state.running && (
             <button className="secondary" disabled={busy} onClick={importGrok}>
               {state.grokManaged ? "接入当前配置" : "导入并接入"}
