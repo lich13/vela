@@ -617,6 +617,9 @@ function speedPreview(): UsageSpeed {
     ],
   };
 }
+// Claude's periods are told from one moment: read again they are the same
+// periods, as an instance's are, and a cycle chosen among them stays chosen.
+const claudeQuotaAt = Date.now();
 export const usageCommands = [
   "get_usage_state",
   "get_usage_dashboard",
@@ -837,7 +840,7 @@ export function usagePreview(
     );
   const selected = everyKey.filter((row) => underKey(row, f.entryKey));
   if (name === "get_claude_usage_quota") {
-    const now = Date.now();
+    const now = claudeQuotaAt;
     const day = 86_400_000;
     const accounts = [
       { key: "claude-account-1", name: "f***@example.invalid", current: true },

@@ -569,7 +569,15 @@ export default function Usage({
           "get_claude_usage_quota",
           claudeAccount ? { refresh, account: claudeAccount } : { refresh },
         );
-        if (id === claudeQuotaSequence.current) setClaudeQuota(next);
+        if (id !== claudeQuotaSequence.current) return;
+        setClaudeQuota(next);
+        // An account no longer saved is not asked for again: the one signed
+        // in is.
+        if (
+          claudeAccount &&
+          !next.accounts?.some((item) => item.key === claudeAccount)
+        )
+          setClaudeAccount("");
       } catch (error) {
         if (id === claudeQuotaSequence.current)
           setClaudeQuota({

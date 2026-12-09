@@ -652,18 +652,20 @@ describe("Usage Antigravity statistics tab", () => {
 
   it("asks for the Claude quota of the saved account chosen, and of the one signed in without naming it", async () => {
     const original = mock.command.getMockImplementation()!;
-    const accounts = [
+    const saved = [
       { key: "claude-account-1", name: "f***@example.invalid", current: true },
       { key: "claude-account-2", name: "b***@example.invalid", current: false },
+      { key: "claude-account-3", name: "c***@example.invalid", current: false },
     ];
+    let accounts = saved;
     mock.command.mockImplementation(
       async (name: string, args?: Record<string, unknown>) => {
         if (name !== "get_claude_usage_quota") return original(name, args);
         const other = args?.account === "claude-account-2";
         return {
-          account: accounts[other ? 1 : 0].name,
+          account: saved[other ? 1 : 0].name,
           plan: "Max",
-          accountKey: accounts[other ? 1 : 0].key,
+          accountKey: saved[other ? 1 : 0].key,
           accounts,
           windows: other
             ? []
@@ -692,7 +694,11 @@ describe("Usage Antigravity statistics tab", () => {
       within(select)
         .getAllByRole("option")
         .map((option) => option.textContent),
-    ).toEqual(["f***@example.invalid（当前）", "b***@example.invalid"]);
+    ).toEqual([
+      "f***@example.invalid（当前）",
+      "b***@example.invalid",
+      "c***@example.invalid",
+    ]);
     // The choice stands where one account's name and plan would.
     expect(quota.querySelector(".usage-claude-meta")).toBeNull();
     expect(calls("get_claude_usage_quota").at(-1)![1]).toEqual({
@@ -723,6 +729,17 @@ describe("Usage Antigravity statistics tab", () => {
     expect(
       within(quota).queryByText("未获取当前周期 · 切换到此账号后更新"),
     ).not.toBeInTheDocument();
+
+    // Deleted while it is the one shown, an account is asked for no more.
+    await user.selectOptions(select, "claude-account-2");
+    await within(quota).findByText("未获取当前周期 · 切换到此账号后更新");
+    accounts = [saved[0], saved[2]];
+    await user.click(screen.getByRole("button", { name: "刷新用量" }));
+    expect(await within(quota).findByText("剩余 77.5%")).toBeInTheDocument();
+    expect(select).toHaveValue("claude-account-1");
+    expect(calls("get_claude_usage_quota").at(-1)![1]).toEqual({
+      refresh: false,
+    });
   });
 
   it("lazily fetches Antigravity stats on tab selection, displays dual-track windows & token mix, and filters by provider", async () => {
