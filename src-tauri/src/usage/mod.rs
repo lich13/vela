@@ -496,6 +496,11 @@ impl Service {
         self.0.events.subscribe()
     }
     /// Hears of every Antigravity quota save or refresh (`true` when periods changed).
+    /// Drops the Claude quota held in memory: Claude Code's login is no
+    /// longer the one it was read with.
+    pub(crate) async fn forget_claude_quota(&self) {
+        self.0.claude_quota.forget().await;
+    }
     pub(crate) fn subscribe_antigravity_quota(&self) -> broadcast::Receiver<bool> {
         self.0.antigravity_quota_events.subscribe()
     }

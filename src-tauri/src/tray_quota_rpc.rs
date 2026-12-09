@@ -292,7 +292,7 @@ async fn claude(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> 
     if !ask {
         return Ok(TrayQuotaResponse::default());
     }
-    let view = commands::get_claude_usage_quota(runtime, true).await?;
+    let view = commands::get_claude_usage_quota(runtime, true, None).await?;
     if view.error.as_deref() == Some(claude_quota::SIGNED_OUT) {
         return Ok(TrayQuotaResponse::default());
     }

@@ -99,6 +99,26 @@ export type AntigravityAuthState = {
   relaunchFailed?: boolean;
   revision: string;
 };
+export type ClaudeAccountItem = {
+  id: string;
+  name: string;
+  email: string | null;
+  organization: string | null;
+  plan: string | null;
+  current: boolean;
+  /** The saved login's refresh token has run out; it has to be made again. */
+  expired: boolean;
+  updatedAt: number;
+};
+export type ClaudeAuthState = {
+  accounts: ClaudeAccountItem[];
+  loginPresent: boolean;
+  /** Claude Code holds a login whose account cannot be told; nothing is saved or switched. */
+  loginUnidentified: boolean;
+  /** The switch went through but .claude.json still names the previous account. */
+  profilePending?: boolean;
+  revision: string;
+};
 export type ProviderTestMode =
   | "text"
   | "compact"
@@ -670,6 +690,20 @@ type DesktopCommands = {
     Revision & { instance: string },
     { state: AntigravityAuthState; added: number; skipped: number } | null
   >;
+  /** How many accounts were written. */
+  export_claude_accounts: Call<
+    Revision & { instance: string; ids: string[] },
+    number | null
+  >;
+  import_claude_accounts: Call<
+    Revision & { instance: string },
+    {
+      state: ClaudeAuthState;
+      added: number;
+      updated: number;
+      skipped: number;
+    } | null
+  >;
   check_for_updates: Call<None, UpdateInfo>;
   open_github: Call<None, void>;
   open_update_release: Call<None, void>;
@@ -772,6 +806,13 @@ export type SharedCommands = {
     { id: string } & Revision,
     AntigravityAuthState
   >;
+  get_claude_auth_state: Call<None, ClaudeAuthState>;
+  switch_claude_account: Call<{ id: string } & Revision, ClaudeAuthState>;
+  rename_claude_account: Call<
+    { id: string; name: string } & Revision,
+    ClaudeAuthState
+  >;
+  delete_claude_account: Call<{ id: string } & Revision, ClaudeAuthState>;
   read_config: Call<Client, ConfigDocument>;
   read_previous_config: Call<Client, string>;
   validate_config: Call<Client & { text: string }, void>;
@@ -955,7 +996,11 @@ export type SharedCommands = {
     { changed: boolean; error: string | null }
   >;
   get_claude_usage_stats: Call<{ filter: UsageFilter }, AntigravityUsageStats>;
-  get_claude_usage_quota: Call<{ refresh: boolean }, ClaudeUsageQuota>;
+  /** `account` names a saved account by its key; without one, the signed-in account. */
+  get_claude_usage_quota: Call<
+    { refresh: boolean; account?: string | null },
+    ClaudeUsageQuota
+  >;
   get_tray_quota: Call<
     {
       client: "codex" | "claude" | "antigravity" | "grok";
@@ -1043,6 +1088,8 @@ export const desktopCommands = names<DesktopCommands>()([
   "copy_login_value",
   "export_antigravity_accounts",
   "import_antigravity_accounts",
+  "export_claude_accounts",
+  "import_claude_accounts",
   "export_usage_bill",
   "preview_account_import",
   "prepare_account_template",
@@ -1088,6 +1135,10 @@ export const sharedCommands = names<SharedCommands>()([
   "switch_antigravity_account",
   "rename_antigravity_account",
   "delete_antigravity_account",
+  "get_claude_auth_state",
+  "switch_claude_account",
+  "rename_claude_account",
+  "delete_claude_account",
   "read_config",
   "read_previous_config",
   "validate_config",
@@ -1178,6 +1229,8 @@ export const internalCommands = [
   "export_account_documents",
   "export_antigravity_account_document",
   "import_antigravity_account_document",
+  "export_claude_account_document",
+  "import_claude_account_document",
 ] as const;
 export type InternalCommand = (typeof internalCommands)[number];
 type CommandMap = DesktopCommands & SharedCommands;
@@ -1218,6 +1271,7 @@ type SharedEvents = {
     guarded: boolean;
   };
   "antigravity-auth-state": AntigravityAuthState;
+  "claude-auth-state": ClaudeAuthState;
   "provider-tests": null;
   "usage-state": null;
   "pricing-state": null;
@@ -1255,6 +1309,7 @@ export const sharedEvents = names<SharedEvents>()([
   "provider-quota",
   "config-state",
   "antigravity-auth-state",
+  "claude-auth-state",
   "provider-tests",
   "usage-state",
   "pricing-state",

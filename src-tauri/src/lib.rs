@@ -250,6 +250,7 @@ pub(crate) struct DrainedMainEvents {
     usage_state: bool,
     config_states: Vec<serde_json::Value>,
     antigravity_auth: Option<antigravity::auth::AntigravityAuthState>,
+    claude_auth: Option<claude_auth::ClaudeAuthState>,
     switch_error: Option<AppError>,
 }
 
@@ -260,6 +261,7 @@ pub(crate) struct PendingMainEvents {
     notification_state: Mutex<Option<notifications::State>>,
     config_states: Mutex<std::collections::BTreeMap<String, serde_json::Value>>,
     antigravity_auth: Mutex<Option<antigravity::auth::AntigravityAuthState>>,
+    claude_auth: Mutex<Option<claude_auth::ClaudeAuthState>>,
     switch_error: Mutex<Option<AppError>>,
     provider_tests: AtomicBool,
     pricing_state: AtomicBool,
@@ -274,6 +276,12 @@ impl PendingMainEvents {
         let mut slot = self.antigravity_auth.lock();
         let mut next = state.clone();
         next.oauth_added |= slot.as_ref().is_some_and(|s| s.oauth_added);
+        *slot = Some(next);
+    }
+    fn record_claude_auth(&self, state: &claude_auth::ClaudeAuthState) {
+        let mut slot = self.claude_auth.lock();
+        let mut next = state.clone();
+        next.added |= slot.as_ref().is_some_and(|s| s.added);
         *slot = Some(next);
     }
     fn record_signal(&self, signal: MainSignal) {
@@ -318,6 +326,7 @@ impl PendingMainEvents {
             .collect();
         DrainedMainEvents {
             antigravity_auth: self.antigravity_auth.lock().take(),
+            claude_auth: self.claude_auth.lock().take(),
             app_event,
             notification_state,
             provider_tests,
@@ -448,6 +457,7 @@ impl runtime::Sink for Host {
                 emit_main_config_state(app, &state["clientId"].to_string(), (*state).clone())
             }
             Event::AntigravityAuth(state) => emit_antigravity_auth_state(app, state),
+            Event::ClaudeAuth(state) => emit_claude_auth_state(app, state),
             Event::Notice(message) => emit_switch_notice(app, *message),
             Event::Journal(change) => emit_main_app_event(app, change),
             Event::ProviderTests => emit_if_main_visible(app, MainSignal::ProviderTests, ()),
@@ -639,6 +649,18 @@ pub(crate) fn emit_antigravity_auth_state(
         r.shell.pending_main.record_antigravity_auth(state);
     }
 }
+/// Tells the main window the Claude accounts, or keeps the latest for when
+/// it is shown. The runtime announces a login that newly joined them in a
+/// notice of its own, which a hidden window misses: the mark on the state is
+/// kept with it, and the notice is said again when the window is shown.
+#[cfg(feature = "desktop")]
+fn emit_claude_auth_state(app: &tauri::AppHandle, state: &claude_auth::ClaudeAuthState) {
+    if let Some(window) = main_visible_window(app) {
+        let _ = window.emit("claude-auth-state", state);
+    } else if let Some(r) = app.try_state::<Arc<Runtime>>() {
+        r.shell.pending_main.record_claude_auth(state);
+    }
+}
 #[cfg(feature = "desktop")]
 pub(crate) fn sync_window_on_show(app: &tauri::AppHandle, label: &str) {
     let Some(window) = app.get_webview_window(label) else {
@@ -666,6 +688,12 @@ pub(crate) fn sync_window_on_show(app: &tauri::AppHandle, label: &str) {
             let _ = window.emit("antigravity-auth-state", &state);
             if state.oauth_added {
                 let _ = window.emit("switch-notice", "新账号已自动加入切换列表");
+            }
+        }
+        if let Some(state) = drained.claude_auth {
+            let _ = window.emit("claude-auth-state", &state);
+            if state.added {
+                let _ = window.emit("switch-notice", claude_auth::ADDED_NOTICE);
             }
         }
         if let Some(change) = drained.app_event {
@@ -1671,6 +1699,8 @@ pub fn run() {
             list_ssh_hosts,
             antigravity::auth::export_antigravity_accounts,
             antigravity::auth::import_antigravity_accounts,
+            claude_auth::export_claude_accounts,
+            claude_auth::import_claude_accounts,
             usage::commands::export_usage_bill,
             usage::commands::open_pricing_directory,
             links::get_provider_imports,

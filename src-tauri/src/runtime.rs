@@ -2,7 +2,7 @@
 //! them, the desktop shell or a headless server, builds one `Runtime` and hands
 //! it a `Sink` for what the services have to say.
 use crate::{
-    antigravity, auth_cache, cleanup_spool,
+    antigravity, auth_cache, claude_auth, cleanup_spool,
     core::{Core, ViewState},
     errors::code,
     events, gateway, migrations, official, provider_testing,
@@ -36,6 +36,7 @@ pub(crate) enum Event<'a> {
     /// client, so a host that holds events back keeps the latest for each.
     Config(&'a serde_json::Value),
     AntigravityAuth(&'a antigravity::auth::AntigravityAuthState),
+    ClaudeAuth(&'a claude_auth::ClaudeAuthState),
     /// A sentence telling the user what a change they just made means.
     Notice(&'a str),
     /// The journal gained a record or failed to keep one.
@@ -61,6 +62,7 @@ impl Event<'_> {
             Self::Quota { .. } => "provider-quota",
             Self::Config(_) => "config-state",
             Self::AntigravityAuth(_) => "antigravity-auth-state",
+            Self::ClaudeAuth(_) => "claude-auth-state",
             Self::Notice(_) => "switch-notice",
             Self::Journal(_) => "app-event",
             Self::ProviderTests => "provider-tests",
@@ -85,6 +87,7 @@ impl serde::Serialize for Event<'_> {
             }
             Self::Config(state) => state.serialize(serializer),
             Self::AntigravityAuth(state) => state.serialize(serializer),
+            Self::ClaudeAuth(state) => state.serialize(serializer),
             Self::Notice(message) => message.serialize(serializer),
             Self::Journal(change) => change.serialize(serializer),
             Self::ProviderTests | Self::Usage | Self::Pricing => serializer.serialize_unit(),
@@ -839,6 +842,12 @@ impl Runtime {
     }
     pub(crate) fn antigravity_paths(&self) -> antigravity::auth::Paths {
         antigravity::auth::Paths::from_roots(&self.user_home, &self.data)
+    }
+    /// Where Claude Code keeps its login and Vela the accounts saved from
+    /// it.
+    pub(crate) fn claude_auth_paths(&self) -> claude_auth::live::Paths {
+        let home = PathBuf::from(self.core.lock().preferences().claude_home);
+        claude_auth::live::Paths::resolve(&home, &self.user_home, &self.data)
     }
     /// The session directories usage is read from, by source.
     pub(crate) fn usage_roots(&self) -> Vec<(String, Result<PathBuf>)> {

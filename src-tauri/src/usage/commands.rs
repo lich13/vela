@@ -170,7 +170,10 @@ pub async fn get_claude_usage_stats(
 pub async fn get_claude_usage_quota(
     r: &Runtime,
     refresh: bool,
+    account: Option<String>,
 ) -> Result<super::claude_quota::View> {
+    // Only the signed-in account has a quota so far, whichever is asked for.
+    let _ = account;
     Ok(r.usage
         .0
         .claude_quota

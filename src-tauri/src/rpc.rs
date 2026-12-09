@@ -15,6 +15,10 @@ use crate::{
         read_antigravity_config, read_previous_antigravity_config, save_antigravity_config,
         validate_antigravity_config,
     },
+    claude_auth::{
+        delete_claude_account, export_claude_account_document, get_claude_auth_state,
+        import_claude_account_document, rename_claude_account, switch_claude_account,
+    },
     configuration::tree::{patch_config_tree, read_config_tree},
     errors::code,
     runtime::Runtime,
@@ -61,6 +65,8 @@ const INTERNAL: &[&str] = &[
     "export_account_documents",
     "export_antigravity_account_document",
     "import_antigravity_account_document",
+    "export_claude_account_document",
+    "import_claude_account_document",
 ];
 
 pub(crate) fn internal(name: &str) -> bool {
@@ -133,6 +139,12 @@ commands! {
     blocking delete_antigravity_account(id, expected_revision);
     blocking export_antigravity_account_document(ids, expected_revision);
     blocking import_antigravity_account_document(document, expected_revision);
+    async get_claude_auth_state();
+    async switch_claude_account(id, expected_revision);
+    blocking rename_claude_account(id, name, expected_revision);
+    blocking delete_claude_account(id, expected_revision);
+    blocking export_claude_account_document(ids, expected_revision);
+    blocking import_claude_account_document(document, expected_revision);
     blocking read_config(client_id);
     blocking read_previous_config(client_id);
     plain validate_config(client_id, text);
@@ -193,7 +205,7 @@ commands! {
     async get_antigravity_usage_stats(filter);
     async refresh_antigravity_usage_quota();
     async get_claude_usage_stats(filter);
-    async get_claude_usage_quota(refresh);
+    async get_claude_usage_quota(refresh, account);
     async get_tray_quota(client, ask, account_key);
     async get_usage_logs(filter);
     async get_usage_detail(id);
