@@ -1143,6 +1143,10 @@ impl AttemptTrace {
     pub fn update(&mut self, m: &Meter, status: Option<u16>, outcome: Option<&str>) {
         self.attempt.tokens.merge(&m.tokens);
         self.attempt.requested_speed = m.requested_speed.clone();
+        // A request that named no effort leaves the attempt's as it is.
+        if m.requested_effort.is_some() {
+            self.attempt.reasoning_effort = m.requested_effort.clone();
+        }
         self.attempt.response_speed = m.response_speed.clone();
         self.attempt.raw_input_tokens = m.raw_input_tokens;
         self.attempt.input_basis = m.input_basis.clone();

@@ -2855,6 +2855,14 @@ impl Exchange<'_> {
             protocol.business_request(self.gateway, &self.parts.headers);
         }
         protocol.request_speed(self.plan.hints.as_ref().ok().and_then(|h| h.speed.clone()));
+        // A provider that takes the request over at an effort of its own is
+        // sent that one in the client's place.
+        protocol.request_effort(
+            self.ordinary
+                .as_ref()
+                .and_then(|o| o.effort.clone())
+                .or_else(|| self.plan.hints.as_ref().ok().and_then(|h| h.effort.clone())),
+        );
         protocol.thread_identity(self.plan.thread_identity);
         if let Some(at) = self.parts.extensions.get::<ReceivedAt>() {
             protocol.request_received(at.0);

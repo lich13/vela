@@ -317,6 +317,56 @@ async fn a_stream_is_sent_on_natively_and_counted_under_antigravity() {
 }
 
 #[tokio::test]
+async fn the_thinking_level_a_call_names_is_recorded_as_its_effort() {
+    let f = fixture().await;
+    let (usage, _events) = attach_observers(&f.temp, &f.agy);
+    let (port, _seen) = upstream("text/event-stream", STREAM.into()).await;
+    f.save(&format!("http://127.0.0.1:{port}"));
+    f.start().await;
+    let path = "/v1beta/models/gemini-fixture:streamGenerateContent?alt=sse";
+    // What `agy` sends for a tier of a model it has tiers for, and the budget
+    // it sends for a model it has none for, which names no effort.
+    for (n, (thinking, effort)) in [
+        (
+            json!({"includeThoughts": true, "thinkingLevel": "HIGH"}),
+            Some("high"),
+        ),
+        (
+            json!({"includeThoughts": true, "thinkingBudget": 8192}),
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = json!({
+            "contents": [{"role": "user", "parts": [{"text": "fixture"}]}],
+            "generationConfig": {"maxOutputTokens": 65536, "thinkingConfig": thinking},
+        });
+        let response = f
+            .request(reqwest::Method::POST, path)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let answered = format!("fixture-response-{}", n + 1);
+        assert_eq!(
+            response.text().await.unwrap(),
+            STREAM.replace("fixture-response", &answered)
+        );
+        until(|| usage_records(&usage).iter().filter(|r| r.completed).count() == n + 1).await;
+        let records = usage_records(&usage);
+        let attempt = records
+            .iter()
+            .filter_map(|record| record.final_attempt())
+            .find(|attempt| attempt.response_id == Some(crate::usage::model::safe_id(&answered)))
+            .expect("the call that was just answered");
+        assert_eq!(attempt.reasoning_effort.as_deref(), effort, "{body}");
+    }
+}
+
+#[tokio::test]
 async fn a_vertex_address_keeps_its_own_path_and_the_labels() {
     let f = fixture().await;
     let (port, seen) = upstream("text/event-stream", STREAM.into()).await;

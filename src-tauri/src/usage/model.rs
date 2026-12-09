@@ -372,6 +372,8 @@ pub struct Meter {
     pub parse_incomplete: bool,
     pub compaction_kind: Option<String>,
     pub requested_speed: Option<String>,
+    /// The reasoning effort the request is sent to the provider at.
+    pub requested_effort: Option<String>,
     pub response_speed: Option<String>,
     pub raw_input_tokens: Option<u64>,
     pub input_basis: Option<String>,
@@ -459,6 +461,7 @@ impl Meter {
                 *self = Self {
                     anthropic: self.anthropic,
                     requested_speed: self.requested_speed.clone(),
+                    requested_effort: self.requested_effort.clone(),
                     ..Self::default()
                 };
             }

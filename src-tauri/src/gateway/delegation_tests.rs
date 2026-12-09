@@ -206,6 +206,17 @@ fn on_model(body: &[u8], model: &str) -> serde_json::Value {
 fn parsed(body: &Bytes) -> serde_json::Value {
     serde_json::from_slice(body).unwrap()
 }
+/// The reasoning effort recorded for the request each response answered,
+/// empty where none was.
+fn sent_efforts<const N: usize>(rows: &[Record], responses: [&str; N]) -> [String; N] {
+    responses.map(|response| {
+        rows.iter()
+            .filter_map(|row| row.final_attempt())
+            .find(|attempt| attempt.response_id == Some(safe_id(response)))
+            .and_then(|attempt| attempt.reasoning_effort.clone())
+            .unwrap_or_default()
+    })
+}
 
 #[tokio::test]
 async fn an_auxiliary_request_goes_to_its_taker_on_the_takers_model() {
@@ -668,6 +679,14 @@ async fn a_taker_sets_the_reasoning_effort_it_names_in_place_of_the_clients() {
     let (status, _) = send(&f.gateway, "/v1/messages", &[], THOUGHT).await;
     assert_eq!(status, 200);
     assert_eq!(main_seen.lock().as_slice(), [Bytes::from_static(THOUGHT)]);
+    // Each is recorded at the effort it was sent at.
+    assert_eq!(
+        sent_efforts(
+            &recorded(&f.usage, 4).await,
+            ["msg_side_1", "msg_side_2", "msg_side_3", "msg_main_1"]
+        ),
+        ["low", "low", "max", "xhigh"]
+    );
     f.stop().await;
 }
 
@@ -709,6 +728,13 @@ async fn a_codex_taker_sets_the_effort_among_the_reasoning_settings() {
     let (status, _) = send(&f.gateway, "/v1/responses", &[], REASONED).await;
     assert_eq!(status, 200);
     assert_eq!(main_seen.lock().as_slice(), [Bytes::from_static(REASONED)]);
+    assert_eq!(
+        sent_efforts(
+            &recorded(&f.usage, 4).await,
+            ["resp_side_1", "resp_side_2", "resp_side_3", "resp_main_1"]
+        ),
+        ["minimal", "minimal", "low", "xhigh"]
+    );
     f.stop().await;
 }
 

@@ -1274,6 +1274,10 @@ impl Protocol {
     pub fn request_speed(&mut self, speed: Option<String>) {
         self.observation.meter.requested_speed = speed;
     }
+    /// The reasoning effort the request is sent to the provider at.
+    pub fn request_effort(&mut self, effort: Option<String>) {
+        self.observation.meter.requested_effort = effort;
+    }
     pub fn context(
         &mut self,
         thread: Option<String>,
@@ -1594,6 +1598,8 @@ impl Protocol {
         observer.sink().observation.meter.anthropic = self.observation.meter.anthropic;
         observer.sink().observation.meter.requested_speed =
             self.observation.meter.requested_speed.clone();
+        observer.sink().observation.meter.requested_effort =
+            self.observation.meter.requested_effort.clone();
         self.observer = Some(observer);
     }
     pub fn feed(&mut self, bytes: &[u8]) {

@@ -1137,6 +1137,7 @@ fn attempt_protocol(
     entry_key: Option<&str>,
     received_at: i64,
     speed: Option<String>,
+    effort: Option<String>,
     usage_trace: Option<&crate::usage::Trace>,
 ) -> super::protocol::Protocol {
     let mut protocol = super::protocol::Protocol::new(true);
@@ -1153,6 +1154,7 @@ fn attempt_protocol(
     }
     protocol.request_received(received_at);
     protocol.request_speed(speed);
+    protocol.request_effort(effort);
     if let Some(trace) = usage_trace {
         protocol.attach_usage(trace.attempt(provider, true, "websocket"));
     }
@@ -1595,6 +1597,7 @@ async fn connect(
             entry_key,
             turn_received_at,
             value(first).and_then(|v| crate::usage::model::speed(&v["speed"])),
+            first_hints.as_ref().and_then(|h| h.effort.clone()),
             usage_trace.as_ref(),
         );
         attempt_protocol.context(
@@ -4095,6 +4098,7 @@ impl<'a> Session<'a> {
             self.entry_key,
             self.turn_received_at,
             speed,
+            hints.and_then(|h| h.effort.clone()),
             self.usage_trace.as_ref(),
         );
         protocol.context(
@@ -4355,6 +4359,7 @@ mod tests {
                 &headers,
                 entry_key,
                 crate::usage::model::now(),
+                None,
                 None,
                 None,
             );

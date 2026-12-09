@@ -825,8 +825,11 @@ async fn responses_websocket_records_each_turn_without_idle_records() {
     no_new_records(&fixture.usage, 0).await;
     let mut sent = Vec::new();
     for turn in 1..=2u64 {
+        // Each turn names the effort it runs at in its own frame.
+        let effort = if turn == 1 { "high" } else { "low" };
         let mut create = json!({"type":"response.create","model":format!("gpt-ws-{turn}-fixture"),
-            "input":"fixture", "unknown":9007199254740993u64});
+            "input":"fixture", "reasoning":{"effort":effort,"summary":"auto"},
+            "unknown":9007199254740993u64});
         if turn > 1 {
             create["previous_response_id"] = json!("fixture-ws-response-1");
         }
@@ -857,6 +860,7 @@ async fn responses_websocket_records_each_turn_without_idle_records() {
             attempt.requested_model,
             Some(format!("gpt-ws-{turn}-fixture"))
         );
+        assert_eq!(attempt.reasoning_effort.as_deref(), Some(effort));
         assert_eq!(attempt.tokens.input, Some(60 * turn));
         assert_eq!(attempt.tokens.cache_read, Some(40 * turn));
         assert_eq!(attempt.tokens.output, Some(10 * turn));

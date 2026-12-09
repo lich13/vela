@@ -97,6 +97,7 @@ async fn projected_usage_survives_json_compressed_sse_and_websocket() {
         let trace = service.begin("dsh", Some("fixture-model"));
         let mut protocol = Protocol::new(true);
         protocol.request_speed(Some("fast".into()));
+        protocol.request_effort(Some("high".into()));
         protocol.attach_usage(trace.attempt(
             "fixture-provider",
             true,
@@ -145,6 +146,11 @@ async fn projected_usage_survives_json_compressed_sse_and_websocket() {
         assert_eq!(
             record.final_attempt().unwrap().tokens.reasoning,
             Some(30),
+            "{encoding}"
+        );
+        assert_eq!(
+            record.final_attempt().unwrap().reasoning_effort.as_deref(),
+            Some("high"),
             "{encoding}"
         );
     }
