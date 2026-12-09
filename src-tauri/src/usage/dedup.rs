@@ -274,6 +274,7 @@ fn attempt_supplement_eq(a: Option<&Attempt>, b: Option<&Attempt>) -> bool {
                 && a.usage_status == b.usage_status
                 && a.response_model == b.response_model
                 && a.pricing_model == b.pricing_model
+                && a.reasoning_effort == b.reasoning_effort
                 && a.availability == b.availability
                 && a.price == b.price
         }
@@ -378,6 +379,15 @@ pub(super) fn supplement(c: &Connection, id: &str) -> Result<()> {
                 .collect();
             if last.pricing_model.is_none() && priced.len() == 1 {
                 last.pricing_model = priced.first().map(|v| (*v).to_owned());
+            }
+            // The gateway does not read an effort from the request; the
+            // session knows the one the client ran with.
+            let efforts: std::collections::BTreeSet<_> = donors
+                .iter()
+                .filter_map(|a| a.reasoning_effort.as_deref())
+                .collect();
+            if last.reasoning_effort.is_none() && efforts.len() == 1 {
+                last.reasoning_effort = efforts.first().map(|v| (*v).to_owned());
             }
             last.annotate_availability("proxy");
             // Existing billed snapshots are immutable. A previously unpriced

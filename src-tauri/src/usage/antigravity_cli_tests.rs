@@ -1287,3 +1287,45 @@ fn a_request_the_gateway_recorded_is_counted_once() {
     );
     assert_eq!(f.requests(), 4);
 }
+
+// 网关记录本身不带推理档位：合并后保留的网关记录取会话记录的档位，网关原始记录不变；
+// 同一请求的会话记录档位不一致时不取，先前取到的也不保留。
+#[test]
+fn the_gateway_row_kept_takes_the_effort_of_its_session() {
+    let mut f = Fixture::new();
+    let usage = [1000, 200, 80];
+    f.write("session", &planner(1, Some("gemini-3.1-pro-high"), usage));
+    save_step(&f.database("session"), 1, "response-first", 30, 0);
+    let first = gateway("gateway-first", "response-first", "fixture-upstream", at(1));
+    assert_eq!(model(&first).2, None);
+    f.store.write_batch(&[first], None).unwrap();
+    assert_eq!(f.sync().errors, 0);
+    let session = f.row("session", 1);
+    assert_eq!(
+        (session.duplicate_of.as_deref(), model(&session).2),
+        (Some("gateway-first"), Some("high"))
+    );
+    let kept = f.store.detail("gateway-first").unwrap();
+    assert_eq!(model(&kept).2, Some("high"));
+    // What the gateway itself recorded stays without one.
+    let reported = kept.gateway_reported.as_ref().unwrap();
+    assert_eq!(reported.reasoning_effort, None);
+    // Reading the session again changes nothing.
+    assert_eq!(f.sync().errors, 0);
+    assert_eq!(
+        model(&f.store.detail("gateway-first").unwrap()).2,
+        Some("high")
+    );
+
+    // A second session row of that request ran with another effort.
+    f.write("other", &planner(1, Some("gemini-3.1-pro-low"), usage));
+    save_step(&f.database("other"), 1, "response-first", 30, 0);
+    assert_eq!(f.sync().errors, 0);
+    let other = f.row("other", 1);
+    assert_eq!(
+        (other.duplicate_of.as_deref(), model(&other).2),
+        (Some("gateway-first"), Some("low"))
+    );
+    assert_eq!(model(&f.store.detail("gateway-first").unwrap()).2, None);
+    assert_eq!(f.requests(), 1);
+}

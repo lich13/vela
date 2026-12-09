@@ -201,6 +201,7 @@ Antigravity 网关只接管终端里的 Antigravity CLI（`agy`）；Antigravity
 - 模型列表由 Vela 在本地回答：白名单与“模型列表”中的模型合并后返回，`agy` 启动时使用第一个；在“高级 → 模型列表”点“设为默认”把某个模型排到最前，再点一次取消。尚无任何已知模型时透传供应商自己的列表。Vertex AI 没有模型列表接口，需在白名单填写模型 ID。
 - Vela 自己读取供应商的模型列表（供应商的“刷新模型列表”和供应商测试的“重新拉取模型”）时先请求 Gemini 的 `/v1beta/models`；供应商对它返回 404 时，改为请求同一地址下 OpenAI 形式的 `/v1/models`（地址填到 `/v1beta` 的也是去掉版本后再拼），并改用 `Authorization: Bearer` 携带 Key。有些中转站用 Gemini 协议提供模型，却只在 `/v1/models` 列出模型。这种列表是中转站的全部模型，也不说明各自支持的协议，所以只保留名称含 `gemini` 的；名称不含 `gemini` 但确实能用 Gemini 协议调用的模型请在白名单或“模型列表”手动填写。`agy` 自己的列表请求不做这种改写：Vela 尚无任何已知模型时照旧透传，这类供应商会返回 404，先刷新一次模型列表即可。
 - `agy` 请求里的计费标签 `labels` 只有 Vertex AI 接受，发往 Gemini API 地址时去掉，其余内容原样转发。`agy` 的遥测上报由网关直接应答，不转发。
+- 思考强度：`agy` 把思考档位当作模型目录里的独立条目（如 `gemini-4-carbon-high`，显示为 `Gemini 4 Carbon (High)`），发请求时把地址换回基础模型，并在 `generationConfig.thinkingConfig.thinkingLevel` 写明档位；Vela 原样转发，不增删。模型列表因此在 `agy` 这样处理的模型后面紧跟各档位条目：`gemini-4-carbon`、`gemini-4-argon`、`gemini-3.8-flash` 为 Low／Medium／High，`gemini-4-hydrogen`、`gemini-4-neon` 另有 XHigh（`agy` 1.5.25 逐档实测）。基础模型本身仍排在前面，`agy` 启动时用的仍是列表第一个；已保存的带档位模型（如 `Gemini 4 Carbon (High)`）经网关可直接使用，选中带档位的条目时 `/effort` 显示该档位，选中基础模型时仍显示不可调。档位条目只出现在回答 `agy` 的列表里，名称用 `agy` 自己的写法，列表里已有同名模型时不重复；请求仍以基础模型到达网关，白名单、路由与用量都按基础模型处理。其他模型的带档位名称会被 `agy` 原样发给上游，所以不列档位，需要时用 `agy --effort <档位>` 启动。按 `agy` 的更新日志，1.5.7 起才在经网关时去掉档位后缀，更早的版本请先升级再选用档位条目。
 - 连接测试默认模型为 `gemini-2.5-flash`；指纹检测不支持 Antigravity。用量记在客户端 Antigravity 下，来源为网关。
 
 ## Grok Build

@@ -299,8 +299,69 @@ pub(super) fn local_list(
             .expect("model list response"),
     )
 }
+/// The effort tiers Antigravity lists as models of their own: the model they
+/// are tiers of, the name it shows for that model, and the tiers. Measured
+/// against agy 1.5.25, a tier at a time: asked to run `gemini-4-carbon-high`
+/// it calls `gemini-4-carbon` and names the tier in
+/// `thinkingConfig.thinkingLevel`, and it finds a saved choice by the name
+/// `Gemini 4 Carbon (High)`. Only a family it does this for may stand here.
+/// Any other suffixed name it calls as listed, a model no provider has, and
+/// it may run that in place of the model the name was listed beside.
+const AGY_EFFORT_TIERS: [(&str, &str, &[&str]); 5] = [
+    (
+        "gemini-4-carbon",
+        "Gemini 4 Carbon",
+        &["Low", "Medium", "High"],
+    ),
+    (
+        "gemini-4-argon",
+        "Gemini 4 Argon",
+        &["Low", "Medium", "High"],
+    ),
+    (
+        "gemini-4-hydrogen",
+        "Gemini 4 Hydrogen",
+        &["Low", "Medium", "High", "XHigh"],
+    ),
+    (
+        "gemini-4-neon",
+        "Gemini 4 Neon",
+        &["Low", "Medium", "High", "XHigh"],
+    ),
+    (
+        "gemini-3.8-flash",
+        "Gemini 3.8 Flash",
+        &["Low", "Medium", "High"],
+    ),
+];
+/// The entries of a model's effort tiers: the model's own entry under the
+/// tier's names. A tier the list holds already stays where the user put it.
+fn agy_effort_tiers(
+    id: &str,
+    model: &serde_json::Value,
+    listed: &[String],
+) -> Vec<serde_json::Value> {
+    let Some((_, label, tiers)) = AGY_EFFORT_TIERS.iter().find(|(base, ..)| *base == id) else {
+        return Vec::new();
+    };
+    tiers
+        .iter()
+        .map(|tier| (format!("{id}-{}", tier.to_ascii_lowercase()), tier))
+        .filter(|(name, _)| !listed.contains(name))
+        .map(|(name, tier)| {
+            let mut entry = model.clone();
+            entry["name"] = format!("models/{name}").into();
+            // The name agy itself has for the tier, whatever the model is
+            // called here: a choice it saved is looked up by that name.
+            entry["displayName"] = format!("{label} ({tier})").into();
+            entry
+        })
+        .collect()
+}
 /// Antigravity asks its gateway which models there are and starts on the
 /// first of them, so the queue's own list answers, in the order the user set.
+/// A model it has effort tiers for is followed by them, so that a tier can be
+/// chosen as it is without the gateway.
 pub(super) fn gemini_list(
     gateway: &super::Gateway,
     uri: &hyper::Uri,
@@ -325,7 +386,7 @@ pub(super) fn gemini_list(
         .iter()
         // A model is named in the address of every request for it.
         .filter(|id| super::gemini::valid_model(id))
-        .map(|id| {
+        .flat_map(|id| {
             let known = choices.describe(
                 id,
                 prices
@@ -343,7 +404,8 @@ pub(super) fn gemini_list(
             if let Some(output) = known.as_ref().and_then(|m| m.output) {
                 model["outputTokenLimit"] = output.into();
             }
-            model
+            let tiers = agy_effort_tiers(id, &model, &ids);
+            std::iter::once(model).chain(tiers)
         })
         .collect();
     if models.is_empty() {
@@ -1131,6 +1193,73 @@ mod tests {
                 .cached("provider", "v1")
                 .models
                 .is_empty());
+        }
+    }
+    // agy 认得的模型后面跟着它的各档位条目：名称用 agy 自己的写法，其余字段与模型本身相同；
+    // 列表里已有的档位不重复，表外的模型不补。
+    #[test]
+    fn a_model_agy_has_effort_tiers_for_is_followed_by_them() {
+        let model = serde_json::json!({
+            "name": "models/gemini-4-carbon", "displayName": "Fixture Name",
+            "supportedGenerationMethods": ["generateContent", "countTokens"],
+            "inputTokenLimit": 1000, "outputTokenLimit": 100,
+        });
+        let named = |id: &str, listed: &[String]| -> Vec<(String, String)> {
+            agy_effort_tiers(id, &model, listed)
+                .iter()
+                .map(|tier| {
+                    // All but its names is the model's own.
+                    for field in [
+                        "supportedGenerationMethods",
+                        "inputTokenLimit",
+                        "outputTokenLimit",
+                    ] {
+                        assert_eq!(tier[field], model[field], "{field}");
+                    }
+                    let text = |field: &str| tier[field].as_str().unwrap().to_owned();
+                    (text("name"), text("displayName"))
+                })
+                .collect()
+        };
+        let pair = |name: &str, shown: &str| (name.to_owned(), shown.to_owned());
+        assert_eq!(
+            named("gemini-4-carbon", &[]),
+            [
+                pair("models/gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+                pair("models/gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+                pair("models/gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+            ]
+        );
+        assert_eq!(
+            named("gemini-4-hydrogen", &[]).last(),
+            Some(&pair(
+                "models/gemini-4-hydrogen-xhigh",
+                "Gemini 4 Hydrogen (XHigh)"
+            ))
+        );
+        assert_eq!(named("gemini-3.8-flash", &[]).len(), 3);
+        // One the list holds already is not listed a second time.
+        assert_eq!(
+            named("gemini-4-carbon", &["gemini-4-carbon-high".to_owned()]).len(),
+            2
+        );
+        // No other model has any: agy calls such a name as it is listed.
+        for id in [
+            "fixture-model",
+            "gemini-3.5-flash",
+            "gemini-3.1-pro",
+            "gemini-2.5-pro",
+            "gemini-4-carbon-high",
+            "Gemini-4-Carbon",
+        ] {
+            assert!(named(id, &[]).is_empty(), "{id}");
+        }
+        // Each tier's name can stand in the address of a request.
+        for (id, _, tiers) in AGY_EFFORT_TIERS {
+            for tier in tiers {
+                let name = format!("{id}-{}", tier.to_ascii_lowercase());
+                assert!(crate::gateway::gemini::valid_model(&name), "{name}");
+            }
         }
     }
     #[test]

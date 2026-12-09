@@ -453,6 +453,91 @@ async fn the_model_list_is_answered_here_with_the_default_first() {
         .is_err());
 }
 
+// agy 把思考档位当作独立模型：列表在它认得的模型后面紧跟各档位条目，默认模型本身仍排第一；
+// 其他模型不补，用户自己加过的档位条目留在原位、不重复。
+#[tokio::test]
+async fn a_model_agy_has_effort_tiers_for_is_listed_with_them() {
+    let f = fixture().await;
+    let id = f.save("https://example.invalid/api");
+    f.start().await;
+    f.edit(Edit::ModelsProvider {
+        id,
+        allowed_models: Some(
+            [
+                "gemini-fixture",
+                "gemini-4-carbon",
+                "gemini-4-neon-high",
+                "gemini-4-neon",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ),
+    });
+    let list = || async {
+        let listed = f
+            .request(reqwest::Method::GET, "/v1beta/models?pageSize=1000")
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        listed["models"].as_array().unwrap().clone()
+    };
+    let names = |models: &[serde_json::Value]| -> Vec<String> {
+        models
+            .iter()
+            .map(|model| model["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let models = list().await;
+    assert_eq!(
+        names(&models),
+        [
+            "models/gemini-fixture",
+            "models/gemini-4-carbon",
+            "models/gemini-4-carbon-low",
+            "models/gemini-4-carbon-medium",
+            "models/gemini-4-carbon-high",
+            // The user's own entry stays where it was put.
+            "models/gemini-4-neon-high",
+            "models/gemini-4-neon",
+            "models/gemini-4-neon-low",
+            "models/gemini-4-neon-medium",
+            "models/gemini-4-neon-xhigh",
+        ]
+    );
+    // Nothing is known of these models here: each goes by its id, and a tier
+    // by the name agy has for it.
+    assert_eq!(models[1]["displayName"], "gemini-4-carbon");
+    assert_eq!(models[4]["displayName"], "Gemini 4 Carbon (High)");
+    assert_eq!(models[5]["displayName"], "gemini-4-neon-high");
+    assert_eq!(models[9]["displayName"], "Gemini 4 Neon (XHigh)");
+    assert_eq!(
+        models[4]["supportedGenerationMethods"],
+        models[1]["supportedGenerationMethods"]
+    );
+    // The model agy starts on is still the first entry, its tiers behind it.
+    f.agy
+        .edit_model_list(
+            model_list::Operation::First,
+            "gemini-4-carbon",
+            None,
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        names(&list().await)[..5],
+        [
+            "models/gemini-4-carbon",
+            "models/gemini-4-carbon-low",
+            "models/gemini-4-carbon-medium",
+            "models/gemini-4-carbon-high",
+            "models/gemini-fixture",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn metric_calls_are_answered_and_never_sent_on() {
     let f = fixture().await;
