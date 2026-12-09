@@ -852,10 +852,12 @@ mod tests {
     #[test]
     fn keychain_name_matches_default_and_custom_directories() {
         let user = Path::new("/fixture/user");
-        let default = user.join(".claude");
+        // Written out, not joined: the name is taken from the text of the
+        // path, and a join puts in whatever separates directories here.
+        let default = Path::new("/fixture/user/.claude");
         let custom = Path::new("/fixture/claude");
         assert_eq!(
-            keychain_services(&default, Some(user)),
+            keychain_services(default, Some(user)),
             [
                 "Claude Code-credentials",
                 "Claude Code-credentials-bf8782ed"
@@ -867,7 +869,7 @@ mod tests {
         );
         // Without a home directory nothing is the default.
         assert_eq!(
-            keychain_services(&default, None),
+            keychain_services(default, None),
             ["Claude Code-credentials-bf8782ed"]
         );
     }

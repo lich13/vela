@@ -345,6 +345,13 @@ mod tests {
         fs::create_dir(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, user.join("linked")).unwrap();
         storage::with_simulated_euid(0, &[(&user, 1000, 1000), (&home, 1000, 1000)], || {
+            // An old lock that is not the user's. It is made before any of
+            // theirs is made and removed: the fixture tells whose a
+            // directory is by its inode, and some systems give a freed one
+            // out again at once.
+            let foreign = home.join(".foreign.lock");
+            fs::create_dir(&foreign).unwrap();
+            age(&foreign, MINUTE * 2);
             // Each lock is handed to the user: a directory of root's there
             // would be refused as not theirs.
             let mut paths = refresh_locks(&home).unwrap();
@@ -356,10 +363,7 @@ mod tests {
                 drop(lock);
                 assert!(!path.exists(), "{}", path.display());
             }
-            // An old lock that is not the user's is nobody's to remove.
-            let foreign = storage_lock(&home);
-            fs::create_dir(&foreign).unwrap();
-            age(&foreign, MINUTE * 2);
+            // The one that is not the user's is nobody's to remove.
             assert!(DirLock::acquire(&foreign, terms(0)).unwrap().is_none());
             assert!(foreign.is_dir());
             // Nothing is made through a link the user put there.
