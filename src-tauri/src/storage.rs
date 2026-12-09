@@ -710,6 +710,102 @@ pub fn remove_user_file_nofollow(path: &Path) -> Result<()> {
         Err(e) => Err(io_error(e)),
     }
 }
+/// Makes the directory `path`, which another program takes for a lock while
+/// it is there, and answers whether it was made: `false` where it is there
+/// already. Its parent is not made. Under a directory a server manages for
+/// its user it is made beside the opened parent and handed to that user, like
+/// every file written there.
+pub fn create_user_lock_dir(path: &Path) -> Result<bool> {
+    #[cfg(unix)]
+    if private::unix_user::effective_euid() == 0 {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let parent = private::unix_user::open_parent_dir(path, false).map_err(map_managed_io)?;
+        if let Some((uid, gid)) = parent.managed {
+            let dir_fd = parent
+                .dir_fd
+                .ok_or_else(|| AppError::new(code::PATH, "目标路径无效"))?;
+            let (raw_dir, leaf) = (dir_fd.as_raw_fd(), parent.leaf);
+            // SAFETY: raw_dir is open and leaf is NUL-terminated.
+            if unsafe { libc::mkdirat(raw_dir, leaf.as_ptr(), 0o700) } != 0 {
+                let error = std::io::Error::last_os_error();
+                return if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    Ok(false)
+                } else {
+                    Err(io_error(error))
+                };
+            }
+            // Opened as a directory that is no link before it is handed
+            // over, so that nothing else under this name is given away.
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            // SAFETY: raw_dir is open and leaf is NUL-terminated.
+            let fd = unsafe { libc::openat(raw_dir, leaf.as_ptr(), flags) };
+            let handed = if fd < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                // SAFETY: fd is freshly opened above and owned exclusively here.
+                let made = unsafe { OwnedFd::from_raw_fd(fd) };
+                private::unix_user::fchown_file(made.as_raw_fd(), uid, gid)
+            };
+            if let Err(error) = handed {
+                // SAFETY: raw_dir is open and leaf is NUL-terminated.
+                unsafe { libc::unlinkat(raw_dir, leaf.as_ptr(), libc::AT_REMOVEDIR) };
+                return Err(io_error(error));
+            }
+            return Ok(true);
+        }
+    }
+    match fs::create_dir(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(io_error(error)),
+    }
+}
+/// Removes the lock directory `path`, which has to be empty; one that is not
+/// there is no error. Under a directory a server manages for its user only a
+/// directory of that user's is removed, and never through a link.
+pub fn remove_user_lock_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if private::unix_user::effective_euid() == 0 {
+        use std::os::fd::AsRawFd;
+        let parent = private::unix_user::open_parent_dir(path, false).map_err(map_managed_io)?;
+        if let Some((expected_uid, _)) = parent.managed {
+            let Some(dir_fd) = parent.dir_fd else {
+                return Ok(());
+            };
+            let raw_dir = dir_fd.as_raw_fd();
+            match private::unix_user::fstatat_nofollow(raw_dir, &parent.leaf) {
+                Ok(lst) => {
+                    if (lst.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                        return Err(AppError::new(
+                            code::SYMLINK,
+                            "受管用户路径包含符号链接，已拒绝访问",
+                        ));
+                    }
+                    if (lst.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                        return Err(AppError::new(code::FILE_TYPE, "锁路径不是目录，已拒绝删除"));
+                    }
+                    private::unix_user::check_leaf_owner(&lst, expected_uid)
+                        .map_err(map_managed_io)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(io_error(e)),
+            }
+            // SAFETY: raw_dir is open and leaf is a NUL-terminated relative name.
+            if unsafe { libc::unlinkat(raw_dir, parent.leaf.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(io_error(error));
+                }
+            }
+            return Ok(());
+        }
+    }
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(error)),
+    }
+}
 pub fn atomic_write(path: &Path, bytes: &[u8], expected: Option<&str>) -> Result<()> {
     atomic_write_bounded(path, bytes, expected, 16 * 1024 * 1024)
 }

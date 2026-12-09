@@ -15,6 +15,9 @@ use std::sync::Arc;
 // written.
 #[allow(dead_code)]
 pub(crate) mod live;
+// Taken by the switch, which is yet to be written.
+#[allow(dead_code)]
+mod locks;
 use live::Paths;
 
 #[cfg(feature = "desktop")]
