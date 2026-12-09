@@ -941,6 +941,24 @@ impl Store {
         db(tx.commit())?;
         Ok(changed)
     }
+    /// What is kept under `key` beside the records, none where nothing is.
+    pub(super) fn metadata_value(&self, key: &str) -> Result<Option<String>> {
+        db(self
+            .connection
+            .query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional())
+    }
+    /// Keeps `value` under `key`. Whether it differed from what was kept:
+    /// one that did not is not written again.
+    pub(super) fn save_metadata_value(&mut self, key: &str, value: &str) -> Result<bool> {
+        let written = db(self.connection.execute(
+            "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value<>excluded.value",
+            params![key, value],
+        ))?;
+        Ok(written > 0)
+    }
     /// The quota periods saved for the account, none where it was never read.
     fn antigravity_quota(&self, id: &str) -> Result<super::antigravity::quota::Periods> {
         let raw: Option<String> = db(self

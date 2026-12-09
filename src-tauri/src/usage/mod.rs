@@ -6,6 +6,8 @@ mod bodies;
 mod body_wire;
 mod builtin_pricing;
 mod calculator;
+mod claude_cycles;
+mod claude_local;
 pub(crate) mod claude_quota;
 #[cfg(test)]
 mod claude_stats_tests;
@@ -68,6 +70,9 @@ const MAX_READERS: usize = if cfg!(feature = "desktop") { 2 } else { 1 };
 pub struct Service(Arc<Inner>);
 struct Inner {
     claude_quota: claude_quota::Service,
+    /// What the direct sessions were last counted to have used within the
+    /// periods of a Claude account.
+    claude_usage: claude_local::Memo,
     store: Mutex<Option<store::Store>>,
     readers: Mutex<Vec<store::Store>>,
     overview_cache: store::OverviewCache,
@@ -303,6 +308,7 @@ impl Service {
         let source_counts_cache: store::SourceCountsCache = Default::default();
         let inner = Arc::new(Inner {
             claude_quota: claude_quota::Service::default(),
+            claude_usage: Default::default(),
             store: Mutex::new(
                 opened
                     .ok()
@@ -495,12 +501,33 @@ impl Service {
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.0.events.subscribe()
     }
-    /// Hears of every Antigravity quota save or refresh (`true` when periods changed).
+    /// The quota of the saved Claude account `account`, or of the one
+    /// Claude Code in `home` is signed in to where none is named, with what
+    /// Vela keeps and counts itself: the periods last read where they cannot
+    /// be read anew, what this machine's direct sessions used within each
+    /// period, the months of the subscription and the saved accounts. Only
+    /// the signed-in account is asked of Claude.
+    pub(crate) async fn claude_quota(
+        &self,
+        home: PathBuf,
+        refresh: bool,
+        account: Option<String>,
+    ) -> claude_quota::View {
+        claude_local::answer(
+            self,
+            account,
+            self.0.claude_quota.signed_in(home.clone(), refresh),
+            self.0.claude_quota.get(home, refresh),
+        )
+        .await
+    }
     /// Drops the Claude quota held in memory: Claude Code's login is no
     /// longer the one it was read with.
     pub(crate) async fn forget_claude_quota(&self) {
         self.0.claude_quota.forget().await;
+        self.0.claude_usage.forget();
     }
+    /// Hears of every Antigravity quota save or refresh (`true` when periods changed).
     pub(crate) fn subscribe_antigravity_quota(&self) -> broadcast::Receiver<bool> {
         self.0.antigravity_quota_events.subscribe()
     }

@@ -2463,7 +2463,7 @@ pub(super) fn classify_model_family(
     (resolved, family, family_label, track)
 }
 
-fn fmt_usd(d: rust_decimal::Decimal) -> String {
+pub(super) fn fmt_usd(d: rust_decimal::Decimal) -> String {
     if d.is_zero() {
         "0".into()
     } else {
@@ -2476,12 +2476,12 @@ fn round_pct(num: u64, den: u64) -> Option<f64> {
 }
 
 #[derive(Default)]
-struct WindowAcc {
-    requests: u64,
-    tokens: u64,
-    reasoning_tokens: u64,
-    cost: rust_decimal::Decimal,
-    unpriced_requests: u64,
+pub(super) struct WindowAcc {
+    pub(super) requests: u64,
+    pub(super) tokens: u64,
+    pub(super) reasoning_tokens: u64,
+    pub(super) cost: rust_decimal::Decimal,
+    pub(super) unpriced_requests: u64,
 }
 
 impl WindowAcc {
