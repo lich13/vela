@@ -913,6 +913,29 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
     overlays::restore(snapshot, input)?;
     Ok(())
 }
+/// A change that was cut off after it rewrote a profile's patch and before it
+/// saved the store leaves that profile recorded as attached. A profile whose
+/// patch no longer holds the owned route counts as detached. Returns whether
+/// any profile was marked.
+fn settle_detached(home: &Path, store: &mut super::model::Store) -> Result<bool> {
+    let Some(dsh) = store.dsh.as_mut() else {
+        return Ok(false);
+    };
+    let mut profiles = dsh.entries();
+    let mut changed = false;
+    for profile in profiles.values_mut().filter(|p| p.active) {
+        let raw = text(&profile_dir(home, &profile.options.profile)?.join(PATCH))?;
+        if owned_route(&sequence(raw.as_deref().unwrap_or("[]"))?)?.is_none() {
+            profile.active = false;
+            changed = true;
+        }
+    }
+    if changed {
+        dsh.active = profiles.values().any(|p| p.active);
+        dsh.profiles = profiles;
+    }
+    Ok(changed)
+}
 /// The files one DSH change rewrites together. Nothing is persisted about the
 /// transaction itself: a failed write puts the already written files back.
 struct Transaction {
@@ -1352,6 +1375,22 @@ impl Gateway {
         let _lifecycle = self.0.lifecycle.lock().await;
         {
             let mut s = self.0.inner.lock();
+            let home = s
+                .home
+                .clone()
+                .or_else(|| s.store.resume.as_ref().map(|r| r.home.clone()));
+            if let Some(home) = &home {
+                let mut next = s.store.clone();
+                if settle_detached(home, &mut next)? {
+                    // The loop below records the intent with each profile it
+                    // restores; it may have none left to restore.
+                    if let Some(resume) = next.resume.as_mut() {
+                        resume.desired = preserve;
+                    }
+                    s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
+                    self.replace_store(&mut s, next);
+                }
+            }
             let snapshots = s
                 .store
                 .dsh
@@ -1359,13 +1398,9 @@ impl Gateway {
                 .map(Snapshot::active_profiles)
                 .unwrap_or_default();
             for (index, snapshot) in snapshots.iter().enumerate() {
-                let home = s
-                    .home
-                    .clone()
-                    .or_else(|| s.store.resume.as_ref().map(|r| r.home.clone()))
-                    .ok_or_else(|| error("DSH 恢复目录缺失"))?;
-                let mut input = Input::read(&home, &snapshot.options.profile)?;
-                let model = selection::effective(&home, &snapshot.options.profile)?
+                let home = home.as_deref().ok_or_else(|| error("DSH 恢复目录缺失"))?;
+                let mut input = Input::read(home, &snapshot.options.profile)?;
+                let model = selection::effective(home, &snapshot.options.profile)?
                     .0
                     .configs
                     .get(DEFAULT)
@@ -1393,7 +1428,7 @@ impl Gateway {
                 if let Some(resume) = next.resume.as_mut() {
                     resume.desired = preserve;
                 }
-                s.revision = commit(&self.0.data, &home, &input, &next, &s.revision)?;
+                s.revision = commit(&self.0.data, home, &input, &next, &s.revision)?;
                 self.replace_store(&mut s, next);
             }
             if let Some(shutdown) = s.shutdown.take() {

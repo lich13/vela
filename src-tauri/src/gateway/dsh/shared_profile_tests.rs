@@ -4,6 +4,7 @@ use crate::gateway::{current::Kind, model::Store};
 use std::fs;
 
 const DESKTOP: &str = "# desktop comment\n- id: llm-pi-ai\n  config:\n    providers:\n      relay:\n        displayName: Fixture Relay\n        baseURL: https://relay.example.invalid/v1\n        api: openai-completions\n        apiKeyEnv: FIXTURE_KEY\n        models: [{id: fixture-model}]\n      another: {baseURL: 'https://other.example.invalid/v1'}\n- id: agent-default-model\n  config: {provider: relay, model: fixture-model}\n- id: unrelated\n  config: {keep: true}\n";
+const EMPTY: &str = "# empty profile\n[]\n";
 
 pub(super) fn fixture() -> (tempfile::TempDir, Gateway, Gateway) {
     let home = tempfile::tempdir().unwrap();
@@ -17,11 +18,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Gateway, Gateway) {
         .unwrap();
         fs::write(
             path.join(PATCH),
-            if profile == "desktop" {
-                DESKTOP
-            } else {
-                "# empty profile\n[]\n"
-            },
+            if profile == "desktop" { DESKTOP } else { EMPTY },
         )
         .unwrap();
     }
@@ -159,4 +156,116 @@ fn same_unimported_address_with_different_credentials_is_inconsistent() {
         .unwrap()
         .current
         .is_some());
+}
+
+async fn attach_all(home: &Path, gateway: &Gateway) {
+    let result = gateway
+        .attach_dsh_profiles(
+            home,
+            options(),
+            true,
+            &gateway.try_view().unwrap().revision,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(result.results.iter().all(|r| r.status == "success"));
+}
+/// Ends the process without its exit handler and opens the same data again.
+async fn reopen(home: &Path, parent: Gateway, gateway: Gateway) -> (Gateway, Gateway) {
+    gateway
+        .0
+        .registry
+        .listener
+        .deactivate(ClientId::Dsh)
+        .await
+        .unwrap();
+    drop(gateway);
+    drop(parent);
+    let parent = Gateway::new(home.join("data")).unwrap();
+    let gateway = parent.dsh_companion(home.join("data/dsh")).unwrap();
+    (parent, gateway)
+}
+fn patch_path(home: &Path, profile: &str) -> PathBuf {
+    home.join("profiles").join(profile).join(PATCH)
+}
+fn routed(home: &Path, profile: &str) -> bool {
+    let raw = fs::read_to_string(patch_path(home, profile)).unwrap();
+    owned_route(&sequence(&raw).unwrap()).unwrap().is_some()
+}
+fn active(gateway: &Gateway) -> Vec<String> {
+    let state = gateway.0.inner.lock();
+    let snapshots = state.store.dsh.as_ref().map(Snapshot::active_profiles);
+    snapshots
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.options.profile)
+        .collect()
+}
+fn desired(gateway: &Gateway) -> bool {
+    gateway
+        .0
+        .inner
+        .lock()
+        .store
+        .resume
+        .as_ref()
+        .unwrap()
+        .desired
+}
+
+#[tokio::test]
+async fn a_profile_restored_before_the_store_was_saved_is_attached_again_on_resume() {
+    let (home, parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    // The exit restored desktop's patch and was ended before it saved the store.
+    fs::write(patch_path(home.path(), "desktop"), DESKTOP).unwrap();
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    assert_eq!(active(&gateway), ["desktop", "headless", "web"]);
+    gateway.resume(home.path()).await.unwrap();
+    assert!(gateway.view().running);
+    assert_eq!(active(&gateway), ["desktop", "headless", "web"]);
+    for profile in ["desktop", "headless", "web"] {
+        assert!(routed(home.path(), profile), "{profile} lost its route");
+    }
+    gateway.stop_dsh(false).await.unwrap();
+    let restored = fs::read_to_string(patch_path(home.path(), "desktop")).unwrap();
+    assert!(restored.contains("provider: relay") && !restored.contains(ROUTE));
+}
+
+#[tokio::test]
+async fn stop_skips_profiles_whose_route_is_already_gone() {
+    let (home, parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    fs::write(patch_path(home.path(), "desktop"), DESKTOP).unwrap();
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    assert!(desired(&gateway));
+    gateway.stop_dsh(false).await.unwrap();
+    assert!(active(&gateway).is_empty() && !desired(&gateway));
+    assert_eq!(
+        fs::read_to_string(patch_path(home.path(), "desktop")).unwrap(),
+        DESKTOP
+    );
+    for profile in ["headless", "web"] {
+        assert!(!routed(home.path(), profile), "{profile} kept its route");
+    }
+    for file in [".env", ".credentials.yaml"] {
+        assert!(!fs::read_to_string(home.path().join(file))
+            .unwrap()
+            .contains(KEY));
+    }
+
+    // Every route is gone: nothing is left to restore, the intent still is.
+    let (home, _parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    for (profile, raw) in [("desktop", DESKTOP), ("headless", EMPTY), ("web", EMPTY)] {
+        fs::write(patch_path(home.path(), profile), raw).unwrap();
+    }
+    assert!(desired(&gateway));
+    assert!(!gateway.stop_dsh(false).await.unwrap().running);
+    assert!(active(&gateway).is_empty() && !desired(&gateway));
+    let saved = fs::read_to_string(home.path().join("data/dsh/gateway.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["resume"]["desired"], false);
+    assert_eq!(saved["dsh"]["active"], false);
 }
