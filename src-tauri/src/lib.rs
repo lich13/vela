@@ -20,6 +20,9 @@ mod exchange_template_tests;
 mod gateway;
 #[cfg(feature = "desktop")]
 mod instances;
+// macOS keeps logins in its keychain; the cached read is tested everywhere.
+#[cfg(any(target_os = "macos", test))]
+mod keychain;
 #[cfg(feature = "desktop")]
 mod links;
 mod login;

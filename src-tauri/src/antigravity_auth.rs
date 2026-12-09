@@ -1,3 +1,7 @@
+#[cfg(any(target_os = "macos", test))]
+use crate::keychain::cached_keychain_read_with_ttl;
+#[cfg(target_os = "macos")]
+use crate::keychain::{keychain_fingerprint, KeychainCache};
 use crate::{
     errors::code,
     storage::{self, AppError, Result},
@@ -382,11 +386,8 @@ const KEYRING_HEX: &str = "go-keyring-encoded:";
 /// `security -i` rejects longer command lines.
 #[cfg(any(target_os = "macos", test))]
 const KEYCHAIN_COMMAND_LIMIT: usize = 4096;
-#[cfg(any(target_os = "macos", test))]
-type KeychainFingerprint = (u64, u64, u128);
 #[cfg(target_os = "macos")]
-static KEYCHAIN_CACHE: Mutex<Option<(KeychainFingerprint, std::time::Instant, Option<String>)>> =
-    Mutex::new(None);
+static KEYCHAIN_CACHE: KeychainCache = Mutex::new(None);
 #[cfg(windows)]
 static WINDOWS_CRED_CACHE: Mutex<Option<(std::time::Instant, Option<String>)>> = Mutex::new(None);
 type VaultFingerprint = (
@@ -441,74 +442,11 @@ fn decode_keyring(stored: &str) -> Option<String> {
 fn encode_keyring(raw: &str) -> String {
     format!("{KEYRING_BASE64}{}", STANDARD.encode(raw))
 }
-#[cfg(any(target_os = "macos", test))]
-fn cached_keychain_read_with_ttl<F>(
-    fp: Option<KeychainFingerprint>,
-    min_interval: Option<Duration>,
-    cache: &Mutex<Option<(KeychainFingerprint, std::time::Instant, Option<String>)>>,
-    fetch: F,
-) -> Result<Option<String>>
-where
-    F: FnOnce() -> Result<Option<String>>,
-{
-    let now_inst = std::time::Instant::now();
-    {
-        let guard = cache.lock();
-        if let Some((cached_fp, read_at, value)) = guard.as_ref() {
-            if fp == Some(*cached_fp)
-                || min_interval.is_some_and(|ttl| now_inst.duration_since(*read_at) < ttl)
-            {
-                return Ok(value.clone());
-            }
-        }
-    }
-    let value = fetch()?;
-    if let Some(fp) = fp {
-        *cache.lock() = Some((fp, now_inst, value.clone()));
-    }
-    Ok(value)
-}
-#[cfg(target_os = "macos")]
-fn keychain_fingerprint() -> Option<KeychainFingerprint> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = fs::metadata(dirs::home_dir()?.join("Library/Keychains/login.keychain-db")).ok()?;
-    let ns = epoch_dur(meta.modified().ok()?).as_nanos();
-    Some((meta.ino(), meta.len(), ns))
-}
-/// Runs `/usr/bin/security`. A locked keychain asks for its password in a
-/// dialog, so the wait is bounded and cannot hold the credential lock forever.
+/// Runs `/usr/bin/security` for the Antigravity login.
 #[cfg(target_os = "macos")]
 fn security(args: &[&str], input: Option<&str>, timeout: Duration) -> Result<std::process::Output> {
-    use std::{io::Write, process::Stdio};
-    let fail = || err(code::AUTH, "无法访问 macOS 钥匙串中的 Antigravity 登录凭据");
-    let mut child = std::process::Command::new("/usr/bin/security")
-        .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| fail())?;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().ok_or_else(fail)?;
-        stdin.write_all(input.as_bytes()).map_err(|_| fail())?;
-    }
-    let deadline = std::time::Instant::now() + timeout;
-    let mut wait_ms = 1u64;
-    while child.try_wait().map_err(|_| fail())?.is_none() {
-        let now_inst = std::time::Instant::now();
-        if now_inst >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(fail());
-        }
-        std::thread::sleep(Duration::from_millis(wait_ms).min(deadline - now_inst));
-        wait_ms = (wait_ms * 2).min(10);
-    }
-    child.wait_with_output().map_err(|_| fail())
+    crate::keychain::security(args, input, timeout)
+        .map_err(|_| err(code::AUTH, "无法访问 macOS 钥匙串中的 Antigravity 登录凭据"))
 }
 #[cfg(target_os = "macos")]
 fn keychain_oauth_uncached(interactive: bool) -> Result<Option<String>> {
