@@ -415,3 +415,22 @@ async fn a_removed_route_is_named_where_the_profile_stays_attached() {
     gateway.stop_dsh(false).await.unwrap();
     assert!(active(&gateway).is_empty());
 }
+
+#[tokio::test]
+async fn a_patch_whose_only_route_was_restored_is_attached_again_on_resume() {
+    // What a restore leaves where the owned route was the only provider.
+    const RESTORED: &str = "# desktop comment\n- id: agent-default-model\n  name: \"@deepseek-ai/dsh-agent-default-model\"\n  config:\n    provider: \"relay\"\n    model: \"fixture-model\"\n    reasoningEffort: high\n- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers:\n      {\n}\n";
+    let (home, parent, gateway) = fixture();
+    let desktop = patch_path(home.path(), "desktop");
+    fs::write(&desktop, RESTORED).unwrap();
+    attach_all(home.path(), &gateway).await;
+    assert!(routed(home.path(), "desktop"));
+    // The exit restored desktop's patch and was ended before it saved the store.
+    fs::write(&desktop, RESTORED).unwrap();
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    gateway.resume(home.path()).await.unwrap();
+    assert_eq!(active(&gateway), ["desktop", "headless", "web"]);
+    assert!(routed(home.path(), "desktop"));
+    gateway.stop_dsh(false).await.unwrap();
+    assert_eq!(fs::read_to_string(&desktop).unwrap(), RESTORED);
+}
