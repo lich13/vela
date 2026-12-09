@@ -127,7 +127,8 @@ struct Credentials {
 /// A login the quota cannot be asked with.
 struct Refused {
     error: AppError,
-    /// Whose it is, where there is a login to tell that from.
+    /// Whose it is, where somebody is signed in and that login will not do:
+    /// it still tells whose quota was last read.
     who: Option<Value>,
 }
 type Login = std::result::Result<Credentials, Refused>;
@@ -140,12 +141,16 @@ struct Cached {
 }
 pub struct Service {
     cache: tokio::sync::Mutex<Option<Cached>>,
+    /// Whose login a settings directory held when that was last looked up
+    /// without asking Claude.
+    signed_in: tokio::sync::Mutex<Option<(PathBuf, Instant, View)>>,
     client: reqwest::Client,
 }
 impl Default for Service {
     fn default() -> Self {
         Self {
             cache: Default::default(),
+            signed_in: Default::default(),
             client: crate::download::direct_client(10, Some(10), "")
                 .expect("Claude 额度连接初始化失败"),
         }
@@ -209,8 +214,9 @@ fn parse_credentials(raw: &[u8]) -> Login {
     })?;
     let who = who(&value);
     credentials(value).map_err(|error| Refused {
+        // Without a token nobody is signed in, whatever else is there.
+        who: (error.message != SIGNED_OUT).then_some(who),
         error,
-        who: Some(who),
     })
 }
 /// The login Claude Code keeps for the settings directory `home`, wherever
@@ -525,49 +531,70 @@ impl Service {
     }
     /// Whose login Claude Code holds for `home`, as a view nothing was read
     /// for: Claude is not asked. It serves whoever asks about another
-    /// account than this one.
-    pub(crate) async fn signed_in(&self, home: PathBuf) -> View {
-        self.signed_in_at(home.clone(), login(home)).await
+    /// account than this one, and like the quota it is looked up again only
+    /// after five minutes or on `refresh`.
+    pub(crate) async fn signed_in(&self, home: PathBuf, refresh: bool) -> View {
+        self.signed_in_at(home.clone(), refresh, login(home)).await
     }
     /// Drops what is held in memory, so that the next read asks again
     /// however recent the last one was: the login it was read with is no
     /// longer the one in use.
     pub(crate) async fn forget(&self) {
         *self.cache.lock().await = None;
+        *self.signed_in.lock().await = None;
     }
     async fn signed_in_at(
         &self,
         home: PathBuf,
+        refresh: bool,
         auth: impl std::future::Future<Output = Login>,
     ) -> View {
-        let told = |view: &View| View {
-            account: view.account.clone(),
-            account_key: view.account_key.clone(),
-            identity: view.identity.clone(),
-            ..Default::default()
+        // The address Claude Code recorded is told only with the account it
+        // is of.
+        let told = |identity: Option<Identity>, label: Option<String>| {
+            let mut view = View {
+                account: label.filter(|_| identity.is_some()),
+                ..Default::default()
+            };
+            view.name(identity);
+            view
         };
-        if let Some(saved) = self
-            .cache
-            .lock()
-            .await
-            .as_ref()
-            .filter(|c| c.home == home && c.at.elapsed() < HELD)
-        {
-            return told(&saved.view);
+        if !refresh {
+            if let Some(read) = self
+                .cache
+                .lock()
+                .await
+                .as_ref()
+                .filter(|c| c.home == home && c.at.elapsed() < HELD)
+            {
+                return told(read.view.identity.clone(), read.view.account.clone());
+            }
+            if let Some((_, _, view)) = self
+                .signed_in
+                .lock()
+                .await
+                .as_ref()
+                .filter(|(of, at, _)| *of == home && at.elapsed() < HELD)
+            {
+                return view.clone();
+            }
         }
         let who = match auth.await {
-            Ok(auth) => auth.who,
-            Err(refused) => match refused.who {
-                Some(who) if refused.error.message != SIGNED_OUT => who,
-                _ => return View::default(),
-            },
+            Ok(auth) => Some(auth.who),
+            Err(refused) => refused.who,
         };
-        let account = live::oauth_account(&live::global_file(&home, dirs::home_dir().as_deref()));
-        let mut view = View::default();
-        view.name(identity(&who, &account, super::model::now()));
-        if view.identity.is_some() {
-            view.account = account_label(&account);
-        }
+        let view = match who {
+            Some(who) => {
+                let account =
+                    live::oauth_account(&live::global_file(&home, dirs::home_dir().as_deref()));
+                told(
+                    identity(&who, &account, super::model::now()),
+                    account_label(&account),
+                )
+            }
+            None => View::default(),
+        };
+        *self.signed_in.lock().await = Some((home, Instant::now(), view.clone()));
         view
     }
     async fn get_at(
@@ -593,12 +620,7 @@ impl Service {
                     error: Some(refused.error.message),
                     ..Default::default()
                 };
-                // A login that is there and will not do still tells whose
-                // quota was last read; with nobody signed in there is none.
-                if let Some(who) = refused
-                    .who
-                    .filter(|_| view.error.as_deref() != Some(SIGNED_OUT))
-                {
+                if let Some(who) = refused.who {
                     let account = live::oauth_account(&global());
                     view.name(identity(&who, &account, super::model::now()));
                 }
@@ -1579,7 +1601,7 @@ mod tests {
         );
         assert_eq!(
             service
-                .signed_in_at(home.clone(), async { file_credentials(&home) })
+                .signed_in_at(home.clone(), true, async { file_credentials(&home) })
                 .await
                 .identity,
             None
@@ -1616,7 +1638,7 @@ mod tests {
         assert!(serde_json::to_value(&expired).unwrap()["subscription"].is_null());
         assert_eq!((expired.account, expired.plan), (None, None));
         let held = service
-            .signed_in_at(home.clone(), async { file_credentials(&home) })
+            .signed_in_at(home.clone(), true, async { file_credentials(&home) })
             .await;
         assert_eq!(held.account_key.as_deref(), Some(key.as_str()));
         assert_eq!(held.account.as_deref(), Some("f***@example.invalid"));
@@ -1630,7 +1652,7 @@ mod tests {
         assert!(pending.error.is_some());
         assert_eq!((pending.identity, pending.account_key), (None, None));
         let held = service
-            .signed_in_at(home.clone(), async { file_credentials(&home) })
+            .signed_in_at(home.clone(), true, async { file_credentials(&home) })
             .await;
         assert_eq!((held.identity, held.account), (None, None));
         // Claude was asked nothing so far.
@@ -1641,10 +1663,18 @@ mod tests {
             json!({"accessToken": "fixture-token", "accountUuid": "fixture-account", "subscriptionType": "max", "scopes": ["user:profile"]}),
         );
         let held = service
-            .signed_in_at(home.clone(), async { file_credentials(&home) })
+            .signed_in_at(home.clone(), true, async { file_credentials(&home) })
             .await;
         assert_eq!(held.account_key.as_deref(), Some(key.as_str()));
         assert!(held.windows.is_empty() && held.error.is_none());
+        // Looked up a moment ago, it is not looked up again unless asked to.
+        let again = service
+            .signed_in_at(home.clone(), false, async {
+                panic!("a recent lookup must not read credentials")
+            })
+            .await;
+        assert_eq!(again.identity, held.identity);
+        assert_eq!(again.account.as_deref(), Some("f***@example.invalid"));
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         let read = service
             .get_at(home.clone(), true, &endpoint, async {
@@ -1677,7 +1707,7 @@ mod tests {
         );
         // While that is recent, whose login it is takes no reading of it.
         let held = service
-            .signed_in_at(home.clone(), async {
+            .signed_in_at(home.clone(), false, async {
                 panic!("held quota must not read credentials")
             })
             .await;
@@ -1685,5 +1715,12 @@ mod tests {
         assert_eq!(held.account, read.account);
         assert!(held.windows.is_empty());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // Forgotten with the quota: the next lookup reads the login.
+        service.forget().await;
+        std::fs::remove_file(home.join(".credentials.json")).unwrap();
+        let gone = service
+            .signed_in_at(home.clone(), false, async { file_credentials(&home) })
+            .await;
+        assert_eq!((gone.identity, gone.account), (None, None));
     }
 }

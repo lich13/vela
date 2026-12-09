@@ -167,17 +167,24 @@ pub async fn get_claude_usage_stats(
         .await
         .map_err(|_| failure("Claude 统计查询中断"))?
 }
+/// The quota the usage page shows: of the saved account `account`, which is
+/// answered with what was kept of it, or of the signed-in one.
 pub async fn get_claude_usage_quota(
     r: &Runtime,
     refresh: bool,
     account: Option<String>,
 ) -> Result<super::claude_quota::View> {
-    // Only the signed-in account has a quota so far, whichever is asked for.
-    let _ = account;
+    Ok(r.usage
+        .claude_quota(r.home(crate::gateway::ClientId::Claude)?, refresh, account)
+        .await)
+}
+/// The signed-in account's quota as Claude answers it this moment, for the
+/// tray menu: nothing kept stands in for it and no session is counted.
+pub(crate) async fn claude_quota_for_tray(r: &Runtime) -> Result<super::claude_quota::View> {
     Ok(r.usage
         .0
         .claude_quota
-        .get(r.home(crate::gateway::ClientId::Claude)?, refresh)
+        .get(r.home(crate::gateway::ClientId::Claude)?, true)
         .await)
 }
 pub async fn get_usage_logs(r: &Runtime, filter: Filter) -> Result<store::Page> {

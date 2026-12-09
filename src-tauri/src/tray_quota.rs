@@ -1776,7 +1776,7 @@ impl Tray {
     }
 
     async fn claude_local(self: &Arc<Self>, generation: u64) {
-        let Ok(view) = commands::get_claude_usage_quota(&self.runtime, true, None).await else {
+        let Ok(view) = commands::claude_quota_for_tray(&self.runtime).await else {
             return;
         };
         self.set(instances::LOCAL, generation, Client::Claude, |accounts| {
