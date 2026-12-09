@@ -802,7 +802,7 @@ fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_r
             used_percent: 0.0,
             used_decimal: Decimal::from_str_exact("0.0000000000000001").unwrap(),
             resets_at: Some(5 * 3_600_000),
-            weekly_model: None,
+            ..Default::default()
         },
         claude_quota::Window {
             id: "seven_day".into(),
@@ -810,7 +810,7 @@ fn near_zero_and_near_hundred_decimals_stay_non_empty_and_non_full_without_f64_r
             used_percent: 100.0,
             used_decimal: Decimal::from_str_exact("99.9999999999999999").unwrap(),
             resets_at: Some(7 * 86_400_000),
-            weekly_model: None,
+            ..Default::default()
         },
     ]);
     let claude_gauges = build_gauges(
@@ -837,6 +837,7 @@ fn claude_lists_each_models_week_under_the_two_periods_of_the_account() {
             used_decimal: Decimal::from_str_exact(used).unwrap(),
             resets_at,
             weekly_model: model.map(str::to_owned),
+            ..Default::default()
         };
     // A surface's week and a session are windows of the page, not rows here.
     let listed = claude_periods(&[
@@ -862,6 +863,44 @@ fn claude_lists_each_models_week_under_the_two_periods_of_the_account() {
         window("seven_day", "1.2", None, None),
     ]);
     assert_eq!(two.len(), 2);
+
+    // A period that is not under way is no row, whichever it is.
+    let idle = |id: &str, model: Option<&str>| claude_quota::Window {
+        idle: true,
+        ..window(id, "0", None, model)
+    };
+    let under_way = claude_periods(&[
+        idle("five_hour", None),
+        window("seven_day", "1.2", None, None),
+        idle("weekly_scoped:fable", Some("Fable")),
+    ]);
+    let labels: Vec<_> = under_way
+        .iter()
+        .map(|period| period.label.as_str())
+        .collect();
+    assert_eq!(labels, ["7D"]);
+    assert!(claude_periods(&[idle("five_hour", None), idle("seven_day", None)]).is_empty());
+
+    // A period begins where its window says, and its length tells where
+    // the window does not or says what cannot be.
+    let began = |starts_at: Option<i64>| {
+        let week = claude_quota::Window {
+            starts_at,
+            ..window("seven_day", "1.2", Some(2 * WEEK_MS), None)
+        };
+        claude_periods(&[week])[0].bounds
+    };
+    assert_eq!(
+        began(Some(WEEK_MS + 1000)),
+        Some(Bounds::Range(WEEK_MS + 1000, 2 * WEEK_MS))
+    );
+    for untold in [None, Some(2 * WEEK_MS), Some(3 * WEEK_MS)] {
+        assert_eq!(
+            began(untold),
+            Some(Bounds::Range(WEEK_MS, 2 * WEEK_MS)),
+            "{untold:?}"
+        );
+    }
 
     // The longer name moves what follows it to the right in every row alike.
     let rows = entries_at(

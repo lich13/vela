@@ -6,6 +6,7 @@ mod bodies;
 mod body_wire;
 mod builtin_pricing;
 mod calculator;
+mod claude_cycles;
 pub(crate) mod claude_quota;
 #[cfg(test)]
 mod claude_stats_tests;

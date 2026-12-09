@@ -1,27 +1,96 @@
+use super::claude_cycles::{self, Subscription};
 use crate::{
     claude_auth::live,
-    storage::{self, Result},
+    storage::{self, AppError, Result},
 };
-use serde::Serialize;
-use serde_json::Value;
+use rust_decimal::{Decimal, RoundingStrategy};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Debug, Serialize)]
+const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 24 * HOUR_MS;
+/// How long what was read stays the answer to whoever does not ask anew.
+const HELD: Duration = Duration::from_secs(300);
+
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Window {
     pub id: String,
     pub label: String,
     pub used_percent: f64,
     #[serde(skip_serializing)]
-    pub used_decimal: rust_decimal::Decimal,
+    pub used_decimal: Decimal,
     pub resets_at: Option<i64>,
+    /// When the period began, where Claude says so or its length tells.
+    pub starts_at: Option<i64>,
+    /// No period of this kind is under way: nothing was used in one yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
+    /// What Claude says of the period where that is not "normal".
+    pub severity: Option<String>,
+    pub locked_reason: Option<String>,
+    /// What this machine's own sessions used within the period. It is not
+    /// part of Claude's answer: whoever assembles the view counts it.
+    pub usage: Option<WindowUsage>,
     /// The model whose weekly limit this is, for the tray, which lists those
     /// under the two periods of the whole account.
     #[serde(skip_serializing)]
     pub weekly_model: Option<String>,
+}
+/// The use of the sessions Claude Code ran on this machine without a
+/// gateway, within one period. A session does not record whether it ran on
+/// the official login or an API key, so this is no account's exact use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowUsage {
+    pub requests: u64,
+    pub tokens: u64,
+    pub reasoning_tokens: u64,
+    /// Some session said how much of its output was thinking.
+    pub reasoning_reported: bool,
+    pub cost_usd: String,
+    pub unpriced_requests: u64,
+}
+/// Use beyond the plan, where the account has it turned on. The amounts are
+/// decimal numbers in `currency`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Extra {
+    pub used: String,
+    pub limit: Option<String>,
+    pub currency: String,
+    pub used_percent: Option<f64>,
+}
+/// How much of the seven days' use came from one place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Share {
+    pub key: String,
+    pub name: String,
+    /// Of what was used.
+    pub percent: f64,
+    /// Of the whole limit.
+    pub percent_of_limit: f64,
+}
+/// A saved account the view can be asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AccountOption {
+    pub key: String,
+    pub name: String,
+    /// Claude Code is signed in to it.
+    pub current: bool,
+}
+/// Whose quota a view is of, for what is kept of an account between reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Identity {
+    /// `live::account_key` of the account.
+    pub key: String,
+    /// When Claude Code recorded its subscription to have begun.
+    pub subscription_created_at: Option<i64>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,13 +101,36 @@ pub struct View {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
+    /// The account the view is of, where it can be told.
+    pub account_key: Option<String>,
+    /// The saved accounts and the signed-in one. Whoever assembles the view
+    /// lists them, as it tells `stale` and `subscription`.
+    pub accounts: Vec<AccountOption>,
+    /// The periods are the ones last read: they could not be read anew.
+    pub stale: bool,
+    pub extra: Option<Extra>,
+    pub breakdown: Vec<Share>,
+    /// Always told, null where Claude Code keeps no such time: a window
+    /// takes its absence for an instance that tells of no subscription.
+    pub subscription: Option<Subscription>,
+    #[serde(skip)]
+    pub(super) identity: Option<Identity>,
 }
 struct Credentials {
     token: String,
     subscription: Option<String>,
     rate_limit_tier: Option<String>,
     account_uuid: Option<String>,
+    /// What of the login tells whose it is.
+    who: Value,
 }
+/// A login the quota cannot be asked with.
+struct Refused {
+    error: AppError,
+    /// Whose it is, where there is a login to tell that from.
+    who: Option<Value>,
+}
+type Login = std::result::Result<Credentials, Refused>;
 struct Cached {
     home: PathBuf,
     fingerprint: String,
@@ -65,6 +157,23 @@ pub(crate) const SIGNED_OUT: &str = "请先在 Claude Code 登录官方账号";
 fn fail(message: &str) -> crate::storage::AppError {
     super::model::failure(message)
 }
+fn signed_out() -> Refused {
+    Refused {
+        error: fail(SIGNED_OUT),
+        who: None,
+    }
+}
+/// A login document reduced to what `live::identity` reads of it: no token.
+fn who(document: &Value) -> Value {
+    let oauth = &document["claudeAiOauth"];
+    json!({
+        "claudeAiOauth": {
+            "accountUuid": oauth["accountUuid"],
+            "organizationUuid": oauth["organizationUuid"],
+        },
+        "organizationUuid": document["organizationUuid"],
+    })
+}
 fn credentials(value: Value) -> Result<Credentials> {
     let oauth = &value["claudeAiOauth"];
     let token = oauth["accessToken"]
@@ -89,21 +198,50 @@ fn credentials(value: Value) -> Result<Credentials> {
         subscription: text("subscriptionType"),
         rate_limit_tier: text("rateLimitTier"),
         account_uuid: text("accountUuid"),
+        who: who(&value),
     })
 }
 
-fn parse_credentials(raw: &[u8]) -> Result<Credentials> {
-    credentials(serde_json::from_slice(raw).map_err(|_| fail("Claude 登录凭据无法解析"))?)
+fn parse_credentials(raw: &[u8]) -> Login {
+    let value: Value = serde_json::from_slice(raw).map_err(|_| Refused {
+        error: fail("Claude 登录凭据无法解析"),
+        who: None,
+    })?;
+    let who = who(&value);
+    credentials(value).map_err(|error| Refused {
+        error,
+        who: Some(who),
+    })
 }
 /// The login Claude Code keeps for the settings directory `home`, wherever
 /// it keeps one the quota can be asked with.
-async fn login(home: PathBuf) -> Result<Credentials> {
+async fn login(home: PathBuf) -> Login {
     tokio::task::spawn_blocking(move || {
-        live::read_login(&home, Duration::from_secs(10), parse_credentials)?
-            .ok_or_else(|| fail(SIGNED_OUT))
+        // The login refused last is the one whose refusal is answered with.
+        let mut refused = None;
+        let read = live::read_login(&home, Duration::from_secs(10), |raw| {
+            parse_credentials(raw).map_err(|refusal| {
+                let error = refusal.error.clone();
+                refused = Some(refusal);
+                error
+            })
+        });
+        match read {
+            Ok(Some(auth)) => Ok(auth),
+            Ok(None) => Err(signed_out()),
+            // Anything else went wrong where no login was read at all.
+            Err(error) => Err(refused
+                .filter(|refusal| refusal.error.message == error.message)
+                .unwrap_or(Refused { error, who: None })),
+        }
     })
     .await
-    .map_err(|_| fail("无法读取 Claude 登录凭据"))?
+    .unwrap_or_else(|_| {
+        Err(Refused {
+            error: fail("无法读取 Claude 登录凭据"),
+            who: None,
+        })
+    })
 }
 
 /// An account's address as it is shown where nobody named the account: its
@@ -123,7 +261,27 @@ fn plan_name(auth: &Credentials, account: &Value) -> Option<String> {
         account,
     )
 }
+/// Whose quota the login `who` reads, with `account` what Claude Code
+/// recorded in its global file. Where that still describes another account
+/// than the login, as it does between a switch and Claude Code's next start,
+/// nothing recorded there is this login's: neither the address the view
+/// shows nor when a subscription began, so nothing is kept under its name.
+fn identity(who: &Value, account: &Value, now: i64) -> Option<Identity> {
+    let named = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let login = named(&who["claudeAiOauth"]["accountUuid"]);
+    let recorded = named(&account["accountUuid"]);
+    if matches!((&login, &recorded), (Some(login), Some(recorded)) if login != recorded) {
+        return None;
+    }
+    Some(Identity {
+        key: live::identity(who, account)?.key(),
+        subscription_created_at: claude_cycles::created_at(account, now),
+    })
+}
 
+fn text(value: &Value) -> Option<String> {
+    value.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}
 fn reset(value: &Value) -> Option<i64> {
     value
         .as_str()
@@ -132,7 +290,7 @@ fn reset(value: &Value) -> Option<i64> {
 }
 /// A used share as the exact decimal the tray reads and the float the page
 /// shows.
-fn used(value: &Value) -> Option<(rust_decimal::Decimal, f64)> {
+fn used(value: &Value) -> Option<(Decimal, f64)> {
     if !value.is_number() {
         return None;
     }
@@ -143,6 +301,18 @@ fn used(value: &Value) -> Option<(rust_decimal::Decimal, f64)> {
         .ok()
         .filter(|v| v.is_finite())?;
     Some((decimal.normalize(), percent))
+}
+/// When the seven days ending at `resets_at` began: where Claude says in its
+/// breakdown of them, and seven days earlier where it does not or what it
+/// says cannot be the same period.
+fn week_started(value: &Value, resets_at: i64) -> i64 {
+    reset(&value["seven_day_breakdown"]["window_started_at"])
+        .filter(|start| *start < resets_at && resets_at - *start <= 8 * DAY_MS)
+        .unwrap_or(resets_at - 7 * DAY_MS)
+}
+/// What Claude says of a limit, where that is anything but "normal".
+fn severity(limit: &Value) -> Option<String> {
+    text(&limit["severity"]).filter(|said| said != "normal")
 }
 fn parse(value: &Value) -> Result<Vec<Window>> {
     let mut windows = Vec::new();
@@ -158,21 +328,59 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
         let Some((used_decimal, used_percent)) =
             used(&period["utilization_precise"]).or_else(|| used(&period["utilization"]))
         else {
+            // Claude names the two periods of the whole account even where
+            // none is under way; any other key is simply left out.
+            if matches!(id, "five_hour" | "seven_day") && value.get(id).is_some_and(Value::is_null)
+            {
+                windows.push(Window {
+                    id: id.into(),
+                    label: label.into(),
+                    idle: true,
+                    ..Default::default()
+                });
+            }
             continue;
         };
+        let resets_at = reset(&period["resets_at"]);
+        let starts_at = resets_at.map(|end| match id {
+            "five_hour" => end - 5 * HOUR_MS,
+            "seven_day" => week_started(value, end),
+            _ => end - 7 * DAY_MS,
+        });
         windows.push(Window {
             id: id.into(),
             label: label.into(),
             used_percent,
             used_decimal,
-            resets_at: reset(&period["resets_at"]),
+            resets_at,
+            starts_at,
+            locked_reason: text(&period["locked_reason"]),
             weekly_model: weekly_model.map(str::to_owned),
+            ..Default::default()
         });
     }
     // A limit scoped to a model or a surface is a window of its own; the
     // unscoped ones repeat the periods above.
     for limit in value["limits"].as_array().into_iter().flatten() {
         let scope = &limit["scope"];
+        let weekly = limit["group"].as_str() == Some("weekly");
+        let resets_at = reset(&limit["resets_at"]);
+        if scope.is_null() {
+            // All such a limit adds to its period is what Claude says of it.
+            // The week is told by its group, the five hours by ending when
+            // this limit does.
+            let Some(said) = severity(limit) else {
+                continue;
+            };
+            if let Some(window) = windows.iter_mut().find(|w| match w.id.as_str() {
+                "seven_day" => weekly && !w.idle,
+                "five_hour" => !weekly && resets_at.is_some() && w.resets_at == resets_at,
+                _ => false,
+            }) {
+                window.severity = Some(said);
+            }
+            continue;
+        }
         fn named(name: &Value) -> Option<&str> {
             name.as_str().filter(|s| !s.is_empty())
         }
@@ -194,7 +402,6 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
         else {
             continue;
         };
-        let weekly = limit["group"].as_str() == Some("weekly");
         let label = match limit["group"].as_str() {
             Some("weekly") => format!("{name} · 当前 7d"),
             Some(group) if !group.is_empty() => format!("{name} · {group}"),
@@ -205,14 +412,105 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
             label,
             used_percent,
             used_decimal,
-            resets_at: reset(&limit["resets_at"]),
+            resets_at,
+            // Only a week's length is known: any other group tells none.
+            starts_at: resets_at.filter(|_| weekly).map(|end| end - 7 * DAY_MS),
+            severity: severity(limit),
+            locked_reason: text(&limit["locked_reason"]),
             weekly_model: model.filter(|_| weekly).map(str::to_owned),
+            ..Default::default()
         });
     }
-    if windows.is_empty() {
+    if windows.iter().all(|window| window.idle) {
         return Err(fail("Claude 未返回可用的周期额度"));
     }
     Ok(windows)
+}
+
+fn share(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|v| v.is_finite())
+}
+/// The most decimal places an amount of money is taken to have.
+const MONEY_PLACES: u64 = 8;
+/// An amount said in the smallest unit of its currency, as a decimal number
+/// of that currency, and the currency.
+fn minor(amount: &Value) -> Option<(String, String)> {
+    let units = amount["amount_minor"].as_i64().filter(|n| *n >= 0)?;
+    let places = amount["exponent"].as_u64().filter(|n| *n <= MONEY_PLACES)?;
+    let currency = text(&amount["currency"])?;
+    Some((Decimal::new(units, places as u32).to_string(), currency))
+}
+/// What was spent beyond the plan, as `spend` tells it.
+fn spend(spend: &Value) -> Option<Extra> {
+    if spend["enabled"].as_bool() != Some(true) {
+        return None;
+    }
+    let (used, currency) = minor(&spend["used"])?;
+    Some(Extra {
+        used,
+        // A limit in another currency is none this amount is set against.
+        limit: minor(&spend["limit"])
+            .filter(|(_, limit)| *limit == currency)
+            .map(|(amount, _)| amount),
+        currency,
+        used_percent: share(&spend["percent"]),
+    })
+}
+/// The same as the earlier `extra_usage` tells it. Its amounts are in the
+/// smallest unit where it says how many decimal places that has, and are
+/// taken as they are where it does not.
+fn extra_usage(extra: &Value) -> Option<Extra> {
+    if extra["is_enabled"].as_bool() != Some(true) {
+        return None;
+    }
+    let places = match &extra["decimal_places"] {
+        Value::Null => None,
+        places => Some(places.as_u64().filter(|n| *n <= MONEY_PLACES)? as u32),
+    };
+    let amount = |value: &Value| {
+        let reported = used(value)?.0;
+        if reported.is_sign_negative() {
+            return None;
+        }
+        Some(match places {
+            Some(places) => {
+                let mut whole = reported
+                    .checked_div(Decimal::from(10u64.pow(places)))?
+                    .round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero);
+                whole.rescale(places);
+                whole.to_string()
+            }
+            None => reported.to_string(),
+        })
+    };
+    Some(Extra {
+        used: amount(&extra["used_credits"])?,
+        limit: amount(&extra["monthly_limit"]),
+        currency: text(&extra["currency"]).unwrap_or_else(|| "USD".into()),
+        used_percent: share(&extra["utilization"]),
+    })
+}
+/// Use beyond the plan, where it is turned on and told in a shape that is
+/// known: `spend` first, which says its unit itself.
+fn parse_extra(value: &Value) -> Option<Extra> {
+    spend(&value["spend"]).or_else(|| extra_usage(&value["extra_usage"]))
+}
+/// Where the seven days' use came from. A row that does not tell all of it
+/// is left out.
+fn parse_breakdown(value: &Value) -> Vec<Share> {
+    value["seven_day_breakdown"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some(Share {
+                key: text(&row["key"])?,
+                name: text(&row["display_name"])?,
+                percent: share(&row["percent"])?,
+                percent_of_limit: share(&row["percent_of_limit"])?,
+            })
+        })
+        .collect()
 }
 
 impl Service {
@@ -225,34 +523,86 @@ impl Service {
         )
         .await
     }
+    /// Whose login Claude Code holds for `home`, as a view nothing was read
+    /// for: Claude is not asked. It serves whoever asks about another
+    /// account than this one.
+    pub(crate) async fn signed_in(&self, home: PathBuf) -> View {
+        self.signed_in_at(home.clone(), login(home)).await
+    }
     /// Drops what is held in memory, so that the next read asks again
     /// however recent the last one was: the login it was read with is no
     /// longer the one in use.
     pub(crate) async fn forget(&self) {
         *self.cache.lock().await = None;
     }
+    async fn signed_in_at(
+        &self,
+        home: PathBuf,
+        auth: impl std::future::Future<Output = Login>,
+    ) -> View {
+        let told = |view: &View| View {
+            account: view.account.clone(),
+            account_key: view.account_key.clone(),
+            identity: view.identity.clone(),
+            ..Default::default()
+        };
+        if let Some(saved) = self
+            .cache
+            .lock()
+            .await
+            .as_ref()
+            .filter(|c| c.home == home && c.at.elapsed() < HELD)
+        {
+            return told(&saved.view);
+        }
+        let who = match auth.await {
+            Ok(auth) => auth.who,
+            Err(refused) => match refused.who {
+                Some(who) if refused.error.message != SIGNED_OUT => who,
+                _ => return View::default(),
+            },
+        };
+        let account = live::oauth_account(&live::global_file(&home, dirs::home_dir().as_deref()));
+        let mut view = View::default();
+        view.name(identity(&who, &account, super::model::now()));
+        if view.identity.is_some() {
+            view.account = account_label(&account);
+        }
+        view
+    }
     async fn get_at(
         &self,
         home: PathBuf,
         refresh: bool,
         endpoint: &str,
-        auth: impl std::future::Future<Output = Result<Credentials>>,
+        auth: impl std::future::Future<Output = Login>,
     ) -> View {
         let mut cache = self.cache.lock().await;
         if let Some(saved) = cache
             .as_ref()
-            .filter(|c| !refresh && c.home == home && c.at.elapsed() < Duration::from_secs(300))
+            .filter(|c| !refresh && c.home == home && c.at.elapsed() < HELD)
         {
             return saved.view.clone();
         }
+        let global = || live::global_file(&home, dirs::home_dir().as_deref());
         let auth = match auth.await {
             Ok(auth) => auth,
-            Err(error) => {
+            Err(refused) => {
                 *cache = None;
-                return View {
-                    error: Some(error.message),
+                let mut view = View {
+                    error: Some(refused.error.message),
                     ..Default::default()
                 };
+                // A login that is there and will not do still tells whose
+                // quota was last read; with nobody signed in there is none.
+                if let Some(who) = refused
+                    .who
+                    .filter(|_| view.error.as_deref() != Some(SIGNED_OUT))
+                {
+                    let account = live::oauth_account(&global());
+                    view.name(identity(&who, &account, super::model::now()));
+                }
+                return view;
             }
         };
         let now = super::model::now();
@@ -270,9 +620,10 @@ impl Service {
             .filter(|c| c.home == home && c.fingerprint == fingerprint)
             .map(|c| c.view.clone())
             .unwrap_or_default();
-        let account = live::oauth_account(&live::global_file(&home, dirs::home_dir().as_deref()));
+        let account = live::oauth_account(&global());
         view.account = account_label(&account);
         view.plan = plan_name(&auth, &account);
+        view.name(identity(&auth.who, &account, now));
         view.error = None;
         let mut retry_at = None;
         let result = async {
@@ -304,12 +655,14 @@ impl Service {
                 .json()
                 .await
                 .map_err(|_| fail("Claude 额度响应无法解析"))?;
-            parse(&value)
+            Ok((parse(&value)?, parse_extra(&value), parse_breakdown(&value)))
         }
         .await;
         match result {
-            Ok(windows) => {
+            Ok((windows, extra, breakdown)) => {
                 view.windows = windows;
+                view.extra = extra;
+                view.breakdown = breakdown;
                 view.updated_at = Some(super::model::now());
             }
             Err(error) => view.error = Some(error.message),
@@ -324,6 +677,13 @@ impl Service {
         view
     }
 }
+impl View {
+    /// Says whose quota the view is of.
+    fn name(&mut self, identity: Option<Identity>) {
+        self.account_key = identity.as_ref().map(|who| who.key.clone());
+        self.identity = identity;
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -331,10 +691,12 @@ mod tests {
     use serde_json::json;
     use std::path::Path;
     /// The login as it is read where Claude Code keeps none in a keychain.
-    fn file_credentials(home: &Path) -> Result<Credentials> {
-        live::file_login(home)?
-            .ok_or_else(|| fail(SIGNED_OUT))
-            .and_then(|raw| parse_credentials(&raw))
+    fn file_credentials(home: &Path) -> Login {
+        match live::file_login(home) {
+            Ok(Some(raw)) => parse_credentials(&raw),
+            Ok(None) => Err(signed_out()),
+            Err(error) => Err(Refused { error, who: None }),
+        }
     }
     #[test]
     fn parses_reported_windows_and_keeps_unknown_reset_empty() {
@@ -377,9 +739,11 @@ mod tests {
             "weekly_scoped_shares": [{"limit_index": 1, "used_percent_of_weekly": 2, "allowance_percent_of_weekly": 50}]
         }))
         .unwrap();
-        let [week, fable] = &windows[..] else {
-            panic!("expected the week and the Fable limit, got {windows:?}");
+        let [idle, week, fable] = &windows[..] else {
+            panic!("expected the idle five hours, the week and the Fable limit, got {windows:?}");
         };
+        assert_eq!((idle.id.as_str(), idle.idle), ("five_hour", true));
+        assert_eq!((week.idle, fable.idle), (false, false));
         assert_eq!(
             (week.id.as_str(), week.label.as_str()),
             ("seven_day", "当前 7d")
@@ -772,5 +1136,554 @@ mod tests {
         assert!(next.error.is_none());
         assert_eq!(*asked.lock().unwrap(), ["fixture-one", "fixture-two"]);
         task.abort();
+    }
+    #[test]
+    fn a_period_begins_where_claude_says_or_its_length_tells() {
+        let windows = parse(&json!({
+            "five_hour": {"utilization": 10, "resets_at": "2026-12-09T10:00:00+00:00"},
+            "seven_day": {"utilization": 9, "utilization_precise": 8.9, "resets_at": "2026-12-12T05:59:59.609133+00:00"},
+            "seven_day_opus": {"utilization": 3, "resets_at": "2026-12-13T00:00:00Z"},
+            "seven_day_breakdown": {"as_of": "2026-12-09T02:00:00Z", "window_started_at": "2026-12-05T06:00:00.609133+00:00", "rows": []},
+            "limits": [
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 3, "resets_at": "2026-12-14T00:00:00Z", "scope": {"model": {"display_name": "Fable"}}},
+                {"kind": "session_scoped", "group": "session", "percent": 4, "resets_at": "2026-12-09T08:00:00Z", "scope": {"surface": {"display_name": "Cowork"}}},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 5, "scope": {"surface": "Chrome"}}
+            ]
+        }))
+        .unwrap();
+        let at = |time: &str| reset(&json!(time)).unwrap();
+        let bounds: Vec<_> = windows
+            .iter()
+            .map(|w| (w.id.as_str(), w.starts_at, w.resets_at))
+            .collect();
+        assert_eq!(
+            bounds,
+            [
+                // Five hours before it resets.
+                (
+                    "five_hour",
+                    Some(at("2026-12-09T05:00:00Z")),
+                    Some(at("2026-12-09T10:00:00Z"))
+                ),
+                // Where the breakdown says, which is a second off seven days.
+                (
+                    "seven_day",
+                    Some(at("2026-12-05T06:00:00.609Z")),
+                    Some(at("2026-12-12T05:59:59.609Z"))
+                ),
+                // Any other week: seven days before it resets.
+                (
+                    "seven_day_opus",
+                    Some(at("2026-12-06T00:00:00Z")),
+                    Some(at("2026-12-13T00:00:00Z"))
+                ),
+                (
+                    "weekly_scoped:fable",
+                    Some(at("2026-12-07T00:00:00Z")),
+                    Some(at("2026-12-14T00:00:00Z"))
+                ),
+                // How long a session is, nothing says.
+                (
+                    "session_scoped:cowork",
+                    None,
+                    Some(at("2026-12-09T08:00:00Z"))
+                ),
+                ("weekly_scoped:chrome", None, None),
+            ]
+        );
+        // Without a breakdown the week is seven days as well, and one that
+        // could not be of this period is passed over.
+        let week = |breakdown: Value| {
+            let windows = parse(&json!({
+                "seven_day": {"utilization": 9, "resets_at": "2026-12-12T06:00:00Z"},
+                "seven_day_breakdown": breakdown,
+            }))
+            .unwrap();
+            windows[0].starts_at
+        };
+        let seven = Some(at("2026-12-05T06:00:00Z"));
+        for unusable in [
+            Value::Null,
+            json!({}),
+            json!({"window_started_at": null}),
+            json!({"window_started_at": "soon"}),
+            json!({"window_started_at": 1_796_450_400_000_i64}),
+            // It began when it ends, or after.
+            json!({"window_started_at": "2026-12-12T06:00:00Z"}),
+            json!({"window_started_at": "2026-12-13T06:00:00Z"}),
+            // More than eight days back is another week's.
+            json!({"window_started_at": "2026-12-04T05:59:59Z"}),
+        ] {
+            assert_eq!(week(unusable.clone()), seven, "{unusable}");
+        }
+        assert_eq!(
+            week(json!({"window_started_at": "2026-12-04T06:00:00Z"})),
+            Some(at("2026-12-04T06:00:00Z"))
+        );
+        // The same answer tells the same beginning whenever it is read.
+        let again = json!({"seven_day": {"utilization": 9, "resets_at": "2026-12-12T06:00:00Z"}});
+        assert_eq!(
+            parse(&again).unwrap()[0].starts_at,
+            parse(&again).unwrap()[0].starts_at
+        );
+    }
+    #[test]
+    fn a_period_named_and_left_null_is_idle_and_is_no_quota_by_itself() {
+        let windows = parse(&json!({
+            "five_hour": null,
+            "seven_day": {"utilization": 9, "resets_at": null},
+            "seven_day_opus": null,
+            "seven_day_oauth_apps": null,
+        }))
+        .unwrap();
+        let listed: Vec<_> = windows
+            .iter()
+            .map(|w| (w.id.as_str(), w.label.as_str(), w.idle))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("five_hour", "当前 5h", true),
+                ("seven_day", "当前 7d", false)
+            ]
+        );
+        let idle = serde_json::to_value(&windows[0]).unwrap();
+        assert_eq!(
+            idle,
+            json!({"id": "five_hour", "label": "当前 5h", "usedPercent": 0.0, "resetsAt": null,
+                "startsAt": null, "idle": true, "severity": null, "lockedReason": null, "usage": null})
+        );
+        // A period under way does not say that it is not idle.
+        assert!(serde_json::to_value(&windows[1])
+            .unwrap()
+            .get("idle")
+            .is_none());
+        let week_idle = parse(&json!({
+            "five_hour": {"utilization": 1, "resets_at": null},
+            "seven_day": null,
+        }))
+        .unwrap();
+        let idle: Vec<_> = week_idle.iter().map(|w| w.idle).collect();
+        assert_eq!(idle, [false, true]);
+        // A key that is not there names no period.
+        let absent = parse(&json!({"seven_day": {"utilization": 9, "resets_at": null}})).unwrap();
+        assert_eq!(absent.len(), 1);
+        // Nothing under way at all is still no quota to show.
+        for nothing in [
+            json!({"five_hour": null, "seven_day": null}),
+            json!({"five_hour": null}),
+            json!({"five_hour": null, "seven_day": null, "limits": [{"kind": "weekly_all", "group": "weekly", "percent": 0, "scope": null}]}),
+        ] {
+            let error = parse(&nothing).unwrap_err();
+            assert_eq!(error.message, "Claude 未返回可用的周期额度", "{nothing}");
+        }
+        // An idle period takes nothing a limit says.
+        let scoped = parse(&json!({
+            "five_hour": null,
+            "seven_day": null,
+            "limits": [
+                {"kind": "weekly_all", "group": "weekly", "percent": 0, "severity": "warning", "scope": null},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 3, "scope": {"model": {"display_name": "Fable"}}}
+            ]
+        }))
+        .unwrap();
+        let shown: Vec<_> = scoped
+            .iter()
+            .map(|w| (w.id.as_str(), w.idle, w.severity.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("five_hour", true, None),
+                ("seven_day", true, None),
+                ("weekly_scoped:fable", false, None)
+            ]
+        );
+    }
+    #[test]
+    fn what_claude_says_of_a_limit_is_kept_unless_it_is_normal() {
+        let windows = parse(&json!({
+            "five_hour": {"utilization": 91, "resets_at": "2026-12-09T10:00:00Z", "locked_reason": null},
+            "seven_day": {"utilization": 99, "resets_at": "2026-12-12T06:00:00Z", "locked_reason": "extra_usage_required"},
+            "seven_day_sonnet": {"utilization": 3, "resets_at": "2026-12-12T06:00:00Z", "locked_reason": ""},
+            "limits": [
+                {"kind": "session_all", "group": "session", "percent": 91, "severity": "warning", "resets_at": "2026-12-09T10:00:00Z", "scope": null},
+                {"kind": "weekly_all", "group": "weekly", "percent": 99, "severity": "critical", "resets_at": "2026-12-12T06:00:00Z", "scope": null},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 3, "severity": "normal", "scope": {"model": {"display_name": "Sonnet"}}},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 80, "severity": "warning", "locked_reason": "limit_reached", "scope": {"model": {"display_name": "Fable"}}},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 1, "severity": "", "scope": {"surface": "Chrome"}}
+            ]
+        }))
+        .unwrap();
+        let said: Vec<_> = windows
+            .iter()
+            .map(|w| {
+                (
+                    w.id.as_str(),
+                    w.severity.as_deref(),
+                    w.locked_reason.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("five_hour", Some("warning"), None),
+                ("seven_day", Some("critical"), Some("extra_usage_required")),
+                ("seven_day_sonnet", None, None),
+                (
+                    "weekly_scoped:fable",
+                    Some("warning"),
+                    Some("limit_reached")
+                ),
+                ("weekly_scoped:chrome", None, None),
+            ]
+        );
+        // An unscoped limit that ends at another time is not the five hours'.
+        let other = parse(&json!({
+            "five_hour": {"utilization": 91, "resets_at": "2026-12-09T10:00:00Z"},
+            "limits": [
+                {"kind": "session_all", "group": "session", "percent": 91, "severity": "warning", "resets_at": "2026-12-09T11:00:00Z", "scope": null},
+                {"kind": "session_all", "group": "session", "percent": 91, "severity": "warning", "scope": null}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(other[0].severity, None);
+    }
+    #[test]
+    fn use_beyond_the_plan_is_told_where_it_is_on_and_its_shape_is_known() {
+        let extra = |value: Value| parse_extra(&value);
+        // As the account in hand answers: both off.
+        assert_eq!(
+            extra(json!({
+                "extra_usage": {"is_enabled": false, "monthly_limit": null, "used_credits": null, "utilization": null, "currency": null, "decimal_places": null, "disabled_reason": null},
+                "spend": {"used": {"amount_minor": 0, "currency": "USD", "exponent": 2}, "limit": null, "percent": 0, "severity": "normal", "enabled": false, "cap": null, "balance": null}
+            })),
+            None
+        );
+        assert_eq!(extra(json!({})), None);
+        // `spend` says its own unit and comes first.
+        let spent = extra(json!({
+            "extra_usage": {"is_enabled": true, "monthly_limit": 9900, "used_credits": 77, "utilization": 1, "currency": "EUR", "decimal_places": 2},
+            "spend": {"used": {"amount_minor": 1234, "currency": "USD", "exponent": 2}, "limit": {"amount_minor": 5000, "currency": "USD", "exponent": 2}, "percent": 24.68, "enabled": true}
+        }))
+        .unwrap();
+        assert_eq!(
+            spent,
+            Extra {
+                used: "12.34".into(),
+                limit: Some("50.00".into()),
+                currency: "USD".into(),
+                used_percent: Some(24.68),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&spent).unwrap(),
+            json!({"used": "12.34", "limit": "50.00", "currency": "USD", "usedPercent": 24.68})
+        );
+        // No limit, a currency without cents, and a limit in another one.
+        let open = extra(json!({"spend": {"used": {"amount_minor": 5, "currency": "USD", "exponent": 2}, "limit": null, "percent": null, "enabled": true}})).unwrap();
+        assert_eq!(
+            (open.used.as_str(), open.limit, open.used_percent),
+            ("0.05", None, None)
+        );
+        let yen = extra(json!({"spend": {"used": {"amount_minor": 1500, "currency": "JPY", "exponent": 0}, "limit": {"amount_minor": 9000, "currency": "USD", "exponent": 2}, "enabled": true}})).unwrap();
+        assert_eq!(
+            (yen.used.as_str(), yen.limit, yen.currency.as_str()),
+            ("1500", None, "JPY")
+        );
+        // `extra_usage` stands in where `spend` is off or says nothing usable.
+        for spend in [
+            json!(null),
+            json!({"enabled": false, "used": {"amount_minor": 1, "currency": "USD", "exponent": 2}}),
+            json!({"enabled": true, "used": {"amount_minor": "1", "currency": "USD", "exponent": 2}}),
+            json!({"enabled": true, "used": {"amount_minor": 1, "currency": "USD", "exponent": 40}}),
+            json!({"enabled": true, "used": {"amount_minor": -1, "currency": "USD", "exponent": 2}}),
+            json!({"enabled": true, "used": {"amount_minor": 1, "exponent": 2}}),
+            json!({"enabled": true, "used": 12.34}),
+        ] {
+            let told = extra(json!({
+                "extra_usage": {"is_enabled": true, "monthly_limit": 5000, "used_credits": 1234.5, "utilization": 24.69, "currency": "USD", "decimal_places": 2},
+                "spend": spend.clone()
+            }));
+            assert_eq!(
+                told,
+                Some(Extra {
+                    used: "12.35".into(),
+                    limit: Some("50.00".into()),
+                    currency: "USD".into(),
+                    used_percent: Some(24.69),
+                }),
+                "{spend}"
+            );
+        }
+        // Without the count of decimal places the amounts are taken as they
+        // are, and the currency is the dollar the earlier answers meant.
+        let plain = extra(json!({"extra_usage": {"is_enabled": true, "monthly_limit": null, "used_credits": 12.5, "utilization": null}})).unwrap();
+        assert_eq!(
+            plain,
+            Extra {
+                used: "12.5".into(),
+                limit: None,
+                currency: "USD".into(),
+                used_percent: None,
+            }
+        );
+        for unusable in [
+            json!({"is_enabled": true, "used_credits": null, "monthly_limit": 5000}),
+            json!({"is_enabled": true, "used_credits": "12", "monthly_limit": 5000}),
+            json!({"is_enabled": true, "used_credits": -1}),
+            json!({"is_enabled": true, "used_credits": 1, "decimal_places": "2"}),
+            json!({"is_enabled": true, "used_credits": 1, "decimal_places": 40}),
+            json!({"is_enabled": "yes", "used_credits": 1}),
+        ] {
+            assert_eq!(
+                extra(json!({"extra_usage": unusable.clone()})),
+                None,
+                "{unusable}"
+            );
+        }
+    }
+    #[test]
+    fn the_seven_days_are_broken_down_by_where_they_were_used() {
+        let shares = parse_breakdown(&json!({"seven_day_breakdown": {
+            "as_of": "2026-12-09T02:00:00Z",
+            "window_started_at": "2026-12-05T05:59:59.609133+00:00",
+            "rows": [
+                {"key": "claude_code", "display_name": "Claude Code", "percent": 100, "percent_of_limit": 9},
+                {"key": "chat", "display_name": "Chat", "percent": 0, "percent_of_limit": 0.0},
+                {"key": "", "display_name": "Nameless", "percent": 1, "percent_of_limit": 1},
+                {"key": "cowork", "display_name": null, "percent": 1, "percent_of_limit": 1},
+                {"key": "design", "display_name": "Design", "percent": "1", "percent_of_limit": 1},
+                {"key": "chrome", "display_name": "Chrome", "percent": 1},
+                "unexpected",
+                null
+            ]
+        }}));
+        assert_eq!(
+            serde_json::to_value(&shares).unwrap(),
+            json!([
+                {"key": "claude_code", "name": "Claude Code", "percent": 100.0, "percentOfLimit": 9.0},
+                {"key": "chat", "name": "Chat", "percent": 0.0, "percentOfLimit": 0.0}
+            ])
+        );
+        for none in [
+            json!({}),
+            json!({"seven_day_breakdown": null}),
+            json!({"seven_day_breakdown": {"rows": "none"}}),
+        ] {
+            assert!(parse_breakdown(&none).is_empty());
+        }
+    }
+    #[test]
+    fn a_login_names_its_account_unless_another_one_is_recorded() {
+        let now = 1_797_000_000_000;
+        let login =
+            |oauth: Value| who(&json!({"claudeAiOauth": oauth, "organizationUuid": "fixture-org"}));
+        let named =
+            login(json!({"accessToken": "fixture-token", "accountUuid": "fixture-account"}));
+        // Nothing of the token is kept beside whose login it is.
+        assert_eq!(
+            named,
+            json!({"claudeAiOauth": {"accountUuid": "fixture-account", "organizationUuid": null}, "organizationUuid": "fixture-org"})
+        );
+        let key = live::account_key("fixture-account", Some("fixture-org"));
+        let recorded = json!({"accountUuid": "fixture-account", "subscriptionCreatedAt": "2026-12-05T02:17:05Z"});
+        assert_eq!(
+            identity(&named, &recorded, now),
+            Some(Identity {
+                key: key.clone(),
+                subscription_created_at: Some(1_796_437_025_000),
+            })
+        );
+        // Nothing recorded tells no beginning, and the login still its account.
+        assert_eq!(
+            identity(&named, &Value::Null, now),
+            Some(Identity {
+                key: key.clone(),
+                subscription_created_at: None,
+            })
+        );
+        // An earlier login names none: the recorded account is its own.
+        let unnamed = login(json!({"accessToken": "fixture-token"}));
+        assert_eq!(
+            identity(&unnamed, &recorded, now).map(|who| who.key),
+            Some(key)
+        );
+        assert_eq!(identity(&unnamed, &Value::Null, now), None);
+        // The global file still describes the account signed in before.
+        let other = json!({"accountUuid": "fixture-other", "subscriptionCreatedAt": "2026-12-05T02:17:05Z"});
+        assert_eq!(identity(&named, &other, now), None);
+    }
+    /// Answers every request with `body` and counts them.
+    async fn serve(body: Value) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = asked.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = vec![0; 8192];
+                let _ = stream.read(&mut bytes).await.unwrap();
+                counter.fetch_add(1, Ordering::SeqCst);
+                let body = body.to_string();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        (endpoint, asked)
+    }
+    #[tokio::test]
+    async fn a_view_tells_whose_it_is_and_what_else_claude_answered() {
+        use std::sync::atomic::Ordering;
+        let (endpoint, asked) = serve(json!({
+            "five_hour": null,
+            "seven_day": {"utilization": 9, "utilization_precise": 8.9, "resets_at": "2026-12-12T05:59:59.609133+00:00", "locked_reason": null},
+            "seven_day_breakdown": {"window_started_at": "2026-12-05T05:59:59.609133+00:00", "rows": [{"key": "claude_code", "display_name": "Claude Code", "percent": 100, "percent_of_limit": 9}]},
+            "spend": {"used": {"amount_minor": 1234, "currency": "USD", "exponent": 2}, "limit": null, "percent": null, "enabled": true}
+        }))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let sign_in = |oauth: Value| {
+            std::fs::write(
+                home.join(".credentials.json"),
+                json!({"claudeAiOauth": oauth, "organizationUuid": "fixture-org"}).to_string(),
+            )
+            .unwrap()
+        };
+        let record = |account: &str| {
+            std::fs::write(
+                home.join(".claude.json"),
+                json!({"oauthAccount": {"emailAddress": "fixture@example.invalid", "accountUuid": account, "subscriptionCreatedAt": "2025-12-05T02:17:05Z"}}).to_string(),
+            )
+            .unwrap()
+        };
+        let key = live::account_key("fixture-account", Some("fixture-org"));
+        let service = Service::default();
+        // Nobody is signed in: nobody's quota, and the page still hears that
+        // no subscription is known.
+        let absent = service
+            .get_at(home.clone(), true, &endpoint, async {
+                file_credentials(&home)
+            })
+            .await;
+        assert_eq!(absent.error.as_deref(), Some(SIGNED_OUT));
+        assert_eq!(absent.identity, None);
+        assert_eq!(
+            serde_json::to_value(&absent).unwrap(),
+            json!({"account": null, "plan": null, "windows": [], "error": SIGNED_OUT, "accountKey": null,
+                "accounts": [], "stale": false, "extra": null, "breakdown": [], "subscription": null})
+        );
+        assert_eq!(
+            service
+                .signed_in_at(home.clone(), async { file_credentials(&home) })
+                .await
+                .identity,
+            None
+        );
+        // A login without a token is nobody's either, whatever else it names.
+        record("fixture-account");
+        sign_in(json!({"accountUuid": "fixture-account"}));
+        let empty = service
+            .get_at(home.clone(), true, &endpoint, async {
+                file_credentials(&home)
+            })
+            .await;
+        assert_eq!(empty.error.as_deref(), Some(SIGNED_OUT));
+        assert_eq!((empty.identity, empty.account_key), (None, None));
+        // One that has run out is still somebody's, for what was kept of
+        // that account; the tray is told no more than before.
+        sign_in(
+            json!({"accessToken": "fixture-token", "accountUuid": "fixture-account", "expiresAt": 1}),
+        );
+        let expired = service
+            .get_at(home.clone(), true, &endpoint, async {
+                file_credentials(&home)
+            })
+            .await;
+        assert!(expired.error.as_deref().unwrap().contains("已过期"));
+        assert_eq!(expired.account_key.as_deref(), Some(key.as_str()));
+        assert_eq!(
+            expired.identity,
+            Some(Identity {
+                key: key.clone(),
+                subscription_created_at: Some(1_764_901_025_000),
+            })
+        );
+        assert!(serde_json::to_value(&expired).unwrap()["subscription"].is_null());
+        assert_eq!((expired.account, expired.plan), (None, None));
+        let held = service
+            .signed_in_at(home.clone(), async { file_credentials(&home) })
+            .await;
+        assert_eq!(held.account_key.as_deref(), Some(key.as_str()));
+        assert_eq!(held.account.as_deref(), Some("f***@example.invalid"));
+        // Unless the file describes the account signed in before.
+        record("fixture-other");
+        let pending = service
+            .get_at(home.clone(), true, &endpoint, async {
+                file_credentials(&home)
+            })
+            .await;
+        assert!(pending.error.is_some());
+        assert_eq!((pending.identity, pending.account_key), (None, None));
+        let held = service
+            .signed_in_at(home.clone(), async { file_credentials(&home) })
+            .await;
+        assert_eq!((held.identity, held.account), (None, None));
+        // Claude was asked nothing so far.
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+
+        record("fixture-account");
+        sign_in(
+            json!({"accessToken": "fixture-token", "accountUuid": "fixture-account", "subscriptionType": "max", "scopes": ["user:profile"]}),
+        );
+        let held = service
+            .signed_in_at(home.clone(), async { file_credentials(&home) })
+            .await;
+        assert_eq!(held.account_key.as_deref(), Some(key.as_str()));
+        assert!(held.windows.is_empty() && held.error.is_none());
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        let read = service
+            .get_at(home.clone(), true, &endpoint, async {
+                file_credentials(&home)
+            })
+            .await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(read.error, None);
+        assert_eq!(read.account_key.as_deref(), Some(key.as_str()));
+        assert_eq!(
+            read.identity.as_ref().map(|who| who.key.as_str()),
+            Some(key.as_str())
+        );
+        let mut told = serde_json::to_value(&read).unwrap();
+        assert!(told["updatedAt"].is_i64());
+        told.as_object_mut().unwrap().remove("updatedAt");
+        assert_eq!(
+            told,
+            json!({
+                "account": "f***@example.invalid", "plan": "Max",
+                "windows": [
+                    {"id": "five_hour", "label": "当前 5h", "usedPercent": 0.0, "resetsAt": null, "startsAt": null, "idle": true, "severity": null, "lockedReason": null, "usage": null},
+                    {"id": "seven_day", "label": "当前 7d", "usedPercent": 8.9, "resetsAt": 1_797_055_199_609_i64, "startsAt": 1_796_450_399_609_i64, "severity": null, "lockedReason": null, "usage": null}
+                ],
+                "error": null, "accountKey": key, "accounts": [], "stale": false,
+                "extra": {"used": "12.34", "limit": null, "currency": "USD", "usedPercent": null},
+                "breakdown": [{"key": "claude_code", "name": "Claude Code", "percent": 100.0, "percentOfLimit": 9.0}],
+                "subscription": null
+            })
+        );
+        // While that is recent, whose login it is takes no reading of it.
+        let held = service
+            .signed_in_at(home.clone(), async {
+                panic!("held quota must not read credentials")
+            })
+            .await;
+        assert_eq!(held.identity, read.identity);
+        assert_eq!(held.account, read.account);
+        assert!(held.windows.is_empty());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 }

@@ -124,11 +124,15 @@ pub(crate) fn claude_periods(windows: &[claude_quota::Window]) -> Vec<TrayQuotaP
     ]
     .into_iter()
     .filter_map(|(id, label, length_ms)| {
-        let window = windows.iter().find(|window| window.id == id)?;
+        // A period that is not under way has nothing left to tell.
+        let window = windows
+            .iter()
+            .find(|window| window.id == id && !window.idle)?;
         claude_period(window, label, length_ms)
     });
     let models = windows
         .iter()
+        .filter(|window| !window.idle)
         .filter_map(|window| claude_period(window, window.weekly_model.as_deref()?, WEEK_MS));
     whole.chain(models).collect()
 }
@@ -152,7 +156,12 @@ fn claude_period(
         .resets_at
         .filter(|end| *end > 0)
         .map(|end| TrayQuotaBounds::Range {
-            start: end.saturating_sub(length_ms),
+            // Where the window says when it began, that is when; its length
+            // tells otherwise.
+            start: window
+                .starts_at
+                .filter(|start| *start < end)
+                .unwrap_or_else(|| end.saturating_sub(length_ms)),
             end,
         });
     Some(TrayQuotaPeriod {
