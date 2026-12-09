@@ -371,6 +371,11 @@ impl Store {
                 storage_v12::upgrade_v14(&tx)?;
                 db(tx.commit())?;
             }
+            if !storage_v12::claude_timing_current(&connection)? {
+                let tx = db(connection.transaction())?;
+                storage_v12::reread_claude_timing(&tx)?;
+                db(tx.commit())?;
+            }
             storage_v12::ensure_indexes(&connection)?;
             protect_sidecars(dir)?;
             return Ok(Self {

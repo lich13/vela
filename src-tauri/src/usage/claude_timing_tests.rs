@@ -553,3 +553,80 @@ fn fix(prices: &Pricing, rate: &str) {
     );
     prices.configure(config, &view.revision).unwrap();
 }
+
+#[test]
+fn sessions_an_earlier_version_read_are_read_again_once_and_keep_their_prices() {
+    let (dir, mut store, prices) = fixture();
+    let home = dir.path().join("home");
+    let mut lines = answered();
+    lines.push(third());
+    write(&home.join("projects/fixture/main.jsonl"), &lines);
+    fix(&prices, "0.01");
+    assert_eq!(read(&mut store, &prices, &home).imported, 1);
+    let row = answer(&store, "fixture-message");
+    let price = row.attempts[0].price.clone().unwrap();
+    assert_eq!(price.source, "fixed");
+
+    // What an earlier version made of the same lines: the first of them
+    // alone, timed from the line it answers.
+    let mut earlier = row.clone();
+    earlier.started_at = BASE + 10_600;
+    earlier.finished_at = Some(BASE + 14_888);
+    let a = &mut earlier.attempts[0];
+    a.started_at = BASE + 10_600;
+    a.duration_ms = 4288;
+    a.estimated_first_token_ms = None;
+    a.reasoning_effort = None;
+    store.write_batch(&[earlier], None).unwrap();
+    let row = answer(&store, "fixture-message");
+    assert_eq!(timing(&row), (10_600, 14_888, 4288, None));
+    assert_eq!(row.attempts[0].price.as_ref(), Some(&price));
+    // Prices changed since.
+    fix(&prices, "0.05");
+    // Its database says nothing of how the sessions were read.
+    let generation = store.source_generation("claude").unwrap();
+    store
+        .connection
+        .execute(
+            "DELETE FROM metadata WHERE key='claude_timing_backfill_version'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(read(&mut store, &prices, &home).imported, 0);
+    drop(store);
+
+    // Opening it asks for them once, and leaves the schema's number alone.
+    for _ in 0..2 {
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.source_generation("claude").unwrap(), generation + 1);
+        let version: i64 = store
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 15);
+    }
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(read(&mut store, &prices, &home).imported, 1);
+    assert_eq!(store.logs(&Filter::default()).unwrap().total, 1);
+    let row = answer(&store, "fixture-message");
+    let a = &row.attempts[0];
+    assert_eq!(
+        (a.started_at - BASE, row.finished_at.unwrap() - BASE),
+        (10_669, 17_200)
+    );
+    assert_eq!(
+        (a.duration_ms, a.estimated_first_token_ms),
+        (6531, Some(718))
+    );
+    assert_eq!(a.reasoning_effort.as_deref(), Some("xhigh"));
+    // The usage is what it was, so the price it was given stays.
+    assert_eq!(a.price.as_ref(), Some(&price));
+    assert_eq!(read(&mut store, &prices, &home).imported, 0);
+
+    // A database made by this version has nothing to read again.
+    let fresh = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let store = Store::open(fresh.path()).unwrap();
+        assert_eq!(store.source_generation("claude").unwrap(), 0);
+    }
+}

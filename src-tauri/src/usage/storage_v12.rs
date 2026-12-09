@@ -899,6 +899,11 @@ pub(super) fn initialize(c: &Connection) -> Result<()> {
     db(c.execute("INSERT INTO metadata VALUES('storage_shapes','ready')", []))?;
     // Nor a rollup written before the shared ones.
     db(c.execute("INSERT INTO metadata VALUES('storage_daily','ready')", []))?;
+    // Nor a Claude Code session read as earlier versions read them.
+    db(c.execute(
+        "INSERT INTO metadata VALUES('claude_timing_backfill_version',?1)",
+        [CLAUDE_TIMING],
+    ))?;
     create_tables(c)?;
     query::metrics_schema(c, "usage_daily_metrics")?;
     create_views(c)?;
@@ -941,6 +946,33 @@ pub(super) fn upgrade_v14(c: &Connection) -> Result<()> {
         "INSERT INTO metadata VALUES('source_generation_claude','1') ON CONFLICT(key) DO UPDATE SET value=cast(value AS INTEGER)+1;
          PRAGMA user_version=15;",
     ))
+}
+/// How Claude Code session files are read: version 1 times a message from
+/// its request to the last block of it and estimates its first token.
+const CLAUDE_TIMING: &str = "1";
+/// Whether the Claude Code sessions were read as this version reads them.
+pub(super) fn claude_timing_current(c: &Connection) -> Result<bool> {
+    db(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='claude_timing_backfill_version' AND value=?1)",
+        [CLAUDE_TIMING],
+        |row| row.get(0),
+    ))
+}
+/// Earlier versions timed a Claude message by the first line of it and
+/// estimated no first token. The files that are left are read again, once:
+/// the next generation invalidates their cursors, as a rebuild does, and the
+/// schema's number stays, so an earlier version still opens the database. A
+/// record read again keeps the price it had where its usage is the same.
+pub(super) fn reread_claude_timing(c: &Connection) -> Result<()> {
+    db(c.execute(
+        "INSERT INTO metadata VALUES('source_generation_claude','1') ON CONFLICT(key) DO UPDATE SET value=cast(value AS INTEGER)+1",
+        [],
+    ))?;
+    db(c.execute(
+        "INSERT OR REPLACE INTO metadata VALUES('claude_timing_backfill_version',?1)",
+        [CLAUDE_TIMING],
+    ))?;
+    Ok(())
 }
 /// Whether `table` has a column for the gateway key a request came in with.
 fn has_entry_column(c: &Connection, table: &str) -> Result<bool> {
