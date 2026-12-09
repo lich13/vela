@@ -96,6 +96,10 @@ pub struct RequestHints {
     pub previous_response_id: Option<String>,
     pub model: Option<String>,
     pub speed: Option<String>,
+    /// The reasoning effort the request asks for: a level Codex's catalog
+    /// knows, in lower case.
+    #[serde(skip)]
+    pub effort: Option<String>,
     #[serde(default)]
     pub stream: bool,
     #[serde(skip)]
@@ -115,6 +119,26 @@ pub struct RequestHints {
     #[serde(skip)]
     pub routing_evidence: crate::usage::model::RoutingEvidence,
 }
+/// The reasoning effort a request asks for, where its protocol keeps one:
+/// Gemini in `generationConfig.thinkingConfig.thinkingLevel`, Responses in
+/// `reasoning.effort`, Chat Completions in `reasoning_effort` and Messages in
+/// `output_config.effort`. Only a level Codex's catalog knows is one, whatever
+/// its case; a thinking budget is a count of tokens and names none.
+fn effort(request: &serde_json::Value) -> Option<String> {
+    [
+        &request["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        &request["reasoning"]["effort"],
+        &request["reasoning_effort"],
+        &request["output_config"]["effort"],
+    ]
+    .into_iter()
+    .find_map(|level| {
+        let level = level.as_str()?.to_ascii_lowercase();
+        super::catalog::CODEX_EFFORTS
+            .contains(&level.as_str())
+            .then_some(level)
+    })
+}
 impl RequestHints {
     pub fn from_value(value: serde_json::Value, projected: bool) -> Result<Self, BoxError> {
         if !value.is_object() {
@@ -122,6 +146,7 @@ impl RequestHints {
         }
         let mut hints = Self {
             speed: crate::usage::model::speed(&value["speed"]),
+            effort: effort(&value),
             previous_response_id: value
                 .get("previous_response_id")
                 .filter(|v| !v.is_null())
@@ -911,6 +936,93 @@ mod capacity_tests {
                     safe
                 );
             }
+        }
+    }
+
+    fn project(value: &serde_json::Value) -> serde_json::Value {
+        let mut projector = super::super::metadata::Projector::default();
+        projector.feed(value.to_string().as_bytes());
+        projector.finish().unwrap()
+    }
+
+    #[test]
+    fn the_effort_is_read_where_each_protocol_keeps_it() {
+        for (request, effort) in [
+            // Antigravity CLI, Codex Responses, Chat Completions, Claude Messages.
+            (
+                json!({"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH","includeThoughts":true},"maxOutputTokens":1}}),
+                Some("high"),
+            ),
+            (json!({"reasoning":{"effort":"high"}}), Some("high")),
+            (json!({"reasoning_effort":"high"}), Some("high")),
+            (json!({"output_config":{"effort":"xhigh"}}), Some("xhigh")),
+            // In whatever case it is written.
+            (
+                json!({"reasoning":{"effort":"XHigh","summary":"auto"}}),
+                Some("xhigh"),
+            ),
+            (
+                json!({"generationConfig":{"thinkingConfig":{"thinkingLevel":"MEDIUM"}}}),
+                Some("medium"),
+            ),
+            // A level nobody lists is none, and neither is a budget of tokens.
+            (json!({"reasoning":{"effort":"turbo"}}), None),
+            (json!({"reasoning_effort":3}), None),
+            (
+                json!({"generationConfig":{"thinkingConfig":{"thinkingBudget":8192,"includeThoughts":true}}}),
+                None,
+            ),
+            (
+                json!({"thinking":{"type":"enabled","budget_tokens":4096}}),
+                None,
+            ),
+            (json!({"model":"fixture-model","reasoning":null}), None),
+        ] {
+            for projected in [false, true] {
+                let value = if projected {
+                    project(&request)
+                } else {
+                    request.clone()
+                };
+                assert_eq!(
+                    RequestHints::from_value(value, projected)
+                        .unwrap()
+                        .effort
+                        .as_deref(),
+                    effort,
+                    "{request} {projected}"
+                );
+            }
+        }
+        // Of the reasoning settings the projection keeps the effort alone.
+        assert_eq!(
+            project(&json!({"reasoning":{"effort":"high","summary":"auto"}})),
+            json!({"reasoning":{"effort":"high"}})
+        );
+    }
+
+    #[tokio::test]
+    async fn the_effort_is_read_however_the_request_is_inspected() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = br#"{"model":"fixture-model","reasoning":{"effort":"high"},"input":"fixture"}"#;
+        // A body too large to inspect in place is read as a stream.
+        let large = json!({"model":"fixture-model","input":"x".repeat(256 * 1024),"output_config":{"effort":"max"}})
+            .to_string()
+            .into_bytes();
+        for (body, encoding, effort) in [
+            (small.to_vec(), "identity", "high"),
+            (
+                crate::gateway::test_support::encoded("gzip", small),
+                "gzip",
+                "high",
+            ),
+            (large, "identity", "max"),
+        ] {
+            let replay = Replay::capture_progress(Full::new(Bytes::from(body)), dir.path(), None)
+                .await
+                .unwrap();
+            let hints = replay.inspect(encoding, "application/json").await.unwrap();
+            assert_eq!(hints.effort.as_deref(), Some(effort), "{encoding}");
         }
     }
 }
