@@ -113,6 +113,13 @@
   border-color: var(--line-strong);
   background: var(--elevated);
 }
+/* A cycle's name with its bounds is longer than the button at times. */
+.usage-time-button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .usage-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1336,6 +1343,41 @@
   border-color: color-mix(in srgb, var(--accent) 34%, transparent);
   color: var(--accent);
   font-weight: 600;
+}
+.usage-range-option:disabled {
+  cursor: default;
+}
+.usage-range-option:disabled:hover {
+  background: transparent;
+}
+.usage-range-option > span {
+  white-space: nowrap;
+}
+/* A cycle's bounds, beside its name. */
+.usage-range-option small {
+  margin-left: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.usage-range-option.active small {
+  color: inherit;
+}
+.usage-range-cycles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0;
+  padding: 4px 0;
+  border-block: 1px solid var(--line);
+}
+.usage-range-past {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 12px;
 }
 .usage-range-custom {
   margin-top: 6px;
