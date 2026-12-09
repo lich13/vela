@@ -989,6 +989,7 @@ fn observed(i: u64) -> Record {
         .first_token_ms
         .map(|first| attempt.duration_ms - first);
     attempt.estimated_duration_ms = Some(50 + i);
+    attempt.estimated_first_token_ms = Some(40 + i);
     attempt.thread_hash = hash(1 + i);
     attempt.upstream_request_hash = hash(101 + i);
     attempt.routing_decision = Some(if i == 0 {

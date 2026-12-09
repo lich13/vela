@@ -1277,6 +1277,26 @@ fn v12_estimated_duration_survives_storage_and_compaction_and_enters_no_total() 
 }
 
 #[test]
+fn v12_estimated_first_token_survives_storage_and_compaction_and_enters_no_total() {
+    let (_dir, mut store) = empty_store();
+    let mut estimated = record("fixture-estimated", "claude", BASE, None, 100, 20);
+    estimated.attempts[0].estimated_first_token_ms = Some(718);
+    let plain = record("fixture-plain", "claude", BASE + 1, None, 100, 20);
+    store.write_batch(&[estimated, plain], None).unwrap();
+    for _ in 0..2 {
+        let estimate = |id| store.detail(id).unwrap().attempts[0].estimated_first_token_ms;
+        assert_eq!(estimate("fixture-estimated"), Some(718));
+        assert_eq!(estimate("fixture-plain"), None);
+        let totals = store.dashboard(&all_time()).unwrap().totals;
+        assert_eq!(
+            (totals.first_token_sum_ms, totals.first_token_samples),
+            (0, 0)
+        );
+        compact_diagnostics_until_done(&mut store);
+    }
+}
+
+#[test]
 fn v12_antigravity_reasoning_survives_compaction_and_old_snapshots() {
     let (dir, mut writer) = empty_store();
     let mut row = record("fixture-ag-reasoning", "antigravity", BASE, None, 100, 20);

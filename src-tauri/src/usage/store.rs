@@ -86,7 +86,7 @@ const REQUEST_ONLY: [&str; 8] = [
     "detailArchived",
 ];
 /// The same of an attempt, and what it consumed: the sums carry the counts.
-const ATTEMPT_ONLY: [&str; 19] = [
+const ATTEMPT_ONLY: [&str; 20] = [
     "id",
     "responseId",
     "startedAt",
@@ -106,6 +106,7 @@ const ATTEMPT_ONLY: [&str; 19] = [
     "firstTokenMs",
     "generationMs",
     "estimatedDurationMs",
+    "estimatedFirstTokenMs",
 ];
 /// A day's priced requests that differ only in what they consumed share one
 /// rollup. It is stored as a `Daily` is, without `totals`: its example is

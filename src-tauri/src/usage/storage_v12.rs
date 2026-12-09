@@ -1090,6 +1090,7 @@ fn save_attempt(
         "inclusiveInputTokens",
         "generationMs",
         "estimatedDurationMs",
+        "estimatedFirstTokenMs",
         // A counter of its own in nearly every request: kept in the shape, it
         // gave each request a shape of its own.
         "rawInputTokens",
