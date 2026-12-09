@@ -843,8 +843,8 @@ export function usagePreview(
     const now = claudeQuotaAt;
     const day = 86_400_000;
     const accounts = [
-      { key: "claude-account-1", name: "f***@example.invalid", current: true },
-      { key: "claude-account-2", name: "b***@example.invalid", current: false },
+      { key: "claude-account-1", name: "f@example.invalid", current: true },
+      { key: "claude-account-2", name: "b@example.invalid", current: false },
     ];
     // Not the one signed in: its periods are the ones saved while it was,
     // less those that have ended since.

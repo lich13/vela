@@ -653,9 +653,9 @@ describe("Usage Antigravity statistics tab", () => {
   it("asks for the Claude quota of the saved account chosen, and of the one signed in without naming it", async () => {
     const original = mock.command.getMockImplementation()!;
     const saved = [
-      { key: "claude-account-1", name: "f***@example.invalid", current: true },
-      { key: "claude-account-2", name: "b***@example.invalid", current: false },
-      { key: "claude-account-3", name: "c***@example.invalid", current: false },
+      { key: "claude-account-1", name: "f@example.invalid", current: true },
+      { key: "claude-account-2", name: "b@example.invalid", current: false },
+      { key: "claude-account-3", name: "c@example.invalid", current: false },
     ];
     let accounts = saved;
     mock.command.mockImplementation(
@@ -695,9 +695,9 @@ describe("Usage Antigravity statistics tab", () => {
         .getAllByRole("option")
         .map((option) => option.textContent),
     ).toEqual([
-      "f***@example.invalid（当前）",
-      "b***@example.invalid",
-      "c***@example.invalid",
+      "f@example.invalid（当前）",
+      "b@example.invalid",
+      "c@example.invalid",
     ]);
     // The choice stands where one account's name and plan would.
     expect(quota.querySelector(".usage-claude-meta")).toBeNull();
@@ -1580,19 +1580,41 @@ it("names the Claude period with the least left and passes over one nothing was 
   const cards = Array.from(
     document.querySelectorAll<HTMLElement>(".usage-claude-window"),
   );
-  expect(cards).toHaveLength(4);
-  // Nothing under way: no share left to show, nor a bar of it.
-  expect(within(cards[0]).getByText("没有进行中的周期")).toBeInTheDocument();
-  expect(within(cards[0]).queryByRole("meter")).not.toBeInTheDocument();
-  expect(within(cards[0]).queryByText(/剩余/)).not.toBeInTheDocument();
+  // The five hours that have not begun take no room.
+  expect(cards).toHaveLength(3);
   expect(
-    within(cards[1]).getByText("12/05 13:59:59 — 12/12 13:59:59"),
+    screen.queryByRole("meter", { name: "当前 5h" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText("没有进行中的周期")).not.toBeInTheDocument();
+  expect(
+    within(cards[0]).getByText("12/05 13:59:59 — 12/12 13:59:59"),
   ).toBeInTheDocument();
-  expect(within(cards[1]).getByText("已用 48.2%")).toBeInTheDocument();
+  expect(within(cards[0]).getByText("已用 48.2%")).toBeInTheDocument();
   // Only its end is known, as from an instance that tells of no start.
-  expect(within(cards[2]).getByText("重置 12/12 13:59:59")).toBeInTheDocument();
-  expect(within(cards[3]).getByText("未返回重置时间")).toBeInTheDocument();
+  expect(within(cards[1]).getByText("重置 12/12 13:59:59")).toBeInTheDocument();
+  expect(within(cards[2]).getByText("未返回重置时间")).toBeInTheDocument();
   unmount();
+
+  // Nothing under way at all: one line says so, and nothing is lowest.
+  const { unmount: unmountIdle } = render(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        windows: [
+          {
+            id: "five_hour",
+            label: "当前 5h",
+            usedPercent: 0,
+            resetsAt: null,
+            idle: true,
+          },
+        ],
+      })}
+    />,
+  );
+  expect(screen.getByText("没有进行中的周期")).toBeInTheDocument();
+  expect(document.querySelector(".usage-claude-window")).toBeNull();
+  expect(screen.queryByText(/最低剩余/)).not.toBeInTheDocument();
+  unmountIdle();
 
   render(
     <UsageClaudeQuota
@@ -1816,8 +1838,8 @@ it("lists where the seven days' use came from, and use beyond the plan only for 
 
 it("offers the saved Claude accounts only where there is more than one, and says a saved one's periods are from when it was signed in", async () => {
   const accounts = [
-    { key: "claude-account-1", name: "f***@example.invalid", current: true },
-    { key: "claude-account-2", name: "b***@example.invalid", current: false },
+    { key: "claude-account-1", name: "f@example.invalid", current: true },
+    { key: "claude-account-2", name: "b@example.invalid", current: false },
   ];
   const chosen = vi.fn();
   const { rerender } = render(
@@ -1830,7 +1852,8 @@ it("offers the saved Claude accounts only where there is more than one, and says
     />,
   );
   expect(screen.queryByLabelText("Claude 用量账号")).not.toBeInTheDocument();
-  expect(screen.getByText("f***@example.invalid · Max")).toBeInTheDocument();
+  // Called by its saved name, as on the accounts page.
+  expect(screen.getByText("f@example.invalid · Max")).toBeInTheDocument();
 
   // The other account's periods, saved while it was the one signed in.
   const updatedAt = localTime(2026, 11, 9, 10, 21, 3);

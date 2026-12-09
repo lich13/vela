@@ -231,7 +231,7 @@ const claudeAuth: ClaudeAuthState = {
     {
       id: "claude-1",
       name: "Claude 主号",
-      email: "d***@example.invalid",
+      email: "d@example.invalid",
       organization: "Example Org",
       plan: "Max 20x",
       current: true,
@@ -241,7 +241,7 @@ const claudeAuth: ClaudeAuthState = {
     {
       id: "claude-2",
       name: "Claude 备用",
-      email: "b***@example.invalid",
+      email: "b@example.invalid",
       organization: null,
       plan: "Pro",
       current: false,

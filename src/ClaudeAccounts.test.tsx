@@ -41,7 +41,7 @@ const initialState: ClaudeAuthState = {
     {
       id: "acct-1",
       name: "工作账号",
-      email: "w***@example.invalid",
+      email: "w@example.invalid",
       organization: "Example Org",
       plan: "Max 20x",
       current: true,
@@ -51,7 +51,7 @@ const initialState: ClaudeAuthState = {
     {
       id: "acct-2",
       name: "个人账号",
-      email: "p***@example.invalid",
+      email: "p@example.invalid",
       organization: null,
       plan: "Pro",
       current: false,
@@ -118,7 +118,7 @@ describe("ClaudeAccounts", () => {
       [...current.querySelectorAll(".claude-account-meta span")].map(
         (part) => part.textContent,
       ),
-    ).toEqual(["w***@example.invalid", "Example Org"]);
+    ).toEqual(["w@example.invalid", "Example Org"]);
     expect(within(current).getByText("当前登录")).toHaveClass("current-badge");
     expect(
       within(current).queryByRole("button", { name: "切换到 工作账号" }),
@@ -131,7 +131,7 @@ describe("ClaudeAccounts", () => {
       [...other.querySelectorAll(".claude-account-meta span")].map(
         (part) => part.textContent,
       ),
-    ).toEqual(["p***@example.invalid"]);
+    ).toEqual(["p@example.invalid"]);
     expect(
       within(other).getByRole("button", { name: "切换到 个人账号" }),
     ).toBeEnabled();
@@ -283,7 +283,7 @@ describe("ClaudeAccounts", () => {
         (node) => node.textContent,
       );
 
-    fireEvent.change(search, { target: { value: "P***@EXAMPLE" } });
+    fireEvent.change(search, { target: { value: "P@EXAMPLE" } });
     expect(names()).toEqual(["个人账号"]);
     fireEvent.change(search, { target: { value: "工作" } });
     expect(names()).toEqual(["工作账号"]);
@@ -650,7 +650,7 @@ describe("ClaudeAccounts", () => {
     expect(all()).toBeChecked();
     expect(within(picker).getByText("已选 2")).toBeInTheDocument();
     expect(
-      within(picker).getByText("p***@example.invalid"),
+      within(picker).getByText("p@example.invalid"),
     ).toBeInTheDocument();
     fireEvent.click(within(picker).getByRole("checkbox", { name: /个人账号/ }));
     expect(all()).not.toBeChecked();

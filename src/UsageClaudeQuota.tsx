@@ -37,15 +37,6 @@ function QuotaWindow({
   /** Where the period's use came from, for the one Claude breaks down. */
   shares: Share[];
 }) {
-  if (window.idle)
-    return (
-      <div className="usage-ag-window usage-claude-window">
-        <div className="usage-ag-window-head">
-          <span>{window.label}</span>
-        </div>
-        <p className="usage-empty">没有进行中的周期</p>
-      </div>
-    );
   const used = clamp(window.usedPercent);
   const remaining = clamp(100 - used);
   const tone = quotaTone(remaining);
@@ -158,7 +149,10 @@ export default function UsageClaudeQuota({
   account?: string;
   onAccountChange?: (account: string) => void;
 }) {
-  const windows = quota?.windows ?? [];
+  // A period that has not begun, such as five hours nothing was used in or
+  // one the plan does not have, takes no room.
+  const told = quota?.windows ?? [];
+  const windows = told.filter((window) => !window.idle);
   const accounts = quota?.accounts ?? [];
   const current = accounts.find((item) => item.current);
   // An account no longer saved is no choice: the one signed in is shown.
@@ -179,17 +173,17 @@ export default function UsageClaudeQuota({
     window: ClaudeQuotaWindow;
     remaining: number;
   } | null>((least, window) => {
-    if (
-      window.idle ||
-      (saved && window.resetsAt != null && window.resetsAt <= now)
-    )
+    if (saved && window.resetsAt != null && window.resetsAt <= now)
       return least;
     const remaining = clamp(100 - window.usedPercent);
     return least && least.remaining <= remaining
       ? least
       : { window, remaining };
   }, null);
-  const accountMeta = [quota?.account, quota?.plan].filter(Boolean).join(" · ");
+  // The saved account goes by the name the accounts page gives it.
+  const accountMeta = [shown?.name ?? quota?.account, quota?.plan]
+    .filter(Boolean)
+    .join(" · ");
   const updated = saved && quota?.updatedAt != null ? quota.updatedAt : null;
   const sources = (quota?.breakdown ?? []).filter(
     (item) => item.percentOfLimit > 0,
@@ -260,6 +254,9 @@ export default function UsageClaudeQuota({
       )}
       {quota && foreign && windows.length === 0 && (
         <p className="usage-empty">未获取当前周期 · 切换到此账号后更新</p>
+      )}
+      {!foreign && !quota?.error && windows.length === 0 && told.length > 0 && (
+        <p className="usage-empty">没有进行中的周期</p>
       )}
       {windows.length > 0 && (
         <div className="usage-claude-windows">

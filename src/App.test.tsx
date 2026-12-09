@@ -46,7 +46,7 @@ const claudeAuth: ClaudeAuthState = {
     {
       id: "claude-a",
       name: "Claude 工作账号",
-      email: "w***@example.invalid",
+      email: "w@example.invalid",
       organization: null,
       plan: "Max 20x",
       current: true,
