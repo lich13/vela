@@ -123,12 +123,13 @@ function QuotaWindow({
           </div>
           <div>
             <dt>思考</dt>
+            {/* Thinking the sessions did not report is unknown, not none. */}
             {usage.reasoningReported ? (
               <dd title={numeric(usage.reasoningTokens)}>
                 {compact(usage.reasoningTokens)}
               </dd>
             ) : (
-              <dd title="未上报">—</dd>
+              <dd>—</dd>
             )}
           </div>
         </dl>

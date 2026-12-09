@@ -28,7 +28,7 @@ export type ClaudeCycles = {
   };
 };
 
-export const weekCycle = "claude:7d";
+const weekCycle = "claude:7d";
 export const currentCycle = "claude:cycle";
 /** Whether a time range the page holds is one of Claude's cycles. */
 export const isCycle = (range: string) => range.startsWith("claude:");
