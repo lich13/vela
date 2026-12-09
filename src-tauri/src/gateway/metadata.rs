@@ -325,6 +325,19 @@ fn retained(key: &str) -> bool {
             // down in place of an answer.
             | "isApiErrorMessage"
             | "apiErrorStatus"
+            // When a Claude Code session file says a request was sent, which
+            // block of its answer a line holds and how long that block took.
+            | "requestRef"
+            | "apiBlockIndex"
+            | "thinkingDurationMs"
+            | "toolInputStreamMs"
+            // The effort a request asks for, as each protocol names it.
+            | "effort"
+            | "reasoning_effort"
+            | "output_config"
+            | "generationConfig"
+            | "thinkingConfig"
+            | "thinkingLevel"
     )
 }
 impl Projector {
