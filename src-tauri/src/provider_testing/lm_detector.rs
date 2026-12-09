@@ -322,9 +322,11 @@ impl Service {
         Ok(Some(resource))
     }
     pub async fn update_lm_bank(&self) -> Result<Value> {
+        // The API is addressed by repository id, which outlives upstream renames
+        // (Ikaleio/dubias, formerly Ikaleio/lm-detector); raw files have no such form.
         self.update_lm_bank_from(
-            "https://api.github.com/repos/Ikaleio/lm-detector",
-            "https://raw.githubusercontent.com/Ikaleio/lm-detector",
+            "https://api.github.com/repositories/1368475153",
+            "https://raw.githubusercontent.com/Ikaleio/dubias",
         )
         .await
     }
@@ -429,7 +431,12 @@ async fn read(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
         .send()
         .await
         .map_err(|_| failure("指纹库更新连接失败"))?;
-    if !response.status().is_success() {
+    let status = response.status();
+    if status.is_redirection() {
+        // Redirects are never followed: a moved upstream needs a build that knows its new address.
+        return Err(failure("指纹库上游地址已迁移，请升级应用"));
+    }
+    if !status.is_success() {
         return Err(failure("指纹库更新被上游拒绝或限流"));
     }
     crate::download::body(&mut response, LIMIT, "指纹库下载中断", "指纹库文件过大")
@@ -777,6 +784,48 @@ mod tests {
         release.notify_one();
         assert_eq!(task.await.unwrap().unwrap()["result"], "up-to-date");
         assert_eq!(status(&mut service.0.data.lock())["updating"], false);
+    }
+
+    #[tokio::test]
+    async fn moved_upstream_is_reported_apart_from_refusal_and_never_followed() {
+        let revision = unpack(BUNDLE).unwrap().revision;
+        for (code, message) in [
+            (301, "指纹库上游地址已迁移，请升级应用"),
+            (302, "指纹库上游地址已迁移，请升级应用"),
+            (403, "指纹库更新被上游拒绝或限流"),
+            (503, "指纹库更新被上游拒绝或限流"),
+        ] {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let hits = requests.clone();
+            let revision = revision.clone();
+            let port = server(move |request| {
+                let path = request.uri().path().to_owned();
+                hits.lock().push(path.clone());
+                // Following the redirect would reach a valid, already current revision.
+                let reply = if path == "/commits/main" {
+                    let mut reply = response(code, "text/plain", "fixture status");
+                    reply
+                        .headers_mut()
+                        .insert("location", "/moved/commits/main".parse().unwrap());
+                    reply
+                } else {
+                    response(
+                        200,
+                        "application/json",
+                        json!({"sha": revision}).to_string(),
+                    )
+                };
+                async move { reply }
+            })
+            .await;
+            let source = format!("http://127.0.0.1:{port}");
+            let (dir, service) = fixture();
+            let failed = service.update_lm_bank_from(&source, &source).await.unwrap();
+            assert_eq!(failed["result"], "failed", "{code}");
+            assert_eq!(failed["error"], message, "{code}");
+            assert_eq!(*requests.lock(), vec!["/commits/main"], "{code}");
+            assert!(!dir.path().join(CACHE).exists());
+        }
     }
 
     #[test]
