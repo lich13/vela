@@ -123,7 +123,9 @@ pub fn pair(text: &str) -> Result<Pair> {
         token: value(KEYS[1])?,
     })
 }
-fn insertion(
+/// Where `values` go into the object that opens at `start` and what goes in
+/// there: after the last of `fields`, in the layout the text already has.
+pub(crate) fn insertion(
     text: &str,
     start: usize,
     fields: &[Member],

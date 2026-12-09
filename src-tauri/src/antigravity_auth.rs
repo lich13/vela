@@ -383,9 +383,8 @@ const KEYCHAIN_ITEM: [&str; 4] = ["-s", "gemini", "-a", "antigravity"];
 const KEYRING_BASE64: &str = "go-keyring-base64:";
 #[cfg(any(target_os = "macos", windows, test))]
 const KEYRING_HEX: &str = "go-keyring-encoded:";
-/// `security -i` rejects longer command lines.
 #[cfg(any(target_os = "macos", test))]
-const KEYCHAIN_COMMAND_LIMIT: usize = 4096;
+use crate::keychain::KEYCHAIN_COMMAND_LIMIT;
 #[cfg(target_os = "macos")]
 static KEYCHAIN_CACHE: KeychainCache = Mutex::new(None);
 #[cfg(windows)]
