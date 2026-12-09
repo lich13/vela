@@ -687,6 +687,16 @@ export default function Usage({
       claudeQuotaSequence.current++;
     };
   }, [visible, quotaWanted, loadClaudeQuota]);
+  // Another account signed in, or the saved ones changed: the quota on the
+  // page was the account's before. Claude is asked no sooner for it than the
+  // instance holds its answers.
+  const onClaudeAccounts = useEffectEvent(() => void loadClaudeQuota());
+  useEffect(() => {
+    if (!visible || !quotaWanted) return;
+    const events = subscriptions((e) => setError(errorOf(e).message));
+    events.watch("claude-auth-state", () => onClaudeAccounts());
+    return () => events.dispose();
+  }, [visible, quotaWanted]);
   const reloadAccountStats = useEffectEvent(() => {
     pending.current.clear();
     // What went wrong was about the account signed in until now.

@@ -39,8 +39,18 @@ pub(super) trait Timeline {
     /// from another's, and none are told apart.
     fn is_empty(&self) -> bool;
 }
-/// The timeline while the vault tells none.
+impl Timeline for crate::claude_auth::UsageTimeline {
+    fn account_at(&self, at: i64) -> Option<&str> {
+        crate::claude_auth::UsageTimeline::account_at(self, at)
+    }
+    fn is_empty(&self) -> bool {
+        crate::claude_auth::UsageTimeline::is_empty(self)
+    }
+}
+/// The timeline of a vault that recorded nothing.
+#[cfg(test)]
 struct Unrecorded;
+#[cfg(test)]
 impl Timeline for Unrecorded {
     fn account_at(&self, _: i64) -> Option<&str> {
         None
@@ -49,21 +59,23 @@ impl Timeline for Unrecorded {
         true
     }
 }
-// The two functions below are all that reads the vault. Until it tells of
-// its accounts they answer with nothing; then the first hands on what
-// `claude_auth::usage_accounts` lists, field for field, and the second what
-// `claude_auth::usage_timeline` recorded, with `Timeline` implemented for
-// that by its own two methods of the same names.
+// The two functions below are all that reads the vault.
 
-/// The accounts saved in the vault under `data_dir`, in its order. Nothing
-/// is saved there yet.
-fn vault_accounts(_data_dir: &Path) -> Result<Vec<VaultAccount>> {
-    Ok(Vec::new())
+/// The accounts saved in the vault under `data_dir`, in its order.
+fn vault_accounts(data_dir: &Path) -> Result<Vec<VaultAccount>> {
+    Ok(crate::claude_auth::usage_accounts(data_dir)?
+        .into_iter()
+        .map(|account| VaultAccount {
+            key: account.key,
+            name: account.name,
+            subscription_created_at: account.subscription_created_at,
+        })
+        .collect())
 }
 /// When each saved account was the one signed in, as the vault under
-/// `data_dir` recorded it. Nothing is recorded there yet.
-fn vault_timeline(_data_dir: &Path) -> Result<Unrecorded> {
-    Ok(Unrecorded)
+/// `data_dir` recorded it.
+fn vault_timeline(data_dir: &Path) -> Result<crate::claude_auth::UsageTimeline> {
+    crate::claude_auth::usage_timeline(data_dir)
 }
 
 /// One period as it is kept: what a window is told of it, with the used

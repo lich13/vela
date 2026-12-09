@@ -1238,7 +1238,6 @@ pub(crate) async fn poll(r: &Arc<Runtime>, watch: &mut Watch, attentive: bool) {
 
 /// A saved account as the usage page names it: no identifier and no token.
 // Read by usage once the main thread wires the accounts into it.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UsageAccount {
     /// `live::account_key` of the account.
@@ -1255,7 +1254,6 @@ pub(crate) struct UsageTimeline {
     spans: Vec<ActivationSpan>,
 }
 // Read by usage once the main thread wires the accounts into it.
-#[allow(dead_code)]
 impl UsageTimeline {
     /// The account that was signed in at `ms`. A login tells nothing of when
     /// it began, so what came before the first account known is its as well.
@@ -1273,7 +1271,6 @@ impl UsageTimeline {
 /// The accounts saved under the data directory `data_dir`, in the order they
 /// are saved.
 // Called by usage once the main thread wires the accounts into it.
-#[allow(dead_code)]
 pub(crate) fn usage_accounts(data_dir: &Path) -> Result<Vec<UsageAccount>> {
     let vault = load_vault(&data_dir.join(live::VAULT_FILE))?;
     Ok(vault
@@ -1293,7 +1290,6 @@ pub(crate) fn usage_accounts(data_dir: &Path) -> Result<Vec<UsageAccount>> {
 }
 /// When which account was signed in, as the vault under `data_dir` saw it.
 // Called by usage once the main thread wires the accounts into it.
-#[allow(dead_code)]
 pub(crate) fn usage_timeline(data_dir: &Path) -> Result<UsageTimeline> {
     let vault = load_vault(&data_dir.join(live::VAULT_FILE))?;
     Ok(UsageTimeline {

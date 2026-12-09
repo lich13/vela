@@ -740,6 +740,26 @@ describe("Usage Antigravity statistics tab", () => {
     expect(calls("get_claude_usage_quota").at(-1)![1]).toEqual({
       refresh: false,
     });
+
+    // Told that the accounts changed, the page reads the quota again, and
+    // asks for no fresh answer from Claude.
+    const reads = calls("get_claude_usage_quota").length;
+    act(() =>
+      mock.listeners
+        .get("claude-auth-state")
+        ?.forEach((listener) => listener(null)),
+    );
+    await waitFor(() =>
+      expect(calls("get_claude_usage_quota")).toHaveLength(reads + 1),
+    );
+    expect(calls("get_claude_usage_quota").at(-1)![1]).toEqual({
+      refresh: false,
+    });
+    // Nothing is listened for where the quota is not shown.
+    await user.click(screen.getByRole("tab", { name: "请求日志" }));
+    await waitFor(() =>
+      expect(mock.listeners.get("claude-auth-state")?.size ?? 0).toBe(0),
+    );
   });
 
   it("lazily fetches Antigravity stats on tab selection, displays dual-track windows & token mix, and filters by provider", async () => {
