@@ -146,11 +146,14 @@ it("shows reasoned missing token fields and preserves a real zero duration", asy
   }
 });
 
-it("marks a session first-token value as not applicable", async () => {
+it.each([
+  "codex",
+  "claude",
+])("marks a %s session first-token value as not applicable", async (source) => {
   records = [
     record({
       id: "fixture-session-detail",
-      source: "codex",
+      source,
       attempts: [
         attempt({
           responseModel: "fixture-session-model",
@@ -172,4 +175,52 @@ it("marks a session first-token value as not applicable", async () => {
     expect(firstToken).toHaveTextContent("—");
     expect(firstToken.querySelector("span")).toHaveAttribute("title", "不适用");
   }
+});
+
+it("shows a Claude session's estimated first token in the list and the details", async () => {
+  records = [
+    record({
+      id: "fixture-claude-session",
+      client: "claude",
+      source: "claude",
+      attempts: [
+        attempt({
+          responseModel: "fixture-claude-model",
+          provider: null,
+          status: null,
+          transport: "session",
+          stream: false,
+          firstTokenMs: null,
+          estimatedFirstTokenMs: 718,
+          durationMs: 5857,
+          tokens: { input: 100, output: 300, cacheRead: 40, cacheWrite: 20 },
+          availability: { first_token: "not_applicable" },
+        }),
+      ],
+    }),
+  ];
+  const note = "按会话文件中请求发出与首个内容块的时间估算";
+  const user = userEvent.setup();
+  render(<Usage />);
+
+  const row = (await screen.findByText("fixture-claude-model")).closest("tr")!;
+  const listed = within(row)
+    .getByLabelText("首字")
+    .querySelector(".usage-metric-value")!;
+  expect(listed).toHaveTextContent(/^≈0\.72s$/);
+  expect(listed).toHaveAttribute("title", `≈718 ms · ${note}`);
+
+  await user.click(row);
+  const drawer = await screen.findByRole("dialog", { name: "请求详情" });
+  const fields = (label: string) =>
+    within(drawer)
+      .getAllByText(label, { selector: "dt" })
+      .map((term) => term.nextElementSibling!);
+  for (const firstToken of fields("首字")) {
+    expect(firstToken).toHaveTextContent(/^≈0\.718s$/);
+    expect(firstToken.querySelector("span")).toHaveAttribute("title", note);
+  }
+  // The session file times the message, so its speed is known here too.
+  for (const speed of fields("输出 TPS"))
+    expect(speed).toHaveTextContent(/^51\.2 tok\/s$/);
 });

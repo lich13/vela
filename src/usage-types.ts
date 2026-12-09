@@ -136,6 +136,8 @@ export type Attempt = {
   generationMs?: number | null;
   // Inferred where no duration was reported.
   estimatedDurationMs?: number | null;
+  // Inferred from a session file; absent from servers that do not infer it.
+  estimatedFirstTokenMs?: number | null;
   errorCode?: string | null;
   pricingModel: string | null;
   responseId: string | null;

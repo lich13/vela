@@ -1027,6 +1027,9 @@ pub struct Attempt {
     /// A duration inferred where none was reported; it enters no total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_duration_ms: Option<u64>,
+    /// A first token inferred where none was measured; it enters no total.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_first_token_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     pub pricing_model: Option<String>,
@@ -1236,6 +1239,7 @@ impl Default for Attempt {
             api_provider: None,
             generation_ms: None,
             estimated_duration_ms: None,
+            estimated_first_token_ms: None,
             error_code: None,
             pricing_model: None,
             response_id: None,

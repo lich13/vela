@@ -35,6 +35,11 @@ struct Cursor {
     chain: BTreeMap<String, (Option<String>, i64)>,
     messages: BTreeMap<String, (i64, Option<u64>, bool)>,
     message_usage: BTreeMap<String, String>,
+    /// When each request of a Claude Code session was sent, by its id.
+    requests: BTreeMap<String, i64>,
+    /// Until when each Claude message is known to have gone on, and the
+    /// first token estimated for it.
+    spans: BTreeMap<String, (i64, Option<u64>)>,
     replay_index: usize,
     meta_loaded: bool,
     modified: String,
@@ -753,13 +758,42 @@ fn codex(v: &Value, c: &mut Cursor, at: i64, prefix: &[String]) -> Option<Record
         .map(safe_id);
     Some(record)
 }
+/// The efforts a Claude Code session line may name, weakest first.
+const EFFORTS: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
 fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
     if c.session.is_none() {
         c.session = v["sessionId"].as_str().map(safe_id);
     }
+    if v["type"] == "api-request" {
+        // Claude Code says when it sent each request; the lines of the answer
+        // name the request. The line is no part of the conversation's chain.
+        if let Some(id) = v["id"].as_str() {
+            c.requests.insert(safe_id(id), at);
+            if c.requests.len() > 128 {
+                if let Some(key) = c
+                    .requests
+                    .iter()
+                    .min_by_key(|(_, time)| **time)
+                    .map(|(k, _)| k.clone())
+                {
+                    c.requests.remove(&key);
+                }
+            }
+        }
+        return None;
+    }
     let parent = v["parentUuid"].as_str().map(safe_id);
     if let Some(id) = v["uuid"].as_str() {
-        c.chain.insert(safe_id(id), (parent.clone(), at));
+        // An attachment is written when it is ready, which may be after the
+        // answer to the turn it belongs to, so it stands at the time of the
+        // line it is attached to.
+        let time = (v["type"] == "attachment")
+            .then(|| parent.as_ref().and_then(|id| c.chain.get(id)))
+            .flatten()
+            .map_or(at, |(_, time)| *time);
+        c.chain.insert(safe_id(id), (parent.clone(), time));
         while c.chain.len() > 128 {
             let key = c
                 .chain
@@ -815,27 +849,88 @@ fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
     }
     let complete = m.get("stop_reason").is_some_and(|v| !v.is_null());
     let prior = c.messages.get(&mid).cloned();
+    let span = c.spans.get(&mid).copied();
     let usage_hash = storage::digest(serde_json::to_string(&tokens).ok()?.as_bytes());
+    // Claude Code writes a line for each block of a message, each with the
+    // usage of all of it and how it ended: a later one says only that the
+    // message went on until then.
+    let longer = span.is_none_or(|(end, _)| at > end);
     if prior.as_ref().is_some_and(|(_, output, done)| {
         *done && !complete
             || *output > tokens.output
-            || *done == complete && prior_hash == usage_hash
+            || *done == complete && prior_hash == usage_hash && !longer
     }) {
         return None;
     }
-    let start = prior
-        .map(|(at, _, _)| at)
-        .or_else(|| parent.and_then(|id| c.chain.get(&id).map(|(_, at)| *at)));
+    let end = span.map_or(at, |(end, _)| end.max(at));
+    // A message began when its request was sent, or with no such line when
+    // the line it answers was written; a request sent again after that line
+    // counts from then, so the later of the two. Neither can be after the
+    // message ended, and once known the beginning stays.
+    let start = prior.map(|(start, _, _)| start).or_else(|| {
+        let sent = v["requestRef"]
+            .as_str()
+            .and_then(|id| c.requests.get(&safe_id(id)).copied());
+        let answered = parent.and_then(|id| c.chain.get(&id).map(|(_, at)| *at));
+        [sent, answered]
+            .into_iter()
+            .flatten()
+            .filter(|time| *time <= end)
+            .max()
+    });
+    let mut r = base(
+        "claude",
+        safe_id(&format!("claude:{mid}")),
+        c.session.clone(),
+        model_id(m["model"].as_str()),
+        tokens,
+        SessionTiming {
+            at: end,
+            start,
+            complete,
+        },
+    );
+    let a = &mut r.attempts[0];
+    // The line of an answer's first block says when the block was written
+    // and how long it took, so when it began: the first token had come by
+    // then. A block of text says no such thing, and nothing is made of a
+    // time that is not within the message.
+    let mut first = span.and_then(|(_, first)| first);
+    if v["apiBlockIndex"].as_u64() == Some(0) {
+        let took = v["thinkingDurationMs"]
+            .as_u64()
+            .or_else(|| v["toolInputStreamMs"].as_u64());
+        let estimate = start.zip(took).and_then(|(start, took)| {
+            u64::try_from(at.checked_sub(start)?)
+                .ok()?
+                .checked_sub(took)
+        });
+        if let Some(estimate) = estimate.filter(|n| *n > 0 && *n <= a.duration_ms) {
+            first = Some(estimate);
+        }
+    }
+    a.estimated_first_token_ms = first.filter(|n| *n <= a.duration_ms);
+    a.reasoning_effort = v["effort"]
+        .as_str()
+        .map(str::to_ascii_lowercase)
+        .filter(|effort| EFFORTS.contains(&effort.as_str()));
+    if complete {
+        // A message with a stop reason ended, which the file says of no other.
+        a.outcome = "success".into();
+    }
     c.message_usage.insert(
         mid.clone(),
         format!(
             "{}:{}:{usage_hash}",
             u8::from(thinking),
-            tokens.reasoning.filter(|n| *n > 0).unwrap_or(0)
+            a.tokens.reasoning.filter(|n| *n > 0).unwrap_or(0)
         ),
     );
-    c.messages
-        .insert(mid.clone(), (start.unwrap_or(at), tokens.output, complete));
+    c.messages.insert(
+        mid.clone(),
+        (start.unwrap_or(at), a.tokens.output, complete),
+    );
+    c.spans.insert(mid.clone(), (end, first));
     if c.messages.len() > 128 {
         if let Some(key) = c
             .messages
@@ -845,25 +940,10 @@ fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
         {
             c.messages.remove(&key);
             c.message_usage.remove(&key);
+            c.spans.remove(&key);
         }
     }
-    let mut r = base(
-        "claude",
-        safe_id(&format!("claude:{mid}")),
-        c.session.clone(),
-        model_id(m["model"].as_str()),
-        tokens,
-        SessionTiming {
-            at,
-            start,
-            complete,
-        },
-    );
-    r.attempts[0].response_id = Some(mid);
-    if complete {
-        // A message with a stop reason ended, which the file says of no other.
-        r.attempts[0].outcome = "success".into();
-    }
+    a.response_id = Some(mid);
     Some(r)
 }
 /// A code such as `rate_limit`: a word or a few in small letters, and
@@ -910,6 +990,10 @@ fn claude_error(v: &Value, c: &Cursor, parent: Option<String>, at: i64) -> Optio
 #[cfg(test)]
 #[path = "claude_failure_tests.rs"]
 mod claude_failure_tests;
+
+#[cfg(test)]
+#[path = "claude_timing_tests.rs"]
+mod claude_timing_tests;
 
 #[cfg(test)]
 mod test_support {

@@ -19,6 +19,8 @@ import {
   interruptionLabel,
   logTiming,
   estimatedTimeNote,
+  estimatedFirstToken,
+  estimatedFirstTokenNote,
   measuredFirstToken,
   generationSpeed,
   generationSpeedBasis,
@@ -350,9 +352,11 @@ function AttemptDetails({
   metadata?: [string, React.ReactNode][];
 }) {
   const timing = logTiming(a, source);
-  const rated = ["proxy", "antigravity"].includes(source);
+  // A Claude Code session file times each message from its request.
+  const rated = ["proxy", "antigravity", "claude"].includes(source);
   const tps = rated ? timing.speed : null;
   const first = measuredFirstToken(a, source);
+  const inferredFirst = estimatedFirstToken(a, source);
   const elapsed = timing.duration;
   const generatedSpeed = generationSpeed(a);
   const relation = modelRelation(a);
@@ -806,6 +810,10 @@ function AttemptDetails({
             "首字",
             first != null ? (
               seconds(first, 3)
+            ) : inferredFirst != null ? (
+              <span tabIndex={0} title={estimatedFirstTokenNote}>
+                ≈{seconds(inferredFirst, 3)}
+              </span>
             ) : (
               <span
                 tabIndex={0}

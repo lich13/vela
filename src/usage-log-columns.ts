@@ -107,6 +107,19 @@ export function measuredFirstToken(a: Attempt, source: string): number | null {
     ? a.firstTokenMs
     : null;
 }
+export const estimatedFirstTokenNote =
+  "按会话文件中请求发出与首个内容块的时间估算";
+// A first token nothing measured: inferred from a session file and shown
+// only where there is no measurement.
+export function estimatedFirstToken(a: Attempt, source: string): number | null {
+  const estimate = a.estimatedFirstTokenMs;
+  return measuredFirstToken(a, source) == null &&
+    estimate != null &&
+    Number.isFinite(estimate) &&
+    estimate > 0
+    ? estimate
+    : null;
+}
 // The output a speed can be taken from: reported text tokens.
 function speedOutput(a: Attempt): number | null {
   const output = a.tokens.output;
