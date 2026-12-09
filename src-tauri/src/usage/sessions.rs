@@ -912,6 +912,10 @@ fn claude_error(v: &Value, c: &Cursor, parent: Option<String>, at: i64) -> Optio
 mod claude_failure_tests;
 
 #[cfg(test)]
+#[path = "claude_timing_tests.rs"]
+mod claude_timing_tests;
+
+#[cfg(test)]
 mod test_support {
     use super::*;
     use crate::usage::store::Store;
