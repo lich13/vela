@@ -269,3 +269,46 @@ async fn stop_skips_profiles_whose_route_is_already_gone() {
     assert_eq!(saved["resume"]["desired"], false);
     assert_eq!(saved["dsh"]["active"], false);
 }
+
+#[tokio::test]
+async fn references_left_by_an_interrupted_stop_are_taken_over_only_when_unchanged() {
+    let (home, parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    let shared = [".env", ".credentials.yaml"].map(|file| home.path().join(file));
+    let read = |index: usize| fs::read_to_string(&shared[index]).unwrap();
+    let written = [read(0), read(1)];
+    assert!(written.iter().all(|raw| raw.contains(KEY)));
+    gateway.stop_dsh(false).await.unwrap();
+    let clean = [read(0), read(1)];
+    assert!(clean.iter().all(|raw| !raw.contains(KEY)));
+    // The stop restored every patch and was ended before it cleared the references.
+    for index in 0..2 {
+        fs::write(&shared[index], &written[index]).unwrap();
+    }
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    assert!(active(&gateway).is_empty());
+    gateway
+        .start(&gateway.view().revision, home.path())
+        .await
+        .unwrap();
+    assert_eq!(active(&gateway), ["desktop", "headless", "web"]);
+    gateway.stop_dsh(false).await.unwrap();
+    assert!(!read(0).contains(KEY) && !read(1).contains(KEY));
+
+    // A reference that no longer holds what was written is not taken over.
+    let token = gateway.0.inner.lock().store.local_token.clone();
+    for index in 0..2 {
+        let external = written[index].replace(&token, "fixture-external-key");
+        assert_ne!(external, written[index]);
+        fs::write(&shared[index], &external).unwrap();
+        let error = gateway
+            .start(&gateway.view().revision, home.path())
+            .await
+            .err()
+            .unwrap();
+        assert!(error.message.contains("同名凭据"), "{}", error.message);
+        assert_eq!(read(index), external);
+        assert!(active(&gateway).is_empty());
+        fs::write(&shared[index], &clean[index]).unwrap();
+    }
+}

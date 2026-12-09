@@ -636,11 +636,24 @@ fn prepare_shared(
     }
     let (credential_file, doc) = credential_file(input.credentials.before.as_deref())?;
     let refs = mapping(&doc.as_mapping().unwrap(), "refs")?;
-    if shared.is_none_or(|s| !s.active)
-        && (refs.contains_key(KEY)
-            || env_value(input.environment.before.as_deref().unwrap_or(""))?.is_some())
-    {
-        return Err(error("DSH 已有同名凭据引用，已保留，请先人工确认"));
+    let line = env_value(input.environment.before.as_deref().unwrap_or(""))?;
+    let leftover_key =
+        shared.is_none_or(|s| !s.active) && (refs.contains_key(KEY) || line.is_some());
+    if leftover_key {
+        // A stop that was cut off after it restored the last patch leaves the
+        // references behind. They are taken over only while each of them
+        // still holds what the last snapshot wrote.
+        let written = match shared {
+            Some(old) => {
+                (line.is_none() || line == env_value(&old.environment.after)?)
+                    && (!refs.contains_key(KEY)
+                        || equal(refs.get(KEY), reference(Some(&old.credentials.after))?))
+            }
+            None => false,
+        };
+        if !written {
+            return Err(error("DSH 已有同名凭据引用，已保留，请先人工确认"));
+        }
     }
     refs.set(KEY, token);
     input.patch.after = patch_file.to_string();
@@ -688,6 +701,9 @@ fn prepare_shared(
                 next.before.clone_from(&original.before);
             }
         }
+    }
+    // References taken over keep the state from before the first attach.
+    if let Some(old) = shared.filter(|s| s.active || leftover_key) {
         result
             .environment
             .before
@@ -782,6 +798,11 @@ fn check_route(current: Option<YamlNode>, applied: Option<YamlNode>) -> Result<(
     }
     Ok(())
 }
+fn reference(raw: Option<&str>) -> Result<Option<YamlNode>> {
+    Ok(credentials(raw)?
+        .get_mapping("refs")
+        .and_then(|r| r.get(KEY)))
+}
 fn check_owned(snapshot: &Snapshot, input: &Input) -> Result<()> {
     editor::protected_patch(snapshot, input.patch.before.as_deref().unwrap_or("[]"))?;
     check_shared(snapshot, input)
@@ -793,11 +814,6 @@ fn check_shared(snapshot: &Snapshot, input: &Input) -> Result<()> {
     {
         return Err(conflict_field("网关环境凭据"));
     }
-    let reference = |raw: Option<&str>| -> Result<Option<YamlNode>> {
-        Ok(credentials(raw)?
-            .get_mapping("refs")
-            .and_then(|r| r.get(KEY)))
-    };
     if !equal(
         reference(input.credentials.before.as_deref())?,
         reference(Some(&snapshot.credentials.after))?,
@@ -905,9 +921,7 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
     restore_field(
         &refs,
         KEY,
-        credentials(snapshot.credentials.before.as_deref())?
-            .get_mapping("refs")
-            .and_then(|r| r.get(KEY)),
+        reference(snapshot.credentials.before.as_deref())?,
     );
     input.credentials.after = credential_file.to_string();
     overlays::restore(snapshot, input)?;
