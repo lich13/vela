@@ -1,6 +1,7 @@
 import type {
   AntigravityUsageStats,
   Attempt,
+  ClaudeUsageQuota,
   CurveProvider,
   Dashboard,
   CostCalculatorInput,
@@ -835,32 +836,127 @@ export function usagePreview(
       (a, b) => (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt),
     );
   const selected = everyKey.filter((row) => underKey(row, f.entryKey));
-  if (name === "get_claude_usage_quota")
+  if (name === "get_claude_usage_quota") {
+    const now = Date.now();
+    const day = 86_400_000;
+    const accounts = [
+      { key: "claude-account-1", name: "f***@example.invalid", current: true },
+      { key: "claude-account-2", name: "b***@example.invalid", current: false },
+    ];
+    // Not the one signed in: its periods are the ones saved while it was,
+    // less those that have ended since.
+    if (args.account === accounts[1].key)
+      return {
+        account: accounts[1].name,
+        plan: "Pro",
+        error: null,
+        accountKey: accounts[1].key,
+        accounts,
+        stale: true,
+        updatedAt: now - 26 * 3_600_000,
+        windows: [
+          {
+            id: "seven_day",
+            label: "当前 7d",
+            usedPercent: 100,
+            startsAt: now - 6 * day,
+            resetsAt: now + day,
+            lockedReason: "seven_day_limit_reached",
+            usage: {
+              requests: 312,
+              tokens: 18_400_000,
+              reasoningTokens: 0,
+              reasoningReported: false,
+              costUsd: "0",
+              unpricedRequests: 312,
+            },
+          },
+        ],
+        extra: null,
+        breakdown: [],
+        subscription: null,
+      } satisfies ClaudeUsageQuota;
+    // The subscription began 41 days ago: one month is over, the second is
+    // under way.
+    const month = (k: number) => {
+      const at = new Date(now - 41 * day);
+      at.setMonth(at.getMonth() + k);
+      return at.getTime();
+    };
     return {
-      account: "f***@example.invalid",
+      account: accounts[0].name,
       plan: "Max",
       error: null,
+      accountKey: accounts[0].key,
+      accounts,
+      stale: false,
+      updatedAt: now,
       windows: [
         {
           id: "five_hour",
           label: "当前 5h",
-          usedPercent: 32.4,
-          resetsAt: Date.now() + 7200000,
+          usedPercent: 0,
+          startsAt: null,
+          resetsAt: null,
+          idle: true,
         },
         {
           id: "seven_day",
           label: "当前 7d",
           usedPercent: 61.7,
-          resetsAt: Date.now() + 172800000,
+          startsAt: now - 5 * day,
+          resetsAt: now + 2 * day,
+          severity: "warning",
+          usage: {
+            requests: 1_284,
+            tokens: 96_300_000,
+            reasoningTokens: 2_140_000,
+            reasoningReported: true,
+            costUsd: "184.2716",
+            unpricedRequests: 0,
+          },
         },
         {
           id: "seven_day_sonnet",
           label: "Sonnet · 当前 7d",
           usedPercent: 12,
-          resetsAt: Date.now() + 172800000,
+          startsAt: now - 5 * day,
+          resetsAt: now + 2 * day,
+          usage: {
+            requests: 207,
+            tokens: 8_950_000,
+            reasoningTokens: 0,
+            reasoningReported: false,
+            costUsd: "9.3051",
+            unpricedRequests: 4,
+          },
         },
       ],
-    };
+      extra: {
+        used: "12.34",
+        limit: "50.00",
+        currency: "USD",
+        usedPercent: 24.7,
+      },
+      breakdown: [
+        {
+          key: "claude_code",
+          name: "Claude Code",
+          percent: 86,
+          percentOfLimit: 53.1,
+        },
+        { key: "claude_ai", name: "Claude", percent: 14, percentOfLimit: 8.6 },
+        { key: "cowork", name: "Cowork", percent: 0, percentOfLimit: 0 },
+      ],
+      subscription: {
+        createdAt: month(0),
+        cycles: [
+          { start: month(1), end: month(2), current: true },
+          { start: month(0), end: month(1), current: false },
+        ],
+      },
+    } satisfies ClaudeUsageQuota;
+  }
   if (name === "refresh_antigravity_usage_quota")
     return { changed: false, error: null };
   if (
