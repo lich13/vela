@@ -1017,6 +1017,12 @@ button.exchange-button[aria-pressed="true"] {
   color: var(--muted);
 }
 
+/* An email or an organization name can be long, so every part of a Claude
+   account's line gives way, not only those after the first. */
+.account-copy > .claude-account-meta span:first-child {
+  flex-shrink: 1;
+}
+
 .ag-account-form {
   display: flex;
   flex-direction: column;
