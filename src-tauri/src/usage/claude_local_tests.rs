@@ -99,6 +99,37 @@ fn listed(view: &View) -> Vec<(&str, &str, bool)> {
 }
 
 #[test]
+fn what_is_kept_beside_the_records_is_written_only_where_it_differs() {
+    let (_dir, service) = service();
+    let save = |value: &str| {
+        service
+            .query(|db| db.save_metadata_value("claude_quota:fixture", value))
+            .unwrap()
+    };
+    let version = || service.read(|db| query::version(&db.connection)).unwrap();
+    let before = version();
+    assert_eq!(metadata(&service, "claude_quota:fixture"), None);
+    assert!(save("one"));
+    assert!(!save("one"));
+    assert!(save("two"));
+    assert_eq!(
+        metadata(&service, "claude_quota:fixture").as_deref(),
+        Some("two")
+    );
+    // Keeping a read is no change to the records: what a page read of them
+    // stays good, and so does what the sessions were counted to have used.
+    let week = (NOW - 3 * DAY, NOW + 4 * DAY);
+    let live = read(
+        "a",
+        NOW,
+        vec![window("seven_day", "10", Some(week.0), Some(week.1))],
+    );
+    told(&service, live, None, &[], NOW);
+    assert!(metadata(&service, "claude_quota:a").is_some());
+    assert_eq!(version(), before);
+}
+
+#[test]
 fn what_was_read_is_kept_exact_and_answers_where_claude_cannot_be_read() {
     let (_dir, service) = service();
     let burst = (NOW - HOUR, NOW + 4 * HOUR);

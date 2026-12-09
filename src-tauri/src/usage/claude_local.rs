@@ -49,6 +49,12 @@ impl Timeline for Unrecorded {
         true
     }
 }
+// The two functions below are all that reads the vault. Until it tells of
+// its accounts they answer with nothing; then the first hands on what
+// `claude_auth::usage_accounts` lists, field for field, and the second what
+// `claude_auth::usage_timeline` recorded, with `Timeline` implemented for
+// that by its own two methods of the same names.
+
 /// The accounts saved in the vault under `data_dir`, in its order. Nothing
 /// is saved there yet.
 fn vault_accounts(_data_dir: &Path) -> Result<Vec<VaultAccount>> {
