@@ -43,6 +43,7 @@ import { localSecond } from "./usage-format";
 import {
   claudeCycles,
   currentCycle,
+  cycleBrief,
   cycleDays,
   cycleExact,
   cycleSpan,
@@ -1031,7 +1032,15 @@ export default function Usage({
           />
         </div>
       )}
-      <div className={keyed ? "usage-filters with-key" : "usage-filters"}>
+      <div
+        className={[
+          "usage-filters",
+          keyed && "with-key",
+          picked && !picked.live && "cycle-wide",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      >
         <select
           aria-label="用量客户端"
           value={client}
@@ -1120,7 +1129,7 @@ export default function Usage({
           <CalendarDays size={14} />
           <span>
             {picked
-              ? picked.label
+              ? cycleBrief(picked)
               : ranges.find(([id]) => id === activeRange)?.[1]}
           </span>
           <ChevronDown size={13} />

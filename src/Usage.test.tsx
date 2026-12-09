@@ -24,7 +24,12 @@ import type { ViewState } from "./types";
 
 import { mock } from "./test-bridge";
 import { usageAttempt, usageRecord } from "./test-fixtures";
-import { cycleDays, cycleExact, cycleSpan } from "./usage-cycles";
+import {
+  cycleBrief,
+  cycleDays,
+  cycleExact,
+  cycleSpan,
+} from "./usage-cycles";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -2123,7 +2128,18 @@ describe("Claude cycles as time ranges", () => {
     await waitFor(() => expect(statsFilter().start).toBe(months[2].start));
     expect(statsFilter().end).toBe(months[2].end - 1);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(button).toHaveTextContent(`订阅周期 ${spans[1]}`);
+    // The button names it by its days, the years left to its title.
+    expect(button).toHaveTextContent(
+      cycleBrief({
+        ...cycle("claude:cycle:past", months[2].start, months[2].end),
+        live: false,
+      }),
+    );
+    expect(button).toHaveAttribute(
+      "title",
+      expect.stringContaining(String(new Date(months[2].start).getFullYear())),
+    );
+    expect(button.parentElement).toHaveClass("cycle-wide");
 
     // Opened again, the list is open on the month in force.
     dialog = await openMenu();

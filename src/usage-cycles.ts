@@ -38,6 +38,10 @@ const day = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit",
   day: "2-digit",
 });
+const monthDay = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+});
 const minute = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit",
   day: "2-digit",
@@ -149,5 +153,11 @@ export const cycleDays = (cycle: ClaudeCycle) => between(day, cycle);
 /** The bounds the menu writes beside a cycle's name. */
 export const cycleSpan = (cycle: ClaudeCycle) =>
   cycle.id === weekCycle ? between(minute, cycle) : cycleDays(cycle);
+/**
+ * What the time button says of a cycle. A month gone by goes by its days
+ * alone: the button is a column wide, and the years are in its title.
+ */
+export const cycleBrief = (cycle: ClaudeCycle) =>
+  cycle.live ? cycle.label : `订阅周期 ${between(monthDay, cycle)}`;
 /** The bounds to the second. */
 export const cycleExact = (cycle: ClaudeCycle) => between(second, cycle);

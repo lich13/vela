@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   claudeCycles,
+  cycleBrief,
   cycleDays,
   cycleExact,
   cycleSpan,
@@ -102,6 +103,13 @@ describe("claudeCycles", () => {
       },
     ]);
     expect(cycles.missing).toEqual({ week: null, current: null, past: null });
+    // The time button names a month gone by without its years.
+    expect(cycles.past.map(cycleBrief)).toEqual([
+      "订阅周期 11/05 — 12/05",
+      "订阅周期 10/05 — 11/05",
+    ]);
+    expect(cycleBrief(cycles.week!)).toBe("当前 7d 周期");
+    expect(cycleBrief(cycles.current!)).toBe("当前订阅周期");
   });
 
   it("orders the months before this one itself and drops what has no length", () => {

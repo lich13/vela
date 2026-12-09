@@ -113,6 +113,16 @@
   border-color: var(--line-strong);
   background: var(--elevated);
 }
+/* A month gone by is named by its bounds, more than a column's share holds:
+   its column takes what they need and the others share the rest. */
+@container (min-width: 661px) {
+  .usage-filters.cycle-wide {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(max-content, 1fr);
+  }
+  .usage-filters.with-key.cycle-wide {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(max-content, 1fr);
+  }
+}
 /* A cycle's name with its bounds is longer than the button at times. */
 .usage-time-button > span {
   min-width: 0;
