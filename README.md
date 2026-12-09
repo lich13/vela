@@ -52,7 +52,7 @@
   - **Codex / Grok Build**（`config.toml`）与 **DSH**（YAML patch）在语法高亮、即时校验与外部修改冲突保护之外，同样提供可视化设置：常用项分组成表单，其余键以结构树呈现，`true` / `false` 与 `0` / `1` 一律显示为开关，保存时只改动所编辑的键。
 
 ### 5. 供应商直连测试与模型指纹归因
-- **直连流式测试与离线指纹归因**：支持按供应商独立发起流式对话测试、[ModelTrace](https://github.com/Hanmo123/ModelTrace) 与 [LM Detector](https://github.com/Ikaleio/lm-detector)（`lmfpd`）模型指纹挑战及可选分词器探测。所有参考库比对与闭集统计归因评分均在本地离线完成，不经过上游项目的在线代理服务。
+- **直连流式测试与离线指纹归因**：支持按供应商独立发起流式对话测试、[ModelTrace](https://github.com/Hanmo123/ModelTrace) 与 [LM Detector](https://github.com/Ikaleio/dubias)（`lmfpd`）模型指纹挑战及可选分词器探测。所有参考库比对与闭集统计归因评分均在本地离线完成，不经过上游项目的在线代理服务。
 - **自适应定时巡检**：支持按固定周期巡检，或根据近一小时的实际业务请求量动态调整巡检间隔（5–30 分钟，零调用时自动暂停）。当统计归因结果触发本地预设的降级判定规则（支持严格/宽松模式）时，自动标记该节点并移出可用路由队列。
 
 ### 6. 原子级配置事务与紧凑型本地存储
@@ -181,7 +181,7 @@ cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 ### 第三方开源致谢
 - **模型指纹检测算法与公开参考库**：
   - **[ModelTrace](https://github.com/Hanmo123/ModelTrace)**（衍生自 [xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace)，MIT License，Copyright (c) 2026 xqy2006）：提供长整数序列挑战设计、Hellinger 统计归因算法参考及 `unified_bank.json` 公开指纹参考库。
-  - **[LM Detector](https://github.com/Ikaleio/lm-detector)**（`lmfpd`，MIT License，Copyright (c) 2026 xqy2006）：提供离线指纹挑战与评分 Rust SDK（`lmfpd`）、分词器后验探测算法参考及公开模型参考数据包。
+  - **[LM Detector](https://github.com/Ikaleio/dubias)**（`lmfpd`，MIT License，Copyright (c) 2026 xqy2006）：提供离线指纹挑战与评分 Rust SDK（`lmfpd`）、分词器后验探测算法参考及公开模型参考数据包。
 - 完整的第三方开源组件清单、算法移植说明及许可证原文详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) 与 [licenses/](./licenses/) 目录。
 
 ### 模型指纹与「降智」检测免责声明

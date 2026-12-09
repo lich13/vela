@@ -947,7 +947,7 @@ mod tests {
     #[test]
     fn bundled_bank_lists_new_models_and_evicts_previous_algorithm_cache() {
         let resource = load(BUNDLE, false).unwrap();
-        assert_eq!(resource.detector.models().len(), 80);
+        assert_eq!(resource.detector.models().len(), 83);
         for id in [
             "gemini-4-neon",
             "hy4",
@@ -957,6 +957,9 @@ mod tests {
             "qwen4-max",
             "step-5",
             "ergo-1.0",
+            "minimax-m4",
+            "qwen4-35b-a3b",
+            "muse-ember-1.1",
         ] {
             assert!(
                 downgrade::lm_contains(&resource.detector, id),
@@ -972,21 +975,27 @@ mod tests {
             .collect();
         assert_eq!(merged, vec![("gpt-6-astra", "gpt-6-astra/6.1-sol")]);
 
-        for changed in [
-            "sdk/rust/src/analysis.rs",
-            "sdk/rust/src/features.rs",
-            "shared/tokenizer-usage.ts",
+        // A cache written by the previous release carries its challenge hashes.
+        for (changed, previous) in [
+            (
+                "sdk/rust/src/challenge.rs",
+                "e6430c11899532acf55c2fd7a95f2d0d3befe51d",
+            ),
+            (
+                "sdk/rust/src/templates.json",
+                "d33e19614172f4c683908ebd7bc7a721b6e6a48d",
+            ),
         ] {
             let (dir, service) = fixture();
             let mut old = unpack(BUNDLE).unwrap();
-            old.revision = "33fb43f26670be0ed7817ab13e5c4c4731ccb76a".into();
-            old.algorithm[changed] = "02d6c14f9529a747c2e8d40a724873168a75a2f5".into();
+            old.revision = "59ce13d1d206f29d980a9c2f8e494d7dee36402a".into();
+            old.algorithm[changed] = previous.into();
             std::fs::write(dir.path().join(CACHE), pack(&old)).unwrap();
             let status = initial_status(dir.path());
             assert_eq!(status["source"], "builtin");
             assert_eq!(
                 status["version"]["revision"],
-                "59ce13d1d206f29d980a9c2f8e494d7dee36402a"
+                "c111a9137e411293d4e1e34f75f2a73fb5c61896"
             );
             assert!(!dir.path().join(CACHE).exists());
             std::fs::write(dir.path().join(CACHE), pack(&old)).unwrap();
@@ -1086,7 +1095,7 @@ mod tests {
         assert_eq!(status["source"], "builtin");
         assert_eq!(
             status["version"]["revision"],
-            "59ce13d1d206f29d980a9c2f8e494d7dee36402a"
+            "c111a9137e411293d4e1e34f75f2a73fb5c61896"
         );
         assert!(!dir.path().join(CACHE).exists());
 
@@ -1134,7 +1143,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), original);
         assert_eq!(
             current.version()["revision"],
-            "59ce13d1d206f29d980a9c2f8e494d7dee36402a"
+            "c111a9137e411293d4e1e34f75f2a73fb5c61896"
         );
     }
     #[test]
@@ -1826,11 +1835,11 @@ mod tests {
         // Timezone-offset timestamps compare by UTC instant: 1ms before manifest is superseded,
         // exact same instant is not superseded.
         let tz_earlier = retime_bundle(
-            "2026-12-02T05:38:30.594+08:00",
+            "2026-12-09T00:48:54.049+08:00",
             "64d4227000000000000000000000000000000002",
         );
         let tz_equal = retime_bundle(
-            "2026-12-02T05:38:30.595+08:00",
+            "2026-12-09T00:48:54.050+08:00",
             "64d4227000000000000000000000000000000003",
         );
         let (dir_tz, svc_tz) = fixture();

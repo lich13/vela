@@ -25,7 +25,7 @@ const bank: FingerprintBankState = {
 };
 const lmBank: FingerprintBankState = {
   ...bank,
-  version: { revision: "59ce13d1d206f29d980a9c2f8e494d7dee36402a" },
+  version: { revision: "c111a9137e411293d4e1e34f75f2a73fb5c61896" },
   updatedAt: null,
   result: null,
 };

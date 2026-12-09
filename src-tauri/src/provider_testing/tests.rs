@@ -2482,7 +2482,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             assert!(!Arc::ptr_eq(&service.lm_resource().unwrap(), &resource));
             assert_eq!(
                 job.resource_version["revision"],
-                "59ce13d1d206f29d980a9c2f8e494d7dee36402a"
+                "c111a9137e411293d4e1e34f75f2a73fb5c61896"
             );
             service
                 .set_platform(
