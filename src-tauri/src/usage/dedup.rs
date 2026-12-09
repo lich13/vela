@@ -380,8 +380,9 @@ pub(super) fn supplement(c: &Connection, id: &str) -> Result<()> {
             if last.pricing_model.is_none() && priced.len() == 1 {
                 last.pricing_model = priced.first().map(|v| (*v).to_owned());
             }
-            // The gateway does not read an effort from the request; the
-            // session knows the one the client ran with.
+            // The gateway records the effort a request names. One that
+            // names none, or was recorded before the gateway read it, takes
+            // the effort its session ran with.
             let efforts: std::collections::BTreeSet<_> = donors
                 .iter()
                 .filter_map(|a| a.reasoning_effort.as_deref())

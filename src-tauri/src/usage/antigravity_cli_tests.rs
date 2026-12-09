@@ -1288,7 +1288,34 @@ fn a_request_the_gateway_recorded_is_counted_once() {
     assert_eq!(f.requests(), 4);
 }
 
-// 网关记录本身不带推理档位：合并后保留的网关记录取会话记录的档位，网关原始记录不变；
+// 网关记录从请求里读到了推理档位：合并后保留网关自己的档位，会话记录的档位不替换它，重复同步结果不变。
+#[test]
+fn a_gateway_row_that_read_its_effort_keeps_it() {
+    let mut f = Fixture::new();
+    f.write(
+        "session",
+        &planner(1, Some("gemini-3.1-pro-high"), [1000, 200, 80]),
+    );
+    save_step(&f.database("session"), 1, "response-first", 30, 0);
+    let mut first = gateway("gateway-first", "response-first", "fixture-upstream", at(1));
+    first.attempts[0].reasoning_effort = Some("low".into());
+    f.store.write_batch(&[first], None).unwrap();
+    for _ in 0..2 {
+        assert_eq!(f.sync().errors, 0);
+        let session = f.row("session", 1);
+        assert_eq!(
+            (session.duplicate_of.as_deref(), model(&session).2),
+            (Some("gateway-first"), Some("high"))
+        );
+        let kept = f.store.detail("gateway-first").unwrap();
+        assert_eq!(model(&kept).2, Some("low"));
+        let reported = kept.gateway_reported.as_ref().unwrap();
+        assert_eq!(reported.reasoning_effort.as_deref(), Some("low"));
+    }
+    assert_eq!(f.requests(), 1);
+}
+
+// 网关记录没有读到推理档位时：合并后保留的网关记录取会话记录的档位，网关原始记录不变；
 // 同一请求的会话记录档位不一致时不取，先前取到的也不保留。
 #[test]
 fn the_gateway_row_kept_takes_the_effort_of_its_session() {
