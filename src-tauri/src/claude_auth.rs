@@ -110,7 +110,8 @@ struct ActivationSpan {
     account: String,
     since_ms: i64,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+// Neither it nor the vault can be printed: they hold the logins.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredEntry {
     /// Vela's own name for the entry, which never changes.
@@ -126,7 +127,7 @@ struct StoredEntry {
     profile: Option<Value>,
     updated_at: u64,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Vault {
     schema: u32,
