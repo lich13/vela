@@ -600,12 +600,16 @@ struct Waits {
     storage: Duration,
     config: Duration,
     budget: Duration,
+    /// How often the locks are marked while the login store is waited for:
+    /// well inside the shortest time Claude Code leaves one unmarked.
+    beat: Duration,
 }
 const SWITCH_WAITS: Waits = Waits {
     refresh: Duration::from_secs(10),
     storage: Duration::from_secs(5),
     config: Duration::from_secs(8),
     budget: Duration::from_secs(30),
+    beat: Duration::from_secs(3),
 };
 /// The locks a switch holds, let go last taken first.
 #[derive(Default)]
@@ -629,14 +633,44 @@ enum Halt {
     /// The login is no longer the one the switch read: Claude Code renewed
     /// it or someone signed in. Nothing was written over it.
     Changed,
-    /// The write failed. What it may have left behind was put back, or the
-    /// error says that it could not be.
+    /// The write failed, and the login is the one it was before.
     Failed(AppError),
+    /// The write failed and the login is not the one it was: what the write
+    /// left could not be taken away again, or someone else's login is there
+    /// and stays. The error says so.
+    Left(AppError),
 }
 fn busy(message: &str) -> AppError {
     err(code::BUSY, message)
 }
 const LOCK_LOST: &str = "Claude Code 的登录锁已被其他进程接管，已取消切换，请重试";
+/// Does `work`, which may wait as long as the keychain takes to answer, and
+/// has `renew` mark the locks every `beat` meanwhile, as their holder does
+/// while it works: left unmarked that long they are taken for abandoned.
+/// Answers what `work` gave and whether the locks were this holder's to the
+/// end. Once one is someone else's nothing is marked again.
+fn kept_while<T>(
+    beat: Duration,
+    renew: &mut (dyn FnMut() -> bool + Send),
+    work: impl FnOnce() -> T,
+) -> (T, bool) {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    std::thread::scope(|scope| {
+        // Dropped when `work` is over, which is what ends the marking.
+        let (over, wait) = channel::<()>();
+        let marking = scope.spawn(move || {
+            while matches!(wait.recv_timeout(beat), Err(RecvTimeoutError::Timeout)) {
+                if !renew() {
+                    return false;
+                }
+            }
+            renew()
+        });
+        let done = work();
+        drop(over);
+        (done, marking.join().unwrap_or(false))
+    })
+}
 /// The credential document that signs the saved login `payload` in: its
 /// account keys, and every other key of `document` as it is.
 fn planned_document(document: Value, payload: &str) -> Result<String> {
@@ -674,9 +708,11 @@ struct Reached<'a> {
 }
 /// The point of a switch after which the login is the other account's:
 /// under the lock Claude Code writes its login under, the login is read once
-/// more and replaced only if it is still the one that was read. A write that
-/// fails is undone under the same lock. The lock is let go before anything
-/// is done about the global file, which has a lock of its own.
+/// more and replaced only if it is still the one that was read. The locks
+/// are marked while the login store is waited for, and nothing is written
+/// once one of them is someone else's. A write that fails is undone under
+/// the same lock. The lock is let go before anything is done about the
+/// global file, which has a lock of its own.
 fn commit(
     paths: &Paths,
     store: &dyn LoginStore,
@@ -707,41 +743,65 @@ fn commit(
         writing = Some(lock);
     }
     let mut renew = || locks.renew() && writing.as_mut().is_none_or(DirLock::renew);
+    let lost = || Halt::Before(busy(LOCK_LOST));
     if !renew() {
-        return Err(Halt::Before(busy(LOCK_LOST)));
+        return Err(lost());
     }
     let read = storage::revision(original.map(str::as_bytes));
-    let now = store.read(true).map_err(Halt::Before)?;
+    let (now, held) = kept_while(waits.beat, &mut renew, || store.read(true));
+    let now = now.map_err(Halt::Before)?;
     if storage::revision(now.as_deref().map(str::as_bytes)) != read {
         return Err(Halt::Changed);
     }
-    renew();
-    match store.write(planned, &read) {
+    if !held {
+        return Err(lost());
+    }
+    let (written, _) = kept_while(waits.beat, &mut renew, || store.write(planned, &read));
+    match written {
         Ok(()) => Ok(()),
-        // Changed between the two lines above.
+        // Changed between the read above and the write.
         Err(error) if error.code == code::CONFLICT => Err(Halt::Changed),
         Err(error) => {
-            renew();
-            if put_back(store, original) {
+            if put_back(store, (original, planned), waits.beat, &mut renew) {
                 return Err(Halt::Failed(error));
             }
             let message = format!("{}（回滚残留未恢复：Claude 登录凭据）", error.message);
-            Err(Halt::Failed(err(&error.code, &message)))
+            Err(Halt::Left(err(&error.code, &message)))
         }
     }
 }
-/// Puts the login back as it was before a write that failed. `false` where
-/// something else is still there.
-fn put_back(store: &dyn LoginStore, original: Option<&str>) -> bool {
-    match (store.read(true), original) {
-        (Ok(now), original) if now.as_deref() == original => true,
-        (Ok(now), Some(original)) => {
-            let found = storage::revision(now.as_deref().map(str::as_bytes));
-            store.write(original, &found).is_ok()
-        }
-        // Nothing was kept before, and nothing can be taken away again.
-        _ => false,
+/// Takes away what a write that failed left, and answers whether the login
+/// is the one it was before. The login is put back only under locks that are
+/// still this holder's, and only in place of what that write left: the login
+/// it was to put there, or something that reads as no credential document.
+/// Any other document is someone else's, a login Claude Code renewed or one
+/// somebody signed in with, and stays as it is.
+fn put_back(
+    store: &dyn LoginStore,
+    (original, planned): (Option<&str>, &str),
+    beat: Duration,
+    renew: &mut (dyn FnMut() -> bool + Send),
+) -> bool {
+    let (now, held) = kept_while(beat, renew, || store.read(true));
+    let Ok(now) = now else {
+        return false;
+    };
+    if now.as_deref() == original {
+        return true;
     }
+    // Nothing is written under a lock someone else took. Where no login was
+    // kept before there is none to put back, and nothing is taken away.
+    let (Some(original), Some(now), true) = (original, now, held) else {
+        return false;
+    };
+    let document = serde_json::from_str::<Value>(&now).is_ok_and(|now| now.is_object());
+    if document && !live::same_document(&now, planned) {
+        return false;
+    }
+    let found = storage::revision(Some(now.as_bytes()));
+    kept_while(beat, renew, || store.write(original, &found))
+        .0
+        .is_ok()
 }
 /// Puts the saved account `id` in place of Claude Code's login.
 fn switch_account_at(
@@ -777,8 +837,11 @@ fn switch_account_with(
         }
     }
     // Reading the login also saves it: what is switched away from is in the
-    // vault as it is now before anything is written.
-    let live = Live::read(paths, store, true)?;
+    // vault as it is now before anything is written. The keychain answers
+    // when its user lets the read through, and the locks are marked until
+    // then.
+    let read = || Live::read(paths, store, true);
+    let live = kept_while(waits.beat, &mut || locks.renew(), read).0?;
     let seen = state_with_live(paths, &live, BRIEF_WAIT)?.state;
     if seen.revision != expected_revision {
         return Err(changed_since());
@@ -823,10 +886,14 @@ fn switch_account_with(
         planned: &planned,
     };
     if let Err(halt) = commit(paths, store, reached) {
-        vault.pending_profile = None;
-        let _ = save_vault(paths, &vault);
+        // What a write left may be the login of the account the global file
+        // is owed: the next look at the login decides whether it still is.
+        if !matches!(halt, Halt::Left(_)) {
+            vault.pending_profile = None;
+            let _ = save_vault(paths, &vault);
+        }
         return Err(match halt {
-            Halt::Before(error) | Halt::Failed(error) => error,
+            Halt::Before(error) | Halt::Failed(error) | Halt::Left(error) => error,
             Halt::Changed => {
                 // The login that took its place is saved like any other.
                 let _ = Live::read(paths, store, true)

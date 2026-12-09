@@ -3,7 +3,7 @@ use std::{
     collections::VecDeque,
     fs,
     path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering::SeqCst},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     time::SystemTime,
 };
 
@@ -159,14 +159,19 @@ fn exchange(accounts: &[(&str, &Value, Option<Value>)]) -> Value {
 enum Fault {
     /// It fails and leaves the login as it was.
     Refused,
-    /// It leaves a login that is neither behind and fails, as a store does
-    /// that reads back something else than it wrote.
+    /// It leaves something that reads as no credential document and fails,
+    /// as a store does that was cut short.
     Garbled,
+    /// It writes the login and fails, as a store does that cannot look at
+    /// what it wrote.
+    Unverified,
+    /// Someone else's login is there when it fails.
+    Replaced(Value),
     /// Someone else writes this first: the write finds another login than
     /// the one it expects.
     Raced(Value),
 }
-const GARBLED: &str = r#"{"claudeAiOauth":{"accessToken":"fixture-garbled"}}"#;
+const GARBLED: &str = r#"{"claudeAiOauth":{"accessToken":"fixture-garb"#;
 /// A login store kept in memory, with the faults and the outside writers a
 /// test asks for.
 #[derive(Default)]
@@ -181,8 +186,14 @@ struct MemoryStore {
     reads: AtomicUsize,
     writes: AtomicUsize,
     pace: Option<Duration>,
+    /// What the next write does first, as long as it takes.
+    slow: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl MemoryStore {
+    /// Has the next write do `first` before anything else.
+    fn during_write(&self, first: impl FnOnce() + Send + 'static) {
+        *self.slow.lock() = Some(Box::new(first));
+    }
     fn set(&self, document: Option<&Value>) {
         *self.document.lock() = document.map(Value::to_string);
     }
@@ -223,11 +234,23 @@ impl LoginStore for MemoryStore {
     }
     fn write(&self, document: &str, expected: &str) -> Result<()> {
         self.writes.fetch_add(1, SeqCst);
+        let slow = self.slow.lock().take();
+        if let Some(first) = slow {
+            first();
+        }
         match self.faults.lock().pop_front() {
             Some(Fault::Refused) => return Err(err(code::IO, "fixture write refused")),
             Some(Fault::Garbled) => {
                 *self.document.lock() = Some(GARBLED.to_owned());
                 return Err(err(code::AUTH, "fixture write garbled"));
+            }
+            Some(Fault::Unverified) => {
+                *self.document.lock() = Some(document.to_owned());
+                return Err(err(code::AUTH, "fixture write unverified"));
+            }
+            Some(Fault::Replaced(other)) => {
+                *self.document.lock() = Some(other.to_string());
+                return Err(err(code::AUTH, "fixture write failed"));
             }
             Some(Fault::Raced(other)) => *self.document.lock() = Some(other.to_string()),
             None => {}
@@ -254,6 +277,7 @@ const QUICK: Waits = Waits {
     storage: Duration::from_millis(40),
     config: Duration::from_millis(40),
     budget: Duration::from_secs(30),
+    beat: Duration::from_millis(10),
 };
 /// One Claude Code under a temporary directory: its settings directory and
 /// global file are real files there, its locks real directories, and its
@@ -687,7 +711,9 @@ fn a_write_that_fails_leaves_the_login_and_whose_it_is_as_they_were() {
     assert_eq!(f.store.text().as_deref(), Some(GARBLED));
     let saved = f.vault();
     assert_eq!(saved.active_id.as_deref(), Some(b.as_str()));
-    assert_eq!(saved.pending_profile, None);
+    // Whose login is there is not known until it reads again: the account
+    // stays owed to the global file until then.
+    assert_eq!(saved.pending_profile.as_deref(), Some(a.as_str()));
     assert_eq!(f.global(), global);
 
     // Nobody was signed in and something is there now: it cannot be taken
@@ -718,9 +744,112 @@ fn a_write_that_does_not_read_back_is_a_failure_and_the_old_login_is_put_back() 
     assert_eq!(f.vault().pending_profile, None);
     assert!(f.locks_held().is_empty());
     assert_eq!(f.state(), before);
+    // The same where the login was written and only the look at it failed.
+    f.store.fail(Fault::Unverified);
+    let failed = f.switch(&a, &before.revision).unwrap_err();
+    assert_eq!(failed.message, "fixture write unverified");
+    assert_eq!(f.store.writes(), 4);
+    assert_eq!(f.store.text(), original);
+    assert_eq!(f.vault().pending_profile, None);
+    assert_eq!(f.state(), before);
     // Nothing stands in the way of trying again.
     let switched = f.switch(&a, &before.revision).unwrap();
     assert_eq!(current(&switched), [a.as_str()]);
+}
+
+#[test]
+fn a_write_that_fails_puts_nothing_back_over_a_login_that_is_not_its_own() {
+    let f = fixture();
+    let (a, b) = f.two_accounts();
+    let before = f.state();
+    // Claude Code renewed its login while the write went wrong: what is
+    // there is neither the login that was read nor the one being written.
+    f.store.fail(Fault::Replaced(login("b", 2)));
+    let failed = f.switch(&a, &before.revision).unwrap_err();
+    assert_eq!(
+        failed.message,
+        "fixture write failed（回滚残留未恢复：Claude 登录凭据）"
+    );
+    assert_eq!(f.store.writes(), 1);
+    assert_eq!(f.store.value(), login("b", 2));
+    assert!(f.locks_held().is_empty());
+    // It is saved like any other, and the global file is owed nothing.
+    let after = f.state();
+    assert_eq!(current(&after), [b.as_str()]);
+    assert_eq!(
+        f.saved(&b)["claudeAiOauth"]["accessToken"],
+        "fixture-access-b-2"
+    );
+    assert_eq!(f.vault().pending_profile, None);
+}
+
+#[test]
+fn a_write_that_fails_puts_nothing_back_under_a_lock_someone_else_took() {
+    let f = fixture();
+    let (a, _) = f.two_accounts();
+    let before = f.state();
+    let storage = locks::storage_lock(&f.paths.home);
+    // The write takes so long that another process takes the lock for
+    // abandoned and makes its own, and then it fails. The locks are marked
+    // only once the write is over, so that nothing here depends on when.
+    f.store.during_write({
+        let storage = storage.clone();
+        move || {
+            fs::remove_dir(&storage).unwrap();
+            fs::create_dir(&storage).unwrap();
+            locks::touch(&storage, SystemTime::now() - Duration::from_secs(1)).unwrap();
+        }
+    });
+    f.store.fail(Fault::Unverified);
+    let unmarked = Waits {
+        beat: Duration::from_secs(60),
+        ..QUICK
+    };
+    let failed =
+        switch_account_with(&f.paths, &f.store, &a, &before.revision, unmarked).unwrap_err();
+    assert_eq!(
+        failed.message,
+        "fixture write unverified（回滚残留未恢复：Claude 登录凭据）"
+    );
+    // The one write, and none that puts anything back.
+    assert_eq!(f.store.writes(), 1);
+    // The other holder's lock is its own to let go.
+    assert_eq!(f.locks_held(), std::slice::from_ref(&storage));
+    fs::remove_dir(&storage).unwrap();
+    // The login is the other account's after all, and the next look at it
+    // tells the global file.
+    let after = f.state();
+    assert_eq!(current(&after), [a.as_str()]);
+    assert!(!after.profile_pending);
+    assert_eq!(f.vault().pending_profile, None);
+}
+
+#[test]
+fn the_locks_are_marked_while_the_login_store_takes_its_time() {
+    let f = fixture();
+    let (a, _) = f.two_accounts();
+    let before = f.state();
+    let mut held = locks::refresh_locks(&f.paths.home).unwrap();
+    held.push(locks::storage_lock(&f.paths.home));
+    let marked = Arc::new(AtomicBool::new(false));
+    f.store.during_write({
+        let marked = marked.clone();
+        move || {
+            let mark = |lock: &PathBuf| fs::metadata(lock).unwrap().modified().unwrap();
+            let first: Vec<_> = held.iter().map(mark).collect();
+            // A beat or two; given up on after ten seconds.
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until && !marked.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+                let moved = |(lock, first): (&PathBuf, &SystemTime)| mark(lock) != *first;
+                marked.store(held.iter().zip(&first).all(moved), SeqCst);
+            }
+        }
+    });
+    let switched = f.switch(&a, &before.revision).unwrap();
+    assert!(marked.load(SeqCst), "the write went unmarked");
+    assert_eq!(current(&switched), [a.as_str()]);
+    assert!(f.locks_held().is_empty());
 }
 
 #[test]

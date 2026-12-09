@@ -289,7 +289,7 @@ pub(crate) fn signed_in(document: &Value) -> bool {
         .any(|key| oauth[*key].as_str().is_some_and(|token| !token.is_empty()))
 }
 /// Whether two stored documents say the same, however they are written.
-fn same_document(one: &str, other: &str) -> bool {
+pub(crate) fn same_document(one: &str, other: &str) -> bool {
     one == other
         || matches!(
             (serde_json::from_str::<Value>(one), serde_json::from_str::<Value>(other)),
