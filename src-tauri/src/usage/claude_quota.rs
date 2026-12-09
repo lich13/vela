@@ -1,8 +1,11 @@
-use crate::storage::{self, Result};
+use crate::{
+    claude_auth::live,
+    storage::{self, Result},
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -92,55 +95,15 @@ fn credentials(value: Value) -> Result<Credentials> {
 fn parse_credentials(raw: &[u8]) -> Result<Credentials> {
     credentials(serde_json::from_slice(raw).map_err(|_| fail("Claude 登录凭据无法解析"))?)
 }
-#[cfg(any(test, not(target_os = "macos")))]
-fn file_credentials(home: &Path) -> Result<Credentials> {
-    let raw = storage::read_user_optional(&home.join(".credentials.json"))?
-        .ok_or_else(|| fail(SIGNED_OUT))?;
-    parse_credentials(&raw)
-}
-#[cfg(target_os = "macos")]
-fn keychain_services(home: &Path) -> Vec<String> {
-    // CLAUDE_CONFIG_DIR also gives the default directory a hashed entry name.
-    let mut services = vec![format!(
-        "Claude Code-credentials-{}",
-        &storage::digest(home.to_string_lossy().as_bytes())[..8]
-    )];
-    if dirs::home_dir().is_some_and(|dir| home == dir.join(".claude")) {
-        services.insert(0, "Claude Code-credentials".into());
-    }
-    services
-}
-async fn read_credentials(home: &Path) -> Result<Credentials> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut error = None;
-        for service in keychain_services(home) {
-            let output = tokio::time::timeout(
-                Duration::from_secs(10),
-                tokio::process::Command::new("/usr/bin/security")
-                    .args(["find-generic-password", "-s", &service, "-w"])
-                    .stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .kill_on_drop(true)
-                    .output(),
-            )
-            .await
-            .map_err(|_| fail("Claude 登录读取超时，请重试"))?
-            .map_err(|_| fail("无法读取 Claude 登录凭据"))?;
-            if output.status.success() {
-                match parse_credentials(&output.stdout) {
-                    Ok(auth) => return Ok(auth),
-                    Err(e) => error = Some(e),
-                }
-            }
-        }
-        if let Some(raw) = storage::read_user_optional(&home.join(".credentials.json"))? {
-            return parse_credentials(&raw);
-        }
-        Err(error.unwrap_or_else(|| fail(SIGNED_OUT)))
-    }
-    #[cfg(not(target_os = "macos"))]
-    file_credentials(home)
+/// The login Claude Code keeps for the settings directory `home`, wherever
+/// it keeps one the quota can be asked with.
+async fn login(home: PathBuf) -> Result<Credentials> {
+    tokio::task::spawn_blocking(move || {
+        live::read_login(&home, Duration::from_secs(10), parse_credentials)?
+            .ok_or_else(|| fail(SIGNED_OUT))
+    })
+    .await
+    .map_err(|_| fail("无法读取 Claude 登录凭据"))?
 }
 
 /// An account's address as it is shown where nobody named the account: its
@@ -148,34 +111,6 @@ async fn read_credentials(home: &Path) -> Result<Credentials> {
 pub(crate) fn masked(email: &str) -> Option<String> {
     let (name, domain) = email.split_once('@')?;
     Some(format!("{}***@{domain}", name.chars().next()?))
-}
-/// Claude Code's global file for the settings directory `home`: beside the
-/// default directory, inside any other. A directory named `.claude` that has
-/// no such file while its parent does is the default directory of another
-/// user, as a server finds it when it manages the client that user runs.
-fn global_file(home: &Path, user_home: Option<&Path>) -> PathBuf {
-    let beside = |home: &Path| home.parent().map(|parent| parent.join(".claude.json"));
-    if user_home.is_some_and(|user| home == user.join(".claude")) {
-        return beside(home).unwrap_or_else(|| home.join(".claude.json"));
-    }
-    let inside = home.join(".claude.json");
-    if inside.exists() || home.file_name() != Some(std::ffi::OsStr::new(".claude")) {
-        return inside;
-    }
-    beside(home)
-        .filter(|beside| beside.is_file())
-        .unwrap_or(inside)
-}
-/// The account Claude Code recorded in its global file, null where it
-/// recorded none.
-fn oauth_account(home: &Path) -> Value {
-    let global = global_file(home, dirs::home_dir().as_deref());
-    storage::read_user_optional(&global)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .and_then(|mut value| value.get_mut("oauthAccount").map(Value::take))
-        .unwrap_or_default()
 }
 fn account_label(account: &Value) -> Option<String> {
     masked(account["emailAddress"].as_str()?)
@@ -302,9 +237,15 @@ impl Service {
             home.clone(),
             refresh,
             "https://api.anthropic.com/api/oauth/usage",
-            read_credentials(&home),
+            login(home),
         )
         .await
+    }
+    /// Drops what is held in memory, so that the next read asks again
+    /// however recent the last one was: the login it was read with is no
+    /// longer the one in use.
+    pub(crate) async fn forget(&self) {
+        *self.cache.lock().await = None;
     }
     async fn get_at(
         &self,
@@ -345,7 +286,7 @@ impl Service {
             .filter(|c| c.home == home && c.fingerprint == fingerprint)
             .map(|c| c.view.clone())
             .unwrap_or_default();
-        let account = oauth_account(&home);
+        let account = live::oauth_account(&live::global_file(&home, dirs::home_dir().as_deref()));
         view.account = account_label(&account);
         view.plan = plan_name(&auth, &account);
         view.error = None;
@@ -404,38 +345,12 @@ impl Service {
 mod tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn the_global_file_is_beside_a_default_directory_and_inside_any_other() {
-        let root = tempfile::tempdir().unwrap();
-        let user = root.path().join("user");
-        let other = root.path().join("other");
-        for dir in [
-            user.join(".claude"),
-            other.join(".claude"),
-            other.join("custom"),
-        ] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let file = |home: &Path| global_file(home, Some(&user));
-        assert_eq!(file(&user.join(".claude")), user.join(".claude.json"));
-        assert_eq!(
-            file(&other.join("custom")),
-            other.join("custom/.claude.json")
-        );
-        // Another user's directory with nothing to tell where its file is.
-        assert_eq!(
-            file(&other.join(".claude")),
-            other.join(".claude/.claude.json")
-        );
-        // That user runs Claude Code without naming the directory.
-        std::fs::write(other.join(".claude.json"), "{}").unwrap();
-        assert_eq!(file(&other.join(".claude")), other.join(".claude.json"));
-        // And with it named, which moves the file inside.
-        std::fs::write(other.join(".claude/.claude.json"), "{}").unwrap();
-        assert_eq!(
-            file(&other.join(".claude")),
-            other.join(".claude/.claude.json")
-        );
+    use std::path::Path;
+    /// The login as it is read where Claude Code keeps none in a keychain.
+    fn file_credentials(home: &Path) -> Result<Credentials> {
+        live::file_login(home)?
+            .ok_or_else(|| fail(SIGNED_OUT))
+            .and_then(|raw| parse_credentials(&raw))
     }
     #[test]
     fn parses_reported_windows_and_keeps_unknown_reset_empty() {
@@ -649,23 +564,6 @@ mod tests {
         )
         .is_ok());
     }
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn keychain_name_matches_default_and_custom_directories() {
-        let default = dirs::home_dir().unwrap().join(".claude");
-        let custom = Path::new("/fixture/claude");
-        let hashed = |home: &Path| {
-            format!(
-                "Claude Code-credentials-{}",
-                &storage::digest(home.to_string_lossy().as_bytes())[..8]
-            )
-        };
-        assert_eq!(
-            keychain_services(&default),
-            vec!["Claude Code-credentials".to_owned(), hashed(&default)]
-        );
-        assert_eq!(keychain_services(custom), vec![hashed(custom)]);
-    }
     #[tokio::test]
     async fn cache_refresh_account_switch_and_http_failures() {
         use std::sync::{
@@ -823,6 +721,72 @@ mod tests {
             .await;
         assert!(absent.error.unwrap().contains("登录"));
         assert!(absent.windows.is_empty());
+        task.abort();
+    }
+    #[tokio::test]
+    async fn a_forgotten_quota_is_read_again_without_a_refresh() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tokens = asked.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = vec![0; 8192];
+                let count = stream.read(&mut bytes).await.unwrap();
+                let headers = String::from_utf8_lossy(&bytes[..count]).into_owned();
+                let token = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("authorization: Bearer "))
+                    .unwrap_or_default();
+                tokens.lock().unwrap().push(token.to_owned());
+                let body = json!({"seven_day":{"utilization":40.0,"resets_at":null}}).to_string();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let sign_in = |token: &str, email: &str| {
+            std::fs::write(
+                home.join(".credentials.json"),
+                json!({"claudeAiOauth":{"accessToken":token,"scopes":["user:profile"]}})
+                    .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                home.join(".claude.json"),
+                json!({"oauthAccount":{"emailAddress":email}}).to_string(),
+            )
+            .unwrap();
+        };
+        let service = Service::default();
+        sign_in("fixture-one", "first@example.invalid");
+        let first = service
+            .get_at(home.clone(), false, &endpoint, async {
+                file_credentials(&home)
+            })
+            .await;
+        assert_eq!(first.account.as_deref(), Some("f***@example.invalid"));
+        // Another account signs in: what is held still answers for the first.
+        sign_in("fixture-two", "second@example.invalid");
+        let held = service
+            .get_at(home.clone(), false, &endpoint, async {
+                panic!("held quota must not read credentials")
+            })
+            .await;
+        assert_eq!(held.account, first.account);
+        assert_eq!(*asked.lock().unwrap(), ["fixture-one"]);
+        service.forget().await;
+        assert!(service.cache.lock().await.is_none());
+        let next = service
+            .get_at(home.clone(), false, &endpoint, async {
+                file_credentials(&home)
+            })
+            .await;
+        assert_eq!(next.account.as_deref(), Some("s***@example.invalid"));
+        assert!(next.error.is_none());
+        assert_eq!(*asked.lock().unwrap(), ["fixture-one", "fixture-two"]);
         task.abort();
     }
 }
