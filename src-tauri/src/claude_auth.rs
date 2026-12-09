@@ -58,7 +58,7 @@ pub struct ClaudeAccountItem {
     /// Vela's own name for the saved account.
     pub id: String,
     pub name: String,
-    /// The account's address, masked.
+    /// The account's address, whole, as the other clients' accounts show it.
     pub email: Option<String>,
     pub organization: Option<String>,
     pub plan: Option<String>,
@@ -179,20 +179,11 @@ impl StoredEntry {
     fn item(&self, current: bool) -> ClaudeAccountItem {
         let oauth = self.oauth();
         let profile = self.profile.as_ref().unwrap_or(&Value::Null);
-        let masked = self.email.as_deref().and_then(masked);
-        // An account of one's own is in an organization named after the
-        // address.
-        let organization = text(&profile["organizationName"]).map(|name| {
-            match (self.email.as_deref(), masked.as_deref()) {
-                (Some(email), Some(masked)) => name.replace(email, masked),
-                _ => name.to_owned(),
-            }
-        });
         ClaudeAccountItem {
             id: self.id.clone(),
             name: self.name.clone(),
-            email: masked,
-            organization,
+            email: self.email.clone(),
+            organization: text(&profile["organizationName"]).map(str::to_owned),
             plan: live::plan_name(
                 text(&oauth["subscriptionType"]),
                 text(&oauth["rateLimitTier"]),
@@ -232,6 +223,23 @@ impl Vault {
         });
         id
     }
+    /// Names by its whole address every account still called by the masked
+    /// one, which is what earlier versions named an account nobody named.
+    /// Answers whether any was renamed.
+    fn unmask_default_names(&mut self) -> bool {
+        let mut renamed = false;
+        for entry in &mut self.entries {
+            let Some(email) = entry.email.as_deref() else {
+                continue;
+            };
+            if masked(email).as_deref() == Some(entry.name.as_str()) {
+                let name = default_name(Some(email));
+                renamed |= name != entry.name;
+                entry.name = name;
+            }
+        }
+        renamed
+    }
     fn remember_observed(&mut self, digest: String) {
         self.observed_revisions.retain(|seen| *seen != digest);
         if self.observed_revisions.len() >= 64 {
@@ -250,17 +258,16 @@ fn millis(value: &Value) -> Option<i64> {
         .as_i64()
         .or_else(|| value.as_f64().map(|at| at as i64))
 }
-/// An account's address as it is shown: its first letter and its domain.
+/// An account's address as earlier versions showed it: its first letter and
+/// its domain.
 fn masked(email: &str) -> Option<String> {
     crate::usage::claude_quota::masked(email)
 }
-/// What an account is called until somebody names it: its address as it is
-/// shown, so that what is listed and what is exported tell no more than a
-/// window is told.
+/// What an account is called until somebody names it: its address, as the
+/// accounts of Codex and Antigravity are.
 fn default_name(email: Option<&str>) -> String {
     email
-        .and_then(masked)
-        .and_then(|name| clean_label(&name).ok())
+        .and_then(|email| clean_label(email).ok())
         .unwrap_or_else(|| UNNAMED.to_owned())
 }
 fn clean_label(raw: &str) -> Result<String> {
@@ -427,7 +434,8 @@ fn state_with_live(paths: &Paths, live: &Live, config_wait: Duration) -> Result<
     let mut vault = load_vault(&paths.vault_file())?;
     let held = live.held();
     let mut recorded = live.recorded.clone();
-    let (mut dirty, mut added) = (false, false);
+    let mut added = false;
+    let mut dirty = vault.unmask_default_names();
     // Whose login it is. One saved byte for byte is the account's it was
     // saved for. One that does not name its account is told from the global
     // file, but not while a switch owes that file its account: until the

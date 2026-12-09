@@ -97,7 +97,7 @@ fn profile(name: &str) -> Value {
 }
 /// The fixture account's address as a window is told it.
 fn shown(name: &str) -> String {
-    format!("{name}***@example.invalid")
+    format!("{name}@example.invalid")
 }
 fn key(name: &str) -> String {
     live::account_key(
@@ -1533,7 +1533,7 @@ fn a_file_that_is_no_export_or_holds_an_account_nobody_can_tell_is_refused_whole
 }
 
 #[test]
-fn no_whole_address_token_or_identifier_reaches_a_window_or_the_usage_page() {
+fn no_token_or_identifier_reaches_a_window_or_the_usage_page() {
     let f = fixture();
     // One saved from Claude Code, one imported, one nobody has an address
     // for, and one somebody named.
@@ -1556,9 +1556,6 @@ fn no_whole_address_token_or_identifier_reaches_a_window_or_the_usage_page() {
     let usage = usage_accounts(&f.paths.data_dir).unwrap();
     let both = format!("{told}{usage:?}");
     for kept_back in [
-        "a@example.invalid",
-        "b@example.invalid",
-        "d@example.invalid",
         "fixture-access",
         "fixture-refresh",
         "fixture-device",
@@ -1568,10 +1565,10 @@ fn no_whole_address_token_or_identifier_reaches_a_window_or_the_usage_page() {
     ] {
         assert!(!both.contains(kept_back), "{kept_back} in {both}");
     }
-    assert!(told.contains("a***@example.invalid's Organization"));
-    // The vault keeps the address whole, for itself.
-    let kept = String::from_utf8(f.vault_bytes().unwrap()).unwrap();
-    assert!(kept.contains("a@example.invalid"));
+    // The address and the organization are shown whole, as the accounts of
+    // the other clients are.
+    assert!(told.contains("a@example.invalid's Organization"));
+    assert!(!told.contains("***"));
 
     // The usage page names the accounts as a window does, by a key that
     // gives no identifier away.
@@ -1591,6 +1588,34 @@ fn no_whole_address_token_or_identifier_reaches_a_window_or_the_usage_page() {
         ]
     );
     assert_eq!(key("a").len(), 16);
+}
+
+#[test]
+fn an_account_still_called_by_its_masked_address_is_named_by_its_whole_one() {
+    let f = fixture();
+    let (a, b) = f.two_accounts();
+    // As an earlier version left them: one still called by the masked
+    // address it gave every account, one somebody named.
+    let mut vault = f.vault();
+    for entry in &mut vault.entries {
+        entry.name = if entry.id == a {
+            "a***@example.invalid".into()
+        } else {
+            "Work".into()
+        };
+    }
+    save_vault(&f.paths, &vault).unwrap();
+    let state = f.state();
+    let name = |id: &str| {
+        let account = state.accounts.iter().find(|account| account.id == id);
+        account.unwrap().name.clone()
+    };
+    assert_eq!(name(&a), shown("a"));
+    assert_eq!(name(&b), "Work");
+    // Renamed once: the next look writes nothing.
+    let saved = f.vault_bytes();
+    f.state();
+    assert_eq!(f.vault_bytes(), saved);
 }
 
 #[test]
@@ -2136,14 +2161,9 @@ async fn the_commands_of_a_runtime_work_on_the_login_file_of_its_own_claude_dire
         let unasked = call(name, json!({})).await.unwrap_err();
         assert_eq!(unasked.code, code::JSON, "{name}");
     }
-    // Nothing a window was answered or told holds a token or an address.
+    // Nothing a window was answered or told holds a token.
     let answered = format!("{first}{both}{switched}{renamed}{deleted}{imported}");
-    for kept_back in [
-        "fixture-access",
-        "fixture-refresh",
-        "fixture-device",
-        "a@example.invalid",
-    ] {
+    for kept_back in ["fixture-access", "fixture-refresh", "fixture-device"] {
         assert!(!answered.contains(kept_back), "{kept_back}");
     }
 }
