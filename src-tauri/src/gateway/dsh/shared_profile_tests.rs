@@ -368,3 +368,50 @@ async fn a_route_left_by_an_interrupted_attach_is_taken_over_only_when_unchanged
     assert_eq!(fs::read_to_string(&path).unwrap(), external);
     assert!(active(&gateway).is_empty());
 }
+
+#[tokio::test]
+async fn a_removed_route_is_named_where_the_profile_stays_attached() {
+    let (home, _parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    let key = editor::FileKey::ProfilePatch;
+    let file = gateway
+        .read_dsh_file(home.path(), Some("desktop"), key)
+        .unwrap();
+    let error = gateway
+        .save_dsh_file(
+            home.path(),
+            Some("desktop"),
+            key,
+            Some(DESKTOP),
+            &file.revision,
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, code::CONFLICT);
+    assert_eq!(error.message, "DSH 受管路由已被移除，已保留当前文件");
+    assert_eq!(
+        fs::read_to_string(patch_path(home.path(), "desktop")).unwrap(),
+        file.text
+    );
+
+    // Saving a mapping synchronizes attached profiles without settling them.
+    fs::write(patch_path(home.path(), "desktop"), DESKTOP).unwrap();
+    let id = gateway.view().providers[0].id.clone();
+    let mapping = ModelMapping(BTreeMap::from([(
+        models::FLASH.into(),
+        Some("fixture-model".into()),
+    )]));
+    let error = gateway
+        .edit(
+            crate::gateway::Edit::DshModelsProvider { id, mapping },
+            &gateway.view().revision,
+            home.path(),
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.message, "DSH 受管路由已被移除，已保留当前文件");
+    assert_eq!(active(&gateway), ["desktop", "headless", "web"]);
+    gateway.stop_dsh(false).await.unwrap();
+    assert!(active(&gateway).is_empty());
+}

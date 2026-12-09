@@ -795,6 +795,12 @@ fn check_route(current: Option<YamlNode>, applied: Option<YamlNode>) -> Result<(
     if equal(current.clone(), applied.clone()) {
         return Ok(());
     }
+    if current.is_none() {
+        return Err(AppError::new(
+            code::CONFLICT,
+            "DSH 受管路由已被移除，已保留当前文件",
+        ));
+    }
     for (key, category) in [
         ("baseURL", "网关地址"),
         ("api", "网关协议"),
