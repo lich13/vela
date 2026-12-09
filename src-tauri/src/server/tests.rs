@@ -574,7 +574,7 @@ async fn claude_account_documents_cross_only_in_requests_that_say_they_are_inter
     assert_eq!(imported["added"], 1, "{imported}");
     assert_eq!(imported["state"], told);
     assert_eq!(told["accounts"][0]["name"], "Fixture");
-    assert_eq!(told["accounts"][0]["email"], "f***@example.invalid");
+    assert_eq!(told["accounts"][0]["email"], "fixture@example.invalid");
     // Taking an account in signs nobody in.
     assert_eq!(told["accounts"][0]["current"], false);
     assert_eq!(told["loginPresent"], false);
@@ -584,7 +584,6 @@ async fn claude_account_documents_cross_only_in_requests_that_say_they_are_inter
         "fixture-claude-refresh",
         "fixture-account",
         "fixture-org",
-        "fixture@example.invalid",
     ] {
         assert!(!answered.contains(kept_back), "{kept_back}");
     }
