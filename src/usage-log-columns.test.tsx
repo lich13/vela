@@ -8,6 +8,7 @@ import {
   logNumber,
   logTiming,
   generationSpeed,
+  estimatedFirstToken,
 } from "./usage-log-columns";
 import { modelRelation } from "./usage-format";
 import type { Attempt, UsageRecord, UsageSettings } from "./usage-types";
@@ -212,6 +213,90 @@ describe("request log columns", () => {
       "title",
       "输出不足 200 Token 或耗时不足 1 秒，不计算速度",
     );
+  });
+  it("infers a first token only where none was measured", () => {
+    const session = {
+      ...attempt,
+      firstTokenMs: null,
+      stream: false,
+      transport: "session",
+    } as Attempt;
+    expect(
+      estimatedFirstToken({ ...session, estimatedFirstTokenMs: 718 }, "claude"),
+    ).toBe(718);
+    // An older server sends none, and nothing is made of a value that is no time.
+    for (const estimatedFirstTokenMs of [undefined, null, 0, -1, NaN, Infinity])
+      expect(
+        estimatedFirstToken({ ...session, estimatedFirstTokenMs }, "claude"),
+      ).toBeNull();
+    // A measurement is never replaced.
+    expect(
+      estimatedFirstToken({ ...attempt, estimatedFirstTokenMs: 718 }, "proxy"),
+    ).toBeNull();
+  });
+  it("marks a Claude session's inferred first token and gives its speed", () => {
+    const note = "按会话文件中请求发出与首个内容块的时间估算";
+    const session = (id: string, a: Partial<Attempt>) =>
+      ({
+        id,
+        client: "claude",
+        source: "claude",
+        startedAt: 1,
+        attempts: [
+          {
+            ...attempt,
+            id,
+            status: null,
+            firstTokenMs: null,
+            stream: false,
+            transport: "session",
+            durationMs: 5857,
+            tokens: { ...tokens, output: 300 },
+            ...a,
+          },
+        ],
+      }) as UsageRecord;
+    const inferred = session("fixture-inferred", {
+      estimatedFirstTokenMs: 718,
+    });
+    const plain = session("fixture-plain", {});
+    const list = render(
+      <UsageLogTable
+        rows={[inferred, plain]}
+        busy={false}
+        settings={defaultSettings}
+        name={() => "Fixture"}
+        open={() => {}}
+      />,
+    );
+    const cell = (row: number, label: string) =>
+      within(screen.getAllByRole("row")[row + 1]).getByLabelText(label)
+        .lastElementChild!;
+    expect(cell(0, "首字")).toHaveTextContent(/^≈0\.72s$/);
+    expect(cell(0, "首字")).toHaveAttribute("title", `≈718 ms · ${note}`);
+    expect(cell(0, "首字")).not.toHaveClass("is-empty");
+    expect(cell(1, "首字")).toHaveTextContent(/^—$/);
+    expect(cell(1, "首字")).toHaveAttribute("title", "不适用");
+    expect(cell(1, "首字")).toHaveClass("is-empty");
+    // The speed is the output over the whole time, as for every source.
+    for (const row of [0, 1])
+      expect(cell(row, "输出 TPS")).toHaveTextContent(/^51\.2$/);
+    list.unmount();
+
+    const field = (label: string) =>
+      screen.getByText(label, { selector: "dt" }).nextElementSibling!;
+    const detail = render(
+      <Detail record={inferred} name={() => "Fixture"} onClose={() => {}} />,
+    );
+    expect(field("总耗时")).toHaveTextContent(/^5\.857s$/);
+    expect(field("首字")).toHaveTextContent(/^≈0\.718s$/);
+    expect(field("首字").firstElementChild).toHaveAttribute("title", note);
+    expect(field("输出 TPS")).toHaveTextContent(/^51\.2 tok\/s$/);
+    detail.unmount();
+    render(<Detail record={plain} name={() => "Fixture"} onClose={() => {}} />);
+    expect(field("首字")).toHaveTextContent(/^—$/);
+    expect(field("首字").firstElementChild).toHaveAttribute("title", "不适用");
+    expect(field("输出 TPS")).toHaveTextContent(/^51\.2 tok\/s$/);
   });
   it("distinguishes unknown, zero, compact boundaries and exact costs", () => {
     expect(

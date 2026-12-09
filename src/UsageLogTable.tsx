@@ -32,6 +32,8 @@ import {
   logNumber,
   logTiming,
   estimatedTimeNote,
+  estimatedFirstToken,
+  estimatedFirstTokenNote,
   measuredFirstToken,
   unpricedReason,
   type LogColumn,
@@ -271,24 +273,28 @@ const UsageLogRow = memo(function UsageLogRow({
   ) => {
     if (field === "status") return native ? "—" : (a.status ?? "—");
     if (field === "firstToken") {
-      const first = measuredFirstToken(a, r.source);
+      const measured = measuredFirstToken(a, r.source);
+      const inferred = native ? null : estimatedFirstToken(a, r.source);
+      const first = native ? null : (measured ?? inferred);
       return (
         <span
           className={`usage-metric-value ${
-            native || first == null
-              ? "is-empty"
-              : `latency-${firstTokenSeverity(first)}`
+            first == null ? "is-empty" : `latency-${firstTokenSeverity(first)}`
           }`}
           tabIndex={0}
           title={
             native
               ? "无可靠轮次首字时间"
-              : first == null
-                ? missingReason(a, "first_token", r.source)
-                : `${first} ms`
+              : measured != null
+                ? `${measured} ms`
+                : inferred != null
+                  ? `≈${inferred} ms · ${estimatedFirstTokenNote}`
+                  : missingReason(a, "first_token", r.source)
           }
         >
-          {native || first == null ? "—" : seconds(first, 2)}
+          {first == null
+            ? "—"
+            : `${measured == null ? "≈" : ""}${seconds(first, 2)}`}
         </span>
       );
     }
