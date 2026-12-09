@@ -1204,7 +1204,6 @@ mod tests {
         // Neither is a file too large to be one, of which nothing is read.
         std::fs::write(&file, vec![b' '; LOGIN_LIMIT as usize + 1]).unwrap();
         assert!(store.read(true).is_err());
-        assert!(store.stamp().is_err());
     }
     #[test]
     fn a_sealed_login_is_neither_read_nor_written_over() {

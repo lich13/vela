@@ -40,8 +40,8 @@ pub(crate) const ADDED_NOTICE: &str = "Claude 新账号已自动加入切换列�
 /// login and around the writing of it unmarked.
 const REFRESH_STALE: Duration = Duration::from_secs(60);
 const STORAGE_STALE: Duration = Duration::from_secs(15);
-/// Held by everything that reads the vault to change it. The poll gives its
-/// round up where it is taken.
+/// Held by everything that reads the vault to change it. A round of the
+/// poll waits a moment for it and is given up where it stays taken.
 static AUTH_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 fn err(c: &str, msg: &str) -> AppError {
     AppError::new(c, msg)
@@ -555,8 +555,9 @@ fn state_with_live(paths: &Paths, live: &Live, config_wait: Duration) -> Result<
         profile_wanted,
     })
 }
-/// How long anything but a switch waits for the lock of the global file.
-const BRIEF_WAIT: Duration = Duration::from_millis(500);
+/// How long anything but a switch waits for the lock of the global file. A
+/// test holds that lock on purpose and has nothing to wait for.
+const BRIEF_WAIT: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 500 });
 /// The saved accounts and Claude Code's login as a window is told of them,
 /// the login taken into the accounts first. The caller holds the lock.
 fn state_at(paths: &Paths, store: &dyn LoginStore) -> Result<ClaudeAuthState> {
@@ -1011,10 +1012,10 @@ fn import_accounts_document(
     document: Value,
 ) -> Result<ClaudeImport> {
     let file: ExchangeFile = serde_json::from_value(document).map_err(|_| not_exported())?;
-    if file.schema != EXCHANGE_SCHEMA {
+    if file.schema != EXCHANGE_SCHEMA || file.version == 0 {
         return Err(not_exported());
     }
-    if file.version != 1 {
+    if file.version > 1 {
         return Err(err(code::IMPORT, "账号文件版本较新，请更新 Vela"));
     }
     let incoming = file

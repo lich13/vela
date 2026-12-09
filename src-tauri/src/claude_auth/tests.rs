@@ -1337,6 +1337,11 @@ fn a_file_that_is_no_export_or_holds_an_account_nobody_can_tell_is_refused_whole
             no_export,
         ),
         (
+            json!({"schema": "vela-claude-accounts", "version": 0, "accounts": []}),
+            code::IMPORT,
+            no_export,
+        ),
+        (
             json!({"schema": "vela-claude-accounts", "version": 2, "accounts": []}),
             code::IMPORT,
             "账号文件版本较新，请更新 Vela",
@@ -2061,11 +2066,12 @@ async fn the_poll_of_a_runtime_saves_a_new_login_and_tells_it_once() {
     poll(&runtime, &mut watch, false).await;
     assert_eq!(names().len(), 3);
     // Claude Code renews the login: it is saved, and nobody is told of a
-    // new login.
-    sign_in_under(root, "a", 2);
+    // new login. The renewed one is of another length, so that the file is
+    // seen to have changed however coarse the clock of the file system is.
+    sign_in_under(root, "a", 10);
     poll(&runtime, &mut watch, true).await;
     let vault = fs::read_to_string(root.join(".vela/claude-accounts.json")).unwrap();
-    assert!(vault.contains("fixture-access-a-2"));
+    assert!(vault.contains("fixture-access-a-10"));
     told.0.lock().retain(|(name, _)| *name == "switch-notice");
     assert_eq!(names(), ["switch-notice"]);
 

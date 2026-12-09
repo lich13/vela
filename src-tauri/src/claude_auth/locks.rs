@@ -159,11 +159,14 @@ fn beside(path: &Path) -> Result<Option<PathBuf>> {
 fn real(path: &Path) -> PathBuf {
     let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     #[cfg(windows)]
-    let real = match real.to_str() {
-        Some(text) => PathBuf::from(without_verbatim(text)),
-        None => real,
-    };
-    real
+    {
+        let named = real.to_str().map(without_verbatim);
+        named.map_or(real, PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        real
+    }
 }
 /// A Windows path without the prefix that has the system take it literally.
 /// Resolving a path there puts the prefix on, and Claude Code names its
@@ -292,7 +295,8 @@ mod tests {
     #[test]
     fn the_locks_are_named_as_claude_code_names_them() {
         let root = tempfile::tempdir().unwrap();
-        let resolved = fs::canonicalize(root.path()).unwrap();
+        // Resolved as the locks are: without the prefix Windows puts on.
+        let resolved = real(root.path());
         let home = root.path().join(".claude");
         fs::create_dir(&home).unwrap();
         assert_eq!(
