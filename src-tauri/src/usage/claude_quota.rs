@@ -11,7 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HOUR_MS: i64 = 3_600_000;
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 /// How long what was read stays the answer to whoever does not ask anew.
 const HELD: Duration = Duration::from_secs(300);
@@ -288,11 +289,14 @@ fn identity(who: &Value, account: &Value, now: i64) -> Option<Identity> {
 fn text(value: &Value) -> Option<String> {
     value.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
+/// A period's bound as Claude gives it, to the nearest minute. Claude tells
+/// the same bound up to a second apart from one read to the next, and a bound
+/// that moved would be another period to whoever narrows the page to one.
 fn reset(value: &Value) -> Option<i64> {
     value
         .as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.timestamp_millis())
+        .map(|d| (d.timestamp_millis() + MINUTE_MS / 2).div_euclid(MINUTE_MS) * MINUTE_MS)
 }
 /// A used share as the exact decimal the tray reads and the float the page
 /// shows.
@@ -772,7 +776,8 @@ mod tests {
         );
         assert_eq!(week.used_percent, 1.2);
         assert_eq!(week.used_decimal.to_string(), "1.2");
-        assert_eq!(week.resets_at, Some(1_797_055_199_698));
+        // Told a third of a second short of the hour, it is the hour.
+        assert_eq!(week.resets_at, Some(1_797_055_200_000));
         assert_eq!(
             (fable.id.as_str(), fable.label.as_str()),
             ("weekly_scoped:fable", "Fable · 当前 7d")
@@ -1234,7 +1239,7 @@ mod tests {
             json!({"window_started_at": "2026-12-12T06:00:00Z"}),
             json!({"window_started_at": "2026-12-13T06:00:00Z"}),
             // More than eight days back is another week's.
-            json!({"window_started_at": "2026-12-04T05:59:59Z"}),
+            json!({"window_started_at": "2026-12-04T05:59:00Z"}),
         ] {
             assert_eq!(week(unusable.clone()), seven, "{unusable}");
         }
@@ -1242,6 +1247,23 @@ mod tests {
             week(json!({"window_started_at": "2026-12-04T06:00:00Z"})),
             Some(at("2026-12-04T06:00:00Z"))
         );
+        // Claude tells one bound up to a second apart from read to read.
+        let told = |at: &str| {
+            let windows =
+                parse(&json!({"seven_day": {"utilization": 9, "resets_at": at}})).unwrap();
+            (windows[0].starts_at, windows[0].resets_at)
+        };
+        let hour = (
+            Some(at("2026-12-05T06:00:00Z")),
+            Some(at("2026-12-12T06:00:00Z")),
+        );
+        for read in [
+            "2026-12-12T06:00:00.502+00:00",
+            "2026-12-12T05:59:59.684+00:00",
+            "2026-12-12T05:59:59.842133+00:00",
+        ] {
+            assert_eq!(told(read), hour, "{read}");
+        }
         // The same answer tells the same beginning whenever it is read.
         let again = json!({"seven_day": {"utilization": 9, "resets_at": "2026-12-12T06:00:00Z"}});
         assert_eq!(
@@ -1697,7 +1719,7 @@ mod tests {
                 "account": "f***@example.invalid", "plan": "Max",
                 "windows": [
                     {"id": "five_hour", "label": "当前 5h", "usedPercent": 0.0, "resetsAt": null, "startsAt": null, "idle": true, "severity": null, "lockedReason": null, "usage": null},
-                    {"id": "seven_day", "label": "当前 7d", "usedPercent": 8.9, "resetsAt": 1_797_055_199_609_i64, "startsAt": 1_796_450_399_609_i64, "severity": null, "lockedReason": null, "usage": null}
+                    {"id": "seven_day", "label": "当前 7d", "usedPercent": 8.9, "resetsAt": 1_797_055_200_000_i64, "startsAt": 1_796_450_400_000_i64, "severity": null, "lockedReason": null, "usage": null}
                 ],
                 "error": null, "accountKey": key, "accounts": [], "stale": false,
                 "extra": {"used": "12.34", "limit": null, "currency": "USD", "usedPercent": null},
