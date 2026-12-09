@@ -2101,6 +2101,87 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.usage-claude-head-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+.usage-claude-head-meta select {
+  height: 32px;
+  min-width: 0;
+  max-width: min(100%, 280px);
+  padding: 0 10px;
+  background: var(--surface-subtle);
+  text-overflow: ellipsis;
+}
+.usage-claude-locked {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: color-mix(in srgb, var(--error) 84%, var(--ink));
+  background: color-mix(in srgb, var(--error) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--error) 28%, var(--line));
+}
+/* Where the seven days' use came from, under what this machine used of them. */
+.usage-claude-shares {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 8px 0 0;
+  list-style: none;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--muted);
+}
+.usage-claude-shares li {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+.usage-claude-shares b {
+  color: var(--ink);
+  font-weight: 620;
+}
+.usage-claude-extra {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 10px 0 0;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-subtle) 86%, var(--surface));
+  min-width: 0;
+}
+.usage-claude-extra > span {
+  font-weight: 620;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.usage-claude-extra strong {
+  font-weight: 640;
+  line-height: 1.1;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .usage-ag-window-badges {
   display: inline-flex;
   align-items: center;

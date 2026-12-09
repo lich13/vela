@@ -13,6 +13,7 @@ import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
 import type {
   AntigravityUsageStats,
+  ClaudeUsageQuota,
   Dashboard,
   UsageRecord,
   UsageSettings,
@@ -39,6 +40,7 @@ vi.mock("./bridge", () => ({
 vi.mock("./confirmation", () => ({ confirmAction: vi.fn(async () => true) }));
 
 import Usage from "./Usage";
+import UsageClaudeQuota from "./UsageClaudeQuota";
 import UsageLogTable from "./UsageLogTable";
 import Detail from "./UsageDetail";
 import Sources from "./UsageSources";
@@ -584,7 +586,9 @@ describe("Usage Antigravity statistics tab", () => {
     const claudeQuota = await screen.findByRole("region", {
       name: "Claude 官方额度",
     });
-    expect(within(claudeQuota).getByText("最紧剩余 77.5%")).toBeInTheDocument();
+    expect(
+      within(claudeQuota).getByText("最低剩余 77.5% · 当前 5h"),
+    ).toBeInTheDocument();
     expect(within(claudeQuota).getByText("剩余 77.5%")).toBeInTheDocument();
     expect(within(claudeQuota).getByText("已用 22.5%")).toBeInTheDocument();
     expect(screen.getByLabelText("用量客户端")).toHaveValue("claude");
@@ -644,6 +648,81 @@ describe("Usage Antigravity statistics tab", () => {
         ?.forEach((listener) => listener(true)),
     );
     expect(reads()).toBe(hiddenReads + 1);
+  });
+
+  it("asks for the Claude quota of the saved account chosen, and of the one signed in without naming it", async () => {
+    const original = mock.command.getMockImplementation()!;
+    const accounts = [
+      { key: "claude-account-1", name: "f***@example.invalid", current: true },
+      { key: "claude-account-2", name: "b***@example.invalid", current: false },
+    ];
+    mock.command.mockImplementation(
+      async (name: string, args?: Record<string, unknown>) => {
+        if (name !== "get_claude_usage_quota") return original(name, args);
+        const other = args?.account === "claude-account-2";
+        return {
+          account: accounts[other ? 1 : 0].name,
+          plan: "Max",
+          accountKey: accounts[other ? 1 : 0].key,
+          accounts,
+          windows: other
+            ? []
+            : [
+                {
+                  id: "five_hour",
+                  label: "当前 5h",
+                  usedPercent: 22.5,
+                  resetsAt: null,
+                },
+              ],
+          error: null,
+          subscription: null,
+        } satisfies ClaudeUsageQuota;
+      },
+    );
+    render(<Usage />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Claude Code" }));
+    const quota = await screen.findByRole("region", {
+      name: "Claude 官方额度",
+    });
+    const select = await within(quota).findByLabelText("Claude 用量账号");
+    expect(select).toHaveValue("claude-account-1");
+    expect(
+      within(select)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["f***@example.invalid（当前）", "b***@example.invalid"]);
+    // The choice stands where one account's name and plan would.
+    expect(quota.querySelector(".usage-claude-meta")).toBeNull();
+    expect(calls("get_claude_usage_quota").at(-1)![1]).toEqual({
+      refresh: false,
+    });
+
+    await user.selectOptions(select, "claude-account-2");
+    expect(
+      await within(quota).findByText("未获取当前周期 · 切换到此账号后更新"),
+    ).toBeInTheDocument();
+    expect(select).toHaveValue("claude-account-2");
+    expect(calls("get_claude_usage_quota").at(-1)![1]).toEqual({
+      refresh: false,
+      account: "claude-account-2",
+    });
+    await user.click(screen.getByRole("button", { name: "刷新用量" }));
+    expect(mock.command).toHaveBeenCalledWith("get_claude_usage_quota", {
+      refresh: true,
+      account: "claude-account-2",
+    });
+
+    // The one signed in is asked for as it always was.
+    await user.selectOptions(select, "claude-account-1");
+    expect(await within(quota).findByText("剩余 77.5%")).toBeInTheDocument();
+    expect(calls("get_claude_usage_quota").at(-1)![1]).toEqual({
+      refresh: false,
+    });
+    expect(
+      within(quota).queryByText("未获取当前周期 · 切换到此账号后更新"),
+    ).not.toBeInTheDocument();
   });
 
   it("lazily fetches Antigravity stats on tab selection, displays dual-track windows & token mix, and filters by provider", async () => {
@@ -1392,3 +1471,363 @@ it("shows missing Claude reasoning independently of known token and savings tota
   expect(within(models).getByText("Gemini")).toHaveAttribute("title", "Gemini");
 });
 
+// Local times, so what is written of them reads the same in any zone.
+const localTime = (
+  ...parts: [number, number, number, number?, number?, number?]
+) => new Date(...parts).getTime();
+const weekStart = localTime(2026, 11, 5, 13, 59, 59);
+const weekEnd = localTime(2026, 11, 12, 13, 59, 59);
+
+function claudeQuota(
+  overrides: Partial<ClaudeUsageQuota> = {},
+): ClaudeUsageQuota {
+  return {
+    account: "f***@example.invalid",
+    plan: "Max",
+    error: null,
+    windows: [
+      {
+        id: "seven_day",
+        label: "当前 7d",
+        usedPercent: 48.2,
+        startsAt: weekStart,
+        resetsAt: weekEnd,
+      },
+    ],
+    subscription: null,
+    ...overrides,
+  };
+}
+
+it("names the Claude period with the least left and passes over one nothing was used in", () => {
+  const { unmount } = render(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        windows: [
+          {
+            id: "five_hour",
+            label: "当前 5h",
+            usedPercent: 0,
+            startsAt: null,
+            resetsAt: null,
+            idle: true,
+          },
+          {
+            id: "seven_day",
+            label: "当前 7d",
+            usedPercent: 48.2,
+            startsAt: weekStart,
+            resetsAt: weekEnd,
+          },
+          // As little left as the one before it, which is the one named.
+          {
+            id: "seven_day_sonnet",
+            label: "Sonnet · 当前 7d",
+            usedPercent: 48.2,
+            resetsAt: weekEnd,
+          },
+          {
+            id: "seven_day_fable",
+            label: "Fable · 当前 7d",
+            usedPercent: 12,
+            resetsAt: null,
+          },
+        ],
+      })}
+    />,
+  );
+  expect(screen.getByText("最低剩余 51.8% · 当前 7d")).toHaveAttribute(
+    "title",
+    "各周期中剩余最少的是「当前 7d」：已用 48.2%，12/12 13:59:59 重置",
+  );
+  const cards = Array.from(
+    document.querySelectorAll<HTMLElement>(".usage-claude-window"),
+  );
+  expect(cards).toHaveLength(4);
+  // Nothing under way: no share left to show, nor a bar of it.
+  expect(within(cards[0]).getByText("没有进行中的周期")).toBeInTheDocument();
+  expect(within(cards[0]).queryByRole("meter")).not.toBeInTheDocument();
+  expect(within(cards[0]).queryByText(/剩余/)).not.toBeInTheDocument();
+  expect(
+    within(cards[1]).getByText("12/05 13:59:59 — 12/12 13:59:59"),
+  ).toBeInTheDocument();
+  expect(within(cards[1]).getByText("已用 48.2%")).toBeInTheDocument();
+  // Only its end is known, as from an instance that tells of no start.
+  expect(within(cards[2]).getByText("重置 12/12 13:59:59")).toBeInTheDocument();
+  expect(within(cards[3]).getByText("未返回重置时间")).toBeInTheDocument();
+  unmount();
+
+  render(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        windows: [
+          {
+            id: "five_hour",
+            label: "当前 5h",
+            usedPercent: 22.5,
+            resetsAt: null,
+          },
+        ],
+      })}
+    />,
+  );
+  expect(screen.getByText("最低剩余 77.5% · 当前 5h")).toHaveAttribute(
+    "title",
+    "各周期中剩余最少的是「当前 5h」：已用 22.5%",
+  );
+});
+
+it("leaves a saved Claude period that has ended out of the least left, and says when the rest were saved", () => {
+  const now = Date.now();
+  const windows = [
+    {
+      id: "five_hour",
+      label: "当前 5h",
+      usedPercent: 99,
+      startsAt: now - 6 * 3_600_000,
+      resetsAt: now - 3_600_000,
+    },
+    {
+      id: "seven_day",
+      label: "当前 7d",
+      usedPercent: 40,
+      startsAt: now - 86_400_000,
+      resetsAt: now + 6 * 86_400_000,
+    },
+  ];
+  const updatedAt = localTime(2026, 11, 9, 10, 21, 3);
+  const { rerender } = render(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        windows,
+        updatedAt,
+        stale: true,
+        error: "Claude 登录已失效",
+      })}
+    />,
+  );
+  expect(screen.getByText("最低剩余 60.0% · 当前 7d")).toBeInTheDocument();
+  expect(screen.getByText("更新于 12/09 10:21:03")).toBeInTheDocument();
+  expect(screen.getByText("f***@example.invalid · Max")).toBeInTheDocument();
+  // Why they could not be read anew stays beside what was saved.
+  expect(screen.getByRole("alert")).toHaveTextContent("Claude 登录已失效");
+  expect(screen.getByRole("meter", { name: "当前 5h" })).toBeInTheDocument();
+
+  // Read just now, the periods are as Claude gave them.
+  rerender(<UsageClaudeQuota quota={claudeQuota({ windows, updatedAt })} />);
+  expect(screen.getByText("最低剩余 1.0% · 当前 5h")).toBeInTheDocument();
+  expect(screen.queryByText(/更新于/)).not.toBeInTheDocument();
+});
+
+it("shows what this machine used within a Claude period beside what Claude says of it", () => {
+  render(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        windows: [
+          {
+            id: "five_hour",
+            label: "当前 5h",
+            usedPercent: 10,
+            startsAt: weekEnd - 5 * 3_600_000,
+            resetsAt: weekEnd,
+            severity: "warning",
+            lockedReason: null,
+            usage: {
+              requests: 1234,
+              tokens: 5_600_000,
+              reasoningTokens: 78_000,
+              reasoningReported: true,
+              costUsd: "12.3456",
+              unpricedRequests: 0,
+            },
+          },
+          {
+            id: "seven_day",
+            label: "当前 7d",
+            usedPercent: 100,
+            startsAt: weekStart,
+            resetsAt: weekEnd,
+            lockedReason: "weekly_limit_reached",
+            usage: {
+              requests: 3,
+              tokens: 900,
+              reasoningTokens: 0,
+              reasoningReported: false,
+              costUsd: "0",
+              unpricedRequests: 3,
+            },
+          },
+          {
+            id: "seven_day_fable",
+            label: "Fable · 当前 7d",
+            usedPercent: 5,
+            startsAt: weekStart,
+            resetsAt: weekEnd,
+            usage: null,
+          },
+        ],
+      })}
+    />,
+  );
+  const [fiveHour, sevenDay, fable] = Array.from(
+    document.querySelectorAll<HTMLElement>(".usage-claude-window"),
+  );
+  const figures = (card: HTMLElement) =>
+    Array.from(
+      within(card)
+        .getByTitle("本机直连会话在此周期内的用量")
+        .querySelectorAll("div"),
+    ).map((item) => item.textContent);
+  expect(figures(fiveHour)).toEqual(["请求1.23K", "Token5.6M", "思考78K"]);
+  expect(within(fiveHour).getByText("$12.3456")).toHaveAttribute(
+    "title",
+    "12.3456",
+  );
+  expect(within(fiveHour).getByText("剩余 90.0%")).toHaveAttribute(
+    "title",
+    "官方状态：warning",
+  );
+  expect(within(fiveHour).queryByText("已锁定")).not.toBeInTheDocument();
+
+  // Thinking the sessions did not report is unknown, not none.
+  expect(figures(sevenDay)).toEqual(["请求3", "Token900", "思考—"]);
+  expect(within(sevenDay).getByText("未定价")).toBeInTheDocument();
+  expect(within(sevenDay).getByText("已锁定")).toHaveAttribute(
+    "title",
+    "weekly_limit_reached",
+  );
+  expect(within(sevenDay).getByText("剩余 0.0%")).not.toHaveAttribute("title");
+
+  // A period this machine's use is not counted for shows Claude's own alone.
+  expect(
+    within(fable).queryByTitle("本机直连会话在此周期内的用量"),
+  ).not.toBeInTheDocument();
+  expect(within(fable).getByText("已用 5.0%")).toBeInTheDocument();
+});
+
+it("lists where the seven days' use came from, and use beyond the plan only for an account that has it", () => {
+  const breakdown = [
+    { key: "claude_code", name: "Claude Code", percent: 94.5, percentOfLimit: 9 },
+    { key: "claude_ai", name: "Claude 应用", percent: 5.5, percentOfLimit: 0.5 },
+    { key: "cowork", name: "Cowork", percent: 0, percentOfLimit: 0 },
+  ];
+  const windows = [
+    {
+      id: "five_hour",
+      label: "当前 5h",
+      usedPercent: 3,
+      startsAt: weekEnd - 5 * 3_600_000,
+      resetsAt: weekEnd,
+    },
+    ...claudeQuota().windows,
+  ];
+  const { rerender } = render(
+    <UsageClaudeQuota quota={claudeQuota({ windows })} />,
+  );
+  expect(screen.queryByRole("list")).not.toBeInTheDocument();
+  expect(screen.queryByText("超额用量")).not.toBeInTheDocument();
+
+  rerender(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        windows,
+        breakdown,
+        extra: {
+          used: "12.34",
+          limit: "50.00",
+          currency: "USD",
+          usedPercent: 24.68,
+        },
+      })}
+    />,
+  );
+  // Only what took some of the limit, under the seven days it took it of.
+  const sources = screen.getByRole("list", { name: "当前 7d 来源" });
+  expect(
+    within(sources)
+      .getAllByRole("listitem")
+      .map((item) => [item.textContent, item.title]),
+  ).toEqual([
+    ["Claude Code9%", "占已用 94.5%"],
+    ["Claude 应用0.5%", "占已用 5.5%"],
+  ]);
+  expect(
+    screen.getByRole("meter", { name: "当前 7d" }).parentElement,
+  ).toContainElement(sources);
+  const extra = screen.getByText("超额用量").parentElement!;
+  expect(extra).toHaveTextContent("超额用量$12.34 / $50.00");
+  expect(extra).toHaveAttribute("title", "已用 24.7%");
+
+  rerender(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        windows,
+        extra: { used: "3", limit: null, currency: "EUR", usedPercent: null },
+      })}
+    />,
+  );
+  expect(screen.getByText("超额用量").parentElement).toHaveTextContent(
+    "超额用量3 EUR / 未设上限",
+  );
+  expect(screen.getByText("超额用量").parentElement).not.toHaveAttribute(
+    "title",
+  );
+
+  rerender(<UsageClaudeQuota quota={claudeQuota({ windows, extra: null })} />);
+  expect(screen.queryByText("超额用量")).not.toBeInTheDocument();
+});
+
+it("offers the saved Claude accounts only where there is more than one, and says a saved one's periods are from when it was signed in", async () => {
+  const accounts = [
+    { key: "claude-account-1", name: "f***@example.invalid", current: true },
+    { key: "claude-account-2", name: "b***@example.invalid", current: false },
+  ];
+  const chosen = vi.fn();
+  const { rerender } = render(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        accountKey: accounts[0].key,
+        accounts: accounts.slice(0, 1),
+      })}
+      onAccountChange={chosen}
+    />,
+  );
+  expect(screen.queryByLabelText("Claude 用量账号")).not.toBeInTheDocument();
+  expect(screen.getByText("f***@example.invalid · Max")).toBeInTheDocument();
+
+  // The other account's periods, saved while it was the one signed in.
+  const updatedAt = localTime(2026, 11, 9, 10, 21, 3);
+  rerender(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        account: accounts[1].name,
+        accountKey: accounts[1].key,
+        accounts,
+        updatedAt,
+      })}
+      account={accounts[1].key}
+      onAccountChange={chosen}
+    />,
+  );
+  const select = screen.getByLabelText("Claude 用量账号");
+  expect(select).toHaveValue(accounts[1].key);
+  expect(screen.getByText("更新于 12/09 10:21:03")).toBeInTheDocument();
+  expect(
+    screen.queryByText("未获取当前周期 · 切换到此账号后更新"),
+  ).not.toBeInTheDocument();
+  await userEvent.selectOptions(select, accounts[0].key);
+  // The one signed in is asked for by no name.
+  expect(chosen).toHaveBeenLastCalledWith("");
+
+  // An account no longer saved is no choice.
+  rerender(
+    <UsageClaudeQuota
+      quota={claudeQuota({ accountKey: accounts[0].key, accounts })}
+      account="claude-account-gone"
+      onAccountChange={chosen}
+    />,
+  );
+  expect(select).toHaveValue(accounts[0].key);
+  await userEvent.selectOptions(select, accounts[1].key);
+  expect(chosen).toHaveBeenLastCalledWith(accounts[1].key);
+});

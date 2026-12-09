@@ -214,7 +214,10 @@ export default function Usage({
     // provider the page can be narrowed to, so it is kept beside the filter
     // and let go wherever the filter is set from outside the curves.
     [curvePick, setCurvePick] = useState("");
-  const [claudeQuota, setClaudeQuota] = useState<ClaudeUsageQuota | null>(null);
+  const [claudeQuota, setClaudeQuota] = useState<ClaudeUsageQuota | null>(null),
+    // The saved Claude account whose quota is asked for; none is the one
+    // signed in.
+    [claudeAccount, setClaudeAccount] = useState("");
   const [agStats, setAgStats] = useState<AntigravityUsageStats | null>(null),
     [agBusy, setAgBusy] = useState(false),
     [agQuotaError, setAgQuotaError] = useState<string | null>(null),
@@ -519,7 +522,10 @@ export default function Usage({
     async (refresh = false) => {
       const id = ++claudeQuotaSequence.current;
       try {
-        const next = await request("get_claude_usage_quota", { refresh });
+        const next = await request(
+          "get_claude_usage_quota",
+          claudeAccount ? { refresh, account: claudeAccount } : { refresh },
+        );
         if (id === claudeQuotaSequence.current) setClaudeQuota(next);
       } catch (error) {
         if (id === claudeQuotaSequence.current)
@@ -531,7 +537,7 @@ export default function Usage({
           });
       }
     },
-    [request],
+    [request, claudeAccount],
   );
   const loadState = useCallback(
     async (fresh = false) => {
@@ -716,6 +722,8 @@ export default function Usage({
     setClaudeProviders({});
     setAgProviders({});
     setHandedOut({});
+    setClaudeQuota(null);
+    setClaudeAccount("");
   }, [instanceKey]);
   useEffect(() => {
     if (!visible) return;
@@ -1129,7 +1137,13 @@ export default function Usage({
         </>
       ) : independent ? (
         <Suspense fallback={null}>
-          {activeTab === "claude" && <UsageClaudeQuota quota={claudeQuota} />}
+          {activeTab === "claude" && (
+            <UsageClaudeQuota
+              quota={claudeQuota}
+              account={claudeAccount}
+              onAccountChange={setClaudeAccount}
+            />
+          )}
           <UsageAntigravityWithSpeed
             visible={visible}
             speedSupported={speedSupported}
