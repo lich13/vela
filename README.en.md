@@ -52,7 +52,7 @@ Designed for developers working across **Codex**, **Claude Code**, **Grok Build*
   - **Codex / Grok Build** (`config.toml`) and **DSH** (YAML patches) add visual settings on top of syntax highlighting, live validation, and external-edit conflict protection: common options are grouped into forms, every other key appears in a structure tree, `true` / `false` and `0` / `1` values become switches, and saving only touches the keys you edited.
 
 ### 5. Provider Connectivity Testing & Model Fingerprint Attribution
-- **Streaming Tests & Offline Fingerprint Attribution**: Run per-provider streaming chat tests, [ModelTrace](https://github.com/Hanmo123/ModelTrace) and [LM Detector](https://github.com/Ikaleio/lm-detector) (`lmfpd`) model fingerprint challenges, and optional tokenizer probes. All reference comparisons and closed-set statistical attribution scoring are executed offline locally without routing through upstream proxy services.
+- **Streaming Tests & Offline Fingerprint Attribution**: Run per-provider streaming chat tests, [ModelTrace](https://github.com/Hanmo123/ModelTrace) and [LM Detector](https://github.com/Ikaleio/dubias) (`lmfpd`) model fingerprint challenges, and optional tokenizer probes. All reference comparisons and closed-set statistical attribution scoring are executed offline locally without routing through upstream proxy services.
 - **Adaptive Scheduled Inspections**: Configure fixed intervals or traffic-aware dynamic schedules (5–30 minutes based on last-hour request volume, auto-pausing when idle). When statistical attribution results trigger locally configured degradation threshold rules (supporting strict/lenient modes), Vela automatically flags the endpoint and removes it from the active routing queue.
 
 ### 6. Atomic Configuration Transactions & Compact Local Storage
@@ -180,7 +180,7 @@ cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 ### Third-Party Acknowledgments
 - **Model Fingerprint Attribution Algorithms & Public Reference Banks**:
   - **[ModelTrace](https://github.com/Hanmo123/ModelTrace)** (derived from [xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace), MIT License, Copyright (c) 2026 xqy2006): Provides the long-integer sequence challenge design, Hellinger statistical attribution algorithm reference, and the `unified_bank.json` public reference bank.
-  - **[LM Detector](https://github.com/Ikaleio/lm-detector)** (`lmfpd`, MIT License, Copyright (c) 2026 xqy2006): Provides the offline fingerprint challenge and scoring Rust SDK (`lmfpd`), tokenizer posterior probing algorithm reference, and public model reference bundle.
+  - **[LM Detector](https://github.com/Ikaleio/dubias)** (`lmfpd`, MIT License, Copyright (c) 2026 xqy2006): Provides the offline fingerprint challenge and scoring Rust SDK (`lmfpd`), tokenizer posterior probing algorithm reference, and public model reference bundle.
 - For the complete list of third-party components, algorithm port notes, and license texts, see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and the [licenses/](./licenses/) directory.
 
 ### Model Fingerprinting & Degradation Detection Disclaimer

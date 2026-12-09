@@ -1,19 +1,19 @@
 {
-  "revision": "59ce13d1d206f29d980a9c2f8e494d7dee36402a",
-  "sha256": "b961722834059b6e54dffbdf29e2c77854b990bc4f77bafc7ee3d122f0e0d4e9",
+  "revision": "c111a9137e411293d4e1e34f75f2a73fb5c61896",
+  "sha256": "d92457d269b54bfe97353e85d828d7eb1233ae3e0dc21114519392ce1b348a49",
   "algorithm": {
     "sdk/rust/src/analysis.rs": "9c46802905bcc228cdce2d66f5e31571054f4be3",
-    "sdk/rust/src/challenge.rs": "e6430c11899532acf55c2fd7a95f2d0d3befe51d",
+    "sdk/rust/src/challenge.rs": "94354926172b88941990070fcdf047a1c01ede01",
     "sdk/rust/src/codec.rs": "72a24fc4a5f39fa09474faaea9fbb556c4e8a07c",
     "sdk/rust/src/features.rs": "9e2945cd1d66b5cc2f612729d5b4372975380c62",
     "sdk/rust/src/ranker.rs": "9adafae2af6e71eb69bd3ab58849af39707921c2",
-    "sdk/rust/src/templates.json": "d33e19614172f4c683908ebd7bc7a721b6e6a48d",
+    "sdk/rust/src/templates.json": "d3f280d47c49ffb94db8dffd3b8a7423ed8c0c16",
     "shared/tokenizer-bank.ts": "f4e8191b8eeae46853375fdfd789a8e9253a7a8a",
     "shared/tokenizer-posterior.ts": "1fcf945cae317d410921bf3234da7b28fa554e73",
     "shared/tokenizer-probe.ts": "9a59abe6b2aeade07aa4da16a13ab513839f2824",
     "shared/tokenizer-usage.ts": "0f0fc1615f26c3fc91a7335f003fc4f1699d3bdf"
   },
-  "built_at": "2026-12-01T21:38:30.595Z",
+  "built_at": "2026-12-08T16:48:54.050Z",
   "models": [
     {
       "id": "claude-haiku-4.5",
@@ -334,6 +334,18 @@
     {
       "id": "ergo-1.0",
       "name": "ergo-1.0"
+    },
+    {
+      "id": "minimax-m4",
+      "name": "minimax-m4"
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "qwen4-35b-a3b"
+    },
+    {
+      "id": "muse-ember-1.1",
+      "name": "muse-ember-1.1"
     }
   ]
 }
