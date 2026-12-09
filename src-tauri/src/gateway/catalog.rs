@@ -224,8 +224,12 @@ pub(super) fn local_list(
     uri: &hyper::Uri,
     headers: &hyper::HeaderMap,
 ) -> Option<hyper::Response<replay::WireBody>> {
-    if matches!(gateway.client_id(), super::ClientId::Codex)
-        || !matches!(uri.path(), "/models" | "/v1/models")
+    // Codex has a catalog of its own, and Antigravity is answered in Gemini's
+    // form by `gemini_list`, under these paths as under `/v1beta/models`.
+    if matches!(
+        gateway.client_id(),
+        super::ClientId::Codex | super::ClientId::Agy
+    ) || !matches!(uri.path(), "/models" | "/v1/models")
     {
         return None;
     }

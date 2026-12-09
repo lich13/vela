@@ -539,6 +539,50 @@ async fn a_model_agy_has_effort_tiers_for_is_listed_with_them() {
 }
 
 #[tokio::test]
+async fn the_list_is_in_gemini_s_form_under_every_path_it_is_asked_by() {
+    let f = fixture().await;
+    let id = f.save("https://example.invalid/api");
+    f.start().await;
+    f.edit(Edit::ModelsProvider {
+        id,
+        allowed_models: Some(vec!["gemini-fixture".into(), "gemini-4-carbon".into()]),
+    });
+    for path in ["/v1beta/models?pageSize=1000", "/v1/models", "/models"] {
+        let response = f.request(reqwest::Method::GET, path).send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let listed: serde_json::Value = response.json().await.unwrap();
+        // OpenAI's form, which the other clients are given, has `data`.
+        assert!(listed.get("data").is_none(), "{path}");
+        let names: Vec<_> = listed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "models/gemini-fixture",
+                "models/gemini-4-carbon",
+                "models/gemini-4-carbon-low",
+                "models/gemini-4-carbon-medium",
+                "models/gemini-4-carbon-high",
+            ],
+            "{path}"
+        );
+        assert_eq!(
+            listed["models"][4]["displayName"], "Gemini 4 Carbon (High)",
+            "{path}"
+        );
+    }
+    for path in ["/v1/models", "/models"] {
+        assert!(
+            catalog::local_list(&f.agy, &path.parse().unwrap(), &hyper::HeaderMap::new()).is_none()
+        );
+    }
+}
+
+#[tokio::test]
 async fn metric_calls_are_answered_and_never_sent_on() {
     let f = fixture().await;
     let (port, seen) = upstream("application/json", "{}".into()).await;
