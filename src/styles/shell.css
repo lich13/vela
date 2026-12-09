@@ -234,6 +234,17 @@
   font-size: 12.5px;
 }
 
+/* The account clients and the page's own actions each stay whole: a window
+   too narrow for both on one line moves the actions to the next. */
+.accounts-page .page-heading {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+
+.accounts-page .page-heading > .account-actions {
+  margin-left: auto;
+}
+
 .list-tools {
   margin: 22px 0 14px;
   display: flex;
@@ -287,6 +298,8 @@ label.search input:focus-visible {
 
 .account-list {
   display: grid;
+  /* A row is as wide as the list, however long its account's names are. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -968,6 +981,18 @@ button.exchange-button[aria-pressed="true"] {
 
   .toast {
     left: calc(50% + 82px);
+  }
+}
+
+/* Three account clients beside the page's own actions: a narrow window keeps
+   them on one line by drawing the buttons closer. */
+@media (max-width: 860px) {
+  .accounts-page .page-heading {
+    column-gap: 10px;
+  }
+
+  .accounts-page .page-heading .exchange-button {
+    padding-inline: 8px;
   }
 }
 
