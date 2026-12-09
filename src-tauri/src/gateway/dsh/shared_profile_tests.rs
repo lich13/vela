@@ -193,6 +193,11 @@ fn routed(home: &Path, profile: &str) -> bool {
     let raw = fs::read_to_string(patch_path(home, profile)).unwrap();
     owned_route(&sequence(&raw).unwrap()).unwrap().is_some()
 }
+fn default_provider(home: &Path, profile: &str) -> Option<String> {
+    let raw = fs::read_to_string(patch_path(home, profile)).unwrap();
+    let row = find_row(&sequence(&raw).unwrap(), DEFAULT).unwrap()?.1;
+    string(row.get_mapping("config")?.get("provider"))
+}
 fn active(gateway: &Gateway) -> Vec<String> {
     let state = gateway.0.inner.lock();
     let snapshots = state.store.dsh.as_ref().map(Snapshot::active_profiles);
@@ -229,8 +234,11 @@ async fn a_profile_restored_before_the_store_was_saved_is_attached_again_on_resu
         assert!(routed(home.path(), profile), "{profile} lost its route");
     }
     gateway.stop_dsh(false).await.unwrap();
-    let restored = fs::read_to_string(patch_path(home.path(), "desktop")).unwrap();
-    assert!(restored.contains("provider: relay") && !restored.contains(ROUTE));
+    assert!(!routed(home.path(), "desktop"));
+    assert_eq!(
+        default_provider(home.path(), "desktop").as_deref(),
+        Some("relay")
+    );
 }
 
 #[tokio::test]
@@ -311,4 +319,52 @@ async fn references_left_by_an_interrupted_stop_are_taken_over_only_when_unchang
         assert!(active(&gateway).is_empty());
         fs::write(&shared[index], &clean[index]).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_route_left_by_an_interrupted_attach_is_taken_over_only_when_unchanged() {
+    let (home, parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    let path = patch_path(home.path(), "desktop");
+    let written = fs::read_to_string(&path).unwrap();
+    gateway.stop_dsh(false).await.unwrap();
+    assert!(!routed(home.path(), "desktop"));
+    // The attach wrote desktop's patch and was ended before it saved the store.
+    fs::write(&path, &written).unwrap();
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    assert!(active(&gateway).is_empty());
+    gateway
+        .start(&gateway.view().revision, home.path())
+        .await
+        .unwrap();
+    assert_eq!(active(&gateway), ["desktop", "headless", "web"]);
+    gateway.stop_dsh(false).await.unwrap();
+    assert!(!routed(home.path(), "desktop"));
+    assert_eq!(
+        default_provider(home.path(), "desktop").as_deref(),
+        Some("relay")
+    );
+
+    // A route that is not the one written is not taken over.
+    let (file, rows) = patch_file(&written).unwrap();
+    owned_route(&rows)
+        .unwrap()
+        .unwrap()
+        .as_mapping()
+        .unwrap()
+        .set("baseURL", "https://other.example.invalid/v1");
+    let external = file.to_string();
+    fs::write(&path, &external).unwrap();
+    let error = gateway
+        .start(&gateway.view().revision, home.path())
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        error.message.contains("同名 vela 路由"),
+        "{}",
+        error.message
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+    assert!(active(&gateway).is_empty());
 }

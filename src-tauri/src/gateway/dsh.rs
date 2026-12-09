@@ -553,11 +553,7 @@ fn prepare_shared(
     )?;
     let config = row_config(&patch, PI, input.configs.get(PI))?;
     let providers = mapping(&config, "providers")?;
-    if providers.contains_key(ROUTE) && previous.is_none_or(|s| !s.active) {
-        return Err(error(
-            "DSH 已有同名 vela 路由，已保留，请先重命名或撤销原接入",
-        ));
-    }
+    let leftover_route = providers.contains_key(ROUTE) && previous.is_none_or(|s| !s.active);
     if let Some(previous) = previous.filter(|s| s.active) {
         check_owned(previous, input)?;
     }
@@ -618,6 +614,24 @@ fn prepare_shared(
     let route = yaml(&route_value.to_string())?
         .as_mapping()
         .ok_or_else(|| error("无法生成 DSH 路由"))?;
+    if leftover_route {
+        // An attach that was cut off after it wrote the patch leaves the route
+        // behind. It is taken over only while it is the route the last
+        // snapshot wrote or the one about to be written.
+        let existing = providers.get(ROUTE);
+        let written = match previous {
+            Some(old) if existing.is_some() => {
+                equal(existing.clone(), Some(YamlNode::Mapping(route.clone())))
+                    || equal(existing, owned_route(&sequence(&old.patch.after)?)?)
+            }
+            _ => false,
+        };
+        if !written {
+            return Err(error(
+                "DSH 已有同名 vela 路由，已保留，请先重命名或撤销原接入",
+            ));
+        }
+    }
     providers.set(ROUTE, route.clone());
     if options.make_default {
         let id = model.ok_or_else(|| error("设为默认时请选择一个明确模型"))?;
@@ -689,7 +703,8 @@ fn prepare_shared(
         settings: input.settings.clone(),
         profiles: shared.map(Snapshot::entries).unwrap_or_default(),
     };
-    if let Some(old) = previous.filter(|s| s.active) {
+    // A route taken over keeps the state from before it was first written.
+    if let Some(old) = previous.filter(|s| s.active || leftover_route) {
         result.patch.before.clone_from(&old.patch.before);
     }
     if let Some(old) = shared.filter(|s| s.active) {
