@@ -372,7 +372,8 @@ async fn the_model_list_is_answered_here_with_the_default_first() {
             .map(|model| model["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    // Nothing known yet: the provider's own list goes through.
+    // Nothing known yet: the provider is asked for its list, once, and the
+    // answer is made of it here.
     assert_eq!(names(&list().await), ["models/gemini-upstream"]);
     assert_eq!(seen.lock()[0].0, "/v1beta/models?pageSize=1000");
     f.edit(Edit::ModelsProvider {
@@ -580,6 +581,136 @@ async fn the_list_is_in_gemini_s_form_under_every_path_it_is_asked_by() {
             catalog::local_list(&f.agy, &path.parse().unwrap(), &hyper::HeaderMap::new()).is_none()
         );
     }
+}
+
+/// An upstream that refuses every call with `status`, and how often it was
+/// asked.
+async fn refusing(status: u16) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = server({
+        let hits = hits.clone();
+        move |_| {
+            hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                hyper::Response::builder()
+                    .status(status)
+                    .header("content-type", "application/json")
+                    .body(replay::full(r#"{"error":{"message":"fixture: refused"}}"#))
+                    .unwrap()
+            }
+        }
+    })
+    .await;
+    (port, hits)
+}
+
+#[tokio::test]
+async fn with_no_model_known_the_providers_are_asked_and_the_list_is_made_here() {
+    let f = fixture().await;
+    let (port, seen) = upstream(
+        "application/json",
+        json!({"models":[
+            {"name":"models/gemini-upstream","displayName":"Upstream's Name"},
+            {"name":"models/gemini-4-carbon","displayName":"Upstream's Carbon"},
+        ]})
+        .to_string(),
+    )
+    .await;
+    // One provider that has no list to give does not cost the other's.
+    let (silent, asked) = refusing(500).await;
+    f.save(&format!("http://127.0.0.1:{silent}"));
+    let id = f.save(&format!("http://127.0.0.1:{port}"));
+    f.start().await;
+    for path in ["/v1beta/models?pageSize=1000", "/v1/models"] {
+        let response = f.request(reqwest::Method::GET, path).send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        let listed: serde_json::Value = response.json().await.unwrap();
+        let entries: Vec<_> = listed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| {
+                (
+                    model["name"].as_str().unwrap(),
+                    model["displayName"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        // The entries are the gateway's own, tiers and all: nothing of the
+        // provider's answer but the ids is passed on.
+        assert_eq!(
+            entries,
+            [
+                ("models/gemini-4-carbon", "gemini-4-carbon"),
+                ("models/gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+                ("models/gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+                ("models/gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+                ("models/gemini-upstream", "gemini-upstream"),
+            ],
+            "{path}"
+        );
+    }
+    // Each was asked for its list once, and what one answered is kept as a
+    // refresh by hand would keep it.
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        seen.lock()
+            .iter()
+            .map(|(uri, ..)| uri.as_str())
+            .collect::<Vec<_>>(),
+        ["/v1beta/models?pageSize=1000"]
+    );
+    let kept = f.agy.list_models(&id, false).await.unwrap();
+    assert_eq!(kept.models, ["gemini-4-carbon", "gemini-upstream"]);
+    assert!(!kept.stale && kept.error.is_none());
+}
+
+#[tokio::test]
+async fn with_no_model_to_be_had_the_list_is_refused_with_the_reason() {
+    let f = fixture().await;
+    let (port, asked) = refusing(401).await;
+    let id = f.save(&format!("http://127.0.0.1:{port}"));
+    f.start().await;
+    let refused = || async {
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            f.request(reqwest::Method::GET, "/v1beta/models?pageSize=1000")
+                .send(),
+        )
+        .await
+        .expect("a list no provider gives is refused without the wait of a request sent on")
+        .unwrap();
+        assert_eq!(response.status(), 503);
+        response.json::<serde_json::Value>().await.unwrap()["error"].clone()
+    };
+    let error = refused().await;
+    assert_eq!(error["code"], "MODELS");
+    assert_eq!(
+        error["message"],
+        "尚无可用模型，供应商“Fixture”的模型列表未能取得：模型列表认证失败（HTTP 401）"
+    );
+    // The provider was asked for its list and never sent `agy`'s own request.
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // A whitelist stands in place of the provider's list, which is then not
+    // asked for; a name that cannot stand in a request's address is no model.
+    f.edit(Edit::ModelsProvider {
+        id: id.clone(),
+        allowed_models: Some(vec!["maker/gemini-d".into()]),
+    });
+    let error = refused().await;
+    assert_eq!(error["code"], "MODELS");
+    assert_eq!(
+        error["message"],
+        "尚无可用模型，请刷新供应商的模型列表，或在白名单、“模型列表”填写模型 ID"
+    );
+    // With no provider in the queue the answer is that of any other request.
+    f.edit(Edit::QueueProvider { id, queued: false });
+    let error = refused().await;
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("没有可用供应商"));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

@@ -362,31 +362,15 @@ fn agy_effort_tiers(
         })
         .collect()
 }
-/// Antigravity asks its gateway which models there are and starts on the
-/// first of them, so the queue's own list answers, in the order the user set.
-/// A model it has effort tiers for is followed by them, so that a tier can be
-/// chosen as it is without the gateway.
-pub(super) fn gemini_list(
-    gateway: &super::Gateway,
-    uri: &hyper::Uri,
-) -> Option<hyper::Response<replay::WireBody>> {
-    if gateway.client_id() != super::ClientId::Agy || !super::gemini::listing(uri.path()) {
-        return None;
-    }
-    let ids = match gateway.model_union(None) {
-        Ok(ids) => ids,
-        Err(e) => {
-            return Some(super::forward::error(
-                hyper::StatusCode::SERVICE_UNAVAILABLE,
-                e.code.as_str(),
-                &e.message,
-            ))
-        }
-    };
+/// The entries of the list Antigravity is given: the queue's models in the
+/// order the user set, each it has effort tiers for followed by them, so that
+/// a tier can be chosen as it is without the gateway.
+pub(super) fn agy_models(gateway: &super::Gateway) -> Result<Vec<serde_json::Value>> {
+    let ids = gateway.model_union(None)?;
     let usage = gateway.0.usage.lock().clone();
     let prices = usage.as_ref().and_then(|u| u.prices().ok());
     let (choices, _) = gateway.0.model_list.snapshot();
-    let models: Vec<_> = ids
+    Ok(ids
         .iter()
         // A model is named in the address of every request for it.
         .filter(|id| super::gemini::valid_model(id))
@@ -411,10 +395,95 @@ pub(super) fn gemini_list(
             let tiers = agy_effort_tiers(id, &model, &ids);
             std::iter::once(model).chain(tiers)
         })
-        .collect();
-    if models.is_empty() {
-        // Nothing is known here yet: the provider's own list goes through.
+        .collect())
+}
+/// How long Antigravity's list request waits on the providers' own lists. A
+/// query gives up after ten seconds, and `agy` after about fifteen.
+const AGY_LIST_WAIT: Duration = Duration::from_secs(12);
+/// What `agy` is told when no provider failed and still no model is known.
+const AGY_NO_MODELS: &str =
+    "尚无可用模型，请刷新供应商的模型列表，或在白名单、“模型列表”填写模型 ID";
+/// The queued providers whose own list the queue's would take and does not
+/// have: none is saved for the provider as it now is, and no whitelist stands
+/// in its place. `None` when no provider is queued at all.
+fn providers_unlisted(gateway: &super::Gateway) -> Option<Vec<(String, String)>> {
+    let state = gateway.0.inner.lock();
+    let mut queued = state.store.providers.iter().filter(|p| p.queued).peekable();
+    queued.peek()?;
+    Some(
+        queued
+            .filter(|p| p.allowed_models.is_none())
+            .filter(|p| {
+                let cached = gateway.0.catalog.cached(&p.id, &p.version);
+                cached.stale || cached.models.is_empty()
+            })
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect(),
+    )
+}
+/// Asks each of `providers` for its list, all at once, and keeps the answers
+/// as a refresh by hand does. Gives the first that failed and why.
+async fn list_providers(
+    gateway: &super::Gateway,
+    providers: &[(String, String)],
+) -> Option<(String, String)> {
+    let asked = providers
+        .iter()
+        .map(|(id, _)| tokio::time::timeout(AGY_LIST_WAIT, gateway.list_models(id, true)));
+    let answers = futures_util::future::join_all(asked).await;
+    providers
+        .iter()
+        .zip(answers)
+        .find_map(|((_, name), answer)| {
+            let reason = match answer {
+                Ok(Ok(view)) => view.error?,
+                Ok(Err(error)) => error.message,
+                Err(_) => "模型列表查询超时".into(),
+            };
+            Some((name.clone(), reason))
+        })
+}
+/// Antigravity asks its gateway which models there are and starts on the
+/// first of them, so the queue's own list answers, under every path it may
+/// be asked by. With no model known yet the queued providers are asked for
+/// theirs first: passed on, a provider's own list would lack the effort tiers
+/// and could take longer than `agy` waits for it.
+pub(super) async fn gemini_list(
+    gateway: &super::Gateway,
+    uri: &hyper::Uri,
+) -> Option<hyper::Response<replay::WireBody>> {
+    if gateway.client_id() != super::ClientId::Agy || !super::gemini::listing(uri.path()) {
         return None;
+    }
+    let unavailable = |code: &str, message: &str| {
+        Some(super::forward::error(
+            hyper::StatusCode::SERVICE_UNAVAILABLE,
+            code,
+            message,
+        ))
+    };
+    let mut models = match agy_models(gateway) {
+        Ok(models) => models,
+        Err(e) => return unavailable(e.code.as_str(), &e.message),
+    };
+    if models.is_empty() {
+        // With no provider queued none has a list the queue's would take,
+        // and the request goes the way of any other, as it always has.
+        let providers = providers_unlisted(gateway)?;
+        let failed = list_providers(gateway, &providers).await;
+        models = match agy_models(gateway) {
+            Ok(models) => models,
+            Err(e) => return unavailable(e.code.as_str(), &e.message),
+        };
+        if models.is_empty() {
+            let message = match failed {
+                Some((name, reason)) => {
+                    format!("尚无可用模型，供应商“{name}”的模型列表未能取得：{reason}")
+                }
+                None => AGY_NO_MODELS.into(),
+            };
+            return unavailable(code::MODELS, &message);
+        }
     }
     Some(
         hyper::Response::builder()
