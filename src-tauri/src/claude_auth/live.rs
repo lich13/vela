@@ -1,17 +1,69 @@
-//! Claude Code's own login, read where Claude Code keeps it: the macOS
-//! keychain or `.credentials.json` in its settings directory, and the account
-//! it recorded in its global file. Nothing here writes.
-use crate::storage::{self, Result};
+//! Claude Code's own login, where Claude Code keeps it: the macOS keychain
+//! or `.credentials.json` in its settings directory, and the account it
+//! recorded in its global file. The login is replaced only through a
+//! `LoginStore`, and of the global file only what names the account is
+//! rewritten.
+use super::locks::{self, DirLock, Terms};
+use crate::{
+    errors::code,
+    gateway::claude_config,
+    storage::{self, AppError, Result},
+};
 use serde_json::Value;
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 const CREDENTIALS_FILE: &str = ".credentials.json";
+/// The file of Vela's data directory the saved accounts are kept in.
+pub(crate) const VAULT_FILE: &str = "claude-accounts.json";
 /// The largest global file that is read. Claude Code keeps every project's
 /// history in it, so it outgrows what a settings file is allowed.
 const GLOBAL_LIMIT: u64 = 16 * 1024 * 1024;
+/// The largest credential document that is read or written.
+const LOGIN_LIMIT: u64 = 256 * 1024;
+/// The keys of a credential document that go with the account. Every other
+/// one, the logins of MCP servers among them, belongs to the machine and
+/// stays where it is when the account changes.
+pub(crate) const ACCOUNT_KEYS: [&str; 7] = [
+    "claudeAiOauth",
+    "organizationUuid",
+    "trustedDeviceToken",
+    "enterpriseGateway",
+    "designOauth",
+    "trustedDeviceEnrolledAfterRefusalAtMs",
+    "cloudSessionsOauth",
+];
+/// What Claude Code keeps in its global file about the account that was
+/// signed in, beside `oauthAccount`. It asks for each again once it is gone.
+const ACCOUNT_CACHE_KEYS: [&str; 19] = [
+    "additionalModelOptionsCache",
+    "additionalModelOptionsAnsweredAt",
+    "additionalModelCostsCache",
+    "modelAccessCache",
+    "orgModelDefaultCache",
+    "cachedArtifactRoster",
+    "artifactRosterDenied",
+    "lastSeenOrgDefaultUpdatedAt",
+    "clientDataCache",
+    "clientDataCacheSlots",
+    "autoCompactWindowsCache",
+    "cachedUsageUtilization",
+    "metricsStatusCache",
+    "metricsStatusCacheByPrincipal",
+    "githubWebConnectionStatusCache",
+    "unusedLimitResetStatusCache",
+    "startupPrefetchedAt",
+    "cachedExtraUsageDisabledReason",
+    "penguinModeOrgEnabled",
+];
+/// How long Claude Code may leave the lock of its global file unmarked.
+const CONFIG_STALE: Duration = Duration::from_secs(10);
+fn err(c: &str, msg: &str) -> AppError {
+    AppError::new(c, msg)
+}
 
 /// Where one Claude Code keeps its login, and where Vela keeps the accounts
 /// saved from it.
@@ -35,7 +87,7 @@ impl Paths {
         }
     }
     pub fn vault_file(&self) -> PathBuf {
-        self.data_dir.join("claude-accounts.json")
+        self.data_dir.join(VAULT_FILE)
     }
     pub fn credentials_file(&self) -> PathBuf {
         self.home.join(CREDENTIALS_FILE)
@@ -59,15 +111,36 @@ pub(crate) fn global_file(home: &Path, user_home: Option<&Path>) -> PathBuf {
         .filter(|beside| beside.is_file())
         .unwrap_or(inside)
 }
-/// The account Claude Code recorded in its global file `global`, null where
-/// it recorded none or the file cannot be read.
-pub(crate) fn oauth_account(global: &Path) -> Value {
-    storage::read_user_bounded(global, GLOBAL_LIMIT)
+/// What Claude Code's global file tells of accounts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Recorded {
+    /// `oauthAccount`: the account it holds as signed in. Null where it
+    /// holds none.
+    pub account: Value,
+    /// `knownAccounts`: what it has learnt of each account it has seen, by
+    /// account identifier.
+    pub known: Value,
+}
+/// What the global file `global` tells of accounts; nothing where the file
+/// is not there or cannot be read.
+pub(crate) fn recorded(global: &Path) -> Recorded {
+    let Some(mut value) = storage::read_user_bounded(global, GLOBAL_LIMIT)
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .and_then(|mut value| value.get_mut("oauthAccount").map(Value::take))
-        .unwrap_or_default()
+    else {
+        return Recorded::default();
+    };
+    let mut taken = |key: &str| value.get_mut(key).map(Value::take).unwrap_or_default();
+    Recorded {
+        account: taken("oauthAccount"),
+        known: taken("knownAccounts"),
+    }
+}
+/// The account Claude Code recorded in its global file `global`, null where
+/// it recorded none or the file cannot be read.
+pub(crate) fn oauth_account(global: &Path) -> Value {
+    recorded(global).account
 }
 
 /// The keychain items Claude Code may keep the login of `home` under, the
@@ -205,6 +278,421 @@ pub(crate) fn read_login<T>(
         std::iter::empty()
     };
     first_login(stored, || file_login(home), accept)
+}
+
+/// Whether the credential document `document` signs anyone in: it holds a
+/// token of Claude's own login.
+pub(crate) fn signed_in(document: &Value) -> bool {
+    let oauth = &document["claudeAiOauth"];
+    ["accessToken", "refreshToken"]
+        .iter()
+        .any(|key| oauth[*key].as_str().is_some_and(|token| !token.is_empty()))
+}
+/// Whether two stored documents say the same, however they are written.
+fn same_document(one: &str, other: &str) -> bool {
+    one == other
+        || matches!(
+            (serde_json::from_str::<Value>(one), serde_json::from_str::<Value>(other)),
+            (Ok(one), Ok(other)) if one == other
+        )
+}
+fn document_text(raw: Vec<u8>) -> Result<String> {
+    String::from_utf8(raw).map_err(|_| err(code::UTF8, "Claude 登录凭据不是有效的 UTF-8 文本"))
+}
+fn unverified() -> AppError {
+    err(code::AUTH, "Claude 登录凭据写入后校验失败")
+}
+
+/// Where Claude Code keeps its login. Everything that changes the login goes
+/// through one, so that what is tested never touches the place a real login
+/// is kept.
+pub(crate) trait LoginStore: Send + Sync {
+    /// The whole stored document, every top-level key; `None` where nothing
+    /// is kept. An `interactive` read may wait for the user to let it
+    /// through.
+    fn read(&self, interactive: bool) -> Result<Option<String>>;
+    /// Puts `document` in place of the stored one if that still has the
+    /// revision `expected`, and reads it back.
+    fn write(&self, document: &str, expected: &str) -> Result<()>;
+    /// What changes whenever the stored document may have: looked at each
+    /// round of the poll, which reads only then.
+    fn stamp(&self) -> Result<String>;
+    /// The least a poll nobody watches leaves between two reads, where a
+    /// read costs more than looking at a file.
+    fn idle_pace(&self) -> Option<Duration> {
+        None
+    }
+}
+/// The login in `.credentials.json` of a settings directory, where Claude
+/// Code keeps it off macOS and wherever the keychain will not hold it.
+pub(crate) struct FileStore {
+    file: PathBuf,
+}
+impl FileStore {
+    pub fn new(paths: &Paths) -> Self {
+        Self {
+            file: paths.credentials_file(),
+        }
+    }
+    /// Whether Claude Code keeps the login sealed beside where the file
+    /// would be. Nothing is read from that and nothing may be written over
+    /// it.
+    fn sealed(&self) -> bool {
+        let mut name = self.file.clone().into_os_string();
+        name.push(".sealed");
+        let sealed = storage::user_file_stamp(Path::new(&name), u64::MAX);
+        !matches!(sealed, Ok(storage::UserPathStamp::Missing))
+    }
+    fn unsupported() -> AppError {
+        err(
+            code::UNSUPPORTED,
+            "此版本的 Claude Code 使用了 Vela 尚不支持的凭据存储方式",
+        )
+    }
+}
+impl LoginStore for FileStore {
+    fn read(&self, _interactive: bool) -> Result<Option<String>> {
+        match storage::read_user_bounded(&self.file, LOGIN_LIMIT)? {
+            Some(raw) => document_text(raw).map(Some),
+            None if self.sealed() => Err(Self::unsupported()),
+            None => Ok(None),
+        }
+    }
+    fn write(&self, document: &str, expected: &str) -> Result<()> {
+        if expected == storage::revision(None) && self.sealed() {
+            return Err(Self::unsupported());
+        }
+        storage::atomic_write_user(&self.file, document.as_bytes(), Some(expected))?;
+        let kept = self.read(true)?;
+        kept.is_some_and(|kept| same_document(&kept, document))
+            .then_some(())
+            .ok_or_else(unverified)
+    }
+    fn stamp(&self) -> Result<String> {
+        Ok(match storage::user_file_stamp(&self.file, LOGIN_LIMIT)? {
+            storage::UserPathStamp::Missing => format!("file:0:{}", self.sealed()),
+            storage::UserPathStamp::File(st) => format!(
+                "file:1:{}:{}:{}:{:?}:{:?}",
+                st.len, st.modified_sec, st.modified_nsec, st.file, st.owner_uid
+            ),
+        })
+    }
+}
+
+/// The line that has `security -i` put `document` in the keychain item
+/// `service` of `account`, replacing what the item holds. It is given to
+/// `security` as input and never as an argument, which every process of the
+/// machine may read; a line longer than `security` takes is refused for that
+/// reason and not passed some other way.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn keychain_write_command(
+    account: &str,
+    service: &str,
+    document: &str,
+) -> Result<String> {
+    // Neither is escaped: a name that would need it is not one Claude Code
+    // files a login under.
+    let plain = |name: &str| {
+        !name.is_empty()
+            && !name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+    };
+    if !plain(account) || !plain(service) {
+        return Err(unnamed_item());
+    }
+    let digits: String = document.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let command =
+        format!("add-generic-password -U -a \"{account}\" -s \"{service}\" -X \"{digits}\"\n");
+    if command.len() > crate::keychain::KEYCHAIN_COMMAND_LIMIT {
+        return Err(err(code::AUTH, "Claude 登录凭据过大，无法写入钥匙串"));
+    }
+    Ok(command)
+}
+#[cfg(any(target_os = "macos", test))]
+fn unnamed_item() -> AppError {
+    err(
+        code::AUTH,
+        "钥匙串中 Claude 登录凭据的账户名无法识别，未写入",
+    )
+}
+/// The login in the macOS keychain, where Claude Code keeps it there, with
+/// `.credentials.json` behind it as Claude Code has it.
+#[cfg(target_os = "macos")]
+pub(crate) struct KeychainStore {
+    /// The items the login may be under, the likelier first.
+    services: Vec<String>,
+    file: FileStore,
+}
+/// Where a login was found, which is where it is written back.
+#[cfg(target_os = "macos")]
+enum Kept {
+    /// A keychain item and the account it is filed under, where
+    /// `security` could tell it.
+    Item(String, Option<String>),
+    File,
+    Nowhere,
+}
+#[cfg(target_os = "macos")]
+impl KeychainStore {
+    pub fn new(paths: &Paths) -> Self {
+        Self {
+            services: keychain_services(&paths.home, dirs::home_dir().as_deref()),
+            file: FileStore::new(paths),
+        }
+    }
+    fn security(
+        args: &[&str],
+        input: Option<&str>,
+        timeout: Duration,
+    ) -> Result<std::process::Output> {
+        use crate::keychain::SecurityFailure;
+        crate::keychain::security(args, input, timeout).map_err(|failure| match failure {
+            SecurityFailure::TimedOut => err(code::AUTH, "访问 macOS 钥匙串超时，请重试"),
+            SecurityFailure::Unavailable => {
+                err(code::AUTH, "无法访问 macOS 钥匙串中的 Claude 登录凭据")
+            }
+        })
+    }
+    /// The account the item `service` is filed under and the document in
+    /// it; `None` where there is no such item. An item that is there and
+    /// will not be read is an error: taken for no login, the next write
+    /// would replace it unseen.
+    fn item(service: &str, timeout: Duration) -> Result<Option<(Option<String>, String)>> {
+        let unreadable = || err(code::AUTH, "无法读取 macOS 钥匙串中的 Claude 登录凭据");
+        // errSecItemNotFound
+        const ABSENT: Option<i32> = Some(44);
+        // Without `-w` only the attributes of the item are printed.
+        let found = Self::security(&["find-generic-password", "-s", service], None, timeout)?;
+        match found.status.code() {
+            Some(0) => {}
+            ABSENT => return Ok(None),
+            _ => return Err(unreadable()),
+        }
+        let account = keychain_account(&String::from_utf8_lossy(&found.stdout));
+        let mut args = vec!["find-generic-password"];
+        if let Some(account) = &account {
+            args.extend(["-a", account]);
+        }
+        args.extend(["-s", service, "-w"]);
+        let output = Self::security(&args, None, timeout)?;
+        match output.status.code() {
+            Some(0) => document_text(printed_secret(&output.stdout))
+                .map(|document| Some((account, document))),
+            ABSENT => Ok(None),
+            _ => Err(unreadable()),
+        }
+    }
+    /// Where the login is and the document there: the first place that
+    /// signs somebody in, else the first that holds anything, the keychain
+    /// items before the file.
+    fn kept(&self, interactive: bool) -> Result<(Kept, Option<String>)> {
+        let timeout = Duration::from_secs(if interactive { 60 } else { 5 });
+        let holds_login = |document: &str| {
+            serde_json::from_str::<Value>(document).is_ok_and(|document| signed_in(&document))
+        };
+        let mut first = None;
+        for service in &self.services {
+            if let Some((account, document)) = Self::item(service, timeout)? {
+                let kept = Kept::Item(service.clone(), account);
+                if holds_login(&document) {
+                    return Ok((kept, Some(document)));
+                }
+                first.get_or_insert((kept, document));
+            }
+        }
+        Ok(match (first, self.file.read(interactive)?) {
+            (Some(_), Some(document)) if holds_login(&document) => (Kept::File, Some(document)),
+            (Some((kept, document)), _) => (kept, Some(document)),
+            (None, Some(document)) => (Kept::File, Some(document)),
+            (None, None) => (Kept::Nowhere, None),
+        })
+    }
+}
+#[cfg(target_os = "macos")]
+impl LoginStore for KeychainStore {
+    fn read(&self, interactive: bool) -> Result<Option<String>> {
+        self.kept(interactive).map(|(_, document)| document)
+    }
+    fn write(&self, document: &str, expected: &str) -> Result<()> {
+        let (kept, current) = self.kept(true)?;
+        if storage::revision(current.as_deref().map(str::as_bytes)) != expected {
+            return Err(err(
+                code::CONFLICT,
+                "Claude 登录凭据已被其他程序修改，请重新读取后再操作",
+            ));
+        }
+        let (service, account) = match kept {
+            Kept::File => return self.file.write(document, expected),
+            Kept::Item(service, account) => (service, account.ok_or_else(unnamed_item)?),
+            // Nobody is signed in: the login goes where Claude Code itself
+            // would put it.
+            Kept::Nowhere => (
+                self.services[0].clone(),
+                fallback_account(std::env::var("USER").ok().as_deref()),
+            ),
+        };
+        let command = keychain_write_command(&account, &service, document)?;
+        let timeout = Duration::from_secs(60);
+        Self::security(&["-i"], Some(&command), timeout)?;
+        // What `security -i` answers says little of the command it was
+        // given: the item is read again instead.
+        let written = Self::item(&service, timeout)?;
+        written
+            .is_some_and(|(_, written)| same_document(&written, document))
+            .then_some(())
+            .ok_or_else(|| err(code::AUTH, "无法写入 macOS 钥匙串中的 Claude 登录凭据"))
+    }
+    fn stamp(&self) -> Result<String> {
+        // Any write to the keychain moves its file. Where that file cannot
+        // be looked at the login is read every half a minute.
+        let keychain = match crate::keychain::keychain_fingerprint() {
+            Some(fingerprint) => format!("{fingerprint:?}"),
+            None => format!("unseen:{}", storage::now_secs() / 30),
+        };
+        Ok(format!("keychain:{keychain}:{}", self.file.stamp()?))
+    }
+    fn idle_pace(&self) -> Option<Duration> {
+        // A read starts `security`, twice for each item.
+        Some(Duration::from_secs(30))
+    }
+}
+/// Where Claude Code keeps the login of `paths` on this system.
+pub(crate) fn system_store(paths: &Paths) -> Box<dyn LoginStore> {
+    // A test never comes near the keychain, whatever it runs on.
+    #[cfg(target_os = "macos")]
+    if !cfg!(test) {
+        return Box::new(KeychainStore::new(paths));
+    }
+    Box::new(FileStore::new(paths))
+}
+
+fn unreadable_global() -> AppError {
+    err(
+        code::CLAUDE_CONFIG,
+        "Claude Code 的 .claude.json 无法解析，未写入账号资料",
+    )
+}
+/// The text of Claude Code's global file with `account` as the account it
+/// holds as signed in, or with none where `account` is `None`, and without
+/// what it kept about the account before. Every other byte stays as it is:
+/// the file holds the history of every project, in an order and with numbers
+/// that reading and writing it whole would not keep.
+pub(crate) fn patch_profile(text: &str, account: Option<&Value>) -> Result<String> {
+    let _: serde::de::IgnoredAny = serde_json::from_str(text).map_err(|_| unreadable_global())?;
+    let start = text.len() - text.trim_start().len();
+    let members = claude_config::object(text, start, unreadable_global)?;
+    let mut named = (0..members.len()).filter(|index| members[*index].key == "oauthAccount");
+    let recorded = named.next();
+    if named.next().is_some() {
+        return Err(err(
+            code::CLAUDE_CONFIG,
+            "Claude Code 的 .claude.json 有重复的 oauthAccount，未写入账号资料",
+        ));
+    }
+    let gone: Vec<bool> = (0..members.len())
+        .map(|index| {
+            ACCOUNT_CACHE_KEYS.contains(&members[index].key.as_str())
+                || (account.is_none() && recorded == Some(index))
+        })
+        .collect();
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    // A member goes with the comma after it. Those after the last one kept
+    // go together, with the comma before them.
+    let tail = gone
+        .iter()
+        .rposition(|gone| !gone)
+        .map_or(0, |kept| kept + 1);
+    for index in (0..tail).filter(|index| gone[*index]) {
+        edits.push((
+            members[index].start..members[index + 1].start,
+            String::new(),
+        ));
+    }
+    if let Some(last) = members.last().filter(|_| tail < members.len()) {
+        let from = match tail {
+            0 => members[0].start,
+            tail => members[tail - 1].span.end,
+        };
+        edits.push((from..last.span.end, String::new()));
+    }
+    if let Some(account) = account {
+        let value = account.to_string();
+        match recorded {
+            Some(index) => edits.push((members[index].span.clone(), value)),
+            None => {
+                let kept: Vec<claude_config::Member> = members
+                    .into_iter()
+                    .zip(&gone)
+                    .filter_map(|(member, gone)| (!gone).then_some(member))
+                    .collect();
+                let added = vec![("oauthAccount".to_owned(), value)];
+                edits.push(claude_config::insertion(text, start, &kept, added));
+            }
+        }
+    }
+    // From the end backwards, so that no edit moves another; where a member
+    // is added at the point others are removed from, they are removed first.
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse((range.start, range.end)));
+    let mut patched = text.to_owned();
+    for (range, value) in edits {
+        patched.replace_range(range, &value);
+    }
+    Ok(patched)
+}
+/// Leaves `account` as the account Claude Code's global file `global` holds
+/// as signed in, see `patch_profile`, under the lock Claude Code takes to
+/// write the file and only over the file as it was read. A file that is not
+/// there is not made.
+pub(crate) fn write_profile(global: &Path, account: Option<&Value>, wait: Duration) -> Result<()> {
+    if storage::read_user_bounded(global, GLOBAL_LIMIT)?.is_none() {
+        return Ok(());
+    }
+    let busy = || {
+        err(
+            code::BUSY,
+            "Claude Code 正在改写 .claude.json，账号资料稍后再写入",
+        )
+    };
+    let terms = Terms {
+        stale: CONFIG_STALE,
+        wait,
+    };
+    let _held = match locks::config_lock(global)? {
+        Some(lock) => Some(DirLock::acquire(&lock, terms)?.ok_or_else(busy)?),
+        None => None,
+    };
+    for _ in 0..3 {
+        let Some(raw) = storage::read_user_bounded(global, GLOBAL_LIMIT)? else {
+            return Ok(());
+        };
+        let text = String::from_utf8(raw).map_err(|_| unreadable_global())?;
+        let patched = patch_profile(&text, account)?;
+        let read = storage::revision(Some(text.as_bytes()));
+        match storage::atomic_write_user(global, patched.as_bytes(), Some(&read)) {
+            Err(error) if error.code == code::CONFLICT => continue,
+            written => return written,
+        }
+    }
+    Err(busy())
+}
+
+/// What the lock of the global file `global` looks like: whether it is held,
+/// since when, and whether whoever took it has left it behind. A write that
+/// gave up waiting for the lock is worth trying again once that changes.
+pub(crate) fn config_lock_state(global: &Path) -> String {
+    let marked = locks::config_lock(global)
+        .ok()
+        .flatten()
+        .and_then(|lock| std::fs::symlink_metadata(lock).ok())
+        .and_then(|lock| lock.modified().ok());
+    match marked {
+        Some(marked) => {
+            let abandoned = marked.elapsed().is_ok_and(|age| age > CONFIG_STALE);
+            format!("held:{marked:?}:{abandoned}")
+        }
+        None => "free".to_owned(),
+    }
 }
 
 /// The plan under the name Claude Code recorded for this login; without one
@@ -634,5 +1122,300 @@ mod tests {
             organization_uuid: Some("fixture-org".into()),
         };
         assert_eq!(identity.key(), "1c8b05034b5dde36");
+    }
+    #[test]
+    fn a_document_signs_somebody_in_only_with_a_token_of_claudes_own_login() {
+        for somebody in [
+            json!({"claudeAiOauth": {"accessToken": "fixture-access"}}),
+            json!({"claudeAiOauth": {"accessToken": "", "refreshToken": "fixture-refresh"}}),
+        ] {
+            assert!(signed_in(&somebody), "{somebody}");
+        }
+        for nobody in [
+            json!({}),
+            json!({"claudeAiOauth": {}}),
+            json!({"claudeAiOauth": {"accessToken": "", "refreshToken": ""}}),
+            json!({"claudeAiOauth": {"accessToken": 7}}),
+            json!({"mcpOAuth": {"fixture-server": {"accessToken": "fixture-mcp-token"}}}),
+            json!([]),
+        ] {
+            assert!(!signed_in(&nobody), "{nobody}");
+        }
+    }
+    #[test]
+    fn what_the_global_file_knows_of_accounts_is_read_beside_the_one_signed_in() {
+        let root = tempfile::tempdir().unwrap();
+        let global = root.path().join(".claude.json");
+        assert_eq!(recorded(&global), Recorded::default());
+        let known = json!({"fixture-other": {"emailAddress": "other@example.invalid"}});
+        let account = json!({"accountUuid": "fixture-account"});
+        std::fs::write(
+            &global,
+            json!({"oauthAccount": account, "knownAccounts": known, "projects": {}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(recorded(&global), Recorded { account, known });
+        std::fs::write(&global, "{\"oauthAccount\": {").unwrap();
+        assert_eq!(recorded(&global), Recorded::default());
+    }
+    fn fixture_paths(root: &Path) -> Paths {
+        let home = root.join(".claude");
+        std::fs::create_dir_all(&home).unwrap();
+        Paths::resolve(&home, root, &root.join(".vela"))
+    }
+    #[test]
+    fn the_login_file_is_replaced_only_while_it_is_the_one_that_was_read() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let file = paths.credentials_file();
+        let store = FileStore::new(&paths);
+        let (one, two) = (r#"{"fixture": 1}"#, r#"{"fixture": 2}"#);
+        assert_eq!(store.read(true).unwrap(), None);
+        let absent = store.stamp().unwrap();
+        // Written where nothing was, for the user alone.
+        let refused = store.write(one, "fixture-stale").unwrap_err();
+        assert_eq!(refused.code, code::CONFLICT);
+        assert!(!file.exists());
+        store.write(one, &storage::revision(None)).unwrap();
+        assert_eq!(store.read(false).unwrap().as_deref(), Some(one));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let first = store.stamp().unwrap();
+        assert_ne!(first, absent);
+        assert_eq!(store.stamp().unwrap(), first);
+        // Somebody wrote since: what they wrote stays.
+        let refused = store.write(two, &storage::revision(None)).unwrap_err();
+        assert_eq!(refused.code, code::CONFLICT);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), one);
+        store
+            .write(two, &storage::revision(Some(one.as_bytes())))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), two);
+        assert_ne!(store.stamp().unwrap(), first);
+        // A file costs nothing to read: the poll is not paced.
+        assert_eq!(store.idle_pace(), None);
+        // What is no text is no login.
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(store.read(true).unwrap_err().code, code::UTF8);
+        // Neither is a file too large to be one, of which nothing is read.
+        std::fs::write(&file, vec![b' '; LOGIN_LIMIT as usize + 1]).unwrap();
+        assert!(store.read(true).is_err());
+    }
+    #[test]
+    fn a_sealed_login_is_neither_read_nor_written_over() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        let store = FileStore::new(&paths);
+        let open = store.stamp().unwrap();
+        let sealed = paths.home.join(".credentials.json.sealed");
+        std::fs::write(&sealed, b"fixture-sealed").unwrap();
+        let unsupported = |refused: AppError| {
+            assert_eq!(refused.code, code::UNSUPPORTED);
+            assert_eq!(
+                refused.message,
+                "此版本的 Claude Code 使用了 Vela 尚不支持的凭据存储方式"
+            );
+        };
+        unsupported(store.read(true).unwrap_err());
+        unsupported(
+            store
+                .write(r#"{"fixture": 1}"#, &storage::revision(None))
+                .unwrap_err(),
+        );
+        assert!(!paths.credentials_file().exists());
+        assert_eq!(std::fs::read(&sealed).unwrap(), b"fixture-sealed");
+        // The poll sees the seal come and go.
+        assert_ne!(store.stamp().unwrap(), open);
+    }
+    #[test]
+    fn the_keychain_line_holds_the_login_as_digits_and_one_too_long_is_refused() {
+        let service = "Claude Code-credentials";
+        let line = keychain_write_command("fixture", service, "{\"a\":\"é\"}\n").unwrap();
+        assert_eq!(
+            line,
+            "add-generic-password -U -a \"fixture\" -s \"Claude Code-credentials\" \
+             -X \"7b2261223a22c3a9227d0a\"\n"
+        );
+        // Whatever the document holds, the line is one line of plain text.
+        let quoted = keychain_write_command("fixture", service, "\" -w \\\n\"x").unwrap();
+        assert_eq!(quoted.matches('"').count(), 6);
+        assert_eq!(quoted.matches('\n').count(), 1);
+        assert!(quoted.is_ascii());
+
+        // The longest line `security` takes, and one byte more.
+        let limit = crate::keychain::KEYCHAIN_COMMAND_LIMIT;
+        let empty = keychain_write_command("fixture", service, "")
+            .unwrap()
+            .len();
+        let fits = "x".repeat((limit - empty) / 2);
+        let longest = keychain_write_command("fixture", service, &fits).unwrap();
+        assert!(longest.len() <= limit && longest.len() + 2 > limit);
+        let refused = keychain_write_command("fixture", service, &format!("{fits}x")).unwrap_err();
+        assert_eq!(refused.code, code::AUTH);
+        assert_eq!(refused.message, "Claude 登录凭据过大，无法写入钥匙串");
+        // The error does not hold what was refused.
+        let secret = "fixture-secret".repeat(limit);
+        let refused = keychain_write_command("fixture", service, &secret).unwrap_err();
+        assert!(!format!("{refused:?}").contains("fixture-secret"));
+
+        // A name that would end the quotes or the line is not written under.
+        for (account, service) in [
+            ("fix\"ture", service),
+            ("fix\\ture", service),
+            ("fix\nture", service),
+            ("", service),
+            ("fixture", "Claude Code\"-credentials"),
+            ("fixture", ""),
+        ] {
+            let refused = keychain_write_command(account, service, "{}").unwrap_err();
+            assert_eq!(refused.code, code::AUTH, "{account:?} {service:?}");
+            assert_eq!(
+                refused.message,
+                "钥匙串中 Claude 登录凭据的账户名无法识别，未写入"
+            );
+        }
+        // A name of several words or of other letters is.
+        assert!(keychain_write_command("fixture user", service, "{}").is_ok());
+        assert!(keychain_write_command("用户", service, "{}").is_ok());
+    }
+    #[test]
+    fn the_account_of_the_global_file_is_replaced_and_every_other_byte_kept() {
+        let account = json!({"emailAddress": "new@example.invalid", "accountUuid": "fixture-new"});
+        let written = r#"{"accountUuid":"fixture-new","emailAddress":"new@example.invalid"}"#;
+        let text = concat!(
+            "{\n",
+            "  \"numStartups\": 12,\n",
+            "  \"cachedUsageUtilization\": {\"five_hour\": 3},\n",
+            "  \"oauthAccount\": {\n",
+            "    \"accountUuid\": \"fixture-old\",\n",
+            "    \"emailAddress\": \"old@example.invalid\"\n",
+            "  },\n",
+            "  \"modelAccessCache\": {\"fixture\": true},\n",
+            "  \"projects\": {\"/fixture\": {\"b\": 2.50, \"a\": 12345678901234567890123}},\n",
+            "  \"startupPrefetchedAt\": 1765432100000,\n",
+            "  \"penguinModeOrgEnabled\": false\n",
+            "}\n",
+        );
+        let kept = |account: &str| {
+            format!(
+                "{{\n  \"numStartups\": 12,\n{account}  \"projects\": {{\"/fixture\": {{\"b\": 2.50, \"a\": 12345678901234567890123}}}}\n}}\n"
+            )
+        };
+        // Replaced where it was; what was kept about the account before is
+        // gone, wherever in the file it was.
+        assert_eq!(
+            patch_profile(text, Some(&account)).unwrap(),
+            kept(&format!("  \"oauthAccount\": {written},\n"))
+        );
+        // Taken out, for an account nothing is recorded of.
+        assert_eq!(patch_profile(text, None).unwrap(), kept(""));
+        // Added after the last member, in the layout the file has.
+        let signed_out = kept("");
+        assert_eq!(
+            patch_profile(&signed_out, Some(&account)).unwrap(),
+            format!(
+                "{{\n  \"numStartups\": 12,\n  \"projects\": {{\"/fixture\": {{\"b\": 2.50, \"a\": 12345678901234567890123}}}},\n  \"oauthAccount\": {written}\n}}\n"
+            )
+        );
+        assert_eq!(patch_profile(&signed_out, None).unwrap(), signed_out);
+        // On one line, and with nothing else in the file.
+        assert_eq!(
+            patch_profile(
+                r#"{"a":1,"clientDataCache":[1,2],"oauthAccount":null}"#,
+                Some(&account)
+            )
+            .unwrap(),
+            format!(r#"{{"a":1,"oauthAccount":{written}}}"#)
+        );
+        assert_eq!(
+            patch_profile(r#"{"a":1}"#, Some(&account)).unwrap(),
+            format!(r#"{{"a":1, "oauthAccount": {written}}}"#)
+        );
+        assert_eq!(
+            patch_profile(
+                r#"  {"oauthAccount": {"x": "}"}, "clientDataCache": {}}  "#,
+                None
+            )
+            .unwrap(),
+            "  {}  "
+        );
+        for (emptied, added) in [("{}", &account), ("{\"modelAccessCache\": {}\n}", &account)] {
+            let patched = patch_profile(emptied, Some(added)).unwrap();
+            let read: Value = serde_json::from_str(&patched).unwrap();
+            assert_eq!(read, json!({"oauthAccount": account}), "{patched}");
+        }
+        // A key inside another object is not the account's.
+        let nested = r#"{"projects": {"oauthAccount": 1, "modelAccessCache": 2}}"#;
+        assert_eq!(patch_profile(nested, None).unwrap(), nested);
+
+        // What cannot be told apart or read is left for Claude Code.
+        for unreadable in [
+            r#"{"oauthAccount": 1, "a": 2, "oauthAccount": 3}"#,
+            "{\"oauthAccount\": ",
+            "[]",
+            "",
+            "{} trailing",
+        ] {
+            let refused = patch_profile(unreadable, Some(&account)).unwrap_err();
+            assert_eq!(refused.code, code::CLAUDE_CONFIG, "{unreadable}");
+        }
+    }
+    #[test]
+    fn the_global_file_is_written_under_its_lock_and_never_made() {
+        let root = tempfile::tempdir().unwrap();
+        let global = root.path().join(".claude.json");
+        let account = json!({"accountUuid": "fixture-new"});
+        let brief = Duration::from_millis(40);
+        // No file: Claude Code makes its own when it runs.
+        write_profile(&global, Some(&account), brief).unwrap();
+        assert!(!global.exists());
+        assert_eq!(config_lock_state(&global), "free");
+
+        let text = "{\n  \"numStartups\": 12,\n  \"oauthAccount\": {\"accountUuid\": \"fixture-old\"}\n}\n";
+        std::fs::write(&global, text).unwrap();
+        // Claude Code holds the lock: the file is left to it.
+        let lock = locks::config_lock(&global).unwrap().unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let held = config_lock_state(&global);
+        assert!(
+            held.starts_with("held:") && held.ends_with(":false"),
+            "{held}"
+        );
+        let busy = write_profile(&global, Some(&account), brief).unwrap_err();
+        assert_eq!(busy.code, code::BUSY);
+        assert_eq!(
+            busy.message,
+            "Claude Code 正在改写 .claude.json，账号资料稍后再写入"
+        );
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), text);
+        assert!(lock.is_dir());
+        // Left behind by something that is gone, the lock is taken over.
+        let long_ago = std::time::SystemTime::now() - CONFIG_STALE - Duration::from_secs(5);
+        locks::touch(&lock, long_ago).unwrap();
+        let abandoned = config_lock_state(&global);
+        assert!(
+            abandoned.ends_with(":true") && abandoned != held,
+            "{abandoned}"
+        );
+        write_profile(&global, Some(&account), brief).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&global).unwrap(),
+            "{\n  \"numStartups\": 12,\n  \"oauthAccount\": {\"accountUuid\":\"fixture-new\"}\n}\n"
+        );
+        assert!(!lock.exists());
+        assert_eq!(config_lock_state(&global), "free");
+        // A file that does not read is left as it is, and so is its lock.
+        std::fs::write(&global, "{\"oauthAccount\": ").unwrap();
+        let refused = write_profile(&global, None, brief).unwrap_err();
+        assert_eq!(refused.code, code::CLAUDE_CONFIG);
+        assert_eq!(
+            std::fs::read_to_string(&global).unwrap(),
+            "{\"oauthAccount\": "
+        );
+        assert!(!lock.exists());
     }
 }

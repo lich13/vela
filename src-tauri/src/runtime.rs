@@ -440,6 +440,7 @@ impl Runtime {
             let mut agy_auth_stamp: Option<String> = None;
             let mut agy_auth_revision: Option<String> = None;
             let mut agy_auth_error: Option<String> = None;
+            let mut claude_auth_watch = claude_auth::Watch::default();
             loop {
                 let attentive = runtime.sink.attentive();
                 wait_next_background_poll(attentive, &runtime.poll_wake).await;
@@ -606,6 +607,8 @@ impl Runtime {
                         }
                     }
                 }
+                // So is a new Claude Code login.
+                claude_auth::poll(&runtime, &mut claude_auth_watch, attentive).await;
                 runtime.sink.tick();
             }
         });

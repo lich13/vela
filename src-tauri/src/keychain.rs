@@ -11,6 +11,11 @@ pub(crate) type KeychainFingerprint = (u64, u64, u128);
 /// One value read from the keychain, under the fingerprint and at the moment
 /// it was read.
 pub(crate) type KeychainCache = Mutex<Option<(KeychainFingerprint, Instant, Option<String>)>>;
+/// The longest line `security -i` takes as one command. A secret is written
+/// through such a line so that it never shows among the arguments of a
+/// process; one that would make the line longer is refused, not passed some
+/// other way.
+pub(crate) const KEYCHAIN_COMMAND_LIMIT: usize = 4096;
 
 /// The cached value while the keychain file is the one it was read under, or
 /// while it was read less than `min_interval` ago; `fetch` otherwise. An
