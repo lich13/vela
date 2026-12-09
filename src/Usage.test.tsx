@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Attempt,
+  ClaudeUsageQuota,
   Dashboard,
   PricingConfig,
   PricingView,
@@ -23,6 +24,7 @@ import type { ViewState } from "./types";
 
 import { mock } from "./test-bridge";
 import { usageAttempt, usageRecord } from "./test-fixtures";
+import { cycleDays, cycleExact, cycleSpan } from "./usage-cycles";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -97,6 +99,8 @@ let dashboard: Dashboard;
 let state: UsageState;
 let pricing: PricingView;
 let pricingRevision: number;
+/** What Claude's quota is answered with; a promise is one still being read. */
+let claudeQuota: ClaudeUsageQuota | Promise<ClaudeUsageQuota>;
 
 beforeEach(() => {
   mock.command.mockReset();
@@ -136,6 +140,15 @@ beforeEach(() => {
     error: null,
   };
   pricingRevision = 1;
+  // An instance from before the cycles: no more than this was told.
+  claudeQuota = {
+    account: "f***@example.invalid",
+    plan: "Max",
+    windows: [
+      { id: "five_hour", label: "当前 5h", usedPercent: 22.5, resetsAt: null },
+    ],
+    error: null,
+  };
   pricing = {
     config: {
       autoUpdate: true,
@@ -238,6 +251,9 @@ beforeEach(() => {
             oauthAuthMethod: "google-oauth",
             revision: "ag-rev-1",
           };
+        case "get_claude_usage_quota":
+          return structuredClone(await claudeQuota);
+        case "get_claude_usage_stats":
         case "get_antigravity_usage_stats":
           return {
             requests: 1,
@@ -378,6 +394,8 @@ const rangeLabels: Record<string, string> = {
   "30": "30 天",
   all: "全部",
   custom: "自定义",
+  "claude:7d": "当前 7d 周期",
+  "claude:cycle": "当前订阅周期",
 };
 
 async function chooseRange(value: string) {
@@ -1828,4 +1846,358 @@ it("refreshes pricing rows and PriceEditor values when only Sub2API version upda
   fireEvent.click(screen.getByRole("button", { name: "gpt-5.2" }));
   const inputField = await screen.findByLabelText(/输入/);
   expect(inputField).toHaveValue("9");
+});
+
+describe("Claude cycles as time ranges", () => {
+  const day = 86_400_000;
+  // Around now, so the cycles under way are under way whenever this runs.
+  let week: { start: number; until: number };
+  let months: { start: number; end: number; current: boolean }[];
+  const presets = ["今日", "最近 24 小时", "7 天", "14 天", "30 天", "全部"];
+  const cycle = (id: string, start: number, until: number) => ({
+    id,
+    label: "",
+    start,
+    until,
+    live: true,
+  });
+  const today = () => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  };
+  const statsFilter = (): UsageFilter =>
+    calls("get_claude_usage_stats").at(-1)![1].filter;
+  const options = (dialog: HTMLElement) =>
+    within(within(dialog).getByRole("group", { name: "时间范围选项" }))
+      .getAllByRole("button")
+      .map((option) => option.getAttribute("aria-label") ?? option.textContent);
+
+  beforeEach(() => {
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    week = { start: now - 3 * day - 391, until: now + 4 * day - 391 };
+    months = [
+      { start: now - 10 * day, end: now + 20 * day, current: true },
+      { start: now - 40 * day, end: now - 10 * day, current: false },
+      { start: now - 71 * day, end: now - 40 * day, current: false },
+    ];
+    claudeQuota = {
+      account: "f***@example.invalid",
+      plan: "Max",
+      windows: [
+        {
+          id: "five_hour",
+          label: "当前 5h",
+          usedPercent: 0,
+          startsAt: null,
+          resetsAt: null,
+          idle: true,
+        },
+        {
+          id: "seven_day",
+          label: "当前 7d",
+          usedPercent: 48.2,
+          startsAt: week.start,
+          resetsAt: week.until,
+        },
+      ],
+      error: null,
+      updatedAt: now,
+      subscription: { createdAt: months[2].start, cycles: months },
+    };
+  });
+
+  async function openClaude() {
+    await renderUsage();
+    await userEvent.click(screen.getByRole("tab", { name: "Claude Code" }));
+    return screen.findByRole("region", { name: "Claude 官方额度" });
+  }
+  async function openMenu() {
+    await userEvent.click(screen.getByRole("button", { name: "用量时间范围" }));
+    return screen.getByRole("dialog", { name: "选择时间范围" });
+  }
+
+  it("offers the cycles only on Claude Code's own page, between the preset ranges and the custom one", async () => {
+    await renderUsage();
+    let dialog = await openMenu();
+    expect(options(dialog)).toEqual([...presets, "自定义"]);
+    expect(
+      within(dialog).queryByRole("group", { name: "Claude 周期" }),
+    ).not.toBeInTheDocument();
+    cancelDialog(dialog);
+
+    await userEvent.click(screen.getByRole("tab", { name: "Claude Code" }));
+    await screen.findByText("最低剩余 51.8% · 当前 7d");
+    dialog = await openMenu();
+    expect(options(dialog)).toEqual([
+      ...presets,
+      "当前 7d 周期",
+      "当前订阅周期",
+      "过往订阅周期",
+      "自定义",
+    ]);
+    const group = within(dialog).getByRole("group", { name: "Claude 周期" });
+    const sevenDays = within(group).getByRole("button", {
+      name: "当前 7d 周期",
+    });
+    expect(sevenDays).toBeEnabled();
+    expect(sevenDays).toHaveTextContent(
+      `当前 7d 周期${cycleSpan(cycle("claude:7d", week.start, week.until))}`,
+    );
+    expect(
+      within(group).getByRole("button", { name: "当前订阅周期" }),
+    ).toHaveTextContent(
+      `当前订阅周期${cycleDays(cycle("claude:cycle", months[0].start, months[0].end))}`,
+    );
+    // The months before this one are listed only once asked for.
+    expect(
+      within(group).queryByRole("group", { name: "过往订阅周期" }),
+    ).not.toBeInTheDocument();
+    cancelDialog(dialog);
+
+    // Antigravity's page is another client's: nothing of Claude's is listed.
+    await userEvent.click(screen.getByRole("tab", { name: "Antigravity" }));
+    expect(options(await openMenu())).toEqual([...presets, "自定义"]);
+  });
+
+  it("offers no cycles for an instance that tells of none", async () => {
+    const { subscription: _, ...old } = claudeQuota as ClaudeUsageQuota;
+    claudeQuota = old;
+    await openClaude();
+    await screen.findByText("最低剩余 51.8% · 当前 7d");
+    const dialog = await openMenu();
+    expect(options(dialog)).toEqual([...presets, "自定义"]);
+    expect(
+      within(dialog).queryByRole("group", { name: "Claude 周期" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says the quota is still being read where no cycle can be chosen yet", async () => {
+    claudeQuota = new Promise(() => {});
+    await openClaude();
+    const dialog = await openMenu();
+    for (const name of ["当前 7d 周期", "当前订阅周期", "过往订阅周期"]) {
+      const option = within(dialog).getByRole("button", { name });
+      expect(option).toBeDisabled();
+      expect(option).toHaveAttribute("title", "正在读取官方额度…");
+    }
+  });
+
+  it("says why the quota gave no cycle where it could not be read", async () => {
+    claudeQuota = {
+      account: null,
+      plan: null,
+      windows: [],
+      error: "Claude 登录已失效",
+      subscription: null,
+    };
+    const quota = await openClaude();
+    await within(quota).findByRole("alert");
+    const dialog = await openMenu();
+    const title = (name: string) => {
+      const option = within(dialog).getByRole("button", { name });
+      expect(option).toBeDisabled();
+      return option.getAttribute("title");
+    };
+    expect(title("当前 7d 周期")).toBe("Claude 登录已失效");
+    expect(title("当前订阅周期")).toBe("Claude Code 没有记录订阅建立时间");
+    expect(title("过往订阅周期")).toBe("还没有过往的订阅周期");
+  });
+
+  it("says no seven days are under way, and no month before the first", async () => {
+    claudeQuota = {
+      ...(claudeQuota as ClaudeUsageQuota),
+      windows: [
+        {
+          id: "five_hour",
+          label: "当前 5h",
+          usedPercent: 22.5,
+          startsAt: Date.now() - 3_600_000,
+          resetsAt: Date.now() + 4 * 3_600_000,
+        },
+        {
+          id: "seven_day",
+          label: "当前 7d",
+          usedPercent: 0,
+          startsAt: null,
+          resetsAt: null,
+          idle: true,
+        },
+      ],
+      subscription: { createdAt: months[0].start, cycles: [months[0]] },
+    };
+    await openClaude();
+    await screen.findByText("最低剩余 77.5% · 当前 5h");
+    const dialog = await openMenu();
+    const sevenDays = within(dialog).getByRole("button", {
+      name: "当前 7d 周期",
+    });
+    expect(sevenDays).toBeDisabled();
+    expect(sevenDays).toHaveAttribute("title", "没有进行中的 7d 周期");
+    expect(
+      within(dialog).getByRole("button", { name: "当前订阅周期" }),
+    ).toBeEnabled();
+    const before = within(dialog).getByRole("button", {
+      name: "过往订阅周期",
+    });
+    expect(before).toBeDisabled();
+    expect(before).toHaveAttribute("title", "还没有过往的订阅周期");
+  });
+
+  it("reads Claude Code's statistics from where the seven days began, and not again as the quota is read again", async () => {
+    await openClaude();
+    await screen.findByText("最低剩余 51.8% · 当前 7d");
+    const began = Math.floor(Date.now() / 1000) * 1000;
+    await chooseRange("claude:7d");
+    await waitFor(() => expect(statsFilter().start).toBe(week.start));
+    const filter = statsFilter();
+    expect(filter.client).toBe("claude");
+    // Still under way, it ends now.
+    expect(filter.end).toBeGreaterThanOrEqual(began);
+    expect(filter.end).toBeLessThanOrEqual(Date.now());
+    const button = screen.getByRole("button", { name: "用量时间范围" });
+    expect(button).toHaveTextContent("当前 7d 周期");
+    expect(button).toHaveAttribute(
+      "title",
+      cycleExact(cycle("claude:7d", week.start, week.until)),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // The quota read again tells of the same seven days: the statistics are
+    // read the once the refresh itself reads them.
+    await flush();
+    const reads = calls("get_claude_usage_stats").length;
+    const quotaReads = calls("get_claude_usage_quota").length;
+    await userEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    await waitFor(() =>
+      expect(calls("get_claude_usage_quota")).toHaveLength(quotaReads + 1),
+    );
+    await flush();
+    expect(calls("get_claude_usage_stats")).toHaveLength(reads + 1);
+
+    // Once the seven days are others, the statistics are theirs.
+    week = { start: week.until, until: week.until + 7 * day };
+    (claudeQuota as ClaudeUsageQuota).windows[1] = {
+      id: "seven_day",
+      label: "当前 7d",
+      usedPercent: 1,
+      startsAt: week.start,
+      resetsAt: week.until,
+    };
+    await userEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    await waitFor(() => expect(statsFilter().start).toBe(week.start));
+  });
+
+  it("reads the month under way from its start, and a month before it to the moment short of the next", async () => {
+    await openClaude();
+    await screen.findByText("最低剩余 51.8% · 当前 7d");
+    await chooseRange("claude:cycle");
+    await waitFor(() => expect(statsFilter().start).toBe(months[0].start));
+    expect(statsFilter().end).toBeLessThanOrEqual(Date.now());
+    const button = screen.getByRole("button", { name: "用量时间范围" });
+    expect(button).toHaveTextContent("当前订阅周期");
+
+    let dialog = await openMenu();
+    expect(
+      within(dialog).getByRole("button", { name: "当前订阅周期" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    const before = within(dialog).getByRole("button", {
+      name: "过往订阅周期",
+    });
+    expect(before).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(before);
+    expect(before).toHaveAttribute("aria-expanded", "true");
+    const spans = months
+      .slice(1)
+      .map((month) =>
+        cycleDays(cycle("claude:cycle", month.start, month.end)),
+      );
+    const list = within(dialog).getByRole("group", { name: "过往订阅周期" });
+    // Newest first.
+    expect(
+      within(list)
+        .getAllByRole("button")
+        .map((option) => option.textContent),
+    ).toEqual(spans);
+    await userEvent.click(within(list).getByRole("button", { name: spans[1] }));
+    await waitFor(() => expect(statsFilter().start).toBe(months[2].start));
+    expect(statsFilter().end).toBe(months[2].end - 1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(button).toHaveTextContent(`订阅周期 ${spans[1]}`);
+
+    // Opened again, the list is open on the month in force.
+    dialog = await openMenu();
+    expect(
+      within(dialog).getByRole("button", { name: spans[1] }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(dialog).getByRole("button", { name: spans[0] }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("keeps the cycle on the other pages while the client is Claude Code, counts today under another and takes it up again", async () => {
+    await openClaude();
+    await screen.findByText("最低剩余 51.8% · 当前 7d");
+    await chooseRange("claude:7d");
+    await waitFor(() => expect(statsFilter().start).toBe(week.start));
+
+    await userEvent.click(screen.getByRole("tab", { name: "请求日志" }));
+    await waitFor(() =>
+      expect(lastFilter()).toMatchObject({
+        start: week.start,
+        client: "claude",
+      }),
+    );
+    expect(calls("get_usage_dashboard").at(-1)![1].filter).toMatchObject({
+      start: week.start,
+      client: "claude",
+    });
+    const button = screen.getByRole("button", { name: "用量时间范围" });
+    expect(button).toHaveTextContent("当前 7d 周期");
+    // This page offers no cycles; the one in force is still a choice on it.
+    let dialog = await openMenu();
+    expect(options(dialog)).toEqual([...presets, "当前 7d 周期", "自定义"]);
+    expect(
+      within(dialog).getByRole("button", { name: "当前 7d 周期" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(dialog).queryByRole("group", { name: "Claude 周期" }),
+    ).not.toBeInTheDocument();
+    cancelDialog(dialog);
+
+    // The cycle's bounds are kept as the quota last told them, here too.
+    const quotaReads = calls("get_claude_usage_quota").length;
+    await userEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    await waitFor(() =>
+      expect(calls("get_claude_usage_quota")).toHaveLength(quotaReads + 1),
+    );
+    expect(calls("get_claude_usage_quota").at(-1)![1]).toEqual({
+      refresh: false,
+    });
+
+    await userEvent.selectOptions(screen.getByLabelText("用量客户端"), "");
+    await waitFor(() => expect(lastFilter().client).toBeUndefined());
+    expect(lastFilter().start).toBe(today());
+    expect(button).toHaveTextContent("今日");
+    expect(button).not.toHaveAttribute("title");
+    dialog = await openMenu();
+    expect(options(dialog)).toEqual([...presets, "自定义"]);
+    expect(within(dialog).getByRole("button", { name: "今日" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    cancelDialog(dialog);
+
+    await userEvent.selectOptions(
+      screen.getByLabelText("用量客户端"),
+      "claude",
+    );
+    await waitFor(() =>
+      expect(lastFilter()).toMatchObject({
+        start: week.start,
+        client: "claude",
+      }),
+    );
+    expect(button).toHaveTextContent("当前 7d 周期");
+  });
 });

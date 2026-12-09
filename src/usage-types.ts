@@ -314,17 +314,65 @@ export type AntigravityUsageStats = {
   providers?: AntigravityProviderGroup[];
   families: AntigravityFamilyGroup[];
 };
+/**
+ * One of the periods Claude counts an account's use over. An instance from
+ * before v0.58 says only how much is used and when it resets.
+ */
+export type ClaudeQuotaWindow = {
+  id: string;
+  label: string;
+  usedPercent: number;
+  resetsAt: number | null;
+  startsAt?: number | null;
+  /** No period of this kind is under way: nothing was used in it yet. */
+  idle?: boolean;
+  /** What Claude says of the period where that is not "normal". */
+  severity?: string | null;
+  lockedReason?: string | null;
+  /** What this machine's own sessions used within the period. */
+  usage?: {
+    requests: number;
+    tokens: number;
+    reasoningTokens: number;
+    reasoningReported: boolean;
+    costUsd: string;
+    unpricedRequests: number;
+  } | null;
+};
 export type ClaudeUsageQuota = {
   account: string | null;
   plan: string | null;
-  windows: {
-    id: string;
-    label: string;
-    usedPercent: number;
-    resetsAt: number | null;
-  }[];
+  windows: ClaudeQuotaWindow[];
   updatedAt?: number | null;
   error: string | null;
+  /** The saved account the answer is of. */
+  accountKey?: string | null;
+  /** The periods are the ones last saved: they could not be read anew. */
+  stale?: boolean;
+  accounts?: { key: string; name: string; current: boolean }[];
+  /** Use beyond the plan, where the account has it turned on. */
+  extra?: {
+    used: string;
+    limit: string | null;
+    currency: string;
+    usedPercent: number | null;
+  } | null;
+  /** Where the seven days' use came from. */
+  breakdown?: {
+    key: string;
+    name: string;
+    percent: number;
+    percentOfLimit: number;
+  }[];
+  /**
+   * The months counted from when the subscription began, newest first. Null
+   * where Claude Code keeps no such time, absent from an instance that does
+   * not tell of them.
+   */
+  subscription?: {
+    createdAt: number;
+    cycles: { start: number; end: number; current: boolean }[];
+  } | null;
 };
 export type Dashboard = {
   totals: Totals;
@@ -569,6 +617,22 @@ export const compact = (n: number | null | undefined) => {
 };
 export const money = (n: string | null | undefined) =>
   n == null ? "未定价" : "$" + Number(n).toFixed(4);
+/** True when nothing in the bucket could be priced, so its cost says nothing. */
+const allUnpriced = (
+  costUsd: string,
+  unpricedRequests: number,
+  requests: number,
+) =>
+  Number(costUsd) === 0 && unpricedRequests > 0 && unpricedRequests >= requests;
+export function formatCostOrUnpriced(
+  costUsd: string,
+  unpricedRequests: number,
+  requests: number,
+): string {
+  return allUnpriced(costUsd, unpricedRequests, requests)
+    ? "未定价"
+    : money(costUsd);
+}
 export const tokenTotal = (t: Tokens) =>
   [t.input, t.output, t.cacheRead, t.cacheWrite].every((n) => n == null)
     ? null

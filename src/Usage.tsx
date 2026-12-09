@@ -40,6 +40,17 @@ import { command } from "./bridge";
 import { errorOf, type EntryKey } from "./types";
 import { useTransientError } from "./transient-error";
 import { localSecond } from "./usage-format";
+import {
+  claudeCycles,
+  currentCycle,
+  cycleDays,
+  cycleExact,
+  cycleSpan,
+  findCycle,
+  isCycle,
+  type ClaudeCycle,
+  type ClaudeCycles,
+} from "./usage-cycles";
 import { confirmAction } from "./confirmation";
 import {
   type AntigravityUsageStats,
@@ -214,7 +225,22 @@ export default function Usage({
     // provider the page can be narrowed to, so it is kept beside the filter
     // and let go wherever the filter is set from outside the curves.
     [curvePick, setCurvePick] = useState("");
-  const [claudeQuota, setClaudeQuota] = useState<ClaudeUsageQuota | null>(null);
+  const [claudeQuota, setClaudeQuota] = useState<ClaudeUsageQuota | null>(null),
+    // The saved Claude account whose quota is asked for; none is the one
+    // signed in.
+    [claudeAccount, setClaudeAccount] = useState("");
+  // One of Claude's cycles is the time range only while the page is narrowed
+  // to Claude Code and the quota still tells of it. Otherwise the page counts
+  // today, and what was chosen is kept for when it holds again.
+  const cycles = useMemo(() => claudeCycles(claudeQuota), [claudeQuota]);
+  const picked =
+    isCycle(range) && client === "claude" ? findCycle(cycles, range) : null;
+  const activeRange = isCycle(range) && !picked ? "today" : range;
+  // The quota is read over and over and the cycle found in it is new each
+  // time: what is read for it changes only as its bounds do.
+  const pickedStart = picked?.start,
+    pickedUntil = picked?.until,
+    pickedLive = picked?.live;
   const [agStats, setAgStats] = useState<AntigravityUsageStats | null>(null),
     [agBusy, setAgBusy] = useState(false),
     [agQuotaError, setAgQuotaError] = useState<string | null>(null),
@@ -284,6 +310,10 @@ export default function Usage({
       ? "requests"
       : tab;
   const independent = activeTab === "antigravity" || activeTab === "claude";
+  // The cycles come with Claude's quota, so it is read on whichever page one
+  // of them is the time range, and not on Claude Code's own alone.
+  const quotaWanted =
+    activeTab === "claude" || (isCycle(range) && client === "claude");
   const curved = activeTab === "curves";
   // The totals above the tabs are of the requests the filters narrow, which
   // neither a client's own page nor the curves are.
@@ -374,18 +404,26 @@ export default function Usage({
     if (!visible) pending.current.clear();
   }, [visible]);
   const span = useCallback(() => {
-    const end = live
-      ? Math.floor(Date.now() / 1000) * 1000
-      : new Date(to).getTime();
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    if (pickedStart != null && pickedUntil != null) {
+      // A filter takes in its end; a cycle ends just short of its own.
+      const last = pickedUntil - 1;
+      return {
+        start: pickedStart,
+        end: pickedLive ? Math.min(now, last) : last,
+      };
+    }
+    const end = live ? now : new Date(to).getTime();
     let start: number | undefined;
-    if (range === "today") {
+    if (activeRange === "today") {
       const d = new Date(end);
       d.setHours(0, 0, 0, 0);
       start = d.getTime();
-    } else if (range === "custom") start = new Date(from).getTime();
-    else if (range !== "all") start = end - Number(range) * 86400000;
+    } else if (activeRange === "custom") start = new Date(from).getTime();
+    else if (activeRange !== "all")
+      start = end - Number(activeRange) * 86400000;
     return { start, end };
-  }, [range, from, to, live]);
+  }, [activeRange, from, to, live, pickedStart, pickedUntil, pickedLive]);
   const query = useCallback(
     (): UsageFilter => ({
       ...span(),
@@ -417,7 +455,15 @@ export default function Usage({
   // The journal knows a failure's client, provider and time and nothing else
   // of the request, so the curves follow the time and the client alone. Every
   // provider's come at once: choosing one among them reads nothing again.
-  const curveScope = [range, from, to, live, client].join("|");
+  const curveScope = [
+    activeRange,
+    from,
+    to,
+    live,
+    client,
+    pickedStart,
+    pickedUntil,
+  ].join("|");
   const loadCurves = useCallback(
     async (fresh = false) => {
       // A range that ends now ends a little later each time it is asked for,
@@ -519,8 +565,19 @@ export default function Usage({
     async (refresh = false) => {
       const id = ++claudeQuotaSequence.current;
       try {
-        const next = await request("get_claude_usage_quota", { refresh });
-        if (id === claudeQuotaSequence.current) setClaudeQuota(next);
+        const next = await request(
+          "get_claude_usage_quota",
+          claudeAccount ? { refresh, account: claudeAccount } : { refresh },
+        );
+        if (id !== claudeQuotaSequence.current) return;
+        setClaudeQuota(next);
+        // An account no longer saved is not asked for again: the one signed
+        // in is.
+        if (
+          claudeAccount &&
+          !next.accounts?.some((item) => item.key === claudeAccount)
+        )
+          setClaudeAccount("");
       } catch (error) {
         if (id === claudeQuotaSequence.current)
           setClaudeQuota({
@@ -531,7 +588,7 @@ export default function Usage({
           });
       }
     },
-    [request],
+    [request, claudeAccount],
   );
   const loadState = useCallback(
     async (fresh = false) => {
@@ -554,7 +611,11 @@ export default function Usage({
         ...(activeTab === "requests" ? [loadRows()] : []),
         ...(curved ? [loadCurves(fresh)] : []),
         ...(independent ? [loadClientStats()] : []),
-        ...(activeTab === "claude" ? [loadClaudeQuota(refreshQuota)] : []),
+        // Only its own page has Claude asked anew: a cycle's bounds are as
+        // good from what the instance last heard.
+        ...(quotaWanted
+          ? [loadClaudeQuota(refreshQuota && activeTab === "claude")]
+          : []),
       ]);
     },
     [
@@ -567,6 +628,7 @@ export default function Usage({
       totalled,
       curved,
       activeTab,
+      quotaWanted,
     ],
   );
   const load = useCallback(
@@ -618,12 +680,12 @@ export default function Usage({
     return () => events.dispose();
   }, [visible, activeTab]);
   useEffect(() => {
-    if (!visible || activeTab !== "claude") return;
+    if (!visible || !quotaWanted) return;
     void loadClaudeQuota();
     return () => {
       claudeQuotaSequence.current++;
     };
-  }, [visible, activeTab, loadClaudeQuota]);
+  }, [visible, quotaWanted, loadClaudeQuota]);
   const reloadAccountStats = useEffectEvent(() => {
     pending.current.clear();
     // What went wrong was about the account signed in until now.
@@ -716,6 +778,8 @@ export default function Usage({
     setClaudeProviders({});
     setAgProviders({});
     setHandedOut({});
+    setClaudeQuota(null);
+    setClaudeAccount("");
   }, [instanceKey]);
   useEffect(() => {
     if (!visible) return;
@@ -1050,19 +1114,28 @@ export default function Usage({
           aria-label="用量时间范围"
           aria-haspopup="dialog"
           aria-expanded={timeOpen}
+          title={picked ? cycleExact(picked) : undefined}
           onClick={() => setTimeOpen(true)}
         >
           <CalendarDays size={14} />
-          {ranges.find(([id]) => id === range)?.[1]}
+          <span>
+            {picked
+              ? picked.label
+              : ranges.find(([id]) => id === activeRange)?.[1]}
+          </span>
           <ChevronDown size={13} />
         </button>
       </div>
       {timeOpen && (
         <TimeRange
-          range={range}
+          range={activeRange}
           from={from}
           to={to}
           live={live}
+          cycles={
+            activeTab === "claude" && cycles.supported ? cycles : undefined
+          }
+          chosen={picked}
           anchor={timeButton.current}
           close={() => setTimeOpen(false)}
           apply={(next) => {
@@ -1129,7 +1202,13 @@ export default function Usage({
         </>
       ) : independent ? (
         <Suspense fallback={null}>
-          {activeTab === "claude" && <UsageClaudeQuota quota={claudeQuota} />}
+          {activeTab === "claude" && (
+            <UsageClaudeQuota
+              quota={claudeQuota}
+              account={claudeAccount}
+              onAccountChange={setClaudeAccount}
+            />
+          )}
           <UsageAntigravityWithSpeed
             visible={visible}
             speedSupported={speedSupported}
@@ -1307,6 +1386,8 @@ function TimeRange({
   from,
   to,
   live,
+  cycles,
+  chosen,
   anchor,
   close,
   apply,
@@ -1315,6 +1396,10 @@ function TimeRange({
   from: string;
   to: string;
   live: boolean;
+  /** Claude Code's cycles, on its own page. */
+  cycles?: ClaudeCycles;
+  /** The cycle in force, the one a page that offers none still lists. */
+  chosen?: ClaudeCycle | null;
   anchor: HTMLButtonElement | null;
   close: () => void;
   apply: (value: {
@@ -1325,6 +1410,8 @@ function TimeRange({
   }) => void;
 }) {
   const [draft, setDraft] = useState({ range, from, to, live }),
+    // The months before this one open on the one in force.
+    [pastOpen, setPastOpen] = useState(range.startsWith(`${currentCycle}:`)),
     [error, setError] = useTransientError();
   const {
     ref,
@@ -1336,15 +1423,19 @@ function TimeRange({
   } = useDialogFocus({ onClose: close });
   const backdropDown = useRef(false);
   const customExpanded = draft.range === "custom";
+  // A cycle is listed with its bounds beside its name.
+  const wide = customExpanded || cycles != null || chosen != null;
+  const listed = pastOpen ? (cycles?.past.length ?? 0) : 0;
   useEffect(() => {
     const dialog = ref.current;
     if (dialog && anchor) {
       const rect = anchor.getBoundingClientRect();
-      const width = customExpanded ? 316 : 196;
+      const width = wide ? 316 : 196;
       dialog.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
       dialog.style.top = `${Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - dialog.offsetHeight - 12))}px`;
     }
-  }, [anchor, customExpanded, ref]);
+    // Placed again as it grows taller, to stay within the window.
+  }, [anchor, wide, customExpanded, listed, ref]);
   useEffect(() => {
     return () => {
       if (anchor?.isConnected) anchor.focus({ preventScroll: true });
@@ -1363,10 +1454,57 @@ function TimeRange({
     }
     apply({ ...draft, range: "custom" });
   };
+  const preset = ([v, n]: string[]) => {
+    const active = draft.range === v;
+    return (
+      <button
+        type="button"
+        key={v}
+        className={`usage-range-option${active ? " active" : ""}`}
+        aria-pressed={active}
+        onClick={() => {
+          setError("");
+          if (v === "custom") {
+            setDraft((prev) => ({ ...prev, range: "custom" }));
+            return;
+          }
+          apply({ range: v, from, to, live: true });
+        }}
+      >
+        <span>{n}</span>
+      </button>
+    );
+  };
+  /** A cycle to choose by `name`, or why there is none to choose. */
+  const cycleOption = (
+    name: string,
+    cycle: ClaudeCycle | null,
+    bounds: string | null,
+    missing?: string | null,
+  ) => {
+    const active = cycle != null && draft.range === cycle.id;
+    return (
+      <button
+        type="button"
+        key={cycle?.id ?? name}
+        className={`usage-range-option${active ? " active" : ""}`}
+        aria-label={name}
+        aria-pressed={active}
+        disabled={!cycle}
+        title={cycle ? cycleExact(cycle) : (missing ?? undefined)}
+        onClick={() => {
+          if (cycle) apply({ range: cycle.id, from, to, live: true });
+        }}
+      >
+        <span>{name}</span>
+        {bounds && <small>{bounds}</small>}
+      </button>
+    );
+  };
   return (
     <dialog
       ref={ref}
-      className={`usage-range-dialog${customExpanded ? " custom-open" : ""}`}
+      className={`usage-range-dialog${wide ? " custom-open" : ""}`}
       aria-label="选择时间范围"
       onKeyDown={onKeyDown}
       onCancel={onCancel}
@@ -1392,27 +1530,60 @@ function TimeRange({
       }}
     >
       <div className="usage-range-menu" role="group" aria-label="时间范围选项">
-        {ranges.map(([v, n]) => {
-          const active = draft.range === v;
-          return (
+        {ranges.filter(([v]) => v !== "custom").map(preset)}
+        {cycles ? (
+          <div
+            className="usage-range-cycles"
+            role="group"
+            aria-label="Claude 周期"
+          >
+            {cycleOption(
+              "当前 7d 周期",
+              cycles.week,
+              cycles.week && cycleSpan(cycles.week),
+              cycles.missing.week,
+            )}
+            {cycleOption(
+              "当前订阅周期",
+              cycles.current,
+              cycles.current && cycleSpan(cycles.current),
+              cycles.missing.current,
+            )}
             <button
               type="button"
-              key={v}
-              className={`usage-range-option${active ? " active" : ""}`}
-              aria-pressed={active}
-              onClick={() => {
-                setError("");
-                if (v === "custom") {
-                  setDraft((prev) => ({ ...prev, range: "custom" }));
-                  return;
-                }
-                apply({ range: v, from, to, live: true });
-              }}
+              className="usage-range-option"
+              aria-label="过往订阅周期"
+              aria-expanded={listed > 0}
+              disabled={!cycles.past.length}
+              title={cycles.missing.past ?? undefined}
+              onClick={() => setPastOpen((open) => !open)}
             >
-              <span>{n}</span>
+              <span>过往订阅周期</span>
+              <ChevronDown size={13} />
             </button>
-          );
-        })}
+            {listed > 0 && (
+              <div
+                className="usage-range-past"
+                role="group"
+                aria-label="过往订阅周期"
+              >
+                {cycles.past.map((cycle) =>
+                  cycleOption(cycleDays(cycle), cycle, null),
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          // Only Claude Code's own page offers its cycles; one chosen there
+          // stays a choice wherever it is in force.
+          chosen &&
+          cycleOption(
+            chosen.label,
+            chosen,
+            chosen.live ? cycleSpan(chosen) : null,
+          )
+        )}
+        {ranges.filter(([v]) => v === "custom").map(preset)}
       </div>
       {customExpanded && (
         <form className="usage-range-custom" onSubmit={submit}>

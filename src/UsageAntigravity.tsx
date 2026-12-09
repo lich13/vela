@@ -6,30 +6,13 @@ import { formatRemainingPercent, quotaTone } from "./UsageClaudeQuota";
 import {
   clientName as formatClientName,
   compact,
+  formatCostOrUnpriced,
   money,
   numeric,
   type AntigravityTrackWindow,
   type AntigravityUsageStats,
   type UsageSpeed,
 } from "./usage-types";
-
-/** True when nothing in the bucket could be priced, so its cost says nothing. */
-const allUnpriced = (
-  costUsd: string,
-  unpricedRequests: number,
-  requests: number,
-) =>
-  Number(costUsd) === 0 && unpricedRequests > 0 && unpricedRequests >= requests;
-
-function formatCostOrUnpriced(
-  costUsd: string,
-  unpricedRequests: number,
-  requests: number,
-): string {
-  return allUnpriced(costUsd, unpricedRequests, requests)
-    ? "未定价"
-    : money(costUsd);
-}
 
 function windowRemainingPercent(w: AntigravityTrackWindow): number | null {
   const value = w.remainingPercent ?? w.period?.remainingPercent ?? null;
