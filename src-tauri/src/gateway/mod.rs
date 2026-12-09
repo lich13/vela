@@ -1551,6 +1551,10 @@ impl Gateway {
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map(|(r, _)| r.clone());
+        if let (Some(shell), Some(home)) = (view.agy_shell.as_mut(), home) {
+            // A file of `agy`'s is read: here no lock of the gateway's is held.
+            self.agy_saved_model(shell, home);
+        }
         let mut current = match (self.0.client, home) {
             (ClientId::Agy, _) => agy::current(view.running),
             // Without a `custom` connection Codex talks to its built-in provider.

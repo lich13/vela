@@ -713,6 +713,96 @@ async fn with_no_model_to_be_had_the_list_is_refused_with_the_reason() {
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+#[test]
+fn a_saved_model_is_found_by_its_id_by_its_name_or_by_the_name_spelled_as_an_id() {
+    let models = [
+        json!({"name":"models/gemini-fixture","displayName":"Fixture Preview"}),
+        json!({"name":"models/gemini-4-carbon","displayName":"gemini-4-carbon"}),
+        json!({"name":"models/gemini-4-carbon-high","displayName":"Gemini 4 Carbon (High)"}),
+    ];
+    for listed in [
+        // The id itself, in whatever case.
+        "gemini-fixture",
+        "GEMINI-4-CARBON-HIGH",
+        // The name the list gives, which no id here reads as.
+        "Fixture Preview",
+        "fixture preview",
+        // A name of agy's own, which reads as the id does.
+        "Gemini 4 Carbon",
+        "Gemini  Fixture",
+        "Gemini 4 Carbon (High)",
+    ] {
+        assert_eq!(unlisted(listed, &models), None, "{listed}");
+    }
+    for missing in ["Gemini 4 Carbon (Low)", "Gemini 4 Argon (High)", "Fixture"] {
+        assert_eq!(
+            unlisted(missing, &models),
+            Some((missing.to_owned(), "Fixture Preview".to_owned())),
+            "{missing}"
+        );
+    }
+    // With no list there is no telling what agy would run.
+    assert_eq!(unlisted("Gemini 4 Carbon (High)", &[]), None);
+}
+
+#[tokio::test]
+async fn the_page_is_told_of_a_saved_model_the_list_does_not_hold() {
+    let f = fixture().await;
+    let id = f.save("https://example.invalid/api");
+    f.start().await;
+    let told = || {
+        let shell = f.agy.view().agy_shell.unwrap();
+        (shell.unlisted_model, shell.fallback_model)
+    };
+    let settings = f.home.join(".gemini/antigravity-cli/settings.json");
+    let save = |model: &str| {
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, json!({"model": model}).to_string()).unwrap();
+    };
+    // agy has saved no choice, and then one while no model is known here.
+    assert_eq!(told(), (None, None));
+    assert!(!f.home.join(".gemini").exists());
+    save("Gemini 4 Carbon (High)");
+    assert_eq!(told(), (None, None));
+    f.edit(Edit::ModelsProvider {
+        id,
+        allowed_models: Some(vec!["gemini-fixture".into(), "gemini-4-carbon".into()]),
+    });
+    // The tier is listed behind its model, under the name agy saved.
+    assert_eq!(told(), (None, None));
+    save("gemini-fixture");
+    assert_eq!(told(), (None, None));
+    save("Gemini 4 Argon (High)");
+    assert_eq!(
+        told(),
+        (
+            Some("Gemini 4 Argon (High)".to_owned()),
+            Some("gemini-fixture".to_owned())
+        )
+    );
+    let view = serde_json::to_value(f.agy.view()).unwrap();
+    assert_eq!(view["agyShell"]["unlistedModel"], "Gemini 4 Argon (High)");
+    assert_eq!(view["agyShell"]["fallbackModel"], "gemini-fixture");
+    // The head of the list is what agy runs instead.
+    f.agy
+        .edit_model_list(
+            model_list::Operation::First,
+            "gemini-4-carbon",
+            None,
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(told().1.as_deref(), Some("gemini-4-carbon"));
+    // A file that cannot be read tells nothing and fails nothing, and agy's
+    // settings stay as they were written.
+    std::fs::write(&settings, "{\"model\":").unwrap();
+    assert_eq!(told(), (None, None));
+    let view = serde_json::to_value(f.agy.view()).unwrap();
+    assert!(view["agyShell"].get("unlistedModel").is_none());
+    assert!(view["agyShell"].get("fallbackModel").is_none());
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"model\":");
+}
+
 #[tokio::test]
 async fn metric_calls_are_answered_and_never_sent_on() {
     let f = fixture().await;

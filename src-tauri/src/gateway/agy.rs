@@ -12,6 +12,43 @@ pub struct ShellView {
     pub profiles: Vec<String>,
     /// The same by hand, for a shell none of those files serves.
     pub command: Option<String>,
+    /// The model `agy` saved as the user's choice, under the name it shows
+    /// the model by, when the list it is given here seems to hold none so
+    /// named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlisted_model: Option<String>,
+    /// The head of that list: what `agy` then runs, without a word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_model: Option<String>,
+}
+
+/// A model's name as its id would spell it: `Gemini 4 Carbon (High)` is
+/// `gemini-4-carbon-high`.
+fn spelled_as_id(name: &str) -> String {
+    name.to_lowercase()
+        .replace(['(', ')'], "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// `saved` and the model `agy` runs in its place, when none of `models`, the
+/// entries of the list it is given, goes by that name. `agy` keeps its choice
+/// under the name it shows: for an id it knows that is a name of its own,
+/// which reads as the id does, and for any other the one the list gives.
+fn unlisted(saved: &str, models: &[serde_json::Value]) -> Option<(String, String)> {
+    let (name, id) = (saved.to_lowercase(), spelled_as_id(saved));
+    let listed = models.iter().any(|model| {
+        let text = |key: &str| model[key].as_str().unwrap_or_default().to_lowercase();
+        let entry = text("name");
+        let entry = entry.strip_prefix("models/").unwrap_or(&entry);
+        entry == name || entry == id || text("displayName") == name
+    });
+    if listed {
+        return None;
+    }
+    let first = models.first()?["displayName"].as_str()?;
+    Some((saved.to_owned(), first.to_owned()))
 }
 
 pub(super) fn current(running: bool) -> current::Current {
@@ -48,7 +85,25 @@ impl Gateway {
         (self.0.client == ClientId::Agy && running).then(|| ShellView {
             profiles: self.0.agy_profiles.lock().clone(),
             command: agy_shell::command(&environment_file(&self.0.data)),
+            unlisted_model: None,
+            fallback_model: None,
         })
+    }
+
+    /// Names the model `agy` saved when the list it would be given now seems
+    /// not to hold it, and the model it then runs. `agy`'s settings are only
+    /// read, and the list is the one known here: no provider is asked.
+    pub(super) fn agy_saved_model(&self, shell: &mut ShellView, home: &Path) {
+        let Some(saved) = crate::antigravity::cli::saved_model(&home.join(".gemini")) else {
+            return;
+        };
+        let Ok(models) = catalog::agy_models(self) else {
+            return;
+        };
+        if let Some((unlisted, fallback)) = unlisted(&saved, &models) {
+            shell.unlisted_model = Some(unlisted);
+            shell.fallback_model = Some(fallback);
+        }
     }
 
     pub(super) async fn start_agy(&self, home: &Path, expected: &str) -> Result<View> {
