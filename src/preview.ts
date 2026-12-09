@@ -8,7 +8,7 @@ import {
 import { gatewayPreview } from "./gateway-preview";
 import { instanceCommands, instancePreview } from "./instance-preview";
 import { providerTestingPreview } from "./provider-testing-preview";
-import type { QuickPreferences } from "./bridge-contracts";
+import type { ClaudeAuthState, QuickPreferences } from "./bridge-contracts";
 import {
   GATEWAY_CLIENTS,
   type ClientId,
@@ -224,6 +224,34 @@ let quick: QuickPreferences = {
     previewParams.get("hiddenClients") === "all"
       ? [...GATEWAY_CLIENTS]
       : [],
+};
+// Claude Code's saved logins: the one in use, and one that has run out.
+const claudeAuth: ClaudeAuthState = {
+  accounts: [
+    {
+      id: "claude-1",
+      name: "Claude 主号",
+      email: "d***@example.invalid",
+      organization: "Example Org",
+      plan: "Max 20x",
+      current: true,
+      expired: false,
+      updatedAt: Math.floor(Date.now() / 1000) - 600,
+    },
+    {
+      id: "claude-2",
+      name: "Claude 备用",
+      email: "b***@example.invalid",
+      organization: null,
+      plan: "Pro",
+      current: false,
+      expired: true,
+      updatedAt: Math.floor(Date.now() / 1000) - 86400,
+    },
+  ],
+  loginPresent: true,
+  loginUnidentified: false,
+  revision: "claude-preview-rev",
 };
 const importPreview = previewParams.get("importPreview");
 let imports = importPreview
@@ -774,6 +802,35 @@ export async function run(
         oauthAuthMethod: "google-oauth",
         appRestarted: false,
         revision: "ag-preview-rev",
+      };
+    case "get_claude_auth_state":
+      return structuredClone(claudeAuth);
+    case "switch_claude_account":
+      claudeAuth.accounts.forEach((a) => (a.current = a.id === args.id));
+      return structuredClone(claudeAuth);
+    case "rename_claude_account":
+      claudeAuth.accounts.find((a) => a.id === args.id)!.name = String(
+        args.name,
+      );
+      return structuredClone(claudeAuth);
+    case "delete_claude_account":
+      claudeAuth.accounts = claudeAuth.accounts.filter(
+        (a) => a.id !== args.id,
+      );
+      return structuredClone(claudeAuth);
+    case "export_claude_accounts":
+      return (args.ids as string[]).length;
+    case "import_claude_accounts":
+      return null;
+    // What the two above ask of the instance; no page calls them.
+    case "export_claude_account_document":
+      return { schema: "vela-claude-accounts", version: 1, accounts: [] };
+    case "import_claude_account_document":
+      return {
+        state: structuredClone(claudeAuth),
+        added: 0,
+        updated: 0,
+        skipped: 0,
       };
     case "import_current":
       break;
