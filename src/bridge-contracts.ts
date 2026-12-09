@@ -955,7 +955,7 @@ export type SharedCommands = {
     { changed: boolean; error: string | null }
   >;
   get_claude_usage_stats: Call<{ filter: UsageFilter }, AntigravityUsageStats>;
-  get_claude_usage_quota: Call<{ refresh: boolean }, ClaudeUsageQuota>;
+  get_claude_usage_quota: Call<{ refresh: boolean; account?: string | null }, ClaudeUsageQuota>;
   get_tray_quota: Call<
     {
       client: "codex" | "claude" | "antigravity" | "grok";
