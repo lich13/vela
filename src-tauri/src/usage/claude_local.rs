@@ -344,7 +344,14 @@ pub(super) fn compose(
     } else {
         let failed = view.error.as_deref().is_some_and(|said| said != SIGNED_OUT);
         if failed && !view.windows.is_empty() {
-            // Held in memory since the last read that went through.
+            // Held in memory since the last read that went through. A period
+            // that has ended since is left out like one that was kept, and
+            // the breakdown goes with the seven days it is of.
+            view.windows
+                .retain(|window| window.resets_at.is_none_or(|end| end > now));
+            if !view.windows.iter().any(|window| window.id == "seven_day") {
+                view.breakdown.clear();
+            }
             view.stale = true;
         } else if failed {
             if let Some(kept) = kept.snapshot.filter(|_| signed_in.is_some()) {

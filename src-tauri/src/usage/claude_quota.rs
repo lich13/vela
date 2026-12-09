@@ -784,7 +784,8 @@ mod tests {
         );
         assert_eq!(fable.used_percent, 2.2);
         assert_eq!(fable.used_decimal.to_string(), "2.2");
-        assert_eq!(fable.resets_at, Some(1_797_141_600_250));
+        // A quarter of a second past the hour is the hour as well.
+        assert_eq!(fable.resets_at, Some(1_797_141_600_000));
         assert_eq!(week.weekly_model, None);
         assert_eq!(fable.weekly_model.as_deref(), Some("Fable"));
     }

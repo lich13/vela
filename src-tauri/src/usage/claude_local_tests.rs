@@ -368,6 +368,33 @@ fn periods_held_since_the_last_read_are_told_as_such_and_what_was_kept_stays() {
     // A read that failed keeps nothing.
     let kept = told(&service, failed(Some("a"), UNAVAILABLE), None, &[], NOW);
     assert_eq!(ids(&kept), ["seven_day"]);
+
+    // Still held once the week is over: it is no longer told as the week
+    // under way, and what the week's use came from goes with it. A period
+    // that told no end stays.
+    let mut over = read(
+        "a",
+        NOW,
+        vec![
+            window("five_hour", "3", None, None),
+            window("seven_day", "10", Some(week.0), Some(week.1)),
+        ],
+    );
+    over.breakdown = vec![Share {
+        key: "claude_code".into(),
+        name: "Claude Code".into(),
+        percent: 100.0,
+        percent_of_limit: 10.0,
+    }];
+    over.error = Some(UNAVAILABLE.into());
+    let under_way = told(&service, over.clone(), None, &[], week.1 - 1);
+    assert_eq!(ids(&under_way), ["five_hour", "seven_day"]);
+    assert_eq!(under_way.breakdown.len(), 1);
+    let ended = told(&service, over, None, &[], week.1);
+    assert!(ended.stale);
+    assert_eq!(ids(&ended), ["five_hour"]);
+    assert!(ended.breakdown.is_empty());
+    assert_eq!(ended.updated_at, Some(NOW));
 }
 
 #[test]
