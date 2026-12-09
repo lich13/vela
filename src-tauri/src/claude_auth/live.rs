@@ -207,6 +207,37 @@ pub(crate) fn read_login<T>(
     first_login(stored, || file_login(home), accept)
 }
 
+/// The plan under the name Claude Code recorded for this login; without one
+/// it is told from the rate limit tier, then from the subscription type.
+/// `account` is `oauthAccount`, which may still describe another account than
+/// the login: its name is then left aside.
+pub(crate) fn plan_name(
+    subscription: Option<&str>,
+    rate_limit_tier: Option<&str>,
+    account_uuid: Option<&str>,
+    account: &Value,
+) -> Option<String> {
+    let recorded = |key: &str| account[key].as_str().filter(|s| !s.is_empty());
+    let login = account_uuid.filter(|s| !s.is_empty());
+    let other_account = matches!(
+        (login, recorded("accountUuid")),
+        (Some(login), Some(recorded)) if login != recorded
+    );
+    if let Some(name) = recorded("planDisplayName").filter(|_| !other_account) {
+        return Some(name.to_owned());
+    }
+    let tier = rate_limit_tier.unwrap_or_default();
+    if tier.contains("max_20x") {
+        return Some("Max 20x".into());
+    }
+    if tier.contains("max_5x") {
+        return Some("Max 5x".into());
+    }
+    let mut letters = subscription?.chars();
+    let first = letters.next()?;
+    Some(first.to_uppercase().chain(letters).collect())
+}
+
 /// Whose login a credential document is: the account and, where the login
 /// belongs to one, the organization.
 #[derive(Clone, Debug, PartialEq, Eq)]

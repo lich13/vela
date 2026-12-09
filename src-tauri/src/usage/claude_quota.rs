@@ -115,29 +115,13 @@ pub(crate) fn masked(email: &str) -> Option<String> {
 fn account_label(account: &Value) -> Option<String> {
     masked(account["emailAddress"].as_str()?)
 }
-/// The plan under the name Claude Code recorded for this login; without one
-/// it is told from the rate limit tier, then from the subscription type.
 fn plan_name(auth: &Credentials, account: &Value) -> Option<String> {
-    let recorded = |key: &str| account[key].as_str().filter(|s| !s.is_empty());
-    let login = auth.account_uuid.as_deref().filter(|s| !s.is_empty());
-    // The global file may still describe another account than the login.
-    let other_account = matches!(
-        (login, recorded("accountUuid")),
-        (Some(login), Some(recorded)) if login != recorded
-    );
-    if let Some(name) = recorded("planDisplayName").filter(|_| !other_account) {
-        return Some(name.to_owned());
-    }
-    let tier = auth.rate_limit_tier.as_deref().unwrap_or_default();
-    if tier.contains("max_20x") {
-        return Some("Max 20x".into());
-    }
-    if tier.contains("max_5x") {
-        return Some("Max 5x".into());
-    }
-    let mut letters = auth.subscription.as_deref()?.chars();
-    let first = letters.next()?;
-    Some(first.to_uppercase().chain(letters).collect())
+    crate::claude_auth::live::plan_name(
+        auth.subscription.as_deref(),
+        auth.rate_limit_tier.as_deref(),
+        auth.account_uuid.as_deref(),
+        account,
+    )
 }
 
 fn reset(value: &Value) -> Option<i64> {
