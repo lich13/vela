@@ -1597,6 +1597,7 @@ fn an_account_still_called_by_its_masked_address_is_named_by_its_whole_one() {
     // As an earlier version left them: one still called by the masked
     // address it gave every account, one somebody named.
     let mut vault = f.vault();
+    vault.names_unmasked = false;
     for entry in &mut vault.entries {
         entry.name = if entry.id == a {
             "a***@example.invalid".into()
@@ -1614,8 +1615,41 @@ fn an_account_still_called_by_its_masked_address_is_named_by_its_whole_one() {
     assert_eq!(name(&b), "Work");
     // Renamed once: the next look writes nothing.
     let saved = f.vault_bytes();
-    f.state();
+    let state = f.state();
     assert_eq!(f.vault_bytes(), saved);
+    // A name given afterwards stays, even the masked address itself.
+    let renamed = rename_account_at(
+        &f.paths,
+        &f.store,
+        &a,
+        "a***@example.invalid",
+        &state.revision,
+    )
+    .unwrap();
+    let kept = renamed.accounts.iter().find(|account| account.id == a);
+    assert_eq!(kept.unwrap().name, "a***@example.invalid");
+    let again = f.state();
+    let kept = again.accounts.iter().find(|account| account.id == a);
+    assert_eq!(kept.unwrap().name, "a***@example.invalid");
+}
+
+#[test]
+fn an_account_exported_under_its_masked_address_is_imported_under_its_whole_one() {
+    let f = fixture();
+    let before = f.state();
+    let document = exchange(&[
+        ("b***@example.invalid", &login("b", 1), Some(profile("b"))),
+        ("Work", &login("c", 1), Some(profile("c"))),
+    ]);
+    let imported =
+        import_accounts_document(&f.paths, &f.store, &before.revision, document).unwrap();
+    let names: Vec<_> = imported
+        .state
+        .accounts
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(names, [shown("b").as_str(), "Work"]);
 }
 
 #[test]

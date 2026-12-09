@@ -145,6 +145,10 @@ struct Vault {
     /// name the account before it.
     #[serde(default)]
     pending_profile: Option<String>,
+    /// The accounts earlier versions named by their masked address have been
+    /// named by their whole one. Done once: a name given later stays.
+    #[serde(default)]
+    names_unmasked: bool,
 }
 impl StoredEntry {
     fn identity(&self) -> Identity {
@@ -225,20 +229,26 @@ impl Vault {
     }
     /// Names by its whole address every account still called by the masked
     /// one, which is what earlier versions named an account nobody named.
-    /// Answers whether any was renamed.
+    /// Done once for a vault; answers whether it changed anything.
     fn unmask_default_names(&mut self) -> bool {
-        let mut renamed = false;
+        if self.names_unmasked {
+            return false;
+        }
+        self.names_unmasked = true;
+        // An empty vault is not written for it: whatever saves the first
+        // account saves this too.
+        if self.entries.is_empty() {
+            return false;
+        }
         for entry in &mut self.entries {
             let Some(email) = entry.email.as_deref() else {
                 continue;
             };
             if masked(email).as_deref() == Some(entry.name.as_str()) {
-                let name = default_name(Some(email));
-                renamed |= name != entry.name;
-                entry.name = name;
+                entry.name = default_name(Some(email));
             }
         }
-        renamed
+        true
     }
     fn remember_observed(&mut self, digest: String) {
         self.observed_revisions.retain(|seen| *seen != digest);
@@ -1062,8 +1072,11 @@ impl Incoming {
             .as_ref()
             .and_then(|profile| text(&profile["emailAddress"]))
             .map(str::to_owned);
+        // An earlier version exported an account nobody named under its
+        // masked address: it is named by its whole one, as here.
+        let unnamed = |name: &str| email.as_deref().and_then(masked).as_deref() == Some(name);
         let name = match account.name.trim() {
-            "" => default_name(email.as_deref()),
+            name if name.is_empty() || unnamed(name) => default_name(email.as_deref()),
             name => clean_label(name)?,
         };
         Ok(Self {

@@ -431,7 +431,12 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
             ..Default::default()
         });
     }
-    if windows.iter().all(|window| window.idle) {
+    // Both periods of the whole account named and neither under way is an
+    // answer: nothing was used yet. Anything less tells no quota.
+    let both_named = ["five_hour", "seven_day"]
+        .iter()
+        .all(|id| windows.iter().any(|window| window.id == *id));
+    if windows.iter().all(|window| window.idle) && !both_named {
         return Err(fail("Claude 未返回可用的周期额度"));
     }
     Ok(windows)
@@ -1313,11 +1318,21 @@ mod tests {
         // A key that is not there names no period.
         let absent = parse(&json!({"seven_day": {"utilization": 9, "resets_at": null}})).unwrap();
         assert_eq!(absent.len(), 1);
-        // Nothing under way at all is still no quota to show.
-        for nothing in [
+        // Both periods named and neither under way: nothing was used yet,
+        // which is an answer and not a failure.
+        for quiet in [
             json!({"five_hour": null, "seven_day": null}),
-            json!({"five_hour": null}),
             json!({"five_hour": null, "seven_day": null, "limits": [{"kind": "weekly_all", "group": "weekly", "percent": 0, "scope": null}]}),
+        ] {
+            let windows = parse(&quiet).unwrap();
+            let ids: Vec<_> = windows.iter().map(|w| (w.id.as_str(), w.idle)).collect();
+            assert_eq!(ids, [("five_hour", true), ("seven_day", true)], "{quiet}");
+        }
+        // One of them left out is no quota to show.
+        for nothing in [
+            json!({"five_hour": null}),
+            json!({"seven_day": null}),
+            json!({}),
         ] {
             let error = parse(&nothing).unwrap_err();
             assert_eq!(error.message, "Claude 未返回可用的周期额度", "{nothing}");
