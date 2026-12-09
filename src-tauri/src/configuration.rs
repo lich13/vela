@@ -189,7 +189,7 @@ pub(crate) struct RawDoc {
     pub missing: bool,
 }
 
-const CONFIG_FILE_LIMIT: u64 = 16 * 1024 * 1024;
+pub(crate) const CONFIG_FILE_LIMIT: u64 = 16 * 1024 * 1024;
 
 pub(crate) fn read_file_doc(
     path: &Path,

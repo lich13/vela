@@ -3,7 +3,7 @@
 use crate::{
     configuration,
     errors::code,
-    storage::{AppError, Result},
+    storage::{self, AppError, Result},
     Runtime,
 };
 use serde::Serialize;
@@ -121,6 +121,17 @@ fn read_at(home: &Path, data: &Path) -> Result<Document> {
     })
 }
 
+/// The model `agy` keeps as the user's choice, under the name it shows the
+/// model by. Only read, to tell whether a gateway's list holds it: `None`
+/// with no file, with no choice in it, and when the file cannot be read.
+pub(crate) fn saved_model(home: &Path) -> Option<String> {
+    let bytes =
+        storage::read_user_bounded(&file(home), configuration::CONFIG_FILE_LIMIT).ok()??;
+    let settings: Value = serde_json::from_slice(&bytes).ok()?;
+    let model = settings.get("model")?.as_str()?.trim();
+    (!model.is_empty()).then(|| model.to_owned())
+}
+
 fn save_at(home: &Path, data: &Path, text: &str, expected: &str) -> Result<Document> {
     validate_text(text)?;
     // Vela edits an existing file only; a missing one is left for the CLI to create.
@@ -194,6 +205,30 @@ mod tests {
         assert!(!home.path().join("antigravity-cli").exists());
         assert!(!backup(data.path()).exists());
         assert_eq!(previous_at(data.path()).unwrap_err().code, code::RESTORE);
+    }
+
+    #[test]
+    fn the_saved_model_is_read_and_a_file_without_one_gives_none() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(saved_model(home.path()), None);
+        assert!(!home.path().join("antigravity-cli").exists());
+        for (text, expected) in [
+            (
+                r#"{"model":"Gemini 4 Carbon (High)","showTips":true}"#,
+                Some("Gemini 4 Carbon (High)"),
+            ),
+            (r#"{"model":" gemini-fixture "}"#, Some("gemini-fixture")),
+            (r#"{"model":"  "}"#, None),
+            (r#"{"model":3}"#, None),
+            (r#"{"showTips":true}"#, None),
+            (r#"["model"]"#, None),
+            ("{\"model\":", None),
+        ] {
+            seed(home.path(), text);
+            assert_eq!(saved_model(home.path()).as_deref(), expected, "{text}");
+            // Reading leaves the file as the CLI wrote it.
+            assert_eq!(std::fs::read_to_string(file(home.path())).unwrap(), text);
+        }
     }
 
     #[test]

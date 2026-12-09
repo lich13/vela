@@ -853,6 +853,33 @@ it.each([
   },
 );
 
+it("agy names the saved model its list lacks and the one run instead", async () => {
+  localStorage.setItem("vela.main.client", "agy");
+  const shell = { profiles: ["~/.zshrc"], command: null };
+  state = { ...state, clientId: "agy", running: true, agyShell: shell };
+  const notice =
+    "agy 已保存的模型“Gemini 4 Carbon (High)”可能不在网关模型列表中，agy 会改用“gemini-fixture”";
+  const { unmount } = render(
+    <Gateway notify={() => {}} quotaRefreshSeconds={0} />,
+  );
+  expect(
+    await screen.findByText("agy 函数已写入 ~/.zshrc"),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/可能不在网关模型列表中/)).not.toBeInTheDocument();
+  unmount();
+  state = {
+    ...state,
+    agyShell: {
+      ...shell,
+      unlistedModel: "Gemini 4 Carbon (High)",
+      fallbackModel: "gemini-fixture",
+    },
+  };
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  expect(await screen.findByText(notice)).toBeInTheDocument();
+  expect(screen.getByText("agy 函数已写入 ~/.zshrc")).toBeInTheDocument();
+});
+
 it.each([
   ["codex", ["API", "白名单", "端点"]],
   ["claude", ["API", "白名单", "模型映射", "端点"]],

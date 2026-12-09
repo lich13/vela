@@ -254,7 +254,14 @@ export type EntryKey = { id: string; name: string };
 export type GatewayState = {
   listener: GatewayListener;
   /** Antigravity, while its gateway runs: where the `agy` function was written. */
-  agyShell?: { profiles: string[]; command: string | null } | null;
+  agyShell?: {
+    profiles: string[];
+    command: string | null;
+    /** The model `agy` saved, when the gateway's list seems to hold none by that name. */
+    unlistedModel?: string;
+    /** The head of the gateway's list, which `agy` then runs in its place. */
+    fallbackModel?: string;
+  } | null;
   grokManaged: boolean;
   dshProfile: {
     profile: string;

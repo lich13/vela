@@ -4847,7 +4847,7 @@ async fn forward_inner(
         {
             return response;
         }
-        if let Some(response) = super::catalog::gemini_list(&gateway, request.uri()) {
+        if let Some(response) = super::catalog::gemini_list(&gateway, request.uri()).await {
             return response;
         }
     }
