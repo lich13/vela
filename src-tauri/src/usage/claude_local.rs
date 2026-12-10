@@ -7,7 +7,7 @@
 use super::{
     antigravity::{fmt_usd, WindowAcc},
     claude_cycles,
-    claude_quota::{AccountOption, Extra, Share, View, Window, WindowUsage, SIGNED_OUT},
+    claude_quota::{self, AccountOption, Extra, Share, View, Window, WindowUsage, SIGNED_OUT},
     model::{decimal, failure, now},
     query, storage_v12,
     store::Store,
@@ -147,7 +147,8 @@ pub(super) struct Snapshot {
 impl Snapshot {
     fn of(view: &View) -> Self {
         Self {
-            account: view.account.clone(),
+            // Kept masked: the whole address is told only as it is read.
+            account: view.account.as_deref().and_then(claude_quota::masked),
             plan: view.plan.clone(),
             windows: view
                 .windows
@@ -242,7 +243,7 @@ fn restore(view: &mut View, (snapshot, at): (Snapshot, i64), now: i64) {
     view.stale = true;
 }
 /// The saved accounts as the view lists them. One that is signed in and not
-/// saved comes first, under the masked address of its login.
+/// saved comes first, under the address of its login.
 fn options(
     accounts: &[VaultAccount],
     current: Option<&str>,
@@ -574,6 +575,19 @@ fn assemble_with(
         let key = view.account_key.as_deref();
         let windows = &mut view.windows;
         let _ = service.read(|db| fill_usage(db, &service.0.claude_usage, windows, key, timeline));
+    }
+    view
+}
+/// The answer as the tray menu tells it. A login that ran out is only Claude
+/// Code not running for a while: where the periods last read stand in for
+/// it, the time they were read says how old they are, and nothing more is
+/// said. Any other failure is told beside them.
+pub(super) fn for_tray(mut view: View) -> View {
+    if view.stale
+        && !view.windows.is_empty()
+        && view.error.as_deref() == Some(claude_quota::EXPIRED)
+    {
+        view.error = None;
     }
     view
 }

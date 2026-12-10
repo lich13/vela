@@ -178,14 +178,15 @@ pub async fn get_claude_usage_quota(
         .claude_quota(r.home(crate::gateway::ClientId::Claude)?, refresh, account)
         .await)
 }
-/// The signed-in account's quota as Claude answers it this moment, for the
-/// tray menu: nothing kept stands in for it and no session is counted.
+/// The signed-in account's quota for the tray menu, read anew from Claude:
+/// where it cannot be, the periods last read stand in for it as they do on
+/// the usage page.
 pub(crate) async fn claude_quota_for_tray(r: &Runtime) -> Result<super::claude_quota::View> {
-    Ok(r.usage
-        .0
-        .claude_quota
-        .get(r.home(crate::gateway::ClientId::Claude)?, true)
-        .await)
+    let view = r
+        .usage
+        .claude_quota(r.home(crate::gateway::ClientId::Claude)?, true, None)
+        .await;
+    Ok(super::claude_local::for_tray(view))
 }
 pub async fn get_usage_logs(r: &Runtime, filter: Filter) -> Result<store::Page> {
     let s = r.usage.clone();

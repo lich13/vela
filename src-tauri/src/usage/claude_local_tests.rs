@@ -49,7 +49,7 @@ fn who(key: &str, subscription_created_at: Option<i64>) -> Option<Identity> {
 /// What a read of the account `key` that went through at `at` came to.
 fn read(key: &str, at: i64, windows: Vec<Window>) -> View {
     View {
-        account: Some("f***@example.invalid".into()),
+        account: Some("fixture@example.invalid".into()),
         plan: Some("Max 20x".into()),
         windows,
         updated_at: Some(at),
@@ -214,6 +214,7 @@ fn what_was_read_is_kept_exact_and_answers_where_claude_cannot_be_read() {
     assert!(back.stale);
     assert_eq!(back.error.as_deref(), Some(UNAVAILABLE));
     assert_eq!(back.updated_at, Some(NOW));
+    // Kept masked, and told so where nothing read tells the whole address.
     assert_eq!(back.account.as_deref(), Some("f***@example.invalid"));
     assert_eq!(back.plan.as_deref(), Some("Max 20x"));
     assert_eq!(back.account_key.as_deref(), Some("a"));
@@ -337,6 +338,56 @@ fn what_was_read_is_kept_exact_and_answers_where_claude_cannot_be_read() {
     assert_eq!(kept.windows[0].used_percent, 42.5);
     assert_eq!((kept.updated_at, &kept.extra), (Some(NOW + 1000), &None));
     assert!(kept.breakdown.is_empty());
+}
+
+#[test]
+fn a_login_that_ran_out_is_told_in_the_tray_with_what_was_kept_and_no_more() {
+    let (_dir, service) = service();
+    let week = (NOW - 3 * DAY, NOW + 4 * DAY);
+    let first = read(
+        "a",
+        NOW,
+        vec![window("seven_day", "10", Some(week.0), Some(week.1))],
+    );
+    told(&service, first, None, &[], NOW);
+    // Claude Code has not run for a while: its login ran out, and still
+    // tells whose it is and the whole address.
+    let ran_out = || View {
+        account: Some("fixture@example.invalid".into()),
+        ..failed(Some("a"), claude_quota::EXPIRED)
+    };
+    let page = told(&service, ran_out(), None, &[], NOW + HOUR);
+    assert!(page.stale);
+    assert_eq!(ids(&page), ["seven_day"]);
+    assert_eq!(page.updated_at, Some(NOW));
+    assert_eq!(page.account.as_deref(), Some("fixture@example.invalid"));
+    assert_eq!(page.error.as_deref(), Some(claude_quota::EXPIRED));
+    let tray = for_tray(page);
+    assert_eq!(ids(&tray), ["seven_day"]);
+    assert_eq!(tray.error, None);
+    // Nothing kept is under way any more: the tray says why there is none.
+    let ended = for_tray(told(&service, ran_out(), None, &[], week.1));
+    assert!(ended.windows.is_empty());
+    assert_eq!(ended.error.as_deref(), Some(claude_quota::EXPIRED));
+    // Any other failure is told beside what was kept.
+    let down = for_tray(told(
+        &service,
+        failed(Some("a"), UNAVAILABLE),
+        None,
+        &[],
+        NOW + HOUR,
+    ));
+    assert_eq!(ids(&down), ["seven_day"]);
+    assert_eq!(down.error.as_deref(), Some(UNAVAILABLE));
+    // A read that went through is told as it is.
+    let fresh = read(
+        "a",
+        NOW + HOUR,
+        vec![window("seven_day", "12", Some(week.0), Some(week.1))],
+    );
+    let fresh = for_tray(told(&service, fresh, None, &[], NOW + HOUR));
+    assert!(!fresh.stale);
+    assert_eq!(fresh.account.as_deref(), Some("fixture@example.invalid"));
 }
 
 #[test]
@@ -611,7 +662,7 @@ fn a_saved_account_that_is_not_signed_in_is_answered_with_what_was_kept_of_it() 
     assert_eq!(listed(&gone), [("a", "工作", true)]);
     let never = told(&service, a(), Some("never-saved"), &[], NOW);
     assert!(never.windows.is_empty());
-    assert_eq!(listed(&never), [("a", "f***@example.invalid", true)]);
+    assert_eq!(listed(&never), [("a", "fixture@example.invalid", true)]);
     assert!(serde_json::to_value(&never).unwrap()["subscription"].is_null());
 }
 
@@ -626,11 +677,10 @@ fn the_accounts_are_the_saved_ones_and_whoever_is_signed_in() {
             vec![window("seven_day", "70", Some(week.0), Some(week.1))],
         )
     };
-    // Nothing is saved: the signed-in account alone, under its masked
-    // address.
+    // Nothing is saved: the signed-in account alone, under its address.
     let only = told(&service, a(), None, &[], NOW);
-    assert_eq!(listed(&only), [("a", "f***@example.invalid", true)]);
-    // After a failing read its address comes from what was kept.
+    assert_eq!(listed(&only), [("a", "fixture@example.invalid", true)]);
+    // After a failing read its address comes from what was kept, masked.
     let kept = told(&service, failed(Some("a"), UNAVAILABLE), None, &[], NOW);
     assert_eq!(listed(&kept), [("a", "f***@example.invalid", true)]);
     // With no address anywhere it still has a name.
@@ -644,7 +694,7 @@ fn the_accounts_are_the_saved_ones_and_whoever_is_signed_in() {
     let unsaved = told(&service, a(), None, &[saved("b", "个人")], NOW);
     assert_eq!(
         listed(&unsaved),
-        [("a", "f***@example.invalid", true), ("b", "个人", false)]
+        [("a", "fixture@example.invalid", true), ("b", "个人", false)]
     );
     // Saved: in the vault's order and under the vault's name.
     let both = told(
@@ -673,7 +723,7 @@ async fn only_the_signed_in_account_is_ever_asked_of_claude() {
         )
     };
     let signed_in = || View {
-        account: Some("f***@example.invalid".into()),
+        account: Some("fixture@example.invalid".into()),
         account_key: Some("a".into()),
         identity: who("a", None),
         ..Default::default()
@@ -689,7 +739,7 @@ async fn only_the_signed_in_account_is_ever_asked_of_claude() {
     .await;
     assert_eq!(ids(&plain), ["seven_day"]);
     assert_eq!(plain.account_key.as_deref(), Some("a"));
-    assert_eq!(listed(&plain), [("a", "f***@example.invalid", true)]);
+    assert_eq!(listed(&plain), [("a", "fixture@example.invalid", true)]);
     let empty = answer(
         &service,
         Some(String::new()),
@@ -706,7 +756,7 @@ async fn only_the_signed_in_account_is_ever_asked_of_claude() {
     .await;
     assert!(other.windows.is_empty() && other.stale);
     assert_eq!(other.account_key.as_deref(), Some("b"));
-    assert_eq!(listed(&other), [("a", "f***@example.invalid", true)]);
+    assert_eq!(listed(&other), [("a", "fixture@example.invalid", true)]);
     let nobody = answer(
         &service,
         Some("b".into()),
@@ -1084,7 +1134,7 @@ fn a_window_is_told_the_answer_in_the_names_it_reads() {
     assert_eq!(
         serde_json::to_value(&fresh).unwrap(),
         json!({
-            "account": "f***@example.invalid",
+            "account": "fixture@example.invalid",
             "plan": "Max 20x",
             "windows": [
                 {"id": "five_hour", "label": "当前 5h", "usedPercent": 0.0, "resetsAt": null, "startsAt": null,
@@ -1096,7 +1146,7 @@ fn a_window_is_told_the_answer_in_the_names_it_reads() {
             "error": null,
             "updatedAt": NOW,
             "accountKey": "1c8b05034b5dde36",
-            "accounts": [{"key": "1c8b05034b5dde36", "name": "f***@example.invalid", "current": true}],
+            "accounts": [{"key": "1c8b05034b5dde36", "name": "fixture@example.invalid", "current": true}],
             "stale": false,
             "extra": null,
             "breakdown": [{"key": "claude_code", "name": "Claude Code", "percent": 100.0, "percentOfLimit": 9.0}],
@@ -1106,7 +1156,7 @@ fn a_window_is_told_the_answer_in_the_names_it_reads() {
         })
     );
     // What was kept of it, where the login has run out since.
-    let expired = "Claude 登录已过期，请打开 Claude Code 刷新登录";
+    let expired = claude_quota::EXPIRED;
     let kept = told(
         &service,
         failed(Some("1c8b05034b5dde36"), expired),

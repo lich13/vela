@@ -160,6 +160,9 @@ impl Default for Service {
 
 /// What is said where Claude Code holds no official login.
 pub(crate) const SIGNED_OUT: &str = "请先在 Claude Code 登录官方账号";
+/// What is said where the login has run out: Claude Code renews it only
+/// while it runs.
+pub(crate) const EXPIRED: &str = "Claude 登录已过期，请打开 Claude Code 刷新登录";
 fn fail(message: &str) -> crate::storage::AppError {
     super::model::failure(message)
 }
@@ -190,7 +193,7 @@ fn credentials(value: Value) -> Result<Credentials> {
         .as_i64()
         .is_some_and(|at| at <= super::model::now())
     {
-        return Err(fail("Claude 登录已过期，请打开 Claude Code 刷新登录"));
+        return Err(fail(EXPIRED));
     }
     if oauth["scopes"]
         .as_array()
@@ -257,8 +260,9 @@ pub(crate) fn masked(email: &str) -> Option<String> {
     let (name, domain) = email.split_once('@')?;
     Some(format!("{}***@{domain}", name.chars().next()?))
 }
+/// The address the view shows: the whole one, as the account lists do.
 fn account_label(account: &Value) -> Option<String> {
-    masked(account["emailAddress"].as_str()?)
+    text(&account["emailAddress"])
 }
 fn plan_name(auth: &Credentials, account: &Value) -> Option<String> {
     crate::claude_auth::live::plan_name(
@@ -631,7 +635,10 @@ impl Service {
                 };
                 if let Some(who) = refused.who {
                     let account = live::oauth_account(&global());
-                    view.name(identity(&who, &account, super::model::now()));
+                    let identity = identity(&who, &account, super::model::now());
+                    // The address goes only with the account it is of.
+                    view.account = account_label(&account).filter(|_| identity.is_some());
+                    view.name(identity);
                 }
                 return view;
             }
@@ -1009,7 +1016,7 @@ mod tests {
                 file_credentials(&home)
             })
             .await;
-        assert_eq!(first.account.as_deref(), Some("f***@example.invalid"));
+        assert_eq!(first.account.as_deref(), Some("fixture@example.invalid"));
         assert_eq!(first.plan.as_deref(), Some("Ultra"));
         assert_eq!(first.windows.len(), 2);
         assert!(first.error.is_none());
@@ -1148,7 +1155,7 @@ mod tests {
                 file_credentials(&home)
             })
             .await;
-        assert_eq!(first.account.as_deref(), Some("f***@example.invalid"));
+        assert_eq!(first.account.as_deref(), Some("first@example.invalid"));
         // Another account signs in: what is held still answers for the first.
         sign_in("fixture-two", "second@example.invalid");
         let held = service
@@ -1165,7 +1172,7 @@ mod tests {
                 file_credentials(&home)
             })
             .await;
-        assert_eq!(next.account.as_deref(), Some("s***@example.invalid"));
+        assert_eq!(next.account.as_deref(), Some("second@example.invalid"));
         assert!(next.error.is_none());
         assert_eq!(*asked.lock().unwrap(), ["fixture-one", "fixture-two"]);
         task.abort();
@@ -1655,7 +1662,7 @@ mod tests {
         assert_eq!(empty.error.as_deref(), Some(SIGNED_OUT));
         assert_eq!((empty.identity, empty.account_key), (None, None));
         // One that has run out is still somebody's, for what was kept of
-        // that account; the tray is told no more than before.
+        // that account, and is told by its address.
         sign_in(
             json!({"accessToken": "fixture-token", "accountUuid": "fixture-account", "expiresAt": 1}),
         );
@@ -1664,7 +1671,7 @@ mod tests {
                 file_credentials(&home)
             })
             .await;
-        assert!(expired.error.as_deref().unwrap().contains("已过期"));
+        assert_eq!(expired.error.as_deref(), Some(EXPIRED));
         assert_eq!(expired.account_key.as_deref(), Some(key.as_str()));
         assert_eq!(
             expired.identity,
@@ -1674,12 +1681,15 @@ mod tests {
             })
         );
         assert!(serde_json::to_value(&expired).unwrap()["subscription"].is_null());
-        assert_eq!((expired.account, expired.plan), (None, None));
+        assert_eq!(
+            (expired.account.as_deref(), expired.plan),
+            (Some("fixture@example.invalid"), None)
+        );
         let held = service
             .signed_in_at(home.clone(), true, async { file_credentials(&home) })
             .await;
         assert_eq!(held.account_key.as_deref(), Some(key.as_str()));
-        assert_eq!(held.account.as_deref(), Some("f***@example.invalid"));
+        assert_eq!(held.account.as_deref(), Some("fixture@example.invalid"));
         // Unless the file describes the account signed in before.
         record("fixture-other");
         let pending = service
@@ -1689,6 +1699,8 @@ mod tests {
             .await;
         assert!(pending.error.is_some());
         assert_eq!((pending.identity, pending.account_key), (None, None));
+        // Nor is the other account's address told as this login's.
+        assert_eq!(pending.account, None);
         let held = service
             .signed_in_at(home.clone(), true, async { file_credentials(&home) })
             .await;
@@ -1712,7 +1724,7 @@ mod tests {
             })
             .await;
         assert_eq!(again.identity, held.identity);
-        assert_eq!(again.account.as_deref(), Some("f***@example.invalid"));
+        assert_eq!(again.account.as_deref(), Some("fixture@example.invalid"));
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         let read = service
             .get_at(home.clone(), true, &endpoint, async {
@@ -1732,7 +1744,7 @@ mod tests {
         assert_eq!(
             told,
             json!({
-                "account": "f***@example.invalid", "plan": "Max",
+                "account": "fixture@example.invalid", "plan": "Max",
                 "windows": [
                     {"id": "five_hour", "label": "当前 5h", "usedPercent": 0.0, "resetsAt": null, "startsAt": null, "idle": true, "severity": null, "lockedReason": null, "usage": null},
                     {"id": "seven_day", "label": "当前 7d", "usedPercent": 8.9, "resetsAt": 1_797_055_200_000_i64, "startsAt": 1_796_450_400_000_i64, "severity": null, "lockedReason": null, "usage": null}
