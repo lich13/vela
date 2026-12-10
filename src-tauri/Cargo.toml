@@ -1,6 +1,6 @@
 [package]
 name = "vela"
-version = "0.58.1"
+version = "0.58.2"
 description = "Independent Codex, Claude Code, Antigravity (agy), Grok Build and DSH providers and local gateways"
 edition = "2021"
 rust-version = "1.85"
