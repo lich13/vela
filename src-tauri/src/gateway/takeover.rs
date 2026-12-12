@@ -296,12 +296,18 @@ pub(super) fn pair_for(client: ClientId, text: &str) -> Result<Pair> {
         ClientId::Grok => super::grok_config::pair(text),
         ClientId::Dsh => Err(AppError::new(code::CONFIG, "请使用 DSH profile 接入")),
         ClientId::Agy => Err(unmanaged()),
+        ClientId::Pi => Err(pi_node()),
     }
 }
 /// Antigravity keeps no connection in a file: its gateway comes from the
 /// environment of the shell that starts it.
 fn unmanaged() -> AppError {
     AppError::new(code::CONFIG, "Antigravity 没有可接管的连接配置")
+}
+/// pi has no one connection to take over: the gateway is a node of its own
+/// beside the others, which pi's gateway writes itself.
+fn pi_node() -> AppError {
+    AppError::new(code::CONFIG, "pi 的网关节点由接入面板管理")
 }
 /// The edit that gives the provider table `table` the assignments it lacks.
 /// An implicit or dotted table takes them under a dotted prefix in its parent
@@ -434,6 +440,7 @@ fn write_pair(
     let output = match client {
         ClientId::Dsh => return Err(AppError::new(code::CONFIG, "请使用 DSH profile 接入")),
         ClientId::Agy => return Err(unmanaged()),
+        ClientId::Pi => return Err(pi_node()),
         ClientId::Codex => {
             let completed = complete(text, &parse(text)?)?;
             patch(completed.as_deref().unwrap_or(text), target)?

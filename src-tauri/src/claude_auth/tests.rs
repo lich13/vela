@@ -39,6 +39,7 @@ fn runtime() -> (tempfile::TempDir, Arc<Told>, Arc<Runtime>) {
                 "claudeHome": client(".claude"),
                 "grokHome": client(".grok"),
                 "dshHome": client(".dsh"),
+                "piHome": client(".pi"),
                 "cliPath": "",
                 "theme": "system",
             },

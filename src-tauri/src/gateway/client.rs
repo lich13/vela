@@ -14,6 +14,9 @@ pub enum ClientId {
     Agy,
     Grok,
     Dsh,
+    /// pi, the coding agent. Each of its providers speaks a protocol of its
+    /// own, any of the four, and pi reaches them all through one node.
+    Pi,
 }
 impl ClientId {
     pub fn name(self) -> &'static str {
@@ -23,6 +26,7 @@ impl ClientId {
             Self::Agy => "Antigravity",
             Self::Grok => "Grok Build",
             Self::Dsh => "DeepSeek Harness",
+            Self::Pi => "pi",
         }
     }
     /// The platform a client's calls are filed under in the usage ledger.
@@ -35,13 +39,14 @@ impl ClientId {
             Self::Agy => "antigravity",
             Self::Grok => "grok",
             Self::Dsh => "dsh",
+            Self::Pi => "pi",
         }
     }
     pub fn address(self, port: u16) -> String {
         format!(
             "http://127.0.0.1:{port}{}",
             match self {
-                Self::Codex | Self::Grok | Self::Dsh => "/v1",
+                Self::Codex | Self::Grok | Self::Dsh | Self::Pi => "/v1",
                 Self::Claude | Self::Agy => "",
             }
         )
@@ -53,16 +58,18 @@ impl ClientId {
             return home.join("profiles");
         }
 
-        home.join(if self == Self::Claude {
-            "settings.json"
-        } else {
-            "config.toml"
+        home.join(match self {
+            Self::Claude => "settings.json",
+            Self::Pi => "models.json",
+            _ => "config.toml",
         })
     }
+    /// The protocol of a provider that names none. pi's providers each name
+    /// one: this is only what a new one starts with.
     pub fn default_protocol(self) -> super::provider_protocol::Protocol {
         use super::provider_protocol::Protocol;
         match self {
-            Self::Codex | Self::Grok => Protocol::Responses,
+            Self::Codex | Self::Grok | Self::Pi => Protocol::Responses,
             Self::Claude => Protocol::Messages,
             Self::Agy => Protocol::GeminiNative,
             Self::Dsh => Protocol::ChatCompletions,
@@ -74,11 +81,12 @@ impl ClientId {
         match self {
             Self::Claude => &[520],
             Self::Dsh => &[524],
-            Self::Codex | Self::Agy | Self::Grok => &[],
+            Self::Codex | Self::Agy | Self::Grok | Self::Pi => &[],
         }
     }
     pub fn accepts_protocol(self, protocol: super::provider_protocol::Protocol) -> bool {
-        self.default_protocol() == protocol
+        self == Self::Pi
+            || self.default_protocol() == protocol
             || (self == Self::Grok && protocol != super::provider_protocol::Protocol::GeminiNative)
     }
     /// Whether the client's providers may speak Gemini's protocol, so that
@@ -98,6 +106,23 @@ impl ClientId {
         .into_iter()
         .any(|protocol| self.accepts_protocol(protocol))
     }
+}
+
+/// The address pi is given for a model of `protocol`, as its SDK for that
+/// protocol joins the rest of the path to it: OpenAI's two under `/v1`,
+/// Anthropic's at the root, Gemini's under `/v1beta`.
+// The node that carries these is written once pi's takeover is.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn pi_address(port: u16, protocol: super::provider_protocol::Protocol) -> String {
+    use super::provider_protocol::Protocol;
+    format!(
+        "http://127.0.0.1:{port}{}",
+        match protocol {
+            Protocol::Responses | Protocol::ChatCompletions => "/v1",
+            Protocol::Messages => "",
+            Protocol::GeminiNative => "/v1beta",
+        }
+    )
 }
 
 pub fn loopback_address(base: &str) -> bool {
@@ -132,4 +157,90 @@ pub fn dsh_home() -> String {
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".dsh"))
         .to_string_lossy()
         .into_owned()
+}
+/// pi's agent directory, where it keeps `models.json`, `auth.json` and
+/// `settings.json`: `PI_CODING_AGENT_DIR`, or `~/.pi/agent`.
+pub fn pi_home() -> String {
+    pi_home_from(std::env::var_os("PI_CODING_AGENT_DIR"), dirs::home_dir())
+}
+fn pi_home_from(variable: Option<std::ffi::OsString>, home: Option<PathBuf>) -> String {
+    variable
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.unwrap_or_default().join(".pi").join("agent"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::provider_protocol::Protocol;
+
+    #[test]
+    fn pi_is_named_addressed_and_takes_every_protocol() {
+        let pi = ClientId::Pi;
+        assert_eq!(serde_json::to_value(pi).unwrap(), "pi");
+        assert_eq!(serde_json::from_value::<ClientId>("pi".into()).unwrap(), pi);
+        assert_eq!((pi.name(), pi.usage_name()), ("pi", "pi"));
+        assert_eq!(pi.address(43721), "http://127.0.0.1:43721/v1");
+        assert_eq!(
+            pi.config(Path::new("/fixture/agent")),
+            Path::new("/fixture/agent/models.json")
+        );
+        assert_eq!(pi.default_protocol(), Protocol::Responses);
+        assert!(pi.default_risk_codes().is_empty());
+        for protocol in [
+            Protocol::Responses,
+            Protocol::ChatCompletions,
+            Protocol::Messages,
+            Protocol::GeminiNative,
+        ] {
+            assert!(pi.accepts_protocol(protocol), "{protocol:?}");
+        }
+        assert!(pi.speaks_gemini() && pi.speaks_standard());
+        // Every other client is spoken to as it was.
+        assert!(ClientId::Agy.speaks_gemini() && !ClientId::Agy.speaks_standard());
+        for client in [
+            ClientId::Codex,
+            ClientId::Claude,
+            ClientId::Grok,
+            ClientId::Dsh,
+        ] {
+            assert!(!client.speaks_gemini() && client.speaks_standard());
+        }
+    }
+
+    #[test]
+    fn pi_models_are_addressed_by_their_protocol() {
+        assert_eq!(
+            pi_address(43721, Protocol::Responses),
+            "http://127.0.0.1:43721/v1"
+        );
+        assert_eq!(
+            pi_address(43721, Protocol::ChatCompletions),
+            "http://127.0.0.1:43721/v1"
+        );
+        assert_eq!(
+            pi_address(43721, Protocol::Messages),
+            "http://127.0.0.1:43721"
+        );
+        assert_eq!(
+            pi_address(43721, Protocol::GeminiNative),
+            "http://127.0.0.1:43721/v1beta"
+        );
+    }
+
+    #[test]
+    fn pi_home_is_its_variable_or_the_agent_directory() {
+        let home = Some(PathBuf::from("/fixture/home"));
+        let agent = PathBuf::from("/fixture/home").join(".pi").join("agent");
+        assert_eq!(
+            pi_home_from(Some("/fixture/pi".into()), home.clone()),
+            "/fixture/pi"
+        );
+        assert_eq!(pi_home_from(None, home.clone()), agent.to_string_lossy());
+        // An empty variable names no directory.
+        assert_eq!(pi_home_from(Some("".into()), home), agent.to_string_lossy());
+    }
 }

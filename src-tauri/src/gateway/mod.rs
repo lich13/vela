@@ -1,6 +1,7 @@
 mod agy;
 mod agy_shell;
 pub mod gemini;
+pub(crate) mod pi;
 mod response_decoder;
 pub mod vertex;
 use crate::errors::code;
@@ -34,7 +35,7 @@ mod connectivity;
 pub mod freeze;
 mod listener;
 pub(crate) mod registry;
-pub use client::{claude_home, dsh_home, grok_home, ClientId};
+pub use client::{claude_home, dsh_home, grok_home, pi_home, ClientId};
 pub use listener::View as ListenerView;
 mod admission;
 mod attempt;
@@ -154,6 +155,9 @@ type HttpClient = Client<Connector, WireBody>;
 #[serde(rename_all = "camelCase")]
 pub struct ProviderView {
     pub protocol: Option<grok_config::Protocol>,
+    /// How a Messages provider is sent its key; only pi's and Grok's keep
+    /// one, and none is the protocol's way.
+    pub messages_auth: Option<provider_protocol::MessagesAuth>,
     pub id: String,
     pub name: String,
     base_url: String,
@@ -212,6 +216,8 @@ pub struct View {
     pub dsh_web_tools: Option<dsh::web::View>,
     /// How a terminal's `agy` reaches the gateway; only Antigravity's, while it runs.
     pub agy_shell: Option<agy::ShellView>,
+    /// What stands of the gateway in pi's own files; only pi's.
+    pub pi: Option<pi::PiGatewayInfo>,
     pub client_id: ClientId,
     pub revision: String,
     pub running: bool,
@@ -975,7 +981,7 @@ impl Gateway {
         // Grok discovery is read-only. Its explicit import preview owns migration.
         if matches!(
             self.0.client,
-            ClientId::Agy | ClientId::Grok | ClientId::Dsh
+            ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
         ) {
             return Ok(());
         }
@@ -1194,6 +1200,7 @@ impl Gateway {
             dsh_profile: s.store.dsh.as_ref().map(|d| d.options.clone()),
             dsh_web_tools: dsh::web::view(s.store.dsh.as_ref()),
             agy_shell: self.agy_shell(s.running),
+            pi: self.pi_info(),
             client_id: self.0.client,
             config_revision: None,
             config_provider: None,
@@ -1239,7 +1246,7 @@ impl Gateway {
                     ProviderView {
                         protocol: (matches!(
                             self.0.client,
-                            ClientId::Agy | ClientId::Grok | ClientId::Dsh
+                            ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
                         ))
                         .then(|| {
                             s.store
@@ -1248,6 +1255,14 @@ impl Gateway {
                                 .map(|c| c.protocol)
                                 .unwrap_or_else(|| self.0.client.default_protocol())
                         }),
+                        messages_auth: matches!(self.0.client, ClientId::Grok | ClientId::Pi)
+                            .then(|| {
+                                s.store
+                                    .grok_connections
+                                    .get(&p.id)
+                                    .and_then(|c| c.messages_auth)
+                            })
+                            .flatten(),
                         id: p.id.clone(),
                         has_quota_access_token: s.store.quota_access_tokens.contains_key(&p.id),
                         name: p.name.clone(),
@@ -1589,6 +1604,7 @@ impl Gateway {
         }
         let mut current = match (self.0.client, home) {
             (ClientId::Agy, _) => agy::current(view.running),
+            (ClientId::Pi, _) => pi::current(view.running),
             // Without a `custom` connection Codex talks to its built-in provider.
             // While the gateway runs that means its values were removed, which
             // stays an error.
@@ -1678,6 +1694,11 @@ impl Gateway {
             ClientId::Agy => Err(AppError::new(
                 code::CONFIG,
                 "Antigravity 的配置文件请在配置页编辑",
+            )),
+            // pi has three files, each opened by its key on the configuration page.
+            ClientId::Pi => Err(AppError::new(
+                code::UNSUPPORTED,
+                "pi 的配置文件请在配置页编辑",
             )),
             ClientId::Codex | ClientId::Claude | ClientId::Grok => Ok(()),
         }
@@ -1946,6 +1967,17 @@ impl Gateway {
         {
             return Err(AppError::new(code::CLIENT, "此操作仅适用于 DSH"));
         }
+        let pi_edit = matches!(
+            &edit,
+            Edit::SavePiProvider { .. } | Edit::SetPiDefault { .. } | Edit::RewritePiNode
+        );
+        if self.0.client != ClientId::Pi && pi_edit {
+            return Err(AppError::new(code::CLIENT, "此操作仅适用于 pi"));
+        }
+        // pi's own files are written once its takeover is.
+        if matches!(&edit, Edit::SetPiDefault { .. } | Edit::RewritePiNode) {
+            return Err(crate::rpc::unsupported());
+        }
         if self.0.client != ClientId::Claude && matches!(&edit, Edit::ModelMapProvider { .. }) {
             return Err(AppError::new(code::CLIENT, "此操作仅适用于 Claude Code"));
         }
@@ -2003,6 +2035,10 @@ impl Gateway {
         // Antigravity has no connection of its own to take a provider from.
         if self.0.client == ClientId::Agy && matches!(&edit, Edit::Import) {
             return Err(AppError::new(code::CLIENT, "请添加 Antigravity API 供应商"));
+        }
+        // Nor has pi: its providers each are a node of their own.
+        if self.0.client == ClientId::Pi && matches!(&edit, Edit::Import) {
+            return Err(AppError::new(code::CLIENT, "请添加 pi 供应商"));
         }
         if let Edit::Reset { id } = &edit {
             if !s.store.providers.iter().any(|p| &p.id == id) {
@@ -2162,11 +2198,11 @@ impl Gateway {
             && self.0.client == ClientId::Codex
             && next.connection == codex_api::Connection::Bearer
             && takeover::codex_lacks_custom(home)?;
-        // DSH and Antigravity keep no connection in a client file to follow the choice.
+        // DSH, Antigravity and pi keep no connection in a client file to follow the choice.
         // Nor does any client's file say anything of a handed-out key, so what
         // became of that file cannot stand in the way of revoking one.
         let revision = if !key_edit
-            && !matches!(self.0.client, ClientId::Agy | ClientId::Dsh)
+            && !matches!(self.0.client, ClientId::Agy | ClientId::Dsh | ClientId::Pi)
             && (s.running || direct_select)
             && !select_only
         {
@@ -2288,6 +2324,9 @@ impl Gateway {
     ) -> Result<View> {
         if self.0.client == ClientId::Agy {
             return self.start_agy(home, expected).await;
+        }
+        if self.0.client == ClientId::Pi {
+            return self.start_pi(home, expected).await;
         }
         if self.0.client == ClientId::Dsh {
             return self.restart_dsh(home, expected).await;
@@ -2442,7 +2481,7 @@ impl Gateway {
         let Some(intent) = intent.filter(|i| i.desired) else {
             return Ok(());
         };
-        if matches!(self.0.client, ClientId::Agy | ClientId::Dsh) {
+        if matches!(self.0.client, ClientId::Agy | ClientId::Dsh | ClientId::Pi) {
             if intent.home != home {
                 return Err(AppError::new(
                     code::RESUME_CONFLICT,
@@ -2508,6 +2547,9 @@ impl Gateway {
     ) -> Result<View> {
         if self.0.client == ClientId::Agy {
             return self.stop_agy(preserve_intent).await;
+        }
+        if self.0.client == ClientId::Pi {
+            return self.stop_pi(preserve_intent).await;
         }
         if self.0.client == ClientId::Dsh {
             return self.stop_dsh(preserve_intent).await;
@@ -2654,7 +2696,7 @@ impl Gateway {
             let needs_disk = s.store.mode == "auto"
                 && !matches!(
                     self.0.client,
-                    ClientId::Agy | ClientId::Grok | ClientId::Dsh
+                    ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
                 )
                 && !s
                     .store
@@ -2699,7 +2741,7 @@ impl Gateway {
         if s.store.mode == "auto"
             && !matches!(
                 self.0.client,
-                ClientId::Agy | ClientId::Grok | ClientId::Dsh
+                ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
             )
         {
             // Routes may use an auxiliary URL. Client configuration and recovery
@@ -2811,7 +2853,7 @@ impl Gateway {
                 .ok_or_else(|| AppError::new(code::PROVIDER, "供应商不存在"))?;
             let connection = (matches!(
                 self.client_id(),
-                ClientId::Agy | ClientId::Grok | ClientId::Dsh
+                ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
             ))
             .then(|| {
                 s.store
@@ -3328,7 +3370,7 @@ impl Gateway {
             let delegate = s.store.delegates.get(&id).cloned().unwrap_or_default();
             let grok = matches!(
                 self.0.client,
-                ClientId::Agy | ClientId::Grok | ClientId::Dsh
+                ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
             )
             .then(|| {
                 Arc::new(

@@ -27,6 +27,8 @@ pub struct Preferences {
     pub grok_home: String,
     #[serde(default = "crate::gateway::dsh_home")]
     pub dsh_home: String,
+    #[serde(default = "crate::gateway::pi_home")]
+    pub pi_home: String,
     pub cli_path: String,
     pub theme: String,
     #[serde(default = "default_quota_refresh")]
@@ -633,6 +635,7 @@ impl Core {
                     claude_home: crate::gateway::claude_home(),
                     grok_home: crate::gateway::grok_home(),
                     dsh_home: crate::gateway::dsh_home(),
+                    pi_home: crate::gateway::pi_home(),
                     cli_path: String::new(),
                     theme: "system".into(),
                     quota_refresh_seconds: default_quota_refresh(),
@@ -1327,6 +1330,11 @@ impl Core {
             return Err(AppError::new(code::PATH, "DSH 目录必须是绝对路径"));
         }
         storage::resolve_user_path(dsh)?;
+        let pi = Path::new(&prefs.pi_home);
+        if !pi.is_absolute() {
+            return Err(AppError::new(code::PATH, "pi 目录必须是绝对路径"));
+        }
+        storage::resolve_user_path(pi)?;
         let grok = Path::new(&prefs.grok_home);
         if !grok.is_absolute() {
             return Err(AppError::new(code::PATH, "Grok Build 目录必须是绝对路径"));
@@ -1833,7 +1841,8 @@ mod tests {
         let linked_claude = alice.join("linked-claude");
         symlink(&root_target, &linked_claude).unwrap();
 
-        let base = c.preferences();
+        let mut base = c.preferences();
+        base.pi_home = alice.join(".pi").join("agent").to_string_lossy().into();
         storage::with_simulated_euid(
             0,
             &[(&alice, 1000, 1000), (&real_codex, 1000, 1000)],
@@ -1863,6 +1872,11 @@ mod tests {
                 bad_dsh.dsh_home = linked_claude.join("dsh").to_string_lossy().into();
                 assert_eq!(c.set_preferences(bad_dsh).unwrap_err().code, code::SYMLINK);
 
+                let mut bad_pi = base.clone();
+                bad_pi.codex_home = real_codex.to_string_lossy().into();
+                bad_pi.pi_home = linked_claude.join("pi").to_string_lossy().into();
+                assert_eq!(c.set_preferences(bad_pi).unwrap_err().code, code::SYMLINK);
+
                 let mut valid = base.clone();
                 valid.codex_home = real_codex.to_string_lossy().into();
                 valid.claude_home = alice.join(".claude").to_string_lossy().into();
@@ -1883,6 +1897,34 @@ mod tests {
                 assert!(!real_codex.join("auth.json").exists());
             },
         );
+    }
+    #[test]
+    fn preferences_saved_before_pi_take_its_default_directory() {
+        let saved = serde_json::json!({
+            "codexHome": "/fixture/.codex",
+            "claudeHome": "/fixture/.claude",
+            "grokHome": "/fixture/.grok",
+            "dshHome": "/fixture/.dsh",
+            "cliPath": "",
+            "theme": "system",
+        });
+        let prefs: Preferences = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(prefs.pi_home, crate::gateway::pi_home());
+        let mut chosen = saved;
+        chosen["piHome"] = "/fixture/.pi/agent".into();
+        let prefs: Preferences = serde_json::from_value(chosen).unwrap();
+        assert_eq!(prefs.pi_home, "/fixture/.pi/agent");
+        assert_eq!(
+            serde_json::to_value(&prefs).unwrap()["piHome"],
+            "/fixture/.pi/agent"
+        );
+    }
+    #[test]
+    fn a_relative_pi_directory_is_refused() {
+        let (_t, mut c) = setup();
+        let mut prefs = c.preferences();
+        prefs.pi_home = "relative/agent".into();
+        assert_eq!(c.set_preferences(prefs).unwrap_err().code, code::PATH);
     }
 }
 

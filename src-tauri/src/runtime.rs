@@ -146,6 +146,7 @@ pub(crate) struct Runtime {
     pub(crate) agy: gateway::Gateway,
     pub(crate) grok: gateway::Gateway,
     pub(crate) dsh: gateway::Gateway,
+    pub(crate) pi: gateway::Gateway,
     /// The gateways are stopped and the host is leaving.
     pub(crate) quitting: AtomicBool,
     /// The host asked to leave and the gateways are being stopped.
@@ -188,6 +189,7 @@ impl Runtime {
         let agy = gateway.agy_companion(data.join("antigravity"))?;
         let grok = gateway.grok_companion(data.join("grok"))?;
         let dsh = gateway.dsh_companion(data.join("dsh"))?;
+        let pi = gateway.pi_companion(data.join("pi"))?;
         let antigravity_paths = antigravity::auth::Paths::from_roots(&user_home, &data);
         let antigravity_migration_error =
             migrations::antigravity_accounts(&antigravity_paths).err();
@@ -198,6 +200,7 @@ impl Runtime {
         agy.set_usage(usage.clone());
         grok.set_usage(usage.clone());
         dsh.set_usage(usage.clone());
+        pi.set_usage(usage.clone());
         let codex_import_error = gateway.import_initial(&core.home()).err();
         let claude_import_error = claude
             .import_initial(&PathBuf::from(core.preferences().claude_home))
@@ -209,6 +212,7 @@ impl Runtime {
         agy.set_quota_interval(core.preferences().quota_refresh_seconds);
         grok.set_quota_interval(core.preferences().quota_refresh_seconds);
         dsh.set_quota_interval(core.preferences().quota_refresh_seconds);
+        pi.set_quota_interval(core.preferences().quota_refresh_seconds);
         claude.set_quota_interval(core.preferences().quota_refresh_seconds);
         let diagnostics = events::Service::new(&data);
         gateway.set_diagnostics(diagnostics.clone());
@@ -216,6 +220,7 @@ impl Runtime {
         agy.set_diagnostics(diagnostics.clone());
         grok.set_diagnostics(diagnostics.clone());
         dsh.set_diagnostics(diagnostics.clone());
+        pi.set_diagnostics(diagnostics.clone());
         let provider_tests = provider_testing::Service::new(
             &data,
             [
@@ -224,6 +229,7 @@ impl Runtime {
                 agy.clone(),
                 grok.clone(),
                 dsh.clone(),
+                pi.clone(),
             ],
         )?;
         let runtime = Arc::new(Self {
@@ -238,6 +244,7 @@ impl Runtime {
             agy,
             grok,
             dsh,
+            pi,
             quitting: AtomicBool::new(false),
             quit_pending: AtomicBool::new(false),
             startup_error: Mutex::new(
@@ -268,6 +275,7 @@ impl Runtime {
         self.agy.observe_home(&self.home(gateway::ClientId::Agy)?);
         self.grok.observe_home(&self.home(gateway::ClientId::Grok)?);
         self.dsh.observe_home(&self.home(gateway::ClientId::Dsh)?);
+        self.pi.observe_home(&self.home(gateway::ClientId::Pi)?);
         self.report_services()?;
         // Told, round after round of the polling below, that someone is
         // watching: whatever rests for want of a watcher goes on.
@@ -283,6 +291,7 @@ impl Runtime {
                     gateway::ClientId::Agy,
                     gateway::ClientId::Grok,
                     gateway::ClientId::Dsh,
+                    gateway::ClientId::Pi,
                 ] {
                     if r.quit_pending.load(Ordering::Relaxed) || r.quitting.load(Ordering::Relaxed)
                     {
@@ -332,6 +341,7 @@ impl Runtime {
         self.agy.report_diagnostics();
         self.grok.report_diagnostics();
         self.dsh.report_diagnostics();
+        self.pi.report_diagnostics();
         self.claude.report_diagnostics();
         {
             let freeze = self.gateway.freeze_gate();
@@ -814,6 +824,7 @@ impl Runtime {
             self.agy.clone(),
             self.grok.clone(),
             self.dsh.clone(),
+            self.pi.clone(),
         ]
     }
 
@@ -824,6 +835,7 @@ impl Runtime {
             gateway::ClientId::Agy => &self.agy,
             gateway::ClientId::Grok => &self.grok,
             gateway::ClientId::Dsh => &self.dsh,
+            gateway::ClientId::Pi => &self.pi,
         }
     }
     /// Where a client keeps what the gateway changes for it. For Antigravity
@@ -837,6 +849,7 @@ impl Runtime {
             gateway::ClientId::Agy => self.user_home.clone(),
             gateway::ClientId::Grok => PathBuf::from(core.preferences().grok_home),
             gateway::ClientId::Dsh => PathBuf::from(core.preferences().dsh_home),
+            gateway::ClientId::Pi => PathBuf::from(core.preferences().pi_home),
         })
     }
     /// Where Antigravity keeps its settings and, off the system credential
@@ -905,6 +918,7 @@ impl Runtime {
             &self.agy,
             &self.grok,
             &self.dsh,
+            &self.pi,
         ] {
             gateway.set_quota_interval(seconds);
         }
@@ -922,7 +936,8 @@ impl Runtime {
         let c = self.agy.stop_for_exit().await;
         let d = self.grok.stop_for_exit().await;
         let e = self.dsh.stop_for_exit().await;
-        a.and(b).and(c).and(d).and(e).map(|_| ())
+        let f = self.pi.stop_for_exit().await;
+        a.and(b).and(c).and(d).and(e).and(f).map(|_| ())
     }
 
     pub(crate) fn state(&self) -> Result<ViewState> {
@@ -1385,6 +1400,7 @@ mod release_tests {
                     "claudeHome": client(".claude"),
                     "grokHome": client(".grok"),
                     "dshHome": client(".dsh"),
+                    "piHome": client(".pi"),
                     "cliPath": "",
                     "theme": "system",
                 },

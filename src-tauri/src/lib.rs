@@ -722,7 +722,7 @@ pub(crate) fn sync_window_on_show(app: &tauri::AppHandle, label: &str) {
     if let Ok(state) = r.state() {
         let _ = window.emit("switch-state", &state);
     }
-    for g in [&r.gateway, &r.claude, &r.agy, &r.grok, &r.dsh] {
+    for g in [&r.gateway, &r.claude, &r.agy, &r.grok, &r.dsh, &r.pi] {
         if let Ok(view) = g.try_view() {
             let _ = window.emit("gateway-state", &view);
             let client_id = g.client_id();

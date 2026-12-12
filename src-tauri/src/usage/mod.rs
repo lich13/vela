@@ -1170,7 +1170,7 @@ impl AttemptTrace {
     pub fn anthropic(&self) -> Option<bool> {
         match self.trace.0.client.as_str() {
             "claude" => Some(true),
-            "grok" | "dsh" => None,
+            "grok" | "dsh" | "pi" => None,
             _ => Some(false),
         }
     }

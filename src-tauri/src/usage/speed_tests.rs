@@ -372,14 +372,14 @@ fn each_client_reads_for_itself_and_the_total_is_all_of_them() {
             .iter()
             .map(|named| named.id.as_str())
             .collect::<Vec<_>>(),
-        ["codex", "claude", "antigravity", "grok", "dsh"]
+        ["codex", "claude", "antigravity", "grok", "dsh", "pi"]
     );
     assert!(near(
         per_hour(of(&speed, "codex")),
         0.1 * (kick(0.0) + kick(60.0))
     ));
     assert!(near(per_hour(of(&speed, "grok")), 0.3 * kick(0.0)));
-    for idle in ["claude", "antigravity", "dsh"] {
+    for idle in ["claude", "antigravity", "dsh", "pi"] {
         assert_eq!(of(&speed, idle).cost_per_hour, "0", "{idle}");
         assert_eq!(of(&speed, idle).level, 0.0, "{idle}");
     }
@@ -590,6 +590,7 @@ fn the_answer_is_written_as_the_pages_read_it() {
         with("antigravity", &rate),
         with("grok", &idle),
         with("dsh", &idle),
+        with("pi", &idle),
     ]);
     expected["accounts"] = json!([{"id": ACCOUNT, "tracks": [with("gemini", &rate)]}]);
     assert_eq!(written, expected);

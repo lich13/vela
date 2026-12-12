@@ -608,6 +608,7 @@ native_metadata = "fixture-two"
         protocol: Protocol::Responses,
         headers: BTreeMap::from([("x-tenant".into(), "fixture-tenant".into())]),
         query: BTreeMap::from([("routing".into(), "fixture-route".into())]),
+        messages_auth: None,
     };
     let snapshot = grok_config::Snapshot::api(original, &target, &connection, true).unwrap();
     let temp = tempfile::tempdir().unwrap();

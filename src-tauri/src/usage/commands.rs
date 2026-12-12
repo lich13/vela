@@ -95,6 +95,7 @@ pub async fn get_usage_curves(r: &Runtime, filter: Filter) -> Result<super::curv
         ClientId::Agy,
         ClientId::Grok,
         ClientId::Dsh,
+        ClientId::Pi,
     ]
     .map(|client| r.gateway(client).clone());
     tokio::task::spawn_blocking(move || {

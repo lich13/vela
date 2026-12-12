@@ -325,6 +325,7 @@ pub(super) fn profile_doc_with_env(
             protocol,
             headers: extra,
             query,
+            messages_auth: None,
         },
         model,
         table,

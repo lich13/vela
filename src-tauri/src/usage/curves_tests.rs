@@ -1999,6 +1999,7 @@ fn runtime(root: &std::path::Path) -> std::sync::Arc<crate::runtime::Runtime> {
                 "claudeHome": client(".claude"),
                 "grokHome": client(".grok"),
                 "dshHome": client(".dsh"),
+                "piHome": client(".pi"),
                 "cliPath": "",
                 "theme": "system",
             },
@@ -2033,6 +2034,10 @@ async fn the_hosts_are_those_of_the_addresses_every_client_s_gateway_has() {
             ClientId::Dsh => {
                 fields["op"] = "saveDshProvider".into();
                 fields["protocol"] = "chat_completions".into();
+            }
+            ClientId::Pi => {
+                fields["op"] = "savePiProvider".into();
+                fields["protocol"] = "responses".into();
             }
             ClientId::Codex | ClientId::Claude | ClientId::Agy => {}
         }

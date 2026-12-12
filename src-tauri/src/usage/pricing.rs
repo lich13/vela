@@ -260,7 +260,7 @@ fn valid_config(c: &Config) -> Result<()> {
             // files its calls as `antigravity`.
             !matches!(
                 rule.client.as_str(),
-                "codex" | "claude" | "antigravity" | "grok" | "dsh"
+                "codex" | "claude" | "antigravity" | "grok" | "dsh" | "pi"
             ) || rule.provider.is_empty()
                 || rule.provider.len() > 128
                 || !rule

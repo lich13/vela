@@ -314,7 +314,7 @@ impl Gateway {
                 protocol: provider_protocol::Protocol::Messages,
                 ..Default::default()
             },
-            ClientId::Grok | ClientId::Dsh => state
+            ClientId::Grok | ClientId::Dsh | ClientId::Pi => state
                 .store
                 .grok_connections
                 .get(id)

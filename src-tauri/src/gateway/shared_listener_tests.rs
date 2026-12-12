@@ -360,6 +360,7 @@ fn add_provider(gateway: &Gateway, home: &Path, base_url: &str, token: &str) {
     let edit = match gateway.client_id() {
         ClientId::Dsh => panic!("DSH profile path is covered separately"),
         ClientId::Agy => panic!("Antigravity has its own tests beside agy.rs"),
+        ClientId::Pi => panic!("pi has its own tests beside pi.rs"),
         ClientId::Grok => Edit::SaveGrokProvider {
             buffer_complete_response: None,
             delegate: Default::default(),

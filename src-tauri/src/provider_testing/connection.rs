@@ -56,6 +56,9 @@ pub fn default_model(client: ClientId) -> &'static str {
         ClientId::Agy => "gemini-2.5-flash",
         ClientId::Dsh => "deepseek-v4-pro",
         ClientId::Codex => downgrade::DEFAULT_TEST_MODEL,
+        // pi's providers each speak their own protocol: no one model fits
+        // them all, and the first of a provider's list stands in.
+        ClientId::Pi => "",
     }
 }
 impl Service {

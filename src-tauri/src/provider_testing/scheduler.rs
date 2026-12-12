@@ -57,6 +57,7 @@ impl Service {
                 ClientId::Claude,
                 ClientId::Grok,
                 ClientId::Dsh,
+                ClientId::Pi,
             ]
             .into_iter()
             .filter(|client| enabled.contains(client_key(*client)))
@@ -437,6 +438,7 @@ impl Service {
             ClientId::Claude,
             ClientId::Grok,
             ClientId::Dsh,
+            ClientId::Pi,
         ] {
             let Ok(candidates) = self
                 .gateway(client)
@@ -514,6 +516,7 @@ impl Service {
                 ClientId::Claude,
                 ClientId::Grok,
                 ClientId::Dsh,
+                ClientId::Pi,
             ] {
                 self.tick_client(client, at, suspended)?;
             }

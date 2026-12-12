@@ -263,6 +263,12 @@ pub(crate) async fn set_preferences(
             "请先停止 Grok Build 网关并处理恢复事务",
         ));
     }
+    if r.pi.guarded_home() && r.core.lock().preferences().pi_home != preferences.pi_home {
+        return Err(AppError::new(
+            code::GATEWAY,
+            "请先停止 pi 网关并处理恢复事务",
+        ));
+    }
     let s = {
         let mut core = r.core.lock();
         preferences.quota_refresh_seconds = core.preferences().quota_refresh_seconds;
@@ -273,6 +279,7 @@ pub(crate) async fn set_preferences(
     r.claude.observe_home(&r.home(ClientId::Claude)?);
     r.grok.observe_home(&r.home(ClientId::Grok)?);
     r.dsh.observe_home(&r.home(ClientId::Dsh)?);
+    r.pi.observe_home(&r.home(ClientId::Pi)?);
     r.publish(s.clone());
     Ok(s)
 }
@@ -315,6 +322,7 @@ pub(crate) fn get_gateway_directory(
         ClientId::Agy,
         ClientId::Grok,
         ClientId::Dsh,
+        ClientId::Pi,
     ]
     .into_iter()
     .map(|client| (client, r.gateway(client).directory_view()))
@@ -626,6 +634,8 @@ pub(crate) async fn stop_gateway(
     let result = stop_gateway_for(r, client_id, expected_config_revision.as_deref()).await?;
     if client_id == ClientId::Agy {
         r.notice("已停用，新运行的 agy 恢复直连");
+    } else if client_id == ClientId::Pi {
+        r.notice("网关已停用");
     } else {
         r.notice(&format!(
             "已写入当前供应商，请重新打开 {}",

@@ -395,6 +395,9 @@ impl Gateway {
                 ClientId::Agy => {
                     "agy 启动时读取本列表，排在最前的是默认模型；也可用 agy --model 指定"
                 }
+                ClientId::Pi => {
+                    "网关启用时本列表写入 pi 的 models.json，在 pi 中打开 /model 即可选用"
+                }
             },
             models,
             providers,

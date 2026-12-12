@@ -780,6 +780,51 @@ pub enum Edit {
         name: Option<String>,
         protocol: super::grok_config::Protocol,
     },
+    /// A provider of pi's: its connection is kept as Grok's are, its endless
+    /// mode as DeepSeek Harness's. pi has no search of its own to take over.
+    SavePiProvider {
+        #[serde(default)]
+        buffer_complete_response: Option<bool>,
+        #[serde(default)]
+        endless_mode: Option<bool>,
+        #[serde(default)]
+        upstream_retry_seconds: Option<u64>,
+        #[serde(default)]
+        normal_retry_seconds: Option<u64>,
+        #[serde(default)]
+        risk_codes: Option<Vec<u16>>,
+        #[serde(default)]
+        retry_intensity: Option<u8>,
+        #[serde(default)]
+        limit_retry_seconds: Option<u64>,
+        #[serde(default)]
+        limit_rest_seconds: Option<u64>,
+        /// Absent keeps how the key is sent; null goes back to the
+        /// protocol's way. Only a Messages provider keeps one.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        messages_auth: Option<Option<super::provider_protocol::MessagesAuth>>,
+        /// Never for a provider of Gemini's protocol.
+        #[serde(default)]
+        take_new_threads: Option<bool>,
+        id: Option<String>,
+        base_url: String,
+        token: String,
+        #[serde(default)]
+        quota_access_token: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        protocol: super::grok_config::Protocol,
+    },
+    /// Writes the default model of pi's settings, or with none takes it out.
+    SetPiDefault {
+        model: Option<String>,
+    },
+    /// Writes pi's node again after it was changed outside.
+    RewritePiNode,
     DuplicateProvider {
         id: String,
     },
@@ -883,6 +928,15 @@ pub enum Edit {
         official: bool,
     },
     Import,
+}
+/// A field that was given, as null or as a value; with `default`, one left
+/// out is `None`.
+fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 pub fn name(value: &str) -> Result<String> {
     let value = value.trim();
@@ -1117,14 +1171,17 @@ impl Store {
             .find(|key| key.id == id)
             .ok_or_else(|| AppError::new(code::MISSING, "Key 不存在，请刷新后重试"))
     }
-    /// Records the wire protocol of a Grok or DSH provider that was just
-    /// saved; `existing` is `None` for a new provider, which is the last one.
+    /// Records the wire protocol of a Grok, DSH or pi provider that was just
+    /// saved, and how a Messages one is sent its key: `messages_auth` absent
+    /// keeps that as it is. `existing` is `None` for a new provider, which is
+    /// the last one. Answers the provider's id.
     fn save_connection(
         &mut self,
         existing: Option<String>,
         replacing_token: bool,
         protocol: super::grok_config::Protocol,
-    ) -> Result<()> {
+        messages_auth: Option<Option<super::provider_protocol::MessagesAuth>>,
+    ) -> Result<String> {
         let id = existing
             .or_else(|| self.providers.last().map(|p| p.id.clone()))
             .ok_or_else(|| AppError::new(code::PROVIDER, "供应商不存在"))?;
@@ -1140,10 +1197,18 @@ impl Store {
             connection.protocol = protocol;
             connection_changed = true;
         }
+        // Only a Messages provider has a way of sending its key to keep.
+        let messages_auth = (protocol == super::grok_config::Protocol::Messages)
+            .then(|| messages_auth.unwrap_or(connection.messages_auth))
+            .flatten();
+        if connection.messages_auth != messages_auth {
+            connection.messages_auth = messages_auth;
+            connection_changed = true;
+        }
         if connection_changed {
             self.provider_mut(&id)?.version = uuid::Uuid::new_v4().to_string();
         }
-        Ok(())
+        Ok(id)
     }
     pub fn edit(&mut self, edit: Edit, running: bool) -> Result<()> {
         if let Edit::SaveGrokProvider {
@@ -1213,7 +1278,7 @@ impl Store {
                     },
                     running,
                 )?;
-                self.save_connection(existing, replacing_token, protocol)?;
+                self.save_connection(existing, replacing_token, protocol, None)?;
             }
             Edit::SaveDshProvider {
                 buffer_complete_response,
@@ -1260,7 +1325,62 @@ impl Store {
                     },
                     running,
                 )?;
-                self.save_connection(existing, replacing_token, protocol)?;
+                self.save_connection(existing, replacing_token, protocol, None)?;
+            }
+            Edit::SavePiProvider {
+                buffer_complete_response,
+                endless_mode,
+                upstream_retry_seconds,
+                normal_retry_seconds,
+                risk_codes,
+                retry_intensity,
+                limit_retry_seconds,
+                limit_rest_seconds,
+                messages_auth,
+                take_new_threads,
+                id,
+                base_url,
+                token,
+                quota_access_token,
+                name,
+                protocol,
+            } => {
+                let existing = id.clone();
+                let replacing_token = !token.is_empty();
+                self.edit(
+                    Edit::SaveProvider {
+                        delegate: DelegateEdit::default(),
+                        end_on_message_stop: None,
+                        filter_count_tokens: None,
+                        buffer_complete_response,
+                        endless_mode,
+                        upstream_retry_seconds,
+                        normal_retry_seconds,
+                        risk_codes,
+                        retry_intensity,
+                        limit_retry_seconds,
+                        limit_rest_seconds,
+                        id,
+                        base_url,
+                        token,
+                        quota_access_token,
+                        name,
+                    },
+                    running,
+                )?;
+                let id =
+                    self.save_connection(existing, replacing_token, protocol, messages_auth)?;
+                let provider = self.provider_mut(&id)?;
+                // A Gemini request carries no conversation to tell a new
+                // thread by.
+                if protocol == super::grok_config::Protocol::GeminiNative {
+                    provider.take_new_threads = false;
+                } else if let Some(value) = take_new_threads {
+                    provider.take_new_threads = value;
+                }
+            }
+            Edit::SetPiDefault { .. } | Edit::RewritePiNode => {
+                return Err(crate::rpc::unsupported());
             }
             Edit::DuplicateProvider { id } => {
                 let (index, mut copy) = self.provider_copy(&id)?;

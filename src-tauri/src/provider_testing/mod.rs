@@ -45,6 +45,7 @@ fn client_key(client: ClientId) -> &'static str {
         ClientId::Agy => "agy",
         ClientId::Grok => "grok",
         ClientId::Dsh => "dsh",
+        ClientId::Pi => "pi",
     }
 }
 fn scope_key(client: ClientId, provider: &str) -> String {

@@ -1,0 +1,272 @@
+//! pi on the gateway. Each provider speaks its own protocol, as Grok's do,
+//! and pi reaches all of them through one node, `providers.vela`, of its
+//! `models.json`. Writing that node, the default model and the import of
+//! other platforms' providers are the work of pi's takeover (B1); until then
+//! the gateway runs as Antigravity's does, with no file of pi's touched.
+use super::*;
+
+/// What stands of the gateway's node in `models.json`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PiNodeState {
+    /// There is no `providers.vela`.
+    #[default]
+    Absent,
+    /// It is the one the gateway wrote.
+    #[allow(dead_code)] // Made once pi's takeover (B1) is.
+    Managed,
+    /// The gateway wrote it and it was changed outside since.
+    #[allow(dead_code)] // Made once pi's takeover (B1) is.
+    Modified,
+    /// Someone else's is there under that name.
+    #[allow(dead_code)] // Made once pi's takeover (B1) is.
+    Foreign,
+}
+
+/// One model the gateway wrote into the node.
+#[allow(dead_code)] // Made once pi's takeover (B1) is.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiNodeModel {
+    pub id: String,
+    pub protocol: provider_protocol::Protocol,
+}
+
+/// What stands of the gateway in pi's own files; only pi's gateway has it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiGatewayInfo {
+    pub node: PiNodeState,
+    /// `auth.json` holds a login named `vela`, which pi would use in place of
+    /// the node's key.
+    pub auth_conflict: bool,
+    /// The models last written into the node, in order.
+    pub models: Vec<PiNodeModel>,
+    /// The default model written into `settings.json`; none when none was.
+    pub default_model: Option<String>,
+    /// That default has since been changed outside.
+    pub default_modified: bool,
+    /// The version of the pi found on this machine.
+    pub version: Option<String>,
+}
+
+pub(super) fn current(running: bool) -> current::Current {
+    current::Current::new(if running {
+        current::Kind::Gateway
+    } else {
+        current::Kind::Official
+    })
+}
+
+impl Gateway {
+    pub fn pi_companion(&self, data: PathBuf) -> Result<Self> {
+        Self::new_client(data, ClientId::Pi, Some(self.0.registry.clone()))
+    }
+
+    /// pi's part of the view; `None` for every other client.
+    pub(super) fn pi_info(&self) -> Option<PiGatewayInfo> {
+        (self.0.client == ClientId::Pi).then(PiGatewayInfo::default)
+    }
+
+    pub(super) async fn start_pi(&self, home: &Path, expected: &str) -> Result<View> {
+        let _listener = self.0.registry.lifecycle.lock().await;
+        let _lifecycle = self.0.lifecycle.lock().await;
+        let token = {
+            let s = self.0.inner.lock();
+            if self.view_revision(&s)? != expected {
+                return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
+            }
+            if s.running {
+                drop(s);
+                return self.try_view();
+            }
+            if let Some(error) = &s.recovery_error {
+                return Err(error.clone());
+            }
+            s.store.local_token.clone()
+        };
+        let listener = self.0.registry.listener.prepare().await?;
+        self.0.registry.update_ports()?;
+        self.0.registry.listener.check_revision()?;
+        let token = self.0.registry.unique_local_token(ClientId::Pi, &token);
+        {
+            let mut s = self.0.inner.lock();
+            if self.view_revision_with_listener(&s, &listener.revision) != expected {
+                return Err(AppError::new(
+                    code::CONFLICT,
+                    "绑定端口期间设置已变化，请重试",
+                ));
+            }
+            let mut next = s.store.clone();
+            next.local_token = token;
+            next.resume = Some(model::Resume {
+                home: home.to_owned(),
+                desired: true,
+                pair_hash: String::new(),
+            });
+            self.0.registry.listener.activate_with(
+                ClientId::Pi,
+                listener.socket,
+                self.0.registry.clone(),
+                || {
+                    s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
+                    self.replace_store(&mut s, next);
+                    {
+                        let editable = s.editable_mut();
+                        editable.home = Some(home.to_owned());
+                        editable.running = true;
+                    }
+                    s.last_successful = None;
+                    s.shutdown = Some(watch::channel(false).0);
+                    s.error = None;
+                    self.0.admission.configure_store(&s.store, true);
+                    self.0.compaction.provider_names(&s.store.providers);
+                    self.wake_endpoint_prober();
+                    Ok(())
+                },
+            )?;
+        }
+        self.0.registry.changed();
+        self.try_view()
+    }
+
+    /// Quitting Vela keeps the wish to come back with the next start; turning
+    /// the gateway off gives it up.
+    pub(super) async fn stop_pi(&self, preserve: bool) -> Result<View> {
+        let _listener = self.0.registry.lifecycle.lock().await;
+        let _lifecycle = self.0.lifecycle.lock().await;
+        {
+            let mut s = self.0.inner.lock();
+            if !preserve {
+                let mut next = s.store.clone();
+                if let Some(resume) = next.resume.as_mut().filter(|r| r.desired) {
+                    resume.desired = false;
+                    s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
+                    self.replace_store(&mut s, next);
+                }
+            }
+            if let Some(shutdown) = s.shutdown.take() {
+                let _ = shutdown.send(true);
+            }
+            s.editable_mut().running = false;
+            s.error = None;
+            self.0.admission.configure_store(&s.store, false);
+            self.wake_endpoint_prober();
+        }
+        self.0.registry.listener.deactivate(ClientId::Pi).await?;
+        self.0.clients.lock().clear();
+        self.0.registry.changed();
+        self.try_view()
+    }
+
+    /// The providers of pi's own `models.json` and of the other platforms'
+    /// gateways that could be imported (B1). None can be yet.
+    pub fn preview_pi_import(&self) -> Result<PiImportPreview> {
+        Ok(PiImportPreview {
+            token: None,
+            revision: self.try_view()?.revision,
+            items: Vec::new(),
+            error: None,
+        })
+    }
+
+    /// Imports what a preview held (B1).
+    pub async fn commit_pi_import(
+        &self,
+        _token: &str,
+        _selected: &[String],
+        _keys: &BTreeMap<String, String>,
+        _expected: &str,
+    ) -> Result<PiImportResult> {
+        Err(crate::rpc::unsupported())
+    }
+
+    /// Forgets what a preview held (B1).
+    pub fn cancel_pi_import(&self, _token: &str) {}
+}
+
+/// Where an import item comes from: another platform's gateway, or pi's own
+/// `models.json`.
+#[allow(dead_code)] // Made once pi's takeover (B1) is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PiImportSource {
+    Codex,
+    Claude,
+    Agy,
+    Grok,
+    Dsh,
+    Pi,
+}
+
+#[allow(dead_code)] // Made once pi's takeover (B1) is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PiImportStatus {
+    /// Can be imported.
+    Ready,
+    /// pi's gateway has it already.
+    Imported,
+    /// Can be imported once a key is typed.
+    NeedsKey,
+    /// Cannot be one provider.
+    Unsupported,
+}
+
+/// One provider an import could bring in. It names no key.
+#[allow(dead_code)] // Made once pi's takeover (B1) is.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiImportItem {
+    /// Unique within the preview.
+    pub id: String,
+    pub source: PiImportSource,
+    pub name: String,
+    pub base_url: String,
+    pub protocol: provider_protocol::Protocol,
+    pub models: Vec<String>,
+    pub status: PiImportStatus,
+    /// Why it needs a key or cannot be imported.
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiImportPreview {
+    /// Names what the preview holds, keys with it, until it is committed or
+    /// cancelled; none when there is nothing to import.
+    pub token: Option<String>,
+    pub revision: String,
+    pub items: Vec<PiImportItem>,
+    pub error: Option<String>,
+}
+
+#[allow(dead_code)] // Made once pi's takeover (B1) is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PiImportOutcome {
+    Success,
+    Failed,
+    Skipped,
+}
+
+#[allow(dead_code)] // Made once pi's takeover (B1) is.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiImportItemResult {
+    pub id: String,
+    pub status: PiImportOutcome,
+    pub error: Option<String>,
+}
+
+#[allow(dead_code)] // Made once pi's takeover (B1) is.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiImportResult {
+    pub state: View,
+    pub results: Vec<PiImportItemResult>,
+}
+
+#[cfg(test)]
+#[path = "pi_tests.rs"]
+mod tests;
