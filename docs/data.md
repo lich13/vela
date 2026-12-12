@@ -12,11 +12,11 @@ DSH 目录使用 profile 原有的 `cordis.patch.yml`、`.env` 和 `.credentials
 
 `instances.json` 保存服务器实例列表和当前选中的实例：每台服务器的名称、SSH 主机别名、备用别名和是否使用 sudo，不含密码、密钥或主机指纹（这些由 `~/.ssh` 管理）。文件不存在时只有本机。
 
-Windows 卸载时勾选“删除应用数据”，卸载程序先运行 `Vela.exe --vela-uninstall-cleanup`：不开窗口，把仍被接管的 Codex／Claude Code／Grok Build／DSH 配置按恢复记录还原，并移除 PowerShell profile 里的 `agy` 函数；全部成功后才删除 `~\.vela`。还原失败时保留 `~\.vela` 并提示重新安装后停用网关再卸载。不勾选或升级安装时不运行这一步，数据保留。
+Windows 卸载时勾选“删除应用数据”，卸载程序先运行 `Vela.exe --vela-uninstall-cleanup`：不开窗口，把仍被接管的 Codex／Claude Code／Grok Build／DSH 配置按恢复记录还原，移除 pi `models.json` 里的 `vela` 节点并还原默认模型（被外部改过的保留），并移除 PowerShell profile 里的 `agy` 函数；全部成功后才删除 `~\.vela`。还原失败时保留 `~\.vela` 并提示重新安装后停用网关再卸载。不勾选或升级安装时不运行这一步，数据保留。
 
 数据目录统一位于 `~/.vela`（权限 `0700`）。`accounts.json` 保存完整账号，`previous-auth.json`、`previous-config.toml`、`claude/previous-settings.json` 各保留一份最近写入前的文件。`quick.json` 保存快捷面板固定状态、各实例未启用的平台（`hiddenClientsByInstance`，以实例标识为键，本机为 `local`）与 `selectedClient`；`hiddenClients` 是 v0.56.0 之前的全局清单，没有单独设置过的实例沿用它，新版不再写入。旧设置默认显示全部平台。`gateway.json` 保存 Codex 状态，`claude/gateway.json` 保存 Claude 状态，`grok/gateway.json` 保存 Grok 状态（供应商、并发、RPM、模型白名单、访问令牌和恢复意图）；供应商条目同时保存无尽模式的开关、三个重试间隔、限流静默、风控代码和动态强度；Claude 供应商的模型映射，以及 Codex 与 Claude 供应商的压缩／辅助请求接管设置（开关、模型、思考强度），按供应商 ID 保存在各自的 `gateway.json`，删除供应商时一并移除；各客户端发放的访问 Key 以 `entryKeys` 保存在各自的 `gateway.json`（标识、名称和 Key 本身），v0.43.0 及更早版本不识别这一项，由旧版改写该文件后丢失；各客户端目录内的 `gateway-recovery.json` 保存版本化的连接事务与停止目标；普通 API 模式写入两文件时不另存恢复现场，失败即在进程内还原。61 秒 RPM 滑动窗口仅在内存中维护；`endpoint-owners.json` 持久化保存 7 天端点归属钉选。供应商 Token 仅用于其上游认证；凭据不写日志、不返回到列表或事件。`gateway.json` 的 `settings` 缺少字段时按默认值读取；JSON 语法或字段类型有误时提示“网关存储无法读取，请保留原文件”，不改写原文件。文件采用当前用户权限，**未加密**，应像原 `auth.json` 一样保护。
 
-用量保存在 `~/.vela/usage.sqlite`（当前保护号 v15：v0.43.0 升至 v14，v0.44.0 补访问 Key 列，v0.49.0 升至 v15 统一成功率口径；v0.50.0 启用只读连接池、非有效来源部分索引与分批释放写锁归档；v0.51.0 在保持 v15 格式兼容的基础上将明细尝试的定价基线去重至 `price_bases`、以 `storage_dirty` 解耦日常诊断打包与整库 `VACUUM`，不另留备份，更早版本拒绝打开高版本文件并保留原样）。后台精简全部完成后按增量空闲页回收空间，仅历史无 `auto_vacuum` 旧库或显式重整时执行整库 `VACUUM`（需要约两倍于数据库大小的可用空间，不足时延后）。错误原文附件集中在 `~/.vela/diagnostic-errors.sqlite`（启用 `auto_vacuum = INCREMENTAL`、按批共享写事务并在删除过期附件后增量缩盘；超 2 MiB 的捕获先溢写至 `~/.vela` 私有临时文件再无损压缩入库，读取时流式解码，不落公用 `/tmp`、不截断原文）；旧版的 `diagnostic-errors/` 目录在启动时逐批移入并删除原文件，移空后删除目录。
+用量保存在 `~/.vela/usage.sqlite`（当前保护号 v16：v0.43.0 升至 v14，v0.44.0 补访问 Key 列，v0.49.0 升至 v15 统一成功率口径，v0.59.0 升至 v16 为网页抓取重建请求表视图、不改写记录；v0.50.0 启用只读连接池、非有效来源部分索引与分批释放写锁归档；v0.51.0 在保持 v15 格式兼容的基础上将明细尝试的定价基线去重至 `price_bases`、以 `storage_dirty` 解耦日常诊断打包与整库 `VACUUM`，不另留备份，更早版本拒绝打开高版本文件并保留原样）。后台精简全部完成后按增量空闲页回收空间，仅历史无 `auto_vacuum` 旧库或显式重整时执行整库 `VACUUM`（需要约两倍于数据库大小的可用空间，不足时延后）。错误原文附件集中在 `~/.vela/diagnostic-errors.sqlite`（启用 `auto_vacuum = INCREMENTAL`、按批共享写事务并在删除过期附件后增量缩盘；超 2 MiB 的捕获先溢写至 `~/.vela` 私有临时文件再无损压缩入库，读取时流式解码，不落公用 `/tmp`、不截断原文）；旧版的 `diagnostic-errors/` 目录在启动时逐批移入并删除原文件，移空后删除目录。
 
 损坏的用量设置保留原文件，并在同一私有目录保存按内容摘要去重的备份，通过已有错误通道反馈；正常设置和数据格式保持兼容。启动清理只处理客户端私有目录内可确认归属的遗留请求暂存文件，恢复事务不按年龄删除。
 
@@ -28,9 +28,19 @@ Vela 写入 Claude Code 自己的文件只在账号切换时：登录凭据（ma
 
 官方额度的读取结果保存在用量数据库的 metadata 中，不新增文件：`claude_quota:<账号键>` 是上次成功读取的各周期（已用比例、起止）、来源拆分和超额用量，账号只存遮蔽后的邮箱；`claude_quota_refreshed:<账号键>` 是那次读取的时间；`claude_subscription:<账号键>` 是见过的订阅建立时间。账号键是账号与组织标识的摘要前 16 位，记录里没有凭据、完整邮箱或账号标识。删除账号不清除这些记录。
 
+## pi
+
+`~/.vela/pi/` 是 pi 网关的数据目录，结构与其他客户端相同：`gateway.json` 保存供应商、队列、并发、RPM、白名单、访问 Key 和恢复意图，另以 `pi` 一项记录网关写进 pi 文件的内容（pi 目录、上次写入的 `vela` 节点、`models.json` 是否由网关创建、所选默认模型及写入前 `defaultProvider`／`defaultModel` 的原值、是否追加过 `vela/*`），以及写到一半的变更（两个文件写入前后的版本摘要和要做的修改），用于启动时收尾，不保存文件全文；模型目录缓存、`model-list.json` 与其他客户端相同；`conversation-owners.json` 保存“新线程”的对话归属（会话与协议的摘要、供应商 ID、时间），7 天未活动即过期。配置页编辑 pi 的 `settings.json`、`models.json` 前，上一版内容私有备份到同一目录的 `previous-settings.json`、`previous-models.json`，供“恢复上次配置”使用。
+
+`pi-accounts.json`（0600，未加密）是 pi 账号库：按 provider 保存每个账号的名称、邮箱、套餐、身份摘要、完整登录凭据（`auth.json` 里该 provider 那一项的原文）、续期判断不确定时保留的上一份登录和更新时间，另有每个 provider 的当前账号与各账号成为当前登录的时间记录。它由 pi `/login` 后的自动收录和导入写入，不收录 `vela` 登录；界面与事件只得到名称、邮箱、套餐、类型和状态。版本高于本版的账号库拒绝读取并提示更新 Vela，无法解析时保留原文件并报错。
+
+Vela 写入 pi 自己的文件只有三处：网关写 `models.json` 的 `providers.vela` 节点和（勾选时）`settings.json` 的默认模型，账号切换写 `auth.json` 里所选 provider 那一项；配置页保存用户在 `settings.json`、`models.json` 里的改动。写 `settings.json` 时取 pi 的 `settings.json.lock`，写 `auth.json` 时取 `auth.json.lock`，这两个锁目录由 pi 与 Vela 共用，只移除自己建立的。
+
+pi 官方额度的上次读取结果保存在用量数据库的 metadata 中：`pi_quota:<账号键>` 是 Anthropic 登录上次读到的各周期（已用比例、起止和判定的重置时刻），`pi_quota_refreshed:<账号键>` 是那次读取的时间；账号键是 pi 账号库里的账号 ID，Vela 没有保存这份登录时为 `pi:<provider>`。只用于识别提前重置，没有凭据或邮箱。pi 会话的同步游标与其他会话来源一样保存在用量数据库，只含文件身份与路径摘要。
+
 ## 模型检测数据
 
-`provider-tests.json` 使用 schema 3，保存全局测试文案、四客户端各自的检测源与两源组数，以及按客户端和供应商隔离的设置、计时、降智标记、历史、模型缓存和上次手动连接测试／指纹检测所选的模型（旧文件缺少该字段时视为未选）。历史检测结果不重算。任务与重试固定创建时的检测源、资源版本、挑战与请求身份。ModelTrace 更新题库保存在独立的 `modeltrace-bank.json`（旧版内嵌于 `provider-tests.json` 的题库在启动时透明迁移），LM Detector 公开资源使用独立的 `lm-detector.json.gz` 包保存，手动更新整体校验后原子替换；运行中的任务继续使用已加载资源，空闲时释放内存题库并在重试时按需重读。该包损坏或与当前版本的评分算法不匹配时，加载时直接删除并改用内置库，不留副本，之后可再次“一键更新”。
+`provider-tests.json` 使用 schema 3，保存全局测试文案、Codex、Claude Code、Grok Build、DSH 与 pi 各自的检测源与两源组数，以及按客户端和供应商隔离的设置、计时、降智标记、历史、模型缓存和上次手动连接测试／指纹检测所选的模型（旧文件缺少该字段时视为未选）。历史检测结果不重算。任务与重试固定创建时的检测源、资源版本、挑战与请求身份。ModelTrace 更新题库保存在独立的 `modeltrace-bank.json`（旧版内嵌于 `provider-tests.json` 的题库在启动时透明迁移），LM Detector 公开资源使用独立的 `lm-detector.json.gz` 包保存，手动更新整体校验后原子替换；运行中的任务继续使用已加载资源，空闲时释放内存题库并在重试时按需重读。该包损坏或与当前版本的评分算法不匹配时，加载时直接删除并改用内置库，不留副本，之后可再次“一键更新”。
 
 LM Detector 的 `lmBank` 更新元数据保存在同一文件中：检查时间、实际更新时间使用毫秒时间戳，记录“已是最新／已更新／失败”和脱敏错误；旧文件缺少这些字段时保持未知。同版本且当前资源有效时只检查提交版本。检查失败保留资源与实际更新时间，状态保存失败明确报错。新任务报告与降智标记可带汇总／低家族混用依据和从 1 开始的证据组号，旧记录不补算。
 
