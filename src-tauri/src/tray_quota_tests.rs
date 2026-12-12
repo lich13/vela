@@ -1351,3 +1351,174 @@ fn remote_error_on_one_client_is_not_cleared_by_another_clients_success() {
         .collect();
     assert!(!texts_after.iter().any(|t| t.contains("Codex 超时")));
 }
+
+/// A login of pi's as `get_tray_quota` tells it.
+fn pi_login(
+    id: &str,
+    name: &str,
+    current: bool,
+    left: &[(&str, i64)],
+    note: Option<&str>,
+) -> TrayQuotaAccount {
+    TrayQuotaAccount {
+        id: id.into(),
+        name: Some(name.into()),
+        plan: None,
+        current,
+        refreshed_at: None,
+        tracks: vec![TrayQuotaTrack {
+            name: None,
+            periods: left
+                .iter()
+                .map(|(label, left)| TrayQuotaPeriod {
+                    label: (*label).into(),
+                    remaining: Some(Decimal::from(*left)),
+                    bounds: None,
+                })
+                .collect(),
+        }],
+        note: note.map(str::to_owned),
+        expired: false,
+    }
+}
+
+#[test]
+fn pi_lists_the_login_of_each_provider_after_the_other_clients_and_nothing_where_it_has_none() {
+    use crate::instances::{Connection, InstanceState, Status, LOCAL};
+    let mut state = TrayState::default();
+    state.apply_instances(&InstanceState {
+        revision: "r".into(),
+        active: LOCAL.into(),
+        machines: Vec::new(),
+        connection: Connection {
+            status: Status::Local,
+            version: None,
+            error: None,
+            unsupported: Vec::new(),
+        },
+    });
+    let generation = state.generation;
+    let shown = |state: &TrayState| -> Vec<String> {
+        state
+            .entries_at(1_700_000_000_000)
+            .iter()
+            .map(|entry| match entry {
+                Entry::Separator => "---".to_owned(),
+                Entry::Row(row) => row.text.clone(),
+            })
+            .collect()
+    };
+
+    // Listed first, pi's logins come after Grok's.
+    assert!(
+        state.set_accounts(LOCAL, generation, Client::Pi, |accounts| {
+            apply_pi(
+                accounts,
+                vec![
+                    pi_login(
+                        "anthropic",
+                        "Anthropic · fixture",
+                        true,
+                        &[("5H", 64), ("7D", 30)],
+                        None,
+                    ),
+                    // Saved, but not the one signed in to now.
+                    pi_login(
+                        "anthropic-2",
+                        "Anthropic · other",
+                        false,
+                        &[("5H", 90)],
+                        None,
+                    ),
+                    pi_login(
+                        "openai-codex",
+                        "OpenAI Codex · fixture",
+                        true,
+                        &[],
+                        Some("等待 pi 续期"),
+                    ),
+                ],
+            );
+        })
+    );
+    assert!(
+        state.set_accounts(LOCAL, generation, Client::Grok, |accounts| {
+            accounts.push(account(
+                "grok",
+                title(ClientId::Grok, None, None, false),
+                vec![periods(None, &[("周", Some(50.0))])],
+                None,
+            ));
+        })
+    );
+    let rows = shown(&state);
+    let at = |text: &str| rows.iter().position(|row| row == text);
+    assert_eq!(at("Grok Build"), Some(0));
+    let anthropic = at("pi · Anthropic · fixture").unwrap();
+    let codex = at("pi · OpenAI Codex · fixture").unwrap();
+    assert!(anthropic < codex);
+    assert!(rows[anthropic + 1].contains("5H") && rows[anthropic + 1].contains("64%"));
+    assert!(rows[anthropic + 2].contains("7D") && rows[anthropic + 2].contains("30%"));
+    // A login whose quota could not be read says why, under its title.
+    assert_eq!(rows[codex + 1], format!("{INDENT}等待 pi 续期"));
+    assert_eq!(rows.len(), codex + 2);
+    assert!(!rows.iter().any(|row| row.contains("other")));
+    // Each login is the one of its provider: none is marked.
+    assert!(!rows.iter().any(|row| row.contains('✓')));
+
+    // pi with no login to tell has no rows, and the others stay.
+    assert!(
+        state.set_accounts(LOCAL, generation, Client::Pi, |accounts| {
+            apply_pi(accounts, Vec::new());
+        })
+    );
+    let rows = shown(&state);
+    assert!(rows.iter().all(|row| !row.starts_with("pi")));
+    assert_eq!(rows[0], "Grok Build");
+    assert!(state.set_accounts(LOCAL, generation, Client::Grok, Vec::clear));
+    assert_eq!(shown(&state), [NOBODY]);
+}
+
+#[test]
+fn a_servers_failure_to_tell_pis_logins_is_said_under_pis_name() {
+    let mut state = TrayState::default();
+    state.apply_instances(&instances::InstanceState {
+        active: "srv-1".into(),
+        machines: vec![instances::Machine {
+            id: "srv-1".into(),
+            name: "Prod".into(),
+            kind: instances::Kind::Linux,
+            ssh_host: "example.invalid".into(),
+            fallback_host: None,
+            use_sudo: true,
+        }],
+        connection: instances::Connection {
+            status: instances::Status::Connected,
+            version: Some("0.59.0".into()),
+            unsupported: vec![],
+            error: None,
+        },
+        revision: "rev-1".into(),
+    });
+    let generation = state.generation;
+    assert!(
+        state.set_accounts("srv-1", generation, Client::Codex, |accounts| {
+            accounts.push(account(
+                "work",
+                title(ClientId::Codex, Some("work"), None, false),
+                vec![periods(None, &[("5H", Some(80.0))])],
+                None,
+            ));
+        })
+    );
+    assert!(state.set_remote_error("srv-1", generation, Client::Pi, "超时".into(), false));
+    let rows: Vec<String> = state
+        .entries_at(1_700_000_000_000)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Row(row) => Some(row.text),
+            Entry::Separator => None,
+        })
+        .collect();
+    assert_eq!(rows.last().map(String::as_str), Some("pi · 超时"));
+}

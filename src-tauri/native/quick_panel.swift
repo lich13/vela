@@ -451,11 +451,13 @@ struct QuickPalette {
     var accentAmber: Color { isDark ? Self.hex(0xFBBF24) : Self.hex(0xB45309) }
     var accentEmerald: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x059669) }
     var accentViolet: Color { isDark ? Self.hex(0xA78BFA) : Self.hex(0x6D28D9) }
+    var accentFuchsia: Color { isDark ? Self.hex(0xE879F9) : Self.hex(0xC026D3) }
     var accentSoft: Color { isDark ? Self.rgba(56, 189, 248, 0.14) : Self.rgba(2, 132, 199, 0.11) }
     var accentBlueSoft: Color { isDark ? Self.rgba(96, 165, 250, 0.14) : Self.rgba(37, 99, 235, 0.10) }
     var accentAmberSoft: Color { isDark ? Self.rgba(251, 191, 36, 0.14) : Self.rgba(180, 83, 9, 0.10) }
     var accentEmeraldSoft: Color { isDark ? Self.rgba(52, 211, 153, 0.14) : Self.rgba(5, 150, 105, 0.10) }
     var accentVioletSoft: Color { isDark ? Self.rgba(167, 139, 250, 0.15) : Self.rgba(109, 40, 217, 0.09) }
+    var accentFuchsiaSoft: Color { isDark ? Self.rgba(232, 121, 249, 0.14) : Self.rgba(192, 38, 211, 0.10) }
 
     var success: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x059669) }
     var warning: Color { isDark ? Self.hex(0xFBBF24) : Self.hex(0xB45309) }
@@ -472,6 +474,7 @@ struct QuickPalette {
         case "grok": return accentAmber
         case "dsh": return accentEmerald
         case "agy": return accentViolet
+        case "pi": return accentFuchsia
         default: return accent
         }
     }
@@ -482,6 +485,7 @@ struct QuickPalette {
         case "grok": return accentAmberSoft
         case "dsh": return accentEmeraldSoft
         case "agy": return accentVioletSoft
+        case "pi": return accentFuchsiaSoft
         default: return accentSoft
         }
     }
@@ -1430,6 +1434,9 @@ struct QuickToolbarView: View {
     var body: some View {
         HStack(spacing: 6) {
             if !clients.isEmpty {
+                // A tab is as wide as its name at least, and what is left of
+                // the row is shared out: six tabs at equal width would cut
+                // "Claude" short in a 420pt panel.
                 HStack(spacing: 2) {
                     ForEach(clients) { tab in
                         Button(action: { onSelectClient(tab.id) }) {
@@ -1437,6 +1444,7 @@ struct QuickToolbarView: View {
                                 .font(.system(size: 12.5, weight: tab.selected ? .semibold : .medium))
                                 .foregroundColor(tab.selected ? palette.clientColor(tab.id) : palette.muted)
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 5)
                                 .padding(.horizontal, 6)
