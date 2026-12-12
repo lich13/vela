@@ -7,10 +7,12 @@
 //! or when Vela opens again: a file that holds what it is to hold is done,
 //! one that still holds what it held is written, and one that holds neither
 //! was changed outside and is left as it is. However many nodes a change
-//! puts in or takes out, each file is written once.
+//! puts in or takes out, each file is written once. pi-web-access's
+//! `web-search.json` goes with the nodes, in the same change.
 use super::document::{self, Models, Settings, MODEL, NODE, PROVIDER};
 use super::links::PiLinkNode;
 use super::models::{self as nodes, Node};
+use super::web::{self, WebWish, Written};
 use super::*;
 use crate::locks::{DirLock, Terms};
 use serde::Deserialize;
@@ -49,6 +51,9 @@ pub struct Snapshot {
     /// What was written into `settings.json` for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::gateway) default: Option<Applied>,
+    /// What was written into pi-web-access's `web-search.json`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::gateway) web: Option<Written>,
     /// A change whose files are being written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::gateway) pending: Option<Box<Pending>>,
@@ -64,6 +69,7 @@ struct SnapshotFile {
     created: bool,
     default_model: Option<ChosenFile>,
     default: Option<Applied>,
+    web: Option<Written>,
     pending: Option<Box<Pending>>,
 }
 #[derive(Deserialize)]
@@ -90,6 +96,7 @@ impl From<SnapshotFile> for Snapshot {
                 ChosenFile::Chosen(chosen) => chosen,
             }),
             default: file.default,
+            web: file.web,
             pending: file.pending,
         }
     }
@@ -98,8 +105,9 @@ impl Snapshot {
     pub(in crate::gateway) fn is_empty(&self) -> bool {
         *self == Self::default()
     }
-    /// What it holds of `home`; nothing of another directory.
-    fn of(&self, home: &Path) -> Self {
+    /// What it holds of `home`; nothing of another directory but
+    /// `web-search.json`, which is kept by its own path.
+    pub(super) fn of(&self, home: &Path) -> Self {
         if self.home.as_deref() == Some(home) {
             Self {
                 pending: None,
@@ -109,6 +117,7 @@ impl Snapshot {
             Self {
                 home: Some(home.to_owned()),
                 default_model: self.default_model.clone(),
+                web: self.web.clone(),
                 ..Self::default()
             }
         }
@@ -182,9 +191,15 @@ pub enum FileEdit {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scopes: Vec<(String, bool)>,
     },
+    /// Keys of `web-search.json` set to the JSON given, or taken out; a file
+    /// the gateway `made` goes once it holds nothing.
+    Web {
+        keys: Vec<(String, Option<String>)>,
+        made: bool,
+    },
 }
 
-fn read(path: &Path) -> Result<Option<String>> {
+pub(super) fn read(path: &Path) -> Result<Option<String>> {
     storage::read_user_optional(path)?
         .map(String::from_utf8)
         .transpose()
@@ -251,6 +266,7 @@ fn apply(edit: &FileEdit, current: Option<&str>) -> Result<Option<String>> {
             }
             Ok(Some(settings.raw().to_owned()))
         }
+        FileEdit::Web { keys, made } => web::apply(keys, *made, current),
     }
 }
 /// Writes `text`, or removes the file with none, where it still holds `expected`.
@@ -458,7 +474,7 @@ impl Gateway {
     /// comes with its file as read when the gateway's part of it was found
     /// there: one changed since is not written, and the change fails. A file
     /// the edit leaves as it is is not written.
-    fn commit_pi(
+    pub(super) fn commit_pi(
         &self,
         s: &mut Inner,
         home: &Path,
@@ -570,6 +586,12 @@ impl Gateway {
                 let path = home.join(name);
                 let current = read(&path)?;
                 if revision(current.as_deref()) != step.before {
+                    continue;
+                }
+                if self.web_revoked(&step.edit, next.web.as_ref()) {
+                    // A link's key taken back meanwhile: the file stays as
+                    // it was, and so does what was kept of it.
+                    next.web = s.store.pi.web.clone();
                     continue;
                 }
                 let (edit, revoked) = self.unrevoked(&step.edit);
@@ -699,6 +721,16 @@ impl Gateway {
                 }
             }
         }
+        // `web-search.json` follows the nodes. What keeps it as it is, a file
+        // that cannot be read or keys changed outside, is its own alone, and
+        // the view tells of it.
+        let web = self.web_change(s, home, &next, mode, true).ok().flatten();
+        if let Some(web) = &web {
+            next.web = web.plan.record.clone();
+            if let Some(edit) = &web.plan.edit {
+                edits.push((web.name.as_str(), web.raw.clone(), edit.clone()));
+            }
+        }
         self.commit_pi(s, home, edits, next)?;
         Ok(held)
     }
@@ -787,6 +819,20 @@ impl Gateway {
                 }
             }
         }
+        let web = match self.web_change(s, &home, &written, Mode::Sync, false) {
+            Ok(web) => web,
+            // Kept, to be put back once the file can be read.
+            Err(error) => {
+                next.web = written.web.clone();
+                failure = failure.or(Some(error));
+                None
+            }
+        };
+        if let Some(web) = &web {
+            if let Some(edit) = &web.plan.edit {
+                edits.push((web.name.as_str(), web.raw.clone(), edit.clone()));
+            }
+        }
         self.commit_pi(s, &home, edits, next)?;
         failure.map_or(Ok(()), Err)
     }
@@ -866,7 +912,12 @@ impl Gateway {
                 })
                 .map(|(name, node)| (name, Some(node)))
                 .collect();
-            if modified.is_empty() {
+            let web_held = self
+                .web_change(&s, &home, &s.store.pi.of(&home), Mode::Sync, true)
+                .ok()
+                .flatten()
+                .is_some_and(|web| web.plan.held);
+            if modified.is_empty() && !web_held {
                 return Err(AppError::new(code::STATE, "节点未被外部修改，无需重新写入"));
             }
             self.align_pi(&mut s, &home, modified, Mode::Rewrite)?;
@@ -949,13 +1000,23 @@ fn models_found(raw: Option<Vec<u8>>) -> Result<(BTreeMap<String, Value>, bool)>
         .collect();
     Ok((found, doc.block_comments))
 }
-/// `defaultProvider` and `defaultModel`, where `settings.json` can be read.
-fn defaults(raw: Option<Vec<u8>>) -> Option<(Option<Value>, Option<Value>)> {
-    let settings = Settings::parse(Some(&String::from_utf8(raw?).ok()?)).ok()?;
-    Some((
-        settings.get(PROVIDER).cloned(),
-        settings.get(MODEL).cloned(),
-    ))
+/// `defaultProvider` and `defaultModel`, where `settings.json` can be read,
+/// and whether it names pi-web-access among pi's packages.
+pub(in crate::gateway) type SettingsFound = (Option<(Option<Value>, Option<Value>)>, bool);
+fn defaults(raw: Option<Vec<u8>>) -> SettingsFound {
+    let Some(settings) = raw
+        .and_then(|raw| String::from_utf8(raw).ok())
+        .and_then(|raw| Settings::parse(Some(&raw)).ok())
+    else {
+        return (None, false);
+    };
+    (
+        Some((
+            settings.get(PROVIDER).cloned(),
+            settings.get(MODEL).cloned(),
+        )),
+        web::packaged(&settings),
+    )
 }
 /// The models written into `node`, in order.
 fn node_models(node: Option<&Node>) -> Vec<PiNodeModel> {
@@ -976,9 +1037,10 @@ impl Gateway {
         home: &Path,
         written: &Snapshot,
         links: &Links,
+        wish: &WebWish,
         running: bool,
     ) -> (PiGatewayInfo, Option<String>) {
-        let (models, logins, defaults) = {
+        let (models, logins, (defaults, packaged)) = {
             let mut cache = self.0.view_config_cache.lock();
             let cache = &mut *cache;
             (
@@ -994,8 +1056,8 @@ impl Gateway {
                 cache
                     .pi_settings
                     .read_user(&home.join(SETTINGS_FILE), defaults)
-                    .ok()
-                    .and_then(|defaults| (*defaults).clone()),
+                    .map(|defaults| (*defaults).clone())
+                    .unwrap_or_default(),
             )
         };
         let written = written.of(home);
@@ -1040,6 +1102,7 @@ impl Gateway {
                     models: node_models(written.nodes.get(name)),
                 }
             }),
+            web: self.web_view(home, &written, wish, links, running, packaged),
         };
         (info, warning)
     }

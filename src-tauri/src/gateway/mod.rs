@@ -551,9 +551,14 @@ struct ViewConfigCache {
     pi_models: crate::auth_cache::Cache<Result<(BTreeMap<String, serde_json::Value>, bool)>>,
     /// The logins of pi's `auth.json` named as one of the gateway's nodes.
     pi_auth: crate::auth_cache::Cache<std::collections::BTreeSet<String>>,
-    /// pi's `defaultProvider` and `defaultModel`.
-    pi_settings:
-        crate::auth_cache::Cache<Option<(Option<serde_json::Value>, Option<serde_json::Value>)>>,
+    /// pi's `defaultProvider` and `defaultModel`, and whether pi-web-access
+    /// is among its packages.
+    pi_settings: crate::auth_cache::Cache<pi::files::SettingsFound>,
+    /// pi-web-access's `web-search.json`.
+    pi_web: crate::auth_cache::Cache<Result<Option<serde_json::Value>>>,
+    /// The variables each shell startup file exports, of those
+    /// pi-web-access reads.
+    pi_shell: BTreeMap<PathBuf, crate::auth_cache::Cache<std::collections::BTreeSet<String>>>,
 }
 struct LazySpool {
     data: PathBuf,
@@ -1414,6 +1419,7 @@ impl Gateway {
         // pi's part of the view is read against what its gateway wrote.
         config.pi = s.store.pi.clone();
         config.pi_links = s.store.pi_links.clone();
+        config.pi_web = s.store.pi_web.clone();
         Ok((view, s.home.clone(), config))
     }
     fn collect_path_stamps(
@@ -1649,8 +1655,13 @@ impl Gateway {
         if let Some(info) = view.pi.as_mut() {
             match home {
                 Some(home) => {
-                    (*info, pi_warning) =
-                        self.read_pi_view(home, &store.pi, &store.pi_links, view.running);
+                    (*info, pi_warning) = self.read_pi_view(
+                        home,
+                        &store.pi,
+                        &store.pi_links,
+                        &store.pi_web,
+                        view.running,
+                    );
                 }
                 // Before pi's gateway first ran there is nothing of pi's files to tell.
                 None => info.links = self.links_view(&store.pi_links, |_| Default::default()),
@@ -1958,6 +1969,13 @@ impl Gateway {
                     return self.set_pi_default(chosen, expected);
                 }
                 Edit::RewritePiNode => return self.rewrite_pi_node(expected),
+                Edit::SetPiWeb { enabled, models } => {
+                    let wish = pi::WebWish {
+                        on: *enabled,
+                        models: models.clone(),
+                    };
+                    return self.set_pi_web(wish, expected);
+                }
                 _ => {}
             }
         }
@@ -2066,7 +2084,10 @@ impl Gateway {
         }
         let pi_edit = matches!(
             &edit,
-            Edit::SavePiProvider { .. } | Edit::SetPiDefault { .. } | Edit::RewritePiNode
+            Edit::SavePiProvider { .. }
+                | Edit::SetPiDefault { .. }
+                | Edit::RewritePiNode
+                | Edit::SetPiWeb { .. }
         );
         if self.0.client != ClientId::Pi && pi_edit {
             return Err(AppError::new(code::CLIENT, "此操作仅适用于 pi"));

@@ -2,7 +2,8 @@
 //! block comments and trailing commas: they are turned to spaces of the same
 //! length before the text is read, so an offset found in what is read is one
 //! into the file, and every edit is made on the file's own bytes.
-//! `settings.json` is plain JSON. Only the gateway's own members are written;
+//! `settings.json` is plain JSON, and so is pi-web-access's
+//! `web-search.json`, read the same way. Only the gateway's own members are written;
 //! everything else keeps its bytes, comments, order and line ends.
 use super::super::claude_config::{insertion, object, Member};
 use super::super::client::PI_NODES;
@@ -470,6 +471,16 @@ impl Settings {
     }
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {
         self.value.get(key)
+    }
+    /// The file as read.
+    pub(crate) fn value(&self) -> &Value {
+        &self.value
+    }
+    /// Whether the file holds no key.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.value
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)
     }
     /// The value of `key` as the file spells it.
     pub(crate) fn spelled(&self, key: &str) -> Option<String> {

@@ -210,6 +210,8 @@ async fn the_view_carries_pi_s_part_and_every_provider_s_way_of_sending_its_key(
             "defaultModel": null,
             "defaultModified": false,
             "blockComments": false,
+            // pi-web-access is not installed here.
+            "web": null,
         })
     );
     assert_eq!(value["providers"][0]["messagesAuth"], "bearer");

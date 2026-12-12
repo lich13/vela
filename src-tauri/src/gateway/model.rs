@@ -616,6 +616,9 @@ pub struct Store {
     /// pi's links to other platforms' gateways, and every key they were handed.
     #[serde(default, skip_serializing_if = "super::pi::Links::is_empty")]
     pub pi_links: super::pi::Links,
+    /// pi's web search sent through the links, and the model of each provider.
+    #[serde(default, skip_serializing_if = "super::pi::WebWish::is_empty")]
+    pub pi_web: super::pi::WebWish,
     pub settings: Settings,
     pub mode: String,
     pub selected: Option<String>,
@@ -698,6 +701,7 @@ impl Store {
             dsh: None,
             pi: Default::default(),
             pi_links: Default::default(),
+            pi_web: Default::default(),
             settings,
             mode: "manual".into(),
             selected: None,
@@ -856,6 +860,14 @@ pub enum Edit {
     },
     /// Writes pi's nodes again after they were changed outside.
     RewritePiNode,
+    /// Sends pi's web search through the gateways pi is linked to, each
+    /// provider with the model chosen, or with `enabled` off puts back what
+    /// was there.
+    SetPiWeb {
+        enabled: bool,
+        #[serde(default)]
+        models: BTreeMap<super::pi::web::Backend, String>,
+    },
     DuplicateProvider {
         id: String,
     },
@@ -1548,7 +1560,7 @@ impl Store {
                 }
             }
             // Written into pi's own files by the gateway, never into the store alone.
-            Edit::SetPiDefault { .. } | Edit::RewritePiNode => {
+            Edit::SetPiDefault { .. } | Edit::RewritePiNode | Edit::SetPiWeb { .. } => {
                 return Err(crate::rpc::unsupported());
             }
             Edit::DuplicateProvider { id } => {

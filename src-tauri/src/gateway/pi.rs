@@ -11,11 +11,14 @@ pub(super) mod document;
 pub(super) mod files;
 pub(super) mod links;
 pub(super) mod models;
+pub(super) mod web;
 pub(crate) use document::blank as blank_jsonc;
 pub(crate) use files::{Chosen, Snapshot};
 pub use links::issued_link_keys;
 pub(crate) use links::Links;
 pub use links::PiLinkInfo;
+pub use web::PiWebInfo;
+pub(crate) use web::WebWish;
 
 /// What stands of the gateway's node in `models.json`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -63,6 +66,8 @@ pub struct PiGatewayInfo {
     pub version: Option<String>,
     /// The other platforms' gateways pi may be linked to, each with its node.
     pub links: Vec<PiLinkInfo>,
+    /// pi's web search through the gateway, where pi-web-access is installed.
+    pub web: Option<PiWebInfo>,
 }
 
 pub(super) fn current(running: bool) -> current::Current {
