@@ -262,6 +262,13 @@ async fn run_for_pi_alone_each_platform_takes_nothing_of_its_client_over() {
     // DSH needs no profile attached to run so, and none is written.
     assert_eq!(std::fs::read_dir(f.home(ClientId::Dsh)).unwrap().count(), 0);
     assert!(!f.journal().exists());
+    // Grok's configuration is not imported over a run for pi alone.
+    let refused = f
+        .grok
+        .preview_grok_import_with_env(&f.home(ClientId::Grok), None, false, &|_| None)
+        .err()
+        .unwrap();
+    assert_eq!(refused.message, "Grok 网关正仅为 pi 运行，请先停用再导入");
 
     // Turned off, each stops; pi's link stays, and so do the client's files.
     for client in clients.iter().copied() {

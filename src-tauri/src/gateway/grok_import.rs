@@ -414,6 +414,9 @@ impl Gateway {
         }
         *self.0.grok_import.0.lock() = None;
         let s = self.0.inner.lock();
+        if s.pi_only() {
+            return Err(error("Grok 网关正仅为 pi 运行，请先停用再导入"));
+        }
         if s.running || self.0.data.join("gateway-recovery.json").exists() {
             return Err(error("请先停用 Grok 网关并完成配置恢复，再导入"));
         }
