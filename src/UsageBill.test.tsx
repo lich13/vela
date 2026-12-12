@@ -40,11 +40,20 @@ it("exports the selected clients without deleting history by default and cleans 
     },
   });
 
+  // Claude Code and Antigravity together, as before pi was a client.
+  await userEvent.selectOptions(screen.getByLabelText("客户端"), "both");
+  await userEvent.click(screen.getByRole("button", { name: "开始导出" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
+  expect(mock.command).toHaveBeenLastCalledWith("export_usage_bill", {
+    request: expect.objectContaining({ clients: ["claude", "antigravity"] }),
+  });
+  await userEvent.selectOptions(screen.getByLabelText("客户端"), "all");
+
   await userEvent.click(cleanBox);
   expect(cleanBox).toBeChecked();
   expect(screen.getByText(/已导出明细与统计汇总。/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "导出并清理" }));
-  await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(saved).toHaveBeenCalledTimes(3));
   expect(mock.command).toHaveBeenLastCalledWith("export_usage_bill", {
     request: {
       clients: ["claude", "antigravity", "pi"],

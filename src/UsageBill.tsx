@@ -57,7 +57,11 @@ export default function UsageBill({
             const result = await command("export_usage_bill", {
               request: {
                 clients:
-                  clients === "all" ? ["claude", "antigravity", "pi"] : [clients],
+                  clients === "all"
+                    ? ["claude", "antigravity", "pi"]
+                    : clients === "both"
+                      ? ["claude", "antigravity"]
+                      : [clients],
                 start: first!,
                 end: last!,
                 timezone: zone,
@@ -80,6 +84,7 @@ export default function UsageBill({
             onChange={(e) => setClients(e.target.value)}
           >
             <option value="all">Claude Code、Antigravity 与 pi</option>
+            <option value="both">Claude Code 与 Antigravity</option>
             <option value="claude">Claude Code</option>
             <option value="antigravity">Antigravity</option>
             <option value="pi">pi</option>
