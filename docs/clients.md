@@ -101,8 +101,9 @@ Vela 不为 Antigravity app 提供网关或转发，App 的请求由 App 自行�
 pi（`@earendil-works/pi-coding-agent`，按 1.9.0 实测）没有“当前 provider”：`/model` 同时列出所有 provider 的模型，由用户每次自己选。Vela 只管下面三处，用户自己的其他 provider 和 OAuth 订阅（Anthropic、ChatGPT、GitHub Copilot 等）照常直连，Vela 不转发、不改写它们的请求：
 
 - `models.json` 的 `providers.vela` 节点：网关运行期间存在，在 `/model` 里显示为 `vela/<模型>`，pi 会自行重新读取，不必重启。规则见[客户端网关与调度](gateway.md)的“pi”。
+- 接入其他平台时的 `vela-codex`、`vela-claude`、`vela-agy`、`vela-grok`、`vela-dsh` 节点：在网关页“接入其他平台”打开后，网关运行期间存在，在 `/model` 里显示为 `vela-codex/<模型>` 等，请求经该平台的网关转发。见[客户端网关与调度](gateway.md)的“接入其他平台”。配置页里这六个节点都只能在网关页修改。
 - `auth.json` 里各 provider 的登录：在账号页切换，见下文“pi 账号”。
-- `settings.json` 的默认模型：只在网关页勾选“设为 pi 默认模型”时写入。
+- `settings.json` 的默认模型：只在网关页勾选“设为 pi 默认模型”时写入，可选 `vela` 或接入节点的模型。
 
 pi 的目录取 Vela 启动时的 `PI_CODING_AGENT_DIR`，未设置时为 `~/.pi/agent`。
 
