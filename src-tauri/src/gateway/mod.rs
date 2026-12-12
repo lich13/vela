@@ -115,6 +115,8 @@ pub(crate) mod testing;
 #[cfg(test)]
 mod token_reveal_tests;
 #[cfg(test)]
+mod tool_use_tests;
+#[cfg(test)]
 mod upstream_error_tests;
 #[cfg(test)]
 mod usage_stream_tests;

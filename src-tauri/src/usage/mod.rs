@@ -53,6 +53,7 @@ mod storage_v12_tests;
 mod store;
 #[cfg(test)]
 mod token_dimensions_tests;
+mod tool_use;
 #[cfg(test)]
 mod usage_recovery_tests;
 #[cfg(test)]

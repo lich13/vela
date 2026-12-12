@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::str::FromStr;
 
+use super::tool_use::ToolTally;
+pub use super::tool_use::{Evidence, ToolUse};
+
 fn one() -> String {
     "1".into()
 }
@@ -387,6 +390,9 @@ pub struct Meter {
     /// for, where the gateway looked: `None` where it did not.
     #[serde(skip)]
     pub(crate) billable: Option<bool>,
+    /// What the response counts of the tools its provider ran itself.
+    #[serde(skip)]
+    pub(crate) tools: ToolTally,
 }
 
 pub(crate) fn has_thinking_block(v: &Value) -> bool {
@@ -642,6 +648,7 @@ impl Meter {
             }) {
                 self.service_tier = Some(tier.into());
             }
+            self.tools.observe(v, cursor == 1);
             if v.get("output")
                 .and_then(Value::as_array)
                 .is_some_and(|items| {
@@ -750,6 +757,13 @@ impl Meter {
         if started && self.first_token_ms.is_none() {
             self.first_token_ms = Some(elapsed);
         }
+    }
+    /// What the response counted of the tools its provider ran itself, read
+    /// as far as it was: partial when it ended early or could not be read
+    /// whole.
+    pub fn tool_use(&self) -> ToolUse {
+        self.tools
+            .tool_use(self.parse_incomplete || self.ended_early)
     }
 }
 
