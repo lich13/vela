@@ -27,6 +27,9 @@ type Failure = (u16, &'static str);
 /// provider that received the compaction handoff.
 const HANDOFF: Failure = (1999, "compaction handoff");
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+/// What a turn on a socket needs of its provider, through the rule every
+/// place that picks a provider asks (`super::ability`): nothing yet.
+const TURN_NEEDS: super::ability::Needs = super::ability::Needs::NONE;
 const KEEPALIVE: Duration = Duration::from_secs(20);
 // Only bounds late usage observation after a settled turn. It never closes
 // the upstream connection or limits forwarding / generation progress.
@@ -1386,7 +1389,7 @@ async fn connect(
         let mut candidates: Vec<_> = ids
             .iter()
             .filter_map(|id| routes.get(id).cloned())
-            .filter(|r| r.accepts_protocol(uri.path()))
+            .filter(|r| r.accepts_protocol(uri.path()) && g.admits(r, TURN_NEEDS))
             .collect();
         if *attempts > 0 || !hard_denied.is_empty() {
             budget.handoff_owner = None;
@@ -1678,6 +1681,7 @@ async fn connect(
                                 &ids,
                                 &routes,
                                 requirement,
+                                TURN_NEEDS,
                                 uri.path(),
                                 ownership.as_deref(),
                                 g.client_id() == super::ClientId::Codex && !auxiliary,
@@ -1725,6 +1729,7 @@ async fn connect(
                                 &ids,
                                 &routes,
                                 requirement,
+                                TURN_NEEDS,
                                 uri.path(),
                                 ownership.as_deref(),
                                 g.client_id() == super::ClientId::Codex && !auxiliary,
@@ -1784,6 +1789,7 @@ async fn connect(
                         &ids,
                         &routes,
                         requirement,
+                        TURN_NEEDS,
                         uri.path(),
                         ownership.as_deref(),
                         g.client_id() == super::ClientId::Codex && !auxiliary,
@@ -3162,6 +3168,7 @@ impl<'a> Session<'a> {
             let refreshed = match self.g.route(&self.route.provider.id).filter(|r| {
                 self.g.is_mode_eligible(&r.provider.id)
                     && requirement.allows(r.provider.allowed_models.as_deref())
+                    && self.g.admits(r, TURN_NEEDS)
             }) {
                 Some(refreshed) => refreshed,
                 None if !self.g.is_mode_eligible(&self.route.provider.id) => {
@@ -3202,6 +3209,7 @@ impl<'a> Session<'a> {
                 .filter(|r| {
                     r.accepts_protocol(self.uri.path())
                         && requirement.allows(r.provider.allowed_models.as_deref())
+                        && self.g.admits(r, TURN_NEEDS)
                 })
                 .collect();
             admission_routes =
@@ -4210,6 +4218,7 @@ impl<'a> Session<'a> {
                 })
                 .collect(),
             &Requirement::model(self.current_model.as_deref()),
+            TURN_NEEDS,
             self.uri.path(),
             self.ownership.as_deref(),
             self.g.client_id() == super::ClientId::Codex,

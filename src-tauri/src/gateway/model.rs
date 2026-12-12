@@ -55,6 +55,96 @@ pub struct Provider {
     /// request. `None` is the default; 0 sends on as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_rest_seconds: Option<u64>,
+    /// How the provider stands toward each special endpoint or hosted tool;
+    /// one it does not name is `Auto`.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "abilities"
+    )]
+    pub abilities: BTreeMap<Ability, AbilityMode>,
+}
+/// A special endpoint or hosted tool a provider may serve beside its
+/// conversations. A request that needs one goes only to a provider that may
+/// have it (`super::ability`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ability {
+    /// OpenAI's `/v1/alpha/search`.
+    AlphaSearch,
+    /// A search tool the provider runs itself inside a conversation:
+    /// `web_search`, Gemini's `google_search`.
+    HostedSearch,
+    /// xAI's search of X (`x_search`).
+    XSearch,
+    /// Image generation and edits (`/v1/images/*`).
+    Images,
+    /// DeepSeek's tools: search, fetch, OCR, speech to text and text to speech.
+    ToolSearch,
+    ToolFetch,
+    ToolOcr,
+    ToolAsr,
+    ToolTts,
+    /// Uploaded files (`/v1/files`, Gemini's `files`).
+    Files,
+    /// Embeddings (Gemini's `embedContent`).
+    Embeddings,
+    /// Gemini's cached contents.
+    CachedContents,
+}
+impl Ability {
+    pub const ALL: [Self; 12] = [
+        Self::AlphaSearch,
+        Self::HostedSearch,
+        Self::XSearch,
+        Self::Images,
+        Self::ToolSearch,
+        Self::ToolFetch,
+        Self::ToolOcr,
+        Self::ToolAsr,
+        Self::ToolTts,
+        Self::Files,
+        Self::Embeddings,
+        Self::CachedContents,
+    ];
+}
+/// Whether a provider is taken to serve an ability: as its address and what
+/// it answered tell (`Auto`), always (`On`) or never (`Off`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbilityMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+/// The modes a provider was set to, without those `Auto` already gives.
+pub(super) fn ability_modes(
+    modes: BTreeMap<Ability, AbilityMode>,
+) -> BTreeMap<Ability, AbilityMode> {
+    modes
+        .into_iter()
+        .filter(|(_, mode)| *mode != AbilityMode::Auto)
+        .collect()
+}
+/// A provider's abilities as saved, an ability or a mode a later version
+/// added left out, so that its store still opens.
+fn abilities<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<Ability, AbilityMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let saved = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    Ok(saved
+        .into_iter()
+        .filter_map(|(ability, mode)| {
+            Some((
+                serde_json::from_value(serde_json::Value::String(ability)).ok()?,
+                serde_json::from_value(mode).ok()?,
+            ))
+        })
+        .collect())
 }
 pub(crate) const DEFAULT_UPSTREAM_RETRY_SECONDS: u64 = 33;
 pub(crate) const DEFAULT_NORMAL_RETRY_SECONDS: u64 = 3;
@@ -214,8 +304,8 @@ impl Delegate {
         taken.then_some((model.as_deref(), effort.as_deref()))
     }
 }
-/// The delegation fields of a provider form. An absent field stays as it is;
-/// an empty model or effort clears the one that was set.
+/// The delegation fields of a provider form, and its abilities. An absent
+/// field stays as it is; an empty model or effort clears the one that was set.
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DelegateEdit {
@@ -229,6 +319,9 @@ pub struct DelegateEdit {
     pub web_search_model: Option<String>,
     pub web_search_effort: Option<String>,
     pub take_web_fetch: Option<bool>,
+    /// The provider's abilities, all of them: one left out is `Auto`. Absent
+    /// keeps them as they are.
+    pub abilities: Option<BTreeMap<Ability, AbilityMode>>,
 }
 impl DelegateEdit {
     /// The form of a new provider that says nothing of what it takes over:
@@ -799,6 +892,9 @@ pub enum Edit {
         take_web_search: Option<bool>,
         #[serde(default)]
         take_web_fetch: Option<bool>,
+        /// As `DelegateEdit::abilities`.
+        #[serde(default)]
+        abilities: Option<BTreeMap<Ability, AbilityMode>>,
         id: Option<String>,
         base_url: String,
         token: String,
@@ -838,6 +934,9 @@ pub enum Edit {
         /// Never for a provider of Gemini's protocol.
         #[serde(default)]
         take_new_threads: Option<bool>,
+        /// As `DelegateEdit::abilities`.
+        #[serde(default)]
+        abilities: Option<BTreeMap<Ability, AbilityMode>>,
         id: Option<String>,
         base_url: String,
         token: String,
@@ -1038,6 +1137,7 @@ impl ProviderCopy {
                 retry_intensity: None,
                 limit_retry_seconds: None,
                 limit_rest_seconds: None,
+                abilities: BTreeMap::new(),
             },
             quota_access_token: None,
             endpoints: None,
@@ -1459,6 +1559,7 @@ impl Store {
                 limit_rest_seconds,
                 take_web_search,
                 take_web_fetch,
+                abilities,
                 id,
                 base_url,
                 token,
@@ -1473,6 +1574,7 @@ impl Store {
                         delegate: DelegateEdit {
                             take_web_search,
                             take_web_fetch,
+                            abilities,
                             ..Default::default()
                         },
                         end_on_message_stop: None,
@@ -1506,6 +1608,7 @@ impl Store {
                 limit_rest_seconds,
                 messages_auth,
                 take_new_threads,
+                abilities,
                 id,
                 base_url,
                 token,
@@ -1517,7 +1620,10 @@ impl Store {
                 let replacing_token = !token.is_empty();
                 self.edit(
                     Edit::SaveProvider {
-                        delegate: DelegateEdit::default(),
+                        delegate: DelegateEdit {
+                            abilities,
+                            ..Default::default()
+                        },
                         end_on_message_stop: None,
                         filter_count_tokens: None,
                         buffer_complete_response,
@@ -1642,6 +1748,8 @@ impl Store {
                 let u = base_url(&raw, self.settings.port)?;
                 let codes = codes.map(risk_codes).transpose()?;
                 let intensity = intensity.map(retry_intensity).transpose()?;
+                let mut delegate = delegate;
+                let abilities = delegate.abilities.take().map(ability_modes);
                 let delegate = delegate.applied(
                     id.as_ref()
                         .and_then(|id| self.delegates.get(id).cloned())
@@ -1707,6 +1815,12 @@ impl Store {
                     if limit_rest_seconds.is_some() {
                         p.limit_rest_seconds = limit_rest_seconds;
                     }
+                    // What it was learned not to serve is forgotten with the
+                    // modes it was set to (`ability::Learned`), not with its
+                    // version: its conversations stay where they are.
+                    if let Some(abilities) = abilities {
+                        p.abilities = abilities;
+                    }
                     p.base_url = base_url.to_owned();
                     if !token.is_empty() {
                         p.token = token;
@@ -1746,6 +1860,7 @@ impl Store {
                         retry_intensity: intensity,
                         limit_retry_seconds,
                         limit_rest_seconds,
+                        abilities: abilities.unwrap_or_default(),
                     });
                     if self.selected.is_none() {
                         self.selected = Some(id);

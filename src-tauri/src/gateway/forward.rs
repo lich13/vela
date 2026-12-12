@@ -1118,6 +1118,9 @@ struct Plan {
     /// The web tool of DeepSeek Harness the request is a call of.
     tool: Option<Delegated>,
     requirement: Requirement,
+    /// The abilities the request needs of its provider; whatever it is
+    /// routed as, every provider it goes to has them (`super::ability`).
+    needs: super::ability::Needs,
     fixed_dsh: Option<String>,
     responses: bool,
     thread: Option<String>,
@@ -1246,6 +1249,16 @@ async fn plan(
         None if compaction_trigger => crate::usage::model::Operation::Compaction,
         None => crate::usage::model::Operation::for_path(parts.uri.path()),
     };
+    let needs = super::ability::Needs::of_tool(tool);
+    if !needs.is_empty() {
+        // A provider that does not serve what the request needs is none of
+        // its candidates, the one a DSH request is fixed to included.
+        ids.retain(|id| {
+            routes
+                .get(id)
+                .is_none_or(|route| gateway.admits(route, needs))
+        });
+    }
     let requirement = if let Some(tool) = tool {
         Requirement::Tool(tool)
     } else if operation == crate::usage::model::Operation::WebSearch
@@ -1439,9 +1452,9 @@ async fn plan(
             // Only mode-eligible providers may take requests over.
             let taken = |kind| {
                 eligible_ids.iter().any(|id| {
-                    routes
-                        .get(id)
-                        .is_some_and(|route| route.delegate.takes(kind).is_some())
+                    routes.get(id).is_some_and(|route| {
+                        route.delegate.takes(kind).is_some() && gateway.admits(route, needs)
+                    })
                 })
             };
             super::delegation::class(
@@ -1464,6 +1477,7 @@ async fn plan(
         operation,
         tool,
         requirement,
+        needs,
         fixed_dsh,
         responses,
         thread,
@@ -1512,6 +1526,7 @@ fn admission_budget(
 ) -> Budget {
     let mut budget = Budget::new(settings.queue_seconds);
     budget.traffic = Some(traffic.clone());
+    budget.set_needs(plan.needs);
     budget.follow(plan.ownership.as_deref());
     if mode == "auto" && plan.pinned.is_some() && !plan.unknown_affinity {
         budget.hold_provider();
@@ -1718,7 +1733,12 @@ impl Exchange<'_> {
         // stays what it is there.
         let unnamed =
             Some(requirement).filter(|r| matches!(r, Requirement::Resource | Requirement::Tool(_)));
-        let eligible = self.live_eligible_ids();
+        let mut eligible = self.live_eligible_ids();
+        eligible.retain(|id| {
+            routes
+                .get(id)
+                .is_none_or(|route| self.gateway.admits(route, self.plan.needs))
+        });
         let owner = if live_manual {
             None
         } else {
@@ -1880,7 +1900,10 @@ impl Exchange<'_> {
             snapshot
                 .get(id)
                 .filter(|route| route.accepts_protocol(path))
-                .is_some_and(|route| route.delegate.takes(kind).is_some())
+                .is_some_and(|route| {
+                    route.delegate.takes(kind).is_some()
+                        && self.gateway.admits(route, self.plan.needs)
+                })
         })
     }
     /// The model the client asked for, whatever the request is routed as.
@@ -2541,6 +2564,7 @@ impl Exchange<'_> {
             .ids
             .iter()
             .filter_map(|id| self.routes.get(id).cloned())
+            .filter(|route| self.gateway.admits(route, self.plan.needs))
             .collect();
         let mut observed_candidates = candidates.clone();
         let live_ids = self.gateway.routing_ids(self.plan.pinned.as_deref());
@@ -3165,6 +3189,7 @@ impl Exchange<'_> {
                 &self.ids,
                 &self.routes,
                 &self.plan.requirement,
+                self.plan.needs,
                 self.parts.uri.path(),
                 self.plan.ownership.as_deref(),
                 self.plan.threads && !self.plan.auxiliary,
@@ -3293,6 +3318,7 @@ impl Exchange<'_> {
                 &self.ids,
                 &self.routes,
                 &self.plan.requirement,
+                self.plan.needs,
                 self.parts.uri.path(),
                 self.plan.ownership.as_deref(),
                 false,
@@ -3612,6 +3638,7 @@ impl Exchange<'_> {
                 &self.ids,
                 &self.routes,
                 &self.plan.requirement,
+                self.plan.needs,
                 self.parts.uri.path(),
                 self.plan.ownership.as_deref(),
                 self.plan.threads && !self.plan.auxiliary,
@@ -4162,6 +4189,7 @@ impl Exchange<'_> {
             &self.ids,
             &self.routes,
             &self.plan.requirement,
+            self.plan.needs,
             self.parts.uri.path(),
             self.plan.ownership.as_deref(),
             self.plan.threads && !self.plan.auxiliary,
@@ -4458,6 +4486,7 @@ impl Exchange<'_> {
                     &self.ids,
                     &self.routes,
                     &self.plan.requirement,
+                    self.plan.needs,
                     self.parts.uri.path(),
                     self.plan.ownership.as_deref(),
                     self.plan.threads && !self.plan.auxiliary,

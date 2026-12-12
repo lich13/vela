@@ -2,15 +2,16 @@
 //! a3eb7ef3 concurrency_service / account scheduler; independently implemented in Rust.
 use super::rpm::Ledger;
 use super::{
+    ability::{Learned, Needs},
     circuit::Circuit,
     health_settlement::Permits,
-    model::{Provider, RetryClass},
+    model::{Ability, AbilityMode, Provider, RetryClass},
     routing::Requirement,
     Route,
 };
 use parking_lot::Mutex;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -38,6 +39,9 @@ struct Shared {
     state: Mutex<State>,
     wake: Notify,
     events: broadcast::Sender<()>,
+    /// What the providers were seen not to serve. Taken after `state`
+    /// where both are.
+    learned: Learned,
 }
 struct WaitingEntry {
     ticket: u64,
@@ -57,6 +61,8 @@ struct State {
     versions: HashMap<String, String>,
     rpm_limits: HashMap<String, u32>,
     models: HashMap<String, Option<Vec<String>>>,
+    /// The abilities each provider is set to, as they are now.
+    abilities: HashMap<String, BTreeMap<Ability, AbilityMode>>,
     intake: HashMap<String, (bool, bool)>,
     active: HashMap<String, usize>,
     rpm: Ledger,
@@ -254,6 +260,8 @@ pub struct Budget {
     endless: bool,
     fixed_provider: bool,
     intake: Option<(super::compaction::Intake, Option<String>)>,
+    /// The abilities the request needs of its provider.
+    needs: Needs,
 }
 impl Admission {
     /// Marks the request as sent; an unsent admission returns its RPM budget on drop.
@@ -296,6 +304,10 @@ impl Budget {
     pub(super) fn set_endless(&mut self, endless: bool) {
         self.endless = endless;
     }
+    /// Admits the request only to a provider that may serve `needs`.
+    pub(super) fn set_needs(&mut self, needs: Needs) {
+        self.needs = needs;
+    }
     /// Starts the queue wait over; what the request is bound to stays.
     pub(super) fn restart(&mut self, seconds: u64) {
         self.remaining = Duration::from_secs(seconds);
@@ -321,6 +333,7 @@ impl Budget {
             endless: false,
             fixed_provider: false,
             intake: None,
+            needs: Needs::NONE,
         }
     }
 }
@@ -342,7 +355,12 @@ impl Scheduler {
             }),
             wake: Notify::new(),
             events,
+            learned: Learned::default(),
         }))
+    }
+    /// What the providers were seen not to serve.
+    pub(super) fn learned(&self) -> &Learned {
+        &self.0.learned
     }
     /// A provider removed from the configuration has no slot to give.
     fn available(s: &State, id: &str) -> bool {
@@ -399,6 +417,22 @@ impl Scheduler {
                 (!kept || provider.is_some_and(|p| p.version != *version))
                     .then(|| (id.clone(), kept))
             })
+            .collect();
+        // What a provider was seen not to serve is forgotten when it is
+        // edited: its version or the abilities it is set to change, or it
+        // is taken away.
+        for (id, modes) in &s.abilities {
+            if providers
+                .iter()
+                .find(|p| &p.id == id)
+                .is_none_or(|p| &p.abilities != modes || s.versions.get(id) != Some(&p.version))
+            {
+                self.0.learned.clear(id);
+            }
+        }
+        s.abilities = providers
+            .iter()
+            .map(|p| (p.id.clone(), p.abilities.clone()))
             .collect();
         let mut respaced = Vec::new();
         for (id, kept) in changed {
@@ -1093,6 +1127,23 @@ impl Scheduler {
                     .collect();
                 if matching.is_empty() {
                     break Err(Rejected::Model);
+                }
+                // Read with the abilities each is set to now: an edit of
+                // them leaves the provider's version as it was.
+                let able = std::time::SystemTime::now();
+                let matching: Vec<_> = matching
+                    .into_iter()
+                    .filter(|r| {
+                        budget.needs.is_empty()
+                            || s.abilities.get(&r.provider.id).is_some_and(|modes| {
+                                self.0
+                                    .learned
+                                    .admits_as(&r.provider, modes, budget.needs, able)
+                            })
+                    })
+                    .collect();
+                if matching.is_empty() {
+                    break Err(Rejected::Unavailable);
                 }
                 let mut eligible = matching;
                 if let Some((intake, owner)) = &budget.intake {

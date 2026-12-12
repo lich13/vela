@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::str::FromStr;
 
 use super::tool_use::ToolTally;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use super::tool_use::{Evidence, ToolUse};
 
 fn one() -> String {

@@ -90,7 +90,9 @@ impl Wanted {
     }
 }
 /// The tools a request would find a taker for: a provider of the queue, or
-/// in manual mode the one chosen.
+/// in manual mode the one chosen, that is not set never to serve the tool.
+/// What a provider was seen not to serve is passing, and leaves the
+/// profiles as they are.
 pub(in crate::gateway) fn wanted(store: &Store) -> Wanted {
     let taken = |kind| {
         store.providers.iter().any(|p| {
@@ -99,6 +101,10 @@ pub(in crate::gateway) fn wanted(store: &Store) -> Wanted {
                     .delegates
                     .get(&p.id)
                     .is_some_and(|delegate| delegate.takes(kind).is_some())
+                && crate::gateway::ability::configured_admits(
+                    p,
+                    crate::gateway::ability::Needs::of_tool(Some(kind)),
+                )
         })
     };
     Wanted {

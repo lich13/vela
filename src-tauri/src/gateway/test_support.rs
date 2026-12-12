@@ -179,6 +179,7 @@ pub(crate) fn policy_provider(id: &str, handoff: bool, take: bool) -> Provider {
         retry_intensity: None,
         limit_retry_seconds: None,
         limit_rest_seconds: None,
+        abilities: Default::default(),
     }
 }
 

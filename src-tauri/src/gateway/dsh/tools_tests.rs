@@ -363,6 +363,47 @@ async fn a_tool_some_provider_takes_stays_among_those_that_take_it() {
 }
 
 #[tokio::test]
+async fn a_tool_goes_only_to_a_provider_that_may_serve_it() {
+    use crate::gateway::model::Ability;
+    let upstreams = Upstreams::new(2, |_, path| served(path)).await;
+    let fixture = Fixture::new(&upstreams.bases(), false).await;
+    // The head of the queue is set never to serve searches; pages it serves.
+    fixture.change(fixture.form(0, json!({"abilities": {"tool_search": "off"}})));
+    assert_eq!(
+        fixture.called(SEARCH, SEARCH_BODY).await,
+        (200, FOUND.into())
+    );
+    assert_eq!(fixture.called(FETCH, FETCH_BODY).await, (200, PAGE.into()));
+    assert_eq!(upstreams.asked(), [asked(1, SEARCH), asked(0, FETCH)]);
+    // Set to take searches over, it still takes none: they stay the ordinary
+    // queue's, without it.
+    fixture.takes(0, Some(true), None);
+    assert_eq!(
+        fixture.called(SEARCH, SEARCH_BODY).await,
+        (200, FOUND.into())
+    );
+    assert_eq!(upstreams.asked()[2..], [asked(1, SEARCH)]);
+    // Seen not to serve pages, it is passed over for them too.
+    let provider = fixture.gateway.0.inner.lock().store.providers[0].clone();
+    fixture.gateway.abilities().learn_unsupported(
+        &provider,
+        Ability::ToolFetch,
+        std::time::SystemTime::now(),
+    );
+    assert_eq!(fixture.called(FETCH, FETCH_BODY).await, (200, PAGE.into()));
+    assert_eq!(upstreams.asked()[3..], [asked(1, FETCH)]);
+    // Its conversations are its own as before.
+    let response = fixture.request(models::FLASH, false).await;
+    assert_eq!(response.status(), 200);
+    response.bytes().await.unwrap();
+    assert_eq!(
+        upstreams.asked().last(),
+        Some(&asked(0, "/v1/chat/completions"))
+    );
+    fixture.gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_tool_its_takers_all_fail_does_not_fall_to_the_ordinary_queue() {
     let upstreams = Upstreams::new(2, |provider, path| match (provider, path) {
         (1, FETCH) => reply(500, r#"{"error":{"message":"fixture failure"}}"#),

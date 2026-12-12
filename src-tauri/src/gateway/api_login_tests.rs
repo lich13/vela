@@ -66,6 +66,7 @@ fn provider(id: &str, base: &str, token: &str) -> Provider {
         retry_intensity: None,
         limit_retry_seconds: None,
         limit_rest_seconds: None,
+        abilities: Default::default(),
     }
 }
 

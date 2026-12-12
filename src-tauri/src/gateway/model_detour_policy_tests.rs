@@ -25,6 +25,7 @@ fn provider(id: &str, model: Option<&str>, special: bool) -> Provider {
         retry_intensity: None,
         limit_retry_seconds: None,
         limit_rest_seconds: None,
+        abilities: Default::default(),
     }
 }
 fn hints(model: &str, compacted: bool) -> RequestHints {

@@ -43,6 +43,7 @@ fn provider(id: &str, allowed_models: Option<&str>, handoff: bool) -> Provider {
         retry_intensity: None,
         limit_retry_seconds: None,
         limit_rest_seconds: None,
+        abilities: Default::default(),
     }
 }
 

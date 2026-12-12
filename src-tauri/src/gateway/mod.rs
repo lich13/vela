@@ -42,6 +42,9 @@ pub use client::{
 // Which of pi's providers are Vela, for reading pi's sessions.
 pub(crate) use client::{loopback_address, DEFAULT_SHARED_PORT};
 pub use listener::View as ListenerView;
+mod ability;
+#[cfg(test)]
+mod ability_tests;
 mod admission;
 mod attempt;
 #[cfg(test)]
@@ -212,6 +215,8 @@ pub struct ProviderView {
     pub retry_intensity: u8,
     pub limit_retry_seconds: u64,
     pub limit_rest_seconds: u64,
+    /// How it stands toward each special endpoint or hosted tool.
+    pub abilities: BTreeMap<model::Ability, ability::AbilityView>,
 }
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -1374,6 +1379,11 @@ impl Gateway {
                         rpm_wait_reason: rpm_limited
                             .then_some(crate::events::RpmWaitReason::SendWindow),
                         quota,
+                        abilities: ability::view(
+                            self.0.admission.learned(),
+                            p,
+                            std::time::SystemTime::now(),
+                        ),
                     }
                 })
                 .collect(),
@@ -3387,6 +3397,18 @@ impl Gateway {
                 route.provider.limit_rest_seconds = p.limit_rest_seconds;
             }
         }
+    }
+    /// What the providers were seen not to serve.
+    pub(super) fn abilities(&self) -> &ability::Learned {
+        self.0.admission.learned()
+    }
+    /// Whether `route`'s provider may have a request that needs `needs`:
+    /// the one rule of `ability`, as of now.
+    fn admits(&self, route: &Route, needs: ability::Needs) -> bool {
+        needs.is_empty()
+            || self
+                .abilities()
+                .admits(&route.provider, needs, std::time::SystemTime::now())
     }
     pub(super) fn is_mode_eligible(&self, id: &str) -> bool {
         let s = self.0.inner.lock();

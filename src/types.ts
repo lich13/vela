@@ -159,6 +159,27 @@ export type GrokProtocol =
   | "chat_completions"
   | "messages"
   | "gemini_native";
+/** A special endpoint or hosted tool a provider may serve (gateway `Ability`). */
+export type ProviderAbility =
+  | "alpha_search"
+  | "hosted_search"
+  | "x_search"
+  | "images"
+  | "tool_search"
+  | "tool_fetch"
+  | "tool_ocr"
+  | "tool_asr"
+  | "tool_tts"
+  | "files"
+  | "embeddings"
+  | "cached_contents";
+/** Taken to serve an ability as its address and answers tell, always, or never. */
+export type AbilityMode = "auto" | "on" | "off";
+export type ProviderAbilityState = {
+  mode: AbilityMode;
+  /** Unix ms until which an `auto` provider is taken not to serve it, having answered it did not. */
+  learnedUnsupportedUntil: number | null;
+};
 export type Provider = {
   protocol?: GrokProtocol | null;
   id: string;
@@ -228,6 +249,8 @@ export type Provider = {
   modelMap: Record<string, string>;
   /** Messages protocol only: how the key is sent upstream. null means the protocol's default (`x-api-key`). */
   messagesAuth: "apiKey" | "bearer" | null;
+  /** Every ability and how the provider stands toward it; absent from instances before v0.60.0. */
+  abilities?: Partial<Record<ProviderAbility, ProviderAbilityState>>;
 };
 export type GatewayListener = {
   port: number;

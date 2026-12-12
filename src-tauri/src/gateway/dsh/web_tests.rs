@@ -572,6 +572,7 @@ fn the_tools_a_request_would_find_a_taker_for_are_the_ones_wanted() {
                     base_url: format!("https://{name}.example.invalid/v1"),
                     token: "fixture".into(),
                     protocol: Protocol::ChatCompletions,
+                    abilities: None,
                 },
                 false,
             )
