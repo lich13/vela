@@ -1,7 +1,8 @@
 //! Requests a client makes beside its conversation, and the queues of
-//! providers set to take them from the ordinary one. There are four queues:
+//! providers set to take them from the ordinary one. There are five queues:
 //! the ordinary one, and those of the providers that take compactions, that
-//! take web searches and that take auxiliary requests, each in list order.
+//! take web searches, that take the fetching of web pages and that take
+//! auxiliary requests, each in list order.
 //! A kind that has a queue is served by that queue alone: its requests go
 //! from one provider of it to the next and never to the ordinary queue.
 use super::{
@@ -63,6 +64,37 @@ pub(super) fn claude_auxiliary(headers: &hyper::HeaderMap) -> bool {
         .is_some_and(|class| class.trim().eq_ignore_ascii_case("auxiliary"))
 }
 
+/// The web tool of DeepSeek Harness that answers at `path`. The client calls
+/// its search and its fetch at addresses of their own, beside the one its
+/// conversations go to.
+pub(super) fn dsh_tool_path(path: &str) -> Option<Delegated> {
+    match path {
+        "/v1/tools/search" => Some(Delegated::WebSearch),
+        "/v1/tools/fetch" => Some(Delegated::WebFetch),
+        _ => None,
+    }
+}
+/// The web tool a request is a call of: a POST of DeepSeek Harness's to the
+/// tool's address. Everything that sets such a request apart goes by this
+/// one test: it names no model and is held to no list of models, it is
+/// counted as a search or a fetch and charged by the request, it says
+/// nothing of the client's own traffic, and what goes wrong with it is the
+/// tool's and not the provider's. No other client has these addresses.
+pub(super) fn dsh_tool(client: ClientId, method: &hyper::Method, path: &str) -> Option<Delegated> {
+    (client == ClientId::Dsh && *method == hyper::Method::POST)
+        .then(|| dsh_tool_path(path))
+        .flatten()
+}
+/// What a tool is called wherever it stands beside the models: in the usage
+/// it is counted under, and in the health a provider keeps of it.
+pub(super) fn tool_name(kind: Delegated) -> Option<&'static str> {
+    match kind {
+        Delegated::WebSearch => Some(Operation::WebSearch.as_str()),
+        Delegated::WebFetch => Some(Operation::WebFetch.as_str()),
+        Delegated::Compaction | Delegated::Auxiliary => None,
+    }
+}
+
 /// The kind of request this is, when it is one a provider can take over.
 /// Codex and Claude Code name their compactions and errands themselves: Codex
 /// in its thread metadata, Claude Code in the request class it sends while
@@ -71,21 +103,26 @@ pub(super) fn claude_auxiliary(headers: &hyper::HeaderMap) -> bool {
 /// Claude Code's search tool sends a message that declares a `web_search_…`
 /// tool, Grok Build's a response whose only tool is `web_search`. A turn of
 /// Grok's that declares that tool beside its others is the conversation.
-/// Codex searches on a path of its own.
+/// Codex searches on a path of its own, and DeepSeek Harness calls its two
+/// web tools at theirs.
 ///
 /// A request of two kinds is the one that comes first: a compaction, then a
-/// search, then an errand. A search is one only while `searches_taken`, a
-/// provider being set to take searches: Claude Code classes its searches as
-/// errands, and with no such provider they stay the errands they were.
+/// search, then an errand. A search or a fetch is one only while `taken`
+/// says a provider is set to take that kind: Claude Code classes its searches
+/// as errands, and with no such provider they stay the errands they were; a
+/// tool of DeepSeek Harness is then a request of the ordinary queue.
 pub(super) fn class(
     client: ClientId,
     parts: &hyper::http::request::Parts,
     operation: Operation,
     hints: Option<&RequestHints>,
-    searches_taken: bool,
+    taken: impl Fn(Delegated) -> bool,
 ) -> Option<Delegated> {
     if parts.method != hyper::Method::POST {
         return None;
+    }
+    if client == ClientId::Dsh {
+        return dsh_tool(client, &parts.method, parts.uri.path()).filter(|tool| taken(*tool));
     }
     if operation == Operation::Compaction {
         return matches!(client, ClientId::Codex | ClientId::Claude)
@@ -108,7 +145,7 @@ pub(super) fn class(
         ),
         _ => (false, false),
     };
-    if search && searches_taken {
+    if search && taken(Delegated::WebSearch) {
         Some(Delegated::WebSearch)
     } else {
         auxiliary.then_some(Delegated::Auxiliary)
@@ -129,26 +166,31 @@ pub(super) struct Taker {
 
 /// The provider `id` as a taker of `kind` and its health there, when `id` is
 /// among `eligible` and its whitelist allows the model the request is routed as
-/// there. A `resource` request, such as a Codex search, needs no model unless
-/// the provider names one.
+/// there. A request that is `unnamed`, such as a Codex search, needs no model
+/// unless the provider names one, and stays the requirement it was; a call of
+/// a client's own tool runs on no model at all, whatever the provider names.
 fn fit(
     id: &String,
     eligible: &[String],
     routes: &std::collections::HashMap<String, Route>,
     kind: Delegated,
     model: Option<&str>,
-    resource: bool,
+    unnamed: Option<&Requirement>,
 ) -> Option<(Taker, super::Health)> {
     if !eligible.contains(id) {
         return None;
     }
     let route = routes.get(id)?;
     let (named, effort) = route.delegate.takes(kind)?;
-    let routed = named.or(model);
-    let requirement = if resource && named.is_none() {
-        Requirement::Resource
+    let (named, effort) = if matches!(unnamed, Some(Requirement::Tool(_))) {
+        (None, None)
     } else {
-        Requirement::model(routed)
+        (named, effort)
+    };
+    let routed = named.or(model);
+    let requirement = match unnamed {
+        Some(unnamed) if named.is_none() => unnamed.clone(),
+        _ => Requirement::model(routed),
     };
     requirement
         .allows(route.provider.allowed_models.as_deref())
@@ -177,13 +219,13 @@ pub(super) fn taker(
     kind: Delegated,
     model: Option<&str>,
     owner: Option<&str>,
-    resource: bool,
+    unnamed: Option<&Requirement>,
 ) -> Option<Taker> {
     order
         .iter()
         .filter(|id| Some(id.as_str()) == owner)
         .chain(order.iter())
-        .filter_map(|id| fit(id, eligible, routes, kind, model, resource))
+        .filter_map(|id| fit(id, eligible, routes, kind, model, unnamed))
         .find_map(|(taker, health)| health.available.then_some(taker))
 }
 
@@ -195,11 +237,11 @@ pub(super) fn recovering(
     routes: &std::collections::HashMap<String, Route>,
     kind: Delegated,
     model: Option<&str>,
-    resource: bool,
+    unnamed: Option<&Requirement>,
 ) -> Option<Taker> {
     order
         .iter()
-        .filter_map(|id| fit(id, eligible, routes, kind, model, resource))
+        .filter_map(|id| fit(id, eligible, routes, kind, model, unnamed))
         .filter(|(_, health)| !health.available)
         .min_by_key(|(_, health)| health.retry_in)
         .map(|(taker, _)| taker)
@@ -248,7 +290,7 @@ mod tests {
         model: Option<&str>,
         owner: Option<&str>,
     ) -> Option<Taker> {
-        super::taker(order, order, routes, kind, model, owner, false)
+        super::taker(order, order, routes, kind, model, owner, None)
     }
     fn pick(id: &str, model: Option<&str>) -> Option<Taker> {
         Some(Taker {
@@ -406,7 +448,7 @@ mod tests {
                 Delegated::WebSearch,
                 asked,
                 None,
-                true
+                Some(&Requirement::Resource)
             ),
             pick("follows", asked)
         );
@@ -423,7 +465,7 @@ mod tests {
                 Delegated::WebSearch,
                 asked,
                 Some("follows"),
-                true
+                Some(&Requirement::Resource)
             ),
             None
         );
@@ -450,15 +492,15 @@ mod tests {
         );
         // It is the one a request waits for when none is ready.
         assert_eq!(
-            recovering(&order, &order, &routes, Delegated::Compaction, asked, false),
+            recovering(&order, &order, &routes, Delegated::Compaction, asked, None),
             pick("cooling", asked)
         );
         assert_eq!(
-            recovering(&order, &[], &routes, Delegated::Compaction, asked, false),
+            recovering(&order, &[], &routes, Delegated::Compaction, asked, None),
             None
         );
         assert_eq!(
-            recovering(&order, &order, &routes, Delegated::Auxiliary, asked, false),
+            recovering(&order, &order, &routes, Delegated::Auxiliary, asked, None),
             None
         );
     }
@@ -479,7 +521,7 @@ mod tests {
                 &parts("/v1/messages", &[("x-claude-code-request-class", value)]),
                 Operation::Model,
                 None,
-                true,
+                |_| true,
             )
         };
         assert_eq!(class("auxiliary"), Some(Delegated::Auxiliary));
@@ -499,7 +541,7 @@ mod tests {
                 &parts("/v1/messages", &[]),
                 Operation::Model,
                 None,
-                true
+                |_| true
             ),
             None
         );
@@ -513,7 +555,7 @@ mod tests {
                 ),
                 Operation::Model,
                 None,
-                true
+                |_| true
             ),
             None
         );
@@ -527,7 +569,7 @@ mod tests {
                 &parts("/v1/responses", headers),
                 Operation::Model,
                 None,
-                true,
+                |_| true,
             )
         };
         assert_eq!(
@@ -571,17 +613,201 @@ mod tests {
         let request = parts("/v1/responses", &[("x-openai-subagent", "guardian")]);
         for client in [ClientId::Codex, ClientId::Claude] {
             assert_eq!(
-                class(client, &request, Operation::Compaction, None, true),
+                class(client, &request, Operation::Compaction, None, |_| true),
                 Some(Delegated::Compaction)
             );
         }
         for client in [ClientId::Grok, ClientId::Dsh] {
             assert_eq!(
-                class(client, &request, Operation::Compaction, None, true),
+                class(client, &request, Operation::Compaction, None, |_| true),
                 None
             );
-            assert_eq!(class(client, &request, Operation::Model, None, true), None);
+            assert_eq!(
+                class(client, &request, Operation::Model, None, |_| true),
+                None
+            );
         }
+    }
+
+    #[test]
+    fn a_dsh_tool_is_a_post_to_its_address_and_no_other_client_has_one() {
+        let request = |method: &str, path: &str| {
+            hyper::Request::builder()
+                .method(method)
+                .uri(path)
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0
+        };
+        for (path, tool, operation) in [
+            (
+                "/v1/tools/search",
+                Delegated::WebSearch,
+                Operation::WebSearch,
+            ),
+            ("/v1/tools/fetch", Delegated::WebFetch, Operation::WebFetch),
+        ] {
+            let post = request("POST", path);
+            assert_eq!(dsh_tool(ClientId::Dsh, &post.method, path), Some(tool));
+            assert_eq!(tool_name(tool), Some(operation.as_str()));
+            // It is taken over only while a provider takes that very tool:
+            // with none it is a request of the ordinary queue.
+            let class = |taken: &dyn Fn(Delegated) -> bool| {
+                class(ClientId::Dsh, &post, operation, None, taken)
+            };
+            assert_eq!(class(&|kind| kind == tool), Some(tool));
+            assert_eq!(class(&|kind| kind != tool), None);
+            assert_eq!(class(&|_| false), None);
+            for method in ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"] {
+                let other = request(method, path);
+                assert_eq!(dsh_tool(ClientId::Dsh, &other.method, path), None);
+                assert_eq!(
+                    super::class(ClientId::Dsh, &other, Operation::Model, None, |_| true),
+                    None,
+                    "{method}"
+                );
+            }
+            // The address means nothing to any other client.
+            for client in [
+                ClientId::Codex,
+                ClientId::Claude,
+                ClientId::Grok,
+                ClientId::Agy,
+            ] {
+                assert_eq!(dsh_tool(client, &post.method, path), None);
+                assert_eq!(
+                    super::class(client, &post, Operation::for_path(path), None, |_| true),
+                    None,
+                    "{client:?}"
+                );
+                assert!(!crate::gateway::routing::repeatable(
+                    client,
+                    &post.method,
+                    path
+                ));
+            }
+            // A tool only reads, so its call may be sent again.
+            assert!(crate::gateway::routing::repeatable(
+                ClientId::Dsh,
+                &post.method,
+                path
+            ));
+        }
+        for path in [
+            "/v1/tools",
+            "/v1/tools/search/",
+            "/v1/tools/search/more",
+            "/v1/tools/fetch/",
+            "/v1/tools/other",
+            "/tools/search",
+            "/tools/fetch",
+        ] {
+            assert_eq!(
+                dsh_tool(ClientId::Dsh, &hyper::Method::POST, path),
+                None,
+                "{path}"
+            );
+            assert!(!crate::gateway::routing::repeatable(
+                ClientId::Dsh,
+                &hyper::Method::POST,
+                path
+            ));
+        }
+        // A turn of the conversation is no tool's, whoever takes what.
+        assert_eq!(
+            class(
+                ClientId::Dsh,
+                &request("POST", "/v1/chat/completions"),
+                Operation::Model,
+                None,
+                |_| true
+            ),
+            None
+        );
+        assert_eq!(tool_name(Delegated::Compaction), None);
+        assert_eq!(tool_name(Delegated::Auxiliary), None);
+    }
+
+    #[test]
+    fn a_tool_is_taken_on_no_model_and_judged_by_a_health_of_its_own() {
+        // Both tools, a list of models that holds neither, and a model and an
+        // effort for searches that came from somewhere else.
+        let serving = |id: &str| {
+            let mut route = taking(id, None, None);
+            route.delegate.web_search = true;
+            route.delegate.web_search_model = Some("search-fixture".into());
+            route.delegate.web_search_effort = Some("high".into());
+            route.delegate.web_fetch = true;
+            route.provider.allowed_models = Some(vec!["mapped-fixture".into()]);
+            route
+        };
+        let (order, routes) = among([serving("first"), serving("second")]);
+        let search = Requirement::Tool(Delegated::WebSearch);
+        let fetch = Requirement::Tool(Delegated::WebFetch);
+        let taker = |kind, tool: &Requirement| {
+            super::taker(&order, &order, &routes, kind, None, None, Some(tool))
+        };
+        // No list of models turns a tool away, and it is given no model.
+        assert_eq!(taker(Delegated::WebSearch, &search), pick("first", None));
+        assert_eq!(taker(Delegated::WebFetch, &fetch), pick("first", None));
+        // A provider that takes only searches is not asked for a page.
+        let (searching, only) = among([{
+            let mut route = serving("searches");
+            route.delegate.web_fetch = false;
+            route
+        }]);
+        assert_eq!(
+            super::taker(
+                &searching,
+                &searching,
+                &only,
+                Delegated::WebFetch,
+                None,
+                None,
+                Some(&fetch)
+            ),
+            None
+        );
+
+        // What a tool is limited by is the tool's: the search goes on to the
+        // next provider, while the page and the conversation stay.
+        routes["first"]
+            .model_circuit(&search)
+            .unwrap()
+            .acquire()
+            .unwrap()
+            .finish(
+                Outcome::RateLimited(Some(std::time::Duration::from_secs(60))),
+                &Settings::default(),
+            );
+        assert_eq!(taker(Delegated::WebSearch, &search), pick("second", None));
+        assert_eq!(taker(Delegated::WebFetch, &fetch), pick("first", None));
+        let chat = Requirement::model(Some("mapped-fixture"));
+        assert!(routes["first"].health_for(&chat).available);
+        assert!(routes["first"].provider_circuit.health().available);
+        assert!(!routes["first"].health_for(&search).available);
+        assert!(routes["first"].health_for(&fetch).available);
+        // It is the one a search waits for when no other is left.
+        assert_eq!(
+            recovering(
+                &order[..1],
+                &order,
+                &routes,
+                Delegated::WebSearch,
+                None,
+                Some(&search)
+            ),
+            pick("first", None)
+        );
+        // A conversation that cools the provider itself cools its tools too.
+        routes["second"]
+            .provider_circuit
+            .acquire()
+            .unwrap()
+            .finish(Outcome::HardRejected(None), &Settings::default());
+        assert_eq!(taker(Delegated::WebSearch, &search), None);
+        assert_eq!(taker(Delegated::WebFetch, &fetch), pick("first", None));
     }
 
     /// What the gateway keeps of a request body, read the way a request is.
@@ -617,7 +843,7 @@ mod tests {
                 &parts("/v1/messages", headers),
                 Operation::Model,
                 Some(hints),
-                taken,
+                |_| taken,
             )
         };
         assert_eq!(class(&[], &search, true), Some(Delegated::WebSearch));
@@ -635,7 +861,7 @@ mod tests {
                 &parts("/v1/messages", &[ERRAND]),
                 Operation::Compaction,
                 Some(&search),
-                true
+                |_| true
             ),
             Some(Delegated::Compaction)
         );
@@ -653,7 +879,7 @@ mod tests {
                 &parts("/v1/messages/count_tokens", &[]),
                 Operation::Model,
                 Some(&search),
-                true
+                |_| true
             ),
             None
         );
@@ -680,7 +906,7 @@ mod tests {
                 &parts(path, &[]),
                 Operation::Model,
                 Some(hints),
-                taken,
+                |_| taken,
             )
         };
         for path in ["/v1/responses", "/responses"] {
@@ -709,7 +935,7 @@ mod tests {
                 &parts("/v1/responses", &[]),
                 Operation::Model,
                 None,
-                true
+                |_| true
             ),
             None
         );
@@ -730,7 +956,7 @@ mod tests {
                 &parts(path, headers),
                 operation,
                 Some(&declared),
-                true,
+                |_| true,
             )
         };
         assert_eq!(class("/v1/responses", &[], Operation::Model), None);
@@ -753,7 +979,7 @@ mod tests {
                 &parts("/v1/alpha/search", &[]),
                 Operation::WebSearch,
                 Some(&declared),
-                false,
+                |_| false,
             ),
             None
         );

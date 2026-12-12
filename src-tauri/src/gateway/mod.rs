@@ -189,6 +189,7 @@ pub struct ProviderView {
     pub take_web_search: bool,
     pub web_search_model: String,
     pub web_search_effort: String,
+    pub take_web_fetch: bool,
     pub end_on_message_stop: bool,
     pub filter_count_tokens: bool,
     pub buffer_complete_response: bool,
@@ -588,6 +589,11 @@ impl Route {
         if self.client_id == ClientId::Claude && vertex::anthropic(&self.provider.base_url) {
             return vertex::accepts(path);
         }
+        // A provider of DeepSeek Harness answers the client's web tools too,
+        // at addresses beside those of its protocol.
+        if self.client_id == ClientId::Dsh && delegation::dsh_tool_path(path).is_some() {
+            return true;
+        }
         self.grok.as_ref().is_none_or(|c| c.protocol.accepts(path))
     }
     fn target(
@@ -606,9 +612,14 @@ impl Route {
         }
     }
 
+    /// The circuit beside the provider's own that a request is judged by: its
+    /// model's, or its tool's. A tool has limits and faults of its own, so
+    /// each has a circuit under its name among those of the models.
     fn model_circuit(&self, requirement: &routing::Requirement) -> Option<Circuit> {
-        let routing::Requirement::Model(model) = requirement else {
-            return None;
+        let model = match requirement {
+            routing::Requirement::Model(model) => model.as_str(),
+            routing::Requirement::Tool(tool) => delegation::tool_name(*tool)?,
+            _ => return None,
         };
         let circuit = self.model_circuits.circuit(model);
         circuit.set_single_provider_protection(self.provider_circuit.protection());
@@ -1254,6 +1265,7 @@ impl Gateway {
                         take_web_search: delegate.web_search,
                         web_search_model: delegate.web_search_model.unwrap_or_default(),
                         web_search_effort: delegate.web_search_effort.unwrap_or_default(),
+                        take_web_fetch: delegate.web_fetch,
                         end_on_message_stop: p.end_on_message_stop,
                         filter_count_tokens: p.filter_count_tokens,
                         buffer_complete_response: p.buffer_complete_response,
@@ -1917,27 +1929,47 @@ impl Gateway {
         if self.0.client != ClientId::Claude && matches!(&edit, Edit::ModelMapProvider { .. }) {
             return Err(AppError::new(code::CLIENT, "此操作仅适用于 Claude Code"));
         }
-        if let Edit::SaveProvider { delegate, .. } | Edit::SaveGrokProvider { delegate, .. } = &edit
         {
             use model::Delegated;
-            if !matches!(self.0.client, ClientId::Codex | ClientId::Claude)
-                && (delegate.enables(Delegated::Compaction)
-                    || delegate.enables(Delegated::Auxiliary))
-            {
+            // What the form asks the provider to take over: its conversations'
+            // side work, searches, fetches.
+            let (side, search, fetch) = match &edit {
+                Edit::SaveProvider { delegate, .. } | Edit::SaveGrokProvider { delegate, .. } => (
+                    delegate.enables(Delegated::Compaction)
+                        || delegate.enables(Delegated::Auxiliary),
+                    delegate.enables(Delegated::WebSearch),
+                    delegate.enables(Delegated::WebFetch),
+                ),
+                Edit::SaveDshProvider {
+                    take_web_search,
+                    take_web_fetch,
+                    ..
+                } => (
+                    false,
+                    *take_web_search == Some(true),
+                    *take_web_fetch == Some(true),
+                ),
+                _ => (false, false, false),
+            };
+            if side && !matches!(self.0.client, ClientId::Codex | ClientId::Claude) {
                 return Err(AppError::new(
                     code::CLIENT,
                     "压缩与辅助请求接管仅适用于 Codex 和 Claude Code",
                 ));
             }
-            if !matches!(
-                self.0.client,
-                ClientId::Codex | ClientId::Claude | ClientId::Grok
-            ) && delegate.enables(Delegated::WebSearch)
+            if search
+                && !matches!(
+                    self.0.client,
+                    ClientId::Codex | ClientId::Claude | ClientId::Grok | ClientId::Dsh
+                )
             {
                 return Err(AppError::new(
                     code::CLIENT,
-                    "网络搜索请求接管仅适用于 Codex、Claude Code 和 Grok Build",
+                    "网络搜索请求接管仅适用于 Codex、Claude Code、Grok Build 和 DSH",
                 ));
+            }
+            if fetch && self.0.client != ClientId::Dsh {
+                return Err(AppError::new(code::CLIENT, "网页抓取请求接管仅适用于 DSH"));
             }
         }
         if self.0.client == ClientId::Dsh

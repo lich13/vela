@@ -1010,6 +1010,8 @@ struct Plan {
     unknown_affinity: bool,
     continuation: bool,
     operation: crate::usage::model::Operation,
+    /// The web tool of DeepSeek Harness the request is a call of.
+    tool: Option<Delegated>,
     requirement: Requirement,
     fixed_dsh: Option<String>,
     responses: bool,
@@ -1046,8 +1048,14 @@ async fn plan(
         .get(header::CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let hints = if content_type.contains("json") || content_type.starts_with("multipart/form-data")
-    {
+    let tool = (!websocket)
+        .then(|| super::delegation::dsh_tool(gateway.client_id(), &parts.method, parts.uri.path()))
+        .flatten();
+    let hints = if tool.is_some() {
+        // A call of a tool names no model and continues no conversation: what
+        // it holds is the provider's to read.
+        Ok(replay::RequestHints::default())
+    } else if content_type.contains("json") || content_type.starts_with("multipart/form-data") {
         replay
             .inspect(
                 parts
@@ -1120,12 +1128,15 @@ async fn plan(
         }
         _ => false,
     };
-    let operation = if compaction_trigger {
-        crate::usage::model::Operation::Compaction
-    } else {
-        crate::usage::model::Operation::for_path(parts.uri.path())
+    let operation = match tool {
+        Some(Delegated::WebFetch) => crate::usage::model::Operation::WebFetch,
+        Some(_) => crate::usage::model::Operation::WebSearch,
+        None if compaction_trigger => crate::usage::model::Operation::Compaction,
+        None => crate::usage::model::Operation::for_path(parts.uri.path()),
     };
-    let requirement = if operation == crate::usage::model::Operation::WebSearch
+    let requirement = if let Some(tool) = tool {
+        Requirement::Tool(tool)
+    } else if operation == crate::usage::model::Operation::WebSearch
         || (!websocket && routing::resource(&parts.method, parts.uri.path()))
     {
         Requirement::Resource
@@ -1289,17 +1300,19 @@ async fn plan(
     let delegated = (!websocket && !continuation)
         .then(|| {
             // Only mode-eligible providers may take requests over.
-            let searches_taken = eligible_ids.iter().any(|id| {
-                routes
-                    .get(id)
-                    .is_some_and(|route| route.delegate.takes(Delegated::WebSearch).is_some())
-            });
+            let taken = |kind| {
+                eligible_ids.iter().any(|id| {
+                    routes
+                        .get(id)
+                        .is_some_and(|route| route.delegate.takes(kind).is_some())
+                })
+            };
             super::delegation::class(
                 gateway.client_id(),
                 parts,
                 operation,
                 hints.as_ref().ok(),
-                searches_taken,
+                taken,
             )
         })
         .flatten();
@@ -1312,6 +1325,7 @@ async fn plan(
         unknown_affinity,
         continuation,
         operation,
+        tool,
         requirement,
         fixed_dsh,
         responses,
@@ -1550,7 +1564,10 @@ impl Exchange<'_> {
                 &self.plan.requirement,
             ),
         };
-        let resource = matches!(requirement, Requirement::Resource);
+        // Without a model of the provider's own, a request that needs none
+        // stays what it is there.
+        let unnamed =
+            Some(requirement).filter(|r| matches!(r, Requirement::Resource | Requirement::Tool(_)));
         let eligible = self.live_eligible_ids();
         let owner = if live_manual {
             None
@@ -1582,15 +1599,15 @@ impl Exchange<'_> {
             kind,
             model,
             owner.as_deref(),
-            resource,
+            unnamed,
         )
         .map(|taker| (taker, Turn::Offered))
         .or_else(|| {
-            super::delegation::taker(&busy, &eligible, routes, kind, model, None, resource)
+            super::delegation::taker(&busy, &eligible, routes, kind, model, None, unnamed)
                 .map(|taker| (taker, Turn::Busy))
         })
         .or_else(|| {
-            super::delegation::recovering(&unasked, &eligible, routes, kind, model, resource)
+            super::delegation::recovering(&unasked, &eligible, routes, kind, model, unnamed)
                 .map(|taker| (taker, Turn::Cooling))
         })
     }
@@ -1630,11 +1647,13 @@ impl Exchange<'_> {
             self.asked.push(id.clone());
         }
         // A request for a resource stays one where the provider names no
-        // model of its own for it.
-        let requirement = if matches!(self.plan.requirement, Requirement::Resource)
-            && taker.model == self.plan.model
+        // model of its own for it, and a call of a tool stays one anywhere.
+        let requirement = if matches!(
+            self.plan.requirement,
+            Requirement::Resource | Requirement::Tool(_)
+        ) && taker.model == self.plan.model
         {
-            Requirement::Resource
+            self.plan.requirement.clone()
         } else {
             Requirement::model(taker.model.as_deref())
         };
@@ -1746,7 +1765,11 @@ impl Exchange<'_> {
     /// it does without them.
     fn asks_again(&self, route: &Route) -> bool {
         (route.provider.buffer_complete_response || self.endless(route))
-            && routing::repeatable(&self.parts.method, self.parts.uri.path())
+            && routing::repeatable(
+                self.gateway.client_id(),
+                &self.parts.method,
+                self.parts.uri.path(),
+            )
     }
     /// `route` answers this request whole or not at all: a generation call
     /// to a provider that sends complete responses only.
@@ -2830,6 +2853,7 @@ impl Exchange<'_> {
                 )
             }));
         protocol.set_operation(self.plan.operation);
+        protocol.set_tool(self.plan.tool.is_some());
         if self.plan.claude_threads {
             protocol.leaves_unnamed_window();
         }
@@ -2848,8 +2872,10 @@ impl Exchange<'_> {
         }
         protocol.attach_routing_log(self.failover.routing());
         protocol.request_headers(&self.parts.headers);
-        // Whatever uses a handed-out key says nothing of the client itself.
+        // Whatever uses a handed-out key says nothing of the client itself,
+        // and neither does a call of one of its tools.
         if self.parts.extensions.get::<EntryKeyId>().is_none()
+            && self.plan.tool.is_none()
             && !routing::resource(&self.parts.method, self.parts.uri.path())
         {
             protocol.business_request(self.gateway, &self.parts.headers);
@@ -2891,6 +2917,7 @@ impl Exchange<'_> {
                 Delegated::Compaction => crate::usage::model::RoutingDecision::CompactionTakeover,
                 Delegated::Auxiliary => crate::usage::model::RoutingDecision::AuxiliaryTakeover,
                 Delegated::WebSearch => crate::usage::model::RoutingDecision::WebSearchTakeover,
+                Delegated::WebFetch => crate::usage::model::RoutingDecision::WebFetchTakeover,
             }),
             None => self.plan.tracked(&self.mode).then(|| {
                 admission
@@ -4850,6 +4877,19 @@ async fn forward_inner(
         if let Some(response) = super::catalog::gemini_list(&gateway, request.uri()).await {
             return response;
         }
+    }
+    if gateway.client_id() == super::ClientId::Dsh
+        && super::delegation::dsh_tool_path(request.uri().path()).is_some()
+        && (websocket || request.method() != hyper::Method::POST)
+    {
+        // The addresses of DeepSeek Harness's web tools take a POST and
+        // nothing else: whatever else is asked of them finds no provider, as
+        // everything asked there did before providers answered it.
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            code::NO_PROVIDER,
+            "没有可用供应商，请检查队列和熔断状态",
+        );
     }
     // Capture all route versions before receiving the request body: edits only affect new requests.
     let eligible_ids = ids.clone();

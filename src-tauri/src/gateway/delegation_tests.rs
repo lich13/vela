@@ -1065,11 +1065,21 @@ async fn a_provider_takes_over_only_the_kinds_its_client_hands_over() {
     for field in ["takeCompaction", "takeAuxiliary"] {
         assert!(f.gateway.edit(form(field), &revision, &f.home).is_err());
     }
+    // A fetched page is DSH's alone to hand over.
+    let refused = f.gateway.edit(form("takeWebFetch"), &revision, &f.home);
+    assert_eq!(
+        refused.err().map(|e| e.message),
+        Some("网页抓取请求接管仅适用于 DSH".into())
+    );
     f.edit(form("takeWebSearch"));
     let view = serde_json::to_value(&f.gateway.view().providers[0]).unwrap();
     assert_eq!(
-        (&view["takeWebSearch"], &view["webSearchModel"]),
-        (&json!(true), &json!("search-fixture"))
+        (
+            &view["takeWebSearch"],
+            &view["webSearchModel"],
+            &view["takeWebFetch"]
+        ),
+        (&json!(true), &json!("search-fixture"), &json!(false))
     );
 
     // Codex hands over all three.
@@ -1092,6 +1102,35 @@ async fn a_provider_takes_over_only_the_kinds_its_client_hands_over() {
         )
     );
     assert!(view.get("searchOnly").is_none());
+    // Neither hands a fetched page over, while both hand over their searches.
+    for client in [ClientId::Codex, ClientId::Claude] {
+        let f = Fixture::new(client, &["http://127.0.0.1:9/v1".to_owned()]).await;
+        let revision = f.gateway.view().revision;
+        let taking = |delegate| f.gateway.edit(saving(&f, 0, delegate), &revision, &f.home);
+        let refused = taking(DelegateEdit {
+            take_web_fetch: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(
+            refused.err().map(|e| e.message),
+            Some("网页抓取请求接管仅适用于 DSH".into()),
+            "{client:?}"
+        );
+        let searching = taking(DelegateEdit {
+            take_web_search: Some(true),
+            ..Default::default()
+        });
+        assert!(searching.is_ok(), "{client:?}");
+        // Switching it off is no request to take anything.
+        f.edit(saving(
+            &f,
+            0,
+            DelegateEdit {
+                take_web_fetch: Some(false),
+                ..Default::default()
+            },
+        ));
+    }
 }
 
 #[tokio::test]

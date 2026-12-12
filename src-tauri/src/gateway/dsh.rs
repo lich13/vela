@@ -1582,6 +1582,8 @@ fn import_selection(
             store.edit(
                 super::model::Edit::SaveDshProvider {
                     buffer_complete_response: None,
+                    take_web_search: None,
+                    take_web_fetch: None,
                     endless_mode: None,
                     upstream_retry_seconds: None,
                     normal_retry_seconds: None,
@@ -1864,6 +1866,8 @@ mod tests {
                     .edit(
                         super::super::Edit::SaveDshProvider {
                             buffer_complete_response: None,
+                            take_web_search: None,
+                            take_web_fetch: None,
                             endless_mode: None,
                             upstream_retry_seconds: None,
                             normal_retry_seconds: None,
