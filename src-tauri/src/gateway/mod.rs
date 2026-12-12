@@ -36,6 +36,8 @@ pub mod freeze;
 mod listener;
 pub(crate) mod registry;
 pub use client::{claude_home, dsh_home, grok_home, pi_home, ClientId};
+// Which of pi's providers are Vela, for reading pi's sessions.
+pub(crate) use client::{loopback_address, DEFAULT_SHARED_PORT};
 pub use listener::View as ListenerView;
 mod admission;
 mod attempt;

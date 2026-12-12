@@ -365,11 +365,13 @@ export default function UsageAntigravity({
           </h2>
           <div className="usage-ag-families">
             {(stats.providers ?? []).map((prov) => {
-              const label = providerName
-                ? providerName(prov.id === "session" ? null : prov.id)
-                : prov.id === "session"
-                  ? "本机会话"
-                  : prov.id;
+              const label =
+                prov.label ??
+                (providerName
+                  ? providerName(prov.id === "session" ? null : prov.id)
+                  : prov.id === "session"
+                    ? "本机会话"
+                    : prov.id);
               const active = selectedProvider === prov.id;
               return (
                 <div

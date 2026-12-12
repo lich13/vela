@@ -4,10 +4,23 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
 import { mock } from "./test-bridge";
-import { serveUsage, usageDashboard, usageRecord } from "./test-fixtures";
-import type { PiUsageStats, UsageFilter } from "./usage-types";
+import {
+  detailValue,
+  serveUsage,
+  usageAttempt,
+  usageDashboard,
+  usageRecord,
+  usageState,
+} from "./test-fixtures";
+import type {
+  PiQuotaAccount,
+  PiUsageQuota,
+  PiUsageStats,
+  UsageFilter,
+} from "./usage-types";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
+vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
 import Usage from "./Usage";
 
@@ -33,7 +46,15 @@ const stats: PiUsageStats = {
   accounts: [],
   quotaError: null,
   providers: [
-    { ...group, id: "anthropic", requests: 2, tokens: 300, unpricedRequests: 0 },
+    {
+      ...group,
+      id: "anthropic/fixture-account",
+      label: "anthropic · 工作账号",
+      requests: 1,
+      tokens: 200,
+      unpricedRequests: 0,
+    },
+    { ...group, id: "relay", requests: 1, tokens: 100, unpricedRequests: 0 },
     { ...group, id: "vela", requests: 2, tokens: 300, unpricedRequests: 0 },
   ],
   families: [
@@ -45,6 +66,58 @@ const stats: PiUsageStats = {
       tokens: 600,
       sharePercent: 100,
     },
+  ],
+};
+const hour = 3_600_000;
+const at = Date.UTC(2026, 9, 8, 2);
+const login = (
+  provider: string,
+  providerLabel: string,
+  rest: Partial<PiQuotaAccount>,
+): PiQuotaAccount => ({
+  id: `pi:${provider}`,
+  provider,
+  providerLabel,
+  name: "当前登录",
+  plan: null,
+  current: true,
+  refreshedAt: null,
+  tracks: [],
+  note: null,
+  expired: false,
+  ...rest,
+});
+const quota: PiUsageQuota = {
+  accounts: [
+    login("anthropic", "Anthropic (Claude Pro/Max)", {
+      id: "fixture-account",
+      name: "工作账号",
+      plan: "Max",
+      refreshedAt: at,
+      tracks: [
+        {
+          name: null,
+          periods: [
+            {
+              label: "5H",
+              remaining: "80",
+              bounds: { kind: "range", start: at - hour, end: at + 4 * hour },
+            },
+            {
+              label: "7D",
+              remaining: "95",
+              bounds: { kind: "range", start: at - 2 * hour, end: at + 90 * hour },
+              restartedAt: at - 2 * hour,
+            },
+          ],
+        },
+      ],
+    }),
+    login("openai-codex", "ChatGPT Plus/Pro (Codex)", {
+      note: "登录已失效，请在 pi 重新登录",
+      expired: true,
+    }),
+    login("openrouter", "openrouter", { note: "此登录暂无额度查询" }),
   ],
 };
 const local: InstanceState = {
@@ -83,8 +156,13 @@ beforeEach(() => {
     async (name: string, args?: Record<string, unknown>) =>
       name === "get_pi_usage_stats"
         ? structuredClone(stats)
-        : served(name, args),
+        : name === "get_pi_usage_quota"
+          ? structuredClone(quota)
+          : name === "sync_usage"
+            ? structuredClone(usageState)
+            : served(name, args),
   );
+  mock.confirm.mockResolvedValue(true);
 });
 afterEach(() => act(() => setInstanceState(local)));
 
@@ -97,10 +175,14 @@ it("gives pi a page of its own, read by pi's own command under the page's filter
   );
 
   await user.click(screen.getByRole("tab", { name: "pi" }));
-  // pi's own provider ids, as they are: no gateway provider goes by them.
+  // pi's own providers: what went through Vela, and what this machine's
+  // sessions sent to a provider directly, under its account where it has one.
   const providers = await screen.findByRole("region", { name: "供应商分布" });
-  expect(within(providers).getByText("anthropic")).toBeInTheDocument();
-  expect(within(providers).getByText("vela")).toBeInTheDocument();
+  expect(
+    within(providers).getByText("本机会话 · anthropic · 工作账号"),
+  ).toBeInTheDocument();
+  expect(within(providers).getByText("本机会话 · relay")).toBeInTheDocument();
+  expect(within(providers).getByText("经 Vela")).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "模型分布" })).toBeInTheDocument();
   // Neither Antigravity's accounts nor its names for the two lists.
   expect(screen.queryByRole("region", { name: "账号周期用量" })).toBeNull();
@@ -134,4 +216,97 @@ it("has no page for pi, and no pi among the clients, on an instance from before 
   await waitFor(() => expect(clients()).toHaveValue(""));
   expect(within(clients()).queryByRole("option", { name: "pi" })).toBeNull();
   expect(asked("get_pi_usage_stats")).toHaveLength(before);
+});
+
+it("shows each login's quota under its provider and reads it again when pi's quotas change", async () => {
+  const user = userEvent.setup();
+  render(<Usage />);
+  await screen.findByRole("option", { name: "Fixture Provider" });
+  await user.click(screen.getByRole("tab", { name: "pi" }));
+  const card = await screen.findByRole("region", { name: "pi 官方额度" });
+  const claude = await within(card).findByRole("region", {
+    name: "Anthropic (Claude Pro/Max)",
+  });
+  expect(within(claude).getByText("工作账号 · Max")).toBeInTheDocument();
+  expect(within(claude).getByRole("meter", { name: "5H" })).toHaveAttribute(
+    "aria-valuenow",
+    "80",
+  );
+  // The week was reset ahead of its time: it counts from the reset.
+  expect(within(claude).getByText("已重置")).toBeInTheDocument();
+  const chatgpt = within(card).getByRole("region", {
+    name: "ChatGPT Plus/Pro (Codex)",
+  });
+  expect(within(chatgpt).getByRole("alert")).toHaveTextContent(
+    "登录已失效，请在 pi 重新登录",
+  );
+  expect(
+    within(within(card).getByRole("region", { name: "openrouter" })).getByText(
+      "此登录暂无额度查询",
+    ),
+  ).toBeInTheDocument();
+  expect(asked("get_pi_usage_quota").at(-1)![1]).toEqual({ refresh: false });
+
+  // Read again where they changed, by whoever asked; not where they did not.
+  const before = asked("get_pi_usage_quota").length;
+  act(() =>
+    mock.listeners.get("pi-quota")?.({ changed: false }),
+  );
+  expect(asked("get_pi_usage_quota")).toHaveLength(before);
+  act(() =>
+    mock.listeners.get("pi-quota")?.({ changed: true }),
+  );
+  await waitFor(() =>
+    expect(asked("get_pi_usage_quota")).toHaveLength(before + 1),
+  );
+  // Refreshing the page asks the providers anew.
+  await user.click(screen.getByRole("button", { name: "刷新用量" }));
+  await waitFor(() =>
+    expect(asked("get_pi_usage_quota").at(-1)![1]).toEqual({ refresh: true }),
+  );
+});
+
+it("rebuilds pi's usage from the data sources", async () => {
+  const user = userEvent.setup();
+  render(<Usage />);
+  await screen.findByRole("option", { name: "Fixture Provider" });
+  await user.click(screen.getByRole("button", { name: "数据来源" }));
+  const sources = screen.getByRole("dialog");
+  expect(within(sources).getByText("pi")).toBeInTheDocument();
+  await user.click(within(sources).getByRole("button", { name: "重建 pi 用量" }));
+  await waitFor(() =>
+    expect(asked("sync_usage").at(-1)![1]).toEqual({ rebuild: "pi" }),
+  );
+});
+
+it("names what pi's sessions sent to a provider directly by pi's provider", async () => {
+  const row = usageRecord({
+    id: "fixture-pi-direct",
+    client: "pi",
+    source: "pi",
+    sessionId: "fixture-pi-session",
+    attempts: [
+      usageAttempt({
+        provider: null,
+        apiProvider: "relay",
+        transport: "session_direct",
+        status: null,
+        outcome: "completed",
+      }),
+    ],
+  });
+  serveUsage(
+    () => [row],
+    () => usageDashboard(1),
+  );
+  const user = userEvent.setup();
+  render(<Usage />);
+  const line = await screen.findByRole("row", { name: /请求详情$/ });
+  expect(within(line).getByText("本机会话 · relay")).toBeInTheDocument();
+  await user.click(line);
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() =>
+    expect(detailValue(dialog, "pi 供应商")).toHaveTextContent("relay"),
+  );
+  expect(detailValue(dialog, "传输")).toHaveTextContent("会话文件 · 直连");
 });

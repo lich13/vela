@@ -56,6 +56,7 @@ import { confirmAction } from "./confirmation";
 import {
   type AntigravityUsageStats,
   type ClaudeUsageQuota,
+  type PiUsageQuota,
   type UsageCurves,
   averageFirstToken,
   clientName,
@@ -231,6 +232,9 @@ export default function Usage({
     // The saved Claude account whose quota is asked for; none is the one
     // signed in.
     [claudeAccount, setClaudeAccount] = useState("");
+  const [piQuota, setPiQuota] = useState<
+    (PiUsageQuota & { error?: string }) | null
+  >(null);
   // One of Claude's cycles is the time range only while the page is narrowed
   // to Claude Code and the quota still tells of it. Otherwise the page counts
   // today, and what was chosen is kept for when it holds again.
@@ -375,6 +379,7 @@ export default function Usage({
     agSequence = useRef(0),
     quotaSequence = useRef(0),
     claudeQuotaSequence = useRef(0),
+    piQuotaSequence = useRef(0),
     quotaHeard = useRef(0),
     stateSequence = useRef(0),
     curveSequence = useRef(0),
@@ -598,6 +603,19 @@ export default function Usage({
     },
     [request, claudeAccount],
   );
+  const loadPiQuota = useCallback(
+    async (refresh = false) => {
+      const id = ++piQuotaSequence.current;
+      try {
+        const next = await request("get_pi_usage_quota", { refresh });
+        if (id === piQuotaSequence.current) setPiQuota(next);
+      } catch (error) {
+        if (id === piQuotaSequence.current)
+          setPiQuota({ accounts: [], error: errorOf(error).message });
+      }
+    },
+    [request],
+  );
   const loadState = useCallback(
     async (fresh = false) => {
       if (fresh) pending.current.delete("get_usage_state{}");
@@ -624,6 +642,7 @@ export default function Usage({
         ...(quotaWanted
           ? [loadClaudeQuota(refreshQuota && activeTab === "claude")]
           : []),
+        ...(activeTab === "pi" ? [loadPiQuota(refreshQuota)] : []),
       ]);
     },
     [
@@ -632,6 +651,7 @@ export default function Usage({
       loadCurves,
       loadClientStats,
       loadClaudeQuota,
+      loadPiQuota,
       independent,
       totalled,
       curved,
@@ -704,6 +724,27 @@ export default function Usage({
     events.watch("claude-auth-state", () => onClaudeAccounts());
     return () => events.dispose();
   }, [visible, quotaWanted]);
+  useEffect(() => {
+    if (!visible || activeTab !== "pi") return;
+    void loadPiQuota();
+    return () => {
+      piQuotaSequence.current++;
+    };
+  }, [visible, activeTab, loadPiQuota]);
+  // The quotas were read again, by the tray or this page, or another login
+  // took over: what Vela holds of them now is shown, and nothing is asked.
+  const onPiQuota = useEffectEvent(
+    (payload?: { changed?: boolean } | null) => {
+      if (payload?.changed !== false) void loadPiQuota();
+    },
+  );
+  useEffect(() => {
+    if (!visible || activeTab !== "pi") return;
+    const events = subscriptions((e) => setError(errorOf(e).message));
+    events.watch("pi-quota", (payload) => onPiQuota(payload));
+    events.watch("pi-auth-state", () => onPiQuota());
+    return () => events.dispose();
+  }, [visible, activeTab]);
   const reloadAccountStats = useEffectEvent(() => {
     pending.current.clear();
     // What went wrong was about the account signed in until now.
@@ -1250,7 +1291,7 @@ export default function Usage({
             />
           )}
           {activeTab === "pi" ? (
-            <UsagePi stats={agStats} busy={agBusy} />
+            <UsagePi stats={agStats} busy={agBusy} quota={piQuota} />
           ) : (
             <UsageAntigravityWithSpeed
               visible={visible}

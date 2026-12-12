@@ -1,0 +1,274 @@
+//! pi's logins asked for their quotas, of a fake in place of ChatGPT and
+//! Claude.
+use super::*;
+use crate::usage::Remaining;
+use rust_decimal::Decimal;
+use serde_json::json;
+use std::fs;
+
+/// Answers in place of ChatGPT and Claude, and tells what it was asked.
+#[derive(Default)]
+struct Fake {
+    claude: Mutex<Vec<std::result::Result<Vec<Window>, &'static str>>>,
+    chatgpt: Option<&'static str>,
+    asked: Mutex<Vec<String>>,
+}
+impl Ask for Fake {
+    async fn chatgpt(&self, login: &QuotaLogin) -> Result<codex_quota::Quota> {
+        self.asked.lock().push(format!(
+            "chatgpt:{}:{}",
+            login.access_token, login.workspace
+        ));
+        match self.chatgpt {
+            Some(message) => Err(failure(message)),
+            None => Ok(codex_quota::Quota {
+                plan: Some("Plus".into()),
+                periods: vec![Remaining {
+                    label: "5H".into(),
+                    percent: 62.0,
+                    remaining: Decimal::from(62),
+                    window: Some((now() - 3_600_000, now() + 3_600_000)),
+                }],
+            }),
+        }
+    }
+    async fn claude(
+        &self,
+        token: &str,
+    ) -> std::result::Result<claude_quota::Answer, claude_quota::Unanswered> {
+        self.asked.lock().push(format!("claude:{token}"));
+        match self.claude.lock().remove(0) {
+            Ok(windows) => Ok(claude_quota::Answer {
+                windows,
+                extra: None,
+                breakdown: Vec::new(),
+            }),
+            Err(message) => Err(claude_quota::Unanswered {
+                error: failure(message),
+                retry_at: None,
+            }),
+        }
+    }
+}
+
+const HOUR: i64 = 3_600_000;
+fn window(id: &str, used: i64, starts: i64, ends: i64) -> Window {
+    Window {
+        id: id.into(),
+        label: id.into(),
+        used_percent: used as f64,
+        used_decimal: Decimal::from(used),
+        resets_at: Some(ends),
+        starts_at: Some(starts),
+        ..Window::default()
+    }
+}
+fn windows(week_used: i64) -> Vec<Window> {
+    let at = now();
+    vec![
+        window("five_hour", 20, at - HOUR, at + 4 * HOUR),
+        window("seven_day", week_used, at - 48 * HOUR, at + 120 * HOUR),
+    ]
+}
+
+/// A data directory with pi's agent directory in it, the logins `auth` in
+/// pi's `auth.json` and the accounts `prefix-a` and `prefix-c` saved of the
+/// Anthropic and ChatGPT ones.
+fn setup(prefix: &str, auth: Value) -> (tempfile::TempDir, super::super::Service) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("agent");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("auth.json"), auth.to_string()).unwrap();
+    fs::write(
+        dir.path().join("pi-accounts.json"),
+        json!({
+            "entries": [
+                {"id": format!("{prefix}-a"), "provider": "anthropic", "name": "工作账号"},
+                {"id": format!("{prefix}-c"), "provider": "openai-codex", "name": "团队账号"},
+            ],
+            "active": {"anthropic": format!("{prefix}-a"), "openai-codex": format!("{prefix}-c")},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let usage = super::super::Service::new(dir.path());
+    (dir, usage)
+}
+fn logins(expires: i64) -> Value {
+    json!({
+        "openrouter": {"type": "api_key", "key": "fixture-key"},
+        "openai-codex": {"type": "oauth", "access": "fixture-codex-token", "refresh": "fixture", "expires": expires, "accountId": "fixture-workspace"},
+        "anthropic": {"type": "oauth", "access": "fixture-anthropic-token", "refresh": "fixture", "expires": expires},
+    })
+}
+fn asked(refresh: bool) -> Asked<'static> {
+    Asked {
+        refresh,
+        asking: true,
+        only: None,
+        quota_only: false,
+    }
+}
+async fn ask(
+    fake: &Fake,
+    dir: &tempfile::TempDir,
+    usage: &super::super::Service,
+    asked: Asked<'_>,
+) -> (Vec<PiQuotaAccount>, Option<bool>) {
+    quotas(fake, usage, &dir.path().join("agent"), dir.path(), asked).await
+}
+
+#[tokio::test]
+async fn each_login_is_asked_of_its_provider_with_the_token_pi_holds() {
+    let (dir, usage) = setup("dispatch", logins(now() + HOUR));
+    let fake = Fake {
+        claude: Mutex::new(vec![Ok(windows(40))]),
+        ..Fake::default()
+    };
+    let (accounts, changed) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert_eq!(changed, Some(true));
+    assert_eq!(
+        *fake.asked.lock(),
+        [
+            "claude:fixture-anthropic-token",
+            "chatgpt:fixture-codex-token:fixture-workspace"
+        ]
+    );
+    let [claude, chatgpt, other] = &accounts[..] else {
+        panic!("three logins, got {accounts:?}");
+    };
+    assert_eq!(
+        (claude.account.id.as_str(), claude.account.name.as_deref()),
+        ("dispatch-a", Some("工作账号"))
+    );
+    assert_eq!(claude.provider_label, "Anthropic (Claude Pro/Max)");
+    let labels: Vec<_> = claude.account.tracks[0]
+        .periods
+        .iter()
+        .map(|p| p.label.as_str())
+        .collect();
+    assert_eq!(labels, ["5H", "7D"]);
+    assert!(claude.account.current && claude.account.refreshed_at.is_some());
+    assert_eq!(chatgpt.account.plan.as_deref(), Some("Plus"));
+    assert_eq!(chatgpt.account.tracks[0].periods.len(), 1);
+    assert_eq!(other.provider, "openrouter");
+    assert_eq!(other.account.note.as_deref(), Some(NO_QUOTA));
+    assert!(other.account.tracks.is_empty());
+
+    // What was read is held five minutes for whoever does not ask anew.
+    let (again, changed) = ask(&fake, &dir, &usage, asked(false)).await;
+    assert_eq!(changed, None);
+    assert_eq!(fake.asked.lock().len(), 2);
+    assert_eq!(again, accounts);
+
+    // The tray lists the logins with a quota, under their provider's name.
+    let tray = Asked {
+        quota_only: true,
+        asking: false,
+        ..asked(false)
+    };
+    let (listed, _) = ask(&fake, &dir, &usage, tray).await;
+    let names: Vec<_> = listed
+        .into_iter()
+        .map(|a| tray_named(a).name.unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Anthropic (Claude Pro/Max) · 工作账号",
+            "ChatGPT Plus/Pro (Codex) · 团队账号"
+        ]
+    );
+    // One account alone.
+    let one = Asked {
+        only: Some("dispatch-c"),
+        ..asked(false)
+    };
+    let (alone, _) = ask(&fake, &dir, &usage, one).await;
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0].provider, "openai-codex");
+}
+
+#[tokio::test]
+async fn a_token_past_its_end_waits_for_pi_to_renew_it() {
+    let (dir, usage) = setup("expired", logins(now() - HOUR));
+    let fake = Fake::default();
+    let (accounts, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert!(fake.asked.lock().is_empty());
+    for account in &accounts[..2] {
+        assert_eq!(account.account.note.as_deref(), Some(AWAITING));
+        assert!(!account.account.expired);
+    }
+}
+
+#[tokio::test]
+async fn a_login_no_longer_taken_is_for_pi_to_sign_in_again() {
+    let (dir, usage) = setup("revoked", logins(now() + HOUR));
+    let fake = Fake {
+        claude: Mutex::new(vec![Err(claude_quota::REVOKED)]),
+        chatgpt: Some(codex_quota::OVER),
+        ..Fake::default()
+    };
+    let (accounts, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    for account in &accounts[..2] {
+        assert_eq!(account.account.note.as_deref(), Some(REVOKED));
+        assert!(account.account.expired);
+    }
+}
+
+#[tokio::test]
+async fn a_period_reset_ahead_of_its_time_is_told_and_kept() {
+    let (dir, usage) = setup("reset", logins(now() + HOUR));
+    let fake = Fake {
+        claude: Mutex::new(vec![
+            Ok(windows(60)),
+            Ok(windows(5)),
+            Err("Claude 额度查询失败，请重试"),
+        ]),
+        ..Fake::default()
+    };
+    let week = |accounts: &[PiQuotaAccount]| accounts[0].account.tracks[0].periods[1].clone();
+    let (first, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert_eq!(week(&first).restarted_at, None);
+    assert!(kept(&usage, "reset-a").is_some());
+    std::thread::sleep(Duration::from_millis(5));
+    let (second, changed) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert_eq!(changed, Some(true));
+    let restarted = week(&second).restarted_at.expect("the week was reset");
+    let Some(crate::tray_quota_rpc::TrayQuotaBounds::Range { start, .. }) = week(&second).bounds
+    else {
+        panic!("the week has its bounds");
+    };
+    assert_eq!(start, restarted);
+    // A read that fails tells the periods kept, and why.
+    let (third, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert_eq!(
+        third[0].account.note.as_deref(),
+        Some("Claude 额度查询失败，请重试")
+    );
+    assert_eq!(week(&third).restarted_at, Some(restarted));
+}
+
+#[test]
+fn an_account_carries_the_tray_fields_and_its_provider() {
+    let account = PiQuotaAccount {
+        account: TrayQuotaAccount {
+            id: "a1".into(),
+            name: Some("Anthropic · fixture".into()),
+            current: true,
+            ..TrayQuotaAccount::default()
+        },
+        provider: "anthropic".into(),
+        provider_label: "Anthropic".into(),
+    };
+    let value = serde_json::to_value(PiUsageQuota {
+        accounts: vec![account],
+    })
+    .unwrap();
+    let account = &value["accounts"][0];
+    assert_eq!(account["id"], "a1");
+    assert_eq!(account["current"], true);
+    assert_eq!(account["refreshedAt"], serde_json::Value::Null);
+    assert_eq!(account["provider"], "anthropic");
+    assert_eq!(account["providerLabel"], "Anthropic");
+}

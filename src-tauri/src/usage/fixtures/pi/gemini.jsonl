@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"01a269de-bcfb-71bc-aa50-722c64c367d2","timestamp":"2026-12-12T10:48:54.780Z","cwd":"/fixture/env/cwd"}
+{"type":"model_change","id":"50fd30e3","parentId":null,"timestamp":"2026-12-12T10:48:54.800Z","provider":"vela","modelId":"m-gem"}
+{"type":"thinking_level_change","id":"db29d868","parentId":"50fd30e3","timestamp":"2026-12-12T10:48:54.800Z","thinkingLevel":"off"}
+{"type":"message","id":"28256a1c","parentId":"db29d868","timestamp":"2026-12-12T10:48:54.804Z","message":{"role":"system","content":"fixture text","sections":{},"timestamp":1797072534803}}
+{"type":"message","id":"de3d6a53","parentId":"28256a1c","timestamp":"2026-12-12T10:48:54.804Z","message":{"role":"user","content":[{"type":"text","text":"fixture text"}],"timestamp":1797072534803}}
+{"type":"message","id":"a643d23e","parentId":"de3d6a53","timestamp":"2026-12-12T10:48:54.837Z","message":{"role":"assistant","content":[{"type":"text","text":"fixture text"}],"api":"google-generative-ai","provider":"vela","model":"m-gem","usage":{"input":8,"output":7,"cacheRead":3,"cacheWrite":0,"reasoning":0,"totalTokens":18,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0,"totalFromProvider":false}},"stopReason":"stop","timestamp":1797072534822,"responseId":"gem-fixture-5","rawStopReason":"STOP","durationMs":15,"thinkingLevel":"off"}}

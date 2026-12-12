@@ -279,6 +279,8 @@ type AntigravityQuotaTrack = {
 
 type AntigravityProviderGroup = {
   id: string;
+  /** What the group is called where its id is not: a pi provider's account. */
+  label?: string | null;
   requests: number;
   tokens: number;
   reasoningTokens: number;
@@ -332,6 +334,8 @@ export type TrayQuotaAccount = {
         | { kind: "range"; start: number; end: number }
         | { kind: "until"; end: number }
         | null;
+      /** When the period was reset ahead of its time; it counts from then. */
+      restartedAt?: number | null;
     }[];
   }[];
   note: string | null;

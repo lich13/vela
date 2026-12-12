@@ -1044,6 +1044,42 @@ impl Store {
     ) -> Result<super::antigravity::AntigravityUsageStats> {
         self.client_stats("claude", f, now_ms)
     }
+    /// pi's figures: by the provider each request went to, and by the
+    /// account of it then signed in where Vela keeps pi's accounts.
+    pub fn pi_stats(
+        &self,
+        f: &Filter,
+        now_ms: i64,
+    ) -> Result<super::antigravity::AntigravityUsageStats> {
+        let f = &Filter {
+            client: Some("pi".into()),
+            ..f.clone()
+        };
+        let _snapshot = self.read_snapshot()?;
+        let vault = self
+            .data_dir()
+            .map(super::pi_sessions::Vault::load)
+            .unwrap_or_default();
+        let mut agg = super::antigravity::UsageStatsAggregator::new(f, now_ms);
+        let mut labels = BTreeMap::new();
+        storage_v12::scan_client_attempts(
+            &self.connection,
+            "pi",
+            f.start.unwrap_or(0),
+            f.end.unwrap_or(now_ms),
+            f.operation.as_deref(),
+            |mut row| {
+                labels.extend(vault.group(&mut row));
+                agg.ingest(row);
+                Ok(())
+            },
+        )?;
+        let mut stats = agg.finish();
+        for group in &mut stats.providers {
+            group.label = labels.get(&group.id).cloned();
+        }
+        Ok(stats)
+    }
     fn client_stats(
         &self,
         client: &str,
@@ -1117,7 +1153,7 @@ impl Store {
         let tx = db(self.connection.transaction())?;
         let ids = {
             let mut statement = db(tx.prepare(
-                "SELECT usage_text(key) FROM v12_rows WHERE time<?1 AND client NOT IN (usage_label('claude'),usage_label('antigravity')) ORDER BY time,key LIMIT 128",
+                "SELECT usage_text(key) FROM v12_rows WHERE time<?1 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) ORDER BY time,key LIMIT 128",
             ))?;
             let rows = db(statement.query_map([cutoff], |r| r.get::<_, String>(0)))?;
             db(rows.collect::<rusqlite::Result<Vec<_>>>())?
@@ -1565,7 +1601,7 @@ impl Store {
         Ok(changed)
     }
     pub fn begin_rebuild(&mut self, source: &str) -> Result<()> {
-        if !matches!(source, "codex" | "claude" | "grok") {
+        if !matches!(source, "codex" | "claude" | "grok" | "pi") {
             return Err(failure("只可重建会话来源"));
         }
         let tx = db(self.connection.transaction())?;
@@ -1628,7 +1664,8 @@ impl Store {
             }
             for (_, body) in &rows {
                 let r = storage_v12::decode_stage(body)?;
-                if source == "claude" || !archived || r.started_at >= cutoff {
+                // Claude's and pi's details stay until a bill is cleaned up.
+                if matches!(source, "claude" | "pi") || !archived || r.started_at >= cutoff {
                     if claude_failure(&r) {
                         failures.push(r);
                     } else {
@@ -1774,6 +1811,11 @@ pub(super) fn preserve_record(incoming: &Record, existing: Option<Record>) -> Re
                 return Ok(old);
             }
             r.started_at = r.started_at.min(old.started_at);
+            if r.source == "pi" && old.session_id.is_some() {
+                // A fork of a pi session copies the entries before it: what
+                // they tell of stays with the session that made the request.
+                r.session_id = old.session_id.clone();
+            }
             for (index, a) in r.attempts.iter_mut().enumerate() {
                 let previous = if r.source == "antigravity" {
                     old.attempts.iter().find(|b| b.id == a.id)

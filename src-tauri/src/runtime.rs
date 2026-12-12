@@ -56,8 +56,7 @@ pub(crate) enum Event<'a> {
     #[allow(dead_code)]
     PiAuth(&'a crate::pi_auth::PiAuthState),
     /// The quotas read for pi's logins changed (`changed = true`) or were
-    /// read again unchanged; sent once they are read (B3).
-    #[allow(dead_code)]
+    /// read again unchanged.
     PiQuota {
         changed: bool,
     },
@@ -885,6 +884,7 @@ impl Runtime {
             ("claude".into(), self.home(gateway::ClientId::Claude)),
             ("grok".into(), self.home(gateway::ClientId::Grok)),
             ("antigravity".into(), Ok(self.antigravity_home())),
+            ("pi".into(), self.home(gateway::ClientId::Pi)),
         ]
     }
     /// Hands every client back for good, as turning each gateway off does.

@@ -273,7 +273,8 @@ const stats: PiUsageStats = {
   quotaError: null,
   providers: [
     {
-      id: "anthropic",
+      id: "anthropic/pi-anthropic-work",
+      label: "anthropic · 工作账号",
       requests: 21,
       tokens: 512000,
       reasoningTokens: 22400,
@@ -340,14 +341,15 @@ function quota(): PiUsageQuota {
             name: null,
             periods: [
               {
-                label: "5 小时",
-                remaining: "62%",
+                label: "5H",
+                remaining: "62",
                 bounds: { kind: "range", start: now - 2 * hour, end: now + 3 * hour },
               },
               {
-                label: "7 天",
-                remaining: "81%",
-                bounds: { kind: "until", end: now + 96 * hour },
+                label: "7D",
+                remaining: "81",
+                bounds: { kind: "range", start: now - 30 * hour, end: now + 96 * hour },
+                restartedAt: now - 30 * hour,
               },
             ],
           },
@@ -368,8 +370,8 @@ function quota(): PiUsageQuota {
             name: null,
             periods: [
               {
-                label: "5 小时",
-                remaining: "38%",
+                label: "5H",
+                remaining: "38",
                 bounds: { kind: "until", end: now + hour },
               },
             ],

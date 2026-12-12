@@ -28,7 +28,7 @@ export default function UsageBill({
   close: () => void;
   saved: (result: BillExport) => void;
 }) {
-  const [clients, setClients] = useState("both");
+  const [clients, setClients] = useState("all");
   const [from, setFrom] = useState(localSecond(start ?? 0));
   const [to, setTo] = useState(localSecond(end ?? Date.now()));
   const [clean, setClean] = useState(false);
@@ -57,7 +57,7 @@ export default function UsageBill({
             const result = await command("export_usage_bill", {
               request: {
                 clients:
-                  clients === "both" ? ["claude", "antigravity"] : [clients],
+                  clients === "all" ? ["claude", "antigravity", "pi"] : [clients],
                 start: first!,
                 end: last!,
                 timezone: zone,
@@ -79,9 +79,10 @@ export default function UsageBill({
             disabled={busy}
             onChange={(e) => setClients(e.target.value)}
           >
-            <option value="both">Claude Code 与 Antigravity</option>
+            <option value="all">Claude Code、Antigravity 与 pi</option>
             <option value="claude">Claude Code</option>
             <option value="antigravity">Antigravity</option>
+            <option value="pi">pi</option>
           </select>
         </label>
         <div className="usage-bill-times">

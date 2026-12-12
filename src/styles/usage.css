@@ -2172,6 +2172,24 @@
   min-width: 0;
   max-width: 100%;
 }
+/* pi's logins, one block of periods to each, under their provider. */
+.usage-pi-quota-group + .usage-pi-quota-group {
+  margin-top: 14px;
+}
+.usage-pi-quota-group h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.usage-pi-quota-account + .usage-pi-quota-account {
+  margin-top: 10px;
+}
+.usage-pi-quota-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 6px;
+}
 .usage-claude-head-meta select {
   height: 32px;
   min-width: 0;
