@@ -554,7 +554,12 @@ async fn a_tool_is_charged_for_what_its_response_holds() {
         (SEARCH, 200, br#"{"code":0}"#, Some(0)),
         (SEARCH, 204, b"", Some(0)),
         // A search is charged for its results, whatever else it says.
-        (SEARCH, 200, br#"{"results":[],"content":"fixture"}"#, Some(0)),
+        (
+            SEARCH,
+            200,
+            br#"{"results":[],"content":"fixture"}"#,
+            Some(0),
+        ),
         (SEARCH, 200, br#"{"content":"fixture"}"#, Some(0)),
         (
             SEARCH,
@@ -569,7 +574,12 @@ async fn a_tool_is_charged_for_what_its_response_holds() {
         (FETCH, 200, br#"{"title":"fixture"}"#, Some(0)),
         (FETCH, 204, b"", Some(0)),
         // A page is charged for its text, whatever else it says.
-        (FETCH, 200, br#"{"results":[],"content":"fixture"}"#, Some(1)),
+        (
+            FETCH,
+            200,
+            br#"{"results":[],"content":"fixture"}"#,
+            Some(1),
+        ),
         (
             FETCH,
             200,
