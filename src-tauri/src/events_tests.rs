@@ -808,6 +808,56 @@ fn a_pi_error_is_told_tried_again_only_once_the_try_is_seen() {
     assert_eq!(action(500), Action::RetryingSame);
 }
 
+/// Waits until what `service` was given to write is written: a row given
+/// to it after is written after.
+async fn written(service: &Service) {
+    let mut changes = service.subscribe();
+    service.emit(record("fixture-barrier", Reason::Network));
+    changes.recv().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_try_read_once_vela_starts_again_tells_the_failure_kept_before() {
+    let temp = tempfile::tempdir().unwrap();
+    let (home, session) = pi_home(temp.path());
+    let data = temp.path().join("data");
+    append(
+        &session,
+        &pi_answer(
+            "e1",
+            "u0",
+            "relay",
+            "error",
+            Some("503 fixture unavailable"),
+        ),
+    );
+    let service = Service::new(&data);
+    service.sync_pi_logs(&home);
+    assert_eq!(pi_rows(&service)[0].action, Action::Returned);
+    written(&service).await;
+    drop(service);
+    // pi tries it again while Vela is not running.
+    append(
+        &session,
+        &[
+            pi_omit("c1", "e1"),
+            pi_answer("a2", "c1", "relay", "stop", None),
+        ]
+        .concat(),
+    );
+    let restored = Service::new(&data);
+    assert_eq!(pi_rows(&restored)[0].action, Action::Returned);
+    // The first scan reads the failure again with its try.
+    restored.sync_pi_logs(&home);
+    let rows = pi_rows(&restored);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].action, Action::RetryingSame);
+    written(&restored).await;
+    drop(restored);
+    let again = Service::new(&data);
+    assert_eq!(pi_rows(&again)[0].action, Action::RetryingSame);
+}
+
 #[tokio::test]
 async fn cleared_pi_errors_are_not_read_again() {
     let temp = tempfile::tempdir().unwrap();

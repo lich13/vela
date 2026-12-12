@@ -2318,10 +2318,14 @@ impl Service {
                         return;
                     };
                     if let Some(id) = tracked.read(&v) {
-                        match discovered.iter_mut().find(|r| r.id == id) {
-                            Some(record) => record.retried_by_pi(),
-                            None => retried.push(id),
+                        // The failure may be read in this scan and kept
+                        // already, as the first scan after Vela starts reads
+                        // a file again from its start: the row read is not
+                        // added then, and the kept one is told.
+                        if let Some(record) = discovered.iter_mut().find(|r| r.id == id) {
+                            record.retried_by_pi();
                         }
+                        retried.push(id);
                     }
                     if let Some(record) = error
                         .then(|| Record::pi_session_error(&v, &routes))
