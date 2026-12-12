@@ -360,4 +360,42 @@ it("names what pi's sessions sent to a provider directly by pi's provider", asyn
     expect(detailValue(dialog, "pi 供应商")).toHaveTextContent("relay"),
   );
   expect(detailValue(dialog, "传输")).toHaveTextContent("会话文件 · 直连");
+  // A request that succeeded tells no status of its own.
+  expect(within(dialog).queryByText("状态码", { selector: "dt" })).toBeNull();
+});
+
+it("tells how hard pi had the model think and what the provider answered a failure", async () => {
+  const row = usageRecord({
+    id: "fixture-pi-failed",
+    client: "pi",
+    source: "pi",
+    sessionId: "fixture-pi-session",
+    completed: false,
+    attempts: [
+      usageAttempt({
+        provider: null,
+        apiProvider: "google-ai-ultra",
+        transport: "session_direct",
+        status: 429,
+        errorCode: "resource_exhausted",
+        reasoningEffort: "high",
+        outcome: "retried",
+      }),
+    ],
+  });
+  serveUsage(
+    () => [row],
+    () => usageDashboard(1),
+  );
+  const user = userEvent.setup();
+  render(<Usage />);
+  await user.click(await screen.findByRole("row", { name: /请求详情$/ }));
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() =>
+    expect(detailValue(dialog, "思考强度")).toHaveTextContent("high"),
+  );
+  expect(detailValue(dialog, "状态码")).toHaveTextContent("429");
+  expect(detailValue(dialog, "错误码")).toHaveTextContent("resource_exhausted");
+  expect(within(dialog).getByText("失败，pi 已重试")).toBeInTheDocument();
+  expect(within(dialog).getByText("HTTP 429")).toBeInTheDocument();
 });
