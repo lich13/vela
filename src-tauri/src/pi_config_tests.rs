@@ -433,9 +433,16 @@ fn the_poll_sees_each_of_pis_files_change() {
 
 #[tokio::test]
 async fn the_runtime_reads_and_saves_pis_files_in_its_home_and_polls_them() {
-    struct NullSink;
-    impl crate::runtime::Sink for NullSink {
-        fn emit(&self, _: crate::runtime::Event<'_>) {}
+    /// Keeps the configuration notices it is told.
+    #[derive(Default)]
+    struct Notices(parking_lot::Mutex<Vec<Value>>);
+    impl crate::runtime::Sink for Notices {
+        fn emit(&self, event: crate::runtime::Event<'_>) {
+            if let crate::runtime::Event::Config(state) = event {
+                assert_eq!(event.name(), "config-state");
+                self.0.lock().push(state.clone());
+            }
+        }
         fn attentive(&self) -> bool {
             false
         }
@@ -462,7 +469,8 @@ async fn the_runtime_reads_and_saves_pis_files_in_its_home_and_polls_them() {
         .to_string(),
     )
     .unwrap();
-    let rt = Runtime::at(Arc::new(NullSink), root.to_path_buf(), root.join(".codex")).unwrap();
+    let notices = Arc::new(Notices::default());
+    let rt = Runtime::at(notices.clone(), root.to_path_buf(), root.join(".codex")).unwrap();
     let mut cache = Default::default();
     let before = rt.editor_config_stamp(ClientId::Pi, &mut cache).unwrap();
     let saved = save_pi_file(
@@ -480,6 +488,12 @@ async fn the_runtime_reads_and_saves_pis_files_in_its_home_and_polls_them() {
     );
     let after = rt.editor_config_stamp(ClientId::Pi, &mut cache).unwrap();
     assert_ne!(before.1, after.1);
+    // What the poll tells of a change it saw.
+    rt.publish_config(ClientId::Pi, &after.1, after.2);
+    assert_eq!(
+        *notices.0.lock(),
+        [json!({"clientId": "pi", "revision": after.1, "guarded": false})]
+    );
     assert_eq!(read_pi_file(&rt, PiFileKey::Models).unwrap(), saved);
 
     let saved = save_pi_file(
