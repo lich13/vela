@@ -9,6 +9,12 @@ type Choice = { provider: string; model: string };
 /** pi's own models by their ids, a link's as pi names them: `vela-codex/<id>`. */
 const label = ({ provider, model }: Choice) =>
   provider === "vela" ? model : `${provider}/${model}`;
+/**
+ * A choice as its option's value: its node and model both, since a model id
+ * may hold a `/` and pi's own `vela-codex/m` reads as the link's `m`.
+ */
+const optionOf = ({ provider, model }: Choice) =>
+  JSON.stringify([provider, model]);
 
 /**
  * pi's part of the gateway page's first row: what stands of its own files,
@@ -45,17 +51,25 @@ export default function PiGatewayControls({
     ? { provider: pi.defaultProvider ?? "vela", model: pi.defaultModel }
     : null;
   // A default no longer in its node stays listed until it is changed.
-  if (current && !choices.some((c) => label(c) === label(current)))
+  if (current && !choices.some((c) => optionOf(c) === optionOf(current)))
     choices.unshift(current);
-  const values = choices.map(label);
+  const values = choices.map(optionOf);
+  const labels = choices.map(label);
+  // Two that read alike are named by their nodes in full.
+  const names = choices.map((c, i) =>
+    labels.indexOf(labels[i]) !== labels.lastIndexOf(labels[i])
+      ? `${c.provider}/${c.model}`
+      : labels[i],
+  );
   const value = current
-    ? label(current)
+    ? optionOf(current)
     : values.includes(choice)
       ? choice
       : (values[0] ?? "");
   const setDefault = (next: string | null) =>
     run(async () => {
-      const picked = choices.find((c) => label(c) === next) ?? null;
+      const at = next === null ? -1 : values.indexOf(next);
+      const picked = at < 0 ? null : choices[at];
       await edit({
         op: "setPiDefault",
         model: picked?.model ?? null,
@@ -64,7 +78,7 @@ export default function PiGatewayControls({
           ? { provider: picked.provider }
           : {}),
       });
-      notify(piDefaultNotice(picked && next));
+      notify(piDefaultNotice(picked && names[at]));
     });
   const modified = piModifiedNodes(pi);
   const rewrite = async () => {
@@ -112,9 +126,9 @@ export default function PiGatewayControls({
               if (current != null) setDefault(e.target.value);
             }}
           >
-            {values.map((id) => (
-              <option key={id} value={id}>
-                {id}
+            {values.map((option, i) => (
+              <option key={option} value={option}>
+                {names[i]}
               </option>
             ))}
           </select>
