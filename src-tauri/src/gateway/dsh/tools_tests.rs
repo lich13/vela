@@ -922,3 +922,37 @@ async fn the_attached_profile_follows_which_tools_a_provider_takes() {
     assert_eq!(own().as_deref(), Some("FIXTURE_OWN_KEY"));
     assert_eq!(setting(&fixture, web::WEB, "fetchProvider"), None);
 }
+
+#[tokio::test]
+async fn a_route_taken_out_by_hand_takes_the_tools_with_it_when_stopped() {
+    let upstreams = Upstreams::new(1, |_, path| served(path)).await;
+    let fixture = Fixture::new(&upstreams.bases(), false).await;
+    fixture.takes(0, Some(true), Some(true));
+    assert_eq!(sent(&fixture), (true, true));
+    // The user takes the gateway's route out of the profile, and nothing else.
+    let path = fixture.home.path().join("profiles/default").join(PATCH);
+    let (file, rows) = patch_file(&fs::read_to_string(&path).unwrap()).unwrap();
+    find_row(&rows, PI)
+        .unwrap()
+        .unwrap()
+        .1
+        .get_mapping("config")
+        .unwrap()
+        .get_mapping("providers")
+        .unwrap()
+        .remove(ROUTE);
+    fs::write(&path, file.to_string()).unwrap();
+    // Stopped, the profile sends neither tool to the gateway that let go of
+    // them, and the route stays out.
+    fixture.gateway.stop().await.unwrap();
+    assert!(fixture.gateway.view().dsh_web_tools.is_none());
+    assert_eq!(sent(&fixture), (false, false));
+    let stopped = fs::read_to_string(&path).unwrap();
+    assert!(!stopped.contains("/v1/tools"), "{stopped}");
+    assert!(owned_route(&sequence(&stopped).unwrap()).unwrap().is_none());
+    assert_eq!(setting(&fixture, web::WEB, "fetchProvider"), None);
+    let state = fixture.gateway.0.inner.lock();
+    let snapshot = state.store.dsh.as_ref().unwrap();
+    assert!(!snapshot.active);
+    assert!(snapshot.entries().values().all(|p| p.web.untouched()));
+}
