@@ -67,7 +67,15 @@ enum Client {
     Claude,
     Antigravity,
     Grok,
+    Pi,
 }
+const CLIENTS: [Client; 5] = [
+    Client::Codex,
+    Client::Claude,
+    Client::Antigravity,
+    Client::Grok,
+    Client::Pi,
+];
 
 /// What is being done about a client's accounts.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -747,11 +755,11 @@ enum ActiveTarget {
 
 #[derive(Clone, Debug, Default)]
 struct InstanceCache {
-    accounts: [Vec<Account>; 4],
+    accounts: [Vec<Account>; CLIENTS.len()],
     /// What the last asking of local Antigravity accounts came to.
     antigravity: Option<Result<QuotaRound, String>>,
     /// Per-client error from the last remote tray quota request on this instance.
-    remote_errors: [Option<String>; 4],
+    remote_errors: [Option<String>; CLIENTS.len()],
     /// Whether at least one listing/query has completed for this instance.
     loaded: bool,
 }
@@ -762,6 +770,7 @@ fn client_label(client: Client) -> &'static str {
         Client::Claude => "Claude Code",
         Client::Antigravity => "Antigravity",
         Client::Grok => "Grok Build",
+        Client::Pi => "pi",
     }
 }
 
@@ -776,7 +785,7 @@ struct TrayState {
     generation: u64,
     fingerprints: HashMap<String, TargetFingerprint>,
     caches: HashMap<String, InstanceCache>,
-    reading: [Reading; 4],
+    reading: [Reading; CLIENTS.len()],
 }
 
 impl Default for TrayState {
@@ -786,7 +795,7 @@ impl Default for TrayState {
             generation: 0,
             fingerprints: HashMap::new(),
             caches: HashMap::new(),
-            reading: [Reading::Idle; 4],
+            reading: [Reading::Idle; CLIENTS.len()],
         }
     }
 }
@@ -815,7 +824,7 @@ impl TrayState {
         }
         self.target = next;
         self.generation = self.generation.wrapping_add(1);
-        self.reading = [Reading::Idle; 4];
+        self.reading = [Reading::Idle; CLIENTS.len()];
         true
     }
 
@@ -899,7 +908,7 @@ impl TrayState {
         self.target = next;
         if target_switched {
             self.generation = self.generation.wrapping_add(1);
-            self.reading = [Reading::Idle; 4];
+            self.reading = [Reading::Idle; CLIENTS.len()];
         }
         if just_connected_remote {
             if let ActiveTarget::Remote { id, .. } = &self.target {
@@ -1066,19 +1075,14 @@ impl TrayState {
                     .unwrap_or_default();
                 let client_errors: Vec<(Client, &str)> = cache
                     .map(|cache| {
-                        [
-                            Client::Codex,
-                            Client::Claude,
-                            Client::Antigravity,
-                            Client::Grok,
-                        ]
-                        .into_iter()
-                        .filter_map(|client| {
-                            cache.remote_errors[client as usize]
-                                .as_deref()
-                                .map(|err| (client, err))
-                        })
-                        .collect()
+                        CLIENTS
+                            .into_iter()
+                            .filter_map(|client| {
+                                cache.remote_errors[client as usize]
+                                    .as_deref()
+                                    .map(|err| (client, err))
+                            })
+                            .collect()
                     })
                     .unwrap_or_default();
                 if accounts.is_empty() {
@@ -1314,6 +1318,28 @@ fn apply_remote_grok(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount>)
     accounts.push(account);
 }
 
+/// pi's logins as an instance told them: the one each provider is signed in
+/// to now, already named `<provider> · <account>`. Each is the one of its
+/// provider, so none is marked.
+fn apply_pi(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>) {
+    *accounts = told
+        .into_iter()
+        .filter(|item| item.current)
+        .map(|item| Account {
+            id: item.id,
+            title: title(
+                ClientId::Pi,
+                item.name.as_deref(),
+                item.plan.as_deref(),
+                false,
+            ),
+            refreshed_at: item.refreshed_at,
+            tracks: convert_remote_tracks(item.tracks),
+            note: item.note,
+        })
+        .collect();
+}
+
 enum ShownItem {
     Separator(PredefinedMenuItem<Wry>),
     Row { row: Row, item: MenuItem<Wry> },
@@ -1476,12 +1502,7 @@ impl Tray {
     /// quota. A client that is still being asked is left to that asking, and
     /// one that is only being listed is asked once it has been.
     fn read(self: &Arc<Self>, ask: bool) {
-        for client in [
-            Client::Codex,
-            Client::Claude,
-            Client::Antigravity,
-            Client::Grok,
-        ] {
+        for client in CLIENTS {
             let Some((instance, generation, is_local)) =
                 self.state.lock().begin_reading(client, ask)
             else {
@@ -1497,7 +1518,8 @@ impl Tray {
                             Client::Antigravity => tray.antigravity_local(generation, ask).await,
                             Client::Claude if ask => tray.claude_local(generation).await,
                             Client::Grok if ask => tray.grok_local(generation).await,
-                            Client::Claude | Client::Grok => {}
+                            Client::Pi if ask => tray.pi_local(generation).await,
+                            Client::Claude | Client::Grok | Client::Pi => {}
                         }
                     } else {
                         match client {
@@ -1509,7 +1531,8 @@ impl Tray {
                                 tray.claude_remote(&instance, generation).await
                             }
                             Client::Grok if ask => tray.grok_remote(&instance, generation).await,
-                            Client::Claude | Client::Grok => {}
+                            Client::Pi if ask => tray.pi_remote(&instance, generation).await,
+                            Client::Claude | Client::Grok | Client::Pi => {}
                         }
                     }
                     if !tray.state.lock().end_reading(&instance, generation, client) {
@@ -1971,6 +1994,45 @@ impl Tray {
                 });
             }
             Err(error) => self.record_remote_error(instance, generation, Client::Grok, error),
+        }
+    }
+
+    async fn pi_local(self: &Arc<Self>, generation: u64) {
+        let Ok(told) =
+            crate::tray_quota_rpc::get_tray_quota(&self.runtime, TrayQuotaClient::Pi, true, None)
+                .await
+        else {
+            return;
+        };
+        self.set(instances::LOCAL, generation, Client::Pi, |accounts| {
+            apply_pi(accounts, told.accounts);
+        });
+    }
+
+    /// A server from before pi is not asked, and its failing to answer for
+    /// pi is no failure: it has none of pi's logins to tell.
+    async fn pi_remote(self: &Arc<Self>, instance: &str, generation: u64) {
+        let before_pi = || {
+            self.instances
+                .is_command_unsupported_live(instance, instances::PI_COMMAND)
+        };
+        let told = if before_pi() {
+            Ok(Vec::new())
+        } else {
+            match self
+                .call_remote_quota(instance, None, TrayQuotaClient::Pi, true, None)
+                .await
+            {
+                Ok((_, told)) => Ok(told.accounts),
+                Err(_) if before_pi() => Ok(Vec::new()),
+                Err(error) => Err(error),
+            }
+        };
+        match told {
+            Ok(told) => self.set(instance, generation, Client::Pi, |accounts| {
+                apply_pi(accounts, told);
+            }),
+            Err(error) => self.record_remote_error(instance, generation, Client::Pi, error),
         }
     }
 }
