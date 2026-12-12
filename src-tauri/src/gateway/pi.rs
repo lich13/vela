@@ -120,25 +120,50 @@ impl Gateway {
                     "绑定端口期间设置已变化，请重试",
                 ));
             }
-            let mut next = s.store.clone();
-            next.local_token = token;
-            next.resume = Some(model::Resume {
-                home: home.to_owned(),
-                desired: true,
-                pair_hash: String::new(),
-            });
             self.0.registry.listener.activate_with(
                 ClientId::Pi,
                 listener.socket,
                 self.0.registry.clone(),
                 || {
-                    // pi's files first: a node or login pi has of someone
-                    // else's keeps the gateway off.
-                    let node = models::Node::new(port, &next.local_token, models);
-                    self.take_over_pi(&mut s, home, node)?;
-                    next.pi = s.store.pi.clone();
-                    s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
+                    // pi's files first: a change of them cut off before is
+                    // finished, and a node or login pi has of someone else's
+                    // keeps the gateway off.
+                    self.settle_pi(&mut s)?;
+                    // The wish to run and the token the node carries go into
+                    // the store with the change of pi's files, so that one
+                    // cut off is finished as Vela opens again and the gateway
+                    // the files name comes back with it.
+                    let (revision, kept) = (s.revision.clone(), s.store.clone());
+                    let mut next = kept.clone();
+                    next.local_token = token;
+                    next.resume = Some(model::Resume {
+                        home: home.to_owned(),
+                        desired: true,
+                        pair_hash: String::new(),
+                    });
                     self.replace_store(&mut s, next);
+                    let path = self.0.data.join("gateway.json");
+                    let node = models::Node::new(port, &s.store.local_token, models);
+                    let taken = self.take_over_pi(&mut s, home, node).and_then(|()| {
+                        let store = s.store.clone();
+                        s.revision = store.persist(&path, &s.revision)?;
+                        Ok(())
+                    });
+                    if let Err(error) = taken {
+                        // With no change left to finish, the gateway stays
+                        // off, and so it comes back.
+                        if s.store.pi.pending.is_none() {
+                            let mut back = kept;
+                            back.pi = s.store.pi.clone();
+                            if s.revision != revision {
+                                if let Ok(saved) = back.persist(&path, &s.revision) {
+                                    s.revision = saved;
+                                }
+                            }
+                            self.replace_store(&mut s, back);
+                        }
+                        return Err(error);
+                    }
                     {
                         let editable = s.editable_mut();
                         editable.home = Some(home.to_owned());
