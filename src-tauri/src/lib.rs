@@ -26,6 +26,7 @@ mod instances;
 mod keychain;
 #[cfg(feature = "desktop")]
 mod links;
+mod locks;
 mod login;
 mod migrations;
 mod models_dev;

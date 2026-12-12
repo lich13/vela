@@ -4,6 +4,9 @@
 //! every so often while it works, and a directory nobody has marked for
 //! longer than the lock allows is taken for a holder that is gone: it is
 //! removed and made again. Nothing is written into the directory.
+//!
+//! Only the names of the locks, at the end, are Claude Code's own: `DirLock`
+//! and `beside` serve whatever else is locked the same way.
 use crate::storage::{self, Result};
 use std::{
     fs,
@@ -146,7 +149,7 @@ pub(crate) fn config_lock(global: &Path) -> Result<Option<PathBuf>> {
 /// followed, with `.lock` after it. `None` where following the links would
 /// lead a server that manages `path` for its user out of what is that
 /// user's.
-fn beside(path: &Path) -> Result<Option<PathBuf>> {
+pub(crate) fn beside(path: &Path) -> Result<Option<PathBuf>> {
     let mut name = real(path).into_os_string();
     name.push(".lock");
     let lock = PathBuf::from(name);

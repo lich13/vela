@@ -3,10 +3,10 @@
 //! recorded in its global file. The login is replaced only through a
 //! `LoginStore`, and of the global file only what names the account is
 //! rewritten.
-use super::locks::{self, DirLock, Terms};
 use crate::{
     errors::code,
     gateway::claude_config,
+    locks::{self, DirLock, Terms},
     storage::{self, AppError, Result},
 };
 use serde_json::Value;

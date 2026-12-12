@@ -6,6 +6,7 @@
 //! export.
 use crate::{
     errors::code,
+    locks::{self, DirLock, Terms},
     runtime::Event,
     storage::{self, now_ms, now_secs, AppError, Result},
     Runtime,
@@ -21,9 +22,7 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) mod live;
-mod locks;
 use live::{Identity, LoginStore, Paths};
-use locks::{DirLock, Terms};
 
 #[cfg(feature = "desktop")]
 type R<'a> = tauri::State<'a, Arc<Runtime>>;
