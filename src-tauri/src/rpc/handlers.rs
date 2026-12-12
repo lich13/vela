@@ -385,6 +385,7 @@ pub(crate) fn search_models_dev(
         .models_dev
         .search(&query, limit.unwrap_or(50)))
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn edit_model_list(
     r: &Runtime,
     client_id: ClientId,
@@ -393,12 +394,19 @@ pub(crate) fn edit_model_list(
     source: Option<String>,
     context: Option<u64>,
     efforts: Option<Vec<String>>,
+    output: Option<u64>,
+    images: Option<bool>,
 ) -> Result<gateway::model_list::View> {
     r.gateway(client_id).edit_model_list(
         op,
         &id,
         source.as_deref(),
-        gateway::model_list::Custom { context, efforts },
+        gateway::model_list::Custom {
+            context,
+            efforts,
+            output,
+            images,
+        },
     )
 }
 pub(crate) async fn dsh_official_models(

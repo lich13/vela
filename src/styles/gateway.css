@@ -76,6 +76,29 @@
   min-width: 0;
 }
 
+.gateway-client-actions .form-error {
+  margin: 0;
+}
+
+.pi-default {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.pi-default label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pi-default select {
+  height: 36px;
+  max-width: 220px;
+}
+
 .gateway-waiting {
   font-size: 12px;
   color: var(--warning);
@@ -701,6 +724,7 @@
 }
 
 .model-input-row input,
+.model-input-row select,
 .model-search input {
   min-width: 0;
   width: 100%;

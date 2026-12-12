@@ -111,8 +111,6 @@ impl ClientId {
 /// The address pi is given for a model of `protocol`, as its SDK for that
 /// protocol joins the rest of the path to it: OpenAI's two under `/v1`,
 /// Anthropic's at the root, Gemini's under `/v1beta`.
-// The node that carries these is written once pi's takeover is.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn pi_address(port: u16, protocol: super::provider_protocol::Protocol) -> String {
     use super::provider_protocol::Protocol;
     format!(

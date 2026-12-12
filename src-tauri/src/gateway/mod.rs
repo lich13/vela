@@ -514,6 +514,12 @@ struct ViewConfigCache {
     grok: crate::auth_cache::Cache<(Option<Vec<u8>>, CachedConfigPair)>,
     grok_status: Option<GrokStatusCache>,
     dsh_status: Option<DshStatusCache>,
+    /// pi's node and whether `models.json` holds a block comment.
+    pi_models: crate::auth_cache::Cache<Result<(Option<serde_json::Value>, bool)>>,
+    pi_auth: crate::auth_cache::Cache<bool>,
+    /// pi's `defaultProvider` and `defaultModel`.
+    pi_settings:
+        crate::auth_cache::Cache<Option<(Option<serde_json::Value>, Option<serde_json::Value>)>>,
 }
 struct LazySpool {
     data: PathBuf,
@@ -1369,12 +1375,14 @@ impl Gateway {
                 .collect(),
         };
         // Selection readers need only connection identity and provider matching data.
-        let config = Store::view_skeleton(
+        let mut config = Store::view_skeleton(
             s.store.connection.clone(),
             s.store.providers.clone(),
             s.store.local_token.clone(),
             s.store.settings.clone(),
         );
+        // pi's part of the view is read against what its gateway wrote.
+        config.pi = s.store.pi.clone();
         Ok((view, s.home.clone(), config))
     }
     fn collect_path_stamps(
@@ -1606,6 +1614,10 @@ impl Gateway {
             // A file of `agy`'s is read: here no lock of the gateway's is held.
             self.agy_saved_model(shell, home);
         }
+        let mut pi_warning = None;
+        if let (Some(info), Some(home)) = (view.pi.as_mut(), home) {
+            (*info, pi_warning) = self.read_pi_view(home, &store.pi, view.running);
+        }
         let mut current = match (self.0.client, home) {
             (ClientId::Agy, _) => agy::current(view.running),
             (ClientId::Pi, _) => pi::current(view.running),
@@ -1630,6 +1642,9 @@ impl Gateway {
         };
         if self.0.client == ClientId::Claude {
             current.warning = claude_warning;
+        }
+        if self.0.client == ClientId::Pi {
+            current.warning = pi_warning;
         }
         view.config_provider = match &current.state {
             current::Kind::Provider { id, .. } => Some(id.clone()),
@@ -1899,6 +1914,16 @@ impl Gateway {
         home: &Path,
         config_revision: Option<&str>,
     ) -> Result<View> {
+        // pi's default model and node go into pi's own files.
+        if self.0.client == ClientId::Pi {
+            match &edit {
+                Edit::SetPiDefault { model } => {
+                    return self.set_pi_default(model.as_deref(), expected)
+                }
+                Edit::RewritePiNode => return self.rewrite_pi_node(expected),
+                _ => {}
+            }
+        }
         // Edit::Settings updates the shared listener file first; it remains
         // authoritative even if the later client state save fails.
         let port_change = match &edit {
@@ -1977,10 +2002,6 @@ impl Gateway {
         );
         if self.0.client != ClientId::Pi && pi_edit {
             return Err(AppError::new(code::CLIENT, "此操作仅适用于 pi"));
-        }
-        // pi's own files are written once its takeover is.
-        if matches!(&edit, Edit::SetPiDefault { .. } | Edit::RewritePiNode) {
-            return Err(crate::rpc::unsupported());
         }
         if self.0.client != ClientId::Claude && matches!(&edit, Edit::ModelMapProvider { .. }) {
             return Err(AppError::new(code::CLIENT, "此操作仅适用于 Claude Code"));
@@ -2287,7 +2308,7 @@ impl Gateway {
         // A key is nothing of how a provider is reached or of what it serves:
         // the connections kept to the providers and the list of models in the
         // client's own file stay as they are.
-        let catalog = !key_edit && (catalog_edit || s.store.model_catalog);
+        let catalog = !key_edit && (catalog_edit || self.publishes_models(&s));
         let connect_seconds = s.store.settings.connect_seconds;
         let has_providers = !keys.is_empty();
         drop(s);
@@ -2959,7 +2980,7 @@ impl Gateway {
         }
         if force {
             self.0.catalog.commit(&result)?;
-            if s.store.model_catalog {
+            if self.publishes_models(&s) {
                 self.schedule_catalog_sync();
             }
         }
@@ -2981,15 +3002,23 @@ impl Gateway {
         Ok(result)
     }
     pub(crate) fn schedule_catalog_sync_if_enabled(&self) {
-        if self.0.inner.lock().store.model_catalog {
+        let publishes = self.publishes_models(&self.0.inner.lock());
+        if publishes {
             self.schedule_catalog_sync();
         }
+    }
+    /// Whether the client's own picker lists the gateway's models: where the
+    /// user turned that on, and for pi whenever its gateway runs.
+    fn publishes_models(&self, s: &Inner) -> bool {
+        s.store.model_catalog || (self.0.client == ClientId::Pi && s.running)
     }
     /// Publishes the queue's models to the client's own picker, or withdraws
     /// them. Never part of a start, stop or edit: a failure is only reported.
     fn schedule_catalog_sync(&self) {
-        if !matches!(self.0.client, ClientId::Codex | ClientId::Grok)
-            || self.0.catalog_pending.swap(true, Ordering::AcqRel)
+        if !matches!(
+            self.0.client,
+            ClientId::Codex | ClientId::Grok | ClientId::Pi
+        ) || self.0.catalog_pending.swap(true, Ordering::AcqRel)
         {
             return;
         }
@@ -3145,7 +3174,7 @@ impl Gateway {
                     let prices = usage.as_ref().and_then(|u| u.prices().ok());
                     let (choices, _) = self.0.model_list.snapshot();
                     Some(
-                        self.union_models(Some(protocol))?
+                        self.union_models(Some(protocol), Store::queue)?
                             .into_iter()
                             .map(|model| {
                                 let meta = prices.as_ref().and_then(|p| {
@@ -3170,6 +3199,7 @@ impl Gateway {
                 }
                 grok_config::sync_catalog(&path, models.as_deref())
             }
+            ClientId::Pi => self.sync_pi(),
             _ => Ok(false),
         }
     }
@@ -3185,7 +3215,7 @@ impl Gateway {
         }
 
         Ok(self
-            .union_models(protocol)?
+            .union_models(protocol, Store::queue)?
             .into_iter()
             .map(|m| m.id)
             .collect())

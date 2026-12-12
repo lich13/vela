@@ -301,8 +301,19 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           efforts = Array.isArray(args.efforts)
             ? args.efforts.map(String)
             : null;
+        // pi's list alone keeps an output limit and image input.
+        const pi = s.clientId === "pi",
+          output = pi && typeof args.output === "number" ? args.output : null,
+          images = pi && typeof args.images === "boolean" ? args.images : null;
         model.custom =
-          context == null && !efforts ? null : { context, efforts };
+          context == null && !efforts && output == null && images == null
+            ? null
+            : {
+                context,
+                efforts,
+                ...(output == null ? {} : { output }),
+                ...(images == null ? {} : { images }),
+              };
         if (model.custom)
           model.metadata = {
             ...(model.metadata ?? {
@@ -316,6 +327,10 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
               reasoningEfforts: null,
             }),
             ...(context == null ? {} : { context }),
+            ...(output == null ? {} : { output }),
+            ...(images == null
+              ? {}
+              : { input: images ? ["text", "image"] : ["text"] }),
             ...(efforts
               ? {
                   reasoningEfforts: Object.fromEntries(

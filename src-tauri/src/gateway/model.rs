@@ -610,6 +610,9 @@ pub struct Store {
     pub model_catalog_official: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dsh: Option<super::dsh::Snapshot>,
+    /// What pi's gateway wrote into pi's own files.
+    #[serde(default, skip_serializing_if = "super::pi::Snapshot::is_empty")]
+    pub pi: super::pi::Snapshot,
     pub settings: Settings,
     pub mode: String,
     pub selected: Option<String>,
@@ -671,6 +674,7 @@ impl Store {
             model_catalog: false,
             model_catalog_official: false,
             dsh: None,
+            pi: Default::default(),
             settings,
             mode: "manual".into(),
             selected: None,
@@ -1098,6 +1102,17 @@ impl Store {
         } else {
             self.selected.as_deref() == Some(provider.id.as_str())
         }
+    }
+    /// The queue, in its order.
+    pub(super) fn queue(&self) -> Vec<&Provider> {
+        self.providers.iter().filter(|p| p.queued).collect()
+    }
+    /// The providers requests may go to as the mode stands, in queue order.
+    pub(super) fn in_use(&self) -> Vec<&Provider> {
+        self.providers
+            .iter()
+            .filter(|p| self.routes_to(p))
+            .collect()
     }
     /// The provider `id` as it is copied, and where it stands in the list.
     pub(super) fn provider_copy(&self, id: &str) -> Result<(usize, ProviderCopy)> {
@@ -1528,6 +1543,7 @@ impl Store {
                     provider.take_new_threads = value;
                 }
             }
+            // Written into pi's own files by the gateway, never into the store alone.
             Edit::SetPiDefault { .. } | Edit::RewritePiNode => {
                 return Err(crate::rpc::unsupported());
             }

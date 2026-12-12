@@ -475,7 +475,13 @@ export type GatewayModels = {
     source: string | null;
     pinned: string | null;
     metadata: ModelMetadata | null;
-    custom: { context: number | null; efforts: string[] | null } | null;
+    custom: {
+      context: number | null;
+      efforts: string[] | null;
+      /** pi only: the output limit and whether images go in. */
+      output?: number | null;
+      images?: boolean | null;
+    } | null;
     price: {
       source: string;
       inputPerM: string | null;
@@ -984,6 +990,9 @@ export type SharedCommands = {
       source?: string | null;
       context?: number | null;
       efforts?: string[] | null;
+      /** pi only. */
+      output?: number | null;
+      images?: boolean | null;
     },
     GatewayModels
   >;

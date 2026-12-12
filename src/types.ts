@@ -283,6 +283,8 @@ export type PiGatewayInfo = {
   defaultModel: string | null;
   /** The default Vela wrote has since been changed outside. */
   defaultModified: boolean;
+  /** models.json holds a block comment, which pi cannot read. */
+  blockComments: boolean;
   /** The pi found on this machine, or null. */
   version: string | null;
 };
@@ -438,6 +440,8 @@ export type ModelMetadata = {
   context: number | null;
   output: number | null;
   reasoningEfforts: Record<string, string | null> | null;
+  /** What the model takes in (`text`, `image`, …), where models.dev says. */
+  input?: string[] | null;
 };
 /** Reasoning efforts weakest first; matches Rust `CODEX_EFFORTS`. */
 export const EFFORT_ORDER = [
