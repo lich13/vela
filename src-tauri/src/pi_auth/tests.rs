@@ -1137,6 +1137,180 @@ fn a_failed_ask_falls_back_to_the_sign_in_and_the_next_login_of_it_is_asked_abou
     assert_eq!(answers.asked_google(), 2);
 }
 
+/// Alice signs in, is named `主账号`, signs in again while Google does not
+/// answer, and pi renews that sign-in once Google does: answers her account
+/// as it is after, and the account the sign-in was kept as meanwhile.
+fn sign_in_again_unanswered(f: &Fixture, answers: &Answers, now: i64) -> (String, PiAccountItem) {
+    f.write(google("ya29.a1", "1//a", now + HOUR));
+    let first = f.state_by(answers);
+    let alice = current(&first, GOOGLE).unwrap().id.clone();
+    rename_account_at(
+        &f.paths,
+        &f.file,
+        answers,
+        (&alice, "主账号"),
+        &first.revision,
+    )
+    .unwrap();
+    // Google does not answer for the new sign-in: an account of its own.
+    f.write(google("ya29.a2", "1//a-again", now + 2 * HOUR));
+    let apart = f.state_by(answers);
+    assert!(apart.added);
+    let interim = current(&apart, GOOGLE).unwrap().clone();
+    assert_ne!(interim.id, alice);
+    assert!(interim.name.starts_with("Google AI Ultra plan "));
+    // pi renews it, and Google tells it is alice's.
+    f.write(google("ya29.a3", "1//a-again", now + 3 * HOUR));
+    (alice, interim)
+}
+
+#[test]
+fn a_sign_in_google_told_late_is_folded_into_the_account_it_told_of_before() {
+    let f = fixture();
+    let now = now_ms();
+    // An account an earlier version saved by its sign-in alone, whose
+    // login ended long ago: Google never told whose it is, and it stays.
+    let ended = now - 9 * 24 * HOUR;
+    fs::create_dir_all(&f.paths.data_dir).unwrap();
+    fs::write(
+        f.paths.vault_file(),
+        json!({
+            "schema": 1,
+            "entries": [{"id": "fixture-legacy", "provider": "google-ai-ultra", "name": "Google AI Ultra plan 1", "identity": sign_in_key("ya29.old", "1//old", ended), "credential": text(&oauth("ya29.old", "1//old", ended)), "updatedAt": 1}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let answers = Answers::default()
+        .with_google("ya29.a1", "fixture-alice")
+        .with_google("ya29.a3", "fixture-alice");
+    let (alice, interim) = sign_in_again_unanswered(&f, &answers, now);
+    assert_eq!(interim.name, "Google AI Ultra plan 2");
+    assert_eq!(answers.asked_google(), 2);
+    let folded = f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 3);
+    assert!(!folded.added);
+    assert_eq!(group(&folded, GOOGLE).accounts.len(), 2);
+    // The account keeps its name and takes the newer login, with when its
+    // sign-in was first seen; pi holding it is the account's.
+    let held = current(&folded, GOOGLE).unwrap();
+    assert_eq!(held.id, alice);
+    assert_eq!(held.name, "主账号");
+    assert_eq!(held.email.as_deref(), Some("fixture-alice@example.invalid"));
+    assert_eq!(held.sign_in_ends_at, interim.sign_in_ends_at);
+    let entry = entry_of(&f, &alice);
+    assert_eq!(
+        entry.credential,
+        text(&oauth("ya29.a3", "1//a-again", now + 3 * HOUR))
+    );
+    assert_eq!(entry.identity, Some(identity::google_key("fixture-alice")));
+    assert!(entry.named);
+    // What the timeline gave the sign-in is the account's, for usage too.
+    let vault = f.vault();
+    let book = &vault.providers[GOOGLE];
+    assert_eq!(book.active.as_deref(), Some(alice.as_str()));
+    assert_eq!(book.activations.len(), 1);
+    assert_eq!(book.activations[0].account, alice);
+    // The account the sign-in was kept as meanwhile is gone; the one an
+    // earlier version kept by its sign-in alone is left as it was.
+    assert!(vault.entries.iter().all(|e| e.id != interim.id));
+    assert_eq!(
+        entry_of(&f, "fixture-legacy").identity,
+        Some(sign_in_key("ya29.old", "1//old", ended))
+    );
+    // Nothing more is asked, nor changed.
+    let saved = f.vault_bytes();
+    let mut stamp = None;
+    poll_state(&f.paths, &f.file, &answers, &mut stamp).unwrap();
+    f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 3);
+    assert_eq!(f.vault_bytes(), saved);
+}
+
+#[test]
+fn a_folded_google_account_is_switched_to_and_exchanged_as_one() {
+    let f = fixture();
+    let now = now_ms();
+    let answers = Answers::default()
+        .with_google("ya29.a1", "fixture-alice")
+        .with_google("ya29.a3", "fixture-alice")
+        .with_google("ya29.b1", "fixture-bob");
+    let (alice, _) = sign_in_again_unanswered(&f, &answers, now);
+    f.state_by(&answers);
+    f.write(google("ya29.b1", "1//b", now + HOUR));
+    let state = f.state_by(&answers);
+    assert_eq!(group(&state, GOOGLE).accounts.len(), 2);
+    // Switched to, pi holds the login the account took in.
+    let switched = f.switch(&alice, &state.revision).unwrap();
+    assert_eq!(current(&switched, GOOGLE).unwrap().id, alice);
+    let held: Value = serde_json::from_str(&f.raw()).unwrap();
+    assert_eq!(
+        held["google-ai-ultra"],
+        oauth("ya29.a3", "1//a-again", now + 3 * HOUR)
+    );
+    let bob = named(&switched, GOOGLE, "fixture-bob@example.invalid")
+        .id
+        .clone();
+    let back = f.switch(&bob, &switched.revision).unwrap();
+    assert_eq!(current(&back, GOOGLE).unwrap().id, bob);
+    // It goes out and comes in as one account, by its name.
+    let document = export_accounts_document(
+        &f.paths,
+        &f.file,
+        &answers,
+        &back.revision,
+        std::slice::from_ref(&alice),
+    )
+    .unwrap();
+    assert_eq!(document["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(document["accounts"][0]["name"], "主账号");
+    let other = fixture();
+    let imported = import_accounts_document(
+        &other.paths,
+        &other.file,
+        &NoProfiles,
+        &other.state().revision,
+        document.clone(),
+    )
+    .unwrap();
+    assert_eq!(imported.added, 1);
+    let copy = &group(&imported.state, GOOGLE).accounts[0];
+    assert_eq!(copy.name, "主账号");
+    assert_eq!(copy.email.as_deref(), Some("fixture-alice@example.invalid"));
+    let home = import_accounts_document(&f.paths, &f.file, &answers, &f.state().revision, document)
+        .unwrap();
+    assert_eq!((home.added, home.updated, home.skipped), (0, 0, 1));
+}
+
+#[test]
+fn a_sign_in_google_tells_is_another_account_stays_one_of_its_own() {
+    let f = fixture();
+    let now = now_ms();
+    let answers = Answers::default()
+        .with_google("ya29.a1", "fixture-alice")
+        .with_google("ya29.b2", "fixture-bob");
+    f.write(google("ya29.a1", "1//a", now + HOUR));
+    let alice = current(&f.state_by(&answers), GOOGLE).unwrap().id.clone();
+    f.write(google("ya29.b1", "1//b", now + 2 * HOUR));
+    let apart = current(&f.state_by(&answers), GOOGLE).unwrap().id.clone();
+    f.write(google("ya29.b2", "1//b", now + 3 * HOUR));
+    let state = f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 3);
+    let accounts = &group(&state, GOOGLE).accounts;
+    assert_eq!(accounts.len(), 2);
+    let bob = current(&state, GOOGLE).unwrap();
+    assert_eq!(bob.id, apart);
+    assert_eq!(bob.name, "fixture-bob@example.invalid");
+    assert_eq!(
+        entry_of(&f, &alice).identity,
+        Some(identity::google_key("fixture-alice"))
+    );
+    assert_eq!(
+        entry_of(&f, &apart).identity,
+        Some(identity::google_key("fixture-bob"))
+    );
+}
+
 #[test]
 fn an_account_saved_before_google_was_asked_takes_its_address_once_pi_renews_its_login() {
     let f = fixture();
