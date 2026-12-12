@@ -8,37 +8,24 @@ use super::model::Record;
 use crate::gateway::ClientId;
 use std::{collections::BTreeMap, path::Path};
 
-/// pi's nodes that reach another client's providers, and the client of each.
-const NODES: [(&str, ClientId); 5] = [
-    ("vela-codex", ClientId::Codex),
-    ("vela-claude", ClientId::Claude),
-    ("vela-agy", ClientId::Agy),
-    ("vela-grok", ClientId::Grok),
-    ("vela-dsh", ClientId::Dsh),
-];
-
 /// pi's node for the client `client`, as usage records name it.
 pub(crate) fn node_of(client: &str) -> Option<&'static str> {
-    NODES
+    crate::gateway::PI_LINKABLE
         .iter()
-        .find(|(_, of)| of.usage_name() == client)
-        .map(|(node, _)| *node)
+        .find(|of| of.usage_name() == client)
+        .map(|of| of.pi_node())
 }
 
 /// The client whose providers pi's provider `node` reaches, where it is a
 /// node of Vela's for one.
 pub(crate) fn node_client(node: &str) -> Option<ClientId> {
-    NODES
-        .iter()
-        .find(|(name, _)| *name == node)
-        .map(|(_, client)| *client)
+    crate::gateway::pi_node_client(node).filter(|client| *client != ClientId::Pi)
 }
 
 /// The keys Vela issued for pi to reach another client's providers, ever:
 /// the client of each and the key's id.
-// TODO(merge): call gateway::pi::issued_link_keys
-pub(crate) fn issued_link_keys(_data_dir: &Path) -> Vec<(ClientId, String)> {
-    Vec::new()
+fn issued_link_keys(data_dir: &Path) -> Vec<(ClientId, String)> {
+    crate::gateway::pi::issued_link_keys(data_dir)
 }
 
 /// The keys pi reached other clients' providers with, by id, with the

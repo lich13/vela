@@ -56,7 +56,6 @@ impl Links {
 /// Every key handed out for a link of pi's, by the gateway that handed it
 /// out, read from what pi's gateway keeps under `data_dir`, Vela's own
 /// directory, whether or not the gateway runs.
-#[cfg_attr(not(test), allow(dead_code))] // Read by the usage statistics.
 pub fn issued_link_keys(data_dir: &Path) -> Vec<(ClientId, String)> {
     #[derive(Default, Deserialize)]
     #[serde(default, rename_all = "camelCase")]

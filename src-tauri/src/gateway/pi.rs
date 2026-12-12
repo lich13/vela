@@ -13,7 +13,6 @@ pub(super) mod links;
 pub(super) mod models;
 pub(crate) use document::blank as blank_jsonc;
 pub(crate) use files::{Chosen, Snapshot};
-#[allow(unused_imports)] // Read by the usage statistics.
 pub use links::issued_link_keys;
 pub(crate) use links::Links;
 pub use links::PiLinkInfo;
