@@ -195,7 +195,7 @@ fn settings_change_only_the_keys_asked_and_keep_the_rest_of_the_bytes() {
         .with_pattern(SCOPE)
         .unwrap();
     assert_eq!(
-        next.text(),
+        next.raw(),
         "{\n  \"theme\": \"dark\",\n  \"defaultProvider\": \"vela\",\n  \"enabledModels\": [\n    \"anthropic/*\",\n    \"vela/*\"\n  ],\n  \"defaultModel\": \"fixture-model\"\n}\n"
     );
     // Back as it was, byte for byte.
@@ -206,15 +206,15 @@ fn settings_change_only_the_keys_asked_and_keep_the_rest_of_the_bytes() {
         .unwrap()
         .without_pattern(SCOPE)
         .unwrap();
-    assert_eq!(back.text(), raw);
+    assert_eq!(back.raw(), raw);
     // A list on one line, and no list at all.
     let one = "{\"enabledModels\": [\"a\", 2]}";
     let added = Settings::parse(Some(one))
         .unwrap()
         .with_pattern(SCOPE)
         .unwrap();
-    assert_eq!(added.text(), "{\"enabledModels\": [\"a\", 2, \"vela/*\"]}");
-    assert_eq!(added.without_pattern(SCOPE).unwrap().text(), one);
+    assert_eq!(added.raw(), "{\"enabledModels\": [\"a\", 2, \"vela/*\"]}");
+    assert_eq!(added.without_pattern(SCOPE).unwrap().raw(), one);
     assert!(Settings::parse(Some("{}"))
         .unwrap()
         .with_pattern(SCOPE)
@@ -231,7 +231,7 @@ fn settings_change_only_the_keys_asked_and_keep_the_rest_of_the_bytes() {
         .with(MODEL, Some("\"m\""))
         .unwrap();
     assert_eq!(
-        made.text(),
+        made.raw(),
         "{\n  \"defaultProvider\": \"vela\",\n  \"defaultModel\": \"m\"\n}\n"
     );
     // Into an empty object on one line, and back out.
@@ -242,7 +242,7 @@ fn settings_change_only_the_keys_asked_and_keep_the_rest_of_the_bytes() {
         .with(MODEL, Some("\"m\""))
         .unwrap();
     assert_eq!(
-        made.text(),
+        made.raw(),
         "{ \"defaultProvider\": \"vela\", \"defaultModel\": \"m\"}"
     );
     let back = made
@@ -250,11 +250,11 @@ fn settings_change_only_the_keys_asked_and_keep_the_rest_of_the_bytes() {
         .unwrap()
         .with(MODEL, None)
         .unwrap();
-    assert_eq!(back.text(), "{}");
+    assert_eq!(back.raw(), "{}");
     // A byte order mark stays where it was.
     let marked = Settings::parse(Some("\u{feff}{\"a\": 1}")).unwrap();
     assert_eq!(
-        marked.with(MODEL, Some("\"m\"")).unwrap().text(),
+        marked.with(MODEL, Some("\"m\"")).unwrap().raw(),
         "\u{feff}{\"a\": 1, \"defaultModel\": \"m\"}"
     );
     // Plain JSON only: pi reads it with JSON.parse.

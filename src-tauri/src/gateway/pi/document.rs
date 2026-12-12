@@ -465,7 +465,8 @@ impl Settings {
             root,
         })
     }
-    pub(crate) fn text(&self) -> &str {
+    /// The file as it is to be written.
+    pub(crate) fn raw(&self) -> &str {
         &self.raw
     }
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {

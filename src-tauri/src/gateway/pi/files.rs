@@ -158,7 +158,7 @@ fn apply(edit: &FileEdit, current: Option<&str>) -> Result<Option<String>> {
                 Some(false) => settings.without_pattern(SCOPE)?,
                 None => settings,
             };
-            Ok(Some(settings.text().to_owned()))
+            Ok(Some(settings.raw().to_owned()))
         }
     }
 }
@@ -717,10 +717,10 @@ impl Gateway {
     }
 }
 
-/// Where a change in a test stops as if Vela had gone: before the file of
-/// that index is written.
 #[cfg(test)]
 thread_local! {
+    /// Where a change in a test stops as if Vela had gone: before the file
+    /// of that index is written.
     static CUT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
