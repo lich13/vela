@@ -1020,6 +1020,8 @@ pub(super) fn claude_timing_current(c: &Connection) -> Result<bool> {
 /// the next generation invalidates their cursors, as a rebuild does, and the
 /// schema's number stays, so an earlier version still opens the database. A
 /// record read again keeps the price it had where its usage is the same.
+/// The API errors of files that are gone are mended once the files that
+/// are left have been read (`Store::repair_claude_errors`).
 pub(super) fn reread_claude_timing(c: &Connection) -> Result<()> {
     db(c.execute(
         "INSERT INTO metadata VALUES('source_generation_claude','1') ON CONFLICT(key) DO UPDATE SET value=cast(value AS INTEGER)+1",
@@ -1028,6 +1030,10 @@ pub(super) fn reread_claude_timing(c: &Connection) -> Result<()> {
     db(c.execute(
         "INSERT OR REPLACE INTO metadata VALUES('claude_timing_backfill_version',?1)",
         [CLAUDE_TIMING],
+    ))?;
+    db(c.execute(
+        "INSERT OR REPLACE INTO metadata VALUES('claude_error_repair','1')",
+        [],
     ))?;
     Ok(())
 }

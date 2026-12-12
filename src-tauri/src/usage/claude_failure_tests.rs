@@ -1184,13 +1184,242 @@ fn failures_an_earlier_version_read_are_read_again_where_their_files_are_left() 
             Some("0".into())
         )
     );
-    // The one whose file is gone stays as it was.
-    assert_eq!(
+    // The one whose file is gone is not read again, but mended from the
+    // request before it in its session, to what its file would have said.
+    assert_ne!(
         serde_json::to_value(store.detail(&failures[1]).unwrap()).unwrap(),
         serde_json::to_value(&earlier).unwrap()
+    );
+    assert_eq!(
+        asked(&store, "fixture-gone-e1"),
+        asked(&store, "fixture-left-e1")
     );
     // Nothing is counted twice, and nothing is read again after.
     assert_eq!(store.logs(&Filter::default()).unwrap().total, 4);
     assert_eq!(counted(&store), (4, 4, 2));
     assert_eq!(read(&mut store, &prices, &home, false).imported, 0);
+}
+
+/// A record of a session as versions before the second way of reading
+/// Claude Code sessions kept it: no model and no usage.
+fn old_record(
+    id: &str,
+    session: &str,
+    source: &str,
+    at: i64,
+    ended: (&str, Option<u16>),
+) -> Record {
+    let (outcome, status) = ended;
+    Record {
+        id: id.into(),
+        client: source.into(),
+        source: source.into(),
+        started_at: at - 500,
+        finished_at: Some(at),
+        session_id: Some(safe_id(session)),
+        completed: outcome == "success",
+        attempts: vec![Attempt {
+            id: id.into(),
+            status,
+            outcome: outcome.into(),
+            started_at: at - 500,
+            duration_ms: 500,
+            transport: "session".into(),
+            cost_multiplier: "1".into(),
+            pricing_basis: Some("estimated_import_snapshot".into()),
+            ..Attempt::default()
+        }],
+        ..Record::default()
+    }
+}
+/// An answer of a Claude Code session, priced.
+fn old_answer(
+    prices: &Pricing,
+    id: &str,
+    session: &str,
+    at: i64,
+    models: (Option<&str>, Option<&str>),
+) -> Record {
+    let mut r = old_record(id, session, "claude", at, ("success", None));
+    let a = &mut r.attempts[0];
+    (a.requested_model, a.response_model) = (models.0.map(Into::into), models.1.map(Into::into));
+    a.pricing_model = a.response_model.clone().or(a.requested_model.clone());
+    a.tokens = Tokens {
+        input: Some(100),
+        output: Some(8),
+        ..Tokens::default()
+    };
+    a.price = a.calculate_price(prices, "claude");
+    assert!(a.price.is_some());
+    r
+}
+
+#[test]
+fn an_api_error_whose_file_is_gone_is_mended_once_from_its_session() {
+    let (dir, mut store, prices) = fixture();
+    let home = dir.path().join("home");
+    price(&prices, &["claude-fixture", "claude-fixture-other"]);
+    // A session whose file is left: its failure is read again from it.
+    write(
+        &home,
+        MAIN,
+        &file(&[
+            prompt("fixture-p1", None, BASE),
+            reply(
+                "fixture-r1",
+                "fixture-p1",
+                BASE + 1_000,
+                "fixture-m1",
+                "claude-fixture",
+            ),
+            prompt("fixture-p2", Some("fixture-r1"), BASE + 2_000),
+            used_up("fixture-e1", "fixture-p2", BASE + 3_000),
+        ]),
+    );
+    assert_eq!(read(&mut store, &prices, &home, false).imported, 2);
+    let left = error_id(FIXTURE, "fixture-e1");
+    let mut earlier = store.detail(&left).unwrap();
+    let a = &mut earlier.attempts[0];
+    (a.requested_model, a.pricing_model) = (None, None);
+    (a.tokens, a.price) = (Tokens::default(), None);
+    storage_v12::remove_record(&store.connection, &left).unwrap();
+    store.write_batch(&[earlier], None).unwrap();
+
+    // Sessions whose files are gone, as an earlier version kept them.
+    let gone = "fixture-gone";
+    let turned_away = ("failed", Some(429));
+    let id = |session: &str, line: &str| error_id(session, line);
+    let (e1, e2, e3, e4) = (
+        id(gone, "e1"),
+        id(gone, "e2"),
+        id("fixture-other", "e3"),
+        id("fixture-lonely", "e4"),
+    );
+    let (dropped, answered_unknown, pi) = (id(gone, "n1"), id(gone, "n2"), id(gone, "pi"));
+    let at = BASE + DAY;
+    store
+        .write_batch(
+            &[
+                old_answer(
+                    &prices,
+                    "fixture-gone-answer",
+                    gone,
+                    at,
+                    (Some("claude-fixture"), Some("claude-fixture")),
+                ),
+                old_record(&e1, gone, "claude", at + 2_000, turned_away),
+                // A failure with no status, and an answer that names no
+                // model and no usage, are no such failure.
+                old_record(&dropped, gone, "claude", at + 3_000, ("failed", None)),
+                old_record(
+                    &answered_unknown,
+                    gone,
+                    "claude",
+                    at + 4_000,
+                    ("success", None),
+                ),
+                // Nor is one of another client.
+                old_record(&pi, gone, "pi", at + 4_500, turned_away),
+                old_record(&e2, gone, "claude", at + 5_000, turned_away),
+                // An answer that names only the model that answered.
+                old_answer(
+                    &prices,
+                    "fixture-other-answer",
+                    "fixture-other",
+                    at + DAY,
+                    (None, Some("claude-fixture-other")),
+                ),
+                old_record(
+                    &e3,
+                    "fixture-other",
+                    "claude",
+                    at + DAY + 1_000,
+                    turned_away,
+                ),
+                // The first request of its session.
+                old_record(&e4, "fixture-lonely", "claude", at + 2 * DAY, turned_away),
+            ],
+            None,
+        )
+        .unwrap();
+    let as_kept =
+        |store: &Store, id: &str| serde_json::to_value(store.detail(id).unwrap()).unwrap();
+    let untouched = [&dropped, &answered_unknown, &pi, &e4];
+    let before: Vec<_> = untouched.iter().map(|id| as_kept(&store, id)).collect();
+    let totals = store.dashboard(&all_time()).unwrap().totals;
+    assert_eq!((totals.requests, totals.unpriced), (11, 8));
+
+    // Its database was read as version 1 read sessions.
+    store
+        .connection
+        .execute(
+            "UPDATE metadata SET value='1' WHERE key='claude_timing_backfill_version'",
+            [],
+        )
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    let generation = store.source_generation("claude").unwrap();
+    // Opening it mends nothing yet: that waits for the files to be read.
+    assert_eq!(
+        store
+            .metadata_value("claude_error_repair")
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+    assert_eq!(store.detail(&e1).unwrap().attempts[0].requested_model, None);
+    let report = read(&mut store, &prices, &home, false);
+    assert_eq!((report.imported, report.errors), (2, 0));
+
+    let mended = |model: &str| {
+        (
+            Some(model.to_owned()),
+            Some(model.to_owned()),
+            zeros(),
+            Some("0".to_owned()),
+        )
+    };
+    // What the file that is left says, and what is mended where the files
+    // are gone, the same.
+    assert_eq!(asked(&store, "fixture-e1"), mended("claude-fixture"));
+    let asked_by = |id: &str| {
+        let a = store.detail(id).unwrap().attempts[0].clone();
+        assert_eq!((a.outcome.as_str(), a.response_model), ("failed", None));
+        (
+            a.requested_model,
+            a.pricing_model,
+            a.tokens,
+            a.price.map(|price| price.cost),
+        )
+    };
+    assert_eq!(asked_by(&e1), mended("claude-fixture"));
+    // The failure before it is no request that names a model: the answer
+    // before that one is.
+    assert_eq!(asked_by(&e2), mended("claude-fixture"));
+    assert_eq!(asked_by(&e3), mended("claude-fixture-other"));
+    for (id, before) in untouched.iter().zip(&before) {
+        assert_eq!(&as_kept(&store, id), before);
+    }
+    assert_eq!(store.metadata_value("claude_error_repair").unwrap(), None);
+    // The same requests, four of them priced now at nothing.
+    let after = store.dashboard(&all_time()).unwrap().totals;
+    assert_eq!((after.requests, after.unpriced), (11, 4));
+    assert_eq!(after.cost, totals.cost);
+    assert_eq!(store.logs(&Filter::default()).unwrap().total, 11);
+
+    // Once: a failure kept as before is left as it is from now on.
+    let e5 = id(gone, "e5");
+    store
+        .write_batch(
+            &[old_record(&e5, gone, "claude", at + 6_000, turned_away)],
+            None,
+        )
+        .unwrap();
+    assert_eq!(read(&mut store, &prices, &home, false).errors, 0);
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.source_generation("claude").unwrap(), generation);
+    assert_eq!(read(&mut store, &prices, &home, false).errors, 0);
+    assert_eq!(store.detail(&e5).unwrap().attempts[0].requested_model, None);
 }

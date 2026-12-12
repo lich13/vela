@@ -249,6 +249,11 @@ pub trait Repository {
     fn save_pi_allowance(&mut self, _told: &super::pi_sessions::Exhausted) -> Result<()> {
         Ok(())
     }
+    /// Mends, once, what an earlier version kept of the API errors of
+    /// Claude Code sessions whose files are gone.
+    fn repair_claude_errors(&mut self, _pricing: &Pricing) -> Result<()> {
+        Ok(())
+    }
     fn cursor(&self, id: &str) -> Result<Option<String>>;
     fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
         let mut out = std::collections::HashMap::with_capacity(ids.len());
@@ -601,6 +606,13 @@ pub fn sync(
         report.phase = "rebuilding".into();
         store.progress(&report);
         store.finish_rebuild(client)?;
+    } else if client == "claude" {
+        // Every file that is left has been read by now, and tells of its
+        // errors itself; what is left of those whose files are gone is
+        // mended from the rest of their sessions.
+        if let Err(error) = store.repair_claude_errors(pricing) {
+            report.failed(&error);
+        }
     }
     let mut latest = BTreeMap::<&str, &super::pi_sessions::Exhausted>::new();
     for told in &exhausted {
@@ -1092,6 +1104,9 @@ mod test_support {
         }
         fn save_pi_allowance(&mut self, told: &super::super::pi_sessions::Exhausted) -> Result<()> {
             Store::save_pi_allowance(self, told)
+        }
+        fn repair_claude_errors(&mut self, pricing: &Pricing) -> Result<()> {
+            Store::repair_claude_errors(self, pricing).map(|_| ())
         }
         fn cursor(&self, id: &str) -> Result<Option<String>> {
             Store::cursor(self, id)

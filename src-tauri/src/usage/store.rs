@@ -1072,6 +1072,98 @@ impl Store {
         db(self.connection.execute("INSERT INTO metadata(key,value) VALUES('antigravity_models',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [models]))?;
         Ok(())
     }
+    /// Mends, once, what versions before the second way of reading Claude
+    /// Code sessions kept of an API error whose file is gone by now: a
+    /// request turned away with a status, kept with no model and no usage.
+    /// It asked for the model of the latest request before it in its session
+    /// that names one, and consumed what Claude Code writes of such a
+    /// request, zeros, priced as any usage is. One with no such request
+    /// stays as it is, as does all that is archived. Run once the files that
+    /// are left have been read again: they tell of their own errors, which
+    /// are then no longer without usage. Whether anything changed.
+    pub(super) fn repair_claude_errors(&mut self, pricing: &Pricing) -> Result<bool> {
+        let tx = db(self.connection.transaction())?;
+        let pending = db(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='claude_error_repair')",
+            [],
+            |row| row.get::<_, bool>(0),
+        ))?;
+        if !pending {
+            return Ok(false);
+        }
+        let rids = {
+            let mut stmt = db(tx.prepare(
+                "SELECT DISTINCT a.owner,r.time FROM v12_all_attempts a JOIN v12_rows r ON r.rid=a.owner WHERE r.source=usage_label('claude') AND a.model IS NULL AND a.status BETWEEN 400 AND 599 AND a.input IS NULL AND a.output IS NULL ORDER BY r.time,a.owner",
+            ))?;
+            let rows = db(stmt.query_map([], |row| row.get::<_, i64>(0)))?;
+            db(rows.collect::<rusqlite::Result<Vec<_>>>())?
+        };
+        let mut changed = false;
+        for rid in rids {
+            let mut r = storage_v12::load_record(&tx, rid)?;
+            let (client, source) = (r.client.clone(), r.source.clone());
+            let target = client == "claude"
+                && source == "claude"
+                && !r.detail_archived
+                && r.attempts.len() == 1
+                && r.attempts.iter().all(|a| {
+                    a.transport == "session"
+                        && a.outcome == "failed"
+                        && a.status.is_some_and(|status| (400..600).contains(&status))
+                        && a.requested_model.is_none()
+                        && a.response_model.is_none()
+                        && a.tokens == Tokens::default()
+                });
+            if !target {
+                continue;
+            }
+            let Some(model) = Self::claude_model_before(&tx, rid)? else {
+                continue;
+            };
+            let a = &mut r.attempts[0];
+            a.requested_model = Some(model.clone());
+            a.pricing_model = Some(model);
+            a.tokens = parse_tokens(
+                &serde_json::json!({"input_tokens": 0, "output_tokens": 0,
+                    "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}),
+                true,
+            );
+            a.price = a.calculate_price(pricing, &client);
+            a.annotate_availability(&source);
+            storage_v12::update(&tx, &r)?;
+            changed = true;
+        }
+        db(tx.execute("DELETE FROM metadata WHERE key='claude_error_repair'", []))?;
+        if changed {
+            db(tx.execute_batch(
+                "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
+                 INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
+            ))?;
+            query::changed(&tx)?;
+        }
+        db(tx.commit())?;
+        Ok(changed)
+    }
+    /// The model the latest request of a Claude Code session before the
+    /// record `rid` asked for, or with none named the one that answered it.
+    fn claude_model_before(c: &Connection, rid: i64) -> Result<Option<String>> {
+        let mut stmt = db(c.prepare(
+            "SELECT p.rid FROM v12_rows t JOIN v12_rows p ON p.session=t.session AND p.source=t.source WHERE t.rid=?1 AND (p.time<t.time OR p.time=t.time AND p.rid<t.rid) ORDER BY p.time DESC,p.rid DESC",
+        ))?;
+        let mut rows = db(stmt.query([rid]))?;
+        while let Some(row) = db(rows.next())? {
+            let before = storage_v12::load_record(c, db(row.get::<_, i64>(0))?)?;
+            let model = before.final_attempt().and_then(|a| {
+                a.requested_model
+                    .clone()
+                    .or_else(|| a.response_model.clone())
+            });
+            if model.is_some() {
+                return Ok(model);
+            }
+        }
+        Ok(None)
+    }
     pub fn antigravity_stats(
         &self,
         f: &Filter,

@@ -906,6 +906,11 @@ impl sessions::Repository for SessionStore {
     fn save_pi_allowance(&mut self, told: &pi_sessions::Exhausted) -> Result<()> {
         self.service.query(|db| db.save_pi_allowance(told))
     }
+    fn repair_claude_errors(&mut self, pricing: &Pricing) -> Result<()> {
+        self.service
+            .query(|db| db.repair_claude_errors(pricing))
+            .map(|_| ())
+    }
     fn cursor(&self, id: &str) -> Result<Option<String>> {
         self.reader.cursor(id)
     }
