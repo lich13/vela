@@ -1229,6 +1229,7 @@ fn a_card_listed_already_or_had_already_is_said_to_be() {
         "baseUrl": "https://claude.example.invalid/v1",
         "token": "fixture-claude",
         "protocol": "messages",
+        "messagesAuth": "bearer",
     }));
     let _db = f.database(&[
         row(
@@ -1277,6 +1278,89 @@ fn a_card_listed_already_or_had_already_is_said_to_be() {
         PiImportOutcome::Success
     );
     assert_eq!(f.imported("Relay (Codex)").1.protocol, Protocol::Responses);
+}
+
+#[test]
+fn a_key_sent_another_way_is_another_provider() {
+    let f = fixture();
+    // pi sends this key as a bearer token; CC Switch keeps the same address
+    // and key for Claude Code twice: as a token and as an API key.
+    f.models_json(
+        r#"{ "providers": { "relay": { "baseUrl": "https://relay.example.invalid", "api": "anthropic-messages", "apiKey": "fixture-relay", "authHeader": true, "models": [{ "id": "m" }] } } }"#,
+    );
+    let _db = f.database(&[
+        row(
+            "claude",
+            "token",
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://relay.example.invalid", "ANTHROPIC_AUTH_TOKEN": "fixture-relay"}}),
+        ),
+        row(
+            "claude",
+            "key",
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://relay.example.invalid", "ANTHROPIC_API_KEY": "fixture-relay"}}),
+        ),
+    ]);
+    // The token is what pi's own item is; the API key is listed apart.
+    let preview = f.preview();
+    let ids: Vec<&str> = preview.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["pi:relay", "ccswitch:claude/key"]);
+    assert!(preview
+        .items
+        .iter()
+        .all(|i| i.status == PiImportStatus::Ready));
+    // A provider sending the key as `x-api-key` is not the bearer one.
+    let result = f.commit(&preview, &["ccswitch:claude/key"], &[]).unwrap();
+    assert_eq!(
+        outcome(&result, "ccswitch:claude/key").0,
+        PiImportOutcome::Success
+    );
+    assert_eq!(f.imported("key").1.messages_auth, None);
+    let preview = f.preview();
+    assert_eq!(item(&preview, "pi:relay").status, PiImportStatus::Ready);
+    assert_eq!(
+        item(&preview, "ccswitch:claude/key").status,
+        PiImportStatus::Imported
+    );
+    let result = f.commit(&preview, &["pi:relay"], &[]).unwrap();
+    assert_eq!(outcome(&result, "pi:relay").0, PiImportOutcome::Success);
+    assert_eq!(
+        f.imported("relay").1.messages_auth,
+        Some(MessagesAuth::Bearer)
+    );
+    // Each is had now, by the way it sends its key.
+    let preview = f.preview();
+    assert_eq!(item(&preview, "pi:relay").status, PiImportStatus::Imported);
+    assert_eq!(
+        item(&preview, "ccswitch:claude/key").status,
+        PiImportStatus::Imported
+    );
+    assert_eq!(preview.items.len(), 2);
+    assert_eq!(preview.token, None);
+}
+
+#[test]
+fn one_import_takes_a_key_sent_two_ways_as_two_providers() {
+    let f = fixture();
+    f.models_json(
+        r#"{ "providers": {
+    "bearer": { "baseUrl": "https://relay.example.invalid", "api": "anthropic-messages", "apiKey": "fixture-relay", "authHeader": true, "models": [{ "id": "m" }] },
+    "plain": { "baseUrl": "https://relay.example.invalid", "api": "anthropic-messages", "apiKey": "fixture-relay", "models": [{ "id": "m" }] }
+  } }"#,
+    );
+    let preview = f.preview();
+    let result = f.commit(&preview, &["pi:bearer", "pi:plain"], &[]).unwrap();
+    assert_eq!(outcome(&result, "pi:bearer").0, PiImportOutcome::Success);
+    assert_eq!(outcome(&result, "pi:plain").0, PiImportOutcome::Success);
+    assert_eq!(result.state.providers.len(), 2);
+    // A link names no way of sending the key: one that is had either way is
+    // had, as before.
+    let store = f.pi.0.inner.lock().store.clone();
+    assert!(store.holds(
+        "https://relay.example.invalid",
+        "fixture-relay",
+        Protocol::Messages,
+        None
+    ));
 }
 
 #[test]

@@ -361,21 +361,86 @@ impl Vault {
                 && sign_in_of(provider, &e.credential).as_deref() == Some(sign_in)
         })
     }
-    /// Has every account of `provider` holding the sign-in of `login`, or
-    /// going by it, go by `who`, whose Google told the sign-in is, and take
-    /// what it tells. A login is left as it is.
-    fn confirmed(&mut self, provider: &str, login: &Credential, who: &Who) {
-        let Some(sign_in) = identity::sign_in(provider, login) else {
-            return;
+    /// Has every account of its provider holding the sign-in of `login`, as
+    /// account `index` does, or going by it, go by `who`, whose Google told
+    /// the sign-in is, and take what it tells. Where Google told of the
+    /// account before, they are folded into the account it told of: one
+    /// Google account is one account, however often it signed in. Answers
+    /// where account `index` is after.
+    fn confirmed(&mut self, index: usize, login: &Credential, who: &Who, now: i64) -> usize {
+        let provider = self.entries[index].provider.clone();
+        let Some(sign_in) = identity::sign_in(&provider, login) else {
+            return index;
         };
-        let by_sign_in = identity::sign_in_key(provider, login);
-        for entry in self.entries.iter_mut().filter(|e| e.provider == provider) {
-            let held = sign_in_of(provider, &entry.credential).as_deref() == Some(sign_in);
+        let by_sign_in = identity::sign_in_key(&provider, login);
+        let told = self.entries.iter().position(|e| {
+            e.provider == provider && e.identity.as_deref() == Some(who.key.as_str())
+        });
+        let mut same = Vec::new();
+        for (at, entry) in self.entries.iter_mut().enumerate() {
+            if entry.provider != provider {
+                continue;
+            }
+            let held = sign_in_of(&provider, &entry.credential).as_deref() == Some(sign_in);
             if held || (entry.identity.is_some() && entry.identity == by_sign_in) {
                 entry.identity = Some(who.key.clone());
                 entry.learn(who);
+                same.push(at);
             }
         }
+        let Some(told) = told else {
+            return index;
+        };
+        self.entries[told].learn(who);
+        // From the last, so that those before stay where they are.
+        let mut kept = told;
+        for at in same.into_iter().rev().filter(|at| *at != told) {
+            kept = self.fold(at, kept, now);
+        }
+        kept
+    }
+    /// Has account `from`, which Google told is the Google account `into`
+    /// is, be `into` from now on. `into` keeps its name and takes the login
+    /// of `from` unless that ends sooner than its own; the login Google was
+    /// asked about, pi holding it and what the timeline gave `from` go to
+    /// `into`, and `from` goes. Answers where `into` is after.
+    fn fold(&mut self, from: usize, into: usize, now: i64) -> usize {
+        let gone = self.entries.remove(from);
+        let into = if from < into { into - 1 } else { into };
+        let entry = &mut self.entries[into];
+        let newer = Credential::parse(value_of(&gone.credential))
+            .is_some_and(|login| !ends_sooner(&login, &entry.credential));
+        if newer {
+            // When it was first seen goes with the sign-in.
+            entry.signed_in_at = if sign_in_of(&gone.provider, &gone.credential)
+                == sign_in_of(&entry.provider, &entry.credential)
+            {
+                earliest(entry.signed_in_at, gone.signed_in_at)
+            } else {
+                gone.signed_in_at
+            };
+            entry.credential = gone.credential;
+        }
+        if gone.asked.is_some() {
+            entry.asked = gone.asked;
+        }
+        if entry.earlier.is_none() {
+            entry.earlier = gone.earlier;
+        }
+        entry.updated_at = now;
+        if let Some(book) = self.providers.get_mut(&gone.provider) {
+            if book.active.as_deref() == Some(gone.id.as_str()) {
+                book.active = Some(entry.id.clone());
+            }
+            for span in &mut book.activations {
+                if span.account == gone.id {
+                    span.account.clone_from(&entry.id);
+                }
+            }
+            book.activations
+                .dedup_by(|later, earlier| later.account == earlier.account);
+        }
+        into
     }
     /// Gives an account saved before Vela kept when it first saw a sign-in
     /// the time the account was first the one signed in: the nearest it
@@ -549,7 +614,7 @@ fn absorb(
         .iter()
         .position(|e| held(e) && e.credential == login.text)
     {
-        let changed = confirm(vault, index, login, profiles, now);
+        let (index, changed) = confirm(vault, index, login, profiles, now);
         return Absorbed::found(index, changed);
     }
     let digest = storage::digest(login.text.as_bytes());
@@ -567,7 +632,7 @@ fn absorb(
         if renewed {
             entry.take(login, now);
         }
-        let confirmed = confirm(vault, index, login, profiles, now);
+        let (index, confirmed) = confirm(vault, index, login, profiles, now);
         return Absorbed::found(index, renewed || confirmed);
     }
     // A login Google was asked about is the account's it was found to be.
@@ -662,14 +727,15 @@ fn place(
 /// Asks Google whose `login`, account `index`'s login or a renewal of its
 /// sign-in, is where Google has not told whose the account is: once for
 /// each login, while its access token lasts. What Google tells, every
-/// account of the sign-in goes by. Answers whether anything changed.
+/// account of the sign-in goes by, and one Google told of before takes them
+/// in. Answers where account `index` is after, and whether anything changed.
 fn confirm(
     vault: &mut Vault,
     index: usize,
     login: &Credential,
     profiles: &dyn Profiles,
     now: i64,
-) -> bool {
+) -> (usize, bool) {
     let entry = &vault.entries[index];
     let provider = entry.provider.clone();
     let digest = storage::digest(login.text.as_bytes());
@@ -677,14 +743,15 @@ fn confirm(
         && identity::asks(&provider, login, now)
         && entry.asked.as_deref() != Some(digest.as_str());
     if !due {
-        return false;
+        return (index, false);
     }
     let who = identity::identify(&provider, login, profiles, now);
     vault.entries[index].asked = Some(digest);
-    if let Some(who) = who {
-        vault.confirmed(&provider, login, &who);
-    }
-    true
+    let index = match who {
+        Some(who) => vault.confirmed(index, login, &who, now),
+        None => index,
+    };
+    (index, true)
 }
 
 /// What looking at pi's logins gave.
