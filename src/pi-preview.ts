@@ -101,13 +101,36 @@ const files: Record<PiFileKey, PiFileView> = {
     text: json({
       providers: {
         vela: {
+          name: "Vela",
           baseUrl: "http://127.0.0.1:43721/v1",
-          api: "openai-responses",
+          api: "openai-completions",
           apiKey: "••••••••",
+          compat: { sendSessionAffinityHeaders: true },
           models: [
-            { id: "gpt-example", api: "openai-responses" },
-            { id: "claude-example", api: "anthropic-messages" },
-            { id: "gemini-example", api: "google-generative-ai" },
+            {
+              id: "gpt-example",
+              api: "openai-responses",
+              baseUrl: "http://127.0.0.1:43721/v1",
+              contextWindow: 400000,
+              maxTokens: 128000,
+              reasoning: true,
+              input: ["text", "image"],
+            },
+            {
+              id: "claude-example",
+              api: "anthropic-messages",
+              baseUrl: "http://127.0.0.1:43721",
+              contextWindow: 200000,
+              maxTokens: 64000,
+              reasoning: true,
+              input: ["text", "image"],
+            },
+            {
+              id: "gemini-example",
+              api: "google-generative-ai",
+              baseUrl: "http://127.0.0.1:43721/v1beta",
+              input: ["text"],
+            },
           ],
         },
         "team-relay": {

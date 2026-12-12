@@ -1,7 +1,8 @@
 import ConnectionTestIcon from "./ConnectionTestIcon";
 import Advanced from "./GatewayAdvanced";
 import { preferredDshProfile } from "./dsh-profile";
-import { piNodeNotes, piToggleNotice } from "./pi-gateway";
+import { piToggleNotice } from "./pi-gateway";
+import PiGatewayControls from "./PiGatewayControls";
 import { dshWebNotes } from "./dsh-web-tools";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
@@ -482,12 +483,17 @@ function GatewayContent({
                 {`agy 已保存的模型“${state.agyShell.unlistedModel}”可能不在网关模型列表中，agy 会改用“${state.agyShell.fallbackModel}”`}
               </span>
             )}
-          {clientId === "pi" &&
-            piNodeNotes(state.pi).map((note) => (
-              <span key={note} className="muted">
-                {note}
-              </span>
-            ))}
+          {clientId === "pi" && (
+            <PiGatewayControls
+              pi={state.pi}
+              running={state.running}
+              busy={busy}
+              syncError={state.modelCatalogError}
+              run={run}
+              edit={edit}
+              notify={notify}
+            />
+          )}
           {clientId === "grok" && !state.running && (
             <button className="secondary" disabled={busy} onClick={importGrok}>
               {state.grokManaged ? "接入当前配置" : "导入并接入"}

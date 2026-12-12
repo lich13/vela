@@ -2,8 +2,9 @@ import type { PiGatewayInfo } from "./types";
 
 /**
  * What the gateway page says of pi's own files: whether the gateway's `vela`
- * node stands in models.json, and whether a login of that name in auth.json
- * would be used in its place. Nothing where the node is not written.
+ * node stands in models.json, whether a login of that name in auth.json
+ * would be used in its place, a block comment pi cannot read, and a default
+ * model changed outside. Nothing where the node is not written.
  */
 export function piNodeNotes(pi: PiGatewayInfo | null | undefined): string[] {
   if (!pi) return [];
@@ -18,8 +19,14 @@ export function piNodeNotes(pi: PiGatewayInfo | null | undefined): string[] {
   return [
     ...(node ? [node] : []),
     ...(pi.authConflict ? ["auth.json 有同名 vela 登录"] : []),
+    ...(pi.blockComments ? ["models.json 含区块注释，pi 可能读不出"] : []),
+    ...(pi.defaultModified ? ["pi 默认模型已被外部修改"] : []),
   ];
 }
+
+/** What setting or clearing pi's default model says. */
+export const piDefaultNotice = (model: string | null) =>
+  model ? `已设为 pi 默认模型：${model}` : "已取消 pi 默认模型";
 
 /**
  * What turning pi's gateway on or off says. pi reads models.json again each

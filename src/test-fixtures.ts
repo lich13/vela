@@ -462,6 +462,7 @@ export const piGatewayDemo: GatewayState = {
     ],
     defaultModel: "claude-example",
     defaultModified: false,
+    blockComments: false,
     version: "1.2.3",
   },
 };

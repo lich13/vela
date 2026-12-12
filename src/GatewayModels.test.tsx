@@ -203,6 +203,57 @@ it("edits context and reasoning efforts by hand, also for Codex, and restores de
   });
 });
 
+it("gives pi alone an output limit and image input of its own", async () => {
+  const user = userEvent.setup();
+  view.clientId = "pi";
+  view.models = [
+    {
+      id: "fixture-model",
+      providers: [{ id: "fixture", name: "Fixture" }],
+      manual: false,
+      source: null,
+      pinned: null,
+      metadata: {
+        sources: ["maker"],
+        model: "fixture-model",
+        matchedBy: "exact",
+        name: null,
+        reasoning: null,
+        context: 200000,
+        output: 32000,
+        reasoningEfforts: null,
+        input: ["text"],
+      },
+      custom: null,
+      price: null,
+    },
+  ];
+  mock.command.mockImplementation(async () => structuredClone(view));
+  const { unmount } = render(<GatewayModels clientId="pi" />);
+  await user.click(await screen.findByRole("button", { name: "编辑参数" }));
+  const output = screen.getByLabelText("输出上限");
+  expect(output).toHaveValue("32000");
+  await user.clear(output);
+  await user.type(output, "8192");
+  await user.selectOptions(screen.getByLabelText("图片输入"), "支持");
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  expect(mock.command).toHaveBeenLastCalledWith("edit_model_list", {
+    clientId: "pi",
+    op: "custom",
+    id: "fixture-model",
+    context: 200000,
+    efforts: null,
+    output: 8192,
+    images: true,
+  });
+  unmount();
+  // Another client's editor has neither.
+  render(<GatewayModels clientId="codex" />);
+  await user.click(await screen.findByRole("button", { name: "编辑参数" }));
+  expect(screen.queryByLabelText("输出上限")).toBeNull();
+  expect(screen.queryByLabelText("图片输入")).toBeNull();
+});
+
 it("lists reasoning efforts weakest first and prefills the editor in that order", async () => {
   const user = userEvent.setup();
   view.models = [

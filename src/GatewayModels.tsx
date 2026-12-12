@@ -34,7 +34,11 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
     id: string;
     context: string;
     efforts: string;
+    /** pi only: the output limit, and images in or not ("" leaves it to the index). */
+    output: string;
+    images: "" | "yes" | "no";
   } | null>(null);
+  const pi = clientId === "pi";
   useEffect(() => {
     let gone = false;
     setCustom(null);
@@ -98,7 +102,16 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
     custom?.efforts.split(/[\s,，·]+/).filter(Boolean) ?? [],
   );
   const customContext = custom?.context.trim() ? Number(custom.context) : null;
-  const saveCustom = (context: number | null, efforts: string[] | null) =>
+  const customOutput =
+    pi && custom?.output.trim() ? Number(custom.output) : null;
+  const customImages =
+    pi && custom?.images ? custom.images === "yes" : null;
+  const saveCustom = (
+    context: number | null,
+    efforts: string[] | null,
+    output: number | null = null,
+    images: boolean | null = null,
+  ) =>
     custom &&
     run(async () => {
       const next = await command("edit_model_list", {
@@ -107,6 +120,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
         id: custom.id,
         context,
         efforts,
+        ...(pi ? { output, images } : {}),
       });
       setCustom(null);
       return next;
@@ -267,6 +281,13 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                               id: model.id,
                               context: String(model.metadata?.context ?? ""),
                               efforts: efforts(model.metadata).join(" "),
+                              output: String(model.metadata?.output ?? ""),
+                              images:
+                                model.custom?.images == null
+                                  ? ""
+                                  : model.custom.images
+                                    ? "yes"
+                                    : "no",
                             });
                             setPicker(null);
                             setAdding(false);
@@ -365,6 +386,8 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
             void saveCustom(
               customContext,
               customEfforts.length ? customEfforts : null,
+              customOutput,
+              customImages,
             );
           }}
         >
@@ -406,11 +429,50 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
                 placeholder="空格分隔，例如 low medium high xhigh max"
               />
             </label>
+            {pi && (
+              <label>
+                输出上限
+                <input
+                  inputMode="numeric"
+                  value={custom.output}
+                  onChange={(e) =>
+                    setCustom({
+                      ...custom,
+                      output: e.target.value.replace(/\D/g, ""),
+                    })
+                  }
+                  maxLength={10}
+                  placeholder="例如 32000"
+                />
+              </label>
+            )}
+            {pi && (
+              <label>
+                图片输入
+                <select
+                  value={custom.images}
+                  onChange={(e) =>
+                    setCustom({
+                      ...custom,
+                      images: e.target.value as "" | "yes" | "no",
+                    })
+                  }
+                >
+                  <option value="">默认</option>
+                  <option value="yes">支持</option>
+                  <option value="no">不支持</option>
+                </select>
+              </label>
+            )}
             <button
               disabled={
                 busy ||
-                (customContext == null && !customEfforts.length) ||
-                customContext === 0
+                (customContext == null &&
+                  !customEfforts.length &&
+                  customOutput == null &&
+                  customImages == null) ||
+                customContext === 0 ||
+                customOutput === 0
               }
             >
               保存

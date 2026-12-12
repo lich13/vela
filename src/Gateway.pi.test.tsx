@@ -35,6 +35,15 @@ beforeEach(() => {
         };
         return structuredClone(pi);
       }
+      if (name === "update_gateway") {
+        const edit = (args as { edit: { op: string; model?: string | null } })
+          .edit;
+        if (edit.op === "setPiDefault")
+          pi = { ...pi, pi: info({ defaultModel: edit.model ?? null }) };
+        if (edit.op === "rewritePiNode")
+          pi = { ...pi, pi: info({ node: "managed" }) };
+        return structuredClone(pi);
+      }
       // What a row reads of its own provider is not what is looked at here.
       return null;
     },
@@ -55,6 +64,13 @@ it("says what stands of pi's node, and nothing where it is not written or the cl
   ]);
   expect(piNodeNotes(info({ node: "absent" }))).toEqual([]);
   expect(piNodeNotes(null)).toEqual([]);
+  expect(
+    piNodeNotes(info({ blockComments: true, defaultModified: true })),
+  ).toEqual([
+    "已写入 models.json",
+    "models.json 含区块注释，pi 可能读不出",
+    "pi 默认模型已被外部修改",
+  ]);
 });
 
 it("shows pi its own providers and node state, and turns its gateway on and off without an import", async () => {
@@ -117,4 +133,87 @@ it("shows pi its own providers and node state, and turns its gateway on and off 
   );
   expect(await screen.findByText("vela 节点被外部修改")).toBeInTheDocument();
   expect(screen.getByText("auth.json 有同名 vela 登录")).toBeInTheDocument();
+});
+
+it("writes pi's node again only once the user confirms", async () => {
+  const user = userEvent.setup();
+  const notify = vi.fn();
+  pi.pi = info({ node: "managed" });
+  render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  await screen.findByText("已写入 models.json");
+  expect(screen.queryByRole("button", { name: "重新写入" })).toBeNull();
+  act(() =>
+    mock.listeners.get("gateway-state")?.({
+      ...pi,
+      pi: info({ node: "modified" }),
+    }),
+  );
+  mock.confirm.mockResolvedValueOnce(false);
+  await user.click(await screen.findByRole("button", { name: "重新写入" }));
+  expect(mock.confirm).toHaveBeenCalledWith(
+    "用网关当前的模型覆盖 models.json 中被修改的 vela 节点？",
+    "重新写入",
+  );
+  expect(mock.command).not.toHaveBeenCalledWith(
+    "update_gateway",
+    expect.anything(),
+  );
+  await user.click(screen.getByRole("button", { name: "重新写入" }));
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith("已重新写入 vela 节点"),
+  );
+  expect(mock.command).toHaveBeenCalledWith("update_gateway", {
+    clientId: "pi",
+    edit: { op: "rewritePiNode" },
+    expectedRevision: pi.revision,
+  });
+  expect(screen.queryByRole("button", { name: "重新写入" })).toBeNull();
+});
+
+it("sets pi's default model from the node's models and takes it back", async () => {
+  const user = userEvent.setup();
+  const notify = vi.fn();
+  render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  const box = await screen.findByRole("checkbox", { name: "设为 pi 默认模型" });
+  const select = screen.getByRole("combobox", { name: "pi 默认模型" });
+  expect(box).toBeChecked();
+  expect(select).toHaveValue("claude-example");
+  expect(
+    within(select)
+      .getAllByRole("option")
+      .map((o) => o.textContent),
+  ).toEqual(["gpt-example", "claude-example", "gemini-example"]);
+  await user.selectOptions(select, "gemini-example");
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
+      "已设为 pi 默认模型：gemini-example",
+    ),
+  );
+  expect(mock.command).toHaveBeenLastCalledWith("update_gateway", {
+    clientId: "pi",
+    edit: { op: "setPiDefault", model: "gemini-example" },
+    expectedRevision: pi.revision,
+  });
+  await user.click(box);
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith("已取消 pi 默认模型"),
+  );
+  expect(box).not.toBeChecked();
+  // Unset, the list only picks what the box then sets.
+  await user.selectOptions(select, "gpt-example");
+  expect(mock.command).toHaveBeenLastCalledWith("update_gateway", {
+    clientId: "pi",
+    edit: { op: "setPiDefault", model: null },
+    expectedRevision: pi.revision,
+  });
+  await user.click(box);
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
+      "已设为 pi 默认模型：gpt-example",
+    ),
+  );
+  // Off, there is nothing to set.
+  await user.click(screen.getByRole("button", { name: "停用" }));
+  await waitFor(() => expect(notify).toHaveBeenLastCalledWith("已停用"));
+  expect(screen.queryByRole("checkbox", { name: "设为 pi 默认模型" })).toBeNull();
 });
