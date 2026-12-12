@@ -130,6 +130,27 @@ pub fn claude_identity(
     named(headers, &[&["x-claude-code-session-id"]])
 }
 
+/// The conversation of a pi request in `protocol`: the session pi names in
+/// the first of its headers the request carries, which all hold the same
+/// value. A session that turns to a model of another protocol is kept apart
+/// there, so that each comes back to the provider it was with.
+pub fn pi_identity(
+    headers: &hyper::HeaderMap,
+    protocol: &str,
+) -> (Option<String>, crate::usage::model::ThreadIdentity) {
+    let Some(key) = ["session-id", "session_id", "x-session-affinity"]
+        .into_iter()
+        .find(|key| headers.contains_key(*key))
+    else {
+        return (None, crate::usage::model::ThreadIdentity::Missing);
+    };
+    let (session, kind) = named(headers, &[&[key]]);
+    (
+        session.map(|session| storage::digest(format!("{protocol}\n{session}").as_bytes())),
+        kind,
+    )
+}
+
 /// The conversation named by the first of `groups` any of whose headers is
 /// present; only the first group is a reliable name.
 fn named(

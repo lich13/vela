@@ -460,11 +460,13 @@ impl Projector {
                     };
                     serde_json::json!({"type":kind,"role":role})
                 } else if frame.role == KeyRole::Messages {
-                    // A Messages conversation is told from its first turn by
-                    // who spoke, so a message is kept as its role alone.
+                    // A Messages or Chat conversation is told from its first
+                    // turn by who spoke, so a message is kept as its role
+                    // alone. Chat's system may speak as the developer.
                     let role = match value.get("role").and_then(Value::as_str) {
                         Some("user") => "user",
                         Some("system") => "system",
+                        Some("developer") => "developer",
                         Some("assistant") => "assistant",
                         _ => "unknown",
                     };

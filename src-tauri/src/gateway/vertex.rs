@@ -18,13 +18,13 @@ pub fn anthropic(base: &str) -> bool {
 
 /// Whether a provider of `client` that speaks `protocol` at `base` is Claude
 /// on Vertex AI, whose requests are rewritten for its addresses and
-/// credentials. Only a Messages provider of Claude Code is.
+/// credentials. Only a Messages provider of Claude Code or pi is.
 pub fn anthropic_provider(
     client: super::ClientId,
     protocol: super::provider_protocol::Protocol,
     base: &str,
 ) -> bool {
-    client == super::ClientId::Claude
+    matches!(client, super::ClientId::Claude | super::ClientId::Pi)
         && protocol == super::provider_protocol::Protocol::Messages
         && anthropic(base)
 }

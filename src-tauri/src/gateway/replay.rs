@@ -305,9 +305,9 @@ impl RequestHints {
         Ok(hints)
     }
 }
-/// What the roles of a Messages conversation tell: only the user and the
-/// system have spoken in a first turn, and an assistant's message is history.
-/// Anything else proves neither.
+/// What the roles of a Messages or Chat conversation tell: only the user and
+/// the system, or the developer in its place, have spoken in a first turn,
+/// and an assistant's message is history. Anything else proves neither.
 fn message_role(message: &serde_json::Value) -> &str {
     message
         .get("role")
@@ -320,7 +320,7 @@ fn messages_turn(messages: &[serde_json::Value]) -> TurnEvidence {
     } else if messages.iter().any(|m| message_role(m) == "user")
         && messages
             .iter()
-            .all(|m| matches!(message_role(m), "user" | "system"))
+            .all(|m| matches!(message_role(m), "user" | "system" | "developer"))
     {
         TurnEvidence::First
     } else {
