@@ -737,6 +737,59 @@ fn pi_s_own_providers_come_in_by_the_way_they_are_reached() {
 }
 
 #[test]
+fn an_address_is_shown_only_as_the_gateway_takes_it() {
+    let f = fixture();
+    let codex = f.edit(
+        &f.codex,
+        json!({"op": "saveProvider", "baseUrl": "https://codex.example.invalid/v1", "token": "fixture-codex"}),
+    );
+    // An address the gateway would not take now, whatever kept it.
+    f.codex
+        .0
+        .inner
+        .lock()
+        .editable_mut()
+        .store
+        .providers
+        .iter_mut()
+        .find(|p| p.id == codex)
+        .unwrap()
+        .base_url =
+        "https://fixture-user:fixture-pass@codex.example.invalid/v1?key=fixture-query".into();
+    f.models_json(
+        r#"{ "providers": {
+    "userinfo": { "baseUrl": "https://fixture-user:fixture-pass@userinfo.example.invalid/v1", "api": "openai-responses", "apiKey": "fixture-a", "models": [{ "id": "r" }] },
+    "query": { "baseUrl": "https://query.example.invalid/v1?key=fixture-query", "api": "openai-responses", "apiKey": "fixture-b", "models": [{ "id": "r" }] },
+    "unknown": { "baseUrl": "https://fixture-user:fixture-pass@unknown.example.invalid/v1?key=fixture-query", "api": "openai-codex-responses", "apiKey": "fixture-c", "models": [{ "id": "r" }] },
+    "plain": { "baseUrl": "https://plain.example.invalid", "api": "openai-responses", "apiKey": "fixture-d", "models": [{ "id": "r" }] }
+  } }"#,
+    );
+    let preview = f.preview();
+    let shown = serde_json::to_string(&preview).unwrap();
+    for secret in ["fixture-user", "fixture-pass", "fixture-query"] {
+        assert!(!shown.contains(secret), "{secret} shown");
+    }
+    for id in [
+        format!("codex:{codex}"),
+        "pi:userinfo".into(),
+        "pi:query".into(),
+        "pi:unknown".into(),
+    ] {
+        let item = item(&preview, &id);
+        assert_eq!(
+            (item.status, item.base_url.as_str()),
+            (PiImportStatus::Unsupported, ""),
+            "{id}"
+        );
+    }
+    let plain = item(&preview, "pi:plain");
+    assert_eq!(
+        (plain.status, plain.base_url.as_str()),
+        (PiImportStatus::Ready, "https://plain.example.invalid/v1")
+    );
+}
+
+#[test]
 fn a_models_json_that_cannot_be_read_is_said_to_be() {
     let f = fixture();
     f.edit(

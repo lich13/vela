@@ -29,7 +29,7 @@ const preview: PiImportPreview = {
       id: "pi:split#2",
       source: "pi",
       name: "split · 2",
-      baseUrl: "https://split.example.invalid/v1",
+      baseUrl: "",
       protocol: "responses",
       models: ["s-d"],
       status: "unsupported",
@@ -107,6 +107,8 @@ it("lists what can be imported by where it comes from, with what stands of each"
   expect(pi.getByText("apiKey 需要执行命令，不会执行")).toBeInTheDocument();
   expect(pi.getByText("无法导入")).toBeInTheDocument();
   expect(pi.getByText("网关不支持 openai-codex-responses")).toBeInTheDocument();
+  // An address the gateway would not take is not shown.
+  expect(pi.getByText("Responses · 1 个模型")).toBeInTheDocument();
   expect(
     within(dialog.getByRole("region", { name: "Claude Code" })).getByText(
       "已导入",

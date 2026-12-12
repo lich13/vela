@@ -45,6 +45,9 @@ impl PiImportSource {
 
 impl Candidate {
     /// What the preview says of `copy` as it stands against pi's providers.
+    /// Its address is shown only once the gateway takes it, and so with no
+    /// user, password, query or fragment; an item that cannot come in at all
+    /// shows none.
     fn settle(&mut self, store: &Store) {
         let Some(copy) = &self.copy else {
             return;
@@ -105,7 +108,7 @@ impl Gateway {
                         id: format!("{}:{}", client.usage_name(), p.id),
                         source,
                         name: p.name.clone(),
-                        base_url: p.base_url.clone(),
+                        base_url: String::new(),
                         protocol: copy
                             .grok_connection
                             .as_ref()
@@ -416,7 +419,7 @@ fn group_candidate(
         id,
         source: PiImportSource::Pi,
         name: name.clone(),
-        base_url: group.base_url.clone().unwrap_or_default(),
+        base_url: String::new(),
         protocol: protocol.unwrap_or_default(),
         models: group.models.clone(),
         status: PiImportStatus::Unsupported,
