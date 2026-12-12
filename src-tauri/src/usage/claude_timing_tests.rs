@@ -603,7 +603,7 @@ fn sessions_an_earlier_version_read_are_read_again_once_and_keep_their_prices() 
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
     }
     let mut store = Store::open(dir.path()).unwrap();
     assert_eq!(read(&mut store, &prices, &home).imported, 1);

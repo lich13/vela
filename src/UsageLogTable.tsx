@@ -38,6 +38,11 @@ import {
   unpricedReason,
   type LogColumn,
 } from "./usage-log-columns";
+import {
+  OPERATION_LABELS,
+  operationName,
+  TOOL_OPERATIONS,
+} from "./usage-operations";
 
 export function UsageLogControls({
   settings,
@@ -356,20 +361,17 @@ const UsageLogRow = memo(function UsageLogRow({
       const model = modelVisible
         ? native && r.attempts.length > 1
           ? `多个模型（${r.attempts.length}）`
-          : a.operation === "web_search"
-            ? "网络搜索"
-            : a.operation === "web_fetch"
-              ? "网页抓取"
-              : (a.modelDisplayName ??
-                (a.upstreamModel ? a.requestedModel : a.responseModel) ??
-                a.requestedModel ??
-                "—")
+          : TOOL_OPERATIONS.has(a.operation ?? "model")
+            ? (operationName(a.operation) ?? "—")
+            : (a.modelDisplayName ??
+              (a.upstreamModel ? a.requestedModel : a.responseModel) ??
+              a.requestedModel ??
+              "—")
         : "";
       const relation =
         !modelVisible ||
         (native && r.attempts.length > 1) ||
-        a.operation === "web_search" ||
-        a.operation === "web_fetch"
+        TOOL_OPERATIONS.has(a.operation ?? "model")
           ? null
           : modelRelation(a);
       const modelChain = modelVisible
@@ -454,12 +456,13 @@ const UsageLogRow = memo(function UsageLogRow({
                   {(a.operation === "compaction" || a.compactionKind) && (
                     <span className="usage-badge compaction">压缩</span>
                   )}
-                  {a.operation === "web_search" && (
-                    <span className="usage-badge search">搜索</span>
-                  )}
-                  {a.operation === "web_fetch" && (
-                    <span className="usage-badge search">抓取</span>
-                  )}
+                  {a.operation &&
+                    a.operation !== "model" &&
+                    a.operation !== "compaction" && (
+                      <span className="usage-badge search">
+                        {OPERATION_LABELS[a.operation]?.short}
+                      </span>
+                    )}
                 </span>
               </span>
             </div>

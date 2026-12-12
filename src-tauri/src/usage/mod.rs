@@ -30,6 +30,8 @@ pub(crate) mod grok_quota;
 mod grok_usage_tests;
 mod maintenance;
 pub mod model;
+#[cfg(test)]
+mod operations_v17_tests;
 pub(crate) mod pi_links;
 pub(crate) mod pi_quota;
 pub(crate) mod pi_sessions;
@@ -1130,6 +1132,13 @@ impl AttemptTrace {
     pub fn upstream_model(&mut self, model: Option<String>) {
         self.attempt.upstream_model = model_id(model.as_deref());
     }
+    /// The attempt goes to an account of a subscription: it is recorded, and
+    /// its cost kept at nothing.
+    // Official accounts mark their attempts; until they do only tests call it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn subscription(&mut self, subscription: bool) {
+        self.attempt.subscription = subscription;
+    }
     pub(crate) fn routing_completion(&mut self) -> RoutingCompletion {
         self.routing
             .get_or_insert_with(|| {
@@ -1196,6 +1205,8 @@ impl AttemptTrace {
         if m.billable.is_some() {
             self.attempt.billable = m.billable;
         }
+        let tool_use = m.tool_use();
+        self.attempt.tool_use = (!tool_use.is_empty()).then_some(tool_use);
         if m.inclusive_input.is_some() {
             self.attempt.inclusive_input_tokens = m.inclusive_input;
         }
