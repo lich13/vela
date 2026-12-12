@@ -13,16 +13,9 @@ mod ccswitch;
 /// How long a preview holds what it found.
 const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// The nodes Vela writes into pi's `models.json`: the gateway's own, and one
-/// for each platform pi reaches through Vela. They are never imported.
-const MANAGED: [&str; 6] = [
-    "vela",
-    "vela-codex",
-    "vela-claude",
-    "vela-agy",
-    "vela-grok",
-    "vela-dsh",
-];
+// The nodes Vela writes into pi's `models.json`: the gateway's own, and one
+// for each platform pi reaches through Vela. They are never imported.
+use crate::gateway::PI_NODES as MANAGED;
 
 #[derive(Default)]
 pub struct Service(Mutex<Option<Pending>>);

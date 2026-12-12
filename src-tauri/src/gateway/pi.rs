@@ -3,8 +3,8 @@
 //! `models.json`, written while the gateway runs; the default model the user
 //! picks goes into pi's `settings.json` meanwhile. pi may also be linked to
 //! other platforms' gateways, each reached through a node of its own beside
-//! `vela`, with a key that gateway handed out for the link. The import of other
-//! platforms' providers is still to come (B1).
+//! `vela`, with a key that gateway handed out for the link. Providers of pi's
+//! own come in by hand, or are imported from pi's `models.json` and CC Switch.
 use super::*;
 
 pub(super) mod document;

@@ -287,3 +287,25 @@ fn the_nodes_are_those_of_the_clients() {
     assert_eq!(links.json_of("antigravity"), r#"["pi-link-agy-fixture"]"#);
     assert_eq!(links.json_of("codex"), "[]");
 }
+
+#[test]
+fn the_keys_are_read_as_the_pi_gateway_keeps_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path();
+    fs::create_dir_all(data.join("pi")).unwrap();
+    let kept = json!({
+        "piLinks": {
+            "on": [],
+            "issued": [
+                {"client": "claude", "keyId": CLAUDE_KEY, "at": AT},
+                {"client": "codex", "keyId": CODEX_KEY, "at": AT + 1},
+            ],
+        },
+    });
+    fs::write(data.join("pi").join("gateway.json"), kept.to_string()).unwrap();
+    let links = Links::load(Some(data));
+    assert_eq!(links.clients(), ["claude", "codex"]);
+    assert_eq!(links.json_of("claude"), format!(r#"["{CLAUDE_KEY}"]"#));
+    assert_eq!(links.json_of("codex"), format!(r#"["{CODEX_KEY}"]"#));
+    assert_eq!(Links::load(Some(&data.join("missing"))), Links::default());
+}
