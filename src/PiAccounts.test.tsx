@@ -32,7 +32,7 @@ let quota: PiUsageQuota | Error;
 let answers: Record<string, (args: any) => unknown>;
 const notify = vi.fn();
 const setError = vi.fn();
-const STALE = "访问令牌已过期，pi 使用时自动续期";
+const STALE = "待 pi 使用时续期";
 
 beforeEach(() => {
   state = {
@@ -181,6 +181,52 @@ it("lists pi's logins under the provider each is of, and follows what the app re
   await user.click(screen.getByRole("button", { name: "刷新 pi 账号" }));
   expect(await screen.findByText("尚无已保存的 pi 账号")).toBeInTheDocument();
   expect(setError).not.toHaveBeenCalled();
+});
+
+it("tells, in the account's plain details, when pi renews a token and when a Google sign-in ends", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  state.groups.push({
+    provider: "google-ai-ultra",
+    label: "Google AI Ultra plan",
+    loginPresent: true,
+    quota: false,
+    accounts: [
+      item("fixture-g1", "google-ai-ultra", "ultra@example.invalid", {
+        email: "ultra@example.invalid",
+        current: true,
+        stale: true,
+        signInEndsAt: Date.now() + 3 * day + 60_000,
+      }),
+      item("fixture-g2", "google-ai-ultra", "Google AI Ultra plan 1", {
+        signInEndsAt: Date.now() + 5 * 60 * 60 * 1000,
+      }),
+      item("fixture-g3", "google-ai-ultra", "Google AI Ultra plan 2", {
+        signInEndsAt: Date.now() - 1,
+      }),
+    ],
+  });
+  page();
+  const ultra = within(
+    await screen.findByRole("region", { name: "Google AI Ultra plan" }),
+  );
+  const held = within(
+    ultra
+      .getByText("ultra@example.invalid", { selector: "strong" })
+      .closest(".account-row") as HTMLElement,
+  );
+  const renewal = held.getByText(STALE);
+  expect(renewal.closest(".claude-account-meta")).not.toBeNull();
+  expect(renewal).not.toHaveClass("warning");
+  expect(held.getByText("约 3 天后需在 pi 重新 /login")).toBeInTheDocument();
+  expect(ultra.getByText("1 天内需在 pi 重新 /login")).toBeInTheDocument();
+  expect(
+    ultra.getByText("登录约已满 7 天，需在 pi 重新 /login"),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/访问令牌已过期/)).toBeNull();
+  // Other providers' sign-ins tell no end.
+  const anthropic = within(screen.getByRole("region", { name: "Anthropic" }));
+  expect(anthropic.getByText(STALE)).toBeInTheDocument();
+  expect(anthropic.queryByText(/重新 \/login/)).toBeNull();
 });
 
 it("shows no quota where none can be read", async () => {

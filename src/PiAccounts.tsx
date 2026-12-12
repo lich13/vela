@@ -51,6 +51,17 @@ const DIALOG_TITLES = {
   split: "不是同一个账号",
 };
 
+const DAY = 24 * 60 * 60 * 1000;
+
+/** How soon pi has to sign in to a login again, as its row tells it. */
+function reloginOf(item: PiAccountItem, now: number) {
+  if (item.signInEndsAt == null) return null;
+  const left = item.signInEndsAt - now;
+  if (left <= 0) return "登录约已满 7 天，需在 pi 重新 /login";
+  if (left < DAY) return "1 天内需在 pi 重新 /login";
+  return `约 ${Math.round(left / DAY)} 天后需在 pi 重新 /login`;
+}
+
 /** The tightest period of the login a provider holds, as a capsule shows it. */
 function quotaOf(group: PiLoginGroup, quota: PiQuotaAccount[]) {
   if (!group.quota) return null;
@@ -252,7 +263,10 @@ export default function PiAccounts({
   const labelOf = (provider: string) =>
     state?.groups.find((g) => g.provider === provider)?.label ?? provider;
 
-  const row = (item: PiAccountItem) => (
+  const now = Date.now();
+  const row = (item: PiAccountItem) => {
+    const relogin = reloginOf(item, now);
+    return (
     <div
       key={item.id}
       className={"account-row" + (item.current ? " selected" : "")}
@@ -275,10 +289,12 @@ export default function PiAccounts({
             {item.kind === "oauth" ? "OAuth" : "API Key"}
           </span>
         </div>
-        {(item.email || item.stale) && (
+        {(item.email || item.stale || relogin) && (
           <div className="claude-account-meta">
             {item.email && <span title={item.email}>{item.email}</span>}
-            {item.stale && <span>访问令牌已过期，pi 使用时自动续期</span>}
+            {/* pi renews an access token only when it uses the login. */}
+            {item.stale && <span>待 pi 使用时续期</span>}
+            {relogin && <span>{relogin}</span>}
           </div>
         )}
       </div>
@@ -354,7 +370,8 @@ export default function PiAccounts({
         </details>
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <>

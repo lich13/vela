@@ -137,6 +137,8 @@ export type PiAccountItem = {
   /** Taken for a renewal of this account without proof; the login before it is kept and can be split off. */
   splittable: boolean;
   updatedAt: number;
+  /** When pi has to sign in again, estimated from when Vela first saw the sign-in (Google AI Ultra only; absent from older instances). */
+  signInEndsAt?: number;
 };
 export type PiLoginGroup = {
   provider: string;
