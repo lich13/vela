@@ -40,7 +40,7 @@
 ### 3. 单端口多客户端网关与无感故障转移
 - **单端口令牌分流**：默认监听本地 `127.0.0.1:43721`，通过各客户端独立的本地访问令牌在根路径 `/` 或 `/v1` 精确完成鉴权与路由分流；HTTP、SSE 与原生 WebSocket 全程保持原协议无损透传。
 - **Codex 线程亲和与压缩交接**：精准识别 Codex 的真实对话 `thread-id`（自动排除缓存亲和 `session-id` 与空预热请求），支持按供应商独立开启「新线程接管」与「上下文压缩后接管」，按代次原子交接，确保已输出内容不重复回放。
-- **pi 共存接入**：pi 没有“当前 provider”，Vela 只在 `models.json` 写一个 `vela` 节点（每个模型带自己协议的地址，Responses、Chat Completions、Messages 与 Gemini 四种协议按路径交给协议相符的供应商），在 pi 的 `/model` 里与用户自己的 provider、OAuth 订阅并列；**OAuth 订阅与其他 provider 照常直连，Vela 不转发**。可从其他平台的网关或 pi 自己的 `models.json` 导入供应商，可选把 pi 的默认模型设为网关模型；pi 的会话按 session 与协议识别，供应商可开启「新线程接管」。
+- **pi 共存接入**：pi 没有“当前 provider”，Vela 在 `models.json` 写一个 `vela` 节点（每个模型带自己协议的地址，Responses、Chat Completions、Messages 与 Gemini 四种协议按路径交给协议相符的供应商），在 pi 的 `/model` 里与用户自己的 provider、OAuth 订阅并列；**OAuth 订阅与其他 provider 照常直连，Vela 不转发**。还可**直接接入其他平台的网关**：为 Codex、Claude Code、Antigravity、Grok Build、DSH 各写一个 `vela-<平台>` 节点，请求进入该平台的供应商队列，共用并发、熔断与额度；pi 自己的供应商可从 pi 的 `models.json` 或 CC Switch 导入，可选把 pi 的默认模型设为网关模型；pi 的会话按 session 与协议识别，供应商可开启「新线程接管」。
 - **多端点测速与故障策略**：每家供应商支持配置 1 个主地址与最多 8 个备用 `base_url`，支持发起免凭据响应头延迟探测并自动优选最快可达节点；内置结构化错误分类引擎，可从日志中的上游错误直接加入自定义故障规则。
 - **压缩、辅助与网络搜索请求分流、无尽模式**：Codex 与 Claude 供应商可单独承接压缩请求和辅助请求（自动审批、标题、摘要、记忆等），Codex、Claude 与 Grok 供应商可单独承接网络搜索请求，并为它们指定模型与思考强度；DSH 供应商可单独承接 `web_search`、`web_fetch` 工具的搜索与抓取请求（接入期间由 Vela 把这两个工具指向本机网关，按次计费）；压缩、辅助、搜索、抓取、普通五条队列互相隔离，各按列表顺序接力，有供应商承接的请求只在承接者之间流转。无尽模式把暂时性失败留在网关内，按风控、限流、普通三类间隔在原供应商重试，间隔随供应商压力伸缩，详情见[网关调度与故障转移](docs/gateway.md)。
 
@@ -48,9 +48,9 @@
 - **集中式账号管理**：
   - **Codex**：支持浏览器 OAuth、设备码登录、指定账号无损刷新、官方直连模式，以及 Codex / Sub2API / CLIProxyAPI / CC Switch 格式的批量导入与导出。
   - **Antigravity**：自动识别在 App 内登录的 OAuth 账号，支持多账号一键切换、重命名与删除；`agy` CLI 与 App 共用同一份登录，有 `agy` 会话在运行时会提示。
-  - **pi**：自动收录 pi 里 `/login` 的各 provider 登录（OAuth 与 API Key），按 provider 分组切换；切换只换 `auth.json` 中该 provider 的一项，pi 的下一个请求即用新账号，无需重启；支持重命名、拆分误并的账号与 Vela 格式导入导出。Vela 不代办登录、不续期令牌。
+  - **pi**：自动收录 pi 里 `/login` 的各 provider 登录（OAuth 与 API Key），按 provider 分组切换；切换只换 `auth.json` 中该 provider 的一项，pi 的下一个请求即用新账号，无需重启；支持重命名、拆分误并的账号与 Vela 格式导入导出；Google AI Ultra 登录趁令牌有效向 Google 查一次账号与邮箱，重新 `/login` 不会多出账号。Vela 不代办登录、不续期令牌。
 - **可视化表单 + 代码双模式编辑**：
-  - **Claude Code**（`settings.json`）与 **Antigravity**（App 的 `config.json`、CLI 的 `settings.json`）提供分组可视化表单与 JSON 树双模式同步编辑，**无损保留未知自定义字段与插件配置**，内置敏感值遮蔽、脱敏 Diff 预览与一键「恢复上次配置」。**pi** 的 `settings.json` 与 `models.json` 同样提供可视化表单与 JSON 双模式，`models.json` 保留 `//` 注释与尾逗号，网关写入的 `vela` 节点只读；`auth.json` 只显示登录摘要。
+  - **Claude Code**（`settings.json`）与 **Antigravity**（App 的 `config.json`、CLI 的 `settings.json`）提供分组可视化表单与 JSON 树双模式同步编辑，**无损保留未知自定义字段与插件配置**，内置敏感值遮蔽、脱敏 Diff 预览与一键「恢复上次配置」。**pi** 的 `settings.json` 与 `models.json` 同样提供可视化表单与 JSON 双模式，`models.json` 保留 `//` 注释与尾逗号，网关写入的 `vela` 与 `vela-*` 节点只读；`auth.json` 只显示登录摘要。
   - **Codex / Grok Build**（`config.toml`）与 **DSH**（YAML patch）在语法高亮、即时校验与外部修改冲突保护之外，同样提供可视化设置：常用项分组成表单，其余键以结构树呈现，`true` / `false` 与 `0` / `1` 一律显示为开关，保存时只改动所编辑的键。
 
 ### 5. 供应商直连测试与模型指纹归因
@@ -72,7 +72,7 @@
 | **Antigravity** | `agy` | `127.0.0.1:43721`（仅 `agy` CLI；App 直连不经网关） | 在 shell 启动文件写入 `agy` 函数接入网关，Gemini API Key 或 Vertex AI Key 供应商；App 自动识别 OAuth 账号并多账号切换 | App `config.json` 与 CLI `settings.json` **可视化表单 + JSON** 双模式 | **Gemini & Claude/GPT 双轨剩余配额百分比** + 网关计量与 App / CLI 会话去重 + **账单导出** |
 | **Grok Build** | `Grok` | `127.0.0.1:43721/v1` | 独立受管 API 模型接入，保留原生官方 OAuth 模型自由切换；可一键接管模型列表 | `config.toml` 校验与 `endpoint.env` 导入预览 | 网关实时计量 + 原生多模型按轮次独立统计 |
 | **DSH** | `DSH` | `127.0.0.1:43721/v1` | Chat Completions 协议；全 profile 事务同步与官方模型目录映射；可接管 `web_search` / `web_fetch` 工具 | `desktop` / 各 profile YAML patch 编辑与恢复 | 网关实时请求、模型调用与搜索／抓取按次计量 |
-| **pi** | `pi` | `127.0.0.1:43721/v1`（Responses、Chat Completions）、`127.0.0.1:43721`（Messages）、`127.0.0.1:43721/v1beta`（Gemini） | `models.json` 单个 `vela` 节点，四种协议按模型分派；与 pi 自己的 provider、OAuth 订阅共存（订阅不经网关）；可导入其他平台与 `models.json` 的供应商；`auth.json` 多账号切换 | `settings.json` / `models.json` **可视化表单 + JSON** 双模式，`auth.json` 只读摘要 | 网关计量 + 本机 session 去重；Anthropic / ChatGPT 订阅登录的官方额度 + **账单导出** |
+| **pi** | `pi` | `127.0.0.1:43721/v1`（Responses、Chat Completions）、`127.0.0.1:43721`（Messages）、`127.0.0.1:43721/v1beta`（Gemini） | `models.json` 的 `vela` 节点，四种协议按模型分派，另可接入其他平台网关（`vela-<平台>` 节点）；与 pi 自己的 provider、OAuth 订阅共存（订阅不经网关）；可从 `models.json` 与 CC Switch 导入供应商；`auth.json` 多账号切换 | `settings.json` / `models.json` **可视化表单 + JSON** 双模式，`auth.json` 只读摘要 | 网关计量 + 本机 session 去重（含接入其他平台的请求）；Anthropic / ChatGPT 订阅登录的官方额度、Google AI Ultra 本机用量 + **账单导出**；日志页读取 pi 会话里的错误 |
 
 ---
 
@@ -104,7 +104,7 @@ flowchart LR
   Upstreams["上游 API 供应商集群"]
   Direct["pi 的 OAuth 订阅与其他 provider"]
 
-  Codex & Claude & Grok & DSH & AG & PI -->|"独立本地令牌 (HTTP / SSE / WS；Antigravity 仅 agy CLI；pi 仅 vela 节点)"| GW
+  Codex & Claude & Grok & DSH & AG & PI -->|"独立本地令牌 (HTTP / SSE / WS；Antigravity 仅 agy CLI；pi 仅 vela 节点，接入其他平台经该平台的 Key)"| GW
   GW -->|"故障策略 / 线程亲和 / 多端点优选"| Upstreams
   PI -->|"直连，不经网关"| Direct
   Codex & Claude & Grok & DSH & AG & PI <-->|"原子事务写入 / 变更监听 / 只读采集"| Watch & Sync
