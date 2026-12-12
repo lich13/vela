@@ -540,6 +540,7 @@ struct Shared {
     #[cfg(test)]
     discover_new_providers: std::sync::atomic::AtomicBool,
     grok_import: grok_import::Service,
+    pi_import: pi::import::Service,
     client: ClientId,
     diagnostics: Mutex<Option<crate::events::Service>>,
     usage: Mutex<Option<crate::usage::Service>>,
@@ -901,6 +902,7 @@ impl Gateway {
             #[cfg(test)]
             discover_new_providers: std::sync::atomic::AtomicBool::new(false),
             grok_import: grok_import::Service::default(),
+            pi_import: pi::import::Service::default(),
             client,
             diagnostics: Mutex::new(None),
             usage: Mutex::new(None),
