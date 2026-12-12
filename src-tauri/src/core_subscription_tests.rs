@@ -375,6 +375,54 @@ fn missing_user_id_falls_back_to_subject_and_does_not_merge_by_email() {
 }
 
 #[test]
+fn the_claims_of_one_token_tell_the_account_the_whole_login_tells() {
+    let whole = |claims: &serde_json::Value, marker: &str| {
+        let login = credential_from_claims(
+            claims.clone(),
+            claims.clone(),
+            Some("fixture-one-workspace"),
+            marker,
+            100,
+        );
+        super::auth_info(&login).unwrap().identity
+    };
+    // By the user and the workspace, named in the claims or beside them.
+    let named = identity_claims(
+        "fixture-one-subject",
+        "one@example.invalid",
+        Some("fixture-one-user"),
+        Some("fixture-one-workspace"),
+        Some("plus"),
+        100,
+        "one-user",
+    );
+    for account_id in [None, Some("fixture-one-workspace")] {
+        let told = super::chatgpt_identity(&[&named], account_id).unwrap();
+        assert_eq!(told.identity, whole(&named, "one-user"));
+        assert_eq!(told.workspace, "fixture-one-workspace");
+    }
+    // By the subject where no user is named.
+    let unnamed = identity_claims(
+        "fixture-one-subject",
+        "one@example.invalid",
+        None,
+        None,
+        None,
+        100,
+        "one-subject",
+    );
+    let told = super::chatgpt_identity(&[&unnamed], Some("fixture-one-workspace")).unwrap();
+    assert_eq!(told.identity, whole(&unnamed, "one-subject"));
+    assert_ne!(told.identity, whole(&named, "one-user"));
+    // A workspace named two ways is no one account.
+    let refused = super::chatgpt_identity(&[&named], Some("fixture-other-workspace"));
+    assert_eq!(
+        refused.err().unwrap().code,
+        crate::errors::code::LOGIN_IDENTITY
+    );
+}
+
+#[test]
 fn conflicting_current_token_users_use_auth_sync_invalid_without_replacing_the_vault() {
     let (_temp, mut core) = setup_core();
     let original = identity_credential(

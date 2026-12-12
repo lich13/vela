@@ -293,7 +293,8 @@ impl PolledAuth {
     }
 }
 use crate::storage::now_secs as now;
-fn claims(token: &str) -> Option<Value> {
+/// The claims a JWT carries, read without checking who signed it.
+pub(crate) fn claims(token: &str) -> Option<Value> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?).ok()
 }
 fn auth_info(raw: &str) -> Result<AuthInfo> {
@@ -349,11 +350,49 @@ pub(crate) fn auth_info_value(d: &Value) -> Result<AuthInfo> {
     }
     let id_claims = tokens["id_token"].as_str().and_then(claims);
     let access_claims = tokens["access_token"].as_str().and_then(claims);
-    let id = id_claims.as_ref().unwrap_or(&Value::Null);
-    let access = access_claims.as_ref().unwrap_or(&Value::Null);
-    let subject = id
-        .get("sub")
-        .or_else(|| access.get("sub"))
+    let parsed_claims: Vec<&Value> = [id_claims.as_ref(), access_claims.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let account_id = tokens.get("account_id").and_then(Value::as_str);
+    let ChatgptIdentity {
+        identity,
+        principal,
+        workspace,
+    } = chatgpt_identity(&parsed_claims, account_id)?;
+    let email = id_claims
+        .as_ref()
+        .and_then(|id| id.get("email"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(AuthInfo {
+        identity,
+        kind: "chatgpt".into(),
+        email,
+        principal: Some(principal),
+        workspace,
+    })
+}
+/// Whose a ChatGPT login is, as the claims of its tokens tell.
+pub(crate) struct ChatgptIdentity {
+    /// What the account is known by: one key for a person in a workspace,
+    /// whichever of the login's tokens were read.
+    pub(crate) identity: String,
+    pub(crate) principal: LoginPrincipal,
+    /// The workspace the login is for; empty where none is named.
+    pub(crate) workspace: String,
+}
+/// Tells whose login the tokens with these `claims` are. The claims are
+/// given in the order they are trusted in, the id token's before the access
+/// token's, and those of one token are enough. `account_id` is the workspace
+/// the login names beside its tokens, where it names one.
+pub(crate) fn chatgpt_identity(
+    claims: &[&Value],
+    account_id: Option<&str>,
+) -> Result<ChatgptIdentity> {
+    let subject = claims
+        .iter()
+        .find_map(|c| c.get("sub"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
@@ -362,21 +401,14 @@ pub(crate) fn auth_info_value(d: &Value) -> Result<AuthInfo> {
                 "无法识别 ChatGPT 账号身份，请重新登录或导入完整凭据",
             )
         })?;
-    let parsed_claims: Vec<&Value> = [id_claims.as_ref(), access_claims.as_ref()]
-        .into_iter()
-        .flatten()
+    let principal = login_principal_claims(claims)?;
+    let mut workspaces: Vec<_> = claims
+        .iter()
+        .filter_map(|c| c["https://api.openai.com/auth"].get("chatgpt_account_id"))
+        .filter_map(Value::as_str)
+        .chain(account_id)
+        .filter(|s| !s.is_empty())
         .collect();
-    let principal = login_principal_claims(&parsed_claims)?;
-    let mut workspaces: Vec<_> = [
-        tokens.get("account_id"),
-        id["https://api.openai.com/auth"].get("chatgpt_account_id"),
-        access["https://api.openai.com/auth"].get("chatgpt_account_id"),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(Value::as_str)
-    .filter(|s| !s.is_empty())
-    .collect();
     workspaces.sort_unstable();
     workspaces.dedup();
     if workspaces.len() > 1 {
@@ -386,19 +418,17 @@ pub(crate) fn auth_info_value(d: &Value) -> Result<AuthInfo> {
         ));
     }
     let workspace = workspaces.first().copied().unwrap_or_default();
-    let email = id.get("email").and_then(Value::as_str).map(str::to_owned);
-    Ok(AuthInfo {
-        identity: match &principal.user {
-            Some(user) => storage::digest(
-                serde_json::to_vec(&("chatgpt-user", user, workspace))
-                    .unwrap()
-                    .as_slice(),
-            ),
-            None => storage::digest(format!("chatgpt:{subject}:{workspace}").as_bytes()),
-        },
-        kind: "chatgpt".into(),
-        email,
-        principal: Some(principal),
+    let identity = match &principal.user {
+        Some(user) => storage::digest(
+            serde_json::to_vec(&("chatgpt-user", user, workspace))
+                .unwrap()
+                .as_slice(),
+        ),
+        None => storage::digest(format!("chatgpt:{subject}:{workspace}").as_bytes()),
+    };
+    Ok(ChatgptIdentity {
+        identity,
+        principal,
         workspace: workspace.into(),
     })
 }
