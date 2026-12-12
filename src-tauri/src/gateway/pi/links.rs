@@ -284,9 +284,9 @@ impl Gateway {
     /// Links pi to `client`'s gateway, or takes the link back. Linking hands
     /// out the key first and keeps the link, then writes the node where pi's
     /// gateway runs; a node that cannot be written takes the link and its key
-    /// back with it. Unlinking takes the node out first, and the default model
-    /// with it where it was one of the node's, then the link, then the key: a
-    /// key that cannot be taken back is told, and stays until it can.
+    /// back with it. Unlinking takes the node out with the link, and the
+    /// default model with them where it was one of the node's, then the key:
+    /// a key that cannot be taken back is told, and stays until it can.
     pub async fn set_pi_link(
         &self,
         client: ClientId,
@@ -385,20 +385,31 @@ impl Gateway {
     }
     fn link_off(&self, client: ClientId, target: &Gateway) -> Result<()> {
         let name = client.pi_node();
-        if self.0.inner.lock().running {
-            let _settings = self.pi_guard(None, true)?;
-            let mut s = self.0.inner.lock();
-            self.settle_pi(&mut s)?;
-            if let Some(home) = s.store.pi.home.clone().filter(|_| s.running) {
-                let wanted = BTreeMap::from([(name.to_owned(), None)]);
-                self.align_pi(&mut s, &home, wanted, Mode::Sync)?;
-            }
-        }
+        let running = self.0.inner.lock().running;
         {
+            let _settings = if running {
+                self.pi_guard(None, true)?
+            } else {
+                None
+            };
+            // The node goes with the link under one hold of the lock: a sync
+            // in between would find the link on and its key there, and write
+            // the node back for the key to be taken back under it.
             let mut s = self.0.inner.lock();
+            if running {
+                self.settle_pi(&mut s)?;
+                if let Some(home) = s.store.pi.home.clone().filter(|_| s.running) {
+                    let wanted = BTreeMap::from([(name.to_owned(), None)]);
+                    self.align_pi(&mut s, &home, wanted, Mode::Sync)?;
+                }
+            }
             let mut links = s.store.pi_links.clone();
             links.on.retain(|link| link.client != client);
             self.save_links(&mut s, links, Some(name))?;
+        }
+        #[cfg(test)]
+        if let Some(meanwhile) = UNLINKED.take() {
+            meanwhile();
         }
         if let Err(error) = target.revoke_link_keys(&[]) {
             self.0.inner.lock().error = Some(format!(
@@ -450,6 +461,14 @@ impl Gateway {
             })
             .collect()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does once a link was taken out and before its key is
+    /// taken back.
+    static UNLINKED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

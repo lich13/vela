@@ -365,6 +365,41 @@ async fn a_change_of_both_nodes_cut_off_is_finished_once_when_vela_opens_again()
 }
 
 #[tokio::test]
+async fn a_sync_once_a_link_s_node_is_out_does_not_write_it_back_for_its_key_to_go() {
+    let f = fixture().await;
+    f.add_pi(&["p-one"]);
+    f.add_codex("https://codex.example.invalid/v1", &["c-one"], json!({}));
+    f.start().await.unwrap();
+    f.link(ClientId::Codex, true).await.unwrap();
+    assert!(f.node("vela-codex").is_some());
+    // A sync of pi's nodes comes once the node is out of `models.json` and
+    // before Codex's gateway takes the key back.
+    let synced = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (pi, seen) = (f.pi.clone(), synced.clone());
+    UNLINKED.set(Some(Box::new(move || {
+        *seen.borrow_mut() = Some(pi.sync_pi());
+    })));
+    f.link(ClientId::Codex, false).await.unwrap();
+    let synced = synced.borrow_mut().take().expect("the sync ran");
+    assert!(!synced.unwrap());
+    assert_eq!(f.node("vela-codex"), None);
+    assert!(f.node(NODE).is_some());
+    assert!(f.linked_keys(&f.codex).is_empty());
+    assert!(!f
+        .pi
+        .0
+        .inner
+        .lock()
+        .store
+        .pi
+        .nodes
+        .contains_key("vela-codex"));
+    let link = f.link_info(ClientId::Codex);
+    assert!(!link.enabled);
+    assert_eq!(link.node, PiNodeState::Absent);
+}
+
+#[tokio::test]
 async fn a_node_waiting_with_a_key_taken_back_since_is_not_written() {
     let f = fixture().await;
     f.add_pi(&["p-one"]);
