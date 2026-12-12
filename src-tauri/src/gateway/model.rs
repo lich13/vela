@@ -156,6 +156,9 @@ pub(crate) enum Delegated {
     /// A search of the web that a client's own tool has the provider run.
     /// Not every provider can.
     WebSearch,
+    /// A web page that a client's own tool has the provider read. Not every
+    /// provider can.
+    WebFetch,
 }
 /// What one provider takes from the others, and the model and reasoning
 /// effort it runs it on. Either one set here replaces whatever the client
@@ -181,11 +184,15 @@ pub struct Delegate {
     pub web_search_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_search_effort: Option<String>,
+    /// A page is read by no model, so a fetch has neither of the two.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub web_fetch: bool,
 }
 impl Delegate {
     /// The model and the reasoning effort this provider runs `kind` on, each
     /// when it names one, if it takes that kind at all.
     pub(super) fn takes(&self, kind: Delegated) -> Option<(Option<&str>, Option<&str>)> {
+        const UNNAMED: &Option<String> = &None;
         let (taken, model, effort) = match kind {
             Delegated::Compaction => (
                 self.compaction,
@@ -202,6 +209,7 @@ impl Delegate {
                 &self.web_search_model,
                 &self.web_search_effort,
             ),
+            Delegated::WebFetch => (self.web_fetch, UNNAMED, UNNAMED),
         };
         taken.then_some((model.as_deref(), effort.as_deref()))
     }
@@ -220,6 +228,7 @@ pub struct DelegateEdit {
     pub take_web_search: Option<bool>,
     pub web_search_model: Option<String>,
     pub web_search_effort: Option<String>,
+    pub take_web_fetch: Option<bool>,
 }
 impl DelegateEdit {
     /// The form of a new provider that says nothing of what it takes over:
@@ -230,6 +239,7 @@ impl DelegateEdit {
         if self.take_compaction.is_some()
             || self.take_auxiliary.is_some()
             || self.take_web_search.is_some()
+            || self.take_web_fetch.is_some()
         {
             return self;
         }
@@ -245,6 +255,7 @@ impl DelegateEdit {
             Delegated::Compaction => self.take_compaction,
             Delegated::Auxiliary => self.take_auxiliary,
             Delegated::WebSearch => self.take_web_search,
+            Delegated::WebFetch => self.take_web_fetch,
         };
         taken == Some(true)
     }
@@ -306,6 +317,9 @@ impl DelegateEdit {
         }
         if let Some(value) = self.web_search_effort {
             delegate.web_search_effort = effort(value)?;
+        }
+        if let Some(value) = self.take_web_fetch {
+            delegate.web_fetch = value;
         }
         Ok(delegate)
     }
@@ -751,6 +765,12 @@ pub enum Edit {
         limit_retry_seconds: Option<u64>,
         #[serde(default)]
         limit_rest_seconds: Option<u64>,
+        /// Of what a provider may take over, one of DeepSeek Harness has the
+        /// two tools of the web, and runs neither on a model it names.
+        #[serde(default)]
+        take_web_search: Option<bool>,
+        #[serde(default)]
+        take_web_fetch: Option<bool>,
         id: Option<String>,
         base_url: String,
         token: String,
@@ -895,6 +915,15 @@ pub struct ProviderCopy {
     delegate: Option<Delegate>,
 }
 impl Store {
+    /// Whether requests may go to `provider` as the mode stands: one of the
+    /// queue, or in manual mode the one chosen.
+    pub(super) fn routes_to(&self, provider: &Provider) -> bool {
+        if self.mode == "auto" {
+            provider.queued
+        } else {
+            self.selected.as_deref() == Some(provider.id.as_str())
+        }
+    }
     /// The provider `id` as it is copied, and where it stands in the list.
     pub(super) fn provider_copy(&self, id: &str) -> Result<(usize, ProviderCopy)> {
         let index = self
@@ -1195,6 +1224,8 @@ impl Store {
                 retry_intensity,
                 limit_retry_seconds,
                 limit_rest_seconds,
+                take_web_search,
+                take_web_fetch,
                 id,
                 base_url,
                 token,
@@ -1206,7 +1237,11 @@ impl Store {
                 let replacing_token = !token.is_empty();
                 self.edit(
                     Edit::SaveProvider {
-                        delegate: Default::default(),
+                        delegate: DelegateEdit {
+                            take_web_search,
+                            take_web_fetch,
+                            ..Default::default()
+                        },
                         end_on_message_stop: None,
                         filter_count_tokens: None,
                         buffer_complete_response,

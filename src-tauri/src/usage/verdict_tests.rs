@@ -581,7 +581,7 @@ fn a_database_of_version_14_is_taken_over_with_its_rollups_counted_again() {
     let store = Store::open(dir.path()).unwrap();
     let c = &store.connection;
     let (version, generation, _, made) = state(c);
-    assert_eq!((version, generation.as_deref()), (15, Some("4")));
+    assert_eq!((version, generation.as_deref()), (16, Some("4")));
     assert!(made.contains(&format!("view|usage_metrics|usage_metrics|{view}")));
     assert_eq!(projected_of(c, &cancelled), (2, 0, 0));
     assert_eq!(projected_of(c, &unanswered), (2, 2, 0));
@@ -689,7 +689,7 @@ fn a_database_of_version_14_that_holds_nothing_is_taken_over_too() {
     let store = Store::open(dir.path()).unwrap();
     let (version, generation, _, now) = state(&store.connection);
     // The Claude sessions are read again whether or not any was read before.
-    assert_eq!((version, generation.as_deref()), (15, Some("1")));
+    assert_eq!((version, generation.as_deref()), (16, Some("1")));
     assert_eq!(now, made);
     assert_eq!(store.dashboard(&filter(None)).unwrap().totals.requests, 0);
 }

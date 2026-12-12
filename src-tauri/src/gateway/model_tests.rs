@@ -978,6 +978,8 @@ fn a_copy_takes_everything_but_the_identity_and_sits_below_its_original() {
     let mut store = Store::default();
     let save = |name: &str| Edit::SaveDshProvider {
         buffer_complete_response: None,
+        take_web_search: None,
+        take_web_fetch: None,
         id: None,
         name: Some(name.into()),
         base_url: "https://primary.example.invalid".into(),

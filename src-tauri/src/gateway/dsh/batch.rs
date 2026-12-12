@@ -164,6 +164,7 @@ impl Gateway {
                 &store.local_token,
                 &store.settings,
                 &models,
+                web::wanted(&store),
                 previous.as_ref(),
                 store.dsh.as_ref(),
             )?;

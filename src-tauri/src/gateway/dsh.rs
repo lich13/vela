@@ -28,6 +28,7 @@ mod saved_route_tests;
 #[cfg(test)]
 mod shared_profile_tests;
 mod snapshot;
+pub mod web;
 pub use batch::Batch;
 
 const ROUTE: &str = "vela";
@@ -138,7 +139,7 @@ fn row_config(seq: &Sequence, id: &str, inherited: Option<&Mapping>) -> Result<M
     }
     mapping(&row, "config")
 }
-fn editable_patch(raw: &str, make_default: bool) -> Result<(YamlFile, Sequence)> {
+fn editable_patch(raw: &str, make_default: bool, more: &[&str]) -> Result<(YamlFile, Sequence)> {
     let (_, seq) = patch_file(raw)?;
     // yaml-edit cannot append a block mapping to a flow sequence, and appending
     // after a trailing comment can join the new row to that comment. Insert
@@ -147,8 +148,8 @@ fn editable_patch(raw: &str, make_default: bool) -> Result<(YamlFile, Sequence)>
         return Err(error("接入前请将 profile patch 展开为多行 YAML 数组"));
     }
     let mut rows = String::new();
-    for id in [PI, DEFAULT] {
-        if (id == PI || make_default) && find_row(&seq, id)?.is_none() {
+    for id in [PI, DEFAULT].into_iter().chain(more.iter().copied()) {
+        if (id != DEFAULT || make_default) && find_row(&seq, id)?.is_none() {
             rows.push_str(&format!("- id: {id}\n"));
         }
     }
@@ -232,6 +233,8 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(serialize_with = "snapshot::settings")]
     settings: Option<Change>,
+    #[serde(default, skip_serializing_if = "web::Tools::untouched")]
+    web: web::Tools,
     #[serde(default)]
     profiles: BTreeMap<String, ProfileSnapshot>,
 }
@@ -241,6 +244,8 @@ struct ProfileSnapshot {
     active: bool,
     #[serde(serialize_with = "snapshot::patch")]
     patch: Change,
+    #[serde(default, skip_serializing_if = "web::Tools::untouched")]
+    web: web::Tools,
 }
 impl Snapshot {
     fn entries(&self) -> BTreeMap<String, ProfileSnapshot> {
@@ -251,6 +256,7 @@ impl Snapshot {
                     options: self.options.clone(),
                     active: self.active,
                     patch: self.patch.clone(),
+                    web: self.web.clone(),
                 },
             )])
         } else {
@@ -266,6 +272,7 @@ impl Snapshot {
             credentials: self.credentials.clone(),
             home_patch: self.home_patch.clone(),
             settings: self.settings.clone(),
+            web: p.web.clone(),
             profiles: BTreeMap::new(),
         })
     }
@@ -301,6 +308,8 @@ struct Input {
     layers: Vec<(PathBuf, String)>,
     configs: BTreeMap<String, Mapping>,
     names: BTreeMap<String, String>,
+    /// What the bundles say of the two plugins behind the web tools.
+    web: BTreeMap<String, web::Inherited>,
 }
 impl Input {
     fn read(home: &Path, profile: &str) -> Result<Self> {
@@ -321,6 +330,7 @@ impl Input {
             layers: vec![],
             configs: BTreeMap::new(),
             names: BTreeMap::new(),
+            web: BTreeMap::new(),
         };
         input.layers.push((
             input.dir.join("package.json"),
@@ -433,6 +443,13 @@ impl Input {
             if let Some(insert) = row.get_sequence("insert") {
                 self.read_layer(&insert, depth + 1)?;
             }
+            // Nothing these two say stops an attach: a tool whose plugin
+            // cannot be read is left alone.
+            if let Some(id) =
+                string(row.get("id")).filter(|s| [web::WEB, web::WEB_API].contains(&s.as_str()))
+            {
+                self.web.entry(id).or_default().layer(row);
+            }
             if let Some(id) = string(row.get("id")).filter(|s| [PI, DEFAULT].contains(&s.as_str()))
             {
                 if let Some(name) = string(row.get("name")) {
@@ -536,21 +553,27 @@ fn credentials(raw: Option<&str>) -> Result<Document> {
     }
     Ok(doc)
 }
+#[allow(clippy::too_many_arguments)]
 fn prepare_shared(
     input: &mut Input,
     mut options: Options,
     token: &str,
     settings: &super::model::Settings,
     models: &[serde_json::Value],
+    tools: web::Wanted,
     previous: Option<&Snapshot>,
     shared: Option<&Snapshot>,
 ) -> Result<Snapshot> {
     let port = settings.port;
     let set_model = options.model.is_some() || previous.is_none_or(|s| !s.active);
-    let (patch_file, patch) = editable_patch(
-        input.patch.before.as_deref().unwrap_or("[]\n"),
-        options.make_default,
-    )?;
+    let raw = input.patch.before.clone().unwrap_or_else(|| "[]\n".into());
+    // What was written for the web tools is the profile's while it is attached.
+    let written = previous
+        .filter(|s| s.active)
+        .map(|s| s.web.clone())
+        .unwrap_or_default();
+    let rows = web::rows_needed(&raw, input, tools, &written, port)?;
+    let (patch_file, patch) = editable_patch(&raw, options.make_default, &rows)?;
     let config = row_config(&patch, PI, input.configs.get(PI))?;
     let providers = mapping(&config, "providers")?;
     let leftover_route = providers.contains_key(ROUTE) && previous.is_none_or(|s| !s.active);
@@ -670,9 +693,12 @@ fn prepare_shared(
         }
     }
     refs.set(KEY, token);
+    let (web, missing) = web::settle(&patch, input, tools, &written, port, &rows)?;
     input.patch.after = patch_file.to_string();
     let generated = sequence(&input.patch.after)?;
     if !equal(owned_route(&generated)?, owned_route(&patch)?)
+        || !missing.is_empty()
+        || !web::holds(&generated, &web)
         || (options.make_default
             && find_row(&generated, DEFAULT)?.is_none_or(|(_, row)| {
                 row.get_mapping("config").is_none_or(|config| {
@@ -701,6 +727,7 @@ fn prepare_shared(
         credentials: input.credentials.clone(),
         home_patch: input.home_patch.clone(),
         settings: input.settings.clone(),
+        web,
         profiles: shared.map(Snapshot::entries).unwrap_or_default(),
     };
     // A route taken over keeps the state from before it was first written.
@@ -734,6 +761,7 @@ fn prepare_shared(
             options: result.options.clone(),
             active: true,
             patch: result.patch.clone(),
+            web: result.web.clone(),
         },
     );
     Ok(result)
@@ -925,6 +953,14 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
     if snapshot.options.make_default {
         restore_default(&current, &before, &after, input.configs.get(DEFAULT))?;
     }
+    web::settle(
+        &current,
+        input,
+        web::Wanted::default(),
+        &snapshot.web,
+        0,
+        &[],
+    )?;
     input.patch.after = patch_file.to_string();
     if current.is_empty() {
         input.patch.after.insert_str(
@@ -1141,6 +1177,7 @@ pub(super) fn commit_mapping(
         return store.persist(&data.join("gateway.json"), expected);
     };
     let models = models::for_store(store);
+    let tools = web::wanted(store);
     let mut inputs = vec![];
     let mut merged = snapshot.clone();
     for profile in snapshot.active_profiles() {
@@ -1153,6 +1190,7 @@ pub(super) fn commit_mapping(
             &store.local_token,
             &store.settings,
             &models,
+            tools,
             Some(&profile),
             Some(&snapshot),
         )?;
@@ -1165,6 +1203,7 @@ pub(super) fn commit_mapping(
         if prepared.options.profile == merged.options.profile {
             merged.patch = prepared.patch;
             merged.options = prepared.options;
+            merged.web = prepared.web;
         }
         merged.home_patch = prepared.home_patch;
         merged.settings = prepared.settings;
@@ -1348,7 +1387,10 @@ impl Gateway {
         }
         let token = self.0.registry.unique_local_token(self.0.client, &token);
         let previous = old.as_ref().and_then(|s| s.for_profile(&options.profile));
-        let mut route_settings = self.0.inner.lock().store.settings.clone();
+        let (mut route_settings, tools) = {
+            let s = self.0.inner.lock();
+            (s.store.settings.clone(), web::wanted(&s.store))
+        };
         route_settings.port = listener.port;
         let snapshot = prepare_shared(
             &mut input,
@@ -1356,6 +1398,7 @@ impl Gateway {
             &token,
             &route_settings,
             &models,
+            tools,
             previous.as_ref(),
             old.as_ref(),
         )?;
@@ -1457,6 +1500,10 @@ impl Gateway {
                     if let Some(profile) = dsh.profiles.get_mut(&snapshot.options.profile) {
                         profile.active = false;
                         profile.options.model = model;
+                        profile.web = Default::default();
+                    }
+                    if dsh.options.profile == snapshot.options.profile {
+                        dsh.web = Default::default();
                     }
                     dsh.active = dsh.profiles.values().any(|p| p.active);
                 }
@@ -1582,6 +1629,8 @@ fn import_selection(
             store.edit(
                 super::model::Edit::SaveDshProvider {
                     buffer_complete_response: None,
+                    take_web_search: None,
+                    take_web_fetch: None,
                     endless_mode: None,
                     upstream_retry_seconds: None,
                     normal_retry_seconds: None,
@@ -1665,6 +1714,7 @@ mod tests {
                 ..Default::default()
             },
             models,
+            web::Wanted::default(),
             previous,
             previous,
         )
@@ -1864,6 +1914,8 @@ mod tests {
                     .edit(
                         super::super::Edit::SaveDshProvider {
                             buffer_complete_response: None,
+                            take_web_search: None,
+                            take_web_fetch: None,
                             endless_mode: None,
                             upstream_retry_seconds: None,
                             normal_retry_seconds: None,

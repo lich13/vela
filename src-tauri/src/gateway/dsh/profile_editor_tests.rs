@@ -53,6 +53,8 @@ fn gateway(home: &Path) -> Gateway {
         .edit(
             Edit::SaveDshProvider {
                 buffer_complete_response: None,
+                take_web_search: None,
+                take_web_fetch: None,
                 endless_mode: None,
                 upstream_retry_seconds: None,
                 normal_retry_seconds: None,
@@ -529,6 +531,8 @@ fn official_api_key_route_is_discoverable_and_matched_as_provider() {
         .edit(
             Edit::SaveDshProvider {
                 buffer_complete_response: None,
+                take_web_search: None,
+                take_web_fetch: None,
                 endless_mode: None,
                 upstream_retry_seconds: None,
                 normal_retry_seconds: None,

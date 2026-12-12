@@ -158,10 +158,24 @@ pub(super) fn publish(g: &Gateway, event: crate::events::Record) -> Reported {
 pub(super) struct Permits {
     provider: Option<Permit>,
     model: Option<Permit>,
+    /// The second permit is of a tool the provider runs beside its models.
+    tool: bool,
     scope: crate::events::HealthScope,
     failure: Option<(Option<u16>, crate::events::Details)>,
 }
 impl Permits {
+    /// Where a failure that would be settled at `scope` is. A tool has limits
+    /// and faults of its own: whatever goes wrong with a call of one stays on
+    /// the tool's circuit, and the provider's conversations are not judged by
+    /// it.
+    fn scoped(&self, scope: crate::events::HealthScope) -> crate::events::HealthScope {
+        if self.tool && scope == crate::events::HealthScope::Provider {
+            crate::events::HealthScope::Model
+        } else {
+            scope
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn report(
         &mut self,
@@ -199,7 +213,7 @@ impl Permits {
                 details.wait_seconds = None;
             }
         }
-        self.scope = details.health_scope.unwrap_or_else(|| {
+        self.scope = self.scoped(details.health_scope.unwrap_or_else(|| {
             if (reason == Reason::Network
                 && status.is_none()
                 && matches!(details.phase, Some(Phase::Connect | Phase::WsHandshake)))
@@ -211,7 +225,7 @@ impl Permits {
             } else {
                 HealthScope::Request
             }
-        });
+        }));
         let target = match self.scope {
             HealthScope::Provider => &mut self.provider,
             _ => &mut self.model,
@@ -314,13 +328,13 @@ impl Permits {
         retry: Option<Duration>,
     ) {
         if self.failure.is_none() {
-            self.scope = details.health_scope.unwrap_or_else(|| {
+            self.scope = self.scoped(details.health_scope.unwrap_or_else(|| {
                 if self.model.is_none() && super::failure_policy::temporary(details) {
                     crate::events::HealthScope::Provider
                 } else {
                     self.scope
                 }
-            });
+            }));
             let mut timing = details.clone();
             timing.wait_seconds = retry.map(|d| d.as_secs() + u64::from(d.subsec_nanos() > 0));
             let target = if self.scope == crate::events::HealthScope::Provider {
@@ -351,6 +365,7 @@ impl Permits {
         Some(Self {
             provider: Some(provider),
             model,
+            tool: matches!(requirement, super::routing::Requirement::Tool(_)),
             scope,
             failure: None,
         })

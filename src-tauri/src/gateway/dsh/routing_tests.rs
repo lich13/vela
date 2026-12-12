@@ -116,6 +116,8 @@ fn incompatible_protocol_is_explained_and_ambiguous_mapping_is_left_empty() {
         .edit(
             Edit::SaveDshProvider {
                 buffer_complete_response: None,
+                take_web_search: None,
+                take_web_fetch: None,
                 endless_mode: None,
                 upstream_retry_seconds: None,
                 normal_retry_seconds: None,
@@ -167,6 +169,8 @@ impl Fixture {
                 .edit(
                     Edit::SaveDshProvider {
                         buffer_complete_response: None,
+                        take_web_search: None,
+                        take_web_fetch: None,
                         endless_mode: None,
                         upstream_retry_seconds: None,
                         normal_retry_seconds: None,
@@ -267,6 +271,8 @@ async fn a_profile_attaches_with_no_provider_and_the_last_one_can_go_while_it_ru
     };
     let id = edit(Edit::SaveDshProvider {
         buffer_complete_response: None,
+        take_web_search: None,
+        take_web_fetch: None,
         endless_mode: None,
         upstream_retry_seconds: None,
         normal_retry_seconds: None,
@@ -1184,6 +1190,8 @@ fn endless_settings(fixture: &Fixture, class: RetryClass, codes: Option<Vec<u16>
         .edit(
             Edit::SaveDshProvider {
                 buffer_complete_response: None,
+                take_web_search: None,
+                take_web_fetch: None,
                 endless_mode: Some(true),
                 upstream_retry_seconds: seconds(RetryClass::Risk),
                 limit_retry_seconds: seconds(RetryClass::Limit),
@@ -1310,6 +1318,8 @@ async fn a_dsh_provider_answering_whole_drops_a_cut_stream_and_sends_the_whole_o
         Edit::Settings { settings },
         Edit::SaveDshProvider {
             buffer_complete_response: Some(true),
+            take_web_search: None,
+            take_web_fetch: None,
             endless_mode: None,
             upstream_retry_seconds: None,
             limit_retry_seconds: None,
@@ -1339,3 +1349,6 @@ async fn a_dsh_provider_answering_whole_drops_a_cut_stream_and_sends_the_whole_o
     assert_eq!(*calls.lock(), 2);
     fixture.gateway.stop().await.unwrap();
 }
+
+#[path = "tools_tests.rs"]
+mod tools_tests;

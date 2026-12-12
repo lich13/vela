@@ -383,6 +383,10 @@ pub struct Meter {
     pub(crate) reported_cache_write: Option<u64>,
     #[serde(skip)]
     pub(crate) thinking_seen: bool,
+    /// Whether the response held what its provider charges a tool request
+    /// for, where the gateway looked: `None` where it did not.
+    #[serde(skip)]
+    pub(crate) billable: Option<bool>,
 }
 
 pub(crate) fn has_thinking_block(v: &Value) -> bool {
@@ -768,6 +772,8 @@ pub enum Operation {
     Model,
     WebSearch,
     Compaction,
+    /// A page a provider reads for the client through an endpoint of its own.
+    WebFetch,
 }
 impl Operation {
     pub fn as_str(self) -> &'static str {
@@ -775,6 +781,22 @@ impl Operation {
             Self::Model => "model",
             Self::WebSearch => "web_search",
             Self::Compaction => "compaction",
+            Self::WebFetch => "web_fetch",
+        }
+    }
+    /// A request of a tool a provider runs beside its models: it names no
+    /// model, uses no tokens and is charged by the request.
+    pub fn tool(self) -> bool {
+        matches!(self, Self::WebSearch | Self::WebFetch)
+    }
+    /// What one request of this operation costs in US dollars where `client`'s
+    /// providers charge by the request: DeepSeek lists its search and its
+    /// fetch at 0.75 dollars a thousand, a Codex search is taken at a cent.
+    pub fn request_rate(self, client: &str) -> Option<&'static str> {
+        match (client, self) {
+            ("dsh", Self::WebSearch | Self::WebFetch) => Some("0.00075"),
+            (_, Self::WebSearch) => Some("0.01"),
+            _ => None,
         }
     }
     pub fn for_path(path: &str) -> Self {
@@ -849,6 +871,8 @@ pub enum RoutingDecision {
     AuxiliaryTakeover,
     /// A provider set to take web searches served this one.
     WebSearchTakeover,
+    /// A provider set to take the fetching of web pages served this one.
+    WebFetchTakeover,
     #[serde(other)]
     Unknown,
 }
@@ -990,6 +1014,11 @@ pub struct Attempt {
     pub routing_outcome: Option<crate::events::RoutingOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inclusive_input_tokens: Option<u64>,
+    /// Whether the response to a tool request held what its provider charges
+    /// for: the results of a search, the text of a fetched page. `None` where
+    /// the request is charged whatever it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billable: Option<bool>,
     #[serde(default)]
     pub compaction_kind: Option<String>,
     #[serde(default)]
@@ -1223,6 +1252,7 @@ impl Default for Attempt {
             availability: Default::default(),
             usage_sources: Default::default(),
             inclusive_input_tokens: None,
+            billable: None,
             pricing_basis: None,
             mapping_revision: None,
             repeat_count: 1,
@@ -1270,38 +1300,57 @@ impl Attempt {
         }
     }
     pub fn grouping_model(&self) -> Option<&str> {
-        if self.operation == Operation::WebSearch {
-            Some("web_search")
+        if self.operation.tool() {
+            Some(self.operation.as_str())
         } else {
             self.pricing_model.as_deref()
         }
     }
-    pub fn search_price(&self) -> Option<PriceSnapshot> {
-        if self.operation != Operation::WebSearch
-            || !matches!(self.outcome.as_str(), "success" | "limited")
+    /// The price of a tool request of `client`'s, which is charged by the
+    /// request and only where it was served. One whose response is known to
+    /// hold nothing was served and costs nothing; a request that failed has
+    /// no price.
+    pub fn request_price(&self, client: &str) -> Option<PriceSnapshot> {
+        let rate = self.operation.request_rate(client)?;
+        if !matches!(self.outcome.as_str(), "success" | "limited")
             || !self.status.is_some_and(|s| (200..300).contains(&s))
         {
             return None;
         }
         let multiplier = decimal(&self.cost_multiplier)?;
+        let quantity = u8::from(self.billable != Some(false));
+        let operation = self.operation.as_str();
         Some(PriceSnapshot {
-            version: "web-search-v1".into(),
+            version: if self.operation == Operation::WebFetch {
+                "web-fetch-v1"
+            } else {
+                "web-search-v1"
+            }
+            .into(),
             source: "endpoint".into(),
-            model: "web_search".into(),
+            model: operation.into(),
             multiplier: self.cost_multiplier.clone(),
-            rates: std::collections::BTreeMap::from([("cost_per_request".into(), "0.01".into())]),
-            cost: (Decimal::new(1, 2) * multiplier).normalize().to_string(),
+            rates: std::collections::BTreeMap::from([("cost_per_request".into(), rate.into())]),
+            cost: (decimal(rate)? * Decimal::from(quantity) * multiplier)
+                .normalize()
+                .to_string(),
             basis: Some(
-                serde_json::json!({"operation":"web_search","unit":"request","quantity":1,"cost_per_request":"0.01"}),
+                serde_json::json!({"operation":operation,"unit":"request","quantity":quantity,"cost_per_request":rate}),
             ),
         })
     }
-    pub fn calculate_price(&self, pricing: &super::pricing::Pricing) -> Option<PriceSnapshot> {
+    /// The price of an attempt of a request of `client`'s as it is worked
+    /// out now, for one that has none yet.
+    pub fn calculate_price(
+        &self,
+        pricing: &super::pricing::Pricing,
+        client: &str,
+    ) -> Option<PriceSnapshot> {
         if self.transport == "session_prompt" {
             return None;
         }
-        if self.operation == Operation::WebSearch {
-            self.search_price()
+        if self.operation.tool() {
+            self.request_price(client)
         } else {
             pricing
                 .quote_at(
@@ -1441,7 +1490,7 @@ impl Record {
     }
     fn signature_with_cache_read(&self, cache_read: Option<u64>) -> Option<String> {
         let a = self.final_attempt()?;
-        if a.operation == Operation::WebSearch || a.tokens.total().is_none_or(|n| n == 0) {
+        if a.operation.tool() || a.tokens.total().is_none_or(|n| n == 0) {
             return None;
         }
         let model = a

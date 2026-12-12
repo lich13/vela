@@ -26,6 +26,10 @@ pub struct Observation {
     pub retry_after: Option<std::time::Duration>,
     pub capacity_error: bool,
     pub search_content: bool,
+    /// Whether a response read whole holds what a web tool is asked for: the
+    /// results of a search, the text of a page. `None` where it has the
+    /// shape of neither.
+    pub tool_result: Option<bool>,
     pub opaque_output: bool,
     pub compaction_fingerprint: Option<String>,
     pub compaction_incompatible: bool,
@@ -127,6 +131,13 @@ impl Observation {
                 outer.get("type").and_then(Value::as_str),
                 Some("search.result" | "search.results" | "web_search.result")
             );
+        if projected {
+            if let Some(results) = outer.get("results").and_then(Value::as_array) {
+                self.tool_result = Some(!results.is_empty());
+            } else if let Some(content) = outer.get("content").and_then(Value::as_str) {
+                self.tool_result = Some(!content.is_empty());
+            }
+        }
         let event = outer.get("type").and_then(Value::as_str).unwrap_or("");
         let status = value.get("status").and_then(Value::as_str).unwrap_or("");
         let response_id = crate::usage::model::response_id(outer);
@@ -1022,6 +1033,9 @@ pub struct Protocol {
     /// own: what it writes is recorded, the conversation does not move.
     took_over: bool,
     compaction_operation: bool,
+    /// The request is a call of a client's web tool, which its provider
+    /// charges for by what the response holds.
+    tool: bool,
     /// The compaction leaves a window its response does not name.
     unnamed_window: bool,
     buffering: bool,
@@ -1070,6 +1084,7 @@ impl Protocol {
             ownership: None,
             took_over: false,
             compaction_operation: false,
+            tool: false,
             unnamed_window: false,
             buffering: false,
             routing_log: None,
@@ -1406,6 +1421,11 @@ impl Protocol {
     pub fn set_operation(&mut self, operation: crate::usage::model::Operation) {
         self.compaction_operation = operation == crate::usage::model::Operation::Compaction;
     }
+    /// The request is a call of a client's web tool: its response is looked
+    /// into for what the provider charges a call for.
+    pub fn set_tool(&mut self, tool: bool) {
+        self.tool = tool;
+    }
     /// A compaction in a protocol that marks nothing in its response: the
     /// conversation's next request is taken to be the one after it.
     pub fn leaves_unnamed_window(&mut self) {
@@ -1570,6 +1590,18 @@ impl Protocol {
             || self.transport_failure
             || self.terminal() == Some(Terminal::Cancelled);
         meter.first_token_ms = self.first_usage_ms;
+        if self.tool && self.finished && self.succeeded() {
+            // A tool is charged only for a response that holds what was asked
+            // for: one with nothing in it, or with no body at all, is not.
+            // Of one that could not be read through nothing is known.
+            meter.billable = if self.transfer.upstream_bytes == 0 {
+                Some(false)
+            } else if self.observation.incomplete {
+                None
+            } else {
+                Some(self.observation.tool_result.unwrap_or(false))
+            };
+        }
         let outcome = self.terminal().map(|t| match t {
             Terminal::Success => "success",
             Terminal::Limited => "limited",

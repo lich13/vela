@@ -47,6 +47,10 @@ pub fn transient_delay(
 #[derive(Clone, Debug, PartialEq)]
 pub enum Requirement {
     Resource,
+    /// A call of a tool the provider runs beside its models, at an address
+    /// the client has for it. It needs no model, and a provider keeps the
+    /// health of each tool apart from that of its models.
+    Tool(super::model::Delegated),
     Model(String),
     Unknown,
 }
@@ -59,7 +63,7 @@ impl Requirement {
     }
     pub fn allows(&self, allowed: Option<&[String]>) -> bool {
         match (self, allowed) {
-            (Self::Resource, _) | (_, None) => true,
+            (Self::Resource | Self::Tool(_), _) | (_, None) => true,
             (Self::Model(model), Some(allowed)) => allowed.contains(model),
             (Self::Unknown, Some(_)) => false,
         }
@@ -102,9 +106,11 @@ pub fn resource(method: &hyper::Method, path: &str) -> bool {
 /// What may be sent a second time when nothing says whether the first
 /// arrived: what a provider keeps as it is however often it is asked, and a
 /// call of a model, which makes nothing that would then be there twice.
+/// So does a web tool of DeepSeek Harness, which only reads what is there.
 /// Whatever else is posted may have made a file, an upload or a batch already.
-pub fn repeatable(method: &hyper::Method, path: &str) -> bool {
+pub fn repeatable(client: super::ClientId, method: &hyper::Method, path: &str) -> bool {
     method.is_idempotent()
+        || super::delegation::dsh_tool(client, method, path).is_some()
         || (*method == hyper::Method::POST
             && (super::gemini::model(path).is_some()
                 || matches!(

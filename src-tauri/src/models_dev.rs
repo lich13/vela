@@ -1363,7 +1363,7 @@ mod tests {
             ..Default::default()
         };
         for attempt in &mut record.attempts {
-            attempt.price = attempt.calculate_price(prices);
+            attempt.price = attempt.calculate_price(prices, "antigravity");
             assert!(attempt.price.is_none());
         }
         service
