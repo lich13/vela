@@ -135,6 +135,41 @@ search.attempts[0] = {
     },
   },
 };
+// DSH's search and fetch tools: neither names a model nor streams, and each
+// is charged by the request at its own rate.
+for (const [row, operation] of [
+  [rows[11], "web_search"],
+  [rows[13], "web_fetch"],
+] as const) {
+  row.client = "dsh";
+  row.source = "proxy";
+  row.attempts[0] = {
+    ...row.attempts[0],
+    provider: "primary",
+    operation,
+    stream: false,
+    firstTokenMs: null,
+    requestedModel: null,
+    responseModel: null,
+    pricingModel: operation,
+    routingDecision: `${operation}_takeover`,
+    tokens: { input: null, output: null, cacheRead: null, cacheWrite: null },
+    price: {
+      version: `${operation.replace("_", "-")}-v1`,
+      source: "request",
+      model: operation,
+      multiplier: "1",
+      rates: { cost_per_request: "0.00075" },
+      cost: "0.00075",
+      basis: {
+        operation,
+        unit: "request",
+        quantity: 1,
+        cost_per_request: "0.00075",
+      },
+    },
+  };
+}
 if (densePreview) {
   const completed = rows[2].attempts[0];
   completed.transport = "websocket";
@@ -737,7 +772,8 @@ export function usagePreview(
       if (client && row.client !== client) continue;
       for (const a of row.attempts) {
         const m = a.responseModel ?? a.requestedModel ?? a.pricingModel;
-        if (m && m !== "unknown" && m !== "web_search") seen.add(m);
+        if (m && !["unknown", "web_search", "web_fetch"].includes(m))
+          seen.add(m);
       }
     }
     return [...seen].map((model) => {
