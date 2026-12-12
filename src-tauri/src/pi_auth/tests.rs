@@ -995,3 +995,405 @@ fn a_newer_vault_is_not_read_and_a_broken_one_is_kept() {
     assert_eq!(error.code, code::STORE);
     assert_eq!(fs::read(f.paths.vault_file()).unwrap(), b"{");
 }
+
+const GOOGLE: &str = identity::GOOGLE;
+fn google(access: &str, refresh: &str, expires: i64) -> Value {
+    json!({"google-ai-ultra": oauth(access, refresh, expires)})
+}
+fn entry_of(f: &Fixture, id: &str) -> StoredEntry {
+    f.vault()
+        .entries
+        .into_iter()
+        .find(|e| e.id == id)
+        .unwrap_or_else(|| panic!("no entry {id}"))
+}
+fn sign_in_key(access: &str, refresh: &str, expires: i64) -> String {
+    let login = Credential::parse(oauth(access, refresh, expires)).unwrap();
+    identity::sign_in_key(GOOGLE, &login).unwrap()
+}
+
+#[test]
+fn a_google_login_is_asked_of_google_once_and_one_account_holds_every_sign_in_of_it() {
+    let f = fixture();
+    let now = now_ms();
+    let answers = Answers::default()
+        .with_google("ya29.a1", "fixture-alice")
+        .with_google("ya29.a3", "fixture-alice")
+        .with_google("ya29.b1", "fixture-bob");
+    // A new sign-in: Google is asked once, and names the account.
+    f.write(google("ya29.a1", "1//a", now + HOUR));
+    let first = f.state_by(&answers);
+    assert!(first.added);
+    assert_eq!(answers.asked_google(), 1);
+    let alice = current(&first, GOOGLE).unwrap().clone();
+    assert_eq!(alice.name, "fixture-alice@example.invalid");
+    assert_eq!(
+        alice.email.as_deref(),
+        Some("fixture-alice@example.invalid")
+    );
+    assert_eq!(alice.plan, None);
+    assert!(!alice.stale);
+    let ends = alice.sign_in_ends_at.unwrap();
+    assert!((now..=now_ms()).contains(&(ends - identity::GOOGLE_SIGN_IN)));
+    assert_eq!(
+        entry_of(&f, &alice.id).identity,
+        Some(identity::google_key("fixture-alice"))
+    );
+    f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 1);
+    // pi renews it: the same sign-in, and nobody is asked.
+    f.write(google("ya29.a2", "1//a", now + 2 * HOUR));
+    let renewed = f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 1);
+    let held = current(&renewed, GOOGLE).unwrap();
+    assert_eq!(held.id, alice.id);
+    assert!(!held.splittable && !renewed.added);
+    assert_eq!(held.sign_in_ends_at, Some(ends));
+    // Signed in again, a week on: another sign-in of the same account.
+    f.write(google("ya29.a3", "1//a-again", now + 3 * HOUR));
+    let again = f.state_by(&answers);
+    assert!(!again.added);
+    assert_eq!(answers.asked_google(), 2);
+    assert_eq!(group(&again, GOOGLE).accounts.len(), 1);
+    let held = current(&again, GOOGLE).unwrap();
+    assert_eq!(held.id, alice.id);
+    assert!(!held.splittable);
+    assert!(held.sign_in_ends_at.unwrap() >= ends);
+    assert!(entry_of(&f, &alice.id).credential.contains("1//a-again"));
+    // Another account is another account.
+    f.write(google("ya29.b1", "1//b", now + HOUR));
+    let other = f.state_by(&answers);
+    assert!(other.added);
+    assert_eq!(answers.asked_google(), 3);
+    let bob = current(&other, GOOGLE).unwrap();
+    assert_ne!(bob.id, alice.id);
+    assert_eq!(bob.email.as_deref(), Some("fixture-bob@example.invalid"));
+    assert_eq!(group(&other, GOOGLE).accounts.len(), 2);
+    // A login whose access token has ended is not asked about, and is
+    // known by its sign-in alone.
+    f.write(google("ya29.c1", "1//c", now - MINUTE));
+    let ended = f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 3);
+    let unknown = current(&ended, GOOGLE).unwrap();
+    assert_eq!(unknown.name, "Google AI Ultra plan 1");
+    assert!(unknown.stale && unknown.email.is_none());
+    assert!(unknown.sign_in_ends_at.is_some());
+    // No token reaches a window.
+    let told = serde_json::to_string(&ended).unwrap();
+    assert!(!told.contains("ya29.") && !told.contains("1//"));
+    // Other providers' accounts tell no end of a sign-in, and keep none.
+    f.write(
+        json!({"openrouter": key("k1"), "google-ai-ultra": oauth("ya29.c1", "1//c", now - MINUTE)}),
+    );
+    let keyed = f.state_by(&answers);
+    assert_eq!(current(&keyed, "openrouter").unwrap().sign_in_ends_at, None);
+    let vault = String::from_utf8(f.vault_bytes()).unwrap();
+    let saved: Value = serde_json::from_str(&vault).unwrap();
+    let openrouter = saved["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["provider"] == "openrouter")
+        .unwrap();
+    assert!(openrouter.get("signedInAt").is_none() && openrouter.get("asked").is_none());
+}
+
+#[test]
+fn a_failed_ask_falls_back_to_the_sign_in_and_the_next_login_of_it_is_asked_about() {
+    let f = fixture();
+    let now = now_ms();
+    // Google does not answer for the first login.
+    let answers = Answers::default().with_google("ya29.2", "fixture-alice");
+    f.write(google("ya29.1", "1//a", now + HOUR));
+    let first = f.state_by(&answers);
+    assert!(first.added);
+    assert_eq!(answers.asked_google(), 1);
+    let account = current(&first, GOOGLE).unwrap().clone();
+    assert_eq!(account.name, "Google AI Ultra plan 1");
+    assert_eq!(account.email, None);
+    assert_eq!(
+        entry_of(&f, &account.id).identity,
+        Some(sign_in_key("ya29.1", "1//a", now + HOUR))
+    );
+    // The same login is not asked about again, by the poll or a window.
+    let mut stamp = None;
+    poll_state(&f.paths, &f.file, &answers, &mut stamp).unwrap();
+    f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 1);
+    // pi renews it: the next login of the sign-in is asked about, and tells.
+    f.write(google("ya29.2", "1//a", now + 2 * HOUR));
+    let second = f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 2);
+    assert!(!second.added);
+    let held = current(&second, GOOGLE).unwrap();
+    assert_eq!(held.id, account.id);
+    assert_eq!(held.name, "fixture-alice@example.invalid");
+    assert_eq!(held.sign_in_ends_at, account.sign_in_ends_at);
+    assert_eq!(
+        entry_of(&f, &account.id).identity,
+        Some(identity::google_key("fixture-alice"))
+    );
+    f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 2);
+}
+
+#[test]
+fn an_account_saved_before_google_was_asked_takes_its_address_once_pi_renews_its_login() {
+    let f = fixture();
+    let now = now_ms();
+    let seen = now - 2 * 24 * HOUR;
+    // As the version before left it: the account goes by its sign-in, is
+    // named by number, and only the timeline tells when it was first seen.
+    let saved = oauth("ya29.old", "1//a", now - 37 * HOUR);
+    let renamed = oauth("ya29.named", "1//n", now + 2 * HOUR);
+    fs::create_dir_all(&f.paths.data_dir).unwrap();
+    fs::write(
+        f.paths.vault_file(),
+        json!({
+            "schema": 1,
+            "entries": [
+                {"id": "fixture-ultra", "provider": "google-ai-ultra", "name": "Google AI Ultra plan 1", "identity": sign_in_key("ya29.old", "1//a", now - 37 * HOUR), "credential": text(&saved), "updatedAt": 1},
+                {"id": "fixture-named", "provider": "google-ai-ultra", "name": "主账号", "named": true, "identity": sign_in_key("ya29.named", "1//n", now + 2 * HOUR), "credential": text(&renamed), "updatedAt": 1},
+            ],
+            "providers": {"google-ai-ultra": {"active": "fixture-ultra", "activations": [{"account": "fixture-ultra", "sinceMs": seen}]}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let answers = Answers::default()
+        .with_google("ya29.new", "fixture-alice")
+        .with_google("ya29.held", "fixture-nora");
+    // pi still holds the login whose access token ended: nobody is asked.
+    f.write(json!({"google-ai-ultra": saved}));
+    let first = f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 0);
+    assert!(!first.added);
+    let held = current(&first, GOOGLE).unwrap().clone();
+    assert_eq!(
+        (held.id.as_str(), held.name.as_str()),
+        ("fixture-ultra", "Google AI Ultra plan 1")
+    );
+    assert!(held.stale);
+    // From the timeline, the nearest Vela knows; an account never held
+    // tells nothing.
+    assert_eq!(held.sign_in_ends_at, Some(seen + identity::GOOGLE_SIGN_IN));
+    assert_eq!(named(&first, GOOGLE, "主账号").sign_in_ends_at, None);
+    // pi renews it: Google is asked once, and the account is known by it.
+    f.write(google("ya29.new", "1//a", now + HOUR));
+    let renewed = f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 1);
+    assert!(!renewed.added);
+    let held = current(&renewed, GOOGLE).unwrap();
+    assert_eq!(held.id, "fixture-ultra");
+    assert_eq!(held.name, "fixture-alice@example.invalid");
+    assert!(!held.stale);
+    assert_eq!(held.sign_in_ends_at, Some(seen + identity::GOOGLE_SIGN_IN));
+    assert_eq!(
+        entry_of(&f, "fixture-ultra").identity,
+        Some(identity::google_key("fixture-alice"))
+    );
+    f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 1);
+    // A login of a saved sign-in that ends sooner than the saved one is
+    // asked about all the same, and the newer login stays; a name somebody
+    // gave stays too.
+    f.write(google("ya29.held", "1//n", now + HOUR));
+    let other = f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 2);
+    let nora = current(&other, GOOGLE).unwrap();
+    assert_eq!(nora.id, "fixture-named");
+    assert_eq!(nora.name, "主账号");
+    assert_eq!(nora.email.as_deref(), Some("fixture-nora@example.invalid"));
+    let entry = entry_of(&f, "fixture-named");
+    assert_eq!(entry.credential, text(&renamed));
+    assert_eq!(entry.identity, Some(identity::google_key("fixture-nora")));
+    // Held as saved now: nothing more to ask.
+    f.write(json!({"google-ai-ultra": renamed}));
+    f.state_by(&answers);
+    assert_eq!(answers.asked_google(), 2);
+}
+
+#[test]
+fn a_saved_google_login_held_as_it_is_is_asked_about_once() {
+    let f = fixture();
+    let now = now_ms();
+    let login = oauth("ya29.fresh", "1//a", now + HOUR);
+    fs::create_dir_all(&f.paths.data_dir).unwrap();
+    fs::write(
+        f.paths.vault_file(),
+        json!({
+            "schema": 1,
+            "entries": [{"id": "fixture-ultra", "provider": "google-ai-ultra", "name": "Google AI Ultra plan 1", "identity": sign_in_key("ya29.fresh", "1//a", now + HOUR), "credential": text(&login), "updatedAt": 1}],
+            "providers": {"google-ai-ultra": {"active": "fixture-ultra", "activations": [{"account": "fixture-ultra", "sinceMs": now - HOUR}]}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    f.write(json!({"google-ai-ultra": login}));
+    // Google does not answer: asked once for this login, whoever looks.
+    f.state_by(&NoProfiles);
+    let silent = Answers::default();
+    f.state_by(&silent);
+    let mut stamp = None;
+    poll_state(&f.paths, &f.file, &silent, &mut stamp).unwrap();
+    assert_eq!(silent.asked_google(), 0);
+    let entry = entry_of(&f, "fixture-ultra");
+    assert!(entry.asked.is_some());
+    assert_eq!(entry.email, None);
+    // A vault where it was not asked about yet asks once, and learns.
+    let g = fixture();
+    fs::create_dir_all(&g.paths.data_dir).unwrap();
+    fs::write(
+        g.paths.vault_file(),
+        json!({
+            "schema": 1,
+            "entries": [{"id": "fixture-ultra", "provider": "google-ai-ultra", "name": "Google AI Ultra plan 1", "identity": sign_in_key("ya29.fresh", "1//a", now + HOUR), "credential": text(&login), "updatedAt": 1}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    g.write(json!({"google-ai-ultra": login}));
+    let answers = Answers::default().with_google("ya29.fresh", "fixture-alice");
+    let state = g.state_by(&answers);
+    assert_eq!(answers.asked_google(), 1);
+    let held = current(&state, GOOGLE).unwrap();
+    assert_eq!(held.name, "fixture-alice@example.invalid");
+    g.state_by(&answers);
+    assert_eq!(answers.asked_google(), 1);
+}
+
+#[test]
+fn a_deleted_google_login_stays_deleted_and_a_newer_saved_one_is_not_written_over() {
+    let f = fixture();
+    let now = now_ms();
+    let answers = Answers::default()
+        .with_google("ya29.a1", "fixture-alice")
+        .with_google("ya29.b1", "fixture-bob");
+    f.write(google("ya29.a1", "1//a", now + HOUR));
+    let alice = current(&f.state_by(&answers), GOOGLE).unwrap().id.clone();
+    f.write(google("ya29.b1", "1//b", now + 2 * HOUR));
+    let state = f.state_by(&answers);
+    let bob = current(&state, GOOGLE).unwrap().id.clone();
+    let deleted = delete_account_at(&f.paths, &f.file, &answers, &alice, &state.revision).unwrap();
+    assert_eq!(group(&deleted, GOOGLE).accounts.len(), 1);
+    // pi holding the deleted login does not bring it back, nor ask.
+    let asked = answers.asked_google();
+    f.write(google("ya29.a1", "1//a", now + HOUR));
+    let held = f.state_by(&answers);
+    assert!(!held.added);
+    assert_eq!(group(&held, GOOGLE).accounts.len(), 1);
+    assert!(current(&held, GOOGLE).is_none());
+    assert_eq!(answers.asked_google(), asked);
+    // A login of bob's sign-in that ends sooner than the saved one leaves
+    // the saved one as it is, and nobody is asked.
+    f.write(google("ya29.b0", "1//b", now + HOUR));
+    let older = f.state_by(&answers);
+    assert_eq!(current(&older, GOOGLE).unwrap().id, bob);
+    assert_eq!(
+        entry_of(&f, &bob).credential,
+        text(&oauth("ya29.b1", "1//b", now + 2 * HOUR))
+    );
+    assert_eq!(answers.asked_google(), asked);
+}
+
+#[test]
+fn a_renewed_google_login_is_its_accounts_before_the_accounts_are_looked_at_again() {
+    let f = fixture();
+    let now = now_ms();
+    let answers = Answers::default().with_google("ya29.a1", "fixture-alice");
+    f.write(google("ya29.a1", "1//a", now + HOUR));
+    let alice = current(&f.state_by(&answers), GOOGLE).unwrap().clone();
+    let renewed = Credential::parse(oauth("ya29.a2", "1//a", now + 2 * HOUR)).unwrap();
+    assert_eq!(
+        holder(&f.paths.data_dir, GOOGLE, &renewed),
+        Some((alice.id.clone(), alice.name.clone()))
+    );
+    // Another sign-in is no account's until it is looked at.
+    let other = Credential::parse(oauth("ya29.b1", "1//b", now + HOUR)).unwrap();
+    assert_eq!(holder(&f.paths.data_dir, GOOGLE, &other), None);
+}
+
+#[test]
+fn a_google_account_goes_out_and_comes_back_with_whose_it_is_and_since_when() {
+    let f = fixture();
+    let now = now_ms();
+    let answers = Answers::default().with_google("ya29.a1", "fixture-alice");
+    f.write(google("ya29.a1", "1//a", now + HOUR));
+    let state = f.state_by(&answers);
+    let alice = current(&state, GOOGLE).unwrap().clone();
+    let document = export_accounts_document(
+        &f.paths,
+        &f.file,
+        &answers,
+        &state.revision,
+        std::slice::from_ref(&alice.id),
+    )
+    .unwrap();
+    let exported = &document["accounts"][0];
+    assert_eq!(exported["email"], "fixture-alice@example.invalid");
+    assert_eq!(exported["identity"], identity::google_key("fixture-alice"));
+    assert_eq!(
+        exported["signedInAt"].as_i64(),
+        alice
+            .sign_in_ends_at
+            .map(|at| at - identity::GOOGLE_SIGN_IN)
+    );
+    // Taken in elsewhere: the same account, as old as it was there.
+    let other = fixture();
+    let import = |document: Value| {
+        let revision = other.state().revision;
+        import_accounts_document(&other.paths, &other.file, &NoProfiles, &revision, document)
+    };
+    let imported = import(document.clone()).unwrap();
+    assert_eq!((imported.added, imported.updated), (1, 0));
+    let copy = group(&imported.state, GOOGLE).accounts[0].clone();
+    assert_eq!(copy.email.as_deref(), Some("fixture-alice@example.invalid"));
+    assert_eq!(copy.sign_in_ends_at, alice.sign_in_ends_at);
+    let saved = || other.vault().entries[0].clone();
+    assert_eq!(
+        saved().identity,
+        Some(identity::google_key("fixture-alice"))
+    );
+    // A later login of the sign-in, from a document that told only the
+    // sign-in, is the same account and keeps whose Google told it is.
+    let mut renewed = document.clone();
+    renewed["accounts"][0] = json!({"provider": "google-ai-ultra", "name": "", "credential": oauth("ya29.a2", "1//a", now + 2 * HOUR), "identity": sign_in_key("ya29.a2", "1//a", now + 2 * HOUR)});
+    let taken = import(renewed).unwrap();
+    assert_eq!((taken.added, taken.updated), (0, 1));
+    assert_eq!(
+        saved().identity,
+        Some(identity::google_key("fixture-alice"))
+    );
+    assert_eq!(
+        group(&taken.state, GOOGLE).accounts[0].sign_in_ends_at,
+        alice.sign_in_ends_at
+    );
+    // Another sign-in of the account, by whose Google told it is, and as
+    // old as the document says.
+    let mut again = document.clone();
+    again["accounts"][0]["credential"] = oauth("ya29.a3", "1//a-again", now + 3 * HOUR);
+    again["accounts"][0]["signedInAt"] = json!(now - HOUR);
+    let week = import(again).unwrap();
+    assert_eq!((week.added, week.updated), (0, 1));
+    assert_eq!(group(&week.state, GOOGLE).accounts.len(), 1);
+    assert_eq!(
+        group(&week.state, GOOGLE).accounts[0].sign_in_ends_at,
+        Some(now - HOUR + identity::GOOGLE_SIGN_IN)
+    );
+    // An unrelated sign-in nothing told of is an account of its own.
+    let mut unrelated = document.clone();
+    unrelated["accounts"][0] = json!({"provider": "google-ai-ultra", "name": "", "credential": oauth("ya29.c1", "1//c", now + HOUR)});
+    let apart = import(unrelated).unwrap();
+    assert_eq!(apart.added, 1);
+    let accounts = &group(&apart.state, GOOGLE).accounts;
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts[1].name, "Google AI Ultra plan 1");
+    assert_eq!(
+        other.vault().entries[1].identity,
+        Some(sign_in_key("ya29.c1", "1//c", now + HOUR))
+    );
+    // Back home, the account it came from stays one.
+    let home = import_accounts_document(&f.paths, &f.file, &answers, &f.state().revision, document)
+        .unwrap();
+    assert_eq!((home.added, home.updated, home.skipped), (0, 0, 1));
+}
