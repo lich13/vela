@@ -114,6 +114,7 @@ mod replay_boundary_tests;
 mod routing;
 mod routing_log;
 mod rpm;
+mod special;
 pub(crate) mod testing;
 #[cfg(test)]
 mod token_reveal_tests;
@@ -2139,12 +2140,16 @@ impl Gateway {
             if search
                 && !matches!(
                     self.0.client,
-                    ClientId::Codex | ClientId::Claude | ClientId::Grok | ClientId::Dsh
+                    ClientId::Codex
+                        | ClientId::Claude
+                        | ClientId::Grok
+                        | ClientId::Dsh
+                        | ClientId::Agy
                 )
             {
                 return Err(AppError::new(
                     code::CLIENT,
-                    "网络搜索请求接管仅适用于 Codex、Claude Code、Grok Build 和 DSH",
+                    "网络搜索请求接管仅适用于 Codex、Claude Code、Antigravity、Grok Build 和 DSH",
                 ));
             }
             if fetch && self.0.client != ClientId::Dsh {

@@ -135,13 +135,17 @@ fn update_max(max: &AtomicUsize, current: usize) {
     }
 }
 
+/// The models the owner serves: the conversation's, and those Codex's
+/// searches name, which a list of models holds a search to as well.
+const OWNER_MODELS: [&str; 3] = ["fixture-model", "fixture-search-model", "gpt-5-codex"];
+
 fn configure_search_owner(gateway: &Gateway, dir: &tempfile::TempDir, owner: &str) {
     super::update(
         gateway,
         dir,
         Edit::PolicyProvider {
             id: owner.into(),
-            allowed_models: Some(vec!["fixture-model".into()]),
+            allowed_models: Some(OWNER_MODELS.map(String::from).to_vec()),
             handoff_after_compaction: Some(true),
             take_new_threads: Some(true),
         },

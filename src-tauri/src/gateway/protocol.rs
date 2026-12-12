@@ -35,6 +35,9 @@ pub struct Observation {
     /// Whether a response read whole holds what a fetched page is asked for:
     /// its `content` is not empty. `None` where it has none.
     pub page_content: Option<bool>,
+    /// A response read whole has an `output` at its top: Codex's search
+    /// endpoint answers there, whatever it found.
+    pub output_field: bool,
     pub opaque_output: bool,
     pub compaction_fingerprint: Option<String>,
     pub compaction_incompatible: bool,
@@ -143,6 +146,8 @@ impl Observation {
             if let Some(content) = outer.get("content").and_then(Value::as_str) {
                 self.page_content = Some(!content.is_empty());
             }
+            // A long answer is projected as a null: it is there all the same.
+            self.output_field |= outer.get("output").is_some();
         }
         let event = outer.get("type").and_then(Value::as_str).unwrap_or("");
         let status = value.get("status").and_then(Value::as_str).unwrap_or("");
@@ -1404,6 +1409,17 @@ impl Protocol {
     ) {
         self.attach_ownership(lease, provider);
         self.took_over = true;
+    }
+    /// What the response counted of the tools its provider ran itself, as
+    /// far as it was read: partial where it ended early or was not read whole.
+    pub fn tool_use(&self) -> crate::usage::model::ToolUse {
+        let mut meter = self.observation.meter.clone();
+        meter.parse_incomplete |= self.observation.incomplete;
+        meter.ended_early = self.ended_early
+            || self.transport_failure
+            || self.terminal() == Some(Terminal::Cancelled);
+        meter.tools.partial |= self.observation.truncated;
+        meter.tool_use()
     }
     pub fn search_content_observed(&self) -> bool {
         self.observation.search_content

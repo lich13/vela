@@ -1249,7 +1249,7 @@ async fn plan(
         None if compaction_trigger => crate::usage::model::Operation::Compaction,
         None => crate::usage::model::Operation::for_path(parts.uri.path()),
     };
-    let needs = super::ability::Needs::of_tool(tool);
+    let needs = super::special::needs(tool, operation, hints.as_ref().ok());
     if !needs.is_empty() {
         // A provider that does not serve what the request needs is none of
         // its candidates, the one a DSH request is fixed to included.
@@ -1261,6 +1261,10 @@ async fn plan(
     }
     let requirement = if let Some(tool) = tool {
         Requirement::Tool(tool)
+    } else if super::special::alpha(tool, operation) && model.is_some() {
+        // Codex's search names the model it runs on: a provider's list of
+        // models holds it to them as it does a conversation.
+        Requirement::model(model.as_deref())
     } else if operation == crate::usage::model::Operation::WebSearch
         || (!websocket && routing::resource(&parts.method, parts.uri.path()))
     {
@@ -1459,6 +1463,7 @@ async fn plan(
             };
             super::delegation::class(
                 gateway.client_id(),
+                caller(gateway, &parts.extensions),
                 parts,
                 operation,
                 hints.as_ref().ok(),
