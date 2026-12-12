@@ -425,7 +425,10 @@ export default function EventLog({
   } | null;
   consumed?: () => void;
 } = {}) {
-  const { key: instanceKey, knowsPi } = useInstance();
+  const { key: instanceKey, knowsPi, supports } = useInstance();
+  // pi's session errors are read from v0.60.0 on, the version that links pi
+  // to other gateways: an older instance refuses them as a source.
+  const piLogs = supports("set_pi_link");
   const [data, setData] = useState<EventPage>({
     items: [],
     total: 0,
@@ -442,8 +445,16 @@ export default function EventLog({
     from: "",
     to: "",
   });
-  const [origin, setOrigin] = useState<EventOrigin>("upstream");
+  const [picked, setOrigin] = useState<EventOrigin>("upstream");
+  // An instance without pi's errors shows no tab for them, nor is asked for them.
+  const origin: EventOrigin =
+    picked === "pi_session" && !piLogs ? "upstream" : picked;
   const [page, setPage] = useState(1);
+  useEffect(() => {
+    if (piLogs || picked !== "pi_session") return;
+    setOrigin("upstream");
+    setPage(1);
+  }, [piLogs, picked]);
   // An instance from before pi lists no such client to go back from.
   useEffect(() => {
     if (knowsPi || filters.clientId !== "pi") return;
@@ -722,31 +733,33 @@ export default function EventLog({
         </div>
       </div>
       <div className="policy-tabs" role="tablist" aria-label="日志来源">
-        {(Object.keys(origins) as EventOrigin[]).map((value) => (
-          <button
-            type="button"
-            role="tab"
-            key={value}
-            data-origin={value}
-            aria-selected={origin === value}
-            onClick={() => {
-              setOrigin(value);
-              setPage(1);
-              setFilters((old) => ({
-                ...old,
-                ...(external(value) ? { clientId: "", providerId: "" } : {}),
-                reason: "",
-                category: "",
-                level: "",
-                statusGroup: "",
-              }));
-              detailSequence.current++;
-              setSelected(null);
-            }}
-          >
-            {origins[value]}
-          </button>
-        ))}
+        {(Object.keys(origins) as EventOrigin[])
+          .filter((value) => value !== "pi_session" || piLogs)
+          .map((value) => (
+            <button
+              type="button"
+              role="tab"
+              key={value}
+              data-origin={value}
+              aria-selected={origin === value}
+              onClick={() => {
+                setOrigin(value);
+                setPage(1);
+                setFilters((old) => ({
+                  ...old,
+                  ...(external(value) ? { clientId: "", providerId: "" } : {}),
+                  reason: "",
+                  category: "",
+                  level: "",
+                  statusGroup: "",
+                }));
+                detailSequence.current++;
+                setSelected(null);
+              }}
+            >
+              {origins[value]}
+            </button>
+          ))}
       </div>
       <div className="event-filters">
         <label>
