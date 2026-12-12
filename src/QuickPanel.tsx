@@ -344,7 +344,7 @@ function QuickContent({
       await saveGatewayEdit(clientId, current, edit, expected, setGateway);
       if (edit.op === "select")
         setNotice(
-          current.running
+          current.running || current.piOnly
             ? "供应商已切换，新请求已生效"
             : clientId === "dsh"
               ? "已选择供应商，可在接入面板启用路由"
@@ -442,7 +442,11 @@ function QuickContent({
                     className={`status-pill ${gateway?.running ? "online" : ""}`}
                   >
                     <span className="dot" />
-                    {gateway?.running ? "运行中" : "已关闭"}
+                    {gateway?.running
+                      ? "运行中"
+                      : gateway?.piOnly
+                        ? "仅 pi 运行"
+                        : "已关闭"}
                   </span>
                   <span className="quick-spacer" />
                   <button

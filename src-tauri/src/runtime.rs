@@ -309,7 +309,11 @@ impl Runtime {
                     {
                         break;
                     }
-                    if client == gateway::ClientId::Codex && official::blocks_gateway(&r.data) {
+                    // A run for pi alone takes nothing of Codex's over.
+                    if client == gateway::ClientId::Codex
+                        && official::blocks_gateway(&r.data)
+                        && !r.gateway(client).wants_pi_only()
+                    {
                         continue;
                     }
                     let outcome = match r.home(client) {

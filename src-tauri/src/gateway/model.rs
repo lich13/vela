@@ -625,6 +625,11 @@ pub struct Store {
     pub entry_keys: Vec<EntryKey>,
     #[serde(default)]
     pub resume: Option<Resume>,
+    /// The gateway runs for pi alone: it takes nothing of the client's own
+    /// over and serves only the keys of pi's links. Kept through a quit, so
+    /// that the gateway comes back the same way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pi_only: bool,
 }
 /// A key requests may come in with besides the client's own: it has a name
 /// to tell it by, and what comes in with it is counted apart.
@@ -697,6 +702,7 @@ impl Store {
             mode: "manual".into(),
             selected: None,
             resume: None,
+            pi_only: false,
             local_token,
             entry_keys: vec![],
         }

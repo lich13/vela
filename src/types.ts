@@ -340,7 +340,10 @@ export type GatewayState = {
   pi: PiGatewayInfo | null;
   clientId: ClientId;
   revision: string;
+  /** The gateway runs as the client's own, having taken it over. */
   running: boolean;
+  /** The gateway runs for pi alone; an instance before v0.60.0 says nothing. */
+  piOnly?: boolean;
   address: string;
   mode: "manual" | "auto";
   selected: string | null;

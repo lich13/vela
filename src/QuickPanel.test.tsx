@@ -519,6 +519,24 @@ it("keeps a gateway event that arrives before the initial panel reads", async ()
   ).toBeInTheDocument();
 });
 
+it("shows a gateway run for pi alone as such, with its power still taking the client over", async () => {
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation((name, args) =>
+    name === "get_gateway"
+      ? Promise.resolve({
+          ...structuredClone(gatewayDemo),
+          running: false,
+          piOnly: true,
+        })
+      : original(name, args),
+  );
+  render(<QuickPanel />);
+  const pill = await screen.findByText("仅 pi 运行");
+  expect(pill).toHaveClass("status-pill");
+  expect(pill).not.toHaveClass("online");
+  expect(screen.getByRole("button", { name: "启用网关" })).toBeEnabled();
+});
+
 it("lets an operation error go after eight seconds and keeps the gateway's own error until it clears", async () => {
   render(<QuickPanel />);
   await screen.findByText(gatewayDemo.providers[0].name);

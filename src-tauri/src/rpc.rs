@@ -198,6 +198,7 @@ commands! {
     async probe_provider_endpoints(client_id, provider_id);
     async update_gateway(client_id, edit, expected_revision, expected_config_revision);
     async set_pi_link(client_id, enabled, expected_revision);
+    async set_gateway_pi_only(client_id, enabled, expected_revision);
     blocking export_provider_copy(client_id, provider_id);
     async import_provider_copy(client_id, copy);
     blocking export_gateway_key(client_id, key_id);

@@ -2,6 +2,7 @@ mod agy;
 mod agy_shell;
 pub mod gemini;
 pub(crate) mod pi;
+mod pi_only;
 mod response_decoder;
 pub mod vertex;
 use crate::errors::code;
@@ -224,7 +225,11 @@ pub struct View {
     pub pi: Option<pi::PiGatewayInfo>,
     pub client_id: ClientId,
     pub revision: String,
+    /// The gateway runs as the client's own, having taken it over.
     pub running: bool,
+    /// The gateway runs for pi alone: it took nothing of the client's over
+    /// and serves only the keys of pi's links.
+    pub pi_only: bool,
     pub address: String,
     pub mode: String,
     pub selected: Option<String>,
@@ -296,6 +301,19 @@ mod inner_state {
         pub(in crate::gateway) running: bool,
         pub(in crate::gateway) recovery_error: Option<AppError>,
         pub(in crate::gateway) home: Option<PathBuf>,
+    }
+
+    impl EditableState {
+        /// The gateway runs as the client's own: what it took over of the
+        /// client's files is its to keep and give back.
+        pub(in crate::gateway) fn taken_over(&self) -> bool {
+            self.running && !self.store.pi_only
+        }
+        /// The gateway runs for pi alone: nothing of the client's is taken
+        /// over, and only the keys of pi's links are served.
+        pub(in crate::gateway) fn pi_only(&self) -> bool {
+            self.running && self.store.pi_only
+        }
     }
 
     pub(in crate::gateway) struct Inner {
@@ -372,7 +390,7 @@ mod inner_state {
                 &store.mode,
                 &store.selected,
                 (&store.local_token, &store.entry_keys),
-                running,
+                (running, store.pi_only),
                 home,
                 has_recovery_error,
             );
@@ -1228,7 +1246,7 @@ impl Gateway {
             grok_managed: s.store.grok_api_model.is_some(),
             dsh_profile: s.store.dsh.as_ref().map(|d| d.options.clone()),
             dsh_web_tools: dsh::web::view(s.store.dsh.as_ref()),
-            agy_shell: self.agy_shell(s.running),
+            agy_shell: self.agy_shell(s.taken_over()),
             pi: self.pi_info(),
             client_id: self.0.client,
             config_revision: None,
@@ -1243,7 +1261,8 @@ impl Gateway {
             current: current::Current::unknown("尚未找到客户端配置"),
             last_successful: s.last_successful.clone(),
             revision: self.view_revision_with_listener(&s, &listener.revision),
-            running: s.running,
+            running: s.taken_over(),
+            pi_only: s.pi_only(),
             address: if self.0.client == ClientId::Dsh
                 && s.store
                     .dsh
@@ -1742,8 +1761,8 @@ impl Gateway {
         }
     }
     fn config_guarded(&self) -> bool {
-        let running = self.0.inner.lock().running;
-        running || self.0.data.join("gateway-recovery.json").exists()
+        let taken_over = self.0.inner.lock().taken_over();
+        taken_over || self.0.data.join("gateway-recovery.json").exists()
     }
     pub(crate) fn config_stamp(
         &self,
@@ -1777,7 +1796,7 @@ impl Gateway {
         let s = self.0.inner.lock();
         self.client_file()?;
         crate::configuration::validate(self.0.client, text)?;
-        let guarded = s.running || self.0.data.join("gateway-recovery.json").exists();
+        let guarded = s.taken_over() || self.0.data.join("gateway-recovery.json").exists();
         if guarded {
             let current = takeover::read_connection(self.0.client, home, &s.store.connection)?.1;
             let unchanged = if let (ClientId::Codex, codex_api::Connection::ApiKey { provider }) =
@@ -2191,7 +2210,7 @@ impl Gateway {
         next.settings.port = self.try_listener_view()?.port;
         match edit {
             Edit::Connection { mode } => {
-                if self.0.client != ClientId::Codex || s.running {
+                if self.0.client != ClientId::Codex || s.taken_over() {
                     return Err(AppError::new(
                         code::GATEWAY_ACTIVE,
                         "请先关闭 Codex 网关再修改连接方式",
@@ -2242,7 +2261,7 @@ impl Gateway {
             }
             edit => next.edit(edit, s.running)?,
         }
-        if self.0.client == ClientId::Grok && s.running && protocol_choice {
+        if self.0.client == ClientId::Grok && s.taken_over() && protocol_choice {
             let active_protocol = grok_config::api_profile(&grok_config::read(home)?.1)?
                 .connection
                 .protocol;
@@ -2272,12 +2291,13 @@ impl Gateway {
             && self.0.client == ClientId::Codex
             && next.connection == codex_api::Connection::Bearer
             && takeover::codex_lacks_custom(home)?;
-        // DSH, Antigravity and pi keep no connection in a client file to follow the choice.
+        // DSH, Antigravity and pi keep no connection in a client file to follow the choice,
+        // and a gateway run for pi alone has taken no client file over.
         // Nor does any client's file say anything of a handed-out key, so what
         // became of that file cannot stand in the way of revoking one.
         let revision = if !key_edit
             && !matches!(self.0.client, ClientId::Agy | ClientId::Dsh | ClientId::Pi)
-            && (s.running || direct_select)
+            && (s.taken_over() || direct_select)
             && !select_only
         {
             let target = match Self::exit_provider(&next, s.last_successful.as_deref()) {
@@ -2421,7 +2441,8 @@ impl Gateway {
             if expected != self.view_revision(&s)? {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
-            if s.running {
+            // A run for pi alone is taken over where it runs.
+            if s.taken_over() {
                 drop(s);
                 return self.try_view();
             }
@@ -2476,6 +2497,7 @@ impl Gateway {
             }
             let mut next = s.store.clone();
             next.local_token.clone_from(&token);
+            next.pi_only = false;
             if let Some(text) = &grok_text {
                 next.grok_resume = Some(grok_config::fingerprint(text)?);
             }
@@ -2513,6 +2535,7 @@ impl Gateway {
                         config_revision.unwrap_or(&current),
                         Some((before_text, after.clone())),
                     )?;
+                    let was_running = s.running;
                     self.replace_store(&mut s, next);
                     s.revision = storage::digest(after.as_bytes());
                     {
@@ -2521,7 +2544,11 @@ impl Gateway {
                         editable.running = true;
                     }
                     s.last_successful = None;
-                    s.shutdown = Some(tx);
+                    // A run for pi alone keeps its stop signal: pi's requests
+                    // in flight go on.
+                    if !was_running {
+                        s.shutdown = Some(tx);
+                    }
                     s.error = None;
                     self.0.admission.configure_store(&s.store, true);
                     self.0.compaction.provider_names(&s.store.providers);
@@ -2545,7 +2572,7 @@ impl Gateway {
         if self.0.inner.lock().running {
             return Ok(());
         }
-        let (revision, intent, connection) = {
+        let (revision, intent, connection, pi_only) = {
             let s = self.0.inner.lock();
             if let Some(error) = &s.recovery_error {
                 return Err(error.clone());
@@ -2554,8 +2581,18 @@ impl Gateway {
                 self.view_revision(&s)?,
                 s.store.resume.clone(),
                 s.store.connection.clone(),
+                s.store.pi_only,
             )
         };
+        if pi_only {
+            // Nothing of the client's was taken over to find as it was left.
+            let result = self.start_pi_only(&revision, home).await.map(|_| ());
+            if let Err(error) = &result {
+                self.0.inner.lock().error = Some(error.message.clone());
+                self.changed();
+            }
+            return result;
+        }
         let Some(intent) = intent.filter(|i| i.desired) else {
             return Ok(());
         };
@@ -2636,98 +2673,11 @@ impl Gateway {
         let _guard = self.0.lifecycle.lock().await;
         {
             let mut s = self.0.inner.lock();
-            let was_running = s.running;
-            if let (Some(expected), Some(home)) = (expected_config, &s.home) {
-                if takeover::read_connection(self.0.client, home, &s.store.connection)?.0
-                    != expected
-                {
-                    return Err(AppError::new(code::CONFLICT, "配置已变化，请刷新后重试"));
-                }
-            }
-            if !preserve_intent {
-                let mut next = s.store.clone();
-                if let Some(intent) = next.resume.as_mut().filter(|r| r.desired) {
-                    intent.desired = false;
-                    if s.running {
-                        let home = s
-                            .home
-                            .as_ref()
-                            .ok_or_else(|| AppError::new(code::STATE, "缺少运行目录"))?;
-                        let exit = takeover::exit_pair(&self.0.data)?;
-                        let target = match exit.as_ref() {
-                            Some(pair) => pair.clone(),
-                            None => {
-                                let (_, pair) = takeover::read_connection(
-                                    self.0.client,
-                                    home,
-                                    &s.store.connection,
-                                )?;
-                                if pair.fingerprint() != intent.pair_hash {
-                                    return Err(AppError::new(
-                                        code::RECOVERY,
-                                        "缺少停止目标且配置未恢复",
-                                    ));
-                                }
-                                pair
-                            }
-                        };
-                        intent.pair_hash = target.fingerprint();
-                        let before = storage::read_optional(&self.0.data.join("gateway.json"))?;
-                        if storage::revision(before.as_deref()) != s.revision {
-                            return Err(AppError::new(code::CONFLICT, "网关存储已被外部修改"));
-                        }
-                        let after = serde_json::to_string_pretty(&next)
-                            .map_err(|_| AppError::new(code::STORE, "无法生成停止事务"))?;
-                        if exit.is_some() {
-                            let before_text =
-                                before.map(String::from_utf8).transpose().map_err(|_| {
-                                    AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码")
-                                })?;
-                            takeover::commit_store_for(
-                                self.0.client,
-                                &self.0.data,
-                                home,
-                                before_text,
-                                after.clone(),
-                                target,
-                                true,
-                                expected_config,
-                            )?;
-                        } else {
-                            storage::atomic_write(
-                                &self.0.data.join("gateway.json"),
-                                after.as_bytes(),
-                                Some(&s.revision),
-                            )?;
-                        }
-                        s.revision = storage::digest(after.as_bytes());
-                    } else {
-                        s.revision =
-                            next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
-                    }
-                    self.replace_store(&mut s, next);
-                }
-            }
-            // Recovery can complete a store/config transaction interrupted by I/O.
-            if was_running && s.recovery_error.is_none() {
-                if let Err(e) = recover_transactions(&self.0.data) {
-                    s.error = Some(e.message.clone());
-                    drop(s);
-                    self.changed();
-                    return Err(e);
-                }
-            } else {
-                let (store, revision) = match crate::migrations::gateway(&self.0.data) {
-                    Ok(loaded) => loaded,
-                    Err(e) => {
-                        s.error = Some(e.message.clone());
-                        drop(s);
-                        self.changed();
-                        return Err(e);
-                    }
-                };
-                self.replace_store(&mut s, store);
-                s.revision = revision;
+            let intent = (!preserve_intent).then_some(false);
+            if let Err(e) = self.hand_back(&mut s, expected_config, intent) {
+                drop(s);
+                self.changed();
+                return Err(e);
             }
             if let Some(tx) = s.shutdown.take() {
                 let _ = tx.send(true);
@@ -2753,6 +2703,110 @@ impl Gateway {
         stopped?;
         self.try_view()
     }
+    /// Gives the client back what the gateway took over of its files, as
+    /// stopping does, and finishes a change of them cut off before. With
+    /// `pi_only` the wish to come back as the client's own is given up, and
+    /// whether the gateway goes on running for pi alone is kept with that;
+    /// without it, as Vela quits, the wish stays for the next start. An
+    /// error is also left in `s.error` where the files may be half given back.
+    fn hand_back(
+        &self,
+        s: &mut Inner,
+        expected_config: Option<&str>,
+        pi_only: Option<bool>,
+    ) -> Result<()> {
+        let was_running = s.running;
+        if let (Some(expected), Some(home)) = (expected_config, &s.home) {
+            if takeover::read_connection(self.0.client, home, &s.store.connection)?.0 != expected {
+                return Err(AppError::new(code::CONFLICT, "配置已变化，请刷新后重试"));
+            }
+        }
+        if let Some(pi_only) = pi_only {
+            let mut next = s.store.clone();
+            next.pi_only = pi_only;
+            if let Some(intent) = next.resume.as_mut().filter(|r| r.desired) {
+                intent.desired = false;
+                if s.running {
+                    let home = s
+                        .home
+                        .as_ref()
+                        .ok_or_else(|| AppError::new(code::STATE, "缺少运行目录"))?;
+                    let exit = takeover::exit_pair(&self.0.data)?;
+                    let target = match exit.as_ref() {
+                        Some(pair) => pair.clone(),
+                        None => {
+                            let (_, pair) = takeover::read_connection(
+                                self.0.client,
+                                home,
+                                &s.store.connection,
+                            )?;
+                            if pair.fingerprint() != intent.pair_hash {
+                                return Err(AppError::new(
+                                    code::RECOVERY,
+                                    "缺少停止目标且配置未恢复",
+                                ));
+                            }
+                            pair
+                        }
+                    };
+                    intent.pair_hash = target.fingerprint();
+                    let before = storage::read_optional(&self.0.data.join("gateway.json"))?;
+                    if storage::revision(before.as_deref()) != s.revision {
+                        return Err(AppError::new(code::CONFLICT, "网关存储已被外部修改"));
+                    }
+                    let after = serde_json::to_string_pretty(&next)
+                        .map_err(|_| AppError::new(code::STORE, "无法生成停止事务"))?;
+                    if exit.is_some() {
+                        let before_text =
+                            before.map(String::from_utf8).transpose().map_err(|_| {
+                                AppError::new(code::UTF8, "网关存储必须使用 UTF-8 编码")
+                            })?;
+                        takeover::commit_store_for(
+                            self.0.client,
+                            &self.0.data,
+                            home,
+                            before_text,
+                            after.clone(),
+                            target,
+                            true,
+                            expected_config,
+                        )?;
+                    } else {
+                        storage::atomic_write(
+                            &self.0.data.join("gateway.json"),
+                            after.as_bytes(),
+                            Some(&s.revision),
+                        )?;
+                    }
+                    s.revision = storage::digest(after.as_bytes());
+                } else {
+                    s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
+                }
+                self.replace_store(s, next);
+            } else if next.pi_only != s.store.pi_only {
+                s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
+                self.replace_store(s, next);
+            }
+        }
+        // Recovery can complete a store/config transaction interrupted by I/O.
+        if was_running && s.recovery_error.is_none() {
+            if let Err(e) = recover_transactions(&self.0.data) {
+                s.error = Some(e.message.clone());
+                return Err(e);
+            }
+        } else {
+            let (store, revision) = match crate::migrations::gateway(&self.0.data) {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    s.error = Some(e.message.clone());
+                    return Err(e);
+                }
+            };
+            self.replace_store(s, store);
+            s.revision = revision;
+        }
+        Ok(())
+    }
     async fn persist_success(&self, provider: &Provider) {
         {
             let mut s = self.request_state();
@@ -2772,7 +2826,9 @@ impl Gateway {
             if !s.running || !eligible {
                 return;
             }
+            // A gateway run for pi alone has no client file to follow the answer.
             let needs_disk = s.store.mode == "auto"
+                && !s.store.pi_only
                 && !matches!(
                     self.0.client,
                     ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
@@ -2818,6 +2874,7 @@ impl Gateway {
         }
         let mut changed = false;
         if s.store.mode == "auto"
+            && !s.store.pi_only
             && !matches!(
                 self.0.client,
                 ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
@@ -3162,12 +3219,13 @@ impl Gateway {
         let _guard = self.0.catalog_sync.lock().await;
         // A change from here on needs another pass.
         self.0.catalog_pending.store(false, Ordering::Release);
+        // A gateway run for pi alone publishes nothing to the client's picker.
         let state = || {
             let s = self.0.inner.lock();
             (
                 s.store.model_catalog,
                 s.store.model_catalog_official,
-                s.running,
+                s.taken_over(),
                 s.home.clone(),
             )
         };
@@ -3181,7 +3239,7 @@ impl Gateway {
             (
                 s.store.model_catalog,
                 s.store.model_catalog_official,
-                s.running,
+                s.taken_over(),
                 s.home.as_deref(),
             ) == (enabled, official, running, Some(&*home))
         };

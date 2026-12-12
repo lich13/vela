@@ -4953,7 +4953,7 @@ async fn forward_inner(
     mut request: Request<Incoming>,
     mut stream_started: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Response<WireBody> {
-    let (settings, mode, mut ids, credential, origin, running) = {
+    let (settings, mode, mut ids, credential, origin, running, pi_only) = {
         let s = gateway.request_state();
         // The listener chose the client by the credentials as they were
         // published; these are the ones the client has now.
@@ -4986,6 +4986,7 @@ async fn forward_inner(
             credential.map(|key| key.map(str::to_owned)),
             origin,
             s.running,
+            s.pi_only(),
         )
     };
     if !running {
@@ -4998,6 +4999,16 @@ async fn forward_inner(
             "本地网关认证失败",
         );
     };
+    if pi_only && origin != Some(super::ClientId::Pi) {
+        // Run for pi alone, the gateway serves the keys of pi's links and
+        // nothing else: the client's own token and its other keys are told
+        // as a stopped gateway's are.
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            code::PI_ONLY,
+            &super::pi_only::refused(gateway.client_id()),
+        );
+    }
     if gateway.client_id() == super::ClientId::Pi && request.headers().contains_key(header::UPGRADE)
     {
         // pi speaks HTTP and server-sent events alone: what asks to become

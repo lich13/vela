@@ -1451,6 +1451,8 @@ impl Gateway {
         let mut next = imported;
         next.local_token = token;
         next.dsh = Some(snapshot);
+        // Attaching a profile takes DSH over: a run for pi alone ends so.
+        next.pi_only = false;
         if import && !next.initialized {
             next.mode = "auto".into();
         }
@@ -1491,66 +1493,7 @@ impl Gateway {
         let _lifecycle = self.0.lifecycle.lock().await;
         {
             let mut s = self.0.inner.lock();
-            let home = s
-                .home
-                .clone()
-                .or_else(|| s.store.resume.as_ref().map(|r| r.home.clone()));
-            if let Some(home) = &home {
-                let mut next = s.store.clone();
-                if settle_detached(home, &mut next)? {
-                    // The loop below records the intent with each profile it
-                    // restores; it may have none left to restore.
-                    if let Some(resume) = next.resume.as_mut() {
-                        resume.desired = preserve;
-                    }
-                    s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
-                    self.replace_store(&mut s, next);
-                }
-            }
-            let snapshots = s
-                .store
-                .dsh
-                .as_ref()
-                .map(Snapshot::active_profiles)
-                .unwrap_or_default();
-            for (index, snapshot) in snapshots.iter().enumerate() {
-                let home = home.as_deref().ok_or_else(|| error("DSH 恢复目录缺失"))?;
-                let mut input = Input::read(home, &snapshot.options.profile)?;
-                let model = selection::effective(home, &snapshot.options.profile)?
-                    .0
-                    .configs
-                    .get(DEFAULT)
-                    .and_then(|c| string(c.get("model")));
-                restore(snapshot, &mut input)?;
-                if index + 1 < snapshots.len() {
-                    input.environment.after = input.environment.before.clone().unwrap_or_default();
-                    input.credentials.after = input.credentials.before.clone().unwrap_or_default();
-                    for change in [&mut input.home_patch, &mut input.settings]
-                        .into_iter()
-                        .flatten()
-                    {
-                        change.after = change.before.clone().unwrap_or_default();
-                    }
-                }
-                let mut next = s.store.clone();
-                if let Some(dsh) = next.dsh.as_mut() {
-                    dsh.profiles = dsh.entries();
-                    if let Some(profile) = dsh.profiles.get_mut(&snapshot.options.profile) {
-                        profile.active = false;
-                        profile.options.model = model;
-                        profile.web = Default::default();
-                    }
-                    if dsh.options.profile == snapshot.options.profile {
-                        dsh.web = Default::default();
-                    }
-                    dsh.active = dsh.profiles.values().any(|p| p.active);
-                }
-                if let Some(resume) = next.resume.as_mut() {
-                    resume.desired = preserve;
-                }
-                s.revision = commit(&self.0.data, home, &input, &next, &s.revision)?;
-                self.replace_store(&mut s, next);
-            }
+            self.hand_back_dsh(&mut s, (!preserve).then_some(false))?;
             if let Some(shutdown) = s.shutdown.take() {
                 let _ = shutdown.send(true);
             }
@@ -1563,6 +1506,87 @@ impl Gateway {
         self.0.clients.lock().clear();
         self.0.registry.changed();
         self.try_view()
+    }
+    /// Puts every attached profile back as it was, as stopping does. Unless
+    /// `pi_only` is `None`, as Vela quits, the wish to come back attached is
+    /// given up with that, keeping whether the gateway runs on for pi alone.
+    pub(super) fn hand_back_dsh(&self, s: &mut super::Inner, pi_only: Option<bool>) -> Result<()> {
+        let preserve = pi_only.is_none();
+        let wished = |next: &mut super::model::Store| {
+            if let Some(resume) = next.resume.as_mut() {
+                resume.desired = preserve;
+            }
+            if let Some(pi_only) = pi_only {
+                next.pi_only = pi_only;
+            }
+        };
+        let home = s
+            .home
+            .clone()
+            .or_else(|| s.store.resume.as_ref().map(|r| r.home.clone()));
+        if let Some(home) = &home {
+            let mut next = s.store.clone();
+            if settle_detached(home, &mut next)? {
+                // The loop below records the intent with each profile it
+                // restores; it may have none left to restore.
+                wished(&mut next);
+                s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
+                self.replace_store(s, next);
+            }
+        }
+        let snapshots = s
+            .store
+            .dsh
+            .as_ref()
+            .map(Snapshot::active_profiles)
+            .unwrap_or_default();
+        for (index, snapshot) in snapshots.iter().enumerate() {
+            let home = home.as_deref().ok_or_else(|| error("DSH 恢复目录缺失"))?;
+            let mut input = Input::read(home, &snapshot.options.profile)?;
+            let model = selection::effective(home, &snapshot.options.profile)?
+                .0
+                .configs
+                .get(DEFAULT)
+                .and_then(|c| string(c.get("model")));
+            restore(snapshot, &mut input)?;
+            if index + 1 < snapshots.len() {
+                input.environment.after = input.environment.before.clone().unwrap_or_default();
+                input.credentials.after = input.credentials.before.clone().unwrap_or_default();
+                for change in [&mut input.home_patch, &mut input.settings]
+                    .into_iter()
+                    .flatten()
+                {
+                    change.after = change.before.clone().unwrap_or_default();
+                }
+            }
+            let mut next = s.store.clone();
+            if let Some(dsh) = next.dsh.as_mut() {
+                dsh.profiles = dsh.entries();
+                if let Some(profile) = dsh.profiles.get_mut(&snapshot.options.profile) {
+                    profile.active = false;
+                    profile.options.model = model;
+                    profile.web = Default::default();
+                }
+                if dsh.options.profile == snapshot.options.profile {
+                    dsh.web = Default::default();
+                }
+                dsh.active = dsh.profiles.values().any(|p| p.active);
+            }
+            wished(&mut next);
+            s.revision = commit(&self.0.data, home, &input, &next, &s.revision)?;
+            self.replace_store(s, next);
+        }
+        // With no profile attached, the wish is kept on its own.
+        if let Some(pi_only) = pi_only.filter(|pi_only| *pi_only != s.store.pi_only) {
+            let mut next = s.store.clone();
+            next.pi_only = pi_only;
+            if let Some(resume) = next.resume.as_mut() {
+                resume.desired = false;
+            }
+            s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
+            self.replace_store(s, next);
+        }
+        Ok(())
     }
 }
 
