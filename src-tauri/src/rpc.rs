@@ -181,7 +181,7 @@ commands! {
     async refresh_gateway_models(client_id, provider_ids);
     async update_codex_catalog();
     blocking search_models_dev(query, limit);
-    blocking edit_model_list(client_id, op, id, source, context, efforts);
+    blocking edit_model_list(client_id, op, id, source, context, efforts, output, images);
     async dsh_official_models(refresh);
     blocking read_dsh_file(profile, key);
     blocking read_previous_dsh_file(profile, key);

@@ -360,6 +360,52 @@ mod tests {
             .unwrap()
             .contains("fixture-only"));
     }
+    #[tokio::test]
+    async fn a_pi_link_adds_a_provider_of_pi_s_for_each_format() {
+        use gateway::provider_protocol::Protocol;
+        let temp = tempfile::tempdir().unwrap();
+        let root = gateway::Gateway::new(temp.path().join("data")).unwrap();
+        let pi = root.pi_companion(temp.path().join("data/pi")).unwrap();
+        let home = temp.path().join("pi-home");
+        for (index, (format, protocol)) in [
+            ("", Protocol::Responses),
+            ("&apiFormat=openai_responses", Protocol::Responses),
+            ("&apiFormat=openai_chat", Protocol::ChatCompletions),
+            ("&apiFormat=anthropic", Protocol::Messages),
+            ("&apiFormat=gemini_native", Protocol::GeminiNative),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let link = URL
+                .replace("app=codex", &format!("app=pi{format}"))
+                .replace("site", &format!("site{index}"));
+            let p = parse(&link).unwrap();
+            assert_eq!(p.preview.client_id, Some(gateway::ClientId::Pi));
+            assert_eq!(p.preview.protocol, Some(protocol), "{format}");
+            // What confirming the link does with what the user confirmed.
+            let view = pi
+                .edit(
+                    gateway::Edit::ImportLink {
+                        base_url: p.preview.base_url,
+                        token: p.key,
+                        display_name: p.preview.name,
+                        protocol,
+                    },
+                    &pi.view().revision,
+                    &home,
+                )
+                .unwrap();
+            let added = view.providers.last().unwrap();
+            assert_eq!(added.protocol, Some(protocol), "{format}");
+            assert_eq!(
+                serde_json::to_value(added).unwrap()["baseUrl"],
+                format!("https://example.invalid/site{index}/v1")
+            );
+        }
+        assert_eq!(pi.view().providers.len(), 5);
+        assert!(root.view().providers.is_empty());
+    }
     #[test]
     fn decode_redact_and_preserve_path() {
         let p = parse(URL).unwrap();

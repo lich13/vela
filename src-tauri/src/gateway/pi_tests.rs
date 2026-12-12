@@ -9,8 +9,7 @@ struct Fixture {
     temp: tempfile::TempDir,
     root: Gateway,
     pi: Gateway,
-    /// pi's directory, which is never made: the gateway writes no file of
-    /// pi's yet.
+    /// pi's directory, made by the first file the gateway writes there.
     home: PathBuf,
 }
 impl Fixture {
@@ -72,7 +71,7 @@ async fn fixture() -> Fixture {
 }
 
 #[tokio::test]
-async fn the_gateway_starts_and_stops_with_no_file_of_pi_s() {
+async fn the_gateway_starts_and_stops_with_its_node_in_pi_s_models() {
     let f = fixture().await;
     f.save(json!({})).unwrap();
     let view = f.start().await;
@@ -84,13 +83,17 @@ async fn the_gateway_starts_and_stops_with_no_file_of_pi_s() {
         view.address,
         format!("http://127.0.0.1:{}/v1", view.listener.port)
     );
-    assert_eq!(view.pi, Some(PiGatewayInfo::default()));
-    assert!(!f.home.exists());
-    // Quitting keeps the wish to run, and the next start comes back.
+    assert_eq!(view.pi.unwrap().node, PiNodeState::Managed);
+    let models = f.home.join("models.json");
+    assert!(models.exists());
+    // Quitting keeps the wish to run, and the next start comes back; the node
+    // goes meanwhile.
     f.pi.stop_for_exit().await.unwrap();
+    assert!(!models.exists());
     assert!(f.pi.0.inner.lock().store.resume.as_ref().unwrap().desired);
     f.pi.resume(&f.home).await.unwrap();
     assert!(f.pi.view().running);
+    assert!(models.exists());
     // Turned off by the user: it stays off.
     let view = f.pi.stop().await.unwrap();
     assert!(!view.running);
@@ -98,7 +101,7 @@ async fn the_gateway_starts_and_stops_with_no_file_of_pi_s() {
     assert!(!f.pi.0.inner.lock().store.resume.as_ref().unwrap().desired);
     f.pi.resume(&f.home).await.unwrap();
     assert!(!f.pi.view().running);
-    assert!(!f.home.exists());
+    assert!(!models.exists());
 }
 
 #[tokio::test]
@@ -169,6 +172,7 @@ async fn the_view_carries_pi_s_part_and_every_provider_s_way_of_sending_its_key(
             "models": [],
             "defaultModel": null,
             "defaultModified": false,
+            "blockComments": false,
             "version": null,
         })
     );
@@ -196,14 +200,17 @@ async fn the_view_carries_pi_s_part_and_every_provider_s_way_of_sending_its_key(
 }
 
 #[tokio::test]
-async fn the_edits_of_pi_s_own_files_wait_for_its_takeover_and_belong_to_pi_alone() {
+async fn the_edits_of_pi_s_own_files_wait_for_its_gateway_and_belong_to_pi_alone() {
     let f = fixture().await;
     for edit in [
         json!({"op": "setPiDefault", "model": "fixture-model"}),
         json!({"op": "setPiDefault", "model": null}),
         json!({"op": "rewritePiNode"}),
     ] {
-        assert_eq!(f.edit(edit.clone()).err().unwrap().code, code::UNSUPPORTED);
+        assert_eq!(
+            f.edit(edit.clone()).err().unwrap().code,
+            code::GATEWAY_STOPPED
+        );
         let edit: Edit = serde_json::from_value(edit).unwrap();
         let error = f
             .root

@@ -59,6 +59,10 @@ pub struct Model {
     pub cost: Option<CompactJson>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_cost: Option<CompactJson>,
+    /// What the model takes in (`text`, `image`, …); an index from before
+    /// this was kept has none until it is downloaded again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<String>>,
 }
 /// The two sizes kept of what models.dev says about a model's limits. The
 /// index holds one per model, so it is two numbers and not a tree.
@@ -111,6 +115,9 @@ pub struct Metadata {
     pub context: Option<u64>,
     pub output: Option<u64>,
     pub reasoning_efforts: Option<BTreeMap<String, Value>>,
+    /// What the model takes in, where models.dev says.
+    #[serde(default)]
+    pub input: Option<Vec<String>>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,6 +323,8 @@ struct ListedInput {
     cost: Option<CompactJson>,
     #[serde(default)]
     experimental: Option<Value>,
+    #[serde(default)]
+    modalities: Option<Value>,
 }
 
 /// A listed model as the index keeps it, under the id it gives itself or,
@@ -362,6 +371,19 @@ fn cropped(key: &str, raw_json: &str) -> std::result::Result<(String, Model), &'
             .filter(|v| v.is_object())
             .and_then(CompactJson::from_value)
     });
+    // Kinds of input, each a short word; a list that is anything else is unknown.
+    let input = listed
+        .modalities
+        .as_ref()
+        .and_then(|modalities| modalities["input"].as_array())
+        .and_then(|kinds| {
+            kinds
+                .iter()
+                .map(|kind| kind.as_str().filter(|k| valid_id(k) && k.len() <= 32))
+                .collect::<Option<Vec<_>>>()
+        })
+        .filter(|kinds| kinds.len() <= 8)
+        .map(|kinds| kinds.into_iter().map(str::to_owned).collect());
     let model = Model {
         canonical_model_id: listed.canonical_model_id,
         name: listed.name,
@@ -370,6 +392,7 @@ fn cropped(key: &str, raw_json: &str) -> std::result::Result<(String, Model), &'
         limit,
         cost: listed.cost,
         fast_cost,
+        input,
     };
     if model
         .name
@@ -561,6 +584,12 @@ impl Catalog {
             context: first.limit.and_then(|limit| limit.context),
             output: first.limit.and_then(|limit| limit.output),
             reasoning_efforts: (!efforts.is_empty()).then_some(efforts),
+            // Sources that list different inputs leave them unknown.
+            input: first.input.clone().filter(|input| {
+                matches
+                    .iter()
+                    .all(|(_, _, m)| m.input.as_ref() == Some(input))
+            }),
         })
     }
     pub fn price(&self, id: &str) -> Option<(Value, String)> {
@@ -1060,6 +1089,34 @@ mod tests {
         )
         .unwrap();
         Catalog::new(dir)
+    }
+    #[test]
+    fn what_a_model_takes_in_is_kept_for_its_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = catalog(
+            dir.path(),
+            json!({
+                "a":{"models":{
+                    "seeing":{"modalities":{"input":["text","image"],"output":["text"]}},
+                    "split":{"modalities":{"input":["text","image"]}},
+                    "odd":{"modalities":{"input":"text"}},
+                    "plain":{}
+                }},
+                "b":{"models":{"split":{"modalities":{"input":["text"]}}}}
+            }),
+        );
+        assert_eq!(
+            cat.metadata("seeing").unwrap().input,
+            Some(vec!["text".into(), "image".into()])
+        );
+        // Two makers of one name stay unknown; the source the user named answers.
+        assert!(cat.metadata("split").is_none());
+        assert_eq!(
+            cat.metadata_from("split", Some("b/split")).unwrap().input,
+            Some(vec!["text".into()])
+        );
+        assert_eq!(cat.metadata("odd").unwrap().input, None);
+        assert_eq!(cat.metadata("plain").unwrap().input, None);
     }
     #[test]
     fn frozen_prices_share_the_index_and_survive_catalog_replacement() {

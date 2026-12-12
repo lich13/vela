@@ -1,9 +1,14 @@
 //! pi on the gateway. Each provider speaks its own protocol, as Grok's do,
 //! and pi reaches all of them through one node, `providers.vela`, of its
-//! `models.json`. Writing that node, the default model and the import of
-//! other platforms' providers are the work of pi's takeover (B1); until then
-//! the gateway runs as Antigravity's does, with no file of pi's touched.
+//! `models.json`, written while the gateway runs; the default model the user
+//! picks goes into pi's `settings.json` meanwhile. The import of other
+//! platforms' providers is still to come (B1).
 use super::*;
+
+pub(super) mod document;
+pub(super) mod files;
+pub(super) mod models;
+pub(crate) use files::Snapshot;
 
 /// What stands of the gateway's node in `models.json`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -13,18 +18,14 @@ pub enum PiNodeState {
     #[default]
     Absent,
     /// It is the one the gateway wrote.
-    #[allow(dead_code)] // Made once pi's takeover (B1) is.
     Managed,
     /// The gateway wrote it and it was changed outside since.
-    #[allow(dead_code)] // Made once pi's takeover (B1) is.
     Modified,
     /// Someone else's is there under that name.
-    #[allow(dead_code)] // Made once pi's takeover (B1) is.
     Foreign,
 }
 
 /// One model the gateway wrote into the node.
-#[allow(dead_code)] // Made once pi's takeover (B1) is.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PiNodeModel {
@@ -46,6 +47,8 @@ pub struct PiGatewayInfo {
     pub default_model: Option<String>,
     /// That default has since been changed outside.
     pub default_modified: bool,
+    /// `models.json` holds a block comment, which pi cannot read.
+    pub block_comments: bool,
     /// The version of the pi found on this machine.
     pub version: Option<String>,
 }
@@ -60,7 +63,23 @@ pub(super) fn current(running: bool) -> current::Current {
 
 impl Gateway {
     pub fn pi_companion(&self, data: PathBuf) -> Result<Self> {
-        Self::new_client(data, ClientId::Pi, Some(self.0.registry.clone()))
+        let gateway = Self::new_client(data, ClientId::Pi, Some(self.0.registry.clone()))?;
+        {
+            let mut s = gateway.0.inner.lock();
+            // A new gateway of pi's sends to the whole queue.
+            if s.revision == "missing" {
+                s.editable_mut().store.mode = "auto".into();
+            }
+        }
+        // A change of pi's files cut off when Vela last ran is finished.
+        let settled = gateway.pi_guard(None, false).and_then(|_settings| {
+            let mut s = gateway.0.inner.lock();
+            gateway.settle_pi(&mut s)
+        });
+        if let Err(error) = settled {
+            gateway.0.inner.lock().error = Some(error.message);
+        }
+        Ok(gateway)
     }
 
     /// pi's part of the view; `None` for every other client.
@@ -89,6 +108,9 @@ impl Gateway {
         self.0.registry.update_ports()?;
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(ClientId::Pi, &token);
+        let port = self.try_listener_view()?.port;
+        let models = self.pi_models(port)?;
+        let _settings = self.pi_guard(Some(home), true)?;
         {
             let mut s = self.0.inner.lock();
             if self.view_revision_with_listener(&s, &listener.revision) != expected {
@@ -109,6 +131,11 @@ impl Gateway {
                 listener.socket,
                 self.0.registry.clone(),
                 || {
+                    // pi's files first: a node or login pi has of someone
+                    // else's keeps the gateway off.
+                    let node = models::Node::new(port, &next.local_token, models);
+                    self.take_over_pi(&mut s, home, node)?;
+                    next.pi = s.store.pi.clone();
                     s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
                     self.replace_store(&mut s, next);
                     {
@@ -135,6 +162,7 @@ impl Gateway {
     pub(super) async fn stop_pi(&self, preserve: bool) -> Result<View> {
         let _listener = self.0.registry.lifecycle.lock().await;
         let _lifecycle = self.0.lifecycle.lock().await;
+        let settings = self.pi_guard(None, true);
         {
             let mut s = self.0.inner.lock();
             if !preserve {
@@ -149,10 +177,17 @@ impl Gateway {
                 let _ = shutdown.send(true);
             }
             s.editable_mut().running = false;
-            s.error = None;
+            // The node and the default model go back out of pi's files; what
+            // keeps them there is told, and the gateway stops all the same.
+            let released = match &settings {
+                Ok(_) => self.release_pi(&mut s),
+                Err(error) => Err(error.clone()),
+            };
+            s.error = released.err().map(|error| error.message);
             self.0.admission.configure_store(&s.store, false);
             self.wake_endpoint_prober();
         }
+        drop(settings);
         self.0.registry.listener.deactivate(ClientId::Pi).await?;
         self.0.clients.lock().clear();
         self.0.registry.changed();

@@ -1381,6 +1381,7 @@ mod tests {
             Some(crate::gateway::model_list::Custom {
                 context: Some(7000),
                 efforts: Some(vec!["medium".into(), "ultra".into()]),
+                ..Default::default()
             })
         });
         let entry = &value["models"][0];
@@ -1400,6 +1401,7 @@ mod tests {
                     "max".into(),
                     "xhigh".into(),
                 ]),
+                ..Default::default()
             })
         });
         let entry = &value["models"][0];
@@ -1418,6 +1420,7 @@ mod tests {
                         "odd".into(),
                         "minimal".into(),
                     ]),
+                    ..Default::default()
                 })
             },
         );
@@ -1471,6 +1474,7 @@ mod tests {
                         .map(|k| (k.to_owned(), serde_json::Value::Null))
                         .collect()
                 }),
+                input: None,
             })
         };
         let models: Vec<String> = [

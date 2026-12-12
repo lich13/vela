@@ -1,5 +1,5 @@
 //! Client-local model choices. This file never contains connection credentials.
-use super::{grok_config::Protocol, ClientId, Gateway};
+use super::{grok_config::Protocol, model::Provider as ProviderEntry, ClientId, Gateway, Store};
 use crate::{
     errors::code,
     models_dev,
@@ -45,12 +45,17 @@ pub struct Manual {
     pub source: Option<String>,
     pub added_at: i64,
 }
-/// What the user typed over the looked-up context window and reasoning efforts.
+/// What the user typed over the looked-up context window and reasoning
+/// efforts, and for pi the output limit and whether images go in.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Custom {
     pub context: Option<u64>,
     pub efforts: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
 }
 impl Custom {
     /// Efforts weakest first, however they were typed.
@@ -60,8 +65,10 @@ impl Custom {
         }
     }
     fn valid(&self) -> bool {
-        self.context
-            .is_none_or(|context| (1..=1_000_000_000).contains(&context))
+        [self.context, self.output]
+            .iter()
+            .flatten()
+            .all(|size| (1..=1_000_000_000).contains(size))
             && self.efforts.as_ref().is_none_or(|efforts| {
                 let mut seen = BTreeSet::new();
                 (1..=12).contains(&efforts.len())
@@ -125,6 +132,17 @@ impl File {
         });
         if let Some(context) = custom.context {
             metadata.context = Some(context);
+        }
+        if let Some(output) = custom.output {
+            metadata.output = Some(output);
+        }
+        if let Some(images) = custom.images {
+            let mut input = metadata.input.take().unwrap_or_else(|| vec!["text".into()]);
+            input.retain(|kind| kind != "image");
+            if images {
+                input.push("image".into());
+            }
+            metadata.input = Some(input);
         }
         if let Some(efforts) = &custom.efforts {
             metadata.reasoning = Some(true);
@@ -274,11 +292,18 @@ impl Gateway {
         self.0.inner.lock().error = Some(error.message);
         self.changed();
     }
-    pub(crate) fn union_models(&self, protocol: Option<Protocol>) -> Result<Vec<Model>> {
+    /// The models of the providers `candidates` picks out of the store, in
+    /// their order, with the ones the user typed after them; only those of
+    /// providers that speak `protocol`, where one is given.
+    pub(super) fn union_models(
+        &self,
+        protocol: Option<Protocol>,
+        candidates: fn(&Store) -> Vec<&ProviderEntry>,
+    ) -> Result<Vec<Model>> {
         let state = self.request_state();
         let (file, _) = self.0.model_list.snapshot();
         let mut models: Vec<Model> = vec![];
-        for provider in state.store.providers.iter().filter(|p| p.queued) {
+        for provider in candidates(&state.store) {
             if protocol.is_some_and(|protocol| {
                 state
                     .store
@@ -351,7 +376,7 @@ impl Gateway {
         Ok(models)
     }
     pub fn gateway_models(&self) -> Result<View> {
-        let mut models = self.union_models(None)?;
+        let mut models = self.union_models(None, Store::queue)?;
         let usage = self.0.usage.lock().clone();
         let prices = usage.as_ref().and_then(|u| u.prices().ok());
         let (file, _) = self.0.model_list.snapshot();
@@ -419,6 +444,10 @@ impl Gateway {
             return Err(error("只有 Antigravity 按列表顺序选择默认模型"));
         }
         custom.sort();
+        // Only pi's file has room for these.
+        if self.0.client != ClientId::Pi {
+            (custom.output, custom.images) = (None, None);
+        }
         if !valid_id(id) {
             return Err(error("模型 ID 无效"));
         }
@@ -651,6 +680,7 @@ mod tests {
         let custom = Custom {
             context: Some(1_050_000),
             efforts: Some(vec!["high".into(), "max".into()]),
+            ..Default::default()
         };
         service
             .update(|f| {
@@ -677,6 +707,7 @@ mod tests {
                     .map(String::from)
                     .to_vec(),
             ),
+            ..Default::default()
         };
         typed.sort();
         assert_eq!(
@@ -687,18 +718,22 @@ mod tests {
             Custom {
                 context: Some(0),
                 efforts: None,
+                ..Default::default()
             },
             Custom {
                 context: None,
                 efforts: Some(vec![]),
+                ..Default::default()
             },
             Custom {
                 context: None,
                 efforts: Some(vec!["High Effort".into()]),
+                ..Default::default()
             },
             Custom {
                 context: None,
                 efforts: Some(vec!["max".into(), "max".into()]),
+                ..Default::default()
             },
         ] {
             assert!(!bad.valid());
@@ -813,7 +848,9 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let models = g.union_models(Some(Protocol::Messages)).unwrap();
+        let models = g
+            .union_models(Some(Protocol::Messages), Store::queue)
+            .unwrap();
         assert_eq!(
             models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["shared", "first", "cached", "manual"]
