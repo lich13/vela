@@ -5,6 +5,7 @@ import { useDirtyReport } from "./draft-report";
 import { errorOf, type ClientId, type GrokProtocol } from "./types";
 import { useTransientError } from "./transient-error";
 import { clients, clientName } from "./ClientSelection";
+import { useInstance } from "./instance";
 import { clientProtocols, protocolNames } from "./client-protocols";
 import Modal from "./Modal";
 import type { PendingImport as Pending } from "./bridge-contracts";
@@ -28,6 +29,8 @@ export default function ProviderImports({
     // Without the revision the import cannot go on, so this one stays.
     [revisionError, setRevisionError] = useState(""),
     [available, setAvailable] = useState(false);
+  // The provider goes to the instance shown, which may be from before pi.
+  const { knowsPi } = useInstance();
   const refresh = useCallback(() => {
     void command("get_provider_imports")
       .then((q) => setQueue(q ?? []))
@@ -141,11 +144,13 @@ export default function ProviderImports({
                 <option value="" disabled>
                   选择平台
                 </option>
-                {clients.map((id) => (
-                  <option key={id} value={id}>
-                    {clientName(id)}
-                  </option>
-                ))}
+                {clients
+                  .filter((id) => id !== "pi" || knowsPi)
+                  .map((id) => (
+                    <option key={id} value={id}>
+                      {clientName(id)}
+                    </option>
+                  ))}
               </select>
             </dd>
           </div>

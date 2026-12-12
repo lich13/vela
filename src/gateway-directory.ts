@@ -1,7 +1,7 @@
 import { command } from "./bridge";
 import type { GatewayDirectoryClient } from "./bridge-contracts";
-import { instanceSupports } from "./instance";
-import { errorOf, GATEWAY_CLIENTS, type ClientId } from "./types";
+import { instanceClients, instanceSupports } from "./instance";
+import { errorOf, type ClientId } from "./types";
 
 type GatewayDirectoryEntry = GatewayDirectoryClient & {
   clientId: ClientId;
@@ -22,10 +22,13 @@ async function fallback(
     onItem?.(item);
     return item;
   };
+  // A client the instance does not know is not asked for: one error would
+  // fail the whole reading.
+  const clients = instanceClients();
   if (!allowPartial) {
-    return Promise.all(GATEWAY_CLIENTS.map(fetchOne));
+    return Promise.all(clients.map(fetchOne));
   }
-  const results = await Promise.allSettled(GATEWAY_CLIENTS.map(fetchOne));
+  const results = await Promise.allSettled(clients.map(fetchOne));
   return results.flatMap((res) =>
     res.status === "fulfilled" ? [res.value] : [],
   );
@@ -34,7 +37,8 @@ async function fallback(
 /**
  * Fetches lightweight provider names & entry keys for all gateways in a single
  * RPC when supported by the target instance, falling back to per-client
- * `get_gateway` calls on older remote instances.
+ * `get_gateway` calls on older remote instances. A client the instance does
+ * not know has no entry.
  */
 export async function readGatewayDirectory(options?: {
   allowPartial?: boolean;
@@ -46,7 +50,7 @@ export async function readGatewayDirectory(options?: {
   }
   try {
     const directory = await command("get_gateway_directory", {});
-    const items: GatewayDirectoryEntry[] = GATEWAY_CLIENTS.map((clientId) => ({
+    const items: GatewayDirectoryEntry[] = instanceClients().map((clientId) => ({
       clientId,
       providers: directory[clientId]?.providers ?? [],
       entryKeys: directory[clientId]?.entryKeys ?? [],

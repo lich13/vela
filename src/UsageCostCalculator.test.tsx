@@ -512,6 +512,7 @@ it("costs the Antigravity gateway's usage under the name usage knows it by", asy
     "Grok Build",
     "DeepSeek Harness",
     "Antigravity",
+    "pi",
   ]);
   expect(screen.getByLabelText("客户端")).toHaveValue("antigravity");
   expect(screen.getByLabelText("Key")).toHaveValue(agyKey.id);
@@ -546,6 +547,7 @@ it("costs the Antigravity gateway's usage under the name usage knows it by", asy
     "Codex",
     "Grok Build",
     "DeepSeek Harness",
+    "pi",
   ]);
   expect(screen.getByLabelText("客户端")).toHaveValue("claude");
   expect(screen.getByLabelText("Key")).toHaveValue("");

@@ -410,7 +410,7 @@ export default function EventLog({
   } | null;
   consumed?: () => void;
 } = {}) {
-  const { key: instanceKey } = useInstance();
+  const { key: instanceKey, knowsPi } = useInstance();
   const [data, setData] = useState<EventPage>({
     items: [],
     total: 0,
@@ -429,6 +429,12 @@ export default function EventLog({
   });
   const [origin, setOrigin] = useState<EventOrigin>("upstream");
   const [page, setPage] = useState(1);
+  // An instance from before pi lists no such client to go back from.
+  useEffect(() => {
+    if (knowsPi || filters.clientId !== "pi") return;
+    setFilters((old) => ({ ...old, clientId: "", providerId: "" }));
+    setPage(1);
+  }, [knowsPi, filters.clientId]);
   const [error, setError] = useTransientError();
   // A list that cannot be read stays reported until a read succeeds.
   const [loadError, setLoadError] = useState("");
@@ -758,6 +764,7 @@ export default function EventLog({
           <option value="agy">Antigravity</option>
           <option value="grok">Grok Build</option>
           <option value="dsh">DeepSeek Harness</option>
+          {knowsPi && <option value="pi">pi</option>}
         </select>
         <select
           aria-label="供应商"

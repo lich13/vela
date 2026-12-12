@@ -24,6 +24,7 @@ const speed: UsageSpeed = {
     { id: "antigravity", costPerHour: "4.2544", level: 0.43, unpriced: false },
     { id: "grok", costPerHour: "0", level: 0, unpriced: true },
     { id: "dsh", costPerHour: "0", level: 0, unpriced: false },
+    { id: "pi", costPerHour: "0.5", level: 0.17, unpriced: false },
   ],
   accounts: [],
 };
@@ -88,6 +89,7 @@ it("reads the total on the large dial and each platform on its own, by the names
     "agy 速率",
     "Grok 速率",
     "DSH 速率",
+    "pi 速率",
   ]);
   const claude = within(card).getByRole("meter", { name: "Claude 速率" });
   expect(within(claude).getByText("Claude")).toBeInTheDocument();
@@ -116,7 +118,12 @@ it("leaves out a platform the panel hides, while the total still counts it", asy
   quick = { pinned: false, visible: true, hiddenClients: ["claude", "agy"] };
   render(<QuickSpeed />);
   await pass(0);
-  expect(platforms()).toEqual(["Codex 速率", "Grok 速率", "DSH 速率"]);
+  expect(platforms()).toEqual([
+    "Codex 速率",
+    "Grok 速率",
+    "DSH 速率",
+    "pi 速率",
+  ]);
   expect(
     within(screen.getByRole("meter", { name: "总速率" })).getByText("$18.1/h"),
   ).toBeInTheDocument();
@@ -134,6 +141,7 @@ it("leaves out a platform the panel hides, while the total still counts it", asy
     "Claude 速率",
     "agy 速率",
     "Grok 速率",
+    "pi 速率",
   ]);
   expect(asked()).toBe(reads);
 });
@@ -148,13 +156,39 @@ it("goes by the shown instance's own list where it has one", async () => {
   render(<QuickSpeed />);
   await pass(0);
   // This machine has none, and keeps to the earlier shared list.
-  expect(platforms()).toEqual(["Codex 速率", "Grok 速率", "DSH 速率"]);
+  expect(platforms()).toEqual([
+    "Codex 速率",
+    "Grok 速率",
+    "DSH 速率",
+    "pi 速率",
+  ]);
 
   act(() =>
     setInstanceState({
       ...local,
       active: "m1",
       connection: { ...local.connection, status: "connected" },
+    }),
+  );
+  await pass(0);
+  expect(platforms()).toEqual([
+    "Claude 速率",
+    "agy 速率",
+    "Grok 速率",
+    "DSH 速率",
+    "pi 速率",
+  ]);
+
+  // An instance from before pi has no dial for it, whatever its list says.
+  act(() =>
+    setInstanceState({
+      ...local,
+      active: "m1",
+      connection: {
+        ...local.connection,
+        status: "connected",
+        unsupported: ["get_pi_auth_state"],
+      },
     }),
   );
   await pass(0);
