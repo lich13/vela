@@ -1268,6 +1268,7 @@ fn progressive_remote_codex_updates_fast_account_independently_and_masks_antigra
                     label: "5H".into(),
                     remaining: Some(Decimal::from_str_exact("87.5").unwrap()),
                     bounds: None,
+                    restarted_at: None,
                 }],
             }],
             note: None,

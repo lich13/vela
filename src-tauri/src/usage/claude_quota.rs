@@ -184,6 +184,8 @@ pub(crate) const SIGNED_OUT: &str = "请先在 Claude Code 登录官方账号";
 /// What is said where the login has run out: Claude Code renews it only
 /// while it runs.
 pub(crate) const EXPIRED: &str = "Claude 登录已过期，请打开 Claude Code 刷新登录";
+/// What Claude says of a login it no longer takes.
+pub(crate) const REVOKED: &str = "Claude 登录已失效，请在 Claude Code 重新登录";
 fn fail(message: &str) -> crate::storage::AppError {
     super::model::failure(message)
 }
@@ -643,7 +645,7 @@ impl Service {
         }
         if !status.is_success() {
             return Err(unanswered(fail(match status.as_u16() {
-                401 => "Claude 登录已失效，请在 Claude Code 重新登录",
+                401 => REVOKED,
                 403 => "Claude 登录没有额度读取权限",
                 _ => "Claude 额度服务暂不可用，请重试",
             })));

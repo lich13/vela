@@ -56,8 +56,7 @@ pub(crate) enum Event<'a> {
     #[allow(dead_code)]
     PiAuth(&'a crate::pi_auth::PiAuthState),
     /// The quotas read for pi's logins changed (`changed = true`) or were
-    /// read again unchanged; sent once they are read (B3).
-    #[allow(dead_code)]
+    /// read again unchanged.
     PiQuota {
         changed: bool,
     },

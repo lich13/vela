@@ -39,6 +39,10 @@ pub(crate) struct TrayQuotaPeriod {
     pub label: String,
     pub remaining: Option<Decimal>,
     pub bounds: Option<TrayQuotaBounds>,
+    /// When the period was reset ahead of its time, where it was; its
+    /// bounds then start there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -98,7 +102,7 @@ fn capitalized(plan: &str) -> String {
         .unwrap_or_default()
 }
 
-fn codex_track(periods: Vec<Remaining>) -> TrayQuotaTrack {
+pub(crate) fn codex_track(periods: Vec<Remaining>) -> TrayQuotaTrack {
     TrayQuotaTrack {
         name: None,
         periods: periods
@@ -109,6 +113,7 @@ fn codex_track(periods: Vec<Remaining>) -> TrayQuotaTrack {
                 bounds: period
                     .window
                     .map(|(start, end)| TrayQuotaBounds::Range { start, end }),
+                restarted_at: None,
             })
             .collect(),
     }
@@ -169,6 +174,7 @@ fn claude_period(
         label: label.to_owned(),
         remaining: Some(remaining),
         bounds,
+        restarted_at: window.restarted_at,
     })
 }
 
@@ -199,6 +205,7 @@ fn antigravity_tracks(periods: &Periods) -> Vec<TrayQuotaTrack> {
                     label: label.to_owned(),
                     remaining,
                     bounds,
+                    restarted_at: None,
                 })
             })
             .collect(),
@@ -400,6 +407,7 @@ async fn grok(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> {
             bounds: quota
                 .week_period
                 .map(|(start, end)| TrayQuotaBounds::Range { start, end }),
+            restarted_at: None,
         });
     }
     if let Some(remaining) = month_rem {
@@ -407,6 +415,7 @@ async fn grok(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> {
             label: "月".to_owned(),
             remaining: Some(remaining),
             bounds: quota.month_end.map(|end| TrayQuotaBounds::Until { end }),
+            restarted_at: None,
         });
     }
     Ok(TrayQuotaResponse {

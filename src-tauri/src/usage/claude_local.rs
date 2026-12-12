@@ -83,7 +83,7 @@ fn vault_timeline(data_dir: &Path) -> Result<crate::claude_auth::UsageTimeline> 
 /// share exact.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct KeptWindow {
+pub(super) struct KeptWindow {
     id: String,
     label: String,
     /// A decimal number, written as text.
@@ -103,7 +103,7 @@ struct KeptWindow {
     weekly_model: Option<String>,
 }
 impl KeptWindow {
-    fn of(window: &Window) -> Self {
+    pub(super) fn of(window: &Window) -> Self {
         Self {
             id: window.id.clone(),
             label: window.label.clone(),
@@ -116,7 +116,7 @@ impl KeptWindow {
             weekly_model: window.weekly_model.clone(),
         }
     }
-    fn window(self) -> Option<Window> {
+    pub(super) fn window(self) -> Option<Window> {
         let used_percent = self
             .used
             .to_string()
