@@ -319,6 +319,7 @@ describe("user workflows", () => {
       ["Codex", "true"],
       ["Claude Code", "false"],
       ["Antigravity", "false"],
+      ["pi", "false"],
     ]);
     expect(exchange()).toEqual(["导入", "导出"]);
     expect(heading().getByRole("button", { name: "添加账号" })).toBeEnabled();
@@ -328,6 +329,7 @@ describe("user workflows", () => {
       ["Codex", "false"],
       ["Claude Code", "true"],
       ["Antigravity", "false"],
+      ["pi", "false"],
     ]);
     expect(heading().getByRole("heading", { level: 1 })).toHaveTextContent(
       "账号",
@@ -346,6 +348,7 @@ describe("user workflows", () => {
       ["Codex", "false"],
       ["Claude Code", "false"],
       ["Antigravity", "true"],
+      ["pi", "false"],
     ]);
     expect(heading().getByRole("heading", { level: 1 })).toHaveTextContent(
       "账号",
@@ -358,6 +361,29 @@ describe("user workflows", () => {
       heading().queryByRole("button", { name: "添加账号" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Claude 账号列表")).not.toBeInTheDocument();
+
+    // pi's logins are listed and no more yet: nothing to add or exchange.
+    await user.click(client("pi"));
+    expect(pressed()).toEqual([
+      ["Codex", "false"],
+      ["Claude Code", "false"],
+      ["Antigravity", "false"],
+      ["pi", "true"],
+    ]);
+    expect(heading().getByRole("heading", { level: 1 })).toHaveTextContent(
+      "账号",
+    );
+    expect(
+      heading().getByRole("button", { name: "刷新 pi 账号" }),
+    ).toHaveTextContent("刷新");
+    expect(
+      heading().queryByRole("group", { name: "账号导入导出" }),
+    ).not.toBeInTheDocument();
+    expect(
+      heading().queryByRole("button", { name: "添加账号" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("pi 账号列表")).toBeInTheDocument();
+    expect(mocks.command).toHaveBeenCalledWith("get_pi_auth_state");
 
     await user.click(client("Codex"));
     expect(client("Codex")).toHaveAttribute("aria-pressed", "true");
@@ -477,6 +503,8 @@ describe("user workflows", () => {
             "delete_claude_account",
             "export_claude_account_document",
             "import_claude_account_document",
+            // A server that old knows nothing of pi either.
+            "get_pi_auth_state",
           ]),
         ),
       );
@@ -501,6 +529,7 @@ describe("user workflows", () => {
         ["Codex", "false"],
         ["Claude Code", "true"],
         ["Antigravity", "false"],
+        ["pi", "false"],
       ]);
       expect(await screen.findByText("Claude 工作账号")).toBeInTheDocument();
     } finally {
@@ -1056,7 +1085,7 @@ describe("user workflows", () => {
       within(screen.getByRole("navigation", { name: "客户端" }))
         .getAllByRole("button")
         .map((tab) => tab.dataset.client),
-    ).toEqual(["codex", "antigravity", "grok", "dsh"]);
+    ).toEqual(["codex", "antigravity", "grok", "dsh", "pi"]);
     fireEvent.change(editor, { target: { value: 'model="draft"' } });
     await u.click(screen.getByRole("button", { name: /^设置/ }));
     const grok = await screen.findByRole("checkbox", { name: "本机 Grok" });

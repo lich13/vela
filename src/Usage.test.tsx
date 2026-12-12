@@ -446,6 +446,7 @@ describe("usage records", () => {
       "模型",
       "Claude Code",
       "Antigravity",
+      "pi",
       "定价",
     ]);
     await userEvent.keyboard("{Escape}");

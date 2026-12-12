@@ -38,6 +38,7 @@ import { useCodeMirrorSurface } from "./codeMirrorLoader";
 import "./styles/modals-config.css";
 
 const DshConfigEditor = lazy(() => import("./DshConfigEditor"));
+const PiConfigEditor = lazy(() => import("./PiConfigEditor"));
 const ClaudeSettings = lazy(() => import("./ClaudeSettings"));
 const AntigravitySettings = lazy(() => import("./AntigravitySettings"));
 const AntigravityCliSettings = lazy(() => import("./AntigravityCliSettings"));
@@ -106,6 +107,20 @@ export default function ConfigEditor({ enabledClients, ...props }: Props) {
         />
       </Suspense>
     );
+  // pi's files are its own, read by their own commands: none of them is the
+  // one document the editor below is made for.
+  if (clientId === "pi")
+    return (
+      <Suspense fallback={null}>
+        <PiConfigEditor
+          theme={props.theme}
+          visibleClients={visibleClients}
+          select={choose}
+          onDirty={changed}
+          onMessage={props.onMessage}
+        />
+      </Suspense>
+    );
   return (
     <EditorContent
       key={`${clientId}:${home}:${file}`}
@@ -132,7 +147,8 @@ function EditorContent({
   onDirty,
   onMessage,
 }: Props & {
-  clientId: ConfigClientId;
+  /** DSH and pi have editors of their own. */
+  clientId: Exclude<ConfigClientId, "dsh" | "pi">;
   visibleClients: readonly ConfigClientId[];
   select: (id: ConfigClientId) => void;
   file: AntigravityFile;

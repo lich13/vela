@@ -44,6 +44,7 @@ import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
 import AntigravityAccounts from "./AntigravityAccounts";
 import ClaudeAccounts from "./ClaudeAccounts";
+import PiAccounts from "./PiAccounts";
 import { AccountEdit, AddAccount, AppModal, SettingsForm } from "./AppDialogs";
 import AuthSyncNotice from "./AuthSyncNotice";
 import AccountPlan from "./AccountPlan";
@@ -86,12 +87,13 @@ function Shell() {
   // Signing in acts on this machine only. Account files are picked, read and
   // written here for the instance shown, which takes in and hands out their
   // documents; a server too old to do so gets no import or export.
-  const { remote, supports, state: instance } = useInstance();
-  // The gateway and config pages show the platforms this instance has on.
+  const { remote, supports, state: instance, knowsPi } = useInstance();
+  // The gateway and config pages show the platforms this instance has on,
+  // which are never ones it does not know: `knowsPi` is what tells of that.
   const quick = useQuickPreferences();
   const enabled = useMemo(
     () => enabledClients(quick, instance.active),
-    [quick, instance.active],
+    [quick, instance.active, knowsPi],
   );
   const exchanges =
     supports("preview_account_documents") &&
@@ -100,7 +102,7 @@ function Shell() {
     null,
   );
   const [accountClient, setAccountClient] = useState<
-    "codex" | "claude" | "antigravity"
+    "codex" | "claude" | "antigravity" | "pi"
   >("codex");
   const [state, setState] = useState<ViewState | null>(null),
     [page, setPage] = useState<
@@ -467,11 +469,15 @@ function Shell() {
         .toLowerCase()
         .includes(search.toLowerCase()),
     ) ?? [];
-  // A server from before Claude accounts shows Codex's in their place; the
-  // choice itself stays, for when the instance has them.
+  // A server from before Claude accounts, or from before pi, shows Codex's in
+  // their place; the choice itself stays, for when the instance has them.
   const claudeAccounts = supports("get_claude_auth_state");
+  const piAccounts = supports("get_pi_auth_state");
   const shownAccountClient =
-    accountClient === "claude" && !claudeAccounts ? "codex" : accountClient;
+    (accountClient === "claude" && !claudeAccounts) ||
+    (accountClient === "pi" && !piAccounts)
+      ? "codex"
+      : accountClient;
   // The Claude and Antigravity pages hold a rename draft that goes with them.
   const chooseAccountClient = async (next: typeof accountClient) => {
     if (next === shownAccountClient) return;
@@ -496,9 +502,14 @@ function Shell() {
             ["codex", "Codex"],
             ["claude", "Claude Code"],
             ["antigravity", "Antigravity"],
+            ["pi", "pi"],
           ] as const
         )
-          .filter(([id]) => id !== "claude" || claudeAccounts)
+          .filter(
+            ([id]) =>
+              (id !== "claude" || claudeAccounts) &&
+              (id !== "pi" || piAccounts),
+          )
           .map(([id, label]) => (
             <button
               key={id}
@@ -643,6 +654,8 @@ function Shell() {
                 setError={setError}
                 onDirtyChange={accountsDraftChanged}
               />
+            ) : shownAccountClient === "pi" ? (
+              <PiAccounts heading={accountHeading} setError={setError} />
             ) : (
               <>
             <div className="page-heading">
