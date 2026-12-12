@@ -1,6 +1,7 @@
 use super::{
     bodies, dedup,
     model::*,
+    pi_links::Links,
     pricing::{Pricing, Quote},
     query, storage_v12,
 };
@@ -698,6 +699,10 @@ impl Store {
         cache.1.insert(source.to_owned(), counts);
         Ok(counts)
     }
+    /// The keys pi was issued to reach other clients' providers with.
+    pub(super) fn links(&self) -> Links {
+        Links::load(self.data_dir())
+    }
     pub fn data_dir(&self) -> Option<&Path> {
         let dir = self.connection.path().and_then(|p| Path::new(p).parent())?;
         if dir.file_name().and_then(|n| n.to_str()) == Some("usage")
@@ -766,6 +771,17 @@ impl Store {
                 _ => {}
             }
         }
+        // Only a line of pi's, or the gateway's record of a request that
+        // came in with a key, may be of a request pi made through a node for
+        // another client.
+        let links = if records
+            .iter()
+            .any(|r| r.source == "pi" || r.entry_key.is_some())
+        {
+            self.links()
+        } else {
+            Links::default()
+        };
         let tx = db(self.connection.transaction())?;
         let mut changed = false;
         let mut failures = Vec::new();
@@ -773,10 +789,10 @@ impl Store {
             if claude_failure(r) {
                 failures.push(r);
             } else {
-                changed |= insert(&tx, r)?;
+                changed |= insert(&tx, &links, r)?;
             }
         }
-        changed |= insert_claude_failures(&tx, failures)?;
+        changed |= insert_claude_failures(&tx, &links, failures)?;
         changed |= Self::remove_superseded_in_tx(&tx, superseded_ids)?;
         if let Some((id, body)) = cursor {
             db(tx.execute("INSERT INTO cursors(id,body) VALUES(?1,usage_compress(?2)) ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE cursors.body<>excluded.body",params![id,body]))?;
@@ -1101,6 +1117,26 @@ impl Store {
                 Ok(())
             },
         )?;
+        // pi's requests through a node for another client are that
+        // client's, each in a group of the node's.
+        let links = self.links();
+        for client in links.clients() {
+            let node = super::pi_links::node_of(client);
+            storage_v12::scan_client_attempts_with(
+                &self.connection,
+                client,
+                Some(&links.json_of(client)),
+                f.start.unwrap_or(0),
+                f.end.unwrap_or(now_ms),
+                f.operation.as_deref(),
+                |mut row| {
+                    row.api_provider = node.map(str::to_owned);
+                    labels.extend(vault.group(&mut row));
+                    agg.ingest(row);
+                    Ok(())
+                },
+            )?;
+        }
         let mut stats = agg.finish();
         for group in &mut stats.providers {
             group.label = labels.get(&group.id).cloned();
@@ -1174,15 +1210,19 @@ impl Store {
         Ok(value.and_then(|s| s.parse().ok()).unwrap_or(0))
     }
     pub(super) fn archive_details_step(&mut self, at: i64) -> Result<(bool, bool)> {
-        storage_v12::cold_batch(&mut self.connection, at)
+        let links = self.links().json();
+        storage_v12::cold_batch(&mut self.connection, at, &links)
     }
     pub(super) fn archive_daily_step(&mut self, cutoff: i64) -> Result<bool> {
+        let links = self.links().json();
         let tx = db(self.connection.transaction())?;
         let ids = {
+            // A request pi made through a node for another client stays, as
+            // pi's own do.
             let mut statement = db(tx.prepare(
-                "SELECT usage_text(key) FROM v12_rows WHERE time<?1 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) ORDER BY time,key LIMIT 128",
+                "SELECT usage_text(key) FROM v12_rows WHERE time<?1 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) AND (entry IS NULL OR entry NOT IN (SELECT usage_key(value) FROM json_each(?2))) ORDER BY time,key LIMIT 128",
             ))?;
-            let rows = db(statement.query_map([cutoff], |r| r.get::<_, String>(0)))?;
+            let rows = db(statement.query_map(params![cutoff, links], |r| r.get::<_, String>(0)))?;
             db(rows.collect::<rusqlite::Result<Vec<_>>>())?
         };
         if ids.is_empty() {
@@ -1667,6 +1707,7 @@ impl Store {
         db(tx.commit())
     }
     pub fn finish_rebuild(&mut self, source: &str) -> Result<()> {
+        let links = self.links();
         let tx = db(self.connection.transaction())?;
         let archived: bool = db(tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM receipts WHERE source=?1)",
@@ -1696,13 +1737,13 @@ impl Store {
                     if claude_failure(&r) {
                         failures.push(r);
                     } else {
-                        insert(&tx, &r)?;
+                        insert(&tx, &links, &r)?;
                     }
                 }
             }
             after = rows.last().unwrap().0.clone();
         }
-        insert_claude_failures(&tx, failures.iter().collect())?;
+        insert_claude_failures(&tx, &links, failures.iter().collect())?;
         // Older cursors have no source tag. The generation invalidates those
         // safely if a missing file returns, without touching another source.
         db(tx.execute(
@@ -1740,6 +1781,7 @@ fn claude_failure(r: &Record) -> bool {
 /// the gateway is not written, nor left where an earlier reading wrote it.
 fn insert_claude_failures(
     tx: &rusqlite::Transaction<'_>,
+    links: &Links,
     mut failures: Vec<&Record>,
 ) -> Result<bool> {
     failures.sort_by_key(|r| (r.event_time(), &r.id));
@@ -1755,7 +1797,7 @@ fn insert_claude_failures(
             None => storage_v12::gateway_failed_before(tx, &r.client, at)?,
         };
         if !through_gateway {
-            changed |= insert(tx, r)?;
+            changed |= insert(tx, links, r)?;
         } else if storage_v12::owner(tx, &r.id)?.is_some() {
             storage_v12::remove_record(tx, &r.id)?;
             changed = true;
@@ -1763,7 +1805,7 @@ fn insert_claude_failures(
     }
     Ok(changed)
 }
-fn insert(tx: &rusqlite::Transaction<'_>, incoming: &Record) -> Result<bool> {
+fn insert(tx: &rusqlite::Transaction<'_>, links: &Links, incoming: &Record) -> Result<bool> {
     if db(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM receipts WHERE id=usage_key(?1))",
         [&incoming.id],
@@ -1784,7 +1826,7 @@ fn insert(tx: &rusqlite::Transaction<'_>, incoming: &Record) -> Result<bool> {
     {
         return Ok(false);
     }
-    let mut prepared = dedup::prepare_session(tx, &mut r)?;
+    let mut prepared = dedup::prepare_session(tx, links, &mut r)?;
     let r = &r;
     db(tx.execute("INSERT INTO metadata(key,value) VALUES('record_sequence','1') ON CONFLICT(key) DO UPDATE SET value=cast(value as integer)+1", []))?;
     let sequence: i64 = db(tx.query_row(
@@ -1795,11 +1837,11 @@ fn insert(tx: &rusqlite::Transaction<'_>, incoming: &Record) -> Result<bool> {
     storage_v12::save(tx, r, 1, sequence)?;
     if let Some(old) = previous {
         if old.signature() != r.signature() {
-            dedup::reconcile(tx, &old)?;
+            dedup::reconcile(tx, links, &old)?;
             prepared = None;
         }
     }
-    dedup::reconcile_with(tx, r, prepared)?;
+    dedup::reconcile_with(tx, links, r, prepared)?;
     Ok(true)
 }
 

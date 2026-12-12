@@ -17,6 +17,14 @@ const NODES: [(&str, ClientId); 5] = [
     ("vela-dsh", ClientId::Dsh),
 ];
 
+/// pi's node for the client `client`, as usage records name it.
+pub(crate) fn node_of(client: &str) -> Option<&'static str> {
+    NODES
+        .iter()
+        .find(|(_, of)| of.usage_name() == client)
+        .map(|(node, _)| *node)
+}
+
 /// The client whose providers pi's provider `node` reaches, where it is a
 /// node of Vela's for one.
 pub(crate) fn node_client(node: &str) -> Option<ClientId> {
@@ -40,6 +48,10 @@ pub(crate) struct Links(BTreeMap<String, &'static str>);
 impl Links {
     /// The keys issued in `data_dir`; none where there is no directory.
     pub(crate) fn load(data_dir: Option<&Path>) -> Self {
+        #[cfg(test)]
+        if let Some(keys) = ISSUED.with(|issued| issued.borrow().clone()) {
+            return Self::of(keys);
+        }
         Self::of(data_dir.map(issued_link_keys).unwrap_or_default())
     }
     pub(crate) fn of(keys: impl IntoIterator<Item = (ClientId, String)>) -> Self {
@@ -61,13 +73,20 @@ impl Links {
                 .and_then(|key| self.0.get(key))
                 .is_some_and(|client| *client == r.client)
     }
-    /// The ids of the keys issued for `client`, as usage records name it.
-    pub(crate) fn keys(&self, client: &str) -> Vec<&str> {
-        self.0
+    /// The ids of the keys, as a JSON list for SQLite's `json_each`.
+    pub(crate) fn json(&self) -> String {
+        serde_json::to_string(&self.0.keys().collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into())
+    }
+    /// The ids of the keys issued for `client`, as usage records name it, as
+    /// `json` gives them.
+    pub(crate) fn json_of(&self, client: &str) -> String {
+        let keys: Vec<_> = self
+            .0
             .iter()
             .filter(|(_, owner)| **owner == client)
-            .map(|(id, _)| id.as_str())
-            .collect()
+            .map(|(id, _)| id)
+            .collect();
+        serde_json::to_string(&keys).unwrap_or_else(|_| "[]".into())
     }
     /// The clients keys were issued for, as usage records name them.
     pub(crate) fn clients(&self) -> Vec<&'static str> {
@@ -86,4 +105,19 @@ pub(crate) fn target(r: &Record) -> Option<&'static str> {
         return None;
     }
     node_client(attempt.api_provider.as_deref()?).map(ClientId::usage_name)
+}
+
+#[cfg(test)]
+#[path = "pi_links_tests.rs"]
+mod tests;
+#[cfg(test)]
+thread_local! {
+    /// The keys a test says were issued, in place of those of its directory.
+    static ISSUED: std::cell::RefCell<Option<Vec<(ClientId, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Has `Links::load` give `keys` on this thread from now on.
+#[cfg(test)]
+pub(crate) fn issue_for_test(keys: Vec<(ClientId, String)>) {
+    ISSUED.with(|issued| *issued.borrow_mut() = Some(keys));
 }

@@ -1,6 +1,19 @@
 import UsageAntigravity from "./UsageAntigravity";
 import UsagePiQuota from "./UsagePiQuota";
-import type { PiUsageQuota, PiUsageStats } from "./usage-types";
+import {
+  clientName,
+  type PiUsageQuota,
+  type PiUsageStats,
+} from "./usage-types";
+
+/** pi's nodes that reach another client's providers through Vela. */
+const linked: Record<string, string> = {
+  "vela-codex": "codex",
+  "vela-claude": "claude",
+  "vela-agy": "agy",
+  "vela-grok": "grok",
+  "vela-dsh": "dsh",
+};
 
 /**
  * pi's own page: the quota of each login it holds, then the token mix, its
@@ -16,9 +29,10 @@ export default function UsagePi({
   busy: boolean;
   quota: (PiUsageQuota & { error?: string }) | null;
 }) {
-  // The groups are pi's own providers. What went through Vela is one group;
-  // what went to a provider directly is this machine's sessions, under the
-  // provider, and the account where Vela keeps one.
+  // The groups are pi's own providers. What went through Vela is one group,
+  // and what reached another client's providers through a node for it one
+  // for each; what went to a provider directly is this machine's sessions,
+  // under the provider, and the account where Vela keeps one.
   const named = stats && {
     ...stats,
     providers: stats.providers?.map((group) => ({
@@ -26,7 +40,9 @@ export default function UsagePi({
       label:
         group.id === "vela"
           ? "经 Vela"
-          : `本机会话 · ${group.label ?? group.id}`,
+          : linked[group.id]
+            ? `经 Vela · 接入 ${clientName(linked[group.id])}`
+            : `本机会话 · ${group.label ?? group.id}`,
     })),
   };
   return (

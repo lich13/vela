@@ -56,6 +56,13 @@ const stats: PiUsageStats = {
     },
     { ...group, id: "relay", requests: 1, tokens: 100, unpricedRequests: 0 },
     { ...group, id: "vela", requests: 2, tokens: 300, unpricedRequests: 0 },
+    {
+      ...group,
+      id: "vela-claude",
+      requests: 1,
+      tokens: 50,
+      unpricedRequests: 0,
+    },
   ],
   families: [
     {
@@ -183,6 +190,10 @@ it("gives pi a page of its own, read by pi's own command under the page's filter
   ).toBeInTheDocument();
   expect(within(providers).getByText("本机会话 · relay")).toBeInTheDocument();
   expect(within(providers).getByText("经 Vela")).toBeInTheDocument();
+  // What reached Claude Code's providers through pi's node for it.
+  expect(
+    within(providers).getByText("经 Vela · 接入 Claude Code"),
+  ).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "模型分布" })).toBeInTheDocument();
   // Neither Antigravity's accounts nor its names for the two lists.
   expect(screen.queryByRole("region", { name: "账号周期用量" })).toBeNull();

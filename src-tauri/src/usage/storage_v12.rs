@@ -536,6 +536,19 @@ pub(super) fn scan_client_attempts(
     min_time: i64,
     max_time: i64,
     operation: Option<&str>,
+    visit: impl FnMut(AntigravityAttemptRow) -> Result<()>,
+) -> Result<()> {
+    scan_client_attempts_with(c, client, None, min_time, max_time, operation, visit)
+}
+/// As `scan_client_attempts`, of the requests that came in with one of the
+/// keys `entries`, a JSON list of their ids, where it is given.
+pub(super) fn scan_client_attempts_with(
+    c: &Connection,
+    client: &str,
+    entries: Option<&str>,
+    min_time: i64,
+    max_time: i64,
+    operation: Option<&str>,
     mut visit: impl FnMut(AntigravityAttemptRow) -> Result<()>,
 ) -> Result<()> {
     let mut stmt = db(c.prepare_cached(
@@ -549,12 +562,13 @@ pub(super) fn scan_client_attempts(
          LEFT JOIN v12_dictionary p ON p.id=a.provider
          LEFT JOIN v12_dictionary shape_value ON shape_value.id=a.shape
          WHERE r.client=usage_label(?3) AND r.effective=1 AND r.time>=?1 AND r.time<=?2
+           AND (?4 IS NULL OR r.entry IN (SELECT usage_key(value) FROM json_each(?4)))
          ORDER BY r.rid,a.ordinal",
     ))?;
     let mut diagnostics = diagnostics::ScanCache::default();
     let mut shapes: std::collections::BTreeMap<i64, std::sync::Arc<StatsShape>> =
         std::collections::BTreeMap::new();
-    let mut rows = db(stmt.query(params![min_time, max_time, client]))?;
+    let mut rows = db(stmt.query(params![min_time, max_time, client, entries]))?;
     let mut request_id = None;
     let mut attempts = Vec::new();
     let mut request_operation = "model";
@@ -1876,7 +1890,15 @@ pub(super) fn update(c: &Connection, r: &Record) -> Result<()> {
     ))?;
     save(c, r, effective, seq).map(|_| ())
 }
-pub(super) fn candidates(c: &Connection, seed: &Record) -> Result<Vec<Record>> {
+/// The records `seed` may be one with: of the client `platform`, or of the
+/// client `also` too, where a request one client made reached another's
+/// providers (`dedup::also`).
+pub(super) fn candidates(
+    c: &Connection,
+    seed: &Record,
+    platform: &str,
+    also: Option<&str>,
+) -> Result<Vec<Record>> {
     let response = seed
         .final_attempt()
         .and_then(|a| a.response_id.as_deref())
@@ -1891,11 +1913,11 @@ pub(super) fn candidates(c: &Connection, seed: &Record) -> Result<Vec<Record>> {
     } else {
         "source=0"
     };
-    let mut s=db(c.prepare_cached(&format!("SELECT rid FROM v12_records WHERE usage_hint(key)=usage_hint(?1) AND key=?1 UNION SELECT rid FROM v12_records WHERE ?3 IS NOT NULL AND client=usage_label(?2) AND response IS NOT NULL AND usage_hint(response)=usage_hint(?3) AND response=?3 UNION SELECT rid FROM v12_records WHERE ?4 IS NOT NULL AND client=usage_label(?2) AND signature IN (?4,?8) AND {sources} AND source<>usage_label(?5) AND time BETWEEN ?6 AND ?7")))?;
+    let mut s=db(c.prepare_cached(&format!("SELECT rid FROM v12_records WHERE usage_hint(key)=usage_hint(?1) AND key=?1 UNION SELECT rid FROM v12_records WHERE ?3 IS NOT NULL AND client IN (usage_label(?2),CASE WHEN ?9 IS NOT NULL THEN usage_label(?9) END) AND response IS NOT NULL AND usage_hint(response)=usage_hint(?3) AND response=?3 UNION SELECT rid FROM v12_records WHERE ?4 IS NOT NULL AND client IN (usage_label(?2),CASE WHEN ?9 IS NOT NULL THEN usage_label(?9) END) AND signature IN (?4,?8) AND {sources} AND source<>usage_label(?5) AND time BETWEEN ?6 AND ?7")))?;
     let rows = db(s.query_map(
         params![
             key(&seed.id),
-            seed.client,
+            platform,
             response,
             sig,
             seed.source,
@@ -1907,7 +1929,8 @@ pub(super) fn candidates(c: &Connection, seed: &Record) -> Result<Vec<Record>> {
                 .map(|a| a.started_at.saturating_add(a.duration_ms as i64))
                 .unwrap_or(seed.started_at)
                 .saturating_add(1_200_000),
-            alternate
+            alternate,
+            also
         ],
         |r| r.get::<_, i64>(0),
     ))?;
@@ -2322,7 +2345,9 @@ pub(super) fn remove_source(c: &Connection, source: &str) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn cold_batch(c: &mut Connection, at: i64) -> Result<(bool, bool)> {
+/// `links` is the list of the keys pi was issued to reach other clients'
+/// providers with, as JSON: what came in with one stays, as pi's own do.
+pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<(bool, bool)> {
     let tx = db(c.transaction())?;
     let after: i64 = db(tx.query_row(
         "SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='cold_after'),0)",
@@ -2330,8 +2355,12 @@ pub(super) fn cold_batch(c: &mut Connection, at: i64) -> Result<(bool, bool)> {
         |r| r.get(0),
     ))?;
     let ids = {
-        let mut s=db(tx.prepare("SELECT rid FROM v12_records WHERE rid>?1 AND time<?2 AND archived=0 AND effective=1 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) ORDER BY rid LIMIT 2000"))?;
-        let it = db(s.query_map(params![after, at - 7 * 86_400_000], |r| r.get::<_, i64>(0)))?;
+        let mut s=db(tx.prepare("SELECT rid FROM v12_records WHERE rid>?1 AND time<?2 AND archived=0 AND effective=1 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) AND (entry IS NULL OR entry NOT IN (SELECT usage_key(value) FROM json_each(?3))) ORDER BY rid LIMIT 2000"))?;
+        let it = db(
+            s.query_map(params![after, at - 7 * 86_400_000, links], |r| {
+                r.get::<_, i64>(0)
+            }),
+        )?;
         db(it.collect::<rusqlite::Result<Vec<_>>>())?
     };
     let mut updated = false;

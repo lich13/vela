@@ -1,0 +1,289 @@
+//! pi's requests through Vela's nodes for other clients, set against those
+//! clients' gateway records of them.
+use super::super::{model::*, pi_sessions, pricing::Pricing, sessions, store::Store};
+use super::*;
+use serde_json::{json, Value};
+use std::{fs, path::PathBuf};
+
+const PORT: u16 = crate::gateway::DEFAULT_SHARED_PORT;
+const AT: i64 = 1_797_069_600_000;
+const CLAUDE_KEY: &str = "pi-link-claude-00000000-0000-4000-8000-0000000000c1";
+const CODEX_KEY: &str = "pi-link-codex-00000000-0000-4000-8000-0000000000c2";
+
+fn fixture() -> (tempfile::TempDir, Store, Pricing, PathBuf) {
+    issue_for_test(vec![
+        (ClientId::Claude, CLAUDE_KEY.into()),
+        (ClientId::Codex, CODEX_KEY.into()),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let pricing = Pricing::new(dir.path()).unwrap();
+    let home = dir.path().join("agent");
+    fs::create_dir_all(home.join("sessions/--fixture-cwd--")).unwrap();
+    fs::write(home.join("models.json"), models().to_string()).unwrap();
+    (dir, store, pricing, home)
+}
+fn models() -> Value {
+    let vela = json!({"baseUrl": format!("http://127.0.0.1:{PORT}/v1"), "models": []});
+    json!({"providers": {"vela-claude": vela, "vela-codex": vela}})
+}
+fn iso(at: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+/// pi's answer of entry `id` from `provider`, asked `at`, with `response`
+/// as its id where it has one.
+fn answer(id: &str, provider: &str, api: &str, at: i64, response: Option<&str>) -> Value {
+    let mut message = json!({
+        "role": "assistant", "content": [], "api": api, "provider": provider,
+        "model": "fixture-model",
+        "usage": {"input": 120, "output": 30, "cacheRead": 40, "cacheWrite": 0, "totalTokens": 190,
+                  "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
+        "stopReason": "stop", "timestamp": at, "durationMs": 900,
+    });
+    if let Some(response) = response {
+        message["responseId"] = json!(response);
+    }
+    json!({"type": "message", "id": id, "parentId": "u0", "timestamp": iso(at + 950), "message": message})
+}
+fn session(lines: &[Value]) -> String {
+    let mut text = json!({"type": "session", "version": 3, "id": "fixture-linked-session",
+                          "timestamp": iso(AT - 1000), "cwd": "/fixture/cwd"})
+    .to_string();
+    for line in lines {
+        text.push('\n');
+        text.push_str(&line.to_string());
+    }
+    text.push('\n');
+    text
+}
+/// What a sync of `text` makes of each line.
+fn parsed(text: &str) -> Vec<Record> {
+    let routes = pi_sessions::Routes::of(&models(), PORT);
+    let mut state = pi_sessions::State::default();
+    text.lines()
+        .flat_map(|line| {
+            let v: Value = serde_json::from_str(line).unwrap();
+            let at = chrono::DateTime::parse_from_rfc3339(v["timestamp"].as_str().unwrap())
+                .unwrap()
+                .timestamp_millis();
+            pi_sessions::parse(&v, &mut state, at, &routes)
+        })
+        .collect()
+}
+/// The gateway's record of `client` of a request that came in with `key`,
+/// with what pi's line `line` counted.
+fn gateway(id: &str, client: &str, key: &str, line: &Record, response: Option<&str>) -> Record {
+    let a = &line.attempts[0];
+    Record {
+        id: id.into(),
+        client: client.into(),
+        source: "proxy".into(),
+        entry_key: Some(key.into()),
+        started_at: a.started_at + 5,
+        finished_at: Some(a.started_at + 900),
+        completed: true,
+        attempts: vec![Attempt {
+            id: format!("{id}-attempt"),
+            provider: Some("fixture-provider".into()),
+            requested_model: Some("fixture-model".into()),
+            response_model: Some("fixture-model".into()),
+            response_id: response.map(safe_id),
+            status: Some(200),
+            outcome: "completed".into(),
+            started_at: a.started_at + 5,
+            duration_ms: 880,
+            transport: "http".into(),
+            tokens: a.tokens.clone(),
+            ..Attempt::default()
+        }],
+        ..Record::default()
+    }
+}
+fn sync(store: &mut Store, pricing: &Pricing, home: &std::path::Path) {
+    let report = sessions::sync(store, pricing, &Settings::default(), "pi", home, false).unwrap();
+    assert_eq!(report.errors, 0);
+}
+fn all_time() -> Filter {
+    Filter {
+        start: Some(1_700_000_000_000),
+        end: Some(1_900_000_000_000),
+        ..Filter::default()
+    }
+}
+fn groups(store: &Store) -> Vec<(String, u64)> {
+    let stats = store.pi_stats(&all_time(), 1_900_000_000_000).unwrap();
+    stats
+        .providers
+        .iter()
+        .map(|g| (g.id.clone(), g.requests))
+        .collect()
+}
+
+#[test]
+fn a_linked_request_is_one_with_the_record_of_the_client_it_reached_in_either_order() {
+    for gateway_first in [true, false] {
+        let (_dir, mut store, pricing, home) = fixture();
+        // One through each of two clients at once: Claude Code's by the
+        // answer's id, Codex's, whose answer has none, by its figures.
+        let text = session(&[
+            answer(
+                "a1",
+                "vela-claude",
+                "anthropic-messages",
+                AT,
+                Some("msg-linked-1"),
+            ),
+            answer("a2", "vela-codex", "openai-responses", AT + 60_000, None),
+        ]);
+        let lines = parsed(&text);
+        assert_eq!(target(&lines[0]), Some("claude"));
+        assert_eq!(target(&lines[1]), Some("codex"));
+        let records = [
+            gateway(
+                "gw-claude",
+                "claude",
+                CLAUDE_KEY,
+                &lines[0],
+                Some("msg-linked-1"),
+            ),
+            gateway("gw-codex", "codex", CODEX_KEY, &lines[1], None),
+        ];
+        let path = home.join("sessions/--fixture-cwd--/linked.jsonl");
+        if gateway_first {
+            store.write_batch(&records, None).unwrap();
+            fs::write(&path, &text).unwrap();
+            sync(&mut store, &pricing, &home);
+        } else {
+            fs::write(&path, &text).unwrap();
+            sync(&mut store, &pricing, &home);
+            store.write_batch(&records, None).unwrap();
+        }
+        let claude = store.detail("gw-claude").unwrap();
+        assert_eq!(claude.deduplication, "response_id", "{gateway_first}");
+        assert_eq!(claude.merged_sources, ["pi", "proxy"]);
+        let codex = store.detail("gw-codex").unwrap();
+        assert_eq!(codex.deduplication, "strict_match", "{gateway_first}");
+        assert_eq!(codex.merged_sources, ["pi", "proxy"]);
+        for (line, gateway) in lines.iter().zip(["gw-claude", "gw-codex"]) {
+            assert_eq!(
+                store.detail(&line.id).unwrap().duplicate_of.as_deref(),
+                Some(gateway)
+            );
+        }
+        // Counted once, as the clients' requests.
+        assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 2);
+        // pi's page shows each in a group of the node's.
+        assert_eq!(
+            groups(&store),
+            [("vela-claude".to_owned(), 1), ("vela-codex".to_owned(), 1)]
+        );
+    }
+}
+
+#[test]
+fn a_record_of_a_key_not_issued_to_pi_is_the_clients_own() {
+    let (_dir, mut store, pricing, home) = fixture();
+    let text = session(&[answer(
+        "a1",
+        "vela-claude",
+        "anthropic-messages",
+        AT,
+        Some("msg-linked-1"),
+    )]);
+    let lines = parsed(&text);
+    store
+        .write_batch(
+            &[gateway(
+                "gw-own",
+                "claude",
+                "fixture-own-key",
+                &lines[0],
+                Some("msg-linked-1"),
+            )],
+            None,
+        )
+        .unwrap();
+    fs::write(home.join("sessions/--fixture-cwd--/linked.jsonl"), &text).unwrap();
+    sync(&mut store, &pricing, &home);
+    assert_eq!(store.detail("gw-own").unwrap().deduplication, "");
+    let line = store.detail(&lines[0].id).unwrap();
+    assert_eq!((line.duplicate_of, line.deduplication.as_str()), (None, ""));
+    assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 2);
+    // pi's line is pi's alone.
+    assert_eq!(groups(&store), [("vela-claude".to_owned(), 1)]);
+}
+
+#[test]
+fn an_answer_id_two_records_hold_is_told_by_neither() {
+    let (_dir, mut store, pricing, home) = fixture();
+    let text = session(&[answer(
+        "a1",
+        "vela-claude",
+        "anthropic-messages",
+        AT,
+        Some("msg-linked-1"),
+    )]);
+    let lines = parsed(&text);
+    store
+        .write_batch(
+            &[
+                gateway(
+                    "gw-1",
+                    "claude",
+                    CLAUDE_KEY,
+                    &lines[0],
+                    Some("msg-linked-1"),
+                ),
+                gateway(
+                    "gw-2",
+                    "claude",
+                    CLAUDE_KEY,
+                    &lines[0],
+                    Some("msg-linked-1"),
+                ),
+            ],
+            None,
+        )
+        .unwrap();
+    fs::write(home.join("sessions/--fixture-cwd--/linked.jsonl"), &text).unwrap();
+    sync(&mut store, &pricing, &home);
+    assert_eq!(
+        store.detail(&lines[0].id).unwrap().deduplication,
+        "ambiguous"
+    );
+    for id in ["gw-1", "gw-2"] {
+        assert_eq!(store.detail(id).unwrap().deduplication, "");
+    }
+    assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 2);
+}
+
+#[test]
+fn a_linked_record_stays_as_pis_own_do() {
+    let (_dir, mut store, _, _) = fixture();
+    let line = &parsed(&session(&[answer(
+        "a1",
+        "vela-codex",
+        "openai-responses",
+        AT,
+        None,
+    )]))[0];
+    let linked = gateway("gw-linked", "codex", CODEX_KEY, line, None);
+    let own = gateway("gw-own", "codex", "fixture-own-key", line, None);
+    store.write_batch(&[linked, own], None).unwrap();
+    store.compact(AT + 70 * 86_400_000).unwrap();
+    assert!(store.detail("gw-linked").is_ok());
+    assert!(store.detail("gw-own").is_err());
+}
+
+#[test]
+fn the_nodes_are_those_of_the_clients() {
+    assert_eq!(node_client("vela-agy"), Some(ClientId::Agy));
+    assert_eq!(node_client("vela"), None);
+    assert_eq!(node_of("antigravity"), Some("vela-agy"));
+    let links = Links::of([(ClientId::Agy, "pi-link-agy-fixture".to_owned())]);
+    assert_eq!(links.clients(), ["antigravity"]);
+    assert_eq!(links.json_of("antigravity"), r#"["pi-link-agy-fixture"]"#);
+    assert_eq!(links.json_of("codex"), "[]");
+}
