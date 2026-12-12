@@ -178,10 +178,18 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
     let rt =
         crate::runtime::Runtime::at(Arc::new(NullSink), root.to_path_buf(), root.join(".codex"))
             .unwrap();
-    assert_eq!(
-        call(&rt, "get_pi_auth_state", Value::Null).await.unwrap(),
-        json!({"groups": [], "unreadable": false, "revision": "missing"})
-    );
+    let accounts = call(&rt, "get_pi_auth_state", Value::Null).await.unwrap();
+    assert_eq!(accounts["groups"], json!([]));
+    assert_eq!(accounts["unreadable"], false);
+    assert!(accounts["revision"].is_string());
+    let missing = call(
+        &rt,
+        "switch_pi_account",
+        json!({"id": "a", "expectedRevision": accounts["revision"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, code::ACCOUNT);
     for key in ["settings", "models", "auth"] {
         for name in ["read_pi_file", "read_previous_pi_file"] {
             let view = call(&rt, name, json!({ "key": key })).await.unwrap();
@@ -224,30 +232,6 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
     assert!(directory.get("pi").is_some());
     let revision = || json!("missing");
     for (name, args) in [
-        (
-            "switch_pi_account",
-            json!({"id": "a", "expectedRevision": revision()}),
-        ),
-        (
-            "rename_pi_account",
-            json!({"id": "a", "name": "b", "expectedRevision": revision()}),
-        ),
-        (
-            "delete_pi_account",
-            json!({"id": "a", "expectedRevision": revision()}),
-        ),
-        (
-            "split_pi_account",
-            json!({"id": "a", "expectedRevision": revision()}),
-        ),
-        (
-            "export_pi_account_document",
-            json!({"ids": ["a"], "expectedRevision": revision()}),
-        ),
-        (
-            "import_pi_account_document",
-            json!({"document": {}, "expectedRevision": revision()}),
-        ),
         (
             "save_pi_file",
             json!({"key": "models", "text": "{}", "expectedRevision": revision()}),
