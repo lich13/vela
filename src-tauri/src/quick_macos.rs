@@ -174,14 +174,40 @@ pub const ALL_CLIENTS: &[ClientId] = &[
     ClientId::Pi,
 ];
 
-/// The platforms the panel shows for an instance, in the order of the tabs.
-pub fn shown_clients(prefs: &quick::Preferences, instance: &str) -> Vec<ClientId> {
-    let hidden = prefs.hidden_for(instance);
+/// Whether the instance shown knows the pi client. A server from before pi
+/// answers none of its commands; one that has not yet said what it answers
+/// is taken to, as the windows take it.
+pub fn instance_knows_pi(state: Option<&InstanceState>) -> bool {
+    state.is_none_or(|state| {
+        state.active == instances::LOCAL
+            || !state
+                .connection
+                .unsupported
+                .iter()
+                .any(|name| name == instances::PI_COMMAND)
+    })
+}
+
+/// The platforms the panel shows for the instance shown, in the order of the
+/// tabs: those it has not hidden there, and pi only where it is known.
+pub fn shown_clients(prefs: &quick::Preferences, state: Option<&InstanceState>) -> Vec<ClientId> {
+    let hidden = prefs.hidden_for(state.map_or(instances::LOCAL, |state| state.active.as_str()));
+    let knows_pi = instance_knows_pi(state);
     ALL_CLIENTS
         .iter()
         .copied()
-        .filter(|id| !hidden.contains(id))
+        .filter(|id| !hidden.contains(id) && (knows_pi || *id != ClientId::Pi))
         .collect()
+}
+
+/// The platform the panel shows of `shown`: the one chosen where it is
+/// there, otherwise the first. The choice is kept, for an instance that
+/// shows it.
+pub fn shown_client(prefs: &quick::Preferences, shown: &[ClientId]) -> Option<ClientId> {
+    prefs
+        .selected_client
+        .filter(|id| shown.contains(id))
+        .or_else(|| shown.first().copied())
 }
 
 pub fn quick_client_label(client: ClientId) -> &'static str {
@@ -499,6 +525,31 @@ pub fn interrupted_notice(outcome: &str) -> &'static str {
         "resent" => "已打断并重发",
         "ended" => "回应已开始交付，已中止，需由客户端重试",
         _ => "等待已结束",
+    }
+}
+
+/// What the panel says once this machine's gateway of `client` was turned on
+/// (`on`) or off.
+pub fn power_notice(client: ClientId, on: bool) -> String {
+    match (client, on) {
+        (ClientId::Agy, true) => "已接入，请打开新的终端运行 agy".into(),
+        (ClientId::Agy, false) => "已停用，新运行的 agy 恢复直连".into(),
+        // pi reads its models again by itself; nothing is to be reopened.
+        (ClientId::Pi, true) => "已接入，在 pi 的 /model 选择 vela 模型".into(),
+        (ClientId::Pi, false) => "已停用".into(),
+        _ => format!("配置已切换，请重新打开 {}", client.name()),
+    }
+}
+
+/// What the panel says once a provider of this machine's `client` was
+/// chosen, with its gateway `running` or not.
+pub fn select_notice(client: ClientId, running: bool) -> String {
+    match client {
+        _ if running => "供应商已切换，新请求已生效".into(),
+        ClientId::Dsh => "已选择供应商，可在接入面板启用路由".into(),
+        // Neither writes a file of its client's until its gateway is on.
+        ClientId::Agy | ClientId::Pi => "已选择供应商，启用网关后生效".into(),
+        _ => format!("配置已切换，请重新打开 {}", client.name()),
     }
 }
 
@@ -1097,11 +1148,8 @@ impl Host {
         let panel = self.app.try_state::<quick::Panel>()?;
         let prefs = panel.snapshot();
         let server = self.server();
-        let visible_clients = shown_clients(&prefs, server.as_deref().unwrap_or(instances::LOCAL));
-        let selected_client = prefs
-            .selected_client
-            .filter(|id| visible_clients.contains(id))
-            .or_else(|| visible_clients.first().copied());
+        let visible_clients = shown_clients(&prefs, self.state.lock().instances.as_ref());
+        let selected_client = shown_client(&prefs, &visible_clients);
         let client_visible = selected_client.is_some();
 
         let accounts: Option<ViewState> = r.state().ok();
@@ -1315,11 +1363,8 @@ impl Host {
     fn current_selected_client(&self) -> Option<ClientId> {
         let panel = self.app.try_state::<quick::Panel>()?;
         let prefs = panel.snapshot();
-        let visible_clients = shown_clients(&prefs, &self.active_instance_id());
-        prefs
-            .selected_client
-            .filter(|id| visible_clients.contains(id))
-            .or_else(|| visible_clients.first().copied())
+        let visible_clients = shown_clients(&prefs, self.state.lock().instances.as_ref());
+        shown_client(&prefs, &visible_clients)
     }
 }
 
@@ -1584,17 +1629,7 @@ impl Host {
                     match outcome {
                         // A server says so itself, as it does to every window.
                         Ok(()) if server.is_some() => host.read_server(),
-                        Ok(()) => {
-                            host.set_notice(if cid == ClientId::Agy {
-                                if stop {
-                                    "已停用，新运行的 agy 恢复直连".into()
-                                } else {
-                                    "已接入，请打开新的终端运行 agy".into()
-                                }
-                            } else {
-                                format!("配置已切换，请重新打开 {}", cid.name())
-                            });
-                        }
+                        Ok(()) => host.set_notice(power_notice(cid, !stop)),
                         Err(e) => host.set_error(e.message),
                     }
                     host.bump_wake();
@@ -1742,15 +1777,7 @@ impl Host {
                         && origin_instance == instances::LOCAL
                         && host.active_instance_id() == origin_instance
                     {
-                        host.set_notice(if running_before {
-                            "供应商已切换，新请求已生效".into()
-                        } else if cid == ClientId::Dsh {
-                            "已选择供应商，可在接入面板启用路由".into()
-                        } else if cid == ClientId::Agy {
-                            "已选择供应商，启用网关后生效".into()
-                        } else {
-                            format!("配置已切换，请重新打开 {}", cid.name())
-                        });
+                        host.set_notice(select_notice(cid, running_before));
                     }
                 });
             }
@@ -3440,6 +3467,181 @@ mod tests {
             ..connected.clone()
         };
         assert!(!speed_supported(Some(&older)));
+    }
+
+    /// An instance as the panel is told it: `active`, connected or not, and
+    /// the commands it does not answer.
+    fn instance(active: &str, status: instances::Status, unsupported: &[&str]) -> InstanceState {
+        InstanceState {
+            revision: "r".into(),
+            active: active.into(),
+            machines: vec![instances::Machine {
+                id: "m1".into(),
+                name: "fixture".into(),
+                kind: Default::default(),
+                ssh_host: "example.invalid".into(),
+                fallback_host: None,
+                use_sudo: true,
+            }],
+            connection: instances::Connection {
+                status,
+                version: None,
+                error: None,
+                unsupported: unsupported.iter().map(|name| (*name).to_owned()).collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn pi_is_the_sixth_tab_and_a_server_from_before_it_shows_none_of_it() {
+        use ClientId::{Agy, Claude, Codex, Dsh, Grok, Pi};
+        let prefs = quick::Preferences::default();
+        let local = instance(instances::LOCAL, instances::Status::Local, &[]);
+        let older = instance(
+            "m1",
+            instances::Status::Connected,
+            &[instances::PI_COMMAND, "get_pi_usage_quota"],
+        );
+        let newer = instance("m1", instances::Status::Connected, &["get_usage_speed"]);
+        let connecting = instance("m1", instances::Status::Connecting, &[]);
+
+        let every = [Codex, Claude, Agy, Grok, Dsh, Pi];
+        assert_eq!(shown_clients(&prefs, None), every);
+        assert_eq!(shown_clients(&prefs, Some(&local)), every);
+        assert_eq!(
+            every.map(quick_client_label),
+            ["Codex", "Claude", "agy", "Grok", "DSH", "pi"]
+        );
+        assert!(instance_knows_pi(Some(&newer)));
+        assert_eq!(shown_clients(&prefs, Some(&newer)), every);
+        // Until a server says what it answers it is taken to know pi.
+        assert_eq!(shown_clients(&prefs, Some(&connecting)), every);
+        assert!(!instance_knows_pi(Some(&older)));
+        assert_eq!(
+            shown_clients(&prefs, Some(&older)),
+            [Codex, Claude, Agy, Grok, Dsh]
+        );
+
+        // pi chosen here falls to a platform the older server has, and stays
+        // the choice for an instance that shows it.
+        let mut prefs = quick::Preferences {
+            selected_client: Some(Pi),
+            ..Default::default()
+        };
+        assert_eq!(shown_client(&prefs, &shown_clients(&prefs, None)), Some(Pi));
+        assert_eq!(
+            shown_client(&prefs, &shown_clients(&prefs, Some(&older))),
+            Some(Codex)
+        );
+        assert_eq!(
+            shown_client(&prefs, &shown_clients(&prefs, Some(&newer))),
+            Some(Pi)
+        );
+        // It goes by what that server hides as well.
+        prefs
+            .hidden_clients_by_instance
+            .insert("m1".into(), vec![Codex, Claude]);
+        assert_eq!(
+            shown_client(&prefs, &shown_clients(&prefs, Some(&older))),
+            Some(Agy)
+        );
+        prefs
+            .hidden_clients_by_instance
+            .insert("m1".into(), vec![Codex, Claude, Agy, Grok, Dsh]);
+        assert!(shown_clients(&prefs, Some(&older)).is_empty());
+        assert_eq!(shown_client(&prefs, &[]), None);
+        assert_eq!(
+            shown_client(&prefs, &shown_clients(&prefs, Some(&newer))),
+            Some(Pi)
+        );
+    }
+
+    #[test]
+    fn pi_has_a_dial_of_its_own_where_it_is_shown() {
+        let mut speed = Speed::idle(0);
+        speed.total = Rate {
+            cost_per_hour: "3.5".into(),
+            level: 0.4,
+            unpriced: false,
+        };
+        speed
+            .clients
+            .iter_mut()
+            .find(|named| named.id == "pi")
+            .unwrap()
+            .rate = Rate {
+            cost_per_hour: "3.5".into(),
+            level: 0.4,
+            unpriced: false,
+        };
+        let prefs = quick::Preferences::default();
+        let card = derive_speed_card(&speed, &shown_clients(&prefs, None));
+        let pi = card.clients.last().unwrap();
+        assert_eq!(
+            (pi.id.as_str(), pi.label.as_str(), pi.reading.as_str()),
+            ("pi", "pi", "$3.50")
+        );
+        assert_eq!((pi.exact.as_str(), pi.level), ("$3.5/h", 0.4));
+        assert!(card.clients[..5].iter().all(|dial| dial.level == 0.0));
+
+        let older = instance("m1", instances::Status::Connected, &[instances::PI_COMMAND]);
+        let card = derive_speed_card(&speed, &shown_clients(&prefs, Some(&older)));
+        assert_eq!(card.clients.len(), 5);
+        assert!(card.clients.iter().all(|dial| dial.id != "pi"));
+        // What pi spends is still part of the total.
+        assert_eq!(card.total.exact, "$3.5/h");
+    }
+
+    #[test]
+    fn turning_pis_gateway_on_or_choosing_its_provider_asks_for_no_reopening() {
+        assert_eq!(
+            power_notice(ClientId::Pi, true),
+            "已接入，在 pi 的 /model 选择 vela 模型"
+        );
+        assert_eq!(power_notice(ClientId::Pi, false), "已停用");
+        assert_eq!(
+            power_notice(ClientId::Agy, false),
+            "已停用，新运行的 agy 恢复直连"
+        );
+        assert_eq!(
+            power_notice(ClientId::Claude, true),
+            "配置已切换，请重新打开 Claude Code"
+        );
+        assert_eq!(
+            select_notice(ClientId::Pi, false),
+            "已选择供应商，启用网关后生效"
+        );
+        assert_eq!(
+            select_notice(ClientId::Pi, true),
+            "供应商已切换，新请求已生效"
+        );
+        assert_eq!(
+            select_notice(ClientId::Dsh, false),
+            "已选择供应商，可在接入面板启用路由"
+        );
+        assert_eq!(
+            select_notice(ClientId::Codex, false),
+            "配置已切换，请重新打开 Codex"
+        );
+    }
+
+    #[test]
+    fn every_platform_of_the_panel_has_a_colour_of_its_own_in_swift() {
+        let swift = include_str!("../native/quick_panel.swift");
+        for client in ALL_CLIENTS.iter().filter(|id| **id != ClientId::Codex) {
+            let id = serde_json::to_value(client).unwrap();
+            let case = format!("case {id}: return accent");
+            // Once for the colour and once for its soft fill.
+            assert_eq!(swift.matches(&case).count(), 2, "{case}");
+        }
+        // As `--accent-fuchsia` and its soft fill are in src/styles/tokens.css.
+        assert!(swift.contains(
+            "var accentFuchsia: Color { isDark ? Self.hex(0xE879F9) : Self.hex(0xC026D3) }"
+        ));
+        assert!(swift.contains(
+            "var accentFuchsiaSoft: Color { isDark ? Self.rgba(232, 121, 249, 0.14) : Self.rgba(192, 38, 211, 0.10) }"
+        ));
+        assert!(swift.contains("case \"pi\": return accentFuchsia\n"));
     }
 
     #[test]

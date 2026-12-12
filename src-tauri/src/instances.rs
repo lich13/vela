@@ -20,6 +20,9 @@ use std::{
 
 /// The instance that is this machine; every other one is a machine id.
 pub(crate) const LOCAL: &str = "local";
+/// A command of the pi client's: a server that does not answer it is from
+/// before pi, and shows none of it.
+pub(crate) const PI_COMMAND: &str = "get_pi_auth_state";
 const FILE: &str = "instances.json";
 const NAME_LIMIT: usize = 64;
 /// How long the channel of a server switched away from stays open, so that
