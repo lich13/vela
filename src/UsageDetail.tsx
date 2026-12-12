@@ -38,6 +38,7 @@ import {
   money,
   numeric,
   type Attempt,
+  type ToolUse,
   type UsageRecord,
 } from "./usage-types";
 
@@ -268,7 +269,57 @@ export default function Detail({
     </Drawer>
   );
 }
+// What one use of a tool a model's provider ran costs, by its rate's key.
+const toolRates: Record<string, string> = {
+  tool_web_search: "每次网页搜索",
+  tool_x_search: "每次 X 搜索",
+  tool_x_posts: "每条 X 帖子",
+  tool_x_users: "每个 X 账号",
+  tool_web_fetch: "每次网页抓取",
+  tool_code_execution: "每次代码执行",
+  tool_grounding_queries: "每次 Grounding 查询",
+  tool_grounded_request: "每次 Grounding 请求",
+};
+/**
+ * The tools a model's provider ran for the response, as detail rows; those
+ * in `unpriced` are counted and not charged.
+ */
+function toolRows(
+  t: ToolUse | null | undefined,
+  unpriced: Set<string>,
+): [string, string][] {
+  if (!t) return [];
+  const times = (n: number | undefined, tool?: string) =>
+    `${numeric(n ?? 0)} 次${tool && unpriced.has(tool) ? "（未计价）" : ""}`;
+  const fetched = [
+    t.xPosts ? `帖子 ${numeric(t.xPosts)}` : null,
+    t.xUsers ? `账号 ${numeric(t.xUsers)}` : null,
+  ]
+    .filter(Boolean)
+    .join("、");
+  const rows: [string, string | false | undefined][] = [
+    ["网页搜索", !!t.webSearch && times(t.webSearch)],
+    [
+      "X 搜索",
+      !!(t.xSearch || fetched) &&
+        times(t.xSearch) + (fetched ? `（${fetched}）` : ""),
+    ],
+    ["网页抓取", !!t.webFetch && times(t.webFetch)],
+    ["代码执行", !!t.codeExecution && times(t.codeExecution, "code_execution")],
+    ["Grounding 查询", !!t.groundingQueries && times(t.groundingQueries)],
+    [
+      "工具提示 Token",
+      t.toolPromptTokens != null && numeric(t.toolPromptTokens),
+    ],
+  ];
+  const shown = rows.filter((row): row is [string, string] => !!row[1]);
+  if (shown.length && t.evidence === "partial") {
+    shown.push(["计数完整性", "响应未读完，次数可能偏少"]);
+  }
+  return shown;
+}
 function rateLabel(key: string) {
+  if (toolRates[key]) return toolRates[key];
   const labels: Record<string, string> = {
     input_cost_per_token: "输入",
     output_cost_per_token: "输出",
@@ -376,6 +427,24 @@ function AttemptDetails({
   const perRequest = tool ? a.price?.rates.cost_per_request : undefined;
   const dollars = (value: string, scale = 1) =>
     `$${(Number(value) * scale).toLocaleString("zh-CN", { maximumFractionDigits: 8 })}`;
+  const toolFees = a.price?.basis?.tool_fees;
+  const hosted = toolRows(
+    a.toolUse,
+    new Set(
+      toolFees?.items
+        .filter((item) => item.rate == null)
+        .map((item) => item.tool) ?? [],
+    ),
+  );
+  // A subscription's attempt costs nothing; an xAI response may say what
+  // it cost, which is then its whole price.
+  const subscription = a.subscription || a.price?.source === "subscription";
+  const upstream = a.price?.basis?.upstream_cost_usd;
+  const priceMark = subscription
+    ? "订阅"
+    : upstream != null
+      ? "上游报价"
+      : null;
   return (
     <>
       <h3>基本信息</h3>
@@ -754,26 +823,67 @@ function AttemptDetails({
             : []),
         ]}
       />
+      {hosted.length > 0 && (
+        <>
+          <h3>服务端工具</h3>
+          <DetailFields items={hosted} />
+        </>
+      )}
       <h3>费用</h3>
       <DetailFields
         items={[
-          ["估算费用", a.price ? money(a.price.cost) : "未定价"],
+          [
+            "估算费用",
+            a.price ? (
+              <>
+                {money(a.price.cost)}
+                {priceMark && (
+                  <>
+                    {" "}
+                    <span className="usage-badge">{priceMark}</span>
+                  </>
+                )}
+              </>
+            ) : (
+              "未定价"
+            ),
+          ],
+          ...(toolFees && !subscription
+            ? [
+                [
+                  "工具费",
+                  money(toolFees.cost),
+                  "服务端工具按次计费，已乘倍率并计入估算费用",
+                ] as [string, string, string],
+              ]
+            : []),
           ["倍率", a.price?.multiplier],
           ["计价模型", a.pricingModel],
           [
             "计价依据",
-            a.pricingBasis === "provider_mapping"
-              ? "供应商精确映射（估算）"
-              : a.pricingBasis === "compacted"
-                ? "重试消耗汇总（估算）"
-                : a.pricingBasis === "request"
-                  ? "请求模型（估算）"
-                  : tool
-                    ? `${tool}按次`
-                    : "收到的响应模型（估算）",
+            subscription
+              ? "订阅账号（费用记 0）"
+              : upstream != null
+                ? "上游报价（含 Token 与工具）"
+                : a.pricingBasis === "provider_mapping"
+                  ? "供应商精确映射（估算）"
+                  : a.pricingBasis === "compacted"
+                    ? "重试消耗汇总（估算）"
+                    : a.pricingBasis === "request"
+                      ? "请求模型（估算）"
+                      : tool
+                        ? `${tool}按次`
+                        : "收到的响应模型（估算）",
           ],
           ["价格版本", a.price?.version],
-          ["价格来源", a.price?.source],
+          [
+            "价格来源",
+            a.price?.source === "subscription"
+              ? "订阅"
+              : a.price?.source === "upstream"
+                ? "上游报价"
+                : a.price?.source,
+          ],
           [
             "价格匹配",
             a.price?.basis?.models_dev_match
@@ -794,13 +904,24 @@ function AttemptDetails({
             : []),
         ]}
       />
-      {a.price && (
+      {a.price && !subscription && (
         <details>
-          <summary>{tool ? "按次计费" : "单价 / 百万 Token"}</summary>
+          <summary>
+            {tool
+              ? "按次计费"
+              : upstream != null
+                ? "上游报价"
+                : "单价 / 百万 Token"}
+          </summary>
           {perRequest != null && (
             <p>
               {a.price.basis?.quantity ?? 1} 次 × {dollars(perRequest)} ×{" "}
               {a.price.multiplier}
+            </p>
+          )}
+          {upstream != null && (
+            <p>
+              {dollars(upstream)} × {a.price.multiplier}
             </p>
           )}
           <DetailFields
@@ -808,7 +929,10 @@ function AttemptDetails({
               key === "cost_per_request"
                 ? `每次${tool ?? "搜索"}`
                 : rateLabel(key),
-              dollars(value, key === "cost_per_request" ? 1 : 1e6),
+              dollars(
+                value,
+                key === "cost_per_request" || toolRates[key] ? 1 : 1e6,
+              ),
             ])}
           />
         </details>

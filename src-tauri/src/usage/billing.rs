@@ -168,9 +168,9 @@ fn estimate_missing(r: &mut Record, pricing: &Pricing, settings: &Settings) {
                 .clone()
                 .or_else(|| a.pricing_model.clone())
                 .or_else(|| a.requested_model.clone());
-            a.price = pricing
-                .quote_at(a.pricing_model.as_deref(), &a.cost_multiplier, a.started_at)
-                .calculate(&a.tokens, a.price_tier());
+            let quote =
+                pricing.quote_at(a.pricing_model.as_deref(), &a.cost_multiplier, a.started_at);
+            a.price = a.charge(Some(&quote), &r.client);
             a.pricing_basis = Some("estimated_export_snapshot".into());
         }
     }

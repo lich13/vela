@@ -52,6 +52,18 @@ type PriceSnapshot = {
     unit?: string;
     quantity?: number;
     cost_per_request?: string;
+    // What the tools a model's provider ran added on top of its tokens,
+    // multiplier included; a null rate is counted and not priced.
+    tool_fees?: {
+      vendor: string;
+      items: { tool: string; count: number; rate: string | null }[];
+      cost: string;
+      tool_prompt_tokens?: number;
+      evidence?: "partial";
+    };
+    // The whole cost the provider reported (xAI), before the multiplier.
+    upstream_cost_usd?: string;
+    subscription?: boolean;
   };
 };
 export type ModelsDevState = {

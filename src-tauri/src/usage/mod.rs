@@ -55,6 +55,7 @@ mod storage_v12_tests;
 mod store;
 #[cfg(test)]
 mod token_dimensions_tests;
+mod tool_fees;
 mod tool_use;
 #[cfg(test)]
 mod usage_recovery_tests;
@@ -1298,14 +1299,11 @@ impl AttemptTrace {
         self.attempt.pricing_model = model;
         self.attempt.pricing_basis = Some(basis);
         self.attempt.mapping_revision = mapping;
-        if self.attempt.operation.tool() {
-            self.attempt.price = self.attempt.request_price(&self.trace.0.client);
-            return;
-        }
-        if self
-            .quote
-            .as_ref()
-            .is_none_or(|q| Some(&q.model) != self.attempt.pricing_model.as_ref())
+        if !self.attempt.operation.tool()
+            && self
+                .quote
+                .as_ref()
+                .is_none_or(|q| Some(&q.model) != self.attempt.pricing_model.as_ref())
         {
             self.quote = self.prices.as_ref().map(|p| {
                 p.quote_at(
@@ -1316,9 +1314,8 @@ impl AttemptTrace {
             });
         }
         self.attempt.price = self
-            .quote
-            .as_ref()
-            .and_then(|q| q.calculate(&self.attempt.tokens, self.attempt.price_tier()));
+            .attempt
+            .charge(self.quote.as_ref(), &self.trace.0.client);
     }
 }
 impl Drop for AttemptTrace {

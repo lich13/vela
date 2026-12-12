@@ -6,7 +6,6 @@ use serde_json::Value;
 use std::str::FromStr;
 
 use super::tool_use::ToolTally;
-#[cfg_attr(not(test), allow(unused_imports))]
 pub use super::tool_use::{Evidence, ToolUse};
 
 fn one() -> String {
@@ -1467,7 +1466,8 @@ impl Attempt {
         })
     }
     /// The price of an attempt of a request of `client`'s as it is worked
-    /// out now, for one that has none yet.
+    /// out now, for one that has none yet, by the rule it is charged by as
+    /// it ends (`charge`).
     pub fn calculate_price(
         &self,
         pricing: &super::pricing::Pricing,
@@ -1476,17 +1476,14 @@ impl Attempt {
         if self.transport == "session_prompt" {
             return None;
         }
-        if self.operation.tool() {
-            self.request_price(client)
-        } else {
-            pricing
-                .quote_at(
-                    self.pricing_model.as_deref(),
-                    &self.cost_multiplier,
-                    self.started_at,
-                )
-                .calculate(&self.tokens, self.price_tier())
-        }
+        let quote = (!self.operation.tool()).then(|| {
+            pricing.quote_at(
+                self.pricing_model.as_deref(),
+                &self.cost_multiplier,
+                self.started_at,
+            )
+        });
+        self.charge(quote.as_ref(), client)
     }
 }
 /// Whether a request succeeded, as far as its source says: `None` where it
