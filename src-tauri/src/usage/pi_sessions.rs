@@ -53,16 +53,22 @@ pub async fn get_pi_usage_stats(r: &Runtime, filter: Filter) -> Result<PiUsageSt
 
 // What is read of the accounts Vela keeps of pi's logins is all below.
 
-/// pi's logins as Vela keeps them (`pi-accounts.json`): the saved accounts
-/// of every provider, the one of each signed in now, and from when each was.
+/// pi's logins as Vela keeps them (`pi-accounts.json`, written by
+/// `crate::pi_auth`): the saved accounts of every provider, and for each
+/// provider the one signed in now and from when each was.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Vault {
     entries: Vec<VaultEntry>,
-    /// The account signed in now, by provider.
-    active: BTreeMap<String, String>,
-    /// From when each account was the one signed in, by provider.
-    activations: BTreeMap<String, Vec<Activation>>,
+    providers: BTreeMap<String, VaultBook>,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct VaultBook {
+    /// The account signed in now.
+    active: Option<String>,
+    /// From when each account was the one signed in.
+    activations: Vec<Activation>,
 }
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -90,12 +96,12 @@ impl Vault {
     }
     /// The account of `provider` signed in now.
     pub(super) fn active(&self, provider: &str) -> Option<&VaultEntry> {
-        self.entry(self.active.get(provider)?)
+        self.entry(self.providers.get(provider)?.active.as_deref()?)
     }
     /// The account of `provider` signed in at `at`; before the first that
     /// was recorded, that first.
     fn account_at(&self, provider: &str, at: i64) -> Option<&VaultEntry> {
-        let spans = self.activations.get(provider)?;
+        let spans = &self.providers.get(provider)?.activations;
         let span = spans
             .iter()
             .filter(|span| span.since_ms <= at)
@@ -196,7 +202,11 @@ impl Routes {
             .and_then(|listener| listener["port"].as_u64())
             .and_then(|port| u16::try_from(port).ok())
             .unwrap_or(crate::gateway::DEFAULT_SHARED_PORT);
-        Self::of(&read(home.join("models.json")).unwrap_or_default(), port)
+        // `models.json` may hold comments and trailing commas.
+        let models = std::fs::read_to_string(home.join("models.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&crate::gateway::pi::blank_jsonc(&text).0).ok());
+        Self::of(&models.unwrap_or_default(), port)
     }
     pub(super) fn of(models: &Value, port: u16) -> Self {
         let vela = |base: &Value| {

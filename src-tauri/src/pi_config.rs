@@ -83,72 +83,10 @@ fn invalid(path: &str) -> AppError {
     AppError::new(code::CONFIG_TYPE, &format!("{path} 类型无效"))
 }
 
-/// pi's reading of `models.json` at the same offsets: `//` and `/* */`
-/// comments, trailing commas and a leading byte-order mark turned to spaces,
-/// with line breaks kept and strings left alone. Answers whether there was a
-/// block comment too, which pi 1.9.0 does not take: it drops the whole file.
-pub(crate) fn blank_jsonc(text: &str) -> (String, bool) {
-    let bytes = text.as_bytes();
-    let mut out = bytes.to_vec();
-    let mut block = false;
-    // The last comma since anything but space and comments.
-    let mut comma = None;
-    let mut i = 0;
-    if text.starts_with('\u{feff}') {
-        out[..3].fill(b' ');
-        i = 3;
-    }
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                comma = None;
-                i += 1;
-                while i < bytes.len() {
-                    match bytes[i] {
-                        b'\\' => i += 2,
-                        b'"' => {
-                            i += 1;
-                            break;
-                        }
-                        _ => i += 1,
-                    }
-                }
-                continue;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    out[i] = b' ';
-                    i += 1;
-                }
-                continue;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                block = true;
-                let end = text[i + 2..]
-                    .find("*/")
-                    .map_or(bytes.len(), |at| i + 2 + at + 2);
-                for byte in &mut out[i..end] {
-                    if !matches!(byte, b'\n' | b'\r') {
-                        *byte = b' ';
-                    }
-                }
-                i = end;
-                continue;
-            }
-            b',' => comma = Some(i),
-            b'}' | b']' => {
-                if let Some(at) = comma.take() {
-                    out[at] = b' ';
-                }
-            }
-            byte if byte.is_ascii_whitespace() => {}
-            _ => comma = None,
-        }
-        i += 1;
-    }
-    // Only whole characters of ASCII were replaced, by ASCII.
-    (String::from_utf8_lossy(&out).into_owned(), block)
-}
+/// pi's reading of `models.json` at the same offsets, and whether it holds a
+/// block comment, which pi 1.9.0 does not take: it drops the whole file. The
+/// gateway reads the file the same way when it writes its node.
+pub(crate) use crate::gateway::pi::blank_jsonc;
 /// `models.json` as pi reads it, or `None` where it cannot be read.
 fn models(text: &str) -> Option<Value> {
     configuration::parse_object(&blank_jsonc(text).0).ok()

@@ -549,11 +549,15 @@ fn figures_are_by_provider_and_by_the_account_then_signed_in() {
                 {"id": "acct-a", "provider": "relay", "name": "账号 A"},
                 {"id": "acct-b", "provider": "relay", "name": "账号 B"},
             ],
-            "active": {"relay": "acct-b"},
-            "activations": {"relay": [
-                {"account": "acct-a", "sinceMs": at - 3_600_000},
-                {"account": "acct-b", "sinceMs": at + 3_600_000},
-            ]},
+            // As `crate::pi_auth` keeps it.
+            "schema": 1,
+            "providers": {"relay": {
+                "active": "acct-b",
+                "activations": [
+                    {"account": "acct-a", "sinceMs": at - 3_600_000},
+                    {"account": "acct-b", "sinceMs": at + 3_600_000},
+                ],
+            }},
         })
         .to_string(),
     )

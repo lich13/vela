@@ -86,7 +86,12 @@ fn setup(prefix: &str, auth: Value) -> (tempfile::TempDir, super::super::Service
                 {"id": format!("{prefix}-a"), "provider": "anthropic", "name": "工作账号"},
                 {"id": format!("{prefix}-c"), "provider": "openai-codex", "name": "团队账号"},
             ],
-            "active": {"anthropic": format!("{prefix}-a"), "openai-codex": format!("{prefix}-c")},
+            // As `crate::pi_auth` keeps it.
+            "schema": 1,
+            "providers": {
+                "anthropic": {"active": format!("{prefix}-a")},
+                "openai-codex": {"active": format!("{prefix}-c")},
+            },
         })
         .to_string(),
     )

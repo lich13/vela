@@ -8,6 +8,7 @@ use super::*;
 pub(super) mod document;
 pub(super) mod files;
 pub(super) mod models;
+pub(crate) use document::blank as blank_jsonc;
 pub(crate) use files::Snapshot;
 
 /// What stands of the gateway's node in `models.json`.

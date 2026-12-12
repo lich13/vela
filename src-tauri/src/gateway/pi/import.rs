@@ -650,66 +650,10 @@ fn template(value: &str) -> Vec<Part> {
     parts
 }
 
-/// `text` as JSON: its `//` and `/* */` comments and its trailing commas
-/// blanked to as many spaces (line breaks kept), so that whatever parses
-/// stands where it stood.
+/// `text` as JSON, read the way the gateway reads `models.json` when it
+/// writes its node (`super::document::blank`).
 pub(crate) fn blank_jsonc(text: &str) -> String {
-    let mut bytes = text.as_bytes().to_vec();
-    // Comments first, so that a comma before one is seen to be trailing.
-    outside_strings(&mut bytes, |bytes, i| match bytes.get(i..i + 2) {
-        Some(b"//") => {
-            let end = bytes[i..]
-                .iter()
-                .position(|c| matches!(c, b'\n' | b'\r'))
-                .map_or(bytes.len(), |end| i + end);
-            bytes[i..end].fill(b' ');
-            end
-        }
-        Some(b"/*") => {
-            let end = bytes[i + 2..]
-                .windows(2)
-                .position(|pair| pair == b"*/")
-                .map_or(bytes.len(), |end| i + 2 + end + 2);
-            for c in &mut bytes[i..end] {
-                if !matches!(c, b'\n' | b'\r') {
-                    *c = b' ';
-                }
-            }
-            end
-        }
-        _ => i + 1,
-    });
-    outside_strings(&mut bytes, |bytes, i| {
-        if bytes[i] == b','
-            && matches!(
-                bytes[i + 1..].iter().find(|c| !c.is_ascii_whitespace()),
-                Some(b'}' | b']')
-            )
-        {
-            bytes[i] = b' ';
-        }
-        i + 1
-    });
-    // Only ASCII was replaced, and only by ASCII.
-    String::from_utf8(bytes).unwrap_or_default()
-}
-
-/// Walks `bytes`, handing `visit` each position outside a JSON string; it
-/// answers where to go on from.
-fn outside_strings(bytes: &mut [u8], mut visit: impl FnMut(&mut [u8], usize) -> usize) {
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-            }
-            _ => i = visit(bytes, i),
-        }
-    }
+    super::document::blank(text).0
 }
 
 #[cfg(test)]
