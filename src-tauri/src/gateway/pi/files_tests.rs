@@ -251,6 +251,41 @@ async fn a_node_changed_outside_is_left_until_the_user_has_it_written_again() {
     assert_eq!(f.info().node, PiNodeState::Foreign);
 }
 
+/// Has `text` written into `models.json` once the next change of pi's files
+/// has read them.
+fn meanwhile(f: &Fixture, text: &str) {
+    let (path, text) = (f.home.join(MODELS_FILE), text.to_owned());
+    MEANWHILE.set(Some(Box::new(move || std::fs::write(path, text).unwrap())));
+}
+
+#[tokio::test]
+async fn a_node_changed_after_it_was_found_as_written_is_neither_taken_out_nor_written_over() {
+    let f = fixture().await;
+    f.add("resp", "responses", &["m-one"]);
+    f.start().await.unwrap();
+    let written = f.file(MODELS_FILE).unwrap();
+    let mine = written.replace("\"name\": \"Vela\"", "\"name\": \"Mine\"");
+    // Turning off finds the node as written; the user's change comes before
+    // it is taken out. The gateway stops all the same.
+    meanwhile(&f, &mine);
+    let view = f.pi.stop().await.unwrap();
+    assert!(!view.running);
+    assert_eq!(view.error, Some(changed().message));
+    assert_eq!(f.file(MODELS_FILE).unwrap(), mine);
+    assert_eq!(f.pi.0.inner.lock().store.pi.pending, None);
+    // A change of the queue finds it as written; the user's comes before
+    // it is written again.
+    f.write(MODELS_FILE, &written);
+    f.start().await.unwrap();
+    f.add("msg", "messages", &["m-msg"]);
+    meanwhile(&f, &mine);
+    let error = f.pi.sync_catalog().await.err().unwrap();
+    assert_eq!(error.code, code::CONFLICT);
+    assert_eq!(f.file(MODELS_FILE).unwrap(), mine);
+    assert_eq!(f.pi.0.inner.lock().store.pi.pending, None);
+    assert_eq!(f.info().node, PiNodeState::Modified);
+}
+
 #[tokio::test]
 async fn a_block_comment_is_told_and_the_node_written_all_the_same() {
     let f = fixture().await;
