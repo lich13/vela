@@ -1,6 +1,7 @@
 //! What Vela itself adds to Claude's answer about an account's quota: the
 //! periods last read, kept so that they outlast a read that fails and a
-//! restart; what this machine's own sessions used within each period; the
+//! restart, and so that the next read tells which were reset ahead of their
+//! time; what this machine's own sessions used within each period; the
 //! months of the subscription; and the saved accounts the answer can be
 //! asked for. Claude is only ever asked about the account that is signed
 //! in: any other is answered with what was kept of it while it was.
@@ -89,6 +90,10 @@ struct KeptWindow {
     used: Decimal,
     resets_at: Option<i64>,
     starts_at: Option<i64>,
+    /// When the period was seen to have been reset: the next read of it is
+    /// told so as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restarted_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     severity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +110,7 @@ impl KeptWindow {
             used: window.used_decimal,
             resets_at: window.resets_at,
             starts_at: window.starts_at,
+            restarted_at: window.restarted_at,
             severity: window.severity.clone(),
             locked_reason: window.locked_reason.clone(),
             weekly_model: window.weekly_model.clone(),
@@ -124,6 +130,7 @@ impl KeptWindow {
             used_decimal: self.used,
             resets_at: self.resets_at,
             starts_at: self.starts_at,
+            restarted_at: self.restarted_at,
             severity: self.severity,
             locked_reason: self.locked_reason,
             weekly_model: self.weekly_model,
@@ -343,6 +350,24 @@ pub(super) fn compose(
         }
         view.accounts = options(accounts, current, label);
     } else {
+        // What was read is set against the read kept before it, which tells
+        // the periods reset since and those reset before.
+        if let (Some(_), Some(at)) = (&signed_in, view.updated_at) {
+            let last = kept.snapshot.as_ref().map(|(snapshot, at)| {
+                let told: Vec<_> = snapshot
+                    .windows
+                    .iter()
+                    .cloned()
+                    .filter_map(KeptWindow::window)
+                    .collect();
+                (told, *at)
+            });
+            claude_quota::resets_since(
+                last.as_ref().map(|(told, at)| (told.as_slice(), *at)),
+                &mut view.windows,
+                at,
+            );
+        }
         let failed = view.error.as_deref().is_some_and(|said| said != SIGNED_OUT);
         if failed && !view.windows.is_empty() {
             // Held in memory since the last read that went through. A period

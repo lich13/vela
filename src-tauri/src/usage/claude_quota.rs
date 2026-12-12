@@ -26,8 +26,13 @@ pub struct Window {
     #[serde(skip_serializing)]
     pub used_decimal: Decimal,
     pub resets_at: Option<i64>,
-    /// When the period began, where Claude says so or its length tells.
+    /// When the period began, where Claude says so or its length tells, or
+    /// when it was reset where that is later: what is counted of it counts
+    /// from then.
     pub starts_at: Option<i64>,
+    /// When the period was seen to have been reset ahead of its time. It
+    /// still ends when it was to end. See `resets_since`.
+    pub restarted_at: Option<i64>,
     /// No period of this kind is under way: nothing was used in one yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub idle: bool,
@@ -460,6 +465,57 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
         return Err(fail("Claude 未返回可用的周期额度"));
     }
     Ok(windows)
+}
+
+/// The least the used share of a period falls by where it was reset: less
+/// is Claude rounding or correcting what it told.
+const RESET_FALL: Decimal = Decimal::ONE;
+/// Tells which of `windows`, read at `at`, were reset ahead of their time
+/// since `last`: the windows the read before told, as this left them, and
+/// when that read was. A reset leaves a period to end when it was to end, so
+/// a window is set against the one before that ends at the same time. It was
+/// reset where it is told to have begun later than that one, or where less
+/// of it is used, as within one period the use only grows. The reset was
+/// when it is told to have begun, or else after the read before: that read's
+/// time is taken, which counts the whole of what was used since the reset,
+/// and little is used ahead of one, which is mostly asked for once a limit
+/// is reached. A reset seen before stays with its period, the later of two
+/// is the one that counts, and the period's use counts from it.
+///
+/// What `windows` come to, with `at`, is the read the next one is set
+/// against. Nothing here reads whose quota it is: whoever keeps the reads
+/// keeps them under the account they are of.
+pub(crate) fn resets_since(last: Option<(&[Window], i64)>, windows: &mut [Window], at: i64) {
+    let Some((told, then)) = last else {
+        return;
+    };
+    for window in windows.iter_mut().filter(|window| !window.idle) {
+        let Some(end) = window.resets_at else {
+            continue;
+        };
+        let Some(before) = told
+            .iter()
+            .find(|before| before.id == window.id && before.resets_at == Some(end))
+        else {
+            continue;
+        };
+        let mut restarted = before.restarted_at;
+        // The same read told again is no later one.
+        if then < at {
+            let begun = window
+                .starts_at
+                .filter(|start| *start < end && before.starts_at.is_some_and(|was| was < *start));
+            let fell = before
+                .used_decimal
+                .checked_sub(window.used_decimal)
+                .is_some_and(|fall| fall >= RESET_FALL);
+            restarted = restarted.max(begun).max(fell.then_some(then));
+        }
+        if let Some(restarted) = restarted {
+            window.restarted_at = Some(restarted);
+            window.starts_at = window.starts_at.max(Some(restarted));
+        }
+    }
 }
 
 fn share(value: &Value) -> Option<f64> {
@@ -1372,7 +1428,7 @@ mod tests {
         assert_eq!(
             idle,
             json!({"id": "five_hour", "label": "当前 5h", "usedPercent": 0.0, "resetsAt": null,
-                "startsAt": null, "idle": true, "severity": null, "lockedReason": null, "usage": null})
+                "startsAt": null, "restartedAt": null, "idle": true, "severity": null, "lockedReason": null, "usage": null})
         );
         // A period under way does not say that it is not idle.
         assert!(serde_json::to_value(&windows[1])
@@ -1810,8 +1866,8 @@ mod tests {
             json!({
                 "account": "fixture@example.invalid", "plan": "Max",
                 "windows": [
-                    {"id": "five_hour", "label": "当前 5h", "usedPercent": 0.0, "resetsAt": null, "startsAt": null, "idle": true, "severity": null, "lockedReason": null, "usage": null},
-                    {"id": "seven_day", "label": "当前 7d", "usedPercent": 8.9, "resetsAt": 1_797_055_200_000_i64, "startsAt": 1_796_450_400_000_i64, "severity": null, "lockedReason": null, "usage": null}
+                    {"id": "five_hour", "label": "当前 5h", "usedPercent": 0.0, "resetsAt": null, "startsAt": null, "restartedAt": null, "idle": true, "severity": null, "lockedReason": null, "usage": null},
+                    {"id": "seven_day", "label": "当前 7d", "usedPercent": 8.9, "resetsAt": 1_797_055_200_000_i64, "startsAt": 1_796_450_400_000_i64, "restartedAt": null, "severity": null, "lockedReason": null, "usage": null}
                 ],
                 "error": null, "accountKey": key, "accounts": [], "stale": false,
                 "extra": {"used": "12.34", "limit": null, "currency": "USD", "usedPercent": null},
@@ -1836,5 +1892,166 @@ mod tests {
             .signed_in_at(home.clone(), false, async { file_credentials(&home) })
             .await;
         assert_eq!((gone.identity, gone.account), (None, None));
+    }
+    fn at(time: &str) -> i64 {
+        reset(&json!(time)).unwrap()
+    }
+    /// The windows of `answer` read at `now`, set against the read `last`.
+    fn reread(last: Option<(&[Window], i64)>, answer: Value, now: i64) -> Vec<Window> {
+        let mut windows = parse(&answer).unwrap();
+        resets_since(last, &mut windows, now);
+        windows
+    }
+    /// What `windows` tell of when each began and was reset.
+    fn begun(windows: &[Window]) -> Vec<(&str, Option<i64>, Option<i64>)> {
+        windows
+            .iter()
+            .map(|w| (w.id.as_str(), w.starts_at, w.restarted_at))
+            .collect()
+    }
+    /// The five hours, the week ending `week_end` and Fable's week, used as
+    /// much as told.
+    fn answer(five: f64, week: f64, week_end: &str, fable: f64) -> Value {
+        json!({
+            "five_hour": {"utilization": five, "resets_at": "2026-12-09T10:00:00Z"},
+            "seven_day": {"utilization": week, "resets_at": week_end},
+            "limits": [
+                {"kind": "weekly_scoped", "group": "weekly", "percent": fable, "resets_at": "2026-12-14T00:00:00Z", "scope": {"model": {"display_name": "Fable"}}}
+            ]
+        })
+    }
+    const WEEK_END: &str = "2026-12-12T06:00:00Z";
+    #[test]
+    fn a_period_whose_use_fell_was_reset_after_the_read_before() {
+        let first = at("2026-12-09T08:00:00Z");
+        let second = at("2026-12-09T09:00:00Z");
+        let before = reread(None, answer(40.0, 80.0, WEEK_END, 30.0), first);
+        let untouched = [
+            ("five_hour", Some(at("2026-12-09T05:00:00Z")), None),
+            ("seven_day", Some(at("2026-12-05T06:00:00Z")), None),
+            (
+                "weekly_scoped:fable",
+                Some(at("2026-12-07T00:00:00Z")),
+                None,
+            ),
+        ];
+        // Nothing kept to set it against tells no reset.
+        assert_eq!(begun(&before), untouched);
+        let last = Some((before.as_slice(), first));
+        // Down to nothing or to some: the week was reset after the read
+        // before, and its use counts from then. The rest go on.
+        for after in [0.0, 15.0] {
+            let windows = reread(last, answer(40.0, after, WEEK_END, 30.0), second);
+            assert_eq!(
+                begun(&windows),
+                [
+                    untouched[0],
+                    ("seven_day", Some(first), Some(first)),
+                    untouched[2],
+                ],
+                "{after}"
+            );
+            assert_eq!(
+                serde_json::to_value(&windows[1]).unwrap()["restartedAt"],
+                json!(first)
+            );
+        }
+        // Less than a point is Claude rounding, and more is more use.
+        for after in [79.6, 80.0, 93.0] {
+            let windows = reread(last, answer(40.0, after, WEEK_END, 30.0), second);
+            assert_eq!(begun(&windows), untouched, "{after}");
+        }
+        // Fable's week alone given back: Fable's week alone was reset.
+        let windows = reread(last, answer(40.0, 80.0, WEEK_END, 2.0), second);
+        assert_eq!(
+            begun(&windows),
+            [
+                untouched[0],
+                untouched[1],
+                ("weekly_scoped:fable", Some(first), Some(first)),
+            ]
+        );
+        // The five hours filled again with it.
+        let windows = reread(last, answer(0.0, 80.0, WEEK_END, 2.0), second);
+        assert_eq!(
+            begun(&windows),
+            [
+                ("five_hour", Some(first), Some(first)),
+                untouched[1],
+                ("weekly_scoped:fable", Some(first), Some(first)),
+            ]
+        );
+        // The same read told again is not set against itself.
+        let windows = reread(last, answer(40.0, 0.0, WEEK_END, 30.0), first);
+        assert_eq!(begun(&windows), untouched);
+    }
+    #[test]
+    fn a_week_claude_says_began_later_was_reset_then() {
+        let answer = |used: f64, began: &str| {
+            json!({
+                "seven_day": {"utilization": used, "resets_at": WEEK_END},
+                "seven_day_breakdown": {"window_started_at": began, "rows": []}
+            })
+        };
+        let first = at("2026-12-09T08:00:00Z");
+        let second = at("2026-12-09T09:00:00Z");
+        let moved = at("2026-12-09T08:30:00Z");
+        let before = reread(None, answer(80.0, "2026-12-05T06:00:00Z"), first);
+        let last = Some((before.as_slice(), first));
+        // Begun when Claude says, whether or not less is used: that is
+        // later than the read before.
+        for used in [85.0, 3.0] {
+            let windows = reread(last, answer(used, "2026-12-09T08:30:00Z"), second);
+            assert_eq!(
+                begun(&windows),
+                [("seven_day", Some(moved), Some(moved))],
+                "{used}"
+            );
+        }
+        // Said to have begun as before, or earlier: no reset.
+        for began in ["2026-12-05T06:00:00Z", "2026-12-04T07:00:00Z"] {
+            let windows = reread(last, answer(85.0, began), second);
+            assert_eq!(windows[0].restarted_at, None, "{began}");
+        }
+    }
+    #[test]
+    fn a_reset_stays_with_its_period_and_the_later_of_two_counts() {
+        let reads = [
+            "2026-12-09T08:00:00Z",
+            "2026-12-09T09:00:00Z",
+            "2026-12-09T10:00:00Z",
+            "2026-12-09T11:00:00Z",
+        ]
+        .map(at);
+        let week = |windows: &[Window]| (windows[1].starts_at, windows[1].restarted_at);
+        let one = reread(None, answer(40.0, 80.0, WEEK_END, 30.0), reads[0]);
+        let two = reread(
+            Some((one.as_slice(), reads[0])),
+            answer(40.0, 0.0, WEEK_END, 30.0),
+            reads[1],
+        );
+        assert_eq!(week(&two), (Some(reads[0]), Some(reads[0])));
+        // Used again since: still the reset it was.
+        let three = reread(
+            Some((two.as_slice(), reads[1])),
+            answer(40.0, 10.0, WEEK_END, 30.0),
+            reads[2],
+        );
+        assert_eq!(week(&three), (Some(reads[0]), Some(reads[0])));
+        // Reset once more: from the later one.
+        let four = reread(
+            Some((three.as_slice(), reads[2])),
+            answer(40.0, 2.0, WEEK_END, 30.0),
+            reads[3],
+        );
+        assert_eq!(week(&four), (Some(reads[2]), Some(reads[2])));
+        // The week that follows is another: nothing seen of the one before
+        // is told of it.
+        let next = reread(
+            Some((four.as_slice(), reads[3])),
+            answer(40.0, 1.0, "2026-12-19T06:00:00Z", 30.0),
+            at("2026-12-12T07:00:00Z"),
+        );
+        assert_eq!(week(&next), (Some(at(WEEK_END)), None));
     }
 }
