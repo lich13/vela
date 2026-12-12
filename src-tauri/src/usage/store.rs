@@ -771,16 +771,15 @@ impl Store {
                 _ => {}
             }
         }
-        // Only a line of pi's, or the gateway's record of a request that
-        // came in with a key, may be of a request pi made through a node for
-        // another client.
-        let links = if records
-            .iter()
-            .any(|r| r.source == "pi" || r.entry_key.is_some())
-        {
-            self.links()
-        } else {
+        // Whatever is written may meet a record of the gateway's of a
+        // request pi made through a node for another client, already kept:
+        // a line of that client's own sessions is not one with it, so the
+        // keys are wanted in every write, not only in one that holds such a
+        // record or a line of pi's.
+        let links = if records.is_empty() {
             Links::default()
+        } else {
+            self.links()
         };
         let tx = db(self.connection.transaction())?;
         let mut changed = false;

@@ -281,6 +281,64 @@ fn a_node_of_that_name_no_key_was_issued_for_is_told_by_models_json() {
 }
 
 #[test]
+fn a_session_line_of_the_clients_own_written_alone_is_never_one_with_a_linked_record() {
+    // Claude Code's line by its answer's id, Codex's, which has none, by
+    // its figures.
+    for (client, key, node, api, response) in [
+        (
+            "claude",
+            CLAUDE_KEY,
+            "vela-claude",
+            "anthropic-messages",
+            Some("msg-linked-1"),
+        ),
+        ("codex", CODEX_KEY, "vela-codex", "openai-responses", None),
+    ] {
+        let (_dir, mut store, pricing, home) = fixture();
+        let text = session(&[answer("a1", node, api, AT, response)]);
+        let lines = parsed(&text);
+        // The gateway's record of pi's request, written by itself.
+        store
+            .write_batch(
+                &[gateway("gw-linked", client, key, &lines[0], response)],
+                None,
+            )
+            .unwrap();
+        // Then, by itself, a line of the client's own sessions that is like
+        // it in all it tells.
+        let mut own = gateway("own-line", client, key, &lines[0], response);
+        own.source = client.into();
+        own.entry_key = None;
+        own.attempts[0].provider = None;
+        own.attempts[0].status = None;
+        own.attempts[0].transport = "session".into();
+        store.write_batch(&[own], None).unwrap();
+        let own = store.detail("own-line").unwrap();
+        assert_eq!(
+            (own.duplicate_of, own.deduplication.as_str()),
+            (None, ""),
+            "{client}"
+        );
+        assert_eq!(store.detail("gw-linked").unwrap().deduplication, "");
+        assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 2);
+        // pi's line is still the one the record is one with.
+        fs::write(home.join("sessions/--fixture-cwd--/linked.jsonl"), &text).unwrap();
+        sync(&mut store, &pricing, &home);
+        assert_eq!(
+            store.detail(&lines[0].id).unwrap().duplicate_of.as_deref(),
+            Some("gw-linked"),
+            "{client}"
+        );
+        assert_eq!(
+            store.detail("own-line").unwrap().duplicate_of,
+            None,
+            "{client}"
+        );
+        assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 2);
+    }
+}
+
+#[test]
 fn a_record_of_a_key_not_issued_to_pi_is_the_clients_own() {
     let (_dir, mut store, pricing, home) = fixture();
     let text = session(&[answer(
