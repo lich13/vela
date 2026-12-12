@@ -43,7 +43,7 @@ const KNEE: f64 = 0.25;
 /// The readings the dial is labelled at.
 const MARKS: [u32; 4] = [1, 5, 20, 100];
 /// The clients a reading is given for, in the order they are shown in.
-const CLIENTS: [&str; 5] = ["codex", "claude", "antigravity", "grok", "dsh"];
+const CLIENTS: &[&str] = &["codex", "claude", "antigravity", "grok", "dsh"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

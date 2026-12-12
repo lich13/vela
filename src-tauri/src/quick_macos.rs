@@ -165,7 +165,7 @@ pub struct QuickPanelViewModel {
 
 // MARK: - Pure Derivation & Validation Logic
 
-pub const ALL_CLIENTS: [ClientId; 5] = [
+pub const ALL_CLIENTS: &[ClientId] = &[
     ClientId::Codex,
     ClientId::Claude,
     ClientId::Agy,
@@ -177,7 +177,8 @@ pub const ALL_CLIENTS: [ClientId; 5] = [
 pub fn shown_clients(prefs: &quick::Preferences, instance: &str) -> Vec<ClientId> {
     let hidden = prefs.hidden_for(instance);
     ALL_CLIENTS
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|id| !hidden.contains(id))
         .collect()
 }
@@ -3508,7 +3509,7 @@ mod tests {
         assert_eq!(card.marks.len(), 4);
 
         // Before anything was read every dial rests.
-        let resting = derive_speed_card(&Speed::idle(0), &ALL_CLIENTS);
+        let resting = derive_speed_card(&Speed::idle(0), ALL_CLIENTS);
         assert_eq!(
             resting.total,
             dial("", "总速率", "$0.00", "/h", "$0/h", 0.0)

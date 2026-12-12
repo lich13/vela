@@ -806,8 +806,8 @@ impl Runtime {
         });
     }
 
-    fn gateways(&self) -> [gateway::Gateway; 5] {
-        [
+    fn gateways(&self) -> Vec<gateway::Gateway> {
+        vec![
             self.gateway.clone(),
             self.claude.clone(),
             self.agy.clone(),

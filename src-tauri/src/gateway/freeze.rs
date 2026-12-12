@@ -4,13 +4,16 @@ use parking_lot::Mutex;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{sync::watch, time::Instant};
 
-const CLIENTS: [ClientId; 5] = [
+/// Every client, in the order of `Scope::index`. The scopes kept are as many
+/// as are listed here.
+const CLIENTS: &[ClientId] = &[
     ClientId::Codex,
     ClientId::Claude,
     ClientId::Agy,
     ClientId::Grok,
     ClientId::Dsh,
 ];
+const N: usize = CLIENTS.len();
 #[derive(Clone, Copy, Debug)]
 pub enum Scope {
     Client(ClientId),
@@ -91,12 +94,12 @@ struct Frozen {
 }
 #[derive(Default)]
 struct State {
-    scopes: [Frozen; 5],
+    scopes: [Frozen; N],
     next: u64,
     requests: BTreeMap<u64, Request>,
 }
 impl State {
-    fn statuses(&self) -> [Status; 5] {
+    fn statuses(&self) -> [Status; N] {
         let mut views = std::array::from_fn(|i| Status {
             frozen: self.scopes[i].frozen,
             ..Default::default()
@@ -172,9 +175,9 @@ impl Gate {
             partial: !total.frozen && statuses.iter().any(|v| v.frozen),
             total,
             clients: CLIENTS
-                .into_iter()
+                .iter()
                 .enumerate()
-                .map(|(i, client_id)| ClientView {
+                .map(|(i, &client_id)| ClientView {
                     client_id,
                     status: statuses[i].clone(),
                     resume_at: s.scopes[i].resume_at,
@@ -401,7 +404,7 @@ mod tests {
     async fn platform_freeze_and_timed_resume_are_independent() {
         let gate = Gate::default();
         let mut tickets = Vec::new();
-        for client in CLIENTS {
+        for &client in CLIENTS {
             let ticket = gate.request(Scope::Client(client));
             ticket.waiting();
             tickets.push(ticket);
