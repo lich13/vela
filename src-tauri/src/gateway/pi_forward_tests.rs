@@ -482,7 +482,8 @@ async fn the_gateway_s_own_errors_are_told_pi_in_the_shape_and_words_of_its_prot
             "排队与重试等待预算已耗尽",
         )
     };
-    let finals: [(fn() -> Response<WireBody>, &str); 3] = [
+    type Made = fn() -> Response<WireBody>;
+    let finals: [(Made, &str); 3] = [
         (budget, "out of budget: 排队与重试等待预算已耗尽"),
         (stopped, "out of budget: 网关已停止"),
         (
