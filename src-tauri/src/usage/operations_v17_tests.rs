@@ -254,7 +254,9 @@ fn requests_of_one_operation_are_one_only_with_their_own_kind() {
     store
         .write_batch(std::slice::from_ref(&archived), None)
         .unwrap();
-    store.archive_batch(&[archived.id.clone()]).unwrap();
+    store
+        .archive_batch(std::slice::from_ref(&archived.id))
+        .unwrap();
     let mut later = request("ocr-later", Operation::Ocr, Some("resp-ocr"));
     later.started_at += 1000;
     let mut other = request("model-later", Operation::Model, Some("resp-ocr"));
