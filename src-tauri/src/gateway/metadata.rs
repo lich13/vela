@@ -331,6 +331,17 @@ fn retained(key: &str) -> bool {
             | "apiBlockIndex"
             | "thinkingDurationMs"
             | "toolInputStreamMs"
+            // What a pi session file says of the request an entry tells of:
+            // the branch it is on, the provider and protocol it went to, how
+            // it ended and the cache it read and wrote.
+            | "parentId"
+            | "provider"
+            | "api"
+            | "responseModel"
+            | "stopReason"
+            | "cacheRead"
+            | "cacheWrite"
+            | "cacheWrite1h"
             // The effort a request asks for, as each protocol names it.
             | "effort"
             | "reasoning_effort"

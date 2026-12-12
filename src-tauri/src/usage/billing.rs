@@ -31,7 +31,7 @@ impl Request {
             || self
                 .clients
                 .iter()
-                .any(|s| !matches!(s.as_str(), "claude" | "antigravity"))
+                .any(|s| !matches!(s.as_str(), "claude" | "antigravity" | "pi"))
             || self
                 .clients
                 .iter()
@@ -1056,6 +1056,38 @@ mod tests {
         assert!(service.read(|s| s.detail(&live.id)).is_ok());
         let dashboard = service.read(|s| s.dashboard(&Filter::default())).unwrap();
         assert_eq!(dashboard.totals.requests, 1);
+    }
+
+    #[test]
+    fn pi_details_stay_until_a_bill_of_them_is_cleaned() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(&dir.path().join("store"));
+        let mut direct = row("pi-direct", "pi", BASE + 200);
+        direct.attempts[0].outcome = "completed".into();
+        direct.attempts[0].transport = "session_direct".into();
+        direct.attempts[0].api_provider = Some("relay".into());
+        let mut gateway = row("pi-gateway", "pi", BASE + 400);
+        gateway.source = "proxy".into();
+        gateway.attempts[0].status = Some(200);
+        service
+            .query(|s| {
+                s.write_batch(&[direct.clone(), gateway.clone()], None)?;
+                s.compact(BASE + 70 * 86_400_000)
+            })
+            .unwrap();
+        assert!(service.read(|s| s.detail("pi-direct")).is_ok());
+        assert!(service.read(|s| s.detail("pi-gateway")).is_ok());
+        let request = Request {
+            clients: vec!["pi".into()],
+            ..request()
+        };
+        let bill = dir.path().join("pi-bill.csv");
+        let exported = service.export_bill(&request, &bill).unwrap();
+        assert_eq!(exported.requests, 2);
+        assert_eq!(exported.cleaned, 2);
+        let csv = std::fs::read_to_string(&bill).unwrap();
+        assert!(csv.contains("pi-direct") && csv.contains("relay"));
+        assert!(service.read(|s| s.detail("pi-direct")).is_err());
     }
 
     #[test]

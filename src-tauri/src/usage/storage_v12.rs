@@ -496,11 +496,15 @@ pub(super) struct AntigravityAttemptRow {
     pub cost: Option<String>,
     pub request_unpriced: bool,
     pub provider_unpriced: bool,
+    /// The provider of the client's own the request went to, where the
+    /// client's records tell it: pi's sessions do.
+    pub api_provider: Option<String>,
 }
 
 struct StatsShape {
     display_name: Option<String>,
     cache_savings_rates: Option<(rust_decimal::Decimal, rust_decimal::Decimal)>,
+    api_provider: Option<String>,
 }
 #[derive(serde::Deserialize)]
 struct StatsPrice {
@@ -590,6 +594,7 @@ pub(super) fn scan_client_attempts(
                     .transpose()?;
                 let decoded = std::sync::Arc::new(StatsShape {
                     display_name: value["modelDisplayName"].as_str().map(str::to_owned),
+                    api_provider: value["apiProvider"].as_str().map(str::to_owned),
                     cache_savings_rates: price
                         .as_ref()
                         .and_then(|p| super::pricing::cache_savings_rates(&p.rates, &p.multiplier)),
@@ -656,6 +661,7 @@ pub(super) fn scan_client_attempts(
             cost: db(row.get(13))?,
             request_unpriced: opt_u64(14)?.unwrap_or(0) > 0,
             provider_unpriced: false,
+            api_provider: shape.as_ref().and_then(|s| s.api_provider.clone()),
         });
     }
     flush(&mut attempts, request_operation, &mut visit)
@@ -2291,7 +2297,7 @@ pub(super) fn cold_batch(c: &mut Connection, at: i64) -> Result<(bool, bool)> {
         |r| r.get(0),
     ))?;
     let ids = {
-        let mut s=db(tx.prepare("SELECT rid FROM v12_records WHERE rid>?1 AND time<?2 AND archived=0 AND effective=1 AND client NOT IN (usage_label('claude'),usage_label('antigravity')) ORDER BY rid LIMIT 2000"))?;
+        let mut s=db(tx.prepare("SELECT rid FROM v12_records WHERE rid>?1 AND time<?2 AND archived=0 AND effective=1 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) ORDER BY rid LIMIT 2000"))?;
         let it = db(s.query_map(params![after, at - 7 * 86_400_000], |r| r.get::<_, i64>(0)))?;
         db(it.collect::<rusqlite::Result<Vec<_>>>())?
     };

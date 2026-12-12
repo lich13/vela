@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"01a269de-c7af-73bc-8bb6-8b2a089f4fc4","timestamp":"2026-12-12T10:48:57.519Z","cwd":"/fixture/env/cwd"}
+{"type":"model_change","id":"08ece14a","parentId":null,"timestamp":"2026-12-12T10:48:57.539Z","provider":"relay","modelId":"m-chat"}
+{"type":"thinking_level_change","id":"834f30a6","parentId":"08ece14a","timestamp":"2026-12-12T10:48:57.539Z","thinkingLevel":"off"}
+{"type":"message","id":"1acb2d97","parentId":"834f30a6","timestamp":"2026-12-12T10:48:57.543Z","message":{"role":"system","content":"fixture text","sections":{},"timestamp":1797072537542}}
+{"type":"message","id":"68693d40","parentId":"1acb2d97","timestamp":"2026-12-12T10:48:57.543Z","message":{"role":"user","content":[{"type":"text","text":"fixture text"}],"timestamp":1797072537542}}
+{"type":"message","id":"68bd3718","parentId":"68693d40","timestamp":"2026-12-12T10:48:57.560Z","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"relay","model":"m-chat","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"error","timestamp":1797072537548,"errorMessage":"400: {\"type\":\"vela_gateway\",\"code\":\"NO_PROVIDER\",\"message\":\"fixture failure\"}","durationMs":12,"thinkingLevel":"off"}}

@@ -22,9 +22,19 @@ fn provider(r: &Record) -> Option<&str> {
         .filter(|a| a.transport != "cli_file")
         .and_then(|a| a.provider.as_deref())
 }
+/// A pi session record of a request that did not go through Vela, or whose
+/// way cannot be told: no gateway record is of it, and two such are two
+/// requests whatever their answers' ids, which some relays repeat.
+fn apart(r: &Record) -> bool {
+    r.source == "pi"
+        && r.final_attempt()
+            .is_none_or(|a| a.transport != super::pi_sessions::THROUGH_VELA)
+}
 fn compatible(a: &Record, b: &Record) -> bool {
     a.source != "grok"
         && b.source != "grok"
+        && !apart(a)
+        && !apart(b)
         && a.client == b.client
         && a.final_attempt().map(|a| a.operation) == b.final_attempt().map(|a| a.operation)
         && (provider(a).is_none() || provider(b).is_none() || provider(a) == provider(b))
@@ -36,6 +46,49 @@ fn exact(a: &Record, b: &Record) -> bool {
         // What came in through the gateway with two keys is two requests,
         // whatever the upstream called its answers.
         && (a.source != "proxy" || b.source != "proxy" || a.entry_key == b.entry_key)
+        // Two lines of pi's sessions are one only with a record of the
+        // gateway's, and each with one at most (`pi_pair`).
+        && (a.source != "pi" || b.source != "pi")
+}
+type Peers = std::collections::HashMap<String, Vec<Record>>;
+fn peers_of(c: &Connection, r: &Record, cache: &mut Peers) -> Result<Vec<Record>> {
+    if let Some(cached) = cache.get(&r.id) {
+        return Ok(cached.clone());
+    }
+    let fetched = rows(c, r)?;
+    cache.insert(r.id.clone(), fetched.clone());
+    Ok(fetched)
+}
+/// The gateway record that the line `r` of a pi session, of a request
+/// through Vela, is one with: the one record whose answer has its answer's
+/// id, where no other line of pi's has that id too. With more than one
+/// either way it is `Err`: which is which cannot be told.
+fn pi_pair(
+    c: &Connection,
+    r: &Record,
+    cache: &mut Peers,
+) -> Result<std::result::Result<Option<Record>, ()>> {
+    let peers = peers_of(c, r, cache)?;
+    let proxies: Vec<_> = peers
+        .iter()
+        .filter(|p| p.source == "proxy" && exact(r, p))
+        .collect();
+    let [p] = proxies[..] else {
+        return Ok(if proxies.is_empty() {
+            Ok(None)
+        } else {
+            Err(())
+        });
+    };
+    let lines = peers_of(c, p, cache)?
+        .iter()
+        .filter(|s| s.source == "pi" && s.id != r.id && exact(p, s))
+        .count();
+    Ok(if lines == 0 {
+        Ok(Some(p.clone()))
+    } else {
+        Err(())
+    })
 }
 fn fingerprint(a: &Record, b: &Record) -> bool {
     a.source != b.source
@@ -141,6 +194,22 @@ pub(super) fn reconcile_with(
         all.extend(connected);
     }
     for r in &all {
+        if apart(r) {
+            // Counted alone; or, where its way cannot be told, held back
+            // for review.
+            let unrouted = r
+                .final_attempt()
+                .is_some_and(|a| a.transport == super::pi_sessions::UNROUTED);
+            state(
+                c,
+                r,
+                if unrouted { 2 } else { 1 },
+                None,
+                if unrouted { "ambiguous" } else { "" },
+                vec![],
+            )?;
+            continue;
+        }
         let signatures = r.correlation_signatures();
         // A receipt holds its identifiers as keys. The order is that of their text.
         // One left of a gateway request is another request to one that came in
@@ -187,7 +256,56 @@ pub(super) fn reconcile_with(
             peer_cache.insert(r.id.clone(), fetched.clone());
             fetched
         };
-        let mut same: Vec<_> = peers.iter().filter(|b| exact(r, b)).collect();
+        if r.client == "pi" && r.source == "pi" {
+            match pi_pair(c, r, &mut peer_cache)? {
+                Ok(Some(p)) => {
+                    state(
+                        c,
+                        r,
+                        0,
+                        Some(&p.id),
+                        "response_id",
+                        vec!["pi".into(), "proxy".into()],
+                    )?;
+                    continue;
+                }
+                Err(()) => {
+                    state(c, r, 2, None, "ambiguous", vec![])?;
+                    continue;
+                }
+                // Told by its figures, if at all.
+                Ok(None) => {}
+            }
+        } else if r.client == "pi" && r.source == "proxy" {
+            let lines: Vec<_> = peers
+                .iter()
+                .filter(|s| s.source == "pi" && exact(r, s))
+                .collect();
+            let paired = match lines[..] {
+                [line] => pi_pair(c, line, &mut peer_cache)?
+                    .ok()
+                    .flatten()
+                    .is_some_and(|p| p.id == r.id),
+                _ => false,
+            };
+            if paired {
+                state(
+                    c,
+                    r,
+                    1,
+                    None,
+                    "response_id",
+                    vec!["pi".into(), "proxy".into()],
+                )?;
+            } else {
+                state(c, r, 1, None, "", vec![])?;
+            }
+            continue;
+        }
+        let mut same: Vec<_> = peers
+            .iter()
+            .filter(|b| r.client != "pi" && exact(r, b))
+            .collect();
         same.sort_by(|a, b| (a.source != "proxy", &a.id).cmp(&(b.source != "proxy", &b.id)));
         if let Some(canonical) = same.first().filter(|_| same.len() > 1) {
             let mut sources: Vec<_> = same.iter().map(|r| r.source.clone()).collect();

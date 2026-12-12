@@ -207,7 +207,7 @@ pub fn set_usage_settings(r: &Runtime, settings: Settings) -> Result<State> {
 pub async fn sync_usage(r: &Runtime, rebuild: Option<String>) -> Result<State> {
     if rebuild
         .as_deref()
-        .is_some_and(|s| !matches!(s, "codex" | "claude" | "grok" | "antigravity"))
+        .is_some_and(|s| !matches!(s, "codex" | "claude" | "grok" | "antigravity" | "pi"))
     {
         return Err(failure("未知的会话来源"));
     }

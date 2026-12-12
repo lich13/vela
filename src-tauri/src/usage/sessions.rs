@@ -44,6 +44,8 @@ struct Cursor {
     meta_loaded: bool,
     modified: String,
     complete: bool,
+    #[serde(skip_serializing_if = "super::pi_sessions::State::is_empty")]
+    pi: super::pi_sessions::State,
 }
 #[derive(Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -283,6 +285,8 @@ pub fn sync(
     if client == "codex" || client == "grok" {
         files(&home.join("sessions"), 0, &mut paths)?;
         files(&home.join("archived_sessions"), 0, &mut paths)?;
+    } else if client == "pi" {
+        paths = super::pi_sessions::paths(home, std::env::var_os("PI_CODING_AGENT_SESSION_DIR"))?;
     } else {
         files(&home.join("projects"), 0, &mut paths)?;
     }
@@ -360,6 +364,9 @@ pub fn sync(
         }
     }
     let mut prefixes = BTreeMap::new();
+    let routes = (client == "pi")
+        .then(|| super::pi_sessions::Routes::load(home, store.data_dir()))
+        .unwrap_or_default();
     if rebuild {
         store.begin_rebuild(client)?;
     }
@@ -493,6 +500,8 @@ pub fn sync(
                     codex(&v, &mut c, at, &prefix)
                 } else if client == "grok" {
                     grok::parse(&v, &mut c, at)
+                } else if client == "pi" {
+                    super::pi_sessions::parse(&v, &mut c.pi, at, &routes)
                 } else {
                     claude(&v, &mut c, at)
                 };

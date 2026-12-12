@@ -2377,6 +2377,10 @@ pub struct AntigravityQuotaTrack {
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityProviderGroup {
     pub id: String,
+    /// What the group is called where its id is not what it is called: a
+    /// pi provider's account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub requests: u64,
     pub tokens: u64,
     pub reasoning_tokens: u64,
@@ -2571,7 +2575,7 @@ impl UsageStatsAggregator {
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
-            full_models: filter.client.as_deref() == Some("claude"),
+            full_models: matches!(filter.client.as_deref(), Some("claude" | "pi")),
             reasoning_reported: false,
             requests: 0,
             unpriced_requests: 0,
@@ -2765,6 +2769,7 @@ impl UsageStatsAggregator {
             .into_iter()
             .map(|(id, acc)| AntigravityProviderGroup {
                 id,
+                label: None,
                 requests: acc.requests,
                 tokens: acc.tokens,
                 reasoning_tokens: acc.reasoning_tokens,

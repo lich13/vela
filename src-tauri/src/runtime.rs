@@ -886,6 +886,7 @@ impl Runtime {
             ("claude".into(), self.home(gateway::ClientId::Claude)),
             ("grok".into(), self.home(gateway::ClientId::Grok)),
             ("antigravity".into(), Ok(self.antigravity_home())),
+            ("pi".into(), self.home(gateway::ClientId::Pi)),
         ]
     }
     /// Hands every client back for good, as turning each gateway off does.
