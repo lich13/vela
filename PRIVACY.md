@@ -123,7 +123,7 @@ Vela 读写 pi 的配置目录（`PI_CODING_AGENT_DIR`，未设置时为 `~/.pi/
 
 上一版的 `settings.json`、`models.json` 各保留一份私有备份（`~/.vela/pi/previous-settings.json`、`previous-models.json`），供“恢复上次配置”使用。网关在 `~/.vela/pi/gateway.json` 只记它写入的 `vela` 节点、默认模型及其原值，以及写入过程中两个文件的版本摘要，不保存文件全文，不复制用户其他 provider 的凭据。
 
-账号库 `~/.vela/pi-accounts.json`（0600，未加密）保存 pi 各 provider 登录的完整凭据、名称、邮箱、套餐、身份摘要和各账号成为当前登录的时间记录，由 pi `/login` 后的自动收录和导入写入，不收录网关的 `vela` 登录；列表与事件不含凭据。账号页“导出”只在用户点击并选定位置后写出一个本地 JSON 文件（默认名 `vela-pi-accounts.json`，0600），包含所选账号的完整登录凭据，由用户自行保管；“导入”读取这样的文件，其中有以 `!` 开头的 Key 时整份拒绝，因为 pi 会把它当作命令执行。
+Vela 在后台轮询 pi 的 `auth.json`（有 Vela 窗口可见时每 2 秒，否则每 10 秒；先比对文件元数据，变化时才读取），用户在 pi 里 `/login` 后几秒内把新登录收录进账号库。账号库 `~/.vela/pi-accounts.json`（0600，未加密）保存 pi 各 provider 登录的完整凭据副本、名称、邮箱、套餐、身份摘要和各账号成为当前登录的时间记录，由这一自动收录和导入写入，不收录网关的 `vela` 登录；Vela 不为 pi 的任何令牌续期，也不代为登录；列表与事件不含凭据。账号页“导出”只在用户点击并选定位置后写出一个本地 JSON 文件（默认名 `vela-pi-accounts.json`，0600），包含所选账号的完整登录凭据，由用户自行保管；“导入”读取这样的文件，其中有以 `!` 开头的 Key 时整份拒绝，因为 pi 会把它当作命令执行。
 
 识别一份登录属于哪个账号时，ChatGPT 登录在本机解析访问令牌里的用户、工作区、邮箱和套餐声明；GitHub Copilot、Google AI Ultra、OpenRouter 与 API Key 只取续期时不变部分的摘要；其他令牌是 JWT 的取签发方与主体的摘要。这些都不联网。Anthropic 登录向 `GET https://api.anthropic.com/api/oauth/profile` 查询一次，请求带 `Authorization: Bearer <pi 的访问令牌>` 和 `anthropic-beta: oauth-2025-04-20`，10 秒超时；只在访问令牌未过期时查询，每份新凭据最多查一次，只读取账号与组织 UUID、邮箱、组织类型、额度档位和 `has_claude_max`／`has_claude_pro`。
 
