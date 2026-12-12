@@ -51,6 +51,16 @@ pub(crate) enum Event<'a> {
     AntigravityQuota {
         changed: bool,
     },
+    /// pi's logins or the accounts saved from them changed; sent once pi's
+    /// accounts are kept (B2).
+    #[allow(dead_code)]
+    PiAuth(&'a crate::pi_auth::PiAuthState),
+    /// The quotas read for pi's logins changed (`changed = true`) or were
+    /// read again unchanged; sent once they are read (B3).
+    #[allow(dead_code)]
+    PiQuota {
+        changed: bool,
+    },
 }
 impl Event<'_> {
     pub(crate) const fn name(&self) -> &'static str {
@@ -69,6 +79,8 @@ impl Event<'_> {
             Self::Usage => "usage-state",
             Self::Pricing => "pricing-state",
             Self::AntigravityQuota { .. } => "antigravity-quota",
+            Self::PiAuth(_) => "pi-auth-state",
+            Self::PiQuota { .. } => "pi-quota",
         }
     }
 }
@@ -87,11 +99,12 @@ impl serde::Serialize for Event<'_> {
             }
             Self::Config(state) => state.serialize(serializer),
             Self::AntigravityAuth(state) => state.serialize(serializer),
+            Self::PiAuth(state) => state.serialize(serializer),
             Self::ClaudeAuth(state) => state.serialize(serializer),
             Self::Notice(message) => message.serialize(serializer),
             Self::Journal(change) => change.serialize(serializer),
             Self::ProviderTests | Self::Usage | Self::Pricing => serializer.serialize_unit(),
-            Self::AntigravityQuota { changed } => {
+            Self::AntigravityQuota { changed } | Self::PiQuota { changed } => {
                 serde_json::json!({"changed": changed}).serialize(serializer)
             }
         }

@@ -190,13 +190,24 @@ pub(crate) fn export_account_documents(
         .lock()
         .exchange_export_documents(&ids, &expected_revision, &format)
 }
+/// pi keeps three files, which the `*_pi_file` commands read and write by
+/// their keys; none of them is the one file these commands mean.
+fn one_file(client_id: ClientId) -> Result<()> {
+    if client_id == ClientId::Pi {
+        return Err(crate::rpc::unsupported());
+    }
+    Ok(())
+}
 pub(crate) fn read_config(r: &Runtime, client_id: ClientId) -> Result<configuration::Document> {
+    one_file(client_id)?;
     r.gateway(client_id).read_config(&r.home(client_id)?)
 }
 pub(crate) fn read_previous_config(r: &Runtime, client_id: ClientId) -> Result<String> {
+    one_file(client_id)?;
     r.gateway(client_id).previous_config()
 }
 pub(crate) fn validate_config(client_id: ClientId, text: String) -> Result<()> {
+    one_file(client_id)?;
     configuration::validate(client_id, &text)
 }
 pub(crate) async fn save_config(
@@ -205,6 +216,7 @@ pub(crate) async fn save_config(
     expected_revision: String,
     client_id: ClientId,
 ) -> Result<configuration::Document> {
+    one_file(client_id)?;
     let _official_guard = r.official_tx.lock().await;
     let home = r.home(client_id)?;
     if client_id == ClientId::Codex {
@@ -496,6 +508,36 @@ pub(crate) async fn commit_grok_import(
     let result = r.grok.start(&view.revision, &r.home(ClientId::Grok)?).await;
     let _ = r.refresh();
     result
+}
+/// What pi's gateway could take in from pi's own `models.json` and the other
+/// platforms' gateways.
+pub(crate) fn preview_pi_import(r: &Runtime) -> Result<gateway::pi::PiImportPreview> {
+    r.pi.preview_pi_import()
+}
+/// Takes in the chosen items of a preview, with the keys typed for those that
+/// need one.
+pub(crate) async fn commit_pi_import(
+    r: &Runtime,
+    token: String,
+    selected: Vec<String>,
+    keys: Option<std::collections::BTreeMap<String, String>>,
+    expected_revision: String,
+) -> Result<gateway::pi::PiImportResult> {
+    let _guard = r.official_tx.lock().await;
+    let result =
+        r.pi.commit_pi_import(
+            &token,
+            &selected,
+            &keys.unwrap_or_default(),
+            &expected_revision,
+        )
+        .await;
+    let _ = r.refresh();
+    result
+}
+pub(crate) fn cancel_pi_import(r: &Runtime, token: String) -> Result<()> {
+    r.pi.cancel_pi_import(&token);
+    Ok(())
 }
 pub(crate) async fn probe_provider_endpoints(
     r: &Runtime,

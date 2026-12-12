@@ -142,3 +142,134 @@ async fn get_tray_quota_returns_desensitized_payload_without_credentials() {
     assert!(!serialized.contains("alice@example.invalid"));
     assert_eq!(answer["accounts"][0]["name"], "a***@example.invalid");
 }
+
+#[tokio::test]
+async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let client = |name: &str| root.join(name).to_string_lossy().into_owned();
+    std::fs::create_dir_all(root.join(".vela")).unwrap();
+    std::fs::write(
+        root.join(".vela/accounts.json"),
+        json!({
+            "schema": 1,
+            "profiles": [],
+            "preferences": {
+                "codexHome": client(".codex"),
+                "claudeHome": client(".claude"),
+                "grokHome": client(".grok"),
+                "dshHome": client(".dsh"),
+                "piHome": client(".pi/agent"),
+                "cliPath": "",
+                "theme": "system",
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    struct NullSink;
+    impl crate::runtime::Sink for NullSink {
+        fn emit(&self, _: crate::runtime::Event<'_>) {}
+        fn attentive(&self) -> bool {
+            false
+        }
+    }
+    let rt =
+        crate::runtime::Runtime::at(Arc::new(NullSink), root.to_path_buf(), root.join(".codex"))
+            .unwrap();
+    assert_eq!(
+        call(&rt, "get_pi_auth_state", Value::Null).await.unwrap(),
+        json!({"groups": [], "unreadable": false, "revision": "missing"})
+    );
+    for key in ["settings", "models", "auth"] {
+        for name in ["read_pi_file", "read_previous_pi_file"] {
+            let view = call(&rt, name, json!({ "key": key })).await.unwrap();
+            assert_eq!(view["key"], key, "{name}");
+            assert_eq!(view["readOnly"], true, "{name}");
+        }
+    }
+    let preview = call(&rt, "preview_pi_import", Value::Null).await.unwrap();
+    assert_eq!(preview["token"], Value::Null);
+    assert_eq!(preview["items"], json!([]));
+    assert!(preview["revision"].is_string());
+    call(&rt, "cancel_pi_import", json!({"token": "fixture"}))
+        .await
+        .unwrap();
+    let stats = call(&rt, "get_pi_usage_stats", json!({"filter": {}}))
+        .await
+        .unwrap();
+    assert_eq!(stats["requests"], 0);
+    assert_eq!(stats["providers"], json!([]));
+    assert_eq!(
+        call(&rt, "get_pi_usage_quota", json!({"refresh": true}))
+            .await
+            .unwrap(),
+        json!({"accounts": []})
+    );
+    assert_eq!(
+        call(&rt, "get_tray_quota", json!({"client": "pi", "ask": true}))
+            .await
+            .unwrap(),
+        json!({"accounts": [], "partial": false})
+    );
+    let gateway = call(&rt, "get_gateway", json!({"clientId": "pi"}))
+        .await
+        .unwrap();
+    assert_eq!(gateway["clientId"], "pi");
+    assert_eq!(gateway["pi"]["node"], "absent");
+    let directory = call(&rt, "get_gateway_directory", Value::Null)
+        .await
+        .unwrap();
+    assert!(directory.get("pi").is_some());
+    let revision = || json!("missing");
+    for (name, args) in [
+        (
+            "switch_pi_account",
+            json!({"id": "a", "expectedRevision": revision()}),
+        ),
+        (
+            "rename_pi_account",
+            json!({"id": "a", "name": "b", "expectedRevision": revision()}),
+        ),
+        (
+            "delete_pi_account",
+            json!({"id": "a", "expectedRevision": revision()}),
+        ),
+        (
+            "split_pi_account",
+            json!({"id": "a", "expectedRevision": revision()}),
+        ),
+        (
+            "export_pi_account_document",
+            json!({"ids": ["a"], "expectedRevision": revision()}),
+        ),
+        (
+            "import_pi_account_document",
+            json!({"document": {}, "expectedRevision": revision()}),
+        ),
+        (
+            "save_pi_file",
+            json!({"key": "models", "text": "{}", "expectedRevision": revision()}),
+        ),
+        (
+            "restore_pi_file",
+            json!({"key": "models", "expectedRevision": revision()}),
+        ),
+        (
+            "commit_pi_import",
+            json!({"token": "fixture", "selected": [], "expectedRevision": revision()}),
+        ),
+        ("read_config", json!({"clientId": "pi"})),
+        ("read_previous_config", json!({"clientId": "pi"})),
+        ("validate_config", json!({"clientId": "pi", "text": "{}"})),
+        (
+            "save_config",
+            json!({"clientId": "pi", "text": "{}", "expectedRevision": revision()}),
+        ),
+    ] {
+        let error = call(&rt, name, args).await.unwrap_err();
+        assert_eq!(error.code, code::UNSUPPORTED, "{name}");
+    }
+    assert!(!root.join(".pi").exists());
+}
