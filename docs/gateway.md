@@ -249,11 +249,26 @@ pi 把 Key 里的 `$NAME`、`${NAME}` 读作环境变量、以 `!` 开头的读�
 
 ### 导入
 
-网关页“添加”旁的“导入”打开“导入供应商”，按来源分组列出 Codex、Claude Code、Antigravity、Grok Build、DSH 网关的供应商，以及 pi 自己 `models.json` 里 `vela` 以外的 provider（“pi 配置”）。每项标出状态：可导入、“已导入”、“需填写 Key”（可就地输入）或“无法导入”（附原因）；可“全选可导入”“重新读取”，“导入所选”后逐项显示已导入、失败或已跳过。所选实例早于 v0.59.0 时没有这个按钮。
+网关页“添加”旁的“导入”打开“导入供应商”，分两组列出可导入的供应商：“pi 配置”是 pi 自己 `models.json` 里的 provider，Vela 写入的节点（`vela`，以及 `vela-codex`、`vela-claude` 等各平台节点）除外；“CC Switch”是 CC Switch 里各应用的供应商卡片。每项标出状态：可导入、“已导入”、“需填写 Key”（可就地输入）或“无法导入”（附原因）；可“全选可导入”“重新读取”，“导入所选”后逐项显示已导入、失败或已跳过。所选实例早于 v0.59.0 时没有这个按钮；早于 v0.60.0 的实例还会列出其他平台网关的供应商，这些项不显示、不导入。
 
-- **独立副本**：每项导入为 pi 网关的一家新供应商，排在列表最后，之后与来源互不同步。带走地址、Key、账号访问令牌、辅助端点、并发与 RPM 上限、队列状态、“完整响应后发送”、无尽模式及其间隔与风控代码（来源没有单独设过时用来源的默认值：Claude 为 `520`、DSH 为 `524`）。白名单换成上游实际的模型 ID：Claude 按模型映射、DSH 按 Flash／Pro 映射换算。不带模型映射、压缩／辅助／搜索／抓取接管和线程接管开关。协议取来源接入它的方式：Codex 为 Responses，Claude Code 为 Messages 并改用 Bearer 认证，其他沿用供应商自己的协议。
-- **重复判断**：地址、Key、协议和请求头都相同的视为同一家，标“已导入”；名称与已有供应商重复时加“ (<平台名>)”。
-- **pi 配置**：按“地址＋api＋合并后的请求头”把一个 provider 的模型分成几组，每组一项，多组时名称加“ · N”；`authHeader: true` 的 Messages provider 改用 Bearer。Key 是 `!命令`、内插了变量或引用了未设置的环境变量时不执行、不解析，标“需填写 Key”；请求头有同样情况，或 Gemini 协议的 provider 设了 `authHeader` 时标“无法导入”（后者提示“Gemini 协议的 authHeader 无法导入，请手动添加并设置 Authorization 请求头”）。没有 `baseUrl` 的 provider（只覆盖 pi 内置 provider 的设置）不列出。
+- **独立副本**：每项导入为 pi 网关的一家新供应商，排在列表最后，带走地址、Key、协议、认证方式和来源写明的模型（作为白名单，没写明的不限模型），之后与来源互不同步。其他平台的网关不再是导入来源：pi 经各自的 Vela 节点使用它们。以前从其他平台导入的供应商保持不变。
+- **重复判断**：地址、Key、协议和请求头都相同的视为同一家，标“已导入”；CC Switch 里与前面已列出的项相同的（CC Switch 同步过去的 pi 节点、Claude Code 与 Claude Desktop 的同一家）不再列出。名称与已有供应商重复时加“ (<来源>)”：pi 配置为“ (pi)”，CC Switch 为卡片所属的应用，如“ (Codex)”。
+- **pi 配置**：按“地址＋api＋合并后的请求头”把一个 provider 的模型分成几组，每组一项，多组时名称加“ · N”；`authHeader: true` 的 Messages provider 改用 Bearer。Key 是 `!命令`、内插了变量或引用了未设置的环境变量时不执行、不解析，标“需填写 Key”；请求头有同样情况，或 Gemini 协议的 provider 设了 `authHeader` 时标“无法导入”（后者提示“Gemini 协议的 authHeader 无法导入，请手动添加并设置 Authorization 请求头”）。没有 `baseUrl` 的 provider（只覆盖 pi 内置 provider 的设置）不列出。`models.json` 无法解析时提示“pi 的 models.json 无法解析，未列出其中的供应商”，CC Switch 一组照常列出。
+- **CC Switch**：读 Vela 运行用户家目录下的 `~/.cc-switch/cc-switch.db`，只读打开，不写入、不在旁边留下文件；没有数据库时读旧版的 `~/.cc-switch/config.json`。都没有时这组显示“未找到 CC Switch”，读不出时显示原因，没有可导入的卡片时显示“CC Switch 中没有可导入的供应商”。每张卡片按它所属应用自己的配置读出地址、Key、协议和模型，项上标出应用名：
+
+  | 应用 | 协议 |
+  | --- | --- |
+  | Claude Code、Claude Desktop | Messages；卡片设了 `apiFormat`（CC Switch 路由后的上游格式）时按它，开了 OpenRouter 兼容模式时为 Chat Completions。`ANTHROPIC_AUTH_TOKEN` 改用 Bearer，`ANTHROPIC_API_KEY` 用 x-api-key |
+  | Codex | 按 `apiFormat` 或当前 provider 的 `wire_api`：chat 一类为 Chat Completions，anthropic 一类为 Messages，其余为 Responses |
+  | Grok Build | 默认模型的 `api_backend`（或 `apiFormat`） |
+  | Gemini CLI | Gemini |
+  | Antigravity | 网关 `wireProtocol` 为 `openai` 时为 Chat Completions，否则为 Gemini |
+  | pi、Oh My Pi、OpenClaw、MiniMax Code、DSH | 节点的 `api`，与 pi 配置相同 |
+  | OpenCode、ZCode | npm 包或 `kind`：anthropic 为 Messages，openai-compatible 为 Chat Completions，openai 为 Responses，google 为 Gemini |
+  | Hermes、Kimi Code、Qoder CLI、Copilot CLI | 卡片的 `api_mode`、`provider.type` 或 `protocol` |
+  | WorkBuddy | Chat Completions |
+
+  官方登录卡片（类别为官方，或由 CC Switch 管理登录的 Codex、Grok、Copilot 账号）、pi 卡片里的 Vela 节点、没有地址或协议认不出的卡片，以及 CodeBuddy 等其余应用的卡片不列出。pi 与 Oh My Pi 卡片的 Key 和请求头按 pi 配置的规则读；其余应用的 Key 按原文导入、不带请求头，卡片没有 Key 时标“需填写 Key”（“未配置 Key”）。
 - Key 只留在 Rust 内；预览 10 分钟内有效。
 
 同一把上游 Key 导入后在两个平台的网关各自计并发、RPM、熔断与额度，合计上限等于翻倍；只接受 Codex 或 Claude Code 请求特征的上游可能拒绝 pi 的请求，导入后用“连接测试”确认。
