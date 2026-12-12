@@ -693,6 +693,8 @@ pub(super) struct DirectAttempt<'a> {
     /// Whether it is the last of its request.
     pub is_final: bool,
     pub provider: Option<String>,
+    /// The provider of pi's a request of its sessions asked directly.
+    pub api_provider: Option<&'a str>,
     pub status: Option<u16>,
     pub outcome: &'a str,
     pub error_code: Option<&'a str>,
@@ -712,10 +714,10 @@ pub(super) fn scan_direct_attempts(
     mut visit: impl FnMut(DirectAttempt<'_>) -> Result<()>,
 ) -> Result<()> {
     use std::collections::btree_map::{BTreeMap, Entry};
-    // One client is named twice, so that the statement is the same for it.
+    // One client is named thrice, so that the statement is the same for it.
     let clients = match client {
-        None => ["antigravity", "claude"],
-        Some(client @ ("antigravity" | "claude")) => [client; 2],
+        None => ["antigravity", "claude", "pi"],
+        Some(client @ ("antigravity" | "claude" | "pi")) => [client; 3],
         Some(_) => return Ok(()),
     };
     // The first token is a sample where `metric_select` counts it one. No
@@ -729,25 +731,37 @@ pub(super) fn scan_direct_attempts(
          JOIN v12_all_attempts a ON a.owner=r.rid
          LEFT JOIN v12_dictionary p ON p.id=a.provider
          WHERE r.effective=1 AND r.time>=?1 AND r.time<=?2
-         AND r.client IN (usage_label(?3),usage_label(?4))
-         AND r.source IN (usage_label('antigravity'),usage_label('claude'))",
+         AND r.client IN (usage_label(?3),usage_label(?4),usage_label(?5))
+         AND r.source IN (usage_label('antigravity'),usage_label('claude'),usage_label('pi'))",
     ))?;
-    // How an attempt ended and the error it gave are kept in its shape, which
-    // many attempts share.
-    let mut shapes: BTreeMap<i64, (String, Option<String>)> = BTreeMap::new();
-    let mut rows = db(stmt.query(params![min_time, max_time, clients[0], clients[1]]))?;
+    // How an attempt ended, the error it gave and the way it went are kept
+    // in its shape, which many attempts share.
+    type Shape = (String, Option<String>, Option<String>, Option<String>);
+    let mut shapes: BTreeMap<i64, Shape> = BTreeMap::new();
+    let mut rows = db(stmt.query(params![
+        min_time, max_time, clients[0], clients[1], clients[2]
+    ]))?;
     while let Some(row) = db(rows.next())? {
         let shape: i64 = db(row.get(7))?;
-        let (outcome, error_code) = match shapes.entry(shape) {
+        let (outcome, error_code, transport, api_provider) = match shapes.entry(shape) {
             Entry::Occupied(read) => read.into_mut(),
             Entry::Vacant(unread) => {
                 let value = dictionary(c, shape)?;
                 let text = |key: &str| value[key].as_str().map(str::to_owned);
-                unread.insert((text("outcome").unwrap_or_default(), text("errorCode")))
+                unread.insert((
+                    text("outcome").unwrap_or_default(),
+                    text("errorCode"),
+                    text("transport"),
+                    text("apiProvider"),
+                ))
             }
         };
         let client: String = db(row.get(0))?;
         let source: String = db(row.get(1))?;
+        // Of pi's, only what went to a provider directly reached no gateway.
+        if source == "pi" && transport.as_deref() != Some(super::pi_sessions::DIRECT) {
+            continue;
+        }
         visit(DirectAttempt {
             client: &client,
             source: &source,
@@ -755,6 +769,7 @@ pub(super) fn scan_direct_attempts(
             completed: db(row.get(3))?,
             is_final: db(row.get(4))?,
             provider: db(row.get(5))?,
+            api_provider: api_provider.as_deref(),
             status: db(row.get(6))?,
             outcome,
             error_code: error_code.as_deref(),

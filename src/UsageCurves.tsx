@@ -95,12 +95,14 @@ function seriesOf(curves: UsageCurves, split: string[]): Series[] {
 }
 /**
  * What a row is called: a host by itself, a client's sessions that belong to
- * no account by the client, anything else by its own name.
+ * no account by the client, what pi's sessions asked a provider directly by
+ * that provider, anything else by its own name.
  */
 function labelOf(row: Series, name: (id: string) => string) {
   if (row.kind === "group") return row.host ?? row.id;
   if (!row.id.startsWith("session:")) return name(row.id);
   const client = row.id.slice("session:".length);
+  if (client.startsWith("pi:")) return `pi · ${client.slice("pi:".length)}`;
   return client === "antigravity"
     ? "Antigravity 本机会话（未归属）"
     : `${clientName(client)} 本机会话`;

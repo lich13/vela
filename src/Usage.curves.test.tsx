@@ -547,6 +547,31 @@ describe("provider curves", () => {
     expect(view.figures().getAllByText("不可知")).toHaveLength(2);
     expect(screen.getAllByRole("note")).toHaveLength(2);
   });
+
+  it("draws what pi asked a provider directly by the provider", async () => {
+    const user = userEvent.setup();
+    const curves = fixture();
+    curves.direct = [
+      {
+        ...structuredClone(curves.providers[1]),
+        id: "session:pi:google-ai-ultra",
+        recorded: true,
+        requests: 3,
+        ok: 1,
+        failures: { ...none, limited: 2 },
+      },
+    ];
+    const view = panel(curves);
+    expect(listed()).toContain("pi · google-ai-ultra");
+    await user.click(
+      screen.getByRole("button", { name: /pi · google-ai-ultra/ }),
+    );
+    // The page's records of it are its sessions'.
+    expect(view.onSelect).toHaveBeenCalledWith(
+      "session:pi:google-ai-ultra",
+      "session",
+    );
+  });
 });
 
 describe("the curves tab of the usage page", () => {

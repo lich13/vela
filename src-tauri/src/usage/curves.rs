@@ -14,10 +14,12 @@
 //! of the two is shown is for whoever reads the answer to choose.
 //!
 //! What reached no gateway is given apart: the requests of an Antigravity
-//! account and those of a Claude Code session. The journal knows nothing of
-//! them. The usage records tell of every attempt of theirs, of one that
-//! failed as of one that succeeded, so what failed is read from the records
-//! and is known over the whole range.
+//! account, those of a Claude Code session and those pi's sessions sent to
+//! a provider directly, one row for each such provider. The journal knows
+//! nothing of them. The usage records tell of every attempt of theirs, of
+//! one that failed as of one that succeeded, so what failed is read from the
+//! records and is known over the whole range. A failure pi tried again is a
+//! failed attempt of the request its try is.
 use super::{
     model::{verdict, Filter},
     query, storage_v12,
@@ -451,11 +453,18 @@ fn direct(
     // The same times `scope` has the gateway's requests of.
     let (start, end) = (f.start.unwrap_or(0), f.end.unwrap_or(i64::MAX));
     storage_v12::scan_direct_attempts(c, client, start, end, |attempt| {
+        // A failure pi tried again is no request of its own.
+        let retried = attempt.source == "pi" && attempt.outcome == super::pi_sessions::RETRIED;
+        let is_final = attempt.is_final && !retried;
         // Whether the request completed is said of its last attempt alone.
-        let completed = attempt.completed || !attempt.is_final;
-        let ended = verdict(attempt.source, attempt.status, attempt.outcome, completed);
+        let completed = attempt.completed || !is_final;
+        let ended = if retried {
+            Some(false)
+        } else {
+            verdict(attempt.source, attempt.status, attempt.outcome, completed)
+        };
         // An attempt another followed is counted only where it failed.
-        if !attempt.is_final && ended != Some(false) {
+        if !is_final && ended != Some(false) {
             return Ok(());
         }
         let signed_in = || {
@@ -467,13 +476,18 @@ fn direct(
                 .provider_at(attempt.time)
                 .map(str::to_owned)
         };
-        let id = attempt
-            .provider
-            .or_else(|| (attempt.client == "antigravity").then(signed_in).flatten())
-            .unwrap_or_else(|| format!("session:{}", attempt.client));
+        // pi's are by the provider pi asked.
+        let id = if attempt.source == "pi" {
+            format!("session:pi:{}", attempt.api_provider.unwrap_or_default())
+        } else {
+            attempt
+                .provider
+                .or_else(|| (attempt.client == "antigravity").then(signed_in).flatten())
+                .unwrap_or_else(|| format!("session:{}", attempt.client))
+        };
         let told = series.entry(id).or_default();
         let bucket = grid.bucket(attempt.time);
-        if attempt.is_final {
+        if is_final {
             let seen = told.answered.buckets.entry(bucket).or_default();
             seen.requests += 1;
             if ended == Some(true) {
