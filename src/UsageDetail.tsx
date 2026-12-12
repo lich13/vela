@@ -384,7 +384,9 @@ function AttemptDetails({
                 ["思考强度", a.reasoningEffort],
                 ...(a.errorCode ? [["错误码", a.errorCode]] : []),
               ] as [string, React.ReactNode][])
-            : []),
+            : source === "pi"
+              ? ([["pi 供应商", a.apiProvider]] as [string, React.ReactNode][])
+              : []),
           [
             "开始时间",
             a.availability?.attempt_start === "upstream_unreported"
@@ -877,6 +879,12 @@ function AttemptDetails({
                 local_api: "本地接口",
                 history_file: "历史文件",
                 cli_file: "CLI 会话文件",
+                // pi's session files: whether the request went through Vela.
+                ...(source === "pi" && {
+                  session: "会话文件 · 经 Vela",
+                  session_direct: "会话文件 · 直连",
+                  session_unrouted: "会话文件 · 待核对",
+                }),
               } as Record<string, string>
             )[a.transport] ?? a.transport,
           ],

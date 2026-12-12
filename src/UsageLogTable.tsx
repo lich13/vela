@@ -343,7 +343,13 @@ const UsageLogRow = memo(function UsageLogRow({
   const finishedTs = r.finishedAt ?? r.startedAt;
   const formattedDate = date(finishedTs);
   const formattedPrecise = preciseDate(finishedTs);
-  const providerLabel = name(a.provider);
+  // A request of pi's sessions that went to its provider directly is named
+  // by pi's provider.
+  const piProvider =
+    r.source === "pi" && !a.provider ? (a.apiProvider ?? null) : null;
+  const providerLabel = piProvider
+    ? `${name(null)} · ${piProvider}`
+    : name(a.provider);
 
   const renderCell = (id: ColumnSpec["id"]) => {
     if (id === "identity") {
@@ -412,7 +418,7 @@ const UsageLogRow = memo(function UsageLogRow({
                 aria-label={`${providerLabel} · ${clientName(r.client)}`}
                 title={`${providerLabel} · ${clientName(r.client)}`}
               >
-                {a.provider && <strong>{providerLabel}</strong>}
+                {(a.provider || piProvider) && <strong>{providerLabel}</strong>}
                 <small data-client={r.client}>{clientName(r.client)}</small>
               </span>
             </div>

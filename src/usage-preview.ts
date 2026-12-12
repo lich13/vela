@@ -93,6 +93,11 @@ rows.push(
           pricingModel: "claude-example",
           status: i ? null : 200,
           startedAt: at,
+          // What pi sent to its providers directly, named by pi's provider.
+          ...(i > 0 && {
+            transport: "session_direct",
+            apiProvider: i === 1 ? "anthropic" : "openai-codex",
+          }),
         },
       ],
     };

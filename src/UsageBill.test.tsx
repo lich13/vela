@@ -32,7 +32,7 @@ it("exports the selected clients without deleting history by default and cleans 
   await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
   expect(mock.command).toHaveBeenLastCalledWith("export_usage_bill", {
     request: {
-      clients: ["claude", "antigravity"],
+      clients: ["claude", "antigravity", "pi"],
       start: 1_740_000_001_000,
       end: 1_740_000_099_000,
       timezone: expect.any(String),
@@ -47,7 +47,7 @@ it("exports the selected clients without deleting history by default and cleans 
   await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
   expect(mock.command).toHaveBeenLastCalledWith("export_usage_bill", {
     request: {
-      clients: ["claude", "antigravity"],
+      clients: ["claude", "antigravity", "pi"],
       start: 1_740_000_001_000,
       end: 1_740_000_099_000,
       timezone: expect.any(String),
