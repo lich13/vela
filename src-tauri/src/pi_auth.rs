@@ -330,6 +330,33 @@ fn load_vault(file: &Path) -> Result<Vault> {
     }
     Ok(vault)
 }
+/// The saved account, by its id and name, whose login `login` is, as
+/// `provider`'s login in pi's `auth.json` now: the account holding that very
+/// login, else the one the login itself tells it is. A login no saved account
+/// is known to hold yet, as one signed in or switched to before the accounts
+/// are looked at again, is no account's. Reads only.
+pub(crate) fn holder(
+    data_dir: &Path,
+    provider: &str,
+    login: &Credential,
+) -> Option<(String, String)> {
+    let vault = load_vault(&data_dir.join(live::VAULT_FILE)).ok()?;
+    let held = |e: &&StoredEntry| e.provider == provider;
+    let entry = vault
+        .entries
+        .iter()
+        .filter(held)
+        .find(|e| e.credential == login.text)
+        .or_else(|| {
+            let who = identity::local(provider, login)?;
+            vault
+                .entries
+                .iter()
+                .filter(held)
+                .find(|e| e.identity.as_deref() == Some(who.key.as_str()))
+        })?;
+    Some((entry.id.clone(), entry.name.clone()))
+}
 fn save_vault(paths: &Paths, vault: &Vault) -> Result<()> {
     storage::private_dir(&paths.data_dir)?;
     let bytes = serde_json::to_vec(vault).map_err(|_| err(code::STORE, "无法保存 pi 账号库"))?;
