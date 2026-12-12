@@ -28,8 +28,6 @@ struct Candidate {
     platform: &'static str,
     /// The provider it becomes; none when it cannot be one.
     copy: Option<ProviderCopy>,
-    /// pi sends the key as a bearer token besides its protocol's own header.
-    bearer_header: bool,
 }
 
 impl PiImportSource {
@@ -119,7 +117,6 @@ impl Gateway {
                     },
                     platform: client.name(),
                     copy: Some(copy),
-                    bearer_header: false,
                 });
             }
         }
@@ -258,9 +255,6 @@ fn take(
             Some(key) => copy.provider.token = key.to_owned(),
             None => return skipped("需填写 Key"),
         }
-    }
-    if candidate.bearer_header {
-        send_bearer(&mut copy);
     }
     if held(after, &copy, candidate.item.protocol) {
         return skipped("该供应商已存在");
@@ -434,7 +428,6 @@ fn group_candidate(
             item,
             platform: ClientId::Pi.name(),
             copy: None,
-            bearer_header: false,
         }
     };
     let Some(base_url) = group.base_url else {
@@ -449,6 +442,15 @@ fn group_candidate(
             },
         );
     };
+    // pi sends a Gemini key as a bearer token as well; a provider of the
+    // gateway keeps no second copy of its key that would follow it when the
+    // key is changed, nor shows a key among its headers.
+    if auth_header && protocol == Protocol::GeminiNative {
+        return unsupported(
+            item,
+            "Gemini 协议的 authHeader 无法导入，请手动添加并设置 Authorization 请求头".into(),
+        );
+    }
     let headers = match resolve_headers(&group.headers, env) {
         Ok(headers) => headers,
         Err(reason) => return unsupported(item, reason),
@@ -471,28 +473,11 @@ fn group_candidate(
             .then_some(MessagesAuth::Bearer),
     };
     let models = (!group.models.is_empty()).then_some(group.models);
-    let mut copy = ProviderCopy::pi_node(name, base_url, token, connection, models);
-    // Gemini's own header carries the key; pi sends it as a bearer token as
-    // well.
-    let bearer_header = auth_header && protocol == Protocol::GeminiNative;
-    if bearer_header && item.status == PiImportStatus::Ready {
-        send_bearer(&mut copy);
-    }
+    let copy = ProviderCopy::pi_node(name, base_url, token, connection, models);
     Candidate {
         item,
         platform: ClientId::Pi.name(),
         copy: Some(copy),
-        bearer_header,
-    }
-}
-
-/// Has `copy` send its key as a bearer token too.
-fn send_bearer(copy: &mut ProviderCopy) {
-    if let Some(connection) = copy.grok_connection.as_mut() {
-        connection.headers.insert(
-            "authorization".into(),
-            format!("Bearer {}", copy.provider.token),
-        );
     }
 }
 

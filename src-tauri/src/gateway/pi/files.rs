@@ -711,7 +711,7 @@ impl Gateway {
                 })
             }),
             block_comments,
-            version: None,
+            version: crate::pi_version::version(),
         };
         (info, warning)
     }

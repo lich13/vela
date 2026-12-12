@@ -683,7 +683,6 @@ fn pi_s_own_providers_come_in_by_the_way_they_are_reached() {
         "pi:bare",
         "pi:split#1",
         "pi:split#3",
-        "pi:gem",
     ] {
         assert_eq!(
             outcome(&result, id),
@@ -728,11 +727,9 @@ fn pi_s_own_providers_come_in_by_the_way_they_are_reached() {
     );
     let (_, c, _) = f.imported("split · 3");
     assert_eq!(c.headers["x-team"], "other");
-    let (p, c, _) = f.imported("gem");
-    assert_eq!(c.protocol, Protocol::GeminiNative);
-    assert_eq!(c.messages_auth, None);
-    assert_eq!(c.headers["authorization"], "Bearer fixture-gem");
-    assert_eq!(p.base_url, "https://gem.example.invalid/v1beta");
+    // A Gemini node that sends its key as a bearer token too is not taken:
+    // the gateway would keep the key a second time, in a header.
+    assert_eq!(outcome(&result, "pi:gem").0, PiImportOutcome::Skipped);
     // pi's own file is left as it was.
     assert!(std::fs::read_to_string(f.home.join("models.json"))
         .unwrap()

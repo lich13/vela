@@ -16,6 +16,8 @@ const info = (patch: Partial<PiGatewayInfo>): PiGatewayInfo => ({
   ...piGatewayDemo.pi!,
   ...patch,
 });
+// What is said of pi's files alone, with no pi found where the gateway runs.
+const files = (patch: Partial<PiGatewayInfo>) => info({ version: null, ...patch });
 
 beforeEach(() => {
   localStorage.clear();
@@ -84,20 +86,25 @@ it("offers pi's page, and no other, an import beside 添加", async () => {
 });
 
 it("says what stands of pi's node, and nothing where it is not written or the client is another", () => {
-  expect(piNodeNotes(info({ node: "managed" }))).toEqual([
+  expect(piNodeNotes(files({ node: "managed" }))).toEqual([
     "已写入 models.json",
   ]);
-  expect(piNodeNotes(info({ node: "modified" }))).toEqual([
+  expect(piNodeNotes(files({ node: "modified" }))).toEqual([
     "vela 节点被外部修改",
   ]);
-  expect(piNodeNotes(info({ node: "foreign", authConflict: true }))).toEqual([
+  expect(piNodeNotes(files({ node: "foreign", authConflict: true }))).toEqual([
     "models.json 已有同名 vela 节点",
     "auth.json 有同名 vela 登录",
   ]);
-  expect(piNodeNotes(info({ node: "absent" }))).toEqual([]);
+  expect(piNodeNotes(files({ node: "absent" }))).toEqual([]);
   expect(piNodeNotes(null)).toEqual([]);
+  // The pi found where the gateway runs comes first.
+  expect(piNodeNotes(info({ node: "managed", version: "1.9.0" }))).toEqual([
+    "pi 1.9.0",
+    "已写入 models.json",
+  ]);
   expect(
-    piNodeNotes(info({ blockComments: true, defaultModified: true })),
+    piNodeNotes(files({ blockComments: true, defaultModified: true })),
   ).toEqual([
     "已写入 models.json",
     "models.json 含区块注释，pi 可能读不出",

@@ -1,7 +1,8 @@
 import type { PiGatewayInfo } from "./types";
 
 /**
- * What the gateway page says of pi's own files: whether the gateway's `vela`
+ * What the gateway page says of pi: the version installed on the machine
+ * the gateway runs on, and of its own files: whether the gateway's `vela`
  * node stands in models.json, whether a login of that name in auth.json
  * would be used in its place, a block comment pi cannot read, and a default
  * model changed outside. Nothing where the node is not written.
@@ -17,6 +18,7 @@ export function piNodeNotes(pi: PiGatewayInfo | null | undefined): string[] {
           ? "models.json 已有同名 vela 节点"
           : null;
   return [
+    ...(pi.version ? [`pi ${pi.version}`] : []),
     ...(node ? [node] : []),
     ...(pi.authConflict ? ["auth.json 有同名 vela 登录"] : []),
     ...(pi.blockComments ? ["models.json 含区块注释，pi 可能读不出"] : []),

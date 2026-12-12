@@ -22,11 +22,27 @@ struct Installed {
 /// a pi installed later is found then.
 static FOUND: Mutex<Option<Installed>> = Mutex::new(None);
 
-/// pi's version, as `pi --version` prints it, or `None` with no pi found.
-// Shown on pi's gateway page once the page reads it.
-#[cfg_attr(not(test), allow(dead_code))]
+/// pi's version, as `pi --version` prints it, for pi's gateway page: what
+/// was found, without waiting. With nothing found yet a search is started
+/// aside, at most once a minute, and what it finds is shown at a later read.
 pub(crate) fn version() -> Option<String> {
-    installed().map(|found| found.version)
+    // A search under way holds the lock: the page does not wait for it.
+    let found = FOUND.try_lock().ok()?.clone();
+    if found.is_some() || cfg!(test) {
+        return found.map(|found| found.version);
+    }
+    static SEARCHED: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut searched = SEARCHED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if searched.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+            return None;
+        }
+        *searched = Some(Instant::now());
+    }
+    std::thread::spawn(installed);
+    None
 }
 
 /// The `User-Agent` pi sends: `pi/<version> (<platform>; node/<version>; <arch>)`,

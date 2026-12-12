@@ -163,7 +163,13 @@ async fn the_view_carries_pi_s_part_and_every_provider_s_way_of_sending_its_key(
         .unwrap();
     f.save(json!({"name": "Fixture Chat", "protocol": "chat_completions"}))
         .unwrap();
-    let value = serde_json::to_value(f.pi.view()).unwrap();
+    let mut value = serde_json::to_value(f.pi.view()).unwrap();
+    // The version is the installed pi's, which another test may stand in for.
+    assert!(value["pi"]
+        .as_object_mut()
+        .unwrap()
+        .remove("version")
+        .is_some());
     assert_eq!(
         value["pi"],
         json!({
@@ -173,7 +179,6 @@ async fn the_view_carries_pi_s_part_and_every_provider_s_way_of_sending_its_key(
             "defaultModel": null,
             "defaultModified": false,
             "blockComments": false,
-            "version": null,
         })
     );
     assert_eq!(value["providers"][0]["messagesAuth"], "bearer");
