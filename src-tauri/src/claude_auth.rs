@@ -42,6 +42,11 @@ const STORAGE_STALE: Duration = Duration::from_secs(15);
 /// Held by everything that reads the vault to change it. A round of the
 /// poll waits a moment for it and is given up where it stays taken.
 static AUTH_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+/// How long a round of the poll waits for `AUTH_LOCK`. Tests share the lock
+/// across threads, and a switch in one of them may hold it for seconds on a
+/// slow runner: there a poll waits it out rather than look like one that
+/// found nothing.
+pub(crate) const POLL_LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 1 });
 fn err(c: &str, msg: &str) -> AppError {
     AppError::new(c, msg)
 }
@@ -1194,7 +1199,7 @@ pub(crate) fn poll_state_attentive(
     memo: &mut PollMemo,
     attentive: bool,
 ) -> Result<Option<ClaudeAuthState>> {
-    let Some(_held) = AUTH_LOCK.try_lock_for(Duration::from_secs(1)) else {
+    let Some(_held) = AUTH_LOCK.try_lock_for(POLL_LOCK_WAIT) else {
         return Ok(None);
     };
     for attempt in 0..2 {

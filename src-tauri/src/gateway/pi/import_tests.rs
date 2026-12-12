@@ -565,7 +565,8 @@ fn pi_s_own_providers_come_in_by_the_way_they_are_reached() {
   },
 }
 "#
-        .replace("MARKER", &marker.to_string_lossy()),
+        // Inside a JSON string: a Windows path's backslashes are escaped.
+        .replace("MARKER", &marker.to_string_lossy().replace('\\', "\\\\")),
     );
     let preview = f.preview();
     assert_eq!(preview.error, None);

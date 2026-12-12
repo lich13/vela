@@ -1185,7 +1185,7 @@ fn poll_state(
     profiles: &dyn Profiles,
     stamp: &mut Option<String>,
 ) -> Result<Option<PiAuthState>> {
-    let Some(_held) = AUTH_LOCK.try_lock_for(Duration::from_secs(1)) else {
+    let Some(_held) = AUTH_LOCK.try_lock_for(crate::claude_auth::POLL_LOCK_WAIT) else {
         return Ok(None);
     };
     let login = file.stamp()?;
