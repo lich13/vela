@@ -159,7 +159,7 @@ it("answers for pi's logins, its usage and what can be imported", async () => {
 
   const preview = (await run("preview_pi_import", {})) as PiImportPreview;
   expect(new Set(preview.items.map((item) => item.source))).toEqual(
-    new Set(["codex", "claude", "agy", "grok", "dsh", "pi"]),
+    new Set(["pi", "ccswitch"]),
   );
   const ready = preview.items.find((item) => item.status === "ready")!;
   const keyed = preview.items.find((item) => item.status === "needsKey")!;

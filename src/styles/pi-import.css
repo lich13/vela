@@ -5,6 +5,14 @@
   color: var(--muted);
 }
 
+.pi-import-note {
+  margin: 6px 0 0;
+  padding: 10px 0;
+  font-size: 12px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+
 .pi-import-row {
   display: flex;
   flex-wrap: wrap;

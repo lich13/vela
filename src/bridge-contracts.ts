@@ -170,11 +170,15 @@ export type PiFileView = {
   /** `models` only: a block comment pi may not read. */
   warning: string | null;
 };
-export type PiImportSource = "codex" | "claude" | "agy" | "grok" | "dsh" | "pi";
+/** pi's own `models.json`, or CC Switch. */
+export type PiImportSource = "pi" | "ccswitch";
 export type PiImportItem = {
   /** Unique within the preview. */
   id: string;
+  /** An instance before v0.60.0 also names the other platforms' gateways. */
   source: PiImportSource;
+  /** CC Switch only: the app its card is for, as `Claude Code`. */
+  app?: string | null;
   name: string;
   baseUrl: string;
   protocol: GrokProtocol;
@@ -188,7 +192,10 @@ export type PiImportPreview = {
   token: string | null;
   revision: string;
   items: PiImportItem[];
+  /** Why pi's own `models.json` could not be read. */
   error: string | null;
+  /** Why a source lists nothing, as `未找到 CC Switch`. */
+  notes?: Partial<Record<PiImportSource, string>>;
 };
 export type PiImportResult = {
   state: GatewayState;

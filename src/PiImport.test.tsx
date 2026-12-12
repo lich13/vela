@@ -16,16 +16,6 @@ const preview: PiImportPreview = {
   error: null,
   items: [
     {
-      id: "codex:relay",
-      source: "codex",
-      name: "Relay",
-      baseUrl: "https://relay.example.invalid/v1",
-      protocol: "responses",
-      models: ["gpt-fixture"],
-      status: "ready",
-      reason: null,
-    },
-    {
       id: "pi:split#2",
       source: "pi",
       name: "split · 2",
@@ -34,26 +24,6 @@ const preview: PiImportPreview = {
       models: ["s-d"],
       status: "unsupported",
       reason: "网关不支持 openai-codex-responses",
-    },
-    {
-      id: "claude:relay",
-      source: "claude",
-      name: "Claude Relay",
-      baseUrl: "https://claude.example.invalid/v1",
-      protocol: "messages",
-      models: [],
-      status: "imported",
-      reason: null,
-    },
-    {
-      id: "antigravity:gemini",
-      source: "agy",
-      name: "Gemini",
-      baseUrl: "https://gemini.example.invalid",
-      protocol: "gemini_native",
-      models: ["gemini-fixture", "gemini-fixture-pro"],
-      status: "ready",
-      reason: null,
     },
     {
       id: "pi:team",
@@ -65,29 +35,64 @@ const preview: PiImportPreview = {
       status: "needsKey",
       reason: "apiKey 需要执行命令，不会执行",
     },
+    {
+      id: "ccswitch:codex/relay",
+      source: "ccswitch",
+      app: "Codex",
+      name: "Relay",
+      baseUrl: "https://relay.example.invalid/v1",
+      protocol: "responses",
+      models: ["gpt-fixture"],
+      status: "ready",
+      reason: null,
+    },
+    {
+      id: "ccswitch:claude/relay",
+      source: "ccswitch",
+      app: "Claude Code",
+      name: "Claude Relay",
+      baseUrl: "https://claude.example.invalid/v1",
+      protocol: "messages",
+      models: [],
+      status: "imported",
+      reason: null,
+    },
+    {
+      id: "ccswitch:gemini/gemini",
+      source: "ccswitch",
+      app: "Gemini CLI",
+      name: "Gemini",
+      baseUrl: "https://gemini.example.invalid/v1",
+      protocol: "gemini_native",
+      models: ["gemini-fixture", "gemini-fixture-pro"],
+      status: "ready",
+      reason: null,
+    },
   ],
 };
 const result: PiImportResult = {
   state: piGatewayDemo,
   results: [
-    { id: "codex:relay", status: "success", error: null },
+    { id: "ccswitch:codex/relay", status: "success", error: null },
     { id: "pi:team", status: "failed", error: "Key 格式无效" },
   ],
 };
 
-beforeEach(() => {
+const answer = (found: unknown) => {
   mock.command.mockReset().mockImplementation(async (name: string) => {
-    if (name === "preview_pi_import") return structuredClone(preview);
+    if (name === "preview_pi_import") return structuredClone(found);
     if (name === "commit_pi_import") return structuredClone(result);
     if (name === "cancel_pi_import") return null;
     throw new Error(`Unexpected fixture command: ${name}`);
   });
-});
+};
+
+beforeEach(() => answer(preview));
 
 const open = async (close = vi.fn(), update = vi.fn()) => {
   const view = render(<PiImport close={close} update={update} />);
   const dialog = await screen.findByRole("dialog", { name: "导入供应商" });
-  await within(dialog).findByRole("region", { name: "Codex" });
+  await within(dialog).findByRole("region", { name: "pi 配置" });
   return { dialog: within(dialog), close, update, unmount: view.unmount };
 };
 
@@ -96,12 +101,16 @@ it("lists what can be imported by where it comes from, with what stands of each"
   expect(mock.command).toHaveBeenCalledWith("preview_pi_import");
   expect(
     dialog.getAllByRole("region").map((region) => region.getAttribute("aria-label")),
-  ).toEqual(["Codex", "Claude Code", "Antigravity", "pi 配置"]);
-  const codex = within(dialog.getByRole("region", { name: "Codex" }));
-  expect(codex.getByText("Relay")).toBeInTheDocument();
+  ).toEqual(["pi 配置", "CC Switch"]);
+  const ccSwitch = within(dialog.getByRole("region", { name: "CC Switch" }));
+  expect(ccSwitch.getByText("Relay")).toBeInTheDocument();
+  // Each card says which app it is for.
   expect(
-    codex.getByText("https://relay.example.invalid/v1 · Responses · 1 个模型"),
+    ccSwitch.getByText(
+      "Codex · https://relay.example.invalid/v1 · Responses · 1 个模型",
+    ),
   ).toBeInTheDocument();
+  expect(ccSwitch.getByText("已导入")).toBeInTheDocument();
   const pi = within(dialog.getByRole("region", { name: "pi 配置" }));
   expect(pi.getByText("需填写 Key")).toBeInTheDocument();
   expect(pi.getByText("apiKey 需要执行命令，不会执行")).toBeInTheDocument();
@@ -109,11 +118,6 @@ it("lists what can be imported by where it comes from, with what stands of each"
   expect(pi.getByText("网关不支持 openai-codex-responses")).toBeInTheDocument();
   // An address the gateway would not take is not shown.
   expect(pi.getByText("Responses · 1 个模型")).toBeInTheDocument();
-  expect(
-    within(dialog.getByRole("region", { name: "Claude Code" })).getByText(
-      "已导入",
-    ),
-  ).toBeInTheDocument();
   // Only what can still come in can be chosen.
   expect(dialog.getByRole("checkbox", { name: /^Relay/ })).toBeEnabled();
   expect(dialog.getByRole("checkbox", { name: /^team/ })).toBeEnabled();
@@ -121,6 +125,62 @@ it("lists what can be imported by where it comes from, with what stands of each"
   expect(dialog.getByRole("checkbox", { name: /^split · 2/ })).toBeDisabled();
   expect(dialog.getByRole("button", { name: "导入所选" })).toBeDisabled();
   expect(document.body).not.toHaveTextContent(token);
+});
+
+it("says so where CC Switch is not found", async () => {
+  answer({
+    ...preview,
+    items: preview.items.filter((item) => item.source === "pi"),
+    notes: { ccswitch: "未找到 CC Switch" },
+  });
+  const { dialog } = await open();
+  const ccSwitch = within(dialog.getByRole("region", { name: "CC Switch" }));
+  expect(ccSwitch.getByText("未找到 CC Switch")).toBeInTheDocument();
+  expect(ccSwitch.queryAllByRole("checkbox")).toHaveLength(0);
+
+  // With nothing anywhere, there is nothing to choose.
+  answer({ token: null, revision: "fixture-revision", items: [], error: null });
+  await userEvent.setup().click(dialog.getByRole("button", { name: "重新读取" }));
+  expect(await dialog.findByText("没有可导入的供应商")).toBeInTheDocument();
+  expect(dialog.queryByRole("checkbox")).toBeNull();
+});
+
+it("leaves out what an older instance offers from the other platforms", async () => {
+  // Before v0.60.0 the other platforms' gateways were sources too.
+  answer({
+    ...preview,
+    items: [
+      ...preview.items.filter((item) => item.source === "pi"),
+      {
+        id: "codex:primary",
+        source: "codex",
+        name: "Codex Relay",
+        baseUrl: "https://codex.example.invalid/v1",
+        protocol: "responses",
+        models: [],
+        status: "ready",
+        reason: null,
+      },
+    ],
+  });
+  const user = userEvent.setup();
+  const { dialog } = await open();
+  expect(
+    dialog.getAllByRole("region").map((region) => region.getAttribute("aria-label")),
+  ).toEqual(["pi 配置"]);
+  expect(dialog.queryByText("Codex Relay")).toBeNull();
+  // Nothing of pi's is ready, so there is nothing to choose all of.
+  expect(dialog.getByRole("checkbox", { name: /^全选可导入/ })).toBeDisabled();
+  await user.type(dialog.getByLabelText("team 的 API Key"), "fixture-typed-key");
+  await user.click(dialog.getByRole("button", { name: "导入所选" }));
+  await waitFor(() =>
+    expect(mock.command).toHaveBeenCalledWith("commit_pi_import", {
+      token,
+      selected: ["pi:team"],
+      keys: { "pi:team": "fixture-typed-key" },
+      expectedRevision: "fixture-revision",
+    }),
+  );
 });
 
 it("imports what was chosen, with the keys typed for it, and shows how each went", async () => {
@@ -144,7 +204,7 @@ it("imports what was chosen, with the keys typed for it, and shows how each went
   await waitFor(() =>
     expect(mock.command).toHaveBeenCalledWith("commit_pi_import", {
       token,
-      selected: ["codex:relay", "pi:team"],
+      selected: ["ccswitch:codex/relay", "pi:team"],
       keys: { "pi:team": "fixture-typed-key" },
       expectedRevision: "fixture-revision",
     }),
