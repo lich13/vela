@@ -396,6 +396,29 @@ fn the_vela_node_is_changed_on_the_gateway_page_only() {
 }
 
 #[test]
+fn the_nodes_of_pi_s_links_are_the_gateway_s_too() {
+    let (_root, home, data) = places();
+    let linked =
+        "{\"providers\": {\"vela-codex\": {\"apiKey\": \"fixture-link-key\"}, \"own\": {}}}";
+    fs::write(home.join("models.json"), linked).unwrap();
+    let read = read_at(&home, &data, PiFileKey::Models).unwrap();
+    assert!(read.managed_node);
+    for text in [
+        linked.replace("fixture-link-key", "fixture-other-key"),
+        linked.replace("\"vela-codex\": {\"apiKey\": \"fixture-link-key\"}, ", ""),
+        linked.replace("\"own\": {}", "\"own\": {}, \"vela-claude\": {}"),
+    ] {
+        let error = save_at(&home, &data, PiFileKey::Models, &text, &read.revision).unwrap_err();
+        assert_eq!(error.code, code::MANAGED, "{text}");
+        assert_eq!(error.message, MANAGED);
+    }
+    // A provider that only looks like one is the user's.
+    let own = linked.replace("\"own\": {}", "\"vela-own\": {}");
+    let saved = save_at(&home, &data, PiFileKey::Models, &own, &read.revision).unwrap();
+    assert!(saved.managed_node);
+}
+
+#[test]
 fn comments_and_trailing_commas_blank_out_where_they_are() {
     let text = "\u{feff}{\n  \"a\": \"// not a comment, /* nor this */\", // note\n  \"b\": [1, 2,], /* 中文 */\n  \"c\": \"\\\"}\",\n  \"d\": {\"e\": 1, // last\n  },\n}\r\n";
     let (blank, block) = blank_jsonc(text);

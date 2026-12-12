@@ -6,12 +6,13 @@
 //!
 //! `settings.json` is strict JSON, saved under the lock pi takes around it.
 //! `models.json` takes `//` comments and trailing commas, which are kept as
-//! they are: what the page sends is what is written. The gateway's `vela`
-//! node in it is changed on the gateway page only.
+//! they are: what the page sends is what is written. The gateway's nodes in
+//! it, `vela` and those of pi's links, `vela-codex` and the like, are changed
+//! on the gateway page only.
 use crate::{
     configuration::{self, CONFIG_FILE_LIMIT},
     errors::code,
-    gateway::ClientId,
+    gateway::{ClientId, PI_NODES},
     locks::{DirLock, Terms},
     runtime::Runtime,
     storage::{self, AppError, Result},
@@ -52,8 +53,8 @@ pub struct PiFileView {
     pub revision: String,
     pub read_only: bool,
     pub can_restore: bool,
-    /// `models` only: the file holds a `vela` node, which only the gateway
-    /// changes.
+    /// `models` only: the file holds one of the gateway's nodes, which only
+    /// the gateway changes.
     pub managed_node: bool,
     /// `models` only: what pi may make of the text other than what it says,
     /// as a block comment it does not read.
@@ -67,7 +68,7 @@ const SETTINGS_LOCK: Terms = Terms {
     wait: Duration::from_secs(3),
 };
 const CONFLICT: &str = "配置已被其他程序修改，草稿已保留。请重新读取后合并";
-const MANAGED: &str = "vela 节点由 Vela 网关管理，请在网关页修改";
+const MANAGED: &str = "vela 及 vela-* 接入节点由 Vela 网关管理，请在网关页修改";
 const BLOCK_COMMENT: &str = "models.json 含区块注释（/* */），pi 可能读不出";
 
 fn path(home: &Path, key: PiFileKey) -> PathBuf {
@@ -91,8 +92,14 @@ pub(crate) use crate::gateway::pi::blank_jsonc;
 fn models(text: &str) -> Option<Value> {
     configuration::parse_object(&blank_jsonc(text).0).ok()
 }
-fn vela(models: &Value) -> Option<Value> {
-    models.get("providers")?.get("vela").cloned()
+/// The gateway's nodes in `models`, by name.
+fn vela(models: &Value) -> Option<Map<String, Value>> {
+    let providers = models.get("providers")?.as_object()?;
+    let nodes: Map<_, _> = PI_NODES
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), providers.get(*name)?.clone())))
+        .collect();
+    (!nodes.is_empty()).then_some(nodes)
 }
 
 fn view(key: PiFileKey, text: String, revision: String, can_restore: bool) -> PiFileView {
@@ -372,9 +379,9 @@ pub(crate) fn validate(key: PiFileKey, text: &str) -> Result<()> {
     }
 }
 
-/// Refuses a `models.json` whose `vela` node is not the one on disk: added,
-/// removed or changed. A file on disk that cannot be read has no node to
-/// keep.
+/// Refuses a `models.json` whose nodes of the gateway's are not those on
+/// disk: one added, removed or changed. A file on disk that cannot be read
+/// has no node to keep.
 fn keep_node(current: Option<&[u8]>, text: &str) -> Result<()> {
     let before = match current {
         None => None,
