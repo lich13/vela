@@ -70,6 +70,9 @@ mod endpoints;
 mod error_corpus_tests;
 #[cfg(test)]
 mod event_policy_tests;
+mod extra;
+#[cfg(test)]
+mod extra_tests;
 pub(crate) mod failover;
 mod failure_policy;
 pub(crate) use failure_policy::{external_details, unavailable_429};
@@ -701,7 +704,9 @@ impl Route {
     /// each has a circuit under its name among those of the models.
     fn model_circuit(&self, requirement: &routing::Requirement) -> Option<Circuit> {
         let model = match requirement {
-            routing::Requirement::Model(model) => model.as_str(),
+            routing::Requirement::Model(model) | routing::Requirement::Endpoint(model) => {
+                model.as_str()
+            }
             routing::Requirement::Tool(tool) => delegation::tool_name(*tool)?,
             _ => return None,
         };

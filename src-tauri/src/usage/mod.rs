@@ -1192,6 +1192,20 @@ impl AttemptTrace {
     }
     pub fn update(&mut self, m: &Meter, status: Option<u16>, outcome: Option<&str>) {
         self.attempt.tokens.merge(&m.tokens);
+        match self.attempt.operation {
+            // An image endpoint puts out images alone: what it says it put
+            // out is image tokens, where it does not say which were.
+            Operation::ImageGeneration if m.tokens.image_output.is_none() => {
+                self.attempt.tokens.image_output = self.attempt.tokens.output;
+            }
+            // An embedding puts out vectors, which no token counts.
+            Operation::Embedding
+                if self.attempt.tokens.output.is_none() && self.attempt.tokens.input.is_some() =>
+            {
+                self.attempt.tokens.output = Some(0);
+            }
+            _ => {}
+        }
         self.attempt.requested_speed = m.requested_speed.clone();
         // A request that named no effort leaves the attempt's as it is.
         if m.requested_effort.is_some() {

@@ -1194,7 +1194,7 @@ async fn plan(
             .get(header::ACCEPT)
             .is_some_and(|h| h.as_bytes().windows(17).any(|w| w == b"text/event-stream"));
     let mut model = if gemini {
-        super::gemini::model(parts.uri.path())
+        super::gemini::called(parts.uri.path())
     } else {
         hints.as_ref().ok().and_then(|h| h.model.clone())
     };
@@ -1247,9 +1247,14 @@ async fn plan(
         Some(Delegated::WebFetch) => crate::usage::model::Operation::WebFetch,
         Some(_) => crate::usage::model::Operation::WebSearch,
         None if compaction_trigger => crate::usage::model::Operation::Compaction,
-        None => crate::usage::model::Operation::for_path(parts.uri.path()),
+        None => super::extra::operation(gateway.client_id(), parts.uri.path())
+            .unwrap_or_else(|| crate::usage::model::Operation::for_path(parts.uri.path())),
     };
-    let needs = super::ability::Needs::of_tool(tool);
+    let needs = super::extra::needs(
+        gateway.client_id(),
+        parts.uri.path(),
+        super::ability::Needs::of_tool(tool),
+    );
     if !needs.is_empty() {
         // A provider that does not serve what the request needs is none of
         // its candidates, the one a DSH request is fixed to included.
@@ -1261,6 +1266,12 @@ async fn plan(
     }
     let requirement = if let Some(tool) = tool {
         Requirement::Tool(tool)
+    } else if super::extra::endpoint(operation) {
+        // The model is kept as it was asked for; no list of chat models
+        // stands in its way.
+        model
+            .clone()
+            .map_or(Requirement::Resource, Requirement::Endpoint)
     } else if operation == crate::usage::model::Operation::WebSearch
         || (!websocket && routing::resource(&parts.method, parts.uri.path()))
     {
@@ -1440,7 +1451,8 @@ async fn plan(
     // Asked with a handed-out key it is a request its holder made of a
     // provider, and is kept as one that used no tokens.
     let usage_trace = if (matches!(requirement, Requirement::Resource)
-        && operation != crate::usage::model::Operation::WebSearch)
+        && operation != crate::usage::model::Operation::WebSearch
+        && !super::extra::endpoint(operation))
         || (gemini && super::gemini::counts(parts.uri.path()) && entry_key.is_none())
     {
         None

@@ -43,9 +43,10 @@ impl Protocol {
     /// one gateway in all four, and some paths would be more than one's: a
     /// call of a Gemini model is Gemini's wherever its version puts it, the
     /// models under `/v1` are the other three's, and those under Gemini's
-    /// other versions are Gemini's.
+    /// other versions are Gemini's. So are a call to embed with, and Gemini's
+    /// files, uploads and cached contents under its other versions.
     pub fn accepts_pi(self, path: &str) -> bool {
-        let gemini = super::gemini::model(path).is_some()
+        let gemini = super::gemini::called(path).is_some()
             || (super::gemini::accepts(path) && path != "/v1" && !path.starts_with("/v1/"));
         if gemini {
             self == Self::GeminiNative
@@ -154,6 +155,13 @@ mod tests {
             ("/v1/models", &[Responses, ChatCompletions, Messages]),
             ("/v1/models/m", &[Responses, ChatCompletions, Messages]),
             ("/v1/embeddings", &[]),
+            ("/v1beta/models/m:embedContent", &[GeminiNative]),
+            ("/v1/models/m:batchEmbedContents", &[GeminiNative]),
+            ("/v1beta/files/abc", &[GeminiNative]),
+            ("/v1beta/cachedContents", &[GeminiNative]),
+            ("/upload/v1beta/files", &[GeminiNative]),
+            // OpenAI's files are no protocol's of pi's.
+            ("/v1/files", &[]),
         ] {
             let taken: Vec<_> = [Responses, ChatCompletions, Messages, GeminiNative]
                 .into_iter()
