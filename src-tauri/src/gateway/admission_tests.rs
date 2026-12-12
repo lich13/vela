@@ -732,3 +732,56 @@ async fn a_retry_keeps_its_share_when_the_pace_changes() {
         "waited {waited:?} after {delay:?}"
     );
 }
+
+#[tokio::test]
+async fn admission_takes_only_a_provider_that_may_serve_what_the_request_needs() {
+    let off = Provider {
+        abilities: [(Ability::ToolSearch, AbilityMode::Off)].into(),
+        ..policy_provider("off", false, false)
+    };
+    let auto = policy_provider("auto", false, false);
+    let scheduler = Scheduler::new(broadcast::channel(32).0);
+    scheduler.configure(&[off.clone(), auto.clone()], true);
+    let routes = [route(off.clone()), route(auto.clone())];
+    let searching = || {
+        let mut budget = Budget::new(30);
+        budget.set_needs(Needs::of(&[Ability::ToolSearch]));
+        budget
+    };
+    let admitted = |needs: Budget| {
+        let scheduler = scheduler.clone();
+        let routes = routes.clone();
+        async move {
+            let mut budget = needs;
+            scheduler
+                .acquire(&routes, false, 64, &mut budget)
+                .await
+                .map(|admission| admission.route.provider.id.clone())
+        }
+    };
+    // A request that needs nothing goes to the head of the queue, as ever.
+    assert_eq!(admitted(Budget::new(30)).await.as_deref(), Ok("off"));
+    assert_eq!(admitted(searching()).await.as_deref(), Ok("auto"));
+    // Seen not to serve it, the other is none either.
+    let now = std::time::SystemTime::now();
+    scheduler
+        .learned()
+        .learn_unsupported(&auto, Ability::ToolSearch, now);
+    assert_eq!(admitted(searching()).await, Err(Rejected::Unavailable));
+    // The modes are read as they are now set, whatever the request took
+    // its routes with; an edit of them forgets what was learned.
+    let on = Provider {
+        abilities: [(Ability::ToolSearch, AbilityMode::On)].into(),
+        ..off.clone()
+    };
+    let edited = Provider {
+        abilities: [(Ability::ToolFetch, AbilityMode::Off)].into(),
+        ..auto.clone()
+    };
+    scheduler.configure(&[on, edited.clone()], true);
+    assert_eq!(admitted(searching()).await.as_deref(), Ok("off"));
+    assert_eq!(
+        scheduler.learned().until(&edited, Ability::ToolSearch, now),
+        None
+    );
+}

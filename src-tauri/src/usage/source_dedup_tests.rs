@@ -722,7 +722,7 @@ fn receipts_and_cursors_of_version_13_are_taken_over_and_still_match() {
         .connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 16);
+    assert_eq!(version, 17);
     // Version 13 goes all the way: its records and receipts have the column
     // for a key too.
     assert_eq!(entry_columns(&store.connection), 2);
@@ -1131,7 +1131,7 @@ fn v2_migration_and_codex_rebuild_preserve_gateway_price_snapshots() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 16);
+    assert_eq!(version, 17);
     assert_eq!(
         migrated.detail(&gateway.id).unwrap().attempts[0]
             .price
@@ -2085,7 +2085,7 @@ fn a_copy_written_before_keys_opens_with_its_records_under_the_own_key(dir: &Pat
     let store =
         Store::open(copy.path()).unwrap_or_else(|_| panic!("the copy could not be taken over"));
     assert!(
-        state(&store.connection) == (16, 2, records, rollups),
+        state(&store.connection) == (17, 2, records, rollups),
         "taking the copy over changed more than the version and the two columns"
     );
     let overview = store
@@ -2170,7 +2170,7 @@ fn a_database_written_before_keys_gains_the_column_and_keeps_its_records_under_t
     let mut store = Store::open(dir.path()).unwrap();
     assert_eq!(
         (version(&store.connection), entry_columns(&store.connection)),
-        (16, 2)
+        (17, 2)
     );
     // What it held reads as it did, all of it under the client's own key.
     assert_eq!(

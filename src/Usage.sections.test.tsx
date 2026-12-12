@@ -393,7 +393,19 @@ describe("usage overview", () => {
       within(operation)
         .getAllByRole("option")
         .map((option) => option.textContent),
-    ).toEqual(["全部类型", "生成", "压缩", "搜索", "抓取"]);
+    ).toEqual([
+      "全部类型",
+      "生成",
+      "压缩",
+      "搜索",
+      "抓取",
+      "图片",
+      "嵌入",
+      "识别",
+      "转写",
+      "合成",
+      "解析",
+    ]);
     expect(within(bodyRows()[0]).getByText("流式")).toBeInTheDocument();
     expect(within(bodyRows()[0]).getByText("压缩")).toBeInTheDocument();
     expect(within(bodyRows()[1]).getByText("搜索")).toBeInTheDocument();

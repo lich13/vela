@@ -18,6 +18,9 @@ pub struct Observation {
     pub response_id: Option<String>,
     pub model: Option<String>,
     pub incomplete: bool,
+    /// The projection dropped something it would have kept for want of
+    /// room: what is counted from it may fall short.
+    pub truncated: bool,
     pub terminal: Option<Terminal>,
     pub terminal_event: Option<String>,
     pub terminal_status: Option<String>,
@@ -508,7 +511,9 @@ impl Sink {
             self.observation.done();
         } else {
             let mut from_raw = false;
-            let projected = self.json.take_value().or_else(|| {
+            let projected = self.json.take_value();
+            self.observation.truncated |= self.json.truncated();
+            let projected = projected.or_else(|| {
                 let text = self.sse_data_snippet(64 * 1024)?;
                 let event_name = self.event.as_str();
                 (matches!(event_name, "error" | "response.failed")
@@ -600,6 +605,7 @@ impl Sink {
         } else {
             self.event_count = self.event_count.saturating_add(1);
             let projected = self.json.take_value();
+            self.observation.truncated |= self.json.truncated();
             let http_err = self.observation.http_status.is_some_and(|s| s >= 400);
             let value = if http_err {
                 self.raw
@@ -1597,6 +1603,7 @@ impl Protocol {
         meter.ended_early = self.ended_early
             || self.transport_failure
             || self.terminal() == Some(Terminal::Cancelled);
+        meter.tools.partial |= self.observation.truncated;
         meter.first_token_ms = self.first_usage_ms;
         if self.tool && self.finished && self.succeeded() {
             // A tool is charged only for a response that holds what was asked

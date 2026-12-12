@@ -1860,6 +1860,7 @@ fn import_selection(
                     token,
                     name: Some(view.name),
                     protocol: Protocol::ChatCompletions,
+                    abilities: None,
                 },
                 false,
             )?;
@@ -2145,6 +2146,7 @@ mod tests {
                             token: format!("fixture-{}", api(protocol)),
                             name: None,
                             protocol,
+                            abilities: None,
                         },
                         false,
                     )

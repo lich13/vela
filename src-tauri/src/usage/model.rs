@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::str::FromStr;
 
+use super::tool_use::ToolTally;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use super::tool_use::{Evidence, ToolUse};
+
 fn one() -> String {
     "1".into()
 }
@@ -387,6 +391,9 @@ pub struct Meter {
     /// for, where the gateway looked: `None` where it did not.
     #[serde(skip)]
     pub(crate) billable: Option<bool>,
+    /// What the response counts of the tools its provider ran itself.
+    #[serde(skip)]
+    pub(crate) tools: ToolTally,
 }
 
 pub(crate) fn has_thinking_block(v: &Value) -> bool {
@@ -642,6 +649,7 @@ impl Meter {
             }) {
                 self.service_tier = Some(tier.into());
             }
+            self.tools.observe(v, cursor == 1);
             if v.get("output")
                 .and_then(Value::as_array)
                 .is_some_and(|items| {
@@ -751,6 +759,13 @@ impl Meter {
             self.first_token_ms = Some(elapsed);
         }
     }
+    /// What the response counted of the tools its provider ran itself, read
+    /// as far as it was: partial when it ended early or could not be read
+    /// whole.
+    pub fn tool_use(&self) -> ToolUse {
+        self.tools
+            .tool_use(self.parse_incomplete || self.ended_early)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -774,20 +789,115 @@ pub enum Operation {
     Compaction,
     /// A page a provider reads for the client through an endpoint of its own.
     WebFetch,
+    /// Images a provider's image model makes or edits through an endpoint
+    /// of its own, priced by that model's tokens.
+    ImageGeneration,
+    /// Text a provider's embedding model turns into vectors, priced by
+    /// that model's tokens.
+    Embedding,
+    /// Text a provider reads out of a document or image, charged by the page.
+    Ocr,
+    /// Speech a provider writes down, charged by the length of the audio.
+    Asr,
+    /// Text a provider speaks, charged by the characters spoken.
+    Tts,
+    /// A document a provider parses into text, charged by the page.
+    DocumentParse,
 }
 impl Operation {
+    /// Every operation, in the order of the codes the usage database keeps
+    /// them as.
+    pub const ALL: [Self; 10] = [
+        Self::Model,
+        Self::Compaction,
+        Self::WebSearch,
+        Self::WebFetch,
+        Self::ImageGeneration,
+        Self::Embedding,
+        Self::Ocr,
+        Self::Asr,
+        Self::Tts,
+        Self::DocumentParse,
+    ];
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Model => "model",
             Self::WebSearch => "web_search",
             Self::Compaction => "compaction",
             Self::WebFetch => "web_fetch",
+            Self::ImageGeneration => "image_generation",
+            Self::Embedding => "embedding",
+            Self::Ocr => "ocr",
+            Self::Asr => "asr",
+            Self::Tts => "tts",
+            Self::DocumentParse => "document_parse",
         }
     }
+    /// The code the usage database keeps the operation as. A code, once
+    /// given, is never given to another operation.
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Model => 0,
+            Self::Compaction => 1,
+            Self::WebSearch => 2,
+            Self::WebFetch => 3,
+            Self::ImageGeneration => 4,
+            Self::Embedding => 5,
+            Self::Ocr => 6,
+            Self::Asr => 7,
+            Self::Tts => 8,
+            Self::DocumentParse => 9,
+        }
+    }
+    pub fn from_code(code: i64) -> Option<Self> {
+        Self::ALL.into_iter().find(|op| op.code() == code)
+    }
     /// A request of a tool a provider runs beside its models: it names no
-    /// model, uses no tokens and is charged by the request.
+    /// model, uses no tokens and is charged by what it serves (a request, a
+    /// page, a length of audio), not by a model's prices.
     pub fn tool(self) -> bool {
-        matches!(self, Self::WebSearch | Self::WebFetch)
+        matches!(
+            self,
+            Self::WebSearch
+                | Self::WebFetch
+                | Self::Ocr
+                | Self::Asr
+                | Self::Tts
+                | Self::DocumentParse
+        )
+    }
+    /// An SQL expression that names the operation of the code `code` holds,
+    /// as `as_str` does. Where `compaction` is given, a request it flags is
+    /// one of compaction unless its code names an operation of its own.
+    pub(crate) fn sql_name(code: &str, compaction: Option<&str>) -> String {
+        match compaction {
+            None => {
+                let arms: String = Self::ALL[1..]
+                    .iter()
+                    .map(|op| format!(" WHEN {} THEN '{}'", op.code(), op.as_str()))
+                    .collect();
+                format!("CASE {code}{arms} ELSE 'model' END")
+            }
+            Some(flag) => {
+                let arms: String = Self::ALL[2..]
+                    .iter()
+                    .map(|op| format!(" WHEN {code}={} THEN '{}'", op.code(), op.as_str()))
+                    .collect();
+                format!(
+                    "CASE{arms} WHEN {code}={} OR {flag}<>0 THEN 'compaction' ELSE 'model' END",
+                    Self::Compaction.code()
+                )
+            }
+        }
+    }
+    /// The names of the operations of tools, as an SQL list.
+    pub(crate) fn sql_tools() -> String {
+        Self::ALL
+            .iter()
+            .filter(|op| op.tool())
+            .map(|op| format!("'{}'", op.as_str()))
+            .collect::<Vec<_>>()
+            .join(",")
     }
     /// What one request of this operation costs in US dollars where `client`'s
     /// providers charge by the request: DeepSeek lists its search and its
@@ -1019,6 +1129,14 @@ pub struct Attempt {
     /// the request is charged whatever it holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billable: Option<bool>,
+    /// What the response counted of the tools its provider ran itself, and
+    /// what the provider says it cost, where it counted anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use: Option<ToolUse>,
+    /// The attempt went to an account of a subscription, which charges by
+    /// the period and not the request: its cost is kept at nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subscription: bool,
     #[serde(default)]
     pub compaction_kind: Option<String>,
     #[serde(default)]
@@ -1158,6 +1276,7 @@ impl Attempt {
             && self.service_tier == other.service_tier
             && self.requested_speed == other.requested_speed
             && self.response_speed == other.response_speed
+            && self.subscription == other.subscription
             && match (&self.price, &other.price) {
                 (None, None) => true,
                 (Some(a), Some(b)) => {
@@ -1187,6 +1306,12 @@ impl Attempt {
                 .and_then(|p| decimal(&p.cost))
                 .unwrap_or_default();
         self.tokens.add(&next.tokens);
+        match (&mut self.tool_use, &next.tool_use) {
+            (Some(tool_use), Some(more)) => tool_use.add(more),
+            (tool_use @ None, more) => tool_use.clone_from(more),
+            _ => {}
+        }
+        self.subscription &= next.subscription;
         self.repeat_count = self.repeat_count.saturating_add(next.repeat_count);
         self.compacted_unpriced = Some(unpriced);
         self.duration_ms = self.duration_ms.saturating_add(next.duration_ms);
@@ -1253,6 +1378,8 @@ impl Default for Attempt {
             usage_sources: Default::default(),
             inclusive_input_tokens: None,
             billable: None,
+            tool_use: None,
+            subscription: false,
             pricing_basis: None,
             mapping_revision: None,
             repeat_count: 1,

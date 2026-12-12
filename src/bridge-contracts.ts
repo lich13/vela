@@ -8,6 +8,7 @@ import type {
 // IPC contracts mirror the registered Rust commands. Credentials only cross
 // the explicit reveal/login commands and are never added to shared state.
 import type {
+  AbilityMode,
   AppError,
   ClientId,
   ConfigClientId,
@@ -24,6 +25,7 @@ import type {
   ModelMetadata,
   PiWebProvider,
   Preferences,
+  ProviderAbility,
   ProviderQuota,
   StartupState,
   UpdateInfo,
@@ -573,6 +575,8 @@ export type GatewayEdit =
       normalRetrySeconds?: number;
       riskCodes?: number[];
       retryIntensity?: number;
+      /** Every ability's mode; one left out is "auto". Absent keeps them. */
+      abilities?: Partial<Record<ProviderAbility, AbilityMode>>;
       id?: string | null;
       baseUrl: string;
       token: string;
@@ -587,6 +591,8 @@ export type GatewayEdit =
       webSearchModel?: string;
       /** "" clears the effort. */
       webSearchEffort?: string;
+      /** Every ability's mode; one left out is "auto". Absent keeps them. */
+      abilities?: Partial<Record<ProviderAbility, AbilityMode>>;
       id?: string | null;
       baseUrl: string;
       token: string;
@@ -607,6 +613,8 @@ export type GatewayEdit =
       normalRetrySeconds?: number;
       riskCodes?: number[];
       retryIntensity?: number;
+      /** Every ability's mode; one left out is "auto". Absent keeps them. */
+      abilities?: Partial<Record<ProviderAbility, AbilityMode>>;
       id?: string | null;
       baseUrl: string;
       token: string;
@@ -625,6 +633,8 @@ export type GatewayEdit =
       normalRetrySeconds?: number;
       riskCodes?: number[];
       retryIntensity?: number;
+      /** Every ability's mode; one left out is "auto". Absent keeps them. */
+      abilities?: Partial<Record<ProviderAbility, AbilityMode>>;
       id?: string | null;
       baseUrl: string;
       token: string;

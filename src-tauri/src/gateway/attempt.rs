@@ -114,6 +114,7 @@ pub(super) fn fallback_action(
     current: &str,
     candidates: Vec<super::Route>,
     requirement: &super::routing::Requirement,
+    needs: super::ability::Needs,
     path: &str,
     lease: Option<&super::compaction::Lease>,
     unidentified: bool,
@@ -140,6 +141,7 @@ pub(super) fn fallback_action(
         route.provider.id != current
             && route.accepts_protocol(path)
             && requirement.allows(route.provider.allowed_models.as_deref())
+            && gateway.admits(route, needs)
     };
     let candidates = eligible(candidates.into_iter().filter(matches_request).collect());
     let live_routes = gateway.routes_snapshot(Some(&queued));
@@ -185,6 +187,7 @@ pub(super) fn retained_fallback(
     ids: &[String],
     routes: &std::collections::HashMap<String, super::Route>,
     requirement: &super::routing::Requirement,
+    needs: super::ability::Needs,
     path: &str,
     lease: Option<&super::compaction::Lease>,
     unidentified: bool,
@@ -197,6 +200,7 @@ pub(super) fn retained_fallback(
             .filter_map(|id| routes.get(id).cloned())
             .collect(),
         requirement,
+        needs,
         path,
         lease,
         unidentified,

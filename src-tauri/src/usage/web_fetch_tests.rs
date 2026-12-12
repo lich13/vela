@@ -341,7 +341,7 @@ fn a_database_of_version_15_reads_as_it_did_and_keeps_fetches_apart() {
     // view is made anew nothing is left to do.
     for _ in 0..2 {
         let store = Store::open(dir.path()).unwrap();
-        assert_eq!(version(dir.path()), 16);
+        assert_eq!(version(dir.path()), 17);
         for (row, before) in old.iter().zip(&before) {
             assert_eq!(
                 &serde_json::to_value(store.detail(&row.id).unwrap()).unwrap(),

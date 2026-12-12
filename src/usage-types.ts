@@ -1,3 +1,23 @@
+import type { UsageOperation } from "./usage-operations";
+
+// Counts of a provider's own tools in one response (usage `toolUse`). A count
+// of zero is left out; `upstreamCostUsd` is a decimal string.
+export type ToolUse = {
+  webSearch?: number;
+  xSearch?: number;
+  xPosts?: number;
+  xUsers?: number;
+  webFetch?: number;
+  codeExecution?: number;
+  serverTools?: number;
+  groundingQueries?: number;
+  toolPromptTokens?: number;
+  upstreamCostUsd?: string;
+  pages?: number;
+  audioMs?: number;
+  evidence?: "complete" | "partial";
+};
+
 export type Tokens = {
   inclusiveInput?: number | null;
   input: number | null;
@@ -120,7 +140,12 @@ export type Attempt = {
   mappingRevision?: string | null;
   repeatCount?: number;
   compactedUnpriced?: number | null;
-  operation?: "model" | "web_search" | "web_fetch" | "compaction";
+  operation?: UsageOperation;
+  // What the response counted of the tools its provider ran itself; absent
+  // when it counted none.
+  toolUse?: ToolUse | null;
+  // Served by a subscription account, whose requests cost nothing apart.
+  subscription?: boolean;
   compactionKind?: string | null;
   usageStatus?: string;
   availability?: Record<string, string>;

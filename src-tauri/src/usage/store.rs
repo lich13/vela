@@ -349,7 +349,7 @@ impl Store {
         super::maintenance::configure(&connection)?;
         query::register(&connection)?;
         let version: i64 = db(connection.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
-        if version > 16 {
+        if version > 17 {
             return Err(failure("用量数据库来自更高版本，已保留原文件"));
         }
         if version != 0 {
@@ -375,6 +375,11 @@ impl Store {
             if version < 16 {
                 let tx = db(connection.transaction())?;
                 storage_v12::upgrade_v15(&tx)?;
+                db(tx.commit())?;
+            }
+            if version < 17 {
+                let tx = db(connection.transaction())?;
+                storage_v12::upgrade_v16(&tx)?;
                 db(tx.commit())?;
             }
             if !storage_v12::claude_timing_current(&connection)? {

@@ -1,3 +1,8 @@
+import {
+  OPERATION_LABELS,
+  operationName,
+  TOOL_OPERATIONS,
+} from "./usage-operations";
 import { currentInstance, useInstance } from "./instance";
 import Detail from "./UsageDetail";
 import Sources from "./UsageSources";
@@ -990,11 +995,9 @@ export default function Usage({
         ? name(id === "session" ? null : id)
         : activeTab === "keys"
           ? keyLabel(id)
-          : id === "web_search"
-            ? "网络搜索"
-            : id === "web_fetch"
-              ? "网页抓取"
-              : id,
+          : TOOL_OPERATIONS.has(id)
+            ? (operationName(id) ?? id)
+            : id,
     [activeTab, name, keyLabel],
   );
   const onRankingChange = useCallback(
@@ -1167,10 +1170,11 @@ export default function Usage({
           onChange={(e) => choose(setOperation, e.target.value)}
         >
           <option value="">全部类型</option>
-          <option value="model">生成</option>
-          <option value="compaction">压缩</option>
-          <option value="web_search">搜索</option>
-          <option value="web_fetch">抓取</option>
+          {Object.entries(OPERATION_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label.short}
+            </option>
+          ))}
         </select>
         {keyed && (
           <select

@@ -110,6 +110,12 @@ enum KeyRole {
     Tools,
     ModelUsage,
     ContentLike,
+    /// How a request asks for its tools to be used: kept whole, as it is small
+    /// and says nothing of the conversation.
+    Verbatim,
+    /// A Gemini tool, which a declaration names by its key rather than a
+    /// `type`: the key is kept, what it configures is not.
+    ToolKey,
 }
 
 impl KeyRole {
@@ -121,6 +127,7 @@ impl KeyRole {
             "messages" => Self::Messages,
             "tools" => Self::Tools,
             "modelUsage" => Self::ModelUsage,
+            "tool_choice" | "toolConfig" | "tool_config" => Self::Verbatim,
             "content" | "text" | "thinking" | "partial_json" | "reasoning_content"
             | "reasoning" | "arguments" | "delta" | "conversation" | "conversation_id" => {
                 Self::ContentLike
@@ -137,6 +144,53 @@ impl KeyRole {
     }
 }
 
+/// The keys a Gemini tool declaration names its tool by, in either case the
+/// API accepts.
+pub(super) fn gemini_tool(key: &str) -> bool {
+    matches!(
+        key,
+        "googleSearch"
+            | "google_search"
+            | "googleSearchRetrieval"
+            | "google_search_retrieval"
+            | "urlContext"
+            | "url_context"
+            | "codeExecution"
+            | "code_execution"
+            | "googleMaps"
+            | "google_maps"
+            | "functionDeclarations"
+            | "function_declarations"
+    )
+}
+
+/// A call of a tool its provider runs itself, among the items of a response,
+/// as what counts it: its type and ids, and the kind of action it took.
+fn server_tool_call(item: &Value) -> Option<Value> {
+    let kind = item.get("type").and_then(Value::as_str)?;
+    if !matches!(
+        kind,
+        "web_search_call"
+            | "x_search_call"
+            | "custom_tool_call"
+            | "code_interpreter_call"
+            | "image_generation_call"
+    ) {
+        return None;
+    }
+    let mut call = Map::new();
+    call.insert("type".into(), Value::String(kind.into()));
+    for key in ["id", "call_id", "status"] {
+        if let Some(value) = item.get(key).filter(|v| v.is_string()) {
+            call.insert(key.into(), value.clone());
+        }
+    }
+    if let Some(action) = item.pointer("/action/type").filter(|v| v.is_string()) {
+        call.insert("action".into(), serde_json::json!({ "type": action }));
+    }
+    Some(Value::Object(call))
+}
+
 enum Container {
     Object(Map<String, Value>),
     Array(Vec<Value>),
@@ -148,6 +202,9 @@ struct Frame {
     state: u8,
     role: KeyRole,
     keep: bool,
+    /// A list whose length is a count the gateway takes: Gemini's grounding
+    /// queries. Dropping an item of it truncates what was read.
+    counted: bool,
 }
 enum Lex {
     None,
@@ -167,6 +224,9 @@ pub struct Projector {
     root: Option<Value>,
     failed: bool,
     retained_bytes: usize,
+    /// Something kept was dropped for want of room at some point in what
+    /// this projector read: a count taken from it may fall short.
+    truncated: bool,
 }
 impl Default for Projector {
     fn default() -> Self {
@@ -178,6 +238,7 @@ impl Default for Projector {
             root: None,
             failed: false,
             retained_bytes: 0,
+            truncated: false,
         }
     }
 }
@@ -359,6 +420,31 @@ fn retained(key: &str) -> bool {
             | "diagnostics"
             | "targetId"
             | "replacement"
+            // What a response says of the tools its provider ran itself:
+            // Anthropic's server tool requests, OpenAI's tool usage and the
+            // action of each search call, xAI's server-side tool counts and
+            // cost, Gemini's grounding queries and DeepSeek's pages and audio.
+            | "server_tool_use"
+            | "web_search_requests"
+            | "web_fetch_requests"
+            | "code_execution_requests"
+            | "tool_usage"
+            | "web_search"
+            | "num_requests"
+            | "action"
+            | "call_id"
+            | "server_side_tool_usage_details"
+            | "web_search_calls"
+            | "x_search_calls"
+            | "x_posts_fetched"
+            | "x_users_fetched"
+            | "code_interpreter_calls"
+            | "num_server_side_tools_used"
+            | "cost_in_usd_ticks"
+            | "groundingMetadata"
+            | "webSearchQueries"
+            | "page_count"
+            | "duration_ms"
     )
 }
 impl Projector {
@@ -384,11 +470,26 @@ impl Projector {
                             Container::Object(map) => {
                                 map.len() < ITEMS
                                     && (role.is_retained() || f.role == KeyRole::ModelUsage)
+                                    && role != KeyRole::ToolKey
                             }
                         },
                 )
             })
             .unwrap_or_default()
+    }
+    /// The role of `key` in the object being read: what a key means can
+    /// depend on where it is.
+    fn key_role(&self, key: &str) -> KeyRole {
+        match self.stack.last().map(|f| f.role) {
+            Some(KeyRole::Verbatim) => KeyRole::Verbatim,
+            Some(KeyRole::Tools) if gemini_tool(key) => KeyRole::ToolKey,
+            _ => KeyRole::of(key),
+        }
+    }
+    /// Whether something kept was dropped for want of room in what this
+    /// projector has read so far.
+    pub fn truncated(&self) -> bool {
+        self.truncated
     }
     fn value_allowed(&self) -> bool {
         self.stack
@@ -416,10 +517,11 @@ impl Projector {
                 let key_role = frame.key_role;
                 frame.key_role = KeyRole::Other;
                 if let Some(key) = frame.key.take() {
-                    if frame.keep
-                        && (key_role.is_retained() || frame.role == KeyRole::ModelUsage)
-                        && map.len() < ITEMS
-                    {
+                    let wanted =
+                        frame.keep && (key_role.is_retained() || frame.role == KeyRole::ModelUsage);
+                    if wanted && map.len() >= ITEMS {
+                        self.truncated = true;
+                    } else if wanted {
                         if map.contains_key(&key) {
                             self.failed = true;
                             return;
@@ -500,9 +602,21 @@ impl Projector {
                     KeyRole::Input | KeyRole::Output | KeyRole::Messages
                 ) {
                     self.retained_bytes = self.retained_bytes.saturating_sub(before);
-                    if !frame.keep
-                        || (frame.role == KeyRole::Output && !compact && items.len() >= ITEMS - 1)
-                    {
+                    if !frame.keep {
+                        return;
+                    }
+                    if frame.role == KeyRole::Output && !compact && items.len() >= ITEMS - 1 {
+                        // Past the limit only the provider's own tool calls
+                        // are kept, as what counts them: a long answer must
+                        // not hide what it was charged for.
+                        if let Some(call) = server_tool_call(&value) {
+                            self.retained_bytes =
+                                self.retained_bytes.saturating_add(metadata_size(&call));
+                            items.push(call);
+                            if self.retained_bytes > METADATA_BUDGET {
+                                self.failed = true;
+                            }
+                        }
                         return;
                     }
                     if compact {
@@ -540,21 +654,39 @@ impl Projector {
                 } else if frame.role == KeyRole::Tools {
                     // What a request may call tells what it is for, however
                     // many tools it declares: a declaration is kept as its
-                    // type alone, and each type once.
+                    // type alone, and each type once. A Gemini declaration
+                    // has no type: each tool it names by its key is one.
                     if frame.keep {
                         if !value.is_string() {
                             self.retained_bytes = self.retained_bytes.saturating_sub(before);
                         }
-                        let kind = value
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        let kind = serde_json::json!({ "type": kind });
-                        if items.len() < ITEMS && !items.contains(&kind) {
-                            self.retained_bytes = self
-                                .retained_bytes
-                                .saturating_add(64 + metadata_size(&kind));
-                            items.push(kind);
+                        let kinds: Vec<&str> = match value.get("type") {
+                            Some(kind) => vec![kind.as_str().unwrap_or("unknown")],
+                            None => {
+                                let named: Vec<&str> = value
+                                    .as_object()
+                                    .map(|map| {
+                                        map.keys()
+                                            .map(String::as_str)
+                                            .filter(|key| gemini_tool(key))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if named.is_empty() {
+                                    vec!["unknown"]
+                                } else {
+                                    named
+                                }
+                            }
+                        };
+                        for kind in kinds {
+                            let kind = serde_json::json!({ "type": kind });
+                            if items.len() < ITEMS && !items.contains(&kind) {
+                                self.retained_bytes = self
+                                    .retained_bytes
+                                    .saturating_add(64 + metadata_size(&kind));
+                                items.push(kind);
+                            }
                         }
                     }
                 } else if frame.keep && items.len() < ITEMS {
@@ -562,6 +694,8 @@ impl Projector {
                         .retained_bytes
                         .saturating_add(64 + value.as_str().map_or(0, str::len));
                     items.push(value);
+                } else if frame.keep && frame.counted {
+                    self.truncated = true;
                 }
                 if self.retained_bytes > METADATA_BUDGET {
                     self.failed = true;
@@ -580,7 +714,7 @@ impl Projector {
             {
                 match std::str::from_utf8(&self.str_buf[1..self.str_buf.len() - 1]) {
                     Ok(plain) => {
-                        let role = KeyRole::of(plain);
+                        let role = self.key_role(plain);
                         let frame = self.stack.last().unwrap();
                         let keep_key =
                             frame.keep && (role.is_retained() || frame.role == KeyRole::ModelUsage);
@@ -597,7 +731,7 @@ impl Projector {
                 }
             } else {
                 let decoded = serde_json::from_slice::<String>(&self.str_buf).unwrap_or_default();
-                let role = KeyRole::of(&decoded);
+                let role = self.key_role(&decoded);
                 (decoded, role)
             };
             let frame = self.stack.last_mut().unwrap();
@@ -758,6 +892,11 @@ impl Projector {
                         return;
                     }
                     let (role, keep) = self.target();
+                    let counted = b == b'['
+                        && self
+                            .stack
+                            .last()
+                            .is_some_and(|f| f.key.as_deref() == Some("webSearchQueries"));
                     self.stack.push(Frame {
                         value: if b == b'{' {
                             Container::Object(Map::new())
@@ -769,6 +908,7 @@ impl Projector {
                         state: 0,
                         role,
                         keep: self.stack.is_empty() || keep,
+                        counted,
                     });
                 }
                 b'}' | b']' => {

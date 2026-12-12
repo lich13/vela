@@ -68,6 +68,7 @@ fn gateway(home: &Path) -> Gateway {
                 token: "fixture-provider".into(),
                 name: Some("Fixture".into()),
                 protocol: Protocol::ChatCompletions,
+                abilities: None,
             },
             false,
         )
@@ -546,6 +547,7 @@ fn official_api_key_route_is_discoverable_and_matched_as_provider() {
                 token: "sk-official-fixture".into(),
                 name: Some("DeepSeek Official".into()),
                 protocol: Protocol::ChatCompletions,
+                abilities: None,
             },
             false,
         )

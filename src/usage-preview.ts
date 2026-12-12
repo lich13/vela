@@ -1,3 +1,4 @@
+import { TOOL_OPERATIONS } from "./usage-operations";
 import type {
   AntigravityUsageStats,
   Attempt,
@@ -814,7 +815,7 @@ export function usagePreview(
       if (client && row.client !== client) continue;
       for (const a of row.attempts) {
         const m = a.responseModel ?? a.requestedModel ?? a.pricingModel;
-        if (m && !["unknown", "web_search", "web_fetch"].includes(m))
+        if (m && m !== "unknown" && !TOOL_OPERATIONS.has(m))
           seen.add(m);
       }
     }

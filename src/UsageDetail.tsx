@@ -1,4 +1,9 @@
 import {
+  OPERATION_LABELS,
+  operationName,
+  TOOL_OPERATIONS,
+} from "./usage-operations";
+import {
   routingReason,
   routingInput,
   routingRestriction,
@@ -362,14 +367,12 @@ function AttemptDetails({
   const elapsed = timing.duration;
   const generatedSpeed = generationSpeed(a);
   const relation = modelRelation(a);
-  // A search or a fetch is charged by the request, at what its price
-  // snapshot holds for one.
+  // A tool's request (a search, a fetch, ...) is charged by the request, at
+  // what its price snapshot holds for one.
   const tool =
-    a.operation === "web_search"
-      ? "搜索"
-      : a.operation === "web_fetch"
-        ? "抓取"
-        : null;
+    a.operation && TOOL_OPERATIONS.has(a.operation)
+      ? OPERATION_LABELS[a.operation].short
+      : null;
   const perRequest = tool ? a.price?.rates.cost_per_request : undefined;
   const dollars = (value: string, scale = 1) =>
     `$${(Number(value) * scale).toLocaleString("zh-CN", { maximumFractionDigits: 8 })}`;
@@ -403,13 +406,10 @@ function AttemptDetails({
           ],
           [
             "请求类型",
-            a.operation === "web_search"
-              ? "网络搜索"
-              : a.operation === "web_fetch"
-                ? "网页抓取"
-                : a.operation === "compaction" || a.compactionKind
-                  ? "压缩"
-                  : "生成",
+            operationName(a.operation) ??
+              (a.operation === "compaction" || a.compactionKind
+                ? "压缩"
+                : "生成"),
           ],
           [
             "用量采集",
