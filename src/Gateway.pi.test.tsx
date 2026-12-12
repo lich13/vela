@@ -249,3 +249,30 @@ it("sets pi's default model from the node's models and takes it back", async () 
   await waitFor(() => expect(notify).toHaveBeenLastCalledWith("已停用"));
   expect(screen.queryByRole("checkbox", { name: "设为 pi 默认模型" })).toBeNull();
 });
+
+it("reads pi's node again when pi's own files change, and not for another client's", async () => {
+  render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
+  await screen.findByRole("button", { name: "添加" });
+  const reads = () =>
+    mock.command.mock.calls.filter(([name]) => name === "get_gateway").length;
+  const before = reads();
+  // A `vela` login appeared in auth.json; nothing changed in the gateway.
+  pi = { ...pi, pi: info({ authConflict: true }) };
+  act(() =>
+    mock.listeners.get("config-state")?.({
+      clientId: "claude",
+      revision: "fixture-claude",
+      guarded: false,
+    }),
+  );
+  expect(reads()).toBe(before);
+  act(() =>
+    mock.listeners.get("config-state")?.({
+      clientId: "pi",
+      revision: "fixture-pi",
+      guarded: false,
+    }),
+  );
+  expect(await screen.findByText("auth.json 有同名 vela 登录")).toBeInTheDocument();
+  expect(reads()).toBe(before + 1);
+});

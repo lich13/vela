@@ -242,6 +242,12 @@ function GatewayContent({
         setState(s);
       }
     });
+    // What stands of pi's node comes from pi's own files, which change
+    // without the gateway: a `vela` login in auth.json, the node edited.
+    if (clientId === "pi")
+      events.watch("config-state", (c) => {
+        if (c.clientId === "pi") void refresh();
+      });
     return () => {
       disposed = true;
       events.dispose();
