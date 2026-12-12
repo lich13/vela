@@ -5,6 +5,7 @@ import type {
   PiImportPreview,
   PiImportResult,
 } from "./bridge-contracts";
+import { piSyntax } from "./pi-config";
 import { run } from "./preview";
 import type { GatewayState } from "./types";
 import type { PiUsageQuota, PiUsageStats, UsagePage } from "./usage-types";
@@ -80,9 +81,11 @@ it("reads pi's three files by pi's own command, and refuses pi the other clients
   for (const key of ["settings", "models", "auth"] as const) {
     const file = (await run("read_pi_file", { key })) as PiFileView;
     expect(file.key).toBe(key);
-    expect(() => JSON.parse(file.text)).not.toThrow();
+    // models.json comes with its comments; the other two are plain JSON.
+    expect(piSyntax(file.text, key)).toBeNull();
     expect(file.readOnly).toBe(key === "auth");
     expect(file.managedNode).toBe(key === "models");
+    expect(file.warning).toBeNull();
   }
   await expect(run("read_config", { clientId: "pi" })).rejects.toMatchObject({
     code: "UNSUPPORTED",
@@ -107,6 +110,16 @@ it("reads pi's three files by pi's own command, and refuses pi the other clients
   await expect(
     run("save_pi_file", { key: "auth", text: "{}", expectedRevision: "" }),
   ).rejects.toThrow();
+
+  // The gateway's node is left to the gateway.
+  const models = (await run("read_pi_file", { key: "models" })) as PiFileView;
+  await expect(
+    run("save_pi_file", {
+      key: "models",
+      text: models.text.replace("fixture-local-token", "fixture-other-token"),
+      expectedRevision: models.revision,
+    }),
+  ).rejects.toMatchObject({ code: "MANAGED" });
 });
 
 it("answers for pi's logins, its usage and what can be imported", async () => {

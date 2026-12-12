@@ -3,7 +3,8 @@ import { EditorView } from "@codemirror/view";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { beforeAll, expect, it, vi } from "vitest";
-import CodeMirrorSurface, { maskedJson } from "./CodeMirrorSurface";
+import CodeMirrorSurface, { maskedJson, maskedJsonBy } from "./CodeMirrorSurface";
+import { piSecretKey } from "./pi-config";
 
 beforeAll(() => {
   if (typeof Range !== "undefined") {
@@ -564,4 +565,38 @@ it("handles empty-selection copy/cut across multi-line secret containers, multi-
   expect(remaskedCopy.prevented).toBe(true);
   expect(remaskedCopy.text).toContain('"••••••••"');
   expect(remaskedCopy.text).not.toContain("toggle-secret-token");
+});
+
+it("masks what a rule of the editor's own names, comments and all, and nothing more", () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const doc = [
+    "{",
+    "  // the relay",
+    '  "providers": { "relay": {',
+    '    "apiKey": "fixture-relay-key", // the key',
+    '    "headers": { "X-Fixture": "fixture-header-value", },',
+    '    "models": [{ "id": "fixture-model", "maxTokens": 8192 }],',
+    "  } }",
+    "}",
+  ].join("\n");
+  const view = new EditorView({
+    state: EditorState.create({ doc, extensions: [maskedJsonBy(piSecretKey)] }),
+    parent: host,
+  });
+  try {
+    expect(maskedJsonBy(piSecretKey)).toBe(maskedJsonBy(piSecretKey));
+    view.dispatch({ selection: EditorSelection.single(0, doc.length) });
+    const copied = fireClipboard(view, "copy");
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).not.toContain("fixture-relay-key");
+    expect(copied.text).not.toContain("fixture-header-value");
+    expect(copied.text).not.toContain("X-Fixture");
+    expect(copied.text).toContain("// the relay");
+    expect(copied.text).toContain('"fixture-model"');
+    expect(copied.text).toContain("8192");
+  } finally {
+    view.destroy();
+    host.remove();
+  }
 });

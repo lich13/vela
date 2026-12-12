@@ -770,7 +770,8 @@ export function SubTabs({
     </nav>
   );
 }
-function JsonNode({
+/** One value of a JSON document and everything under it, as a tree of rows. */
+export function JsonNode({
   path,
   value,
   editing,

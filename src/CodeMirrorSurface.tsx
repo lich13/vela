@@ -191,7 +191,10 @@ function scanJsonTokens(text: string): JsonToken[] {
  * JSON) so every sensitive property value is masked without stopping at the
  * first root value.
  */
-function scanSecretRanges(text: string): SecretRange[] {
+function scanSecretRanges(
+  text: string,
+  secretKey: (key: string) => boolean,
+): SecretRange[] {
   const tokens = scanJsonTokens(text);
   const ranges: SecretRange[] = [];
   let i = 0;
@@ -209,7 +212,7 @@ function scanSecretRanges(text: string): SecretRange[] {
           : tok.value;
       i += 2;
       while (tokens[i]?.kind === SyntaxKind.ColonToken) i++;
-      if (!sensitive([keyName])) continue;
+      if (!secretKey(keyName)) continue;
       const val = tokens[i];
       if (
         !val ||
@@ -325,8 +328,11 @@ function scanSecretRanges(text: string): SecretRange[] {
   return ranges;
 }
 
-function buildMaskedState(state: EditorState): MaskedState {
-  const ranges = scanSecretRanges(state.doc.toString());
+function buildMaskedState(
+  state: EditorState,
+  secretKey: (key: string) => boolean,
+): MaskedState {
+  const ranges = scanSecretRanges(state.doc.toString(), secretKey);
   const decorations = Decoration.set(
     ranges.map(({ from, to }) =>
       Decoration.replace({ widget: new Secret() }).range(from, to),
@@ -437,17 +443,14 @@ function maskedClipboardPayload(
   return { text: content.join(state.lineBreak), ranges };
 }
 
-const maskedJsonField = StateField.define<MaskedState>({
-  create: buildMaskedState,
-  update: (value, tr) => (tr.docChanged ? buildMaskedState(tr.state) : value),
-  provide: (field) => [
-    EditorView.decorations.from(field, (s) => s.decorations),
-    EditorView.atomicRanges.of((view) => view.state.field(field).decorations),
-  ],
-});
+type MaskedField = StateField<MaskedState>;
 
-function handleMaskedClipboard(event: ClipboardEvent, view: EditorView): boolean {
-  const state = view.state.field(maskedJsonField, false);
+function handleMaskedClipboard(
+  field: MaskedField,
+  event: ClipboardEvent,
+  view: EditorView,
+): boolean {
+  const state = view.state.field(field, false);
   if (!state || !state.ranges.length) return false;
   const payload = maskedClipboardPayload(view.state, state.ranges);
   if (!payload) return false;
@@ -469,8 +472,12 @@ function handleMaskedClipboard(event: ClipboardEvent, view: EditorView): boolean
   return true;
 }
 
-function handleMaskedDragStart(event: DragEvent, view: EditorView): boolean {
-  const state = view.state.field(maskedJsonField, false);
+function handleMaskedDragStart(
+  field: MaskedField,
+  event: DragEvent,
+  view: EditorView,
+): boolean {
+  const state = view.state.field(field, false);
   if (!state || !state.ranges.length) return false;
   const target = event.target;
   if (target instanceof Element && target.closest(".masked-secret")) {
@@ -483,14 +490,40 @@ function handleMaskedDragStart(event: DragEvent, view: EditorView): boolean {
   );
 }
 
-export const maskedJson: Extension = [
-  maskedJsonField,
-  EditorView.domEventHandlers({
-    copy: handleMaskedClipboard,
-    cut: handleMaskedClipboard,
-    dragstart: handleMaskedDragStart,
-  }),
-];
+const maskings = new Map<(key: string) => boolean, Extension>();
+/**
+ * Masks the value of every key `secretKey` names, in view and in what is
+ * copied, cut or dragged out. One extension per rule, so a rule handed in
+ * again leaves the editor as it is.
+ */
+export function maskedJsonBy(secretKey: (key: string) => boolean): Extension {
+  let extension = maskings.get(secretKey);
+  if (!extension) {
+    const field: MaskedField = StateField.define<MaskedState>({
+      create: (state) => buildMaskedState(state, secretKey),
+      update: (value, tr) =>
+        tr.docChanged ? buildMaskedState(tr.state, secretKey) : value,
+      provide: (field) => [
+        EditorView.decorations.from(field, (s) => s.decorations),
+        EditorView.atomicRanges.of(
+          (view) => view.state.field(field).decorations,
+        ),
+      ],
+    });
+    extension = [
+      field,
+      EditorView.domEventHandlers({
+        copy: (event, view) => handleMaskedClipboard(field, event, view),
+        cut: (event, view) => handleMaskedClipboard(field, event, view),
+        dragstart: (event, view) => handleMaskedDragStart(field, event, view),
+      }),
+    ];
+    maskings.set(secretKey, extension);
+  }
+  return extension;
+}
+const sensitiveKey = (key: string) => sensitive([key]);
+export const maskedJson: Extension = maskedJsonBy(sensitiveKey);
 
 async function loadLanguageExtension(
   mode: "json" | "toml" | "yaml",
@@ -569,6 +602,8 @@ export type CodeMirrorSurfaceProps =
       /** False shows the text without taking edits; editable where it is not said. */
       editable?: boolean;
       maskSecrets: boolean;
+      /** Which keys' values are masked; keys `sensitive` names where not said. */
+      secretKey?: (key: string) => boolean;
       onSave: () => void;
       validateText: (text: string) => Promise<void>;
       onChange: (value: string) => void;
@@ -594,6 +629,8 @@ export default function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
 
   const editable = props.editable ?? true;
   const maskSecrets = props.mode !== "yaml" && props.maskSecrets;
+  const secretKey =
+    (props.mode !== "yaml" && props.secretKey) || sensitiveKey;
 
   useEffect(() => {
     const parent = hostRef.current;
@@ -675,7 +712,7 @@ export default function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       compartments.theme.of(buildTheme(props.theme, props.mode)),
       compartments.editable.of(EditorView.editable.of(editable)),
       compartments.mask.of(
-        props.mode === "json" && maskSecrets ? maskedJson : [],
+        props.mode === "json" && maskSecrets ? maskedJsonBy(secretKey) : [],
       ),
       compartments.aria.of(
         EditorView.contentAttributes.of({ "aria-label": props.ariaLabel }),
@@ -736,14 +773,21 @@ export default function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
         compartments.theme.reconfigure(buildTheme(props.theme, props.mode)),
         compartments.editable.reconfigure(EditorView.editable.of(editable)),
         compartments.mask.reconfigure(
-          props.mode === "json" && maskSecrets ? maskedJson : [],
+          props.mode === "json" && maskSecrets ? maskedJsonBy(secretKey) : [],
         ),
         compartments.aria.reconfigure(
           EditorView.contentAttributes.of({ "aria-label": props.ariaLabel }),
         ),
       ],
     });
-  }, [props.theme, props.mode, editable, maskSecrets, props.ariaLabel]);
+  }, [
+    props.theme,
+    props.mode,
+    editable,
+    maskSecrets,
+    secretKey,
+    props.ariaLabel,
+  ]);
 
   useEffect(() => {
     const view = viewRef.current;

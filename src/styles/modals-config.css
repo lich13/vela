@@ -501,6 +501,61 @@
     );
 }
 
+/* pi's models: one row a model, scrolled sideways inside its group. */
+.pi-model-table {
+  overflow-x: auto;
+  margin-bottom: 8px;
+}
+
+.pi-model-table table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.pi-model-table th {
+  padding: 4px 6px;
+  font-weight: 600;
+  color: var(--muted);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.pi-model-table td {
+  padding: 3px 4px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-content .pi-model-table input:not([type="checkbox"]),
+.settings-content .pi-model-table select {
+  width: 9em;
+  height: 30px;
+  padding: 4px 8px;
+}
+
+.settings-content .pi-model-table input[type="number"] {
+  width: 7em;
+}
+
+.pi-override-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(80px, 0.6fr) minmax(80px, 0.6fr) 32px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.pi-override-row > code,
+.pi-managed-models code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.pi-managed-models {
+  flex-wrap: wrap;
+}
+
 .dsh-file-selectors label {
   display: flex;
   align-items: center;

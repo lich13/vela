@@ -157,13 +157,18 @@ export type PiAuthState = {
 export type PiFileKey = "settings" | "models" | "auth";
 export type PiFileView = {
   key: PiFileKey;
-  /** Masked where the file holds secrets; `auth` is a masked summary, never the file. */
+  /**
+   * `settings` and `models` as they are on disk, masked by the page as
+   * Claude's settings are; `auth` a masked summary, never the file.
+   */
   text: string;
   revision: string;
   readOnly: boolean;
   canRestore: boolean;
   /** `models` only: the gateway's `vela` node is in the file and belongs to it. */
   managedNode: boolean;
+  /** `models` only: a block comment pi may not read. */
+  warning: string | null;
 };
 export type PiImportSource = "codex" | "claude" | "agy" | "grok" | "dsh" | "pi";
 export type PiImportItem = {
