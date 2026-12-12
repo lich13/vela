@@ -19,7 +19,7 @@
 
 **Vela** 是一款面向 **macOS**、**Windows** 与 **Linux 服务器** 的本地 AI 客户端管理工具与高可用 API 网关（基于 **Tauri 2 + Rust + React 19** 构建）。
 
-针对日常同时使用 **Codex**、**Claude Code**、**Grok Build**、**DSH** 及 **Antigravity**（App 与 `agy` CLI）的开发者，Vela 提供了一套统一的本地解决方案：集中管理多平台账号与 API 密钥、按客户端独立调度网关流量与故障转移、安全编辑本地配置文件，并提供实时的配额监控与精细化用量账单核算。
+针对日常同时使用 **Codex**、**Claude Code**、**Grok Build**、**DSH**、**Antigravity**（App 与 `agy` CLI）及 **pi**（`pi-coding-agent`）的开发者，Vela 提供了一套统一的本地解决方案：集中管理多平台账号与 API 密钥、按客户端独立调度网关流量与故障转移、安全编辑本地配置文件，并提供实时的配额监控与精细化用量账单核算。
 
 > **隐私与安全承诺**：所有账号凭据、API 密钥与配置文件均严格保存在本机当前系统账户的私有目录下（`~/.vela`，权限 `0700`/`0600`）。**零遥测、零云端同步，不向任何第三方或项目服务器上传数据**。Codex 官方直连与第三方 API 的配置隔离仅作用于本机文件层面，不承诺规避上游平台风控。
 
@@ -27,28 +27,30 @@
 
 ## 核心特性
 
-### 1. 实时配额监控与缓存节省核算（Claude Code & Antigravity）
-- **直观的剩余配额展示**：实时呈现 **Claude Code**（`5h`、`7d`、`Sonnet`、`Opus`）与 **Antigravity**（`Gemini`、`Claude / GPT` 双轨 `5h` / `7d`）各周期的剩余配额百分比，并通过状态色与顶部环形指示器突出提示最紧缺的配额周期。
+### 1. 实时配额监控与缓存节省核算（Claude Code、Antigravity & pi）
+- **直观的剩余配额展示**：实时呈现 **Claude Code**（`5h`、`7d`、`Sonnet`、`Opus`）、**Antigravity**（`Gemini`、`Claude / GPT` 双轨 `5h` / `7d`）与 **pi** 中 Anthropic（Claude Pro/Max）、ChatGPT Plus/Pro（Codex）订阅登录的各周期剩余配额百分比，并通过状态色与顶部环形指示器突出提示最紧缺的配额周期；在 claude.ai 或桌面版用掉一次 limit reset 等提前重置会被识别，周期内用量从重置时刻起算。
 - **Token 构成分析与缓存收益计算**：自动拆解新输入、缓存读取、缓存写入、常规输出与思考（Reasoning）Token 的构成比例，直观展示**缓存命中率**与**思考 Token 占比**，并基于请求当时的历史价格快照，精确核算**由缓存机制节省的估算金额（USD）**。
-- **双向增量去重与账单导出**：将网关实时采集的流式指标（首字延迟 TTFT、生成速度 TPS、缓存 TTL 明细、推理 Token、联网搜索计费）与本机各端会话文件增量游标自动关联去重。支持导出精确到秒的 **Claude Code** 与 **Antigravity** 核对账单，并支持按截止时间安全清理已结清历史记录。
+- **双向增量去重与账单导出**：将网关实时采集的流式指标（首字延迟 TTFT、生成速度 TPS、缓存 TTL 明细、推理 Token、联网搜索计费）与本机各端会话文件增量游标自动关联去重。支持导出精确到秒的 **Claude Code**、**Antigravity** 与 **pi** 核对账单，并支持按截止时间安全清理已结清历史记录。
 
 ### 2. 托盘快捷面板与全局休眠控制
-- **轻量级托盘快捷操作**：点击系统菜单栏或托盘图标即可呼出独立拆包的快捷面板，支持在 **`Codex` · `Claude` · `agy` · `Grok` · `DSH`** 之间快速切换（可在设置中按实例勾选启用的平台，主窗口的客户端切换同步生效），面板状态与主窗口独立记忆、实时同步。
+- **轻量级托盘快捷操作**：点击系统菜单栏或托盘图标即可呼出独立拆包的快捷面板，支持在 **`Codex` · `Claude` · `agy` · `Grok` · `DSH` · `pi`** 之间快速切换（可在设置中按实例勾选启用的平台，主窗口的客户端切换同步生效），面板状态与主窗口独立记忆、实时同步。
 - **就地队列调度与限流管理**：无需打开主窗口，即可在快捷面板中拖拽调整供应商优先级、查看账户余额、就地修改并发上限与 RPM 限流、一键重置熔断状态、逐条重发超过 60 秒的长等待请求，或按平台安全退出后台 CLI 进程。
-- **平台冻结与定时恢复**：网关下方的**「冻结」**面板支持五平台独立管理与定时恢复；**「全局冻结」**继续覆盖全部网关转发。已发送请求先收尾，新请求暂存且暂停网关等待预算；解冻后仍有效的请求继续发送。macOS 防合盖休眠助手仅在全局冻结且全部收尾完成后自动关闭，详情见[面板与系统控制](docs/controls.md)。
+- **平台冻结与定时恢复**：网关下方的**「冻结」**面板支持六个平台独立管理与定时恢复；**「全局冻结」**继续覆盖全部网关转发。已发送请求先收尾，新请求暂存且暂停网关等待预算；解冻后仍有效的请求继续发送。macOS 防合盖休眠助手仅在全局冻结且全部收尾完成后自动关闭，详情见[面板与系统控制](docs/controls.md)。
 
 ### 3. 单端口多客户端网关与无感故障转移
 - **单端口令牌分流**：默认监听本地 `127.0.0.1:43721`，通过各客户端独立的本地访问令牌在根路径 `/` 或 `/v1` 精确完成鉴权与路由分流；HTTP、SSE 与原生 WebSocket 全程保持原协议无损透传。
 - **Codex 线程亲和与压缩交接**：精准识别 Codex 的真实对话 `thread-id`（自动排除缓存亲和 `session-id` 与空预热请求），支持按供应商独立开启「新线程接管」与「上下文压缩后接管」，按代次原子交接，确保已输出内容不重复回放。
+- **pi 共存接入**：pi 没有“当前 provider”，Vela 只在 `models.json` 写一个 `vela` 节点（每个模型带自己协议的地址，Responses、Chat Completions、Messages 与 Gemini 四种协议按路径交给协议相符的供应商），在 pi 的 `/model` 里与用户自己的 provider、OAuth 订阅并列；**OAuth 订阅与其他 provider 照常直连，Vela 不转发**。可从其他平台的网关或 pi 自己的 `models.json` 导入供应商，可选把 pi 的默认模型设为网关模型；pi 的会话按 session 与协议识别，供应商可开启「新线程接管」。
 - **多端点测速与故障策略**：每家供应商支持配置 1 个主地址与最多 8 个备用 `base_url`，支持发起免凭据响应头延迟探测并自动优选最快可达节点；内置结构化错误分类引擎，可从日志中的上游错误直接加入自定义故障规则。
-- **压缩、辅助与网络搜索请求分流、无尽模式**：Codex 与 Claude 供应商可单独承接压缩请求和辅助请求（自动审批、标题、摘要、记忆等），Codex、Claude 与 Grok 供应商可单独承接网络搜索请求，并为它们指定模型与思考强度；压缩、辅助、搜索、普通四条队列互相隔离，各按列表顺序接力，有供应商承接的请求只在承接者之间流转。无尽模式把暂时性失败留在网关内，按风控、限流、普通三类间隔在原供应商重试，间隔随供应商压力伸缩，详情见[网关调度与故障转移](docs/gateway.md)。
+- **压缩、辅助与网络搜索请求分流、无尽模式**：Codex 与 Claude 供应商可单独承接压缩请求和辅助请求（自动审批、标题、摘要、记忆等），Codex、Claude 与 Grok 供应商可单独承接网络搜索请求，并为它们指定模型与思考强度；DSH 供应商可单独承接 `web_search`、`web_fetch` 工具的搜索与抓取请求（接入期间由 Vela 把这两个工具指向本机网关，按次计费）；压缩、辅助、搜索、抓取、普通五条队列互相隔离，各按列表顺序接力，有供应商承接的请求只在承接者之间流转。无尽模式把暂时性失败留在网关内，按风控、限流、普通三类间隔在原供应商重试，间隔随供应商压力伸缩，详情见[网关调度与故障转移](docs/gateway.md)。
 
 ### 4. 多平台账号管理与双模式配置中心
 - **集中式账号管理**：
   - **Codex**：支持浏览器 OAuth、设备码登录、指定账号无损刷新、官方直连模式，以及 Codex / Sub2API / CLIProxyAPI / CC Switch 格式的批量导入与导出。
   - **Antigravity**：自动识别在 App 内登录的 OAuth 账号，支持多账号一键切换、重命名与删除；`agy` CLI 与 App 共用同一份登录，有 `agy` 会话在运行时会提示。
+  - **pi**：自动收录 pi 里 `/login` 的各 provider 登录（OAuth 与 API Key），按 provider 分组切换；切换只换 `auth.json` 中该 provider 的一项，pi 的下一个请求即用新账号，无需重启；支持重命名、拆分误并的账号与 Vela 格式导入导出。Vela 不代办登录、不续期令牌。
 - **可视化表单 + 代码双模式编辑**：
-  - **Claude Code**（`settings.json`）与 **Antigravity**（App 的 `config.json`、CLI 的 `settings.json`）提供分组可视化表单与 JSON 树双模式同步编辑，**无损保留未知自定义字段与插件配置**，内置敏感值遮蔽、脱敏 Diff 预览与一键「恢复上次配置」。
+  - **Claude Code**（`settings.json`）与 **Antigravity**（App 的 `config.json`、CLI 的 `settings.json`）提供分组可视化表单与 JSON 树双模式同步编辑，**无损保留未知自定义字段与插件配置**，内置敏感值遮蔽、脱敏 Diff 预览与一键「恢复上次配置」。**pi** 的 `settings.json` 与 `models.json` 同样提供可视化表单与 JSON 双模式，`models.json` 保留 `//` 注释与尾逗号，网关写入的 `vela` 节点只读；`auth.json` 只显示登录摘要。
   - **Codex / Grok Build**（`config.toml`）与 **DSH**（YAML patch）在语法高亮、即时校验与外部修改冲突保护之外，同样提供可视化设置：常用项分组成表单，其余键以结构树呈现，`true` / `false` 与 `0` / `1` 一律显示为开关，保存时只改动所编辑的键。
 
 ### 5. 供应商直连测试与模型指纹归因
@@ -69,7 +71,8 @@
 | **Claude Code** | `Claude` | `127.0.0.1:43721` | `settings.json` 环境变量接入；供应商可用 Vertex AI Key | `settings.json` **可视化表单（5 分组）+ JSON** 双模式 | **官方 5h/7d/Sonnet 剩余配额百分比** + 主/子代理会话去重 + **账单导出** |
 | **Antigravity** | `agy` | `127.0.0.1:43721`（仅 `agy` CLI；App 直连不经网关） | 在 shell 启动文件写入 `agy` 函数接入网关，Gemini API Key 或 Vertex AI Key 供应商；App 自动识别 OAuth 账号并多账号切换 | App `config.json` 与 CLI `settings.json` **可视化表单 + JSON** 双模式 | **Gemini & Claude/GPT 双轨剩余配额百分比** + 网关计量与 App / CLI 会话去重 + **账单导出** |
 | **Grok Build** | `Grok` | `127.0.0.1:43721/v1` | 独立受管 API 模型接入，保留原生官方 OAuth 模型自由切换；可一键接管模型列表 | `config.toml` 校验与 `endpoint.env` 导入预览 | 网关实时计量 + 原生多模型按轮次独立统计 |
-| **DSH** | `DSH` | `127.0.0.1:43721/v1` | Chat Completions 协议；全 profile 事务同步与官方模型目录映射 | `desktop` / 各 profile YAML patch 编辑与恢复 | 网关实时请求与模型调用计量 |
+| **DSH** | `DSH` | `127.0.0.1:43721/v1` | Chat Completions 协议；全 profile 事务同步与官方模型目录映射；可接管 `web_search` / `web_fetch` 工具 | `desktop` / 各 profile YAML patch 编辑与恢复 | 网关实时请求、模型调用与搜索／抓取按次计量 |
+| **pi** | `pi` | `127.0.0.1:43721/v1`（Responses、Chat Completions）、`127.0.0.1:43721`（Messages）、`127.0.0.1:43721/v1beta`（Gemini） | `models.json` 单个 `vela` 节点，四种协议按模型分派；与 pi 自己的 provider、OAuth 订阅共存（订阅不经网关）；可导入其他平台与 `models.json` 的供应商；`auth.json` 多账号切换 | `settings.json` / `models.json` **可视化表单 + JSON** 双模式，`auth.json` 只读摘要 | 网关计量 + 本机 session 去重；Anthropic / ChatGPT 订阅登录的官方额度 + **账单导出** |
 
 ---
 
@@ -83,6 +86,7 @@ flowchart LR
     Grok["Grok Build"]
     DSH["DSH"]
     AG["Antigravity\n(App / agy CLI)"]
+    PI["pi"]
   end
 
   subgraph Core["Vela 核心引擎 (Tauri 2 / Rust)"]
@@ -94,14 +98,16 @@ flowchart LR
 
   subgraph UI["按窗口动态拆包前端 (React 19)"]
     Main["主窗口 (AppEntry)\n账号 / 配置 / 网关 / 用量 / 日志"]
-    Quick["托盘快捷面板 (QuickEntry)\nCodex · Claude · agy · Grok · DSH"]
+    Quick["托盘快捷面板 (QuickEntry)\nCodex · Claude · agy · Grok · DSH · pi"]
   end
 
   Upstreams["上游 API 供应商集群"]
+  Direct["pi 的 OAuth 订阅与其他 provider"]
 
-  Codex & Claude & Grok & DSH & AG -->|"独立本地令牌 (HTTP / SSE / WS；Antigravity 仅 agy CLI)"| GW
+  Codex & Claude & Grok & DSH & AG & PI -->|"独立本地令牌 (HTTP / SSE / WS；Antigravity 仅 agy CLI；pi 仅 vela 节点)"| GW
   GW -->|"故障策略 / 线程亲和 / 多端点优选"| Upstreams
-  Codex & Claude & Grok & DSH & AG <-->|"原子事务写入 / 变更监听 / 只读采集"| Watch & Sync
+  PI -->|"直连，不经网关"| Direct
+  Codex & Claude & Grok & DSH & AG & PI <-->|"原子事务写入 / 变更监听 / 只读采集"| Watch & Sync
   GW & Sync --> DB
   Main & Quick <-->|"可见窗口按需 IPC"| Core
 ```
@@ -135,9 +141,9 @@ Get-FileHash .\Vela_*.exe -Algorithm SHA256
 
 ## 快速上手
 
-1. **配置并启用网关**：打开主窗口进入「网关」页，选择目标客户端（Codex / Claude Code / Antigravity `agy` / Grok Build / DSH），添加上游供应商并设置队列顺序、并发数与 RPM 上限；打开网关开关后重启对应客户端即可生效（运行期间切换供应商仅作用于新请求，不中断已有流式响应）。
-2. **使用托盘快捷面板**：点击系统菜单栏或托盘图标唤起快捷面板，在 **`Codex` / `Claude` / `agy` / `Grok` / `DSH`** 之间一键切换，随时调整路由顺序、查看余额、重发长等待请求或开启「全局冻结」。
-3. **监控配额与导出账单**：在「用量」页切换至 **Claude Code** 或 **Antigravity** 视图，实时查看各周期剩余配额百分比、Token 构成、缓存命中节省金额与会话消耗排行，或点击「导出账单」生成核对账单。
+1. **配置并启用网关**：打开主窗口进入「网关」页，选择目标客户端（Codex / Claude Code / Antigravity `agy` / Grok Build / DSH / pi），添加上游供应商并设置队列顺序、并发数与 RPM 上限；打开网关开关后重启对应客户端即可生效（运行期间切换供应商仅作用于新请求，不中断已有流式响应）。pi 不必重启：启用后在 pi 的 `/model` 里选择 `vela/<模型>`。
+2. **使用托盘快捷面板**：点击系统菜单栏或托盘图标唤起快捷面板，在 **`Codex` / `Claude` / `agy` / `Grok` / `DSH` / `pi`** 之间一键切换，随时调整路由顺序、查看余额、重发长等待请求或开启「全局冻结」。
+3. **监控配额与导出账单**：在「用量」页切换至 **Claude Code**、**Antigravity** 或 **pi** 视图，实时查看各周期剩余配额百分比、Token 构成、缓存命中节省金额与会话消耗排行，或点击「导出账单」生成核对账单。
 4. **双模式安全改配**：在「配置」页使用可视化表单或代码编辑器维护客户端配置，保存前可通过「查看改动」核对脱敏差异，误操作可随时点击「恢复上次配置」进行回滚。
 
 更多专题文档：
