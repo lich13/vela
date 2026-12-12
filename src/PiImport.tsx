@@ -13,13 +13,13 @@ import { errorOf, type GatewayState } from "./types";
 import "./styles/pi-import.css";
 
 const sources: [PiImportSource, string][] = [
-  ["codex", "Codex"],
-  ["claude", "Claude Code"],
-  ["agy", "Antigravity"],
-  ["grok", "Grok Build"],
-  ["dsh", "DSH"],
   ["pi", "pi 配置"],
+  ["ccswitch", "CC Switch"],
 ];
+// An instance before v0.60.0 lists the other platforms' providers too; they
+// are neither shown, chosen nor imported.
+const supported = (item: PiImportItem) =>
+  sources.some(([source]) => source === item.source);
 const badges: Partial<Record<PiImportItem["status"], string>> = {
   imported: "已导入",
   needsKey: "需填写 Key",
@@ -34,9 +34,9 @@ const selectable = (item: PiImportItem) =>
   item.status === "ready" || item.status === "needsKey";
 
 /**
- * Brings the other platforms' providers and pi's own into pi's gateway, as
- * `preview_pi_import` finds them. The keys stay in Rust; only what is typed
- * for an item that needs one comes from here.
+ * Brings providers from outside Vela into pi's gateway, as
+ * `preview_pi_import` finds them: pi's own and CC Switch's. The keys stay in
+ * Rust; only what is typed for an item that needs one comes from here.
  */
 export default function PiImport({
   close,
@@ -96,7 +96,15 @@ export default function PiImport({
       forget();
     };
   }, []);
-  const items = preview?.items ?? [];
+  const items = (preview?.items ?? []).filter(supported);
+  const groups = sources
+    .map(([source, label]) => ({
+      source,
+      label,
+      items: items.filter((item) => item.source === source),
+      note: preview?.notes?.[source],
+    }))
+    .filter((group) => group.items.length || group.note);
   const ready = items.filter((item) => item.status === "ready").map((i) => i.id);
   const missingKey = items.some(
     (item) =>
@@ -147,56 +155,55 @@ export default function PiImport({
         </ul>
       ) : !preview ? (
         !previewError && <div className="empty">正在读取可导入的供应商…</div>
-      ) : !items.length ? (
+      ) : !groups.length ? (
         <div className="empty">没有可导入的供应商</div>
       ) : (
         <>
-          <label className="exchange-select-all">
-            <input
-              type="checkbox"
-              disabled={busy || !ready.length}
-              checked={
-                ready.length > 0 && ready.every((id) => selected.includes(id))
-              }
-              onChange={(e) =>
-                setSelected((s) =>
-                  e.target.checked
-                    ? [...new Set([...s, ...ready])]
-                    : s.filter((id) => !ready.includes(id)),
-                )
-              }
-            />
-            全选可导入<span>已选 {selected.length}</span>
-          </label>
+          {items.length > 0 && (
+            <label className="exchange-select-all">
+              <input
+                type="checkbox"
+                disabled={busy || !ready.length}
+                checked={
+                  ready.length > 0 && ready.every((id) => selected.includes(id))
+                }
+                onChange={(e) =>
+                  setSelected((s) =>
+                    e.target.checked
+                      ? [...new Set([...s, ...ready])]
+                      : s.filter((id) => !ready.includes(id)),
+                  )
+                }
+              />
+              全选可导入<span>已选 {selected.length}</span>
+            </label>
+          )}
           <div className="exchange-list">
-            {sources.map(([source, label]) => {
-              const group = items.filter((item) => item.source === source);
-              if (!group.length) return null;
-              return (
-                <section
-                  key={source}
-                  className="pi-import-group"
-                  aria-label={label}
-                >
-                  <h3>{label}</h3>
-                  {group.map((item) => (
-                    <Row
-                      key={item.id}
-                      item={item}
-                      busy={busy}
-                      checked={selected.includes(item.id)}
-                      toggle={(on) => toggle(item.id, on)}
-                      typed={keys[item.id] ?? ""}
-                      type={(key) => {
-                        setKeys((k) => ({ ...k, [item.id]: key }));
-                        if (key.trim() && !selected.includes(item.id))
-                          toggle(item.id, true);
-                      }}
-                    />
-                  ))}
-                </section>
-              );
-            })}
+            {groups.map((group) => (
+              <section
+                key={group.source}
+                className="pi-import-group"
+                aria-label={group.label}
+              >
+                <h3>{group.label}</h3>
+                {group.note && <p className="pi-import-note">{group.note}</p>}
+                {group.items.map((item) => (
+                  <Row
+                    key={item.id}
+                    item={item}
+                    busy={busy}
+                    checked={selected.includes(item.id)}
+                    toggle={(on) => toggle(item.id, on)}
+                    typed={keys[item.id] ?? ""}
+                    type={(key) => {
+                      setKeys((k) => ({ ...k, [item.id]: key }));
+                      if (key.trim() && !selected.includes(item.id))
+                        toggle(item.id, true);
+                    }}
+                  />
+                ))}
+              </section>
+            ))}
           </div>
         </>
       )}
@@ -255,6 +262,7 @@ function Row({
 }) {
   // No address is given where the gateway would not take it.
   const detail = [
+    item.app,
     item.baseUrl,
     protocolNames[item.protocol],
     item.models.length ? `${item.models.length} 个模型` : "全部模型",

@@ -523,8 +523,8 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           baseUrl: item.baseUrl,
           preferredBaseUrl: item.baseUrl,
           protocol: item.protocol,
-          // Claude Code's gateway sends the key as a bearer token.
-          messagesAuth: item.source === "claude" ? "bearer" : null,
+          // Claude Code's `ANTHROPIC_AUTH_TOKEN` goes as a bearer token.
+          messagesAuth: item.app === "Claude Code" ? "bearer" : null,
           takeNewThreads: false,
         });
         item.status = "imported";

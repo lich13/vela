@@ -5,32 +5,24 @@ struct Fixture {
     temp: tempfile::TempDir,
     /// pi's directory, where its `models.json` is written when a test has one.
     home: PathBuf,
-    codex: Gateway,
-    claude: Gateway,
-    agy: Gateway,
-    grok: Gateway,
-    dsh: Gateway,
+    /// CC Switch's directory, where its database is made when a test has one.
+    cc_switch: PathBuf,
+    root: Gateway,
     pi: Gateway,
 }
 
 fn fixture() -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
-    let codex = Gateway::new(data.clone()).unwrap();
-    let claude = codex.companion(data.join("claude")).unwrap();
-    let agy = codex.agy_companion(data.join("agy")).unwrap();
-    let grok = codex.grok_companion(data.join("grok")).unwrap();
-    let dsh = codex.dsh_companion(data.join("dsh")).unwrap();
-    let pi = codex.pi_companion(data.join("pi")).unwrap();
+    let root = Gateway::new(data.clone()).unwrap();
+    let pi = root.pi_companion(data.join("pi")).unwrap();
     let home = temp.path().join("pi-home");
+    let cc_switch = temp.path().join("user").join(".cc-switch");
     Fixture {
         temp,
         home,
-        codex,
-        claude,
-        agy,
-        grok,
-        dsh,
+        cc_switch,
+        root,
         pi,
     }
 }
@@ -40,30 +32,63 @@ fn env(name: &str) -> Option<String> {
     (name == "PI_FIXTURE_KEY").then(|| "fixture-env-key".into())
 }
 
+/// One card of CC Switch's, as its database keeps it.
+struct Row {
+    app: &'static str,
+    id: &'static str,
+    name: &'static str,
+    settings: Value,
+    meta: Value,
+    category: Option<&'static str>,
+    sort: Option<i64>,
+}
+
+fn row(app: &'static str, id: &'static str, settings: Value) -> Row {
+    Row {
+        app,
+        id,
+        name: id,
+        settings,
+        meta: json!({}),
+        category: None,
+        sort: None,
+    }
+}
+
+/// CC Switch's `providers` table, as it makes it.
+const PROVIDERS: &str = "CREATE TABLE providers (
+    id TEXT NOT NULL,
+    app_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    settings_config TEXT NOT NULL,
+    website_url TEXT,
+    category TEXT,
+    created_at INTEGER,
+    sort_index INTEGER,
+    notes TEXT,
+    icon TEXT,
+    icon_color TEXT,
+    meta TEXT NOT NULL DEFAULT '{}',
+    is_current BOOLEAN NOT NULL DEFAULT 0,
+    in_failover_queue BOOLEAN NOT NULL DEFAULT 0,
+    PRIMARY KEY (id, app_type)
+)";
+
 impl Fixture {
-    /// Edits `gateway` from what a form would send; answers the last
-    /// provider's id.
-    fn edit(&self, gateway: &Gateway, edit: Value) -> String {
+    /// Edits pi's gateway from what a form would send.
+    fn edit(&self, edit: Value) {
         let edit: Edit = serde_json::from_value(edit).unwrap();
-        let view = gateway
+        self.pi
             .edit(
                 edit,
-                &gateway.view().revision,
+                &self.pi.view().revision,
                 &self.temp.path().join("home"),
             )
             .unwrap();
-        view.providers
-            .last()
-            .map(|p| p.id.clone())
-            .unwrap_or_default()
     }
     fn preview(&self) -> PiImportPreview {
         self.pi
-            .preview_pi_import_with(
-                &self.home,
-                &[&self.codex, &self.claude, &self.agy, &self.grok, &self.dsh],
-                &env,
-            )
+            .preview_pi_import_with(&self.home, &self.cc_switch, &env)
             .unwrap()
     }
     fn commit(
@@ -87,6 +112,13 @@ impl Fixture {
         std::fs::create_dir_all(&self.home).unwrap();
         std::fs::write(self.home.join("models.json"), text).unwrap();
     }
+    fn database_path(&self) -> PathBuf {
+        self.cc_switch.join("cc-switch.db")
+    }
+    /// CC Switch's database with `rows`, open as CC Switch keeps it.
+    fn database(&self, rows: &[Row]) -> rusqlite::Connection {
+        database_in(&self.cc_switch, rows)
+    }
     /// pi's provider named `name`, with its connection.
     fn imported(&self, name: &str) -> (Provider, Connection, Store) {
         let store = self.pi.0.inner.lock().store.clone();
@@ -99,6 +131,30 @@ impl Fixture {
         let connection = store.grok_connections[&provider.id].clone();
         (provider, connection, store)
     }
+}
+
+/// A database of CC Switch's in `dir`, with `rows`.
+fn database_in(dir: &Path, rows: &[Row]) -> rusqlite::Connection {
+    std::fs::create_dir_all(dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("cc-switch.db")).unwrap();
+    db.execute_batch(PROVIDERS).unwrap();
+    for row in rows {
+        db.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, category, sort_index, meta)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                row.id,
+                row.app,
+                row.name,
+                row.settings.to_string(),
+                row.category,
+                row.sort,
+                row.meta.to_string(),
+            ],
+        )
+        .unwrap();
+    }
+    db
 }
 
 fn item<'a>(preview: &'a PiImportPreview, id: &str) -> &'a PiImportItem {
@@ -114,327 +170,53 @@ fn outcome(result: &PiImportResult, id: &str) -> (PiImportOutcome, Option<String
     (r.status, r.error.clone())
 }
 
-#[test]
-fn each_platform_s_provider_comes_in_as_pi_s_own() {
-    let f = fixture();
-    let codex = f.edit(
-        &f.codex,
-        json!({
-            "op": "saveProvider",
-            "name": "Relay",
-            "baseUrl": "https://codex.example.invalid/v1",
-            "token": "fixture-codex-key",
-            "quotaAccessToken": "fixture-codex-quota",
-            "bufferCompleteResponse": true,
-            "endlessMode": true,
-            "upstreamRetrySeconds": 40,
-            "normalRetrySeconds": 5,
-            "limitRetrySeconds": 50,
-            "limitRestSeconds": 9,
-            "retryIntensity": 7,
-            "riskCodes": [503],
-            "takeCompaction": true,
-            "takeWebSearch": true,
-        }),
+/// The note on CC Switch's group.
+fn note(preview: &PiImportPreview) -> Option<&str> {
+    preview
+        .notes
+        .get(&PiImportSource::CcSwitch)
+        .map(String::as_str)
+}
+
+/// Each file in `dir`, with what is in it.
+fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn unchanged(before: &BTreeMap<String, Vec<u8>>, dir: &Path) {
+    let after = files(dir);
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
     );
-    for edit in [
-        json!({"op": "concurrencyProvider", "id": codex, "maxConcurrency": 3}),
-        json!({"op": "rpmProvider", "id": codex, "maxRpm": 60}),
-        json!({"op": "queueProvider", "id": codex, "queued": false}),
-        json!({"op": "modelsProvider", "id": codex, "allowedModels": ["gpt-fixture"]}),
-        json!({"op": "takeoverProvider", "id": codex, "takeNewThreads": true, "handoffAfterCompaction": true}),
-        json!({"op": "endpointsProvider", "id": codex, "baseUrls": ["https://codex-backup.example.invalid/v1"]}),
-    ] {
-        f.edit(&f.codex, edit);
+    for (name, bytes) in before {
+        assert!(after[name] == *bytes, "{name} changed");
     }
-    let claude = f.edit(
-        &f.claude,
-        json!({
-            "op": "saveProvider",
-            "name": "Relay",
-            "baseUrl": "https://claude.example.invalid",
-            "token": "fixture-claude-key",
-            "endOnMessageStop": true,
-            "filterCountTokens": true,
-            "endlessMode": true,
-        }),
-    );
-    f.edit(
-        &f.claude,
-        json!({"op": "modelsProvider", "id": claude, "allowedModels": ["claude-sonnet-fixture", "claude-opus-fixture", "glm-fixture"]}),
-    );
-    f.edit(
-        &f.claude,
-        json!({"op": "modelMapProvider", "id": claude, "mapping": {"claude-sonnet-fixture": "glm-fixture"}}),
-    );
-    let vertex = f.edit(
-        &f.claude,
-        json!({
-            "op": "saveProvider",
-            "name": "Vertex",
-            "baseUrl": "https://aiplatform.googleapis.com/v1/publishers/anthropic",
-            "token": "fixture-vertex-key",
-        }),
-    );
-    let agy = f.edit(
-        &f.agy,
-        json!({
-            "op": "saveProvider",
-            "name": "Gemini",
-            "baseUrl": "https://gemini.example.invalid",
-            "token": "fixture-agy-key",
-        }),
-    );
-    f.edit(
-        &f.agy,
-        json!({"op": "modelsProvider", "id": agy, "allowedModels": ["gemini-fixture"]}),
-    );
-    let grok = f.edit(
-        &f.grok,
-        json!({
-            "op": "saveGrokProvider",
-            "name": "Grok Relay",
-            "baseUrl": "https://grok.example.invalid/v1",
-            "token": "fixture-grok-key",
-            "protocol": "messages",
-            "takeWebSearch": false,
-        }),
-    );
-    {
-        let mut s = f.grok.0.inner.lock();
-        let connection = s
-            .editable_mut()
-            .store
-            .grok_connections
-            .get_mut(&grok)
-            .unwrap();
-        connection
-            .headers
-            .insert("x-tenant".into(), "fixture-tenant".into());
-        connection
-            .query
-            .insert("api-version".into(), "fixture".into());
-    }
-    let dsh = f.edit(
-        &f.dsh,
-        json!({
-            "op": "saveDshProvider",
-            "name": "DeepSeek",
-            "baseUrl": "https://deepseek.example.invalid/v1",
-            "token": "fixture-dsh-key",
-            "protocol": "chat_completions",
-            "endlessMode": true,
-            "takeWebSearch": true,
-        }),
-    );
-    f.edit(
-        &f.dsh,
-        json!({"op": "dshModelsProvider", "id": dsh, "mapping": {"deepseek-flash": "ds-flash-up", "deepseek-v4-pro": "ds-pro-up"}}),
-    );
-    // pi has a provider of one of these names already.
-    f.edit(
-        &f.pi,
-        json!({
-            "op": "savePiProvider",
-            "name": "Gemini",
-            "baseUrl": "https://other.example.invalid/v1",
-            "token": "fixture-other",
-            "protocol": "responses",
-        }),
-    );
-
-    let preview = f.preview();
-    // What the window is shown names no key.
-    let shown = serde_json::to_string(&preview).unwrap();
-    for secret in [
-        "fixture-codex-key",
-        "fixture-codex-quota",
-        "fixture-claude-key",
-        "fixture-vertex-key",
-        "fixture-agy-key",
-        "fixture-grok-key",
-        "fixture-dsh-key",
-        "fixture-tenant",
-    ] {
-        assert!(!shown.contains(secret), "{secret} shown");
-    }
-    assert_eq!(preview.error, None);
-    let codex_id = format!("codex:{codex}");
-    let claude_id = format!("claude:{claude}");
-    let vertex_id = format!("claude:{vertex}");
-    let agy_id = format!("antigravity:{agy}");
-    let grok_id = format!("grok:{grok}");
-    let dsh_id = format!("dsh:{dsh}");
-    let expected = [
-        (
-            &codex_id,
-            PiImportSource::Codex,
-            Protocol::Responses,
-            vec!["gpt-fixture"],
-        ),
-        (
-            &claude_id,
-            PiImportSource::Claude,
-            Protocol::Messages,
-            vec!["glm-fixture", "claude-opus-fixture"],
-        ),
-        (
-            &vertex_id,
-            PiImportSource::Claude,
-            Protocol::Messages,
-            vec![],
-        ),
-        (
-            &agy_id,
-            PiImportSource::Agy,
-            Protocol::GeminiNative,
-            vec!["gemini-fixture"],
-        ),
-        (&grok_id, PiImportSource::Grok, Protocol::Messages, vec![]),
-        (
-            &dsh_id,
-            PiImportSource::Dsh,
-            Protocol::ChatCompletions,
-            vec!["ds-flash-up", "ds-pro-up"],
-        ),
-    ];
-    assert_eq!(preview.items.len(), expected.len());
-    for (id, source, protocol, models) in &expected {
-        let item = item(&preview, id);
-        assert_eq!((item.source, item.protocol), (*source, *protocol), "{id}");
-        assert_eq!(item.models, *models, "{id}");
-        assert_eq!(item.status, PiImportStatus::Ready, "{id}");
-    }
-    assert_eq!(
-        item(&preview, &claude_id).base_url,
-        "https://claude.example.invalid/v1"
-    );
-
-    let ids: Vec<&str> = expected.iter().map(|(id, ..)| id.as_str()).collect();
-    let result = f.commit(&preview, &ids, &[]).unwrap();
-    assert!(result
-        .results
-        .iter()
-        .all(|r| r.status == PiImportOutcome::Success && r.error.is_none()));
-    assert_eq!(result.state.providers.len(), 7);
-
-    // Codex: everything its form sets that pi's has too; nothing else.
-    let (p, c, store) = f.imported("Relay");
-    assert_eq!(
-        (p.base_url.as_str(), p.token.as_str()),
-        ("https://codex.example.invalid/v1", "fixture-codex-key")
-    );
-    assert_eq!(store.quota_access_tokens[&p.id], "fixture-codex-quota");
-    assert_eq!(
-        store.provider_endpoints[&p.id],
-        ["https://codex-backup.example.invalid/v1"]
-    );
-    assert_eq!((p.max_concurrency, p.max_rpm, p.queued), (3, 60, false));
-    assert!(p.buffer_complete_response && p.endless_mode);
-    assert_eq!((p.upstream_retry_seconds, p.normal_retry_seconds), (40, 5));
-    assert_eq!(
-        (
-            p.limit_retry_seconds,
-            p.limit_rest_seconds,
-            p.retry_intensity
-        ),
-        (Some(50), Some(9), Some(7))
-    );
-    assert_eq!(p.risk_codes, Some(vec![503]));
-    assert_eq!(p.allowed_models, Some(vec!["gpt-fixture".to_owned()]));
-    assert!(!p.take_new_threads && !p.handoff_after_compaction);
-    assert!(!store.delegates.contains_key(&p.id));
-    assert_eq!((c.protocol, c.messages_auth), (Protocol::Responses, None));
-    let source = f.codex.0.inner.lock().store.providers[0].clone();
-    assert_ne!((&p.id, &p.version), (&source.id, &source.version));
-
-    // Claude Code: its key sent as it was, as a bearer token; the models its
-    // mapping sent upstream; none of what only its form has.
-    let (p, c, store) = f.imported("Relay (Claude Code)");
-    assert_eq!(
-        (c.protocol, c.messages_auth),
-        (Protocol::Messages, Some(MessagesAuth::Bearer))
-    );
-    assert_eq!(
-        p.allowed_models,
-        Some(vec![
-            "glm-fixture".to_owned(),
-            "claude-opus-fixture".to_owned()
-        ])
-    );
-    assert!(!p.end_on_message_stop && !p.filter_count_tokens);
-    // Claude Code's own risk code, which would otherwise be lost.
-    assert_eq!(p.risk_codes, Some(vec![520]));
-    assert!(!store.model_maps.contains_key(&p.id));
-    let (p, c, _) = f.imported("Vertex");
-    assert_eq!(
-        p.base_url,
-        "https://aiplatform.googleapis.com/v1/publishers/anthropic"
-    );
-    assert_eq!(
-        (c.protocol, c.messages_auth),
-        (Protocol::Messages, Some(MessagesAuth::Bearer))
-    );
-
-    let (p, c, _) = f.imported("Gemini (Antigravity)");
-    assert_eq!(c.protocol, Protocol::GeminiNative);
-    assert_eq!(p.allowed_models, Some(vec!["gemini-fixture".to_owned()]));
-
-    let (_, c, store) = f.imported("Grok Relay");
-    assert_eq!(c.protocol, Protocol::Messages);
-    assert_eq!(c.headers["x-tenant"], "fixture-tenant");
-    assert_eq!(c.query["api-version"], "fixture");
-    assert!(store.delegates.is_empty());
-
-    let (p, c, store) = f.imported("DeepSeek");
-    assert_eq!(c.protocol, Protocol::ChatCompletions);
-    assert_eq!(
-        p.allowed_models,
-        Some(vec!["ds-flash-up".to_owned(), "ds-pro-up".to_owned()])
-    );
-    assert_eq!(p.risk_codes, Some(vec![524]));
-    assert!(store.dsh_models.is_empty());
-    assert!(p.endless_mode);
-
-    // The view shows each on its protocol.
-    let view = result.state;
-    let shown = view
-        .providers
-        .iter()
-        .find(|p| p.name == "Relay (Claude Code)")
-        .unwrap();
-    assert_eq!(shown.protocol, Some(Protocol::Messages));
-    assert_eq!(shown.messages_auth, Some(MessagesAuth::Bearer));
 }
 
 #[test]
 fn what_pi_has_is_not_imported_again() {
     let f = fixture();
-    let codex = f.edit(
-        &f.codex,
-        json!({"op": "saveProvider", "baseUrl": "https://same.example.invalid/v1", "token": "fixture-same"}),
+    f.models_json(
+        r#"{ "providers": {
+    "same": { "baseUrl": "https://same.example.invalid/v1", "api": "openai-responses", "apiKey": "fixture-same", "models": [{ "id": "r" }] },
+    "other": { "baseUrl": "https://same.example.invalid", "api": "anthropic-messages", "apiKey": "fixture-same", "models": [{ "id": "m" }] },
+    "twice": { "baseUrl": "https://chat.example.invalid/v1", "api": "openai-completions", "apiKey": "fixture-chat", "models": [{ "id": "c" }] },
+    "again": { "baseUrl": "https://chat.example.invalid/v1/chat/completions", "api": "openai-completions", "apiKey": "fixture-chat", "models": [{ "id": "c" }] }
+  } }"#,
     );
-    // The same address and key on another protocol is another provider.
-    let claude = f.edit(
-        &f.claude,
-        json!({"op": "saveProvider", "baseUrl": "https://same.example.invalid", "token": "fixture-same"}),
-    );
-    // Two of the same in one import: the second is skipped.
-    let grok = f.edit(
-        &f.grok,
-        json!({"op": "saveGrokProvider", "baseUrl": "https://chat.example.invalid/v1", "token": "fixture-chat", "protocol": "chat_completions"}),
-    );
-    let dsh = f.edit(
-        &f.dsh,
-        json!({"op": "saveDshProvider", "baseUrl": "https://chat.example.invalid/v1/chat/completions", "token": "fixture-chat", "protocol": "chat_completions"}),
-    );
-    let ids = [
-        format!("codex:{codex}"),
-        format!("claude:{claude}"),
-        format!("grok:{grok}"),
-        format!("dsh:{dsh}"),
-    ];
-    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    // The same address and key on another protocol is another provider;
+    // two of the same in one import: the second is skipped.
+    let ids = ["pi:same", "pi:other", "pi:twice", "pi:again"];
     let preview = f.preview();
     assert!(preview
         .items
@@ -473,49 +255,40 @@ fn what_pi_has_is_not_imported_again() {
 #[test]
 fn a_preview_is_committed_once_and_can_be_cancelled() {
     let f = fixture();
-    let codex = f.edit(
-        &f.codex,
-        json!({"op": "saveProvider", "baseUrl": "https://one.example.invalid/v1", "token": "fixture-one"}),
+    f.models_json(
+        r#"{ "providers": { "one": { "baseUrl": "https://one.example.invalid/v1", "api": "openai-responses", "apiKey": "fixture-one", "models": [{ "id": "r" }] } } }"#,
     );
-    let id = format!("codex:{codex}");
+    let id = "pi:one";
     let preview = f.preview();
     f.pi.cancel_pi_import("another-token");
     f.pi.cancel_pi_import(preview.token.as_deref().unwrap());
     assert_eq!(
-        f.commit(&preview, &[&id], &[]).err().unwrap().code,
+        f.commit(&preview, &[id], &[]).err().unwrap().code,
         code::CONFLICT
     );
 
     let preview = f.preview();
-    let result = f.commit(&preview, &[&id, "codex:missing"], &[]).unwrap();
-    assert_eq!(outcome(&result, &id).0, PiImportOutcome::Success);
-    assert_eq!(outcome(&result, "codex:missing").0, PiImportOutcome::Failed);
+    let result = f.commit(&preview, &[id, "pi:missing"], &[]).unwrap();
+    assert_eq!(outcome(&result, id).0, PiImportOutcome::Success);
+    assert_eq!(outcome(&result, "pi:missing").0, PiImportOutcome::Failed);
     assert_eq!(
-        f.commit(&preview, &[&id], &[]).err().unwrap().code,
+        f.commit(&preview, &[id], &[]).err().unwrap().code,
         code::CONFLICT
     );
     // A changed gateway is not written over.
-    let preview = {
-        f.edit(
-            &f.codex,
-            json!({"op": "saveProvider", "baseUrl": "https://two.example.invalid/v1", "token": "fixture-two"}),
-        );
-        f.preview()
-    };
-    f.edit(&f.pi, json!({"op": "mode", "mode": "auto"}));
-    let two = preview
-        .items
-        .iter()
-        .find(|i| i.status == PiImportStatus::Ready)
-        .unwrap();
+    f.models_json(
+        r#"{ "providers": { "two": { "baseUrl": "https://two.example.invalid/v1", "api": "openai-responses", "apiKey": "fixture-two", "models": [{ "id": "r" }] } } }"#,
+    );
+    let preview = f.preview();
+    f.edit(json!({"op": "mode", "mode": "auto"}));
     assert_eq!(
-        f.commit(&preview, &[&two.id], &[]).err().unwrap().code,
+        f.commit(&preview, &["pi:two"], &[]).err().unwrap().code,
         code::CONFLICT
     );
     // Nor is the gateway of another client asked.
     assert_eq!(
-        f.codex
-            .preview_pi_import_with(&f.home, &[], &env)
+        f.root
+            .preview_pi_import_with(&f.home, &f.cc_switch, &env)
             .unwrap_err()
             .code,
         code::CLIENT
@@ -528,9 +301,14 @@ fn pi_s_own_providers_come_in_by_the_way_they_are_reached() {
     let marker = f.temp.path().join("ran");
     f.models_json(
         &r#"{
-  // The gateway's own node is never listed.
+  // Vela's own nodes are never listed.
   "providers": {
     "vela": { "baseUrl": "http://127.0.0.1:43721/v1", "api": "openai-responses", "apiKey": "fixture-vela", "models": [{ "id": "m" }] },
+    "vela-codex": { "baseUrl": "http://127.0.0.1:43721/v1", "api": "openai-responses", "apiKey": "fixture-vela", "models": [{ "id": "m" }] },
+    "vela-claude": { "baseUrl": "http://127.0.0.1:43721", "api": "anthropic-messages", "apiKey": "fixture-vela", "models": [{ "id": "m" }] },
+    "vela-agy": { "baseUrl": "http://127.0.0.1:43721/v1beta", "api": "google-generative-ai", "apiKey": "fixture-vela", "models": [{ "id": "m" }] },
+    "vela-grok": { "baseUrl": "http://127.0.0.1:43721/v1", "api": "openai-completions", "apiKey": "fixture-vela", "models": [{ "id": "m" }] },
+    "vela-dsh": { "baseUrl": "http://127.0.0.1:43721/v1", "api": "openai-completions", "apiKey": "fixture-vela", "models": [{ "id": "m" }] },
     "literal": {
       "name": "Literal Relay",
       "baseUrl": "https://literal.example.invalid/v1", /* a comment, with a "quote" */
@@ -577,6 +355,7 @@ fn pi_s_own_providers_come_in_by_the_way_they_are_reached() {
         "fixture-split",
         "fixture-gem",
         "fixture-team",
+        "fixture-vela",
     ] {
         assert!(!shown.contains(secret), "{secret} shown");
     }
@@ -601,7 +380,10 @@ fn pi_s_own_providers_come_in_by_the_way_they_are_reached() {
             "pi:whole",
         ]
     );
-    assert!(preview.items.iter().all(|i| i.source == PiImportSource::Pi));
+    assert!(preview
+        .items
+        .iter()
+        .all(|i| i.source == PiImportSource::Pi && i.app.is_none()));
     let literal = item(&preview, "pi:literal");
     assert_eq!(
         (literal.name.as_str(), literal.status),
@@ -740,23 +522,6 @@ fn pi_s_own_providers_come_in_by_the_way_they_are_reached() {
 #[test]
 fn an_address_is_shown_only_as_the_gateway_takes_it() {
     let f = fixture();
-    let codex = f.edit(
-        &f.codex,
-        json!({"op": "saveProvider", "baseUrl": "https://codex.example.invalid/v1", "token": "fixture-codex"}),
-    );
-    // An address the gateway would not take now, whatever kept it.
-    f.codex
-        .0
-        .inner
-        .lock()
-        .editable_mut()
-        .store
-        .providers
-        .iter_mut()
-        .find(|p| p.id == codex)
-        .unwrap()
-        .base_url =
-        "https://fixture-user:fixture-pass@codex.example.invalid/v1?key=fixture-query".into();
     f.models_json(
         r#"{ "providers": {
     "userinfo": { "baseUrl": "https://fixture-user:fixture-pass@userinfo.example.invalid/v1", "api": "openai-responses", "apiKey": "fixture-a", "models": [{ "id": "r" }] },
@@ -765,18 +530,26 @@ fn an_address_is_shown_only_as_the_gateway_takes_it() {
     "plain": { "baseUrl": "https://plain.example.invalid", "api": "openai-responses", "apiKey": "fixture-d", "models": [{ "id": "r" }] }
   } }"#,
     );
+    let _db = f.database(&[row(
+        "codex",
+        "userinfo",
+        json!({
+            "auth": {"OPENAI_API_KEY": "fixture-e"},
+            "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://fixture-user:fixture-pass@codex.example.invalid/v1?key=fixture-query\"\n",
+        }),
+    )]);
     let preview = f.preview();
     let shown = serde_json::to_string(&preview).unwrap();
     for secret in ["fixture-user", "fixture-pass", "fixture-query"] {
         assert!(!shown.contains(secret), "{secret} shown");
     }
     for id in [
-        format!("codex:{codex}"),
-        "pi:userinfo".into(),
-        "pi:query".into(),
-        "pi:unknown".into(),
+        "pi:userinfo",
+        "pi:query",
+        "pi:unknown",
+        "ccswitch:codex/userinfo",
     ] {
-        let item = item(&preview, &id);
+        let item = item(&preview, id);
         assert_eq!(
             (item.status, item.base_url.as_str()),
             (PiImportStatus::Unsupported, ""),
@@ -793,19 +566,717 @@ fn an_address_is_shown_only_as_the_gateway_takes_it() {
 #[test]
 fn a_models_json_that_cannot_be_read_is_said_to_be() {
     let f = fixture();
-    f.edit(
-        &f.codex,
-        json!({"op": "saveProvider", "baseUrl": "https://one.example.invalid/v1", "token": "fixture-one"}),
-    );
+    let _db = f.database(&[row(
+        "claude",
+        "relay",
+        json!({"env": {"ANTHROPIC_BASE_URL": "https://one.example.invalid", "ANTHROPIC_AUTH_TOKEN": "fixture-one"}}),
+    )]);
     f.models_json("{ \"providers\": { \"x\": ");
     let preview = f.preview();
     assert_eq!(
         preview.error.as_deref(),
         Some("pi 的 models.json 无法解析，未列出其中的供应商")
     );
-    // The other platforms' providers are still listed.
+    // CC Switch's providers are still listed.
+    assert_eq!(preview.items.len(), 1);
+    assert_eq!(note(&preview), None);
+    assert!(preview.token.is_some());
+}
+
+#[test]
+fn each_app_s_card_comes_in_on_the_protocol_its_app_speaks() {
+    let f = fixture();
+    let codex = |provider: &str, rest: &str| {
+        format!(
+            "model_provider = \"{provider}\"\nmodel = \"gpt-fixture\"\n\n[model_providers.{provider}]\nname = \"fixture\"\n{rest}\n"
+        )
+    };
+    let mut rows = vec![
+        // Claude Code: its key as a bearer token, and its models.
+        Row {
+            sort: Some(1),
+            ..row(
+                "claude",
+                "relay",
+                json!({"env": {
+                    "ANTHROPIC_BASE_URL": "https://claude.example.invalid",
+                    "ANTHROPIC_AUTH_TOKEN": "fixture-claude",
+                    "ANTHROPIC_MODEL": "claude-fixture",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "haiku-fixture",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-fixture",
+                }}),
+            )
+        },
+        // What CC Switch's router turns Claude Code's requests into.
+        Row {
+            name: "Chat Relay",
+            sort: Some(0),
+            meta: json!({"apiFormat": "openai_chat"}),
+            ..row(
+                "claude",
+                "chat",
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://chat.example.invalid/api", "ANTHROPIC_API_KEY": "fixture-claude-chat"}}),
+            )
+        },
+        // The same provider for Claude Desktop is listed once.
+        row(
+            "claude-desktop",
+            "relay",
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://claude.example.invalid", "ANTHROPIC_AUTH_TOKEN": "fixture-claude"}}),
+        ),
+        row(
+            "codex",
+            "chat",
+            json!({
+                "auth": {"OPENAI_API_KEY": "fixture-codex"},
+                "config": codex("custom", "base_url = \"https://codex.example.invalid/v1\"\nwire_api = \"chat\""),
+            }),
+        ),
+        row(
+            "codex",
+            "bearer",
+            json!({
+                "auth": {},
+                "config": codex("relay", "base_url = \"https://bearer.example.invalid/v1\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"fixture-codex-bearer\""),
+            }),
+        ),
+        Row {
+            meta: json!({"apiFormat": "anthropic"}),
+            ..row(
+                "codex",
+                "anthropic",
+                json!({
+                    "auth": {"OPENAI_API_KEY": "fixture-codex-anthropic"},
+                    "config": codex("custom", "base_url = \"https://anthropic.example.invalid\"\nwire_api = \"responses\""),
+                }),
+            )
+        },
+        row(
+            "codex",
+            "keyless",
+            json!({"config": codex("custom", "base_url = \"https://keyless.example.invalid/v1\"\nenv_key = \"FIXTURE_UNSET\"")}),
+        ),
+        row(
+            "gemini",
+            "gem",
+            json!({"env": {"GOOGLE_GEMINI_BASE_URL": "https://gemini.example.invalid", "GEMINI_API_KEY": "fixture-gemini", "GEMINI_MODEL": "gemini-fixture"}}),
+        ),
+        row(
+            "grokbuild",
+            "grok",
+            json!({"config": "[models]\ndefault = \"fixture\"\n\n[model.fixture]\nmodel = \"grok-fixture\"\nbase_url = \"https://grok.example.invalid/v1\"\nname = \"fixture\"\napi_key = \"fixture-grok\"\napi_backend = \"chat_completions\"\ncontext_window = 500000\n"}),
+        ),
+        row(
+            "agy",
+            "agy",
+            json!({
+                "env": {"GOOGLE_GEMINI_BASE_URL": "https://agy.example.invalid/v1", "GEMINI_API_KEY": "fixture-agy"},
+                "gateway": {"wireProtocol": "openai", "models": ["agy-fixture"], "defaultModel": "agy-fixture"},
+            }),
+        ),
+        // pi's own: its key may stand for a variable, `authHeader` sends it
+        // as a bearer token, its headers come along.
+        Row {
+            name: "Team",
+            ..row(
+                "pi",
+                "team",
+                json!({
+                    "baseUrl": "https://team.example.invalid",
+                    "api": "anthropic-messages",
+                    "apiKey": "$PI_FIXTURE_KEY",
+                    "authHeader": true,
+                    "headers": {"X-Team": "fixture-team"},
+                    "models": [{"id": "team-fixture", "name": "Team"}],
+                }),
+            )
+        },
+        row(
+            "omp",
+            "omp",
+            json!({"baseUrl": "https://omp.example.invalid/v1", "apiKey": "fixture-omp", "api": "openai-responses", "models": [{"id": "omp-fixture"}]}),
+        ),
+        row(
+            "opencode",
+            "oc",
+            json!({"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "https://opencode.example.invalid/v1", "apiKey": "fixture-opencode"}, "models": {"oc-fixture": {"name": "OC"}}}),
+        ),
+        row(
+            "openclaw",
+            "claw",
+            json!({"baseUrl": "https://claw.example.invalid/v1beta", "apiKey": "fixture-claw", "api": "google-generative-ai", "models": [{"id": "claw-fixture"}]}),
+        ),
+        row(
+            "hermes",
+            "hermes",
+            json!({"base_url": "https://hermes.example.invalid/v1", "api_key": "fixture-hermes", "api_mode": "codex_responses", "models": [{"id": "hermes-fixture"}]}),
+        ),
+        row(
+            "mcode",
+            "mc",
+            json!({"kind": "custom", "api": "anthropic-messages", "options": {"baseURL": "https://mcode.example.invalid", "apiKey": "fixture-mcode"}, "models": {"mc-fixture": {"name": "mc"}}}),
+        ),
+        row(
+            "dsh",
+            "ds",
+            json!({"kind": "custom", "api": "openai-completions", "options": {"baseURL": "https://dsh.example.invalid/v1", "apiKey": "fixture-dsh"}, "models": {"ds-fixture": {}}}),
+        ),
+        row(
+            "kimi",
+            "kimi",
+            json!({"provider": {"type": "openai_responses", "base_url": "https://kimi.example.invalid/v1", "api_key": "fixture-kimi"}, "models": {"kimi/k2": {"model": "k2-fixture", "max_context_size": 131072}}}),
+        ),
+        row(
+            "qoder",
+            "qoder",
+            json!({"displayName": "Q", "protocol": "anthropic", "baseUrl": "https://qoder.example.invalid", "apiKey": "fixture-qoder", "model": "q-fixture", "models": [{"model": "q-fixture"}]}),
+        ),
+        row(
+            "copilot",
+            "cop",
+            json!({"provider": {"type": "openai", "wireApi": "responses", "baseUrl": "https://copilot.example.invalid/v1", "bearerToken": "fixture-copilot"}, "models": [{"id": "cop-fixture"}]}),
+        ),
+        row(
+            "workbuddy",
+            "wb",
+            json!({"vendor": "WB", "url": "https://wb.example.invalid/v1/chat/completions", "apiKey": "fixture-wb", "models": [{"id": "wb-fixture", "supportsToolCall": true}]}),
+        ),
+        row(
+            "zcode",
+            "zc",
+            json!({"name": "ZC", "kind": "openai", "options": {"baseURL": "https://zcode.example.invalid/v1", "apiKey": "fixture-zcode"}, "models": {"zc-fixture": {}}}),
+        ),
+    ];
+    // Nothing to bring: an app's own sign-in, an account CC Switch signs in
+    // to, Vela's own nodes, an app or a protocol that cannot be told, a card
+    // without an address.
+    rows.extend([
+        Row {
+            category: Some("official"),
+            ..row("claude", "official", json!({"env": {}}))
+        },
+        Row {
+            meta: json!({"providerType": "codex_oauth"}),
+            ..row(
+                "codex",
+                "oauth",
+                json!({"config": codex("custom", "base_url = \"https://oauth.example.invalid/v1\"")}),
+            )
+        },
+        row(
+            "pi",
+            "vela-claude",
+            json!({"baseUrl": "http://127.0.0.1:43721", "api": "anthropic-messages", "apiKey": "fixture-vela", "models": [{"id": "m"}]}),
+        ),
+        row(
+            "codebuddy",
+            "cb",
+            json!({"baseUrl": "https://cb.example.invalid/v1", "apiKey": "fixture-cb"}),
+        ),
+        row(
+            "pi",
+            "codex-oauth",
+            json!({"baseUrl": "https://pi.example.invalid/v1", "api": "openai-codex-responses", "apiKey": "fixture-pi"}),
+        ),
+        row(
+            "hermes",
+            "bedrock",
+            json!({"base_url": "https://bedrock.example.invalid", "api_key": "fixture-bedrock", "api_mode": "bedrock"}),
+        ),
+        row(
+            "claude",
+            "anthropic",
+            json!({"env": {"ANTHROPIC_AUTH_TOKEN": "fixture-anthropic"}}),
+        ),
+    ]);
+    let db = f.database(&rows);
+    let preview = f.preview();
+    assert_eq!(note(&preview), None);
+    let shown = serde_json::to_string(&preview).unwrap();
+    for secret in [
+        "fixture-claude",
+        "fixture-codex",
+        "fixture-gemini",
+        "fixture-grok",
+        "fixture-agy",
+        "fixture-env-key",
+        "fixture-team",
+        "fixture-omp",
+        "fixture-opencode",
+        "fixture-claw",
+        "fixture-hermes",
+        "fixture-mcode",
+        "fixture-dsh",
+        "fixture-kimi",
+        "fixture-qoder",
+        "fixture-copilot",
+        "fixture-wb",
+        "fixture-zcode",
+        "fixture-vela",
+    ] {
+        assert!(!shown.contains(secret), "{secret} shown");
+    }
+    use Protocol::{ChatCompletions as Chat, GeminiNative as Gemini, Messages, Responses};
+    let expected: [(&str, &str, Protocol, &str, &[&str]); 21] = [
+        (
+            "claude/chat",
+            "Claude Code",
+            Chat,
+            "https://chat.example.invalid/api/v1",
+            &[],
+        ),
+        (
+            "claude/relay",
+            "Claude Code",
+            Messages,
+            "https://claude.example.invalid/v1",
+            &["claude-fixture", "haiku-fixture"],
+        ),
+        (
+            "codex/anthropic",
+            "Codex",
+            Messages,
+            "https://anthropic.example.invalid/v1",
+            &["gpt-fixture"],
+        ),
+        (
+            "codex/bearer",
+            "Codex",
+            Responses,
+            "https://bearer.example.invalid/v1",
+            &["gpt-fixture"],
+        ),
+        (
+            "codex/chat",
+            "Codex",
+            Chat,
+            "https://codex.example.invalid/v1",
+            &["gpt-fixture"],
+        ),
+        (
+            "codex/keyless",
+            "Codex",
+            Responses,
+            "https://keyless.example.invalid/v1",
+            &["gpt-fixture"],
+        ),
+        (
+            "gemini/gem",
+            "Gemini CLI",
+            Gemini,
+            "https://gemini.example.invalid/v1",
+            &["gemini-fixture"],
+        ),
+        (
+            "grokbuild/grok",
+            "Grok Build",
+            Chat,
+            "https://grok.example.invalid/v1",
+            &["grok-fixture"],
+        ),
+        (
+            "agy/agy",
+            "Antigravity",
+            Chat,
+            "https://agy.example.invalid/v1",
+            &["agy-fixture"],
+        ),
+        (
+            "pi/team",
+            "pi",
+            Messages,
+            "https://team.example.invalid/v1",
+            &["team-fixture"],
+        ),
+        (
+            "omp/omp",
+            "Oh My Pi",
+            Responses,
+            "https://omp.example.invalid/v1",
+            &["omp-fixture"],
+        ),
+        (
+            "opencode/oc",
+            "OpenCode",
+            Chat,
+            "https://opencode.example.invalid/v1",
+            &["oc-fixture"],
+        ),
+        (
+            "openclaw/claw",
+            "OpenClaw",
+            Gemini,
+            "https://claw.example.invalid/v1beta",
+            &["claw-fixture"],
+        ),
+        (
+            "hermes/hermes",
+            "Hermes",
+            Responses,
+            "https://hermes.example.invalid/v1",
+            &["hermes-fixture"],
+        ),
+        (
+            "mcode/mc",
+            "MiniMax Code",
+            Messages,
+            "https://mcode.example.invalid/v1",
+            &["mc-fixture"],
+        ),
+        (
+            "dsh/ds",
+            "DSH",
+            Chat,
+            "https://dsh.example.invalid/v1",
+            &["ds-fixture"],
+        ),
+        (
+            "kimi/kimi",
+            "Kimi Code",
+            Responses,
+            "https://kimi.example.invalid/v1",
+            &["k2-fixture"],
+        ),
+        (
+            "qoder/qoder",
+            "Qoder CLI",
+            Messages,
+            "https://qoder.example.invalid/v1",
+            &["q-fixture"],
+        ),
+        (
+            "copilot/cop",
+            "Copilot CLI",
+            Responses,
+            "https://copilot.example.invalid/v1",
+            &["cop-fixture"],
+        ),
+        (
+            "workbuddy/wb",
+            "WorkBuddy",
+            Chat,
+            "https://wb.example.invalid/v1",
+            &["wb-fixture"],
+        ),
+        (
+            "zcode/zc",
+            "ZCode",
+            Responses,
+            "https://zcode.example.invalid/v1",
+            &["zc-fixture"],
+        ),
+    ];
+    // Listed by app as CC Switch lists them, then by their place there.
+    let ids: Vec<&str> = preview.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        expected
+            .iter()
+            .map(|(id, ..)| format!("ccswitch:{id}"))
+            .collect::<Vec<_>>()
+    );
+    for (id, app, protocol, base_url, models) in &expected {
+        let item = item(&preview, &format!("ccswitch:{id}"));
+        assert_eq!(item.source, PiImportSource::CcSwitch, "{id}");
+        assert_eq!(item.app.as_deref(), Some(*app), "{id}");
+        assert_eq!(
+            (item.protocol, item.base_url.as_str()),
+            (*protocol, *base_url),
+            "{id}"
+        );
+        assert_eq!(item.models, *models, "{id}");
+        let status = if *id == "codex/keyless" {
+            PiImportStatus::NeedsKey
+        } else {
+            PiImportStatus::Ready
+        };
+        assert_eq!(item.status, status, "{id}");
+    }
+    assert_eq!(
+        item(&preview, "ccswitch:codex/keyless").reason.as_deref(),
+        Some("未配置 Key")
+    );
+    assert_eq!(item(&preview, "ccswitch:claude/chat").name, "Chat Relay");
+
+    let selected: Vec<String> = expected
+        .iter()
+        .map(|(id, ..)| format!("ccswitch:{id}"))
+        .collect();
+    let selected: Vec<&str> = selected.iter().map(String::as_str).collect();
+    let result = f
+        .commit(
+            &preview,
+            &selected,
+            &[("ccswitch:codex/keyless", "fixture-typed")],
+        )
+        .unwrap();
+    assert!(
+        result
+            .results
+            .iter()
+            .all(|r| r.status == PiImportOutcome::Success),
+        "{:?}",
+        result.results
+    );
+    let (p, c, _) = f.imported("relay");
+    assert_eq!(
+        (p.token.as_str(), c.protocol, c.messages_auth),
+        ("fixture-claude", Messages, Some(MessagesAuth::Bearer))
+    );
+    assert_eq!(
+        p.allowed_models,
+        Some(vec![
+            "claude-fixture".to_owned(),
+            "haiku-fixture".to_owned()
+        ])
+    );
+    let (p, c, _) = f.imported("Chat Relay");
+    assert_eq!(
+        (p.token.as_str(), c.protocol, c.messages_auth),
+        ("fixture-claude-chat", Chat, None)
+    );
+    // `ANTHROPIC_API_KEY` goes as Anthropic's own header.
+    let (_, c, _) = f.imported("qoder");
+    assert_eq!((c.protocol, c.messages_auth), (Messages, None));
+    let (p, _, _) = f.imported("bearer");
+    assert_eq!(p.token, "fixture-codex-bearer");
+    let (p, _, _) = f.imported("keyless");
+    assert_eq!(p.token, "fixture-typed");
+    let (p, c, _) = f.imported("Team");
+    assert_eq!(
+        (p.token.as_str(), c.messages_auth),
+        ("fixture-env-key", Some(MessagesAuth::Bearer))
+    );
+    assert_eq!(c.headers["x-team"], "fixture-team");
+    let (p, c, _) = f.imported("wb");
+    assert_eq!(
+        (p.base_url.as_str(), c.protocol),
+        ("https://wb.example.invalid/v1", Chat)
+    );
+    // CC Switch's database is left as it was.
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM providers", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        rows.len() as i64
+    );
+}
+
+#[test]
+fn cc_switch_s_database_is_only_read() {
+    let f = fixture();
+    let card = row(
+        "claude",
+        "relay",
+        json!({"env": {"ANTHROPIC_BASE_URL": "https://claude.example.invalid", "ANTHROPIC_AUTH_TOKEN": "fixture-claude"}}),
+    );
+    // While CC Switch runs, its database is in WAL mode with its log beside
+    // it, and what is in the log is read too. CC Switch is another process:
+    // its files are copied, as one process shares a file's locks and log
+    // index among its own connections.
+    let live = f.temp.path().join("live");
+    let db = database_in(&live, &[]);
+    let mode: String = db
+        .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    db.execute(
+        "INSERT INTO providers (id, app_type, name, settings_config) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![card.id, card.app, card.name, card.settings.to_string()],
+    )
+    .unwrap();
+    std::fs::create_dir_all(&f.cc_switch).unwrap();
+    for name in ["cc-switch.db", "cc-switch.db-wal", "cc-switch.db-shm"] {
+        std::fs::copy(live.join(name), f.cc_switch.join(name)).unwrap();
+    }
+    let before = files(&f.cc_switch);
+    let preview = f.preview();
+    assert_eq!(
+        item(&preview, "ccswitch:claude/relay").status,
+        PiImportStatus::Ready
+    );
+    unchanged(&before, &f.cc_switch);
+
+    // Once it has quit, the file alone, and nothing is made beside it.
+    drop(db);
+    assert!(!live.join("cc-switch.db-wal").exists());
+    for name in ["cc-switch.db-wal", "cc-switch.db-shm"] {
+        std::fs::remove_file(f.cc_switch.join(name)).unwrap();
+    }
+    std::fs::copy(live.join("cc-switch.db"), f.database_path()).unwrap();
+    let before = files(&f.cc_switch);
+    let preview = f.preview();
+    assert_eq!(preview.items.len(), 1);
+    unchanged(&before, &f.cc_switch);
+    assert_eq!(before.keys().collect::<Vec<_>>(), ["cc-switch.db"]);
+}
+
+#[test]
+fn cc_switch_s_older_keeping_is_read_too() {
+    let f = fixture();
+    // Before its database: one `config.json`, a section for each app.
+    std::fs::create_dir_all(&f.cc_switch).unwrap();
+    let config = json!({
+        "version": 2,
+        "claude": {
+            "current": "relay",
+            "providers": {
+                "relay": {
+                    "id": "relay",
+                    "name": "Relay",
+                    "settingsConfig": {"env": {"ANTHROPIC_BASE_URL": "https://claude.example.invalid", "ANTHROPIC_AUTH_TOKEN": "fixture-claude"}},
+                    "sortIndex": 1,
+                },
+                "official": {"id": "official", "name": "Claude Official", "settingsConfig": {"env": {}}, "category": "official"},
+            },
+        },
+        "codex": {
+            "current": "chat",
+            "providers": {
+                "chat": {
+                    "id": "chat",
+                    "name": "Chat",
+                    "settingsConfig": {
+                        "auth": {"OPENAI_API_KEY": "fixture-codex"},
+                        "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://codex.example.invalid/v1\"\nwire_api = \"chat\"\n",
+                    },
+                    "meta": {},
+                },
+            },
+        },
+        "mcp": {"claude": {"servers": {}}},
+    });
+    std::fs::write(f.cc_switch.join("config.json"), format!("\u{feff}{config}")).unwrap();
+    let preview = f.preview();
+    assert_eq!(note(&preview), None);
+    let ids: Vec<&str> = preview.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["ccswitch:claude/relay", "ccswitch:codex/chat"]);
+    assert_eq!(
+        item(&preview, "ccswitch:codex/chat").protocol,
+        Protocol::ChatCompletions
+    );
+    let result = f.commit(&preview, &["ccswitch:claude/relay"], &[]).unwrap();
+    assert_eq!(
+        outcome(&result, "ccswitch:claude/relay").0,
+        PiImportOutcome::Success
+    );
+    assert_eq!(f.imported("Relay").0.token, "fixture-claude");
+
+    // A database, once there, is read instead; one made by an older CC
+    // Switch lacks some columns.
+    std::fs::remove_file(f.cc_switch.join("config.json")).unwrap();
+    let db = rusqlite::Connection::open(f.database_path()).unwrap();
+    db.execute_batch(
+        "CREATE TABLE providers (id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, settings_config TEXT NOT NULL, PRIMARY KEY (id, app_type))",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO providers VALUES ('gem', 'gemini', 'Gem', ?1)",
+        [json!({"env": {"GOOGLE_GEMINI_BASE_URL": "https://gemini.example.invalid", "GEMINI_API_KEY": "fixture-gemini"}}).to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let preview = f.preview();
+    let ids: Vec<&str> = preview.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["ccswitch:gemini/gem"]);
+}
+
+#[test]
+fn cc_switch_s_group_says_why_it_lists_nothing() {
+    let f = fixture();
+    f.models_json(
+        r#"{ "providers": { "one": { "baseUrl": "https://one.example.invalid/v1", "api": "openai-responses", "apiKey": "fixture-one", "models": [{ "id": "r" }] } } }"#,
+    );
+    let preview = f.preview();
+    assert_eq!(note(&preview), Some("未找到 CC Switch"));
+    assert_eq!(preview.items.len(), 1);
+    let shown = serde_json::to_value(&preview).unwrap();
+    assert_eq!(shown["notes"], json!({"ccswitch": "未找到 CC Switch"}));
+
+    std::fs::create_dir_all(&f.cc_switch).unwrap();
+    std::fs::write(f.cc_switch.join("config.json"), "{ not json").unwrap();
+    assert_eq!(
+        note(&f.preview()),
+        Some("CC Switch 的 config.json 无法解析，未列出其中的供应商")
+    );
+    std::fs::write(f.database_path(), "not a database").unwrap();
+    let preview = f.preview();
+    assert_eq!(
+        note(&preview),
+        Some("CC Switch 的数据库无法读取，未列出其中的供应商")
+    );
+    // pi's own are listed all the same.
     assert_eq!(preview.items.len(), 1);
     assert!(preview.token.is_some());
+
+    std::fs::remove_file(f.database_path()).unwrap();
+    let _db = f.database(&[Row {
+        category: Some("official"),
+        ..row("codex", "official", json!({"auth": {}, "config": ""}))
+    }]);
+    assert_eq!(note(&f.preview()), Some("CC Switch 中没有可导入的供应商"));
+}
+
+#[test]
+fn a_card_listed_already_or_had_already_is_said_to_be() {
+    let f = fixture();
+    // CC Switch keeps the providers of pi's own `models.json` too.
+    f.models_json(
+        r#"{ "providers": { "team": { "baseUrl": "https://team.example.invalid/v1", "api": "openai-completions", "apiKey": "fixture-team", "models": [{ "id": "t" }] } } }"#,
+    );
+    f.edit(json!({
+        "op": "savePiProvider",
+        "name": "Relay",
+        "baseUrl": "https://claude.example.invalid/v1",
+        "token": "fixture-claude",
+        "protocol": "messages",
+    }));
+    let _db = f.database(&[
+        row(
+            "pi",
+            "team",
+            json!({"baseUrl": "https://team.example.invalid/v1/", "api": "openai-completions", "apiKey": "fixture-team", "models": [{"id": "t"}]}),
+        ),
+        row(
+            "claude",
+            "relay",
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://claude.example.invalid", "ANTHROPIC_AUTH_TOKEN": "fixture-claude"}}),
+        ),
+        Row {
+            name: "Relay",
+            ..row(
+                "codex",
+                "relay",
+                json!({"auth": {"OPENAI_API_KEY": "fixture-codex"}, "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://claude.example.invalid/v1\"\n"}),
+            )
+        },
+    ]);
+    let preview = f.preview();
+    let ids: Vec<&str> = preview.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["pi:team", "ccswitch:claude/relay", "ccswitch:codex/relay"]
+    );
+    assert_eq!(
+        item(&preview, "ccswitch:claude/relay").status,
+        PiImportStatus::Imported
+    );
+    // A name pi's gateway has already is told apart by the app.
+    let result = f
+        .commit(
+            &preview,
+            &["ccswitch:claude/relay", "ccswitch:codex/relay"],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        outcome(&result, "ccswitch:claude/relay"),
+        (PiImportOutcome::Skipped, Some("已导入".into()))
+    );
+    assert_eq!(
+        outcome(&result, "ccswitch:codex/relay").0,
+        PiImportOutcome::Success
+    );
+    assert_eq!(f.imported("Relay (Codex)").1.protocol, Protocol::Responses);
 }
 
 #[test]

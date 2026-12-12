@@ -1,14 +1,28 @@
-//! What pi's gateway takes in from elsewhere: the providers of the other
-//! platforms' gateways, and those of pi's own `models.json`. Each comes in as
-//! a provider of its own and is kept in step with nothing afterwards. Keys
-//! stay in Rust: a preview holds them under a token, and the window is shown
-//! the rest.
+//! What pi's gateway takes in from outside Vela: the providers of pi's own
+//! `models.json`, and those CC Switch keeps. Each comes in as a provider of
+//! its own and is kept in step with nothing afterwards. Keys stay in Rust: a
+//! preview holds them under a token, and the window is shown the rest. The
+//! other platforms' gateways are no source: pi reaches those through them.
 use super::*;
 use provider_protocol::{Connection, MessagesAuth, Protocol};
 use serde_json::{Map, Value};
 
+#[path = "ccswitch.rs"]
+mod ccswitch;
+
 /// How long a preview holds what it found.
 const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// The nodes Vela writes into pi's `models.json`: the gateway's own, and one
+/// for each platform pi reaches through Vela. They are never imported.
+const MANAGED: [&str; 6] = [
+    "vela",
+    "vela-codex",
+    "vela-claude",
+    "vela-agy",
+    "vela-grok",
+    "vela-dsh",
+];
 
 #[derive(Default)]
 pub struct Service(Mutex<Option<Pending>>);
@@ -23,24 +37,11 @@ struct Pending {
 #[derive(Clone)]
 struct Candidate {
     item: PiImportItem,
-    /// The platform it comes from, added to its name when pi's gateway has a
+    /// Where it comes from, added to its name when pi's gateway has a
     /// provider of that name already.
     platform: &'static str,
     /// The provider it becomes; none when it cannot be one.
     copy: Option<ProviderCopy>,
-}
-
-impl PiImportSource {
-    fn of(client: ClientId) -> Self {
-        match client {
-            ClientId::Codex => Self::Codex,
-            ClientId::Claude => Self::Claude,
-            ClientId::Agy => Self::Agy,
-            ClientId::Grok => Self::Grok,
-            ClientId::Dsh => Self::Dsh,
-            ClientId::Pi => Self::Pi,
-        }
-    }
 }
 
 impl Candidate {
@@ -65,19 +66,44 @@ impl Candidate {
             item.status = PiImportStatus::Imported;
         }
     }
+
+    /// Whether this settled item and `other` are one provider with its key:
+    /// the same address, key, protocol and headers.
+    fn same(&self, other: &Candidate) -> bool {
+        let usable = |c: &Candidate| {
+            matches!(
+                c.item.status,
+                PiImportStatus::Ready | PiImportStatus::Imported
+            )
+        };
+        let (Some(a), Some(b)) = (&self.copy, &other.copy) else {
+            return false;
+        };
+        let headers =
+            |copy: &ProviderCopy| copy.grok_connection.as_ref().map(|c| c.headers.clone());
+        usable(self)
+            && usable(other)
+            && !a.provider.token.is_empty()
+            && a.provider.token == b.provider.token
+            && self.item.protocol == other.item.protocol
+            && self.item.base_url == other.item.base_url
+            && headers(a) == headers(b)
+    }
 }
 
 impl Gateway {
-    /// The providers the other platforms' gateways, `sources`, and pi's own
-    /// `models.json` under `home` have, as pi's gateway could take them in.
-    pub fn preview_pi_import(&self, home: &Path, sources: &[&Gateway]) -> Result<PiImportPreview> {
-        self.preview_pi_import_with(home, sources, &|name| std::env::var(name).ok())
+    /// The providers pi's own `models.json` under `home` has, and those CC
+    /// Switch keeps under `user_home`, as pi's gateway could take them in.
+    pub fn preview_pi_import(&self, home: &Path, user_home: &Path) -> Result<PiImportPreview> {
+        self.preview_pi_import_with(home, &user_home.join(".cc-switch"), &|name| {
+            std::env::var(name).ok()
+        })
     }
 
     pub(in crate::gateway) fn preview_pi_import_with(
         &self,
         home: &Path,
-        sources: &[&Gateway],
+        cc_switch: &Path,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<PiImportPreview> {
         if self.0.client != ClientId::Pi {
@@ -85,48 +111,20 @@ impl Gateway {
         }
         *self.0.pi_import.0.lock() = None;
         let mut candidates = Vec::new();
-        for gateway in sources {
-            let client = gateway.0.client;
-            if client == ClientId::Pi {
-                continue;
-            }
-            let copies: Vec<ProviderCopy> = {
-                let s = gateway.0.inner.lock();
-                s.store
-                    .providers
-                    .iter()
-                    .filter_map(|p| s.store.provider_copy(&p.id).ok())
-                    .map(|(_, copy)| copy)
-                    .collect()
-            };
-            let source = PiImportSource::of(client);
-            for copy in copies {
-                let copy = copy.for_pi(client);
-                let p = &copy.provider;
-                candidates.push(Candidate {
-                    item: PiImportItem {
-                        id: format!("{}:{}", client.usage_name(), p.id),
-                        source,
-                        name: p.name.clone(),
-                        base_url: String::new(),
-                        protocol: copy
-                            .grok_connection
-                            .as_ref()
-                            .map(|c| c.protocol)
-                            .unwrap_or_default(),
-                        models: p.allowed_models.clone().unwrap_or_default(),
-                        status: PiImportStatus::Ready,
-                        reason: None,
-                    },
-                    platform: client.name(),
-                    copy: Some(copy),
-                });
-            }
-        }
         let mut error = None;
         match nodes(home, env) {
             Ok(found) => candidates.extend(found),
             Err(e) => error = Some(e.message),
+        }
+        let mut notes = BTreeMap::new();
+        match ccswitch::candidates(cc_switch, env) {
+            Ok(Some(found)) => candidates.extend(found),
+            Ok(None) => {
+                notes.insert(PiImportSource::CcSwitch, "未找到 CC Switch".to_owned());
+            }
+            Err(e) => {
+                notes.insert(PiImportSource::CcSwitch, e.message);
+            }
         }
         let port = self.try_listener_view()?.port;
         let revision = {
@@ -138,6 +136,28 @@ impl Gateway {
             }
             self.view_revision(&s)?
         };
+        // CC Switch keeps what pi's own `models.json` has, and often one
+        // provider for several apps: what is listed already is not again.
+        let mut kept: Vec<Candidate> = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            if candidate.item.source == PiImportSource::CcSwitch
+                && kept.iter().any(|other| other.same(&candidate))
+            {
+                continue;
+            }
+            kept.push(candidate);
+        }
+        let candidates = kept;
+        if !notes.contains_key(&PiImportSource::CcSwitch)
+            && !candidates
+                .iter()
+                .any(|c| c.item.source == PiImportSource::CcSwitch)
+        {
+            notes.insert(
+                PiImportSource::CcSwitch,
+                "CC Switch 中没有可导入的供应商".to_owned(),
+            );
+        }
         let token = candidates
             .iter()
             .any(|c| {
@@ -160,6 +180,7 @@ impl Gateway {
             revision,
             items,
             error,
+            notes,
         })
     }
 
@@ -288,8 +309,8 @@ fn protocol_of(api: &str) -> Option<Protocol> {
     })
 }
 
-/// The providers of pi's own `models.json` but the gateway's node, as many
-/// items as each has ways of reaching it.
+/// The providers of pi's own `models.json` but Vela's nodes, as many items as
+/// each has ways of reaching it.
 fn nodes(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Candidate>> {
     let Some(raw) = storage::read_user_optional(&ClientId::Pi.config(home))? else {
         return Ok(Vec::new());
@@ -308,7 +329,7 @@ fn nodes(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Candid
     };
     Ok(providers
         .iter()
-        .filter(|(key, _)| key.as_str() != "vela")
+        .filter(|(key, _)| !MANAGED.contains(&key.as_str()))
         .filter_map(|(key, node)| Some(node_candidates(key, node.as_object()?, env)))
         .flatten()
         .collect())
@@ -415,49 +436,96 @@ fn group_candidate(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Candidate {
     let protocol = group.api.as_deref().and_then(protocol_of);
-    let mut item = PiImportItem {
+    let item = PiImportItem {
         id,
         source: PiImportSource::Pi,
-        name: name.clone(),
+        app: None,
+        name,
         base_url: String::new(),
         protocol: protocol.unwrap_or_default(),
-        models: group.models.clone(),
+        models: group.models,
         status: PiImportStatus::Unsupported,
         reason: None,
     };
-    let unsupported = |mut item: PiImportItem, reason: String| {
-        item.reason = Some(reason);
-        Candidate {
-            item,
-            platform: ClientId::Pi.name(),
-            copy: None,
-        }
-    };
+    let platform = ClientId::Pi.name();
     let Some(base_url) = group.base_url else {
-        return unsupported(item, "未写明 baseUrl".into());
+        return unsupported(item, platform, "未写明 baseUrl".into());
     };
-    let Some(protocol) = protocol else {
-        return unsupported(
-            item,
-            match &group.api {
-                Some(api) => format!("网关不支持 {api}"),
-                None => "未写明 api".into(),
-            },
-        );
-    };
+    if protocol.is_none() {
+        let reason = match &group.api {
+            Some(api) => format!("网关不支持 {api}"),
+            None => "未写明 api".into(),
+        };
+        return unsupported(item, platform, reason);
+    }
+    pi_like(
+        item,
+        platform,
+        base_url,
+        auth_header,
+        &group.headers,
+        credential,
+        env,
+    )
+}
+
+/// The item of a provider written the way pi writes one, on the protocol
+/// `item` names: with `authHeader`, and headers and a key that may stand for
+/// a variable or a command.
+fn pi_like(
+    item: PiImportItem,
+    platform: &'static str,
+    base_url: String,
+    auth_header: bool,
+    headers: &Map<String, Value>,
+    credential: &std::result::Result<String, String>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Candidate {
+    let protocol = item.protocol;
     // pi sends a Gemini key as a bearer token as well; a provider of the
     // gateway keeps no second copy of its key that would follow it when the
     // key is changed, nor shows a key among its headers.
     if auth_header && protocol == Protocol::GeminiNative {
         return unsupported(
             item,
+            platform,
             "Gemini 协议的 authHeader 无法导入，请手动添加并设置 Authorization 请求头".into(),
         );
     }
-    let headers = match resolve_headers(&group.headers, env) {
+    let headers = match resolve_headers(headers, env) {
         Ok(headers) => headers,
-        Err(reason) => return unsupported(item, reason),
+        Err(reason) => return unsupported(item, platform, reason),
     };
+    let connection = Connection {
+        protocol,
+        headers,
+        query: BTreeMap::new(),
+        messages_auth: (auth_header && protocol == Protocol::Messages)
+            .then_some(MessagesAuth::Bearer),
+    };
+    found(item, platform, base_url, credential, connection)
+}
+
+/// An item that cannot come in, and why.
+fn unsupported(mut item: PiImportItem, platform: &'static str, reason: String) -> Candidate {
+    item.status = PiImportStatus::Unsupported;
+    item.reason = Some(reason);
+    Candidate {
+        item,
+        platform,
+        copy: None,
+    }
+}
+
+/// The item of a provider that can come in, on `connection`: ready with its
+/// key, or waiting for one to be typed.
+fn found(
+    mut item: PiImportItem,
+    platform: &'static str,
+    base_url: String,
+    credential: &std::result::Result<String, String>,
+    connection: Connection,
+) -> Candidate {
     let (token, status, reason) = match credential {
         Ok(key) => (key.clone(), PiImportStatus::Ready, None),
         Err(reason) => (
@@ -468,18 +536,11 @@ fn group_candidate(
     };
     item.status = status;
     item.reason = reason;
-    let connection = Connection {
-        protocol,
-        headers,
-        query: BTreeMap::new(),
-        messages_auth: (auth_header && protocol == Protocol::Messages)
-            .then_some(MessagesAuth::Bearer),
-    };
-    let models = (!group.models.is_empty()).then_some(group.models);
-    let copy = ProviderCopy::pi_node(name, base_url, token, connection, models);
+    let models = (!item.models.is_empty()).then(|| item.models.clone());
+    let copy = ProviderCopy::external(item.name.clone(), base_url, token, connection, models);
     Candidate {
         item,
-        platform: ClientId::Pi.name(),
+        platform,
         copy: Some(copy),
     }
 }
