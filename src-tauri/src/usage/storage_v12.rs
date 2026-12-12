@@ -499,12 +499,15 @@ pub(super) struct AntigravityAttemptRow {
     /// The provider of the client's own the request went to, where the
     /// client's records tell it: pi's sessions do.
     pub api_provider: Option<String>,
+    /// How the attempt was read: whether one of pi's went through Vela.
+    pub transport: Option<String>,
 }
 
 struct StatsShape {
     display_name: Option<String>,
     cache_savings_rates: Option<(rust_decimal::Decimal, rust_decimal::Decimal)>,
     api_provider: Option<String>,
+    transport: Option<String>,
 }
 #[derive(serde::Deserialize)]
 struct StatsPrice {
@@ -536,6 +539,19 @@ pub(super) fn scan_client_attempts(
     min_time: i64,
     max_time: i64,
     operation: Option<&str>,
+    visit: impl FnMut(AntigravityAttemptRow) -> Result<()>,
+) -> Result<()> {
+    scan_client_attempts_with(c, client, None, min_time, max_time, operation, visit)
+}
+/// As `scan_client_attempts`, of the requests that came in with one of the
+/// keys `entries`, a JSON list of their ids, where it is given.
+pub(super) fn scan_client_attempts_with(
+    c: &Connection,
+    client: &str,
+    entries: Option<&str>,
+    min_time: i64,
+    max_time: i64,
+    operation: Option<&str>,
     mut visit: impl FnMut(AntigravityAttemptRow) -> Result<()>,
 ) -> Result<()> {
     let mut stmt = db(c.prepare_cached(
@@ -549,12 +565,13 @@ pub(super) fn scan_client_attempts(
          LEFT JOIN v12_dictionary p ON p.id=a.provider
          LEFT JOIN v12_dictionary shape_value ON shape_value.id=a.shape
          WHERE r.client=usage_label(?3) AND r.effective=1 AND r.time>=?1 AND r.time<=?2
+           AND (?4 IS NULL OR r.entry IN (SELECT usage_key(value) FROM json_each(?4)))
          ORDER BY r.rid,a.ordinal",
     ))?;
     let mut diagnostics = diagnostics::ScanCache::default();
     let mut shapes: std::collections::BTreeMap<i64, std::sync::Arc<StatsShape>> =
         std::collections::BTreeMap::new();
-    let mut rows = db(stmt.query(params![min_time, max_time, client]))?;
+    let mut rows = db(stmt.query(params![min_time, max_time, client, entries]))?;
     let mut request_id = None;
     let mut attempts = Vec::new();
     let mut request_operation = "model";
@@ -595,6 +612,7 @@ pub(super) fn scan_client_attempts(
                 let decoded = std::sync::Arc::new(StatsShape {
                     display_name: value["modelDisplayName"].as_str().map(str::to_owned),
                     api_provider: value["apiProvider"].as_str().map(str::to_owned),
+                    transport: value["transport"].as_str().map(str::to_owned),
                     cache_savings_rates: price
                         .as_ref()
                         .and_then(|p| super::pricing::cache_savings_rates(&p.rates, &p.multiplier)),
@@ -662,6 +680,7 @@ pub(super) fn scan_client_attempts(
             request_unpriced: opt_u64(14)?.unwrap_or(0) > 0,
             provider_unpriced: false,
             api_provider: shape.as_ref().and_then(|s| s.api_provider.clone()),
+            transport: shape.as_ref().and_then(|s| s.transport.clone()),
         });
     }
     flush(&mut attempts, request_operation, &mut visit)
@@ -679,6 +698,8 @@ pub(super) struct DirectAttempt<'a> {
     /// Whether it is the last of its request.
     pub is_final: bool,
     pub provider: Option<String>,
+    /// The provider of pi's a request of its sessions asked directly.
+    pub api_provider: Option<&'a str>,
     pub status: Option<u16>,
     pub outcome: &'a str,
     pub error_code: Option<&'a str>,
@@ -698,10 +719,10 @@ pub(super) fn scan_direct_attempts(
     mut visit: impl FnMut(DirectAttempt<'_>) -> Result<()>,
 ) -> Result<()> {
     use std::collections::btree_map::{BTreeMap, Entry};
-    // One client is named twice, so that the statement is the same for it.
+    // One client is named thrice, so that the statement is the same for it.
     let clients = match client {
-        None => ["antigravity", "claude"],
-        Some(client @ ("antigravity" | "claude")) => [client; 2],
+        None => ["antigravity", "claude", "pi"],
+        Some(client @ ("antigravity" | "claude" | "pi")) => [client; 3],
         Some(_) => return Ok(()),
     };
     // The first token is a sample where `metric_select` counts it one. No
@@ -715,25 +736,37 @@ pub(super) fn scan_direct_attempts(
          JOIN v12_all_attempts a ON a.owner=r.rid
          LEFT JOIN v12_dictionary p ON p.id=a.provider
          WHERE r.effective=1 AND r.time>=?1 AND r.time<=?2
-         AND r.client IN (usage_label(?3),usage_label(?4))
-         AND r.source IN (usage_label('antigravity'),usage_label('claude'))",
+         AND r.client IN (usage_label(?3),usage_label(?4),usage_label(?5))
+         AND r.source IN (usage_label('antigravity'),usage_label('claude'),usage_label('pi'))",
     ))?;
-    // How an attempt ended and the error it gave are kept in its shape, which
-    // many attempts share.
-    let mut shapes: BTreeMap<i64, (String, Option<String>)> = BTreeMap::new();
-    let mut rows = db(stmt.query(params![min_time, max_time, clients[0], clients[1]]))?;
+    // How an attempt ended, the error it gave and the way it went are kept
+    // in its shape, which many attempts share.
+    type Shape = (String, Option<String>, Option<String>, Option<String>);
+    let mut shapes: BTreeMap<i64, Shape> = BTreeMap::new();
+    let mut rows = db(stmt.query(params![
+        min_time, max_time, clients[0], clients[1], clients[2]
+    ]))?;
     while let Some(row) = db(rows.next())? {
         let shape: i64 = db(row.get(7))?;
-        let (outcome, error_code) = match shapes.entry(shape) {
+        let (outcome, error_code, transport, api_provider) = match shapes.entry(shape) {
             Entry::Occupied(read) => read.into_mut(),
             Entry::Vacant(unread) => {
                 let value = dictionary(c, shape)?;
                 let text = |key: &str| value[key].as_str().map(str::to_owned);
-                unread.insert((text("outcome").unwrap_or_default(), text("errorCode")))
+                unread.insert((
+                    text("outcome").unwrap_or_default(),
+                    text("errorCode"),
+                    text("transport"),
+                    text("apiProvider"),
+                ))
             }
         };
         let client: String = db(row.get(0))?;
         let source: String = db(row.get(1))?;
+        // Of pi's, only what went to a provider directly reached no gateway.
+        if source == "pi" && transport.as_deref() != Some(super::pi_sessions::DIRECT) {
+            continue;
+        }
         visit(DirectAttempt {
             client: &client,
             source: &source,
@@ -741,6 +774,7 @@ pub(super) fn scan_direct_attempts(
             completed: db(row.get(3))?,
             is_final: db(row.get(4))?,
             provider: db(row.get(5))?,
+            api_provider: api_provider.as_deref(),
             status: db(row.get(6))?,
             outcome,
             error_code: error_code.as_deref(),
@@ -911,6 +945,11 @@ pub(super) fn initialize(c: &Connection) -> Result<()> {
         "INSERT INTO metadata VALUES('claude_timing_backfill_version',?1)",
         [CLAUDE_TIMING],
     ))?;
+    // Nor a pi session.
+    db(c.execute(
+        "INSERT INTO metadata VALUES('pi_session_read_version',?1)",
+        [PI_SESSIONS],
+    ))?;
     create_tables(c)?;
     query::metrics_schema(c, "usage_daily_metrics")?;
     create_views(c)?;
@@ -986,6 +1025,34 @@ pub(super) fn reread_claude_timing(c: &Connection) -> Result<()> {
     db(c.execute(
         "INSERT OR REPLACE INTO metadata VALUES('claude_timing_backfill_version',?1)",
         [CLAUDE_TIMING],
+    ))?;
+    Ok(())
+}
+/// How pi's session files are read: version 1 tells the status and code of
+/// a failure, a request the user stopped and a failure pi tried again, the
+/// effort a request asked for and how long pi timed it.
+const PI_SESSIONS: &str = "1";
+/// Whether pi's sessions were read as this version reads them.
+pub(super) fn pi_sessions_current(c: &Connection) -> Result<bool> {
+    db(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='pi_session_read_version' AND value=?1)",
+        [PI_SESSIONS],
+        |row| row.get(0),
+    ))
+}
+/// Earlier versions counted a request the user stopped and a failure pi
+/// tried again as errors, and read neither the status of a failure nor the
+/// effort asked. The files that are left are read again, once, as the
+/// Claude Code sessions were (`reread_claude_timing`): a record read again
+/// is updated where it is.
+pub(super) fn reread_pi_sessions(c: &Connection) -> Result<()> {
+    db(c.execute(
+        "INSERT INTO metadata VALUES('source_generation_pi','1') ON CONFLICT(key) DO UPDATE SET value=cast(value AS INTEGER)+1",
+        [],
+    ))?;
+    db(c.execute(
+        "INSERT OR REPLACE INTO metadata VALUES('pi_session_read_version',?1)",
+        [PI_SESSIONS],
     ))?;
     Ok(())
 }
@@ -1843,7 +1910,15 @@ pub(super) fn update(c: &Connection, r: &Record) -> Result<()> {
     ))?;
     save(c, r, effective, seq).map(|_| ())
 }
-pub(super) fn candidates(c: &Connection, seed: &Record) -> Result<Vec<Record>> {
+/// The records `seed` may be one with: of the client `platform`, or of the
+/// client `also` too, where a request one client made reached another's
+/// providers (`dedup::also`).
+pub(super) fn candidates(
+    c: &Connection,
+    seed: &Record,
+    platform: &str,
+    also: Option<&str>,
+) -> Result<Vec<Record>> {
     let response = seed
         .final_attempt()
         .and_then(|a| a.response_id.as_deref())
@@ -1858,11 +1933,11 @@ pub(super) fn candidates(c: &Connection, seed: &Record) -> Result<Vec<Record>> {
     } else {
         "source=0"
     };
-    let mut s=db(c.prepare_cached(&format!("SELECT rid FROM v12_records WHERE usage_hint(key)=usage_hint(?1) AND key=?1 UNION SELECT rid FROM v12_records WHERE ?3 IS NOT NULL AND client=usage_label(?2) AND response IS NOT NULL AND usage_hint(response)=usage_hint(?3) AND response=?3 UNION SELECT rid FROM v12_records WHERE ?4 IS NOT NULL AND client=usage_label(?2) AND signature IN (?4,?8) AND {sources} AND source<>usage_label(?5) AND time BETWEEN ?6 AND ?7")))?;
+    let mut s=db(c.prepare_cached(&format!("SELECT rid FROM v12_records WHERE usage_hint(key)=usage_hint(?1) AND key=?1 UNION SELECT rid FROM v12_records WHERE ?3 IS NOT NULL AND client IN (usage_label(?2),CASE WHEN ?9 IS NOT NULL THEN usage_label(?9) END) AND response IS NOT NULL AND usage_hint(response)=usage_hint(?3) AND response=?3 UNION SELECT rid FROM v12_records WHERE ?4 IS NOT NULL AND client IN (usage_label(?2),CASE WHEN ?9 IS NOT NULL THEN usage_label(?9) END) AND signature IN (?4,?8) AND {sources} AND source<>usage_label(?5) AND time BETWEEN ?6 AND ?7")))?;
     let rows = db(s.query_map(
         params![
             key(&seed.id),
-            seed.client,
+            platform,
             response,
             sig,
             seed.source,
@@ -1874,7 +1949,8 @@ pub(super) fn candidates(c: &Connection, seed: &Record) -> Result<Vec<Record>> {
                 .map(|a| a.started_at.saturating_add(a.duration_ms as i64))
                 .unwrap_or(seed.started_at)
                 .saturating_add(1_200_000),
-            alternate
+            alternate,
+            also
         ],
         |r| r.get::<_, i64>(0),
     ))?;
@@ -2289,7 +2365,9 @@ pub(super) fn remove_source(c: &Connection, source: &str) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn cold_batch(c: &mut Connection, at: i64) -> Result<(bool, bool)> {
+/// `links` is the list of the keys pi was issued to reach other clients'
+/// providers with, as JSON: what came in with one stays, as pi's own do.
+pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<(bool, bool)> {
     let tx = db(c.transaction())?;
     let after: i64 = db(tx.query_row(
         "SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='cold_after'),0)",
@@ -2297,8 +2375,12 @@ pub(super) fn cold_batch(c: &mut Connection, at: i64) -> Result<(bool, bool)> {
         |r| r.get(0),
     ))?;
     let ids = {
-        let mut s=db(tx.prepare("SELECT rid FROM v12_records WHERE rid>?1 AND time<?2 AND archived=0 AND effective=1 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) ORDER BY rid LIMIT 2000"))?;
-        let it = db(s.query_map(params![after, at - 7 * 86_400_000], |r| r.get::<_, i64>(0)))?;
+        let mut s=db(tx.prepare("SELECT rid FROM v12_records WHERE rid>?1 AND time<?2 AND archived=0 AND effective=1 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) AND (entry IS NULL OR entry NOT IN (SELECT usage_key(value) FROM json_each(?3))) ORDER BY rid LIMIT 2000"))?;
+        let it = db(
+            s.query_map(params![after, at - 7 * 86_400_000, links], |r| {
+                r.get::<_, i64>(0)
+            }),
+        )?;
         db(it.collect::<rusqlite::Result<Vec<_>>>())?
     };
     let mut updated = false;

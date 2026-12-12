@@ -68,9 +68,12 @@ fn requests(store: &Store) -> u64 {
 fn read(text: &str, routes: &Routes) -> Vec<Record> {
     let mut state = State::default();
     text.lines()
-        .filter_map(|line| {
+        .flat_map(|line| {
             let v: Value = serde_json::from_str(line).unwrap();
-            let at = chrono::DateTime::parse_from_rfc3339(v["timestamp"].as_str()?)
+            let Some(at) = v["timestamp"].as_str() else {
+                return Vec::new();
+            };
+            let at = chrono::DateTime::parse_from_rfc3339(at)
                 .unwrap()
                 .timestamp_millis();
             parse(&v, &mut state, at, routes)
@@ -600,4 +603,397 @@ fn figures_are_by_provider_and_by_the_account_then_signed_in() {
         .providers
         .iter()
         .any(|g| g.id == "relay" && g.label.is_none()));
+}
+
+// What a session of a provider pi asks directly tells of how its requests
+// went: written here as pi 1.10.0 writes it, one entry at a time.
+
+const ULTRA_SESSION: &str = r#"{"type":"session","version":3,"id":"01a269de-0000-7000-8000-0000000000aa","timestamp":"2026-12-12T10:00:00.000Z","cwd":"/fixture/env/cwd"}"#;
+const ULTRA_AT: i64 = 1_797_069_600_000;
+fn iso(at: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+/// An answer of `google-ai-ultra`'s, the entry `id` under `parent`, asked
+/// `at` and written 40 ms after; `extra` is laid over its message.
+fn ultra(id: &str, parent: &str, at: i64, stop: &str, extra: Value) -> String {
+    let failed = stop != "toolUse" && stop != "stop";
+    let used = if failed { 0 } else { 1 };
+    let mut message = json!({
+        "role": "assistant", "content": [], "api": "google-interactions",
+        "provider": "google-ai-ultra", "model": "gemini-fixture",
+        "usage": {"input": 10 * used, "output": 5 * used, "cacheRead": 0, "cacheWrite": 0,
+                  "totalTokens": 15 * used,
+                  "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
+        "stopReason": stop, "timestamp": at, "durationMs": 37, "thinkingLevel": "xhigh",
+    });
+    if !failed {
+        message["responseId"] = json!(format!("ultra-{id}"));
+    }
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        message[key] = value.clone();
+    }
+    json!({"type": "message", "id": id, "parentId": parent, "timestamp": iso(at + 40), "message": message})
+        .to_string()
+}
+/// The `context_edit` pi writes to leave `target` out before it tries again.
+fn omit(id: &str, target: &str, at: i64) -> String {
+    json!({"type": "context_edit", "id": id, "parentId": target, "timestamp": iso(at),
+           "targetId": target, "replacement": null})
+    .to_string()
+}
+fn user(id: &str, parent: &str, at: i64) -> String {
+    json!({"type": "message", "id": id, "parentId": parent, "timestamp": iso(at),
+           "message": {"role": "user", "content": [{"type": "text", "text": "fixture text"}], "timestamp": at}})
+    .to_string()
+}
+fn append(path: &Path, line: &str) {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{line}").unwrap();
+}
+/// The record of the answer of entry `id` asked `at`.
+fn ultra_record(store: &Store, id: &str, at: i64, response: Option<&str>) -> Record {
+    store
+        .detail(&safe_id(&format!(
+            "pi:{id}:{at}:{}",
+            response.unwrap_or_default()
+        )))
+        .unwrap()
+}
+const NETWORK: &str = "fetch failed: other side closed (UND_ERR_SOCKET)";
+
+#[test]
+fn a_failure_tells_its_status_code_effort_and_time() {
+    let failed = read(DIRECT_FAILURE, &routes());
+    let a = &failed[0].attempts[0];
+    // `400: {"type":"vela_gateway","code":"NO_PROVIDER",…}`
+    assert_eq!(a.status, Some(400));
+    assert_eq!(a.error_code.as_deref(), Some("no_provider"));
+    // pi's `off`, and its own timing.
+    assert_eq!(a.reasoning_effort.as_deref(), Some("none"));
+    assert_eq!(a.duration_ms, 12);
+    assert_eq!(kind_of(a), crate::events::FailureKind::Rejected);
+
+    let text = [
+        ULTRA_SESSION.to_owned(),
+        ultra("e1", "u0", ULTRA_AT, "error", json!({"errorMessage": NETWORK})),
+        ultra(
+            "e2",
+            "e1",
+            ULTRA_AT + 1000,
+            "error",
+            json!({"errorMessage": "503 The service is currently unavailable.", "providerThinkingLevel": "HIGH"}),
+        ),
+        ultra(
+            "a3",
+            "e2",
+            ULTRA_AT + 2000,
+            "stop",
+            json!({"usage": {"input": 4, "output": 900, "imageOutput": 896, "cacheRead": 0, "cacheWrite": 0}}),
+        ),
+    ]
+    .join("\n");
+    let records = read(&text, &routes());
+    let [network, unavailable, image] = &records[..] else {
+        panic!("three records, got {records:?}");
+    };
+    let a = &network.attempts[0];
+    assert_eq!(
+        (a.status, a.error_code.as_deref()),
+        (None, Some("connection_error"))
+    );
+    assert_eq!(a.reasoning_effort.as_deref(), Some("xhigh"));
+    assert_eq!(a.duration_ms, 37);
+    assert_eq!(kind_of(a), crate::events::FailureKind::Broken);
+    let a = &unavailable.attempts[0];
+    assert_eq!(a.status, Some(503));
+    // The provider's own name of the effort comes first.
+    assert_eq!(a.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(kind_of(a), crate::events::FailureKind::Server);
+    let a = &image.attempts[0];
+    assert_eq!(
+        (a.tokens.output, a.tokens.image_output),
+        (Some(900), Some(896))
+    );
+    assert!(image.completed);
+}
+fn kind_of(a: &Attempt) -> crate::events::FailureKind {
+    super::super::curves::kind(a.status, a.error_code.as_deref())
+}
+
+#[test]
+fn a_request_the_user_stopped_is_neither_a_success_nor_an_error() {
+    let text = [
+        ULTRA_SESSION.to_owned(),
+        ultra(
+            "x1",
+            "u0",
+            ULTRA_AT,
+            "aborted",
+            json!({"errorMessage": "Operation aborted"}),
+        ),
+    ]
+    .join("\n");
+    let records = read(&text, &routes());
+    let a = &records[0].attempts[0];
+    assert_eq!(a.outcome, CANCELLED);
+    assert!(!records[0].completed);
+    assert_eq!(verdict("pi", a.status, &a.outcome, false), None);
+    // Through Vela the gateway tells of it.
+    let local = Routes::of(
+        &json!({"providers": {"google-ai-ultra": {"baseUrl": format!("http://127.0.0.1:{VELA_PORT}/v1")}}}),
+        VELA_PORT,
+    );
+    assert!(read(&text, &local).is_empty());
+}
+
+#[test]
+fn a_failure_pi_tried_again_counts_as_the_try_after_it() {
+    let (dir, mut store, pricing) = fixture();
+    let home = home(dir.path(), RELAY);
+    // The failure, the entry that leaves it out and the try's answer, each
+    // read by a sync of its own.
+    let path = write(
+        &home,
+        "ultra.jsonl",
+        &format!(
+            "{ULTRA_SESSION}\n{}\n{}\n",
+            user("u0", "s0", ULTRA_AT - 10),
+            ultra(
+                "e1",
+                "u0",
+                ULTRA_AT,
+                "error",
+                json!({"errorMessage": NETWORK})
+            )
+        ),
+    );
+    sync(&mut store, &pricing, &home);
+    let failed = ultra_record(&store, "e1", ULTRA_AT, None);
+    assert_eq!(failed.attempts[0].outcome, "failed");
+    let totals = store.dashboard(&all_time()).unwrap().totals;
+    assert_eq!(
+        (totals.requests, totals.success, totals.status_known),
+        (1, 0, 1)
+    );
+
+    append(&path, &omit("c1", "e1", ULTRA_AT + 47));
+    sync(&mut store, &pricing, &home);
+    // pi has yet to try: it may be waiting, and it may never.
+    let failed = ultra_record(&store, "e1", ULTRA_AT, None);
+    assert_eq!(failed.attempts[0].outcome, "failed");
+
+    append(
+        &path,
+        &ultra("a2", "c1", ULTRA_AT + 2000, "toolUse", json!({})),
+    );
+    sync(&mut store, &pricing, &home);
+    let retried = ultra_record(&store, "e1", ULTRA_AT, None);
+    assert_eq!(retried.attempts[0].outcome, RETRIED);
+    assert_eq!(
+        retried.attempts[0].error_code.as_deref(),
+        Some("connection_error")
+    );
+    let answer = ultra_record(&store, "a2", ULTRA_AT + 2000, Some("ultra-a2"));
+    assert!(answer.completed);
+    // Two requests, of which the one known how it ended succeeded.
+    let totals = store.dashboard(&all_time()).unwrap().totals;
+    assert_eq!(
+        (totals.requests, totals.success, totals.status_known),
+        (2, 1, 1)
+    );
+
+    // A file read whole again comes to the same.
+    let report = sessions::sync(
+        &mut store,
+        &pricing,
+        &Settings::default(),
+        "pi",
+        &home,
+        true,
+    )
+    .unwrap();
+    assert_eq!(report.errors, 0);
+    assert_eq!(
+        ultra_record(&store, "e1", ULTRA_AT, None).attempts[0].outcome,
+        RETRIED
+    );
+    let totals = store.dashboard(&all_time()).unwrap().totals;
+    assert_eq!(
+        (totals.requests, totals.success, totals.status_known),
+        (2, 1, 1)
+    );
+}
+
+#[test]
+fn a_failure_left_out_but_never_tried_again_stays_a_failure() {
+    // The user stopped pi while it waited, and asked again.
+    let text = [
+        ULTRA_SESSION.to_owned(),
+        ultra(
+            "e1",
+            "u0",
+            ULTRA_AT,
+            "error",
+            json!({"errorMessage": "429 Too Many Requests"}),
+        ),
+        omit("c1", "e1", ULTRA_AT + 47),
+        user("u2", "c1", ULTRA_AT + 900),
+        ultra("a3", "u2", ULTRA_AT + 1000, "stop", json!({})),
+    ]
+    .join("\n");
+    let records = read(&text, &routes());
+    let outcomes: Vec<_> = records
+        .iter()
+        .map(|r| r.attempts[0].outcome.as_str())
+        .collect();
+    assert_eq!(outcomes, ["failed", "completed"]);
+    assert_eq!(records[0].attempts[0].status, Some(429));
+    // Nor is a failure tried again once another request came after it.
+    let text = [
+        ULTRA_SESSION.to_owned(),
+        ultra(
+            "e1",
+            "u0",
+            ULTRA_AT,
+            "error",
+            json!({"errorMessage": NETWORK}),
+        ),
+        ultra("a2", "e1", ULTRA_AT + 500, "stop", json!({})),
+        omit("c3", "e1", ULTRA_AT + 900),
+        ultra("a4", "c3", ULTRA_AT + 1000, "stop", json!({})),
+    ]
+    .join("\n");
+    let outcomes: Vec<_> = read(&text, &routes())
+        .iter()
+        .map(|r| r.attempts[0].outcome.clone())
+        .collect();
+    assert_eq!(outcomes, ["failed", "completed", "completed"]);
+}
+
+#[test]
+fn a_request_tried_again_after_its_tools_and_a_compaction_is_known_by_its_answer() {
+    // pi leaves out the failure and its tool's result, compacts, and tries.
+    let text = [
+        ULTRA_SESSION.to_owned(),
+        ultra("e1", "u0", ULTRA_AT, "error", json!({"errorMessage": "400 prompt is too long"})),
+        json!({"type": "message", "id": "t1", "parentId": "e1", "timestamp": iso(ULTRA_AT + 41),
+               "message": {"role": "toolResult", "toolCallId": "call-1", "content": [], "isError": true, "timestamp": ULTRA_AT + 41}})
+        .to_string(),
+        omit("c1", "e1", ULTRA_AT + 47),
+        json!({"type": "context_edit", "id": "c2", "parentId": "c1", "timestamp": iso(ULTRA_AT + 48),
+               "targetId": "t1", "replacement": null})
+        .to_string(),
+        json!({"type": "compaction", "id": "k3", "parentId": "c2", "timestamp": iso(ULTRA_AT + 900),
+               "summary": "fixture text", "firstKeptEntryId": "u0", "tokensBefore": 1000})
+        .to_string(),
+        ultra("a4", "k3", ULTRA_AT + 1000, "stop", json!({})),
+    ]
+    .join("\n");
+    let records = read(&text, &routes());
+    let outcomes: Vec<_> = records
+        .iter()
+        .map(|r| r.attempts[0].outcome.as_str())
+        .collect();
+    // The failure, then its record again with the answer.
+    assert_eq!(outcomes, ["failed", RETRIED, "completed"]);
+    assert_eq!(records[0].id, records[1].id);
+    // A context_edit that replaces is no leaving out.
+    let text = [
+        ULTRA_SESSION.to_owned(),
+        ultra("e1", "u0", ULTRA_AT, "error", json!({"errorMessage": NETWORK})),
+        json!({"type": "context_edit", "id": "c1", "parentId": "e1", "timestamp": iso(ULTRA_AT + 47),
+               "targetId": "e1", "replacement": {"role": "assistant", "content": []}})
+        .to_string(),
+        ultra("a2", "c1", ULTRA_AT + 1000, "stop", json!({})),
+    ]
+    .join("\n");
+    let outcomes: Vec<_> = read(&text, &routes())
+        .iter()
+        .map(|r| r.attempts[0].outcome.clone())
+        .collect();
+    assert_eq!(outcomes, ["failed", "completed"]);
+}
+
+#[test]
+fn a_used_up_allowance_is_kept_with_when_it_comes_back() {
+    let (dir, mut store, pricing) = fixture();
+    let home = home(dir.path(), RELAY);
+    let allowance = "429 You've reached your monthly Google AI Ultra allowance in third-party apps. Resets in 12d 4h. Learn more: https://ai.dev/connect";
+    write(
+        &home,
+        "ultra.jsonl",
+        &[
+            ULTRA_SESSION.to_owned(),
+            ultra(
+                "e1",
+                "u0",
+                ULTRA_AT,
+                "error",
+                json!({"errorMessage": allowance}),
+            ),
+            ultra(
+                "e2",
+                "e1",
+                ULTRA_AT + 5000,
+                "error",
+                json!({"errorMessage": NETWORK}),
+            ),
+        ]
+        .join("\n"),
+    );
+    sync(&mut store, &pricing, &home);
+    let failed = ultra_record(&store, "e1", ULTRA_AT, None);
+    assert_eq!(failed.attempts[0].status, Some(429));
+    assert_eq!(
+        failed.attempts[0].error_code.as_deref(),
+        Some("quota_exhausted")
+    );
+    let written = ULTRA_AT + 40;
+    assert_eq!(
+        store.pi_allowance("google-ai-ultra").unwrap(),
+        Some((written, Some(written + (12 * 24 + 4) * 3_600_000)))
+    );
+    // pi's own words for it, without a time.
+    let said = json!({"errorMessage": "429 rate limit exceeded (usage per month). Monthly Google AI Ultra allowance reached. Use a Gemini API key until then."});
+    assert_eq!(allowance_of(&said), Some(None));
+    assert_eq!(allowance_of(&json!({"errorMessage": NETWORK})), None);
+    // What is kept is the latest.
+    store
+        .save_pi_allowance(&Exhausted {
+            provider: "google-ai-ultra".into(),
+            at: written - 1,
+            resets_at: None,
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .pi_allowance("google-ai-ultra")
+            .unwrap()
+            .map(|(at, _)| at),
+        Some(written)
+    );
+}
+fn allowance_of(message: &Value) -> Option<Option<i64>> {
+    allowance(message)
+}
+
+#[test]
+fn sessions_read_before_are_read_again_once() {
+    let (dir, store, _) = fixture();
+    let generation = store.source_generation("pi").unwrap();
+    store
+        .connection
+        .execute(
+            "DELETE FROM metadata WHERE key='pi_session_read_version'",
+            [],
+        )
+        .unwrap();
+    drop(store);
+    for _ in 0..2 {
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.source_generation("pi").unwrap(), generation + 1);
+    }
 }

@@ -56,6 +56,13 @@ const stats: PiUsageStats = {
     },
     { ...group, id: "relay", requests: 1, tokens: 100, unpricedRequests: 0 },
     { ...group, id: "vela", requests: 2, tokens: 300, unpricedRequests: 0 },
+    {
+      ...group,
+      id: "vela-claude",
+      requests: 1,
+      tokens: 50,
+      unpricedRequests: 0,
+    },
   ],
   families: [
     {
@@ -112,12 +119,39 @@ const quota: PiUsageQuota = {
           ],
         },
       ],
+      usage: [
+        {
+          requests: 3,
+          tokens: 1200,
+          reasoningTokens: 0,
+          reasoningReported: false,
+          costUsd: "0.25",
+          unpricedRequests: 0,
+        },
+        null,
+      ],
     }),
     login("openai-codex", "ChatGPT Plus/Pro (Codex)", {
       note: "登录已失效，请在 pi 重新登录",
       expired: true,
     }),
     login("openrouter", "openrouter", { note: "此登录暂无额度查询" }),
+    login("google-ai-ultra", "Google AI Ultra", {
+      note: "Google 未提供额度查询接口",
+      local: {
+        since: at - 30 * 24 * hour,
+        usage: {
+          requests: 7,
+          tokens: 3400,
+          reasoningTokens: 0,
+          reasoningReported: false,
+          costUsd: "1.5",
+          unpricedRequests: 0,
+        },
+        exhaustedAt: at - hour,
+        resetsAt: at + 48 * hour,
+      },
+    }),
   ],
 };
 const local: InstanceState = {
@@ -183,6 +217,10 @@ it("gives pi a page of its own, read by pi's own command under the page's filter
   ).toBeInTheDocument();
   expect(within(providers).getByText("本机会话 · relay")).toBeInTheDocument();
   expect(within(providers).getByText("经 Vela")).toBeInTheDocument();
+  // What reached Claude Code's providers through pi's node for it.
+  expect(
+    within(providers).getByText("经 Vela · 接入 Claude Code"),
+  ).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "模型分布" })).toBeInTheDocument();
   // Neither Antigravity's accounts nor its names for the two lists.
   expect(screen.queryByRole("region", { name: "账号周期用量" })).toBeNull();
@@ -234,6 +272,19 @@ it("shows each login's quota under its provider and reads it again when pi's quo
   );
   // The week was reset ahead of its time: it counts from the reset.
   expect(within(claude).getByText("已重置")).toBeInTheDocument();
+  // What pi's sessions sent Anthropic directly within the five hours.
+  const stats = within(claude).getByTitle("本机直连会话在此周期内的用量");
+  expect(within(stats).getByText("3")).toBeInTheDocument();
+  expect(within(stats).getByText("$0.2500")).toBeInTheDocument();
+  expect(within(claude).getAllByTitle("本机直连会话在此周期内的用量")).toHaveLength(1);
+  // Google AI Ultra has no quota to ask: its use here, and its allowance.
+  const ultra = within(card).getByRole("region", { name: "Google AI Ultra" });
+  expect(within(ultra).getByText("Google 未提供额度查询接口")).toBeInTheDocument();
+  const used = within(ultra).getByRole("group", { name: "本机用量" });
+  expect(within(used).getByText("7")).toBeInTheDocument();
+  expect(within(used).getByRole("status")).toHaveTextContent(
+    /^额度已用尽（于 .+） · 预计 .+ 重置$/,
+  );
   const chatgpt = within(card).getByRole("region", {
     name: "ChatGPT Plus/Pro (Codex)",
   });
@@ -309,4 +360,42 @@ it("names what pi's sessions sent to a provider directly by pi's provider", asyn
     expect(detailValue(dialog, "pi 供应商")).toHaveTextContent("relay"),
   );
   expect(detailValue(dialog, "传输")).toHaveTextContent("会话文件 · 直连");
+  // A request that succeeded tells no status of its own.
+  expect(within(dialog).queryByText("状态码", { selector: "dt" })).toBeNull();
+});
+
+it("tells how hard pi had the model think and what the provider answered a failure", async () => {
+  const row = usageRecord({
+    id: "fixture-pi-failed",
+    client: "pi",
+    source: "pi",
+    sessionId: "fixture-pi-session",
+    completed: false,
+    attempts: [
+      usageAttempt({
+        provider: null,
+        apiProvider: "google-ai-ultra",
+        transport: "session_direct",
+        status: 429,
+        errorCode: "resource_exhausted",
+        reasoningEffort: "high",
+        outcome: "retried",
+      }),
+    ],
+  });
+  serveUsage(
+    () => [row],
+    () => usageDashboard(1),
+  );
+  const user = userEvent.setup();
+  render(<Usage />);
+  await user.click(await screen.findByRole("row", { name: /请求详情$/ }));
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() =>
+    expect(detailValue(dialog, "思考强度")).toHaveTextContent("high"),
+  );
+  expect(detailValue(dialog, "状态码")).toHaveTextContent("429");
+  expect(detailValue(dialog, "错误码")).toHaveTextContent("resource_exhausted");
+  expect(within(dialog).getByText("失败，pi 已重试")).toBeInTheDocument();
+  expect(within(dialog).getByText("HTTP 429")).toBeInTheDocument();
 });

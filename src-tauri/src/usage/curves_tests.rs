@@ -1728,6 +1728,98 @@ fn what_antigravity_wrote_naming_no_account_is_the_account_s_signed_in_at_its_ti
 }
 
 #[test]
+fn what_pi_asked_directly_is_drawn_by_the_provider_it_asked() {
+    // pi's answer of `provider`, which went the way `transport` says and
+    // ended as `outcome` says.
+    let pi =
+        |id: &str, provider: &str, transport: &str, outcome: &str, status: Option<u16>| Record {
+            id: id.into(),
+            client: "pi".into(),
+            source: "pi".into(),
+            session_id: Some("pi-session".into()),
+            started_at: BASE + MINUTE,
+            completed: outcome == "completed",
+            attempts: vec![Attempt {
+                id: format!("{id}-attempt"),
+                api_provider: Some(provider.into()),
+                requested_model: Some("fixture-model".into()),
+                outcome: outcome.into(),
+                status,
+                error_code: (outcome == "failed" || outcome == "retried")
+                    .then(|| "quota_exhausted".into()),
+                started_at: BASE + MINUTE,
+                duration_ms: 1_000,
+                transport: transport.into(),
+                ..Attempt::default()
+            }],
+            ..Record::default()
+        };
+    let (_dir, store) = holding(&[
+        pi(
+            "p-1",
+            "google-ai-ultra",
+            "session_direct",
+            "completed",
+            None,
+        ),
+        pi(
+            "p-2",
+            "google-ai-ultra",
+            "session_direct",
+            "failed",
+            Some(429),
+        ),
+        // A failure pi tried again is a failed attempt of the request after.
+        pi(
+            "p-3",
+            "google-ai-ultra",
+            "session_direct",
+            "retried",
+            Some(503),
+        ),
+        // One the user stopped is neither.
+        pi(
+            "p-4",
+            "google-ai-ultra",
+            "session_direct",
+            "cancelled",
+            None,
+        ),
+        pi("p-5", "relay", "session_direct", "completed", None),
+        // What went through Vela is drawn as the gateway's.
+        pi("p-6", "vela", "session", "completed", None),
+    ]);
+    let of_pi = Filter {
+        client: Some("pi".into()),
+        ..range()
+    };
+    for filter in [of_pi, every_client()] {
+        let curves = store.curves(&filter, 0, &[], &NOWHERE, BASE + DAY).unwrap();
+        let listed: Vec<_> = curves
+            .direct
+            .iter()
+            .map(|p| (p.id.as_str(), p.requests, p.ok, p.failures))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "session:pi:google-ai-ultra",
+                    3,
+                    1,
+                    Failures {
+                        limited: 1,
+                        server: 1,
+                        ..Failures::default()
+                    }
+                ),
+                ("session:pi:relay", 1, 1, Failures::default()),
+            ]
+        );
+    }
+}
+
+#[test]
 fn only_the_client_narrows_what_reached_no_gateway() {
     let ok = |client, id, account| {
         let answered = tried(account, "success", None);

@@ -36,7 +36,7 @@ Vela 写入 Claude Code 自己的文件只在账号切换时：登录凭据（ma
 
 Vela 写入 pi 自己的文件只有三处：网关写 `models.json` 的 `providers.vela` 节点和（勾选时）`settings.json` 的默认模型，账号切换写 `auth.json` 里所选 provider 那一项；配置页保存用户在 `settings.json`、`models.json` 里的改动。写 `settings.json` 时取 pi 的 `settings.json.lock`，写 `auth.json` 时取 `auth.json.lock`，这两个锁目录由 pi 与 Vela 共用，只移除自己建立的。
 
-pi 官方额度的上次读取结果保存在用量数据库的 metadata 中：`pi_quota:<账号键>` 是 Anthropic 登录上次读到的各周期（已用比例、起止和判定的重置时刻），`pi_quota_refreshed:<账号键>` 是那次读取的时间；账号键是 pi 账号库里的账号 ID，Vela 没有保存这份登录时为 `pi:<provider>`。只用于识别提前重置，没有凭据或邮箱。pi 会话的同步游标与其他会话来源一样保存在用量数据库，只含文件身份与路径摘要。
+pi 官方额度的上次读取结果保存在用量数据库的 metadata 中：`pi_quota:<账号键>` 是 Anthropic 登录上次读到的各周期（已用比例、起止和判定的重置时刻），`pi_quota_refreshed:<账号键>` 是那次读取的时间；账号键是 pi 账号库里的账号 ID，Vela 没有保存这份登录时为 `pi:<provider>`。只用于识别提前重置，没有凭据或邮箱。`pi_allowance:<provider>` 是会话里最近一次记下 provider 套餐额度用尽的时间和它给出的重置时间（目前只有 Google AI Ultra），用于额度卡的“额度已用尽”。pi 会话的同步游标与其他会话来源一样保存在用量数据库，只含文件身份与路径摘要，以及等待确认是否重试的那条失败记录（用量字段与条目 ID，没有对话内容）。
 
 ## 模型检测数据
 

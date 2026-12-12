@@ -24,6 +24,10 @@ pub struct Request {
     pub timezone: String,
     #[serde(default)]
     pub clean: bool,
+    /// The keys pi reached other clients' providers with: a bill of pi's
+    /// holds what came in with one.
+    #[serde(skip)]
+    pub(super) links: super::pi_links::Links,
 }
 impl Request {
     pub fn validate(&self) -> Result<()> {
@@ -56,7 +60,8 @@ impl Request {
         Ok(())
     }
     pub(super) fn contains(&self, r: &Record) -> bool {
-        self.clients.contains(&r.client)
+        (self.clients.contains(&r.client)
+            || (self.clients.iter().any(|c| c == "pi") && self.links.linked(r)))
             && r.event_time() >= self.start
             && r.event_time() <= self.end + 999
     }
@@ -118,20 +123,30 @@ fn snapshot(
 ) -> Result<u64> {
     let tx = db(spool.connection.unchecked_transaction())?;
     let mut pending = 0;
+    // A request pi made through a node for another client is pi's as well
+    // as that client's, and one bill holds it once.
+    let mut seen = std::collections::HashSet::new();
     for client in &request.clients {
+        let links = (client == "pi").then(|| request.links.json());
         let mut selected = {
             let mut statement = db(store.connection.prepare_cached(
-                "SELECT rid,effective FROM v12_rows WHERE client=usage_label(?1) AND time BETWEEN ?2 AND ?3",
+                "SELECT rid,effective FROM v12_rows WHERE (client=usage_label(?1) OR (?4 IS NOT NULL AND source=usage_label('proxy') AND entry IN (SELECT usage_key(value) FROM json_each(?4)))) AND time BETWEEN ?2 AND ?3",
             ))?;
-            let rows = db(statement
-                .query_map(params![client, request.start, request.end + 999], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-                }))?;
+            let rows = db(statement.query_map(
+                params![client, request.start, request.end + 999, links],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            ))?;
             db(rows.collect::<rusqlite::Result<Vec<_>>>())?
         };
         selected.sort_unstable_by_key(|&(rid, _)| rid);
         for (rid, effective) in selected {
+            if !seen.insert(rid) {
+                continue;
+            }
             let mut r = super::storage_v12::load_record(&store.connection, rid)?;
+            if r.client != *client && !request.links.linked(&r) {
+                continue;
+            }
             if !finished(&r) {
                 pending += 1;
                 continue;
@@ -436,6 +451,10 @@ fn cleanup(
 impl Service {
     pub fn export_bill(&self, request: &Request, path: &Path) -> Result<Exported> {
         request.validate()?;
+        let request = &Request {
+            links: super::pi_links::Links::load(Some(&self.0.data_dir)),
+            ..request.clone()
+        };
         let mut syncing = self.0.syncing.lock();
         if *syncing {
             return Err(failure("用量正在同步，请完成后导出"));
@@ -557,6 +576,7 @@ mod tests {
             end: BASE + 1000,
             timezone: "UTC".into(),
             clean: true,
+            links: Default::default(),
         }
     }
     /// The fields of one line of a bill.
@@ -660,6 +680,7 @@ mod tests {
             end: START + 122_000,
             timezone: "UTC".into(),
             clean: true,
+            links: Default::default(),
         };
         let path = dir.path().join("bill.csv");
         let exported = service.export_bill(&request, &path).unwrap();
@@ -975,6 +996,7 @@ mod tests {
             end: BASE + 1_000,
             timezone: "UTC".into(),
             clean: true,
+            links: Default::default(),
         };
         let exported = service.export_bill(&partial_day_range, &bill_path).unwrap();
         assert_eq!(exported.requests, 2);
@@ -1000,6 +1022,7 @@ mod tests {
             end: BASE + 172_800_000 - 1_000,
             timezone: "UTC".into(),
             clean: true,
+            links: Default::default(),
         };
         let second = service
             .export_bill(&full_day_range, &dir.path().join("full-day-bill.csv"))
@@ -1088,6 +1111,69 @@ mod tests {
         let csv = std::fs::read_to_string(&bill).unwrap();
         assert!(csv.contains("pi-direct") && csv.contains("relay"));
         assert!(service.read(|s| s.detail("pi-direct")).is_err());
+    }
+
+    #[test]
+    fn a_bill_of_pi_holds_what_pi_asked_of_another_client_once() {
+        crate::usage::pi_links::issue_for_test(vec![(
+            crate::gateway::ClientId::Claude,
+            "pi-link-claude-fixture".into(),
+        )]);
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(&dir.path().join("store"));
+        let gateway = |id: &str, key: &str, at: i64| {
+            let mut r = row(id, "claude", at);
+            r.source = "proxy".into();
+            r.entry_key = Some(key.into());
+            r.attempts[0].status = Some(200);
+            r
+        };
+        let linked = gateway("linked-claude", "pi-link-claude-fixture", BASE + 200);
+        let own = gateway("own-claude", "fixture-own-key", BASE + 400);
+        service
+            .query(|s| s.write_batch(&[linked.clone(), own.clone()], None))
+            .unwrap();
+        let rows = |csv: &str, id: &str| {
+            csv.lines()
+                .filter(|line| line.starts_with(&format!("\"{id}\"")))
+                .count()
+        };
+        // pi's bill holds the request pi made, not Claude Code's own.
+        let pi = Request {
+            clients: vec!["pi".into()],
+            clean: false,
+            ..request()
+        };
+        let path = dir.path().join("pi.csv");
+        assert_eq!(service.export_bill(&pi, &path).unwrap().requests, 1);
+        let csv = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            (rows(&csv, "linked-claude"), rows(&csv, "own-claude")),
+            (1, 0)
+        );
+        // A bill of both holds it once.
+        let both = Request {
+            clients: vec!["claude".into(), "pi".into()],
+            clean: false,
+            ..request()
+        };
+        let path = dir.path().join("both.csv");
+        assert_eq!(service.export_bill(&both, &path).unwrap().requests, 2);
+        let csv = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            (rows(&csv, "linked-claude"), rows(&csv, "own-claude")),
+            (1, 1)
+        );
+        // Cleaned with pi's bill, as pi's own are.
+        let cleaned = service
+            .export_bill(
+                &Request { clean: true, ..pi },
+                &dir.path().join("clean.csv"),
+            )
+            .unwrap();
+        assert_eq!(cleaned.cleaned, 1);
+        assert!(service.read(|s| s.detail("linked-claude")).is_err());
+        assert!(service.read(|s| s.detail("own-claude")).is_ok());
     }
 
     #[test]
@@ -1183,6 +1269,7 @@ mod tests {
             end: day + 22 * 3_600_000 - 1_000,
             timezone: "America/New_York".into(),
             clean: true,
+            links: Default::default(),
         };
         store.clean_exported_bill_daily(&partial_dst_day).unwrap();
         assert_eq!(counts(&store.connection), (2, 2, 2));
@@ -1195,6 +1282,7 @@ mod tests {
             end: day + TWENTY_THREE_HOURS - 1_000,
             timezone: "America/New_York".into(),
             clean: true,
+            links: Default::default(),
         };
         let shown = store
             .dashboard(&Filter {

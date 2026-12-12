@@ -81,17 +81,20 @@ const categories = {
 } as const;
 
 export type EventOrigin =
-  "upstream" | "gateway" | "antigravity" | "claude_code";
+  "upstream" | "gateway" | "antigravity" | "claude_code" | "pi_session";
 /** Identities of applications whose own error files the log page reads. */
-type ExternalClient = "antigravity" | "claude_code";
+type ExternalClient = "antigravity" | "claude_code" | "pi_session";
 /** Whether the tab lists another application's errors, not gateway events. */
 const external = (origin: EventOrigin) =>
-  origin === "antigravity" || origin === "claude_code";
+  origin === "antigravity" ||
+  origin === "claude_code" ||
+  origin === "pi_session";
 const origins = {
   upstream: "上游报错",
   gateway: "网关内部",
   claude_code: "Claude Code",
   antigravity: "Antigravity",
+  pi_session: "pi",
 } as const satisfies Record<EventOrigin, string>;
 
 export type EventRecord = {
@@ -119,6 +122,12 @@ export type EventRecord = {
     customRuleId?: string | null;
     ruleConflict?: boolean | null;
     routing?: RoutingDetails | null;
+    /** Of an error pi wrote: the provider it asked and how it reached it. */
+    pi?: {
+      provider: string;
+      throughVela: boolean;
+      linked?: ClientId | null;
+    } | null;
     errorBasis?: string | null;
     quotaCheck?: QuotaCheck | null;
     rpmWaitReason?: string | null;
@@ -301,6 +310,8 @@ function summary(r: EventRecord) {
     .join(" · ");
 }
 function actionText(r: EventRecord) {
+  if (r.origin === "pi_session")
+    return r.action === "retrying_same" ? "pi 已自动重试" : actions[r.action];
   if (r.reason === "circuit_open")
     return r.details?.circuit?.retryAt != null && r.details.waitSeconds != null
       ? `等待 ${r.details.waitSeconds} 秒后可探测`
@@ -310,6 +321,10 @@ function actionText(r: EventRecord) {
   if (wait && ["trying_next", "returned", "stopped"].includes(r.action))
     return `${prefix}${actions[r.action]} · 当前${r.details?.healthScope === "model" ? "模型" : "供应商"}冷却 ${wait} 秒`;
   return `${prefix}${wait ? `${r.action === "retrying_same" ? "原供应商" : ""}等待 ${wait} 秒${r.action === "reconnecting" ? "重连" : "重试"}` : actions[r.action]}`;
+}
+function piRoute(pi: NonNullable<NonNullable<EventRecord["details"]>["pi"]>) {
+  if (!pi.throughVela) return "直连";
+  return pi.linked ? `经 Vela · 接入 ${clientName(pi.linked)}` : "经 Vela";
 }
 function wireStatus(r: EventRecord) {
   return (
@@ -951,7 +966,8 @@ function EventDetail({
         {addingRule &&
           r.clientId &&
           r.clientId !== "antigravity" &&
-          r.clientId !== "claude_code" && (
+          r.clientId !== "claude_code" &&
+          r.clientId !== "pi_session" && (
             <FailureRuleDialog
               clientId={r.clientId}
               initial={{
@@ -1092,6 +1108,12 @@ function EventDetail({
             ],
             ["客户端", client(r.clientId)],
             ["供应商", provider],
+            ...(r.details?.pi
+              ? [
+                  ["pi 供应商", r.details.pi.provider || "未提供"],
+                  ["线路", piRoute(r.details.pi)],
+                ]
+              : []),
             ["处理结果", actionText(r)],
             ...(r.details?.customRuleId ? [["分类依据", "自定义规则"]] : []),
             ...(r.details?.ruleConflict

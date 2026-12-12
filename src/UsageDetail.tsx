@@ -44,6 +44,8 @@ const outcomes: Record<string, string> = {
   cancelled: "已取消",
   failure: "请求失败",
   failed: "请求失败",
+  // A failure pi tried again on its own.
+  retried: "失败，pi 已重试",
   in_progress: "进行中",
   pending: "等待中",
   unknown: "结果未确认",
@@ -352,8 +354,8 @@ function AttemptDetails({
   metadata?: [string, React.ReactNode][];
 }) {
   const timing = logTiming(a, source);
-  // A Claude Code session file times each message from its request.
-  const rated = ["proxy", "antigravity", "claude"].includes(source);
+  // A Claude Code or pi session file times each message from its request.
+  const rated = ["proxy", "antigravity", "claude", "pi"].includes(source);
   const tps = rated ? timing.speed : null;
   const first = measuredFirstToken(a, source);
   const inferredFirst = estimatedFirstToken(a, source);
@@ -385,7 +387,13 @@ function AttemptDetails({
                 ...(a.errorCode ? [["错误码", a.errorCode]] : []),
               ] as [string, React.ReactNode][])
             : source === "pi"
-              ? ([["pi 供应商", a.apiProvider]] as [string, React.ReactNode][])
+              ? ([
+                  ["pi 供应商", a.apiProvider],
+                  ["思考强度", a.reasoningEffort],
+                  // What the provider answered a request that failed.
+                  ...(a.status != null ? [["状态码", a.status]] : []),
+                  ...(a.errorCode ? [["错误码", a.errorCode]] : []),
+                ] as [string, React.ReactNode][])
               : []),
           [
             "开始时间",

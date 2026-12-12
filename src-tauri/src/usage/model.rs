@@ -1376,7 +1376,9 @@ pub fn verdict(source: &str, status: Option<u16>, outcome: &str, completed: bool
             "rejected" | "model_unavailable" | "failure" => Some(false),
             _ => status.map(|status| ((200..300).contains(&status) || status == 101) && completed),
         },
-        // A pi session tells of every answer and every try that failed.
+        // A pi session tells of every answer and every try that failed. A
+        // request the user stopped is neither, and a failure pi tried again
+        // counts as the try after it does.
         "pi" => match outcome {
             "completed" => Some(completed),
             "failed" => Some(false),
@@ -1506,16 +1508,18 @@ impl Record {
             .or(a.pricing_model.as_ref())?;
         let input = a.tokens.input?;
         let output = a.tokens.output?;
+        // A line of pi's of a request through a node for another client is
+        // told as that client's gateway record of it is.
+        let client = super::pi_links::target(self).unwrap_or(&self.client);
         // Codex sessions do not report cache writes; retain that uncertainty in
         // the record, but do not turn it into a different correlation key.
-        let write = if self.client == "codex" {
+        let write = if client == "codex" {
             None
         } else {
             a.tokens.cache_write
         };
         Some(safe_id(&format!(
-            "{}:{model}:{input}:{output}:{:?}:{write:?}",
-            self.client, cache_read
+            "{client}:{model}:{input}:{output}:{cache_read:?}:{write:?}"
         )))
     }
 }

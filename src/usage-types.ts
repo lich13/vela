@@ -341,10 +341,32 @@ export type TrayQuotaAccount = {
   note: string | null;
   expired: boolean;
 };
+/** What this machine's own sessions used within a span. */
+export type SessionUsage = {
+  requests: number;
+  tokens: number;
+  reasoningTokens: number;
+  reasoningReported: boolean;
+  costUsd: string;
+  unpricedRequests: number;
+};
 /** A pi login's quota, under the pi provider the login is of. */
 export type PiQuotaAccount = TrayQuotaAccount & {
   provider: string;
   providerLabel: string;
+  /**
+   * What pi's sessions sent the provider directly within each period of the
+   * first track, in their order.
+   */
+  usage?: (SessionUsage | null)[];
+  /** Of a provider with no quota to ask: what pi's sessions sent it. */
+  local?: {
+    since: number;
+    usage: SessionUsage;
+    /** When the provider said the plan's allowance was used up. */
+    exhaustedAt: number | null;
+    resetsAt: number | null;
+  } | null;
 };
 export type PiUsageQuota = { accounts: PiQuotaAccount[] };
 /**
@@ -692,7 +714,7 @@ export const clientName = (c: string) =>
           ? "Claude Code"
           : c === "grok"
             ? "Grok Build"
-            : c === "pi"
+            : c === "pi" || c === "pi_session"
               ? "pi"
               : c;
 

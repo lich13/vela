@@ -648,7 +648,7 @@ fn v12_seven_day_cold_archive_preserves_zero_tokens_and_price_snapshot() {
     assert!(changed_version > before_version);
     // Advance/reset the cursor, then scan unchanged records again.
     for _ in 0..3 {
-        super::storage_v12::cold_batch(&mut store.connection, at).unwrap();
+        super::storage_v12::cold_batch(&mut store.connection, at, "[]").unwrap();
         assert_eq!(
             super::query::version(&store.connection).unwrap(),
             changed_version

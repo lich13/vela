@@ -1,10 +1,78 @@
 import { date } from "./usage-format";
 import { formatRemainingPercent, quotaTone } from "./UsageClaudeQuota";
-import type { PiQuotaAccount, PiUsageQuota } from "./usage-types";
+import {
+  compact,
+  formatCostOrUnpriced,
+  numeric,
+  type PiQuotaAccount,
+  type PiUsageQuota,
+  type SessionUsage,
+} from "./usage-types";
 
 type Period = PiQuotaAccount["tracks"][number]["periods"][number];
 
-function QuotaPeriod({ period }: { period: Period }) {
+/** Requests, tokens and their cost, of pi's sessions on this machine. */
+function UsageStats({ usage, title }: { usage: SessionUsage; title: string }) {
+  return (
+    <dl className="usage-ag-window-stats" title={title}>
+      <div>
+        <dt>请求</dt>
+        <dd title={numeric(usage.requests)}>{compact(usage.requests)}</dd>
+      </div>
+      <div>
+        <dt>Token</dt>
+        <dd title={numeric(usage.tokens)}>{compact(usage.tokens)}</dd>
+      </div>
+      <div>
+        <dt>费用</dt>
+        <dd title={usage.costUsd}>
+          {formatCostOrUnpriced(
+            usage.costUsd,
+            usage.unpricedRequests,
+            usage.requests,
+          )}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
+/**
+ * What pi's sessions sent a provider with no quota to ask, and what it last
+ * said of the plan's allowance.
+ */
+function LocalUsage({
+  local,
+}: {
+  local: NonNullable<PiQuotaAccount["local"]>;
+}) {
+  return (
+    <div className="usage-ag-window usage-claude-window" role="group" aria-label="本机用量">
+      <div className="usage-ag-window-head">
+        <span>近 30 天本机用量</span>
+      </div>
+      {local.exhaustedAt != null && (
+        <p className="form-error" role="status">
+          额度已用尽（于 {date(local.exhaustedAt)}）
+          {local.resetsAt != null && ` · 预计 ${date(local.resetsAt)} 重置`}
+        </p>
+      )}
+      <UsageStats
+        usage={local.usage}
+        title={`本机直连会话自 ${date(local.since)} 起的用量`}
+      />
+    </div>
+  );
+}
+
+function QuotaPeriod({
+  period,
+  usage,
+}: {
+  period: Period;
+  /** What pi's sessions sent the provider directly within the period. */
+  usage?: SessionUsage | null;
+}) {
   const told = period.remaining == null ? NaN : Number(period.remaining);
   const remaining = Number.isFinite(told)
     ? Math.max(0, Math.min(100, told))
@@ -61,6 +129,9 @@ function QuotaPeriod({ period }: { period: Period }) {
               : `${date(bounds.start)} — ${date(bounds.end)}`}
         </span>
       </div>
+      {usage && (
+        <UsageStats usage={usage} title="本机直连会话在此周期内的用量" />
+      )}
     </div>
   );
 }
@@ -112,12 +183,14 @@ export default function UsagePiQuota({
           <h3>{group.label}</h3>
           {group.accounts.map((account) => {
             const meta = [account.name, account.plan].filter(Boolean).join(" · ");
-            const periods = account.tracks.flatMap((track) =>
-              track.periods.map((period) => ({
+            const periods = account.tracks.flatMap((track, t) =>
+              track.periods.map((period, p) => ({
                 key: `${track.name ?? ""}/${period.label}`,
                 period: track.name
                   ? { ...period, label: `${track.name} · ${period.label}` }
                   : period,
+                // Counted for the periods of the first track.
+                usage: t === 0 ? account.usage?.[p] : null,
               })),
             );
             return (
@@ -144,11 +217,12 @@ export default function UsagePiQuota({
                 )}
                 {periods.length > 0 && (
                   <div className="usage-claude-windows">
-                    {periods.map(({ key, period }) => (
-                      <QuotaPeriod key={key} period={period} />
+                    {periods.map(({ key, period, usage }) => (
+                      <QuotaPeriod key={key} period={period} usage={usage} />
                     ))}
                   </div>
                 )}
+                {account.local && <LocalUsage local={account.local} />}
               </div>
             );
           })}
