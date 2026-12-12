@@ -747,6 +747,9 @@ struct Answer {
 struct Lens {
     revision: String,
     running: bool,
+    /// Run for pi alone; only this machine's gateway tells it.
+    #[serde(skip)]
+    pi_only: bool,
     mode: String,
     providers: Vec<LensProvider>,
     #[serde(skip)]
@@ -1059,6 +1062,7 @@ impl Host {
             return Some(Lens {
                 revision: view.revision,
                 running: view.running,
+                pi_only: view.pi_only,
                 mode: view.mode,
                 providers: view
                     .providers
@@ -1763,7 +1767,9 @@ impl Host {
                     if host.active_instance_id() != origin_instance {
                         return;
                     }
-                    let running_before = host.lens(cid).is_some_and(|view| view.running);
+                    let running_before = host
+                        .lens(cid)
+                        .is_some_and(|view| view.running || view.pi_only);
                     // A server says what the choice did itself, as it does to every window.
                     if host
                         .commit_gateway_edit(
@@ -3319,6 +3325,16 @@ mod tests {
         assert_eq!(
             (running.status_label.as_str(), running.power_label.as_str()),
             ("运行中", "停用网关")
+        );
+        // Run for pi alone, the gateway has taken nothing over: turning it on
+        // takes the client over.
+        view.running = false;
+        view.pi_only = true;
+        let pi_only = card(&view);
+        assert!(!pi_only.running);
+        assert_eq!(
+            (pi_only.status_label.as_str(), pi_only.power_label.as_str()),
+            ("仅 pi 运行", "启用网关")
         );
     }
 

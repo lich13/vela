@@ -124,6 +124,7 @@ local_codes! {
     Panel => #[cfg(feature = "desktop")] PANEL = "PANEL",
     Path => PATH = "PATH",
     Permissions => #[cfg(any(unix, windows))] PERMISSIONS = "PERMISSIONS",
+    PiOnly => PI_ONLY = "PI_ONLY",
     Port => PORT = "PORT",
     Power => #[cfg(feature = "desktop")] POWER = "POWER",
     PowerAuth => #[cfg(all(feature = "desktop", any(target_os = "macos", test)))] POWER_AUTH = "POWER_AUTH",

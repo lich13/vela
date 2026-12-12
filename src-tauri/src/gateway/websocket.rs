@@ -2013,19 +2013,20 @@ async fn first_create(
     Ok(Some(first))
 }
 /// A connection made with a handed-out key lasts no longer than the key: once
-/// that is taken back no turn starts on it. The turn in flight is left to end.
+/// that is taken back no turn starts on it. Nor does one on a gateway that
+/// runs for pi alone, but with the key of a link of pi's. The turn in flight
+/// is left to end.
 pub(super) fn key_held(g: &Gateway, entry_key: Option<&str>) -> Result<(), Failure> {
-    let held = entry_key.is_none_or(|id| {
-        g.request_state()
-            .store
-            .entry_keys
-            .iter()
-            .any(|key| key.id == id)
-    });
-    if held {
-        Ok(())
-    } else {
-        Err((1008, code::LOCAL_AUTH))
+    let s = g.request_state();
+    let key = entry_key.map(|id| s.store.entry_keys.iter().find(|key| key.id == id));
+    match key {
+        Some(None) => Err((1008, code::LOCAL_AUTH)),
+        _ if s.pi_only()
+            && key.flatten().and_then(|key| key.origin) != Some(super::ClientId::Pi) =>
+        {
+            Err((1013, code::PI_ONLY))
+        }
+        _ => Ok(()),
     }
 }
 /// The turns of one client connection and the upstream it currently holds.

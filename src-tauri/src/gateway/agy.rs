@@ -114,7 +114,8 @@ impl Gateway {
             if self.view_revision(&s)? != expected {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
-            if s.running {
+            // A run for pi alone is taken over where it runs.
+            if s.taken_over() {
                 drop(s);
                 return self.try_view();
             }
@@ -140,6 +141,7 @@ impl Gateway {
             }
             let mut next = s.store.clone();
             next.local_token = token;
+            next.pi_only = false;
             next.resume = Some(model::Resume {
                 home: home.to_owned(),
                 desired: true,
@@ -158,6 +160,7 @@ impl Gateway {
                             return Err(error);
                         }
                     }
+                    let was_running = s.running;
                     self.replace_store(&mut s, next);
                     {
                         let editable = s.editable_mut();
@@ -165,7 +168,11 @@ impl Gateway {
                         editable.running = true;
                     }
                     s.last_successful = None;
-                    s.shutdown = Some(watch::channel(false).0);
+                    // A run for pi alone keeps its stop signal: pi's requests
+                    // in flight go on.
+                    if !was_running {
+                        s.shutdown = Some(watch::channel(false).0);
+                    }
                     s.error = None;
                     self.0.admission.configure_store(&s.store, true);
                     self.0.compaction.provider_names(&s.store.providers);
@@ -193,23 +200,43 @@ impl Gateway {
     pub(super) async fn stop_agy(&self, preserve: bool) -> Result<View> {
         let _listener = self.0.registry.lifecycle.lock().await;
         let _lifecycle = self.0.lifecycle.lock().await;
+        self.hand_back_agy((!preserve).then_some(false), true)?;
+        self.0.registry.listener.deactivate(ClientId::Agy).await?;
+        self.0.clients.lock().clear();
+        self.0.registry.changed();
+        self.try_view()
+    }
+
+    /// Takes `agy` off the gateway, as stopping does: the address goes out of
+    /// the environment file, and unless `pi_only` is `None`, as Vela quits,
+    /// the function goes out of the startup files and the wish to come back
+    /// as `agy`'s is given up, keeping whether the gateway runs on for pi
+    /// alone. With `stop` the gateway stops as well. Called with the
+    /// lifecycle locks held.
+    pub(super) fn hand_back_agy(&self, pi_only: Option<bool>, stop: bool) -> Result<()> {
         let home = {
             let mut s = self.0.inner.lock();
-            if !preserve {
+            if let Some(pi_only) = pi_only {
                 let mut next = s.store.clone();
+                next.pi_only = pi_only;
+                let wished = next.resume.as_ref().is_some_and(|r| r.desired);
                 if let Some(resume) = next.resume.as_mut().filter(|r| r.desired) {
                     resume.desired = false;
+                }
+                if wished || next.pi_only != s.store.pi_only {
                     s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
                     self.replace_store(&mut s, next);
                 }
             }
-            if let Some(shutdown) = s.shutdown.take() {
-                let _ = shutdown.send(true);
+            if stop {
+                if let Some(shutdown) = s.shutdown.take() {
+                    let _ = shutdown.send(true);
+                }
+                s.editable_mut().running = false;
+                self.0.admission.configure_store(&s.store, false);
+                self.wake_endpoint_prober();
             }
-            s.editable_mut().running = false;
             s.error = None;
-            self.0.admission.configure_store(&s.store, false);
-            self.wake_endpoint_prober();
             s.home
                 .clone()
                 .or_else(|| s.store.resume.as_ref().map(|r| r.home.clone()))
@@ -220,7 +247,9 @@ impl Gateway {
             .map(|error| error.message)
             .into_iter()
             .collect();
-        if !preserve {
+        // A run for pi alone wrote no function: there is none of Vela's to
+        // find then, and the files stay as they are.
+        if pi_only.is_some() {
             if let Some(home) = &home {
                 failures.extend(agy_shell::remove(&agy_shell::Shells::detect(home)));
             }
@@ -229,10 +258,7 @@ impl Gateway {
         if !failures.is_empty() {
             self.0.inner.lock().error = Some(format!("未能撤回 agy 函数：{}", failures.join("；")));
         }
-        self.0.registry.listener.deactivate(ClientId::Agy).await?;
-        self.0.clients.lock().clear();
-        self.0.registry.changed();
-        self.try_view()
+        Ok(())
     }
 }
 

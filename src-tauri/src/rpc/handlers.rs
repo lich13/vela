@@ -579,7 +579,7 @@ pub(crate) async fn update_gateway(
         .map_err(|e| r.config_failure(client_id, e))?;
     let _ = r.refresh();
     if selected {
-        if result.running {
+        if result.running || result.pi_only {
             r.notice("已切换供应商，新请求立即生效");
         } else {
             r.notice(&format!("文件已切换，请重新打开 {}", client_id.name()));
@@ -599,6 +599,25 @@ pub(crate) async fn set_pi_link(
         r.pi.set_pi_link(client_id, enabled, &expected_revision)
             .await
             .map_err(|e| r.config_failure(ClientId::Pi, e));
+    let _ = r.refresh();
+    result
+}
+/// Runs a platform's gateway for pi alone, taking nothing of the client
+/// over, or stops it running so; answers that platform's gateway.
+pub(crate) async fn set_gateway_pi_only(
+    r: &Runtime,
+    client_id: ClientId,
+    enabled: bool,
+    expected_revision: String,
+) -> Result<gateway::View> {
+    let _official_guard = r.official_tx.lock().await;
+    let home = r.home(client_id)?;
+    let result = r
+        .gateway(client_id)
+        .set_pi_only(enabled, &expected_revision, &home)
+        .await
+        .map_err(|e| r.config_failure(client_id, e));
+    r.poll_wake.notify_one();
     let _ = r.refresh();
     result
 }

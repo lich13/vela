@@ -1046,6 +1046,11 @@ export type SharedCommands = {
   >;
   /** Links pi to another platform's gateway, or takes the link back; answers pi's gateway. */
   set_pi_link: Call<Client & Revision & { enabled: boolean }, GatewayState>;
+  /** Runs a platform's gateway for pi alone, or stops it running so; answers that platform's gateway. */
+  set_gateway_pi_only: Call<
+    Client & Revision & { enabled: boolean },
+    GatewayState
+  >;
   start_gateway: Call<
     Client & Revision & { expectedConfigRevision?: string | null },
     GatewayState
@@ -1330,6 +1335,7 @@ export const sharedCommands = names<SharedCommands>()([
   "probe_provider_endpoints",
   "update_gateway",
   "set_pi_link",
+  "set_gateway_pi_only",
   "start_gateway",
   "stop_gateway",
   "query_provider_quota",
