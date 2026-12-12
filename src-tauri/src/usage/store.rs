@@ -1714,7 +1714,7 @@ impl Store {
             |r| r.get(0),
         ))?;
         let cutoff:i64=db(tx.query_row("SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='detail_since'),0)",[],|r|r.get(0)))?;
-        dedup::reset_source_supplements(&tx, source)?;
+        dedup::reset_source_supplements(&tx, &links, source)?;
         storage_v12::remove_source(&tx, source)?;
         let mut after = String::new();
         let mut failures = Vec::new();

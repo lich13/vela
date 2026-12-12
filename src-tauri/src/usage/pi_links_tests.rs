@@ -339,6 +339,69 @@ fn a_session_line_of_the_clients_own_written_alone_is_never_one_with_a_linked_re
 }
 
 #[test]
+fn rebuilding_the_clients_sessions_keeps_what_pis_line_gave_the_record() {
+    let (_dir, mut store, pricing, home) = fixture();
+    let text = session(&[answer(
+        "a1",
+        "vela-claude",
+        "anthropic-messages",
+        AT,
+        Some("msg-linked-1"),
+    )]);
+    let lines = parsed(&text);
+    // The gateway was told nothing of what the answer used.
+    let mut record = gateway(
+        "gw-claude",
+        "claude",
+        CLAUDE_KEY,
+        &lines[0],
+        Some("msg-linked-1"),
+    );
+    record.attempts[0].tokens = Tokens::default();
+    store.write_batch(&[record], None).unwrap();
+    fs::write(home.join("sessions/--fixture-cwd--/linked.jsonl"), &text).unwrap();
+    sync(&mut store, &pricing, &home);
+    let supplied = store.detail("gw-claude").unwrap();
+    assert_eq!(supplied.tokens().input, Some(120));
+    assert!(supplied.gateway_reported.is_some());
+    let check = |store: &Store, why: &str| {
+        let kept = store.detail("gw-claude").unwrap();
+        assert_eq!(kept.tokens(), supplied.tokens(), "{why}");
+        assert_eq!(
+            kept.final_attempt().unwrap().usage_status,
+            "session_supplemented",
+            "{why}"
+        );
+        assert!(kept.gateway_reported.is_some(), "{why}");
+        assert_eq!(kept.merged_sources, ["pi", "proxy"], "{why}");
+        assert_eq!(kept.deduplication, "response_id", "{why}");
+        assert_eq!(
+            store.detail(&lines[0].id).unwrap().duplicate_of.as_deref(),
+            Some("gw-claude"),
+            "{why}"
+        );
+    };
+    // The client's own sessions read again give it nothing and take nothing.
+    for source in ["claude", "codex"] {
+        store.rebuild(source, &[], &[]).unwrap();
+        check(&store, source);
+    }
+    // pi's read again give it back.
+    let report = sessions::sync(
+        &mut store,
+        &pricing,
+        &Settings::default(),
+        "pi",
+        &home,
+        true,
+    )
+    .unwrap();
+    assert_eq!(report.errors, 0);
+    check(&store, "pi");
+    assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 1);
+}
+
+#[test]
 fn a_record_of_a_key_not_issued_to_pi_is_the_clients_own() {
     let (_dir, mut store, pricing, home) = fixture();
     let text = session(&[answer(

@@ -576,12 +576,15 @@ pub(super) fn supplement(c: &Connection, links: &Links, id: &str) -> Result<()> 
 /// Source rebuilding must not leave session-derived consumption on gateway rows
 /// if the source is removed or no longer matches after re-parsing: those of
 /// its client, and those of another client a line of it is one with, as one
-/// of pi's may be.
-pub fn reset_source_supplements(c: &Connection, source: &str) -> Result<()> {
+/// of pi's may be. A row of a request pi made through a node for another
+/// client is pi's in this: only pi's lines are ever one with it, so what they
+/// gave it stays when that client's sessions are read again, which never
+/// give it back.
+pub fn reset_source_supplements(c: &Connection, links: &Links, source: &str) -> Result<()> {
     let mut stmt = db(c.prepare(
-        "SELECT rid FROM v12_records r WHERE r.source=0 AND ((r.client=usage_label(?1) AND (r.original OR EXISTS(SELECT 1 FROM v12_rows child WHERE child.duplicate=r.rid))) OR EXISTS(SELECT 1 FROM v12_rows child WHERE child.duplicate=r.rid AND child.source=usage_label(?1)))",
+        "SELECT rid FROM v12_records r WHERE r.source=0 AND ((CASE WHEN r.entry IN (SELECT usage_key(value) FROM json_each(?2)) THEN usage_label('pi') ELSE r.client END=usage_label(?1) AND (r.original OR EXISTS(SELECT 1 FROM v12_rows child WHERE child.duplicate=r.rid))) OR EXISTS(SELECT 1 FROM v12_rows child WHERE child.duplicate=r.rid AND child.source=usage_label(?1)))",
     ))?;
-    let rows = db(stmt.query_map([source], |r| r.get::<_, i64>(0)))?;
+    let rows = db(stmt.query_map(params![source, links.json()], |r| r.get::<_, i64>(0)))?;
     let rows = db(rows.collect::<rusqlite::Result<Vec<_>>>())?;
     for rid in rows {
         let mut r = storage_v12::load_record(c, rid)?;
