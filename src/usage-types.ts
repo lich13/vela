@@ -692,7 +692,7 @@ export const clientName = (c: string) =>
           ? "Claude Code"
           : c === "grok"
             ? "Grok Build"
-            : c === "pi"
+            : c === "pi" || c === "pi_session"
               ? "pi"
               : c;
 

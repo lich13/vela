@@ -30,6 +30,7 @@ pub(crate) mod grok_quota;
 mod grok_usage_tests;
 mod maintenance;
 pub mod model;
+pub(crate) mod pi_links;
 pub(crate) mod pi_quota;
 pub(crate) mod pi_sessions;
 pub mod pricing;

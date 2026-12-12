@@ -1,5 +1,5 @@
 use crate::{
-    events::{Action, Change, Filter, Reason, Record, Service},
+    events::{Action, Change, ClearSources, Filter, Reason, Record, Service},
     gateway::ClientId,
 };
 use std::{
@@ -71,7 +71,7 @@ async fn complete_errors_survive_restart_and_size_growth_and_do_not_merge_differ
         restored.raw(&id).unwrap().unwrap().headers[0].value,
         "keep all"
     );
-    restored.clear(None, None).await.unwrap();
+    restored.clear(ClearSources::default()).await.unwrap();
     assert!(restored.raw(&id).unwrap().is_none());
     assert_eq!(
         crate::event_raw::stored(&temp.path().join("diagnostic-errors.sqlite")),
@@ -119,7 +119,11 @@ async fn clearing_external_logs_survives_restart_append_and_unscanned_files() {
     // This file was never scanned and ends in a partial line at clear time.
     fs::write(&partial, "[ERROR] 401 old partial").unwrap();
     service
-        .clear(Some(home.clone()), Some(claude.clone()))
+        .clear(ClearSources {
+            home: Some(home.clone()),
+            claude_home: Some(claude.clone()),
+            pi_home: None,
+        })
         .await
         .unwrap();
     drop(service);
@@ -189,7 +193,7 @@ async fn records_merge_within_300_seconds_and_expose_subscribe_detail_and_clear(
     emit(&service, &mut rx, separate).await;
     assert_eq!(service.query(Filter::default()).total, 2);
 
-    service.clear(None, None).await.unwrap();
+    service.clear(ClearSources::default()).await.unwrap();
     assert_eq!(service.query(Filter::default()).total, 0);
     assert!(service.detail(&id).is_none());
     let saved: serde_json::Value =
@@ -578,4 +582,263 @@ fn antigravity_reads_all_recent_files_above_former_caps_without_duplicates() {
     assert_eq!(service.query(Filter::default()).total, 85);
     service.sync_antigravity_logs(&home);
     assert_eq!(service.query(Filter::default()).total, 85);
+}
+
+/// A pi home whose sessions are in one file, `relay` asked directly and
+/// `vela-claude` through Vela, and that file.
+fn pi_home(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let home = root.join("pi");
+    let dir = home.join("sessions/--fixture-cwd--");
+    fs::create_dir_all(&dir).unwrap();
+    let vela = format!(
+        "http://127.0.0.1:{}/v1",
+        crate::gateway::DEFAULT_SHARED_PORT
+    );
+    fs::write(
+        home.join("models.json"),
+        serde_json::json!({"providers": {
+            "relay": {"baseUrl": "https://relay.example.invalid/v1"},
+            "vela-claude": {"baseUrl": vela},
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let session = dir.join("2026-12-12T00-00-00-000Z_fixture.jsonl");
+    fs::write(
+        &session,
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "session", "version": 3, "id": "fixture-session",
+                               "timestamp": chrono::Utc::now().to_rfc3339(), "cwd": "/fixture/cwd"})
+        ),
+    )
+    .unwrap();
+    (home, session)
+}
+/// pi's answer of entry `id` under `parent` from `provider`, ending as
+/// `stop` says, with `error` as its message where it failed.
+fn pi_answer(id: &str, parent: &str, provider: &str, stop: &str, error: Option<&str>) -> String {
+    let at = chrono::Utc::now();
+    let mut message = serde_json::json!({
+        "role": "assistant", "content": [], "api": "openai-completions",
+        "provider": provider, "model": "fixture-model",
+        "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0},
+        "stopReason": stop, "timestamp": at.timestamp_millis(),
+    });
+    if let Some(error) = error {
+        message["errorMessage"] = error.into();
+    }
+    format!(
+        "{}\n",
+        serde_json::json!({"type": "message", "id": id, "parentId": parent,
+                           "timestamp": at.to_rfc3339(), "message": message})
+    )
+}
+fn pi_omit(id: &str, target: &str) -> String {
+    format!(
+        "{}\n",
+        serde_json::json!({"type": "context_edit", "id": id, "parentId": target,
+                           "timestamp": chrono::Utc::now().to_rfc3339(),
+                           "targetId": target, "replacement": null})
+    )
+}
+fn append(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+fn pi_rows(service: &Service) -> Vec<crate::events::ClassifiedRecord> {
+    service
+        .query(Filter {
+            origin: Some(crate::events::Origin::Pi),
+            ..Filter::default()
+        })
+        .items
+}
+
+#[test]
+fn pi_session_errors_are_classified_with_their_provider_and_route() {
+    use crate::events::{ErrorBasis, ExternalClient, JournalClient, Level};
+    let temp = tempfile::tempdir().unwrap();
+    let (home, session) = pi_home(temp.path());
+    append(
+        &session,
+        &[
+            pi_answer(
+                "e1",
+                "u0",
+                "relay",
+                "error",
+                Some(r#"503: {"error":{"code":503,"message":"fixture","status":"UNAVAILABLE"}}"#),
+            ),
+            pi_answer(
+                "e2",
+                "e1",
+                "google-ai-ultra",
+                "error",
+                Some("429 You've reached your monthly Google AI Ultra allowance in third-party apps. Resets in 12d 4h."),
+            ),
+            pi_answer(
+                "e3",
+                "e2",
+                "vela-claude",
+                "error",
+                Some("fetch failed: other side closed (UND_ERR_SOCKET)"),
+            ),
+            pi_answer(
+                "e4",
+                "e3",
+                "relay-limited",
+                "error",
+                Some("429 Too Many Requests"),
+            ),
+            // Neither a request the user stopped nor an answer is an error.
+            pi_answer("x4", "e3", "relay", "aborted", Some("Operation aborted")),
+            pi_answer("a5", "x4", "relay", "stop", None),
+        ]
+        .concat(),
+    );
+    let service = Service::new(&temp.path().join("data"));
+    service.sync_pi_logs(&home);
+    let rows = pi_rows(&service);
+    assert_eq!(rows.len(), 4);
+    let by = |provider: &str| {
+        rows.iter()
+            .find(|r| r.details.pi.as_ref().unwrap().provider == provider)
+            .unwrap()
+    };
+    let relay = by("relay");
+    assert_eq!(
+        relay.client_id,
+        Some(JournalClient::External(ExternalClient::Pi))
+    );
+    assert_eq!(relay.status, Some(503));
+    assert_eq!(relay.reason, Reason::UpstreamService);
+    assert_eq!(relay.action, Action::Returned);
+    assert_eq!(relay.model.as_deref(), Some("fixture-model"));
+    assert!(!relay.details.pi.as_ref().unwrap().through_vela);
+    let ultra = by("google-ai-ultra");
+    assert_eq!(ultra.status, Some(429));
+    // As the gateway tells a used-up allowance.
+    assert_eq!(ultra.details.error_basis, Some(ErrorBasis::QuotaExhausted));
+    assert_eq!(ultra.reason, Reason::UpstreamService);
+    assert_eq!(ultra.level, Level::Error);
+    // A limit that passes is one.
+    let limited = by("relay-limited");
+    assert_eq!(limited.reason, Reason::RateLimit);
+    assert_eq!(limited.level, Level::Warning);
+    let linked = by("vela-claude");
+    assert_eq!(linked.status, None);
+    assert_eq!(linked.reason, Reason::Network);
+    let route = linked.details.pi.as_ref().unwrap();
+    assert!(route.through_vela);
+    assert_eq!(route.linked, Some(ClientId::Claude));
+    // The tab of another source does not list them.
+    let claude = service.query(Filter {
+        origin: Some(crate::events::Origin::ClaudeCode),
+        ..Filter::default()
+    });
+    assert_eq!(claude.total, 0);
+    // Reading again adds nothing.
+    let again = Service::new(&temp.path().join("data"));
+    again.sync_pi_logs(&home);
+    assert_eq!(pi_rows(&again).len(), 4);
+}
+
+#[test]
+fn a_pi_error_is_told_tried_again_only_once_the_try_is_seen() {
+    let temp = tempfile::tempdir().unwrap();
+    let (home, session) = pi_home(temp.path());
+    let service = Service::new(&temp.path().join("data"));
+    // The failure, the entry that leaves it out and the try's answer, each
+    // read by a sync of its own.
+    append(
+        &session,
+        &pi_answer(
+            "e1",
+            "u0",
+            "relay",
+            "error",
+            Some("503 fixture unavailable"),
+        ),
+    );
+    service.sync_pi_logs(&home);
+    assert_eq!(pi_rows(&service)[0].action, Action::Returned);
+    append(&session, &pi_omit("c1", "e1"));
+    service.sync_pi_logs(&home);
+    // pi may still be waiting, or have been stopped while it waited.
+    assert_eq!(pi_rows(&service)[0].action, Action::Returned);
+    append(&session, &pi_answer("a2", "c1", "relay", "stop", None));
+    service.sync_pi_logs(&home);
+    let rows = pi_rows(&service);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].action, Action::RetryingSame);
+    // Kept so when read again.
+    let again = Service::new(&temp.path().join("data"));
+    again.sync_pi_logs(&home);
+    assert_eq!(pi_rows(&again)[0].action, Action::RetryingSame);
+
+    // A failure left out but answered by a request after another is no try.
+    append(
+        &session,
+        &[
+            pi_answer("e3", "a2", "relay", "error", Some("429 Too Many Requests")),
+            pi_omit("c3", "e3"),
+            pi_answer("a4", "e3", "relay", "stop", None),
+            // Read with its try in one sync.
+            pi_answer("e5", "a4", "relay", "error", Some("500 fixture")),
+            pi_omit("c5", "e5"),
+            pi_answer("a6", "c5", "relay", "stop", None),
+        ]
+        .concat(),
+    );
+    again.sync_pi_logs(&home);
+    let rows = pi_rows(&again);
+    let action = |status| {
+        rows.iter()
+            .find(|r| r.status == Some(status))
+            .unwrap()
+            .action
+    };
+    assert_eq!(action(429), Action::Returned);
+    assert_eq!(action(500), Action::RetryingSame);
+}
+
+#[tokio::test]
+async fn cleared_pi_errors_are_not_read_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let (home, session) = pi_home(temp.path());
+    append(
+        &session,
+        &pi_answer("e1", "u0", "relay", "error", Some("503 fixture old")),
+    );
+    let data = temp.path().join("data");
+    let service = Service::new(&data);
+    service.sync_pi_logs(&home);
+    assert_eq!(pi_rows(&service).len(), 1);
+    service
+        .clear(ClearSources {
+            pi_home: Some(home.clone()),
+            ..ClearSources::default()
+        })
+        .await
+        .unwrap();
+    service.sync_pi_logs(&home);
+    assert!(pi_rows(&service).is_empty());
+    drop(service);
+    let restored = Service::new(&data);
+    restored.sync_pi_logs(&home);
+    assert!(pi_rows(&restored).is_empty());
+    append(
+        &session,
+        &pi_answer("e2", "e1", "relay", "error", Some("503 fixture new")),
+    );
+    restored.sync_pi_logs(&home);
+    let rows = pi_rows(&restored);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].details.message.as_deref(), Some("503 fixture new"));
 }

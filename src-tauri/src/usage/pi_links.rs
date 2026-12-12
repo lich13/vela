@@ -1,0 +1,89 @@
+//! pi's requests that Vela hands to another client's providers. pi asks
+//! them through a node of its own for each client (`vela-codex` and the
+//! like), with a gateway key Vela issued for that client alone; the gateway
+//! records each such request as one of that client's, under the key. The
+//! same request is in pi's session file, and is counted once: as the
+//! client's, and on pi's own page as pi's through the node.
+use super::model::Record;
+use crate::gateway::ClientId;
+use std::{collections::BTreeMap, path::Path};
+
+/// pi's nodes that reach another client's providers, and the client of each.
+const NODES: [(&str, ClientId); 5] = [
+    ("vela-codex", ClientId::Codex),
+    ("vela-claude", ClientId::Claude),
+    ("vela-agy", ClientId::Agy),
+    ("vela-grok", ClientId::Grok),
+    ("vela-dsh", ClientId::Dsh),
+];
+
+/// The client whose providers pi's provider `node` reaches, where it is a
+/// node of Vela's for one.
+pub(crate) fn node_client(node: &str) -> Option<ClientId> {
+    NODES
+        .iter()
+        .find(|(name, _)| *name == node)
+        .map(|(_, client)| *client)
+}
+
+/// The keys Vela issued for pi to reach another client's providers, ever:
+/// the client of each and the key's id.
+// TODO(merge): call gateway::pi::issued_link_keys
+pub(crate) fn issued_link_keys(_data_dir: &Path) -> Vec<(ClientId, String)> {
+    Vec::new()
+}
+
+/// The keys pi reached other clients' providers with, by id, with the
+/// client of each as usage records name it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Links(BTreeMap<String, &'static str>);
+impl Links {
+    /// The keys issued in `data_dir`; none where there is no directory.
+    pub(crate) fn load(data_dir: Option<&Path>) -> Self {
+        Self::of(data_dir.map(issued_link_keys).unwrap_or_default())
+    }
+    pub(crate) fn of(keys: impl IntoIterator<Item = (ClientId, String)>) -> Self {
+        Self(
+            keys.into_iter()
+                .map(|(client, id)| (id, client.usage_name()))
+                .collect(),
+        )
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// Whether the gateway's record `r` is of a request pi made through a
+    /// node for its client.
+    pub(crate) fn linked(&self, r: &Record) -> bool {
+        r.source == "proxy"
+            && r.entry_key
+                .as_deref()
+                .and_then(|key| self.0.get(key))
+                .is_some_and(|client| *client == r.client)
+    }
+    /// The ids of the keys issued for `client`, as usage records name it.
+    pub(crate) fn keys(&self, client: &str) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|(_, owner)| **owner == client)
+            .map(|(id, _)| id.as_str())
+            .collect()
+    }
+    /// The clients keys were issued for, as usage records name them.
+    pub(crate) fn clients(&self) -> Vec<&'static str> {
+        let mut clients: Vec<_> = self.0.values().copied().collect();
+        clients.sort_unstable();
+        clients.dedup();
+        clients
+    }
+}
+
+/// The client whose providers pi's record `r` was asked of through Vela,
+/// where it went through a node for one.
+pub(crate) fn target(r: &Record) -> Option<&'static str> {
+    let attempt = r.attempts.first()?;
+    if r.source != "pi" || attempt.transport != super::pi_sessions::THROUGH_VELA {
+        return None;
+    }
+    node_client(attempt.api_provider.as_deref()?).map(ClientId::usage_name)
+}

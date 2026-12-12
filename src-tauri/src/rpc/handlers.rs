@@ -755,6 +755,11 @@ pub(crate) async fn get_app_events(
                 r.diagnostics.sync_claude_logs_throttled(&home);
             }
         }
+        if wanted(Origin::Pi, ExternalClient::Pi) {
+            if let Ok(home) = r.home(ClientId::Pi) {
+                r.diagnostics.sync_pi_logs_throttled(&home);
+            }
+        }
         r.diagnostics.query(filter)
     })
     .await
@@ -774,7 +779,11 @@ pub(crate) async fn get_app_event_raw(
 }
 pub(crate) async fn clear_app_events(r: &Runtime) -> Result<()> {
     r.diagnostics
-        .clear(Some(r.user_home.clone()), r.home(ClientId::Claude).ok())
+        .clear(events::ClearSources {
+            home: Some(r.user_home.clone()),
+            claude_home: r.home(ClientId::Claude).ok(),
+            pi_home: r.home(ClientId::Pi).ok(),
+        })
         .await
 }
 pub(crate) fn provider_test_state(

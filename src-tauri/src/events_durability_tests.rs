@@ -1,4 +1,4 @@
-use super::{Action, Filter, Journal, Reason, Record, Service};
+use super::{Action, ClearSources, Filter, Journal, Reason, Record, Service};
 use crate::gateway::ClientId;
 use parking_lot::Mutex;
 use std::sync::{mpsc, Arc};
@@ -83,7 +83,7 @@ async fn clear_write_failure_restores_rows_aliases_and_stable_page_order() {
     let path = dir.path().join("diagnostics.jsonl");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
-    assert!(service.clear(None, None).await.is_err());
+    assert!(service.clear(ClearSources::default()).await.is_err());
     let restored = service.query(Filter::default());
     assert_eq!(restored.total, 55);
     assert_eq!(
@@ -102,7 +102,7 @@ async fn clear_write_failure_restores_rows_aliases_and_stable_page_order() {
         );
     }
     std::fs::remove_dir(&path).unwrap();
-    service.clear(None, None).await.unwrap();
+    service.clear(ClearSources::default()).await.unwrap();
     assert_eq!(service.query(Filter::default()).total, 0);
     assert_eq!(
         crate::event_raw::stored(&dir.path().join("diagnostic-errors.sqlite")),
@@ -244,6 +244,8 @@ fn emit_checked_returns_false_and_reports_a_full_bounded_queue() {
         events,
         raw_store: Arc::new(std::env::temp_dir().join("unused-event-fixture")),
         file_cursors: Default::default(),
+        data: Default::default(),
+        pi_retries: Default::default(),
     };
 
     let accepted = Record::new(
@@ -321,7 +323,7 @@ async fn burst_preserves_each_change_merge_notification_and_clear_barrier() {
             .unwrap();
         service
             .sender
-            .send(super::Job::Clear(None, None, tx))
+            .send(super::Job::Clear(Default::default(), tx))
             .unwrap();
         let last = Record::new(
             None,
@@ -356,7 +358,7 @@ async fn burst_preserves_each_change_merge_notification_and_clear_barrier() {
     assert!(service.journal.lock().aliases.is_empty());
     let restored = Service::new(dir.path());
     assert_eq!(restored.query(Filter::default()).items[0].id, last.id);
-    restored.clear(None, None).await.unwrap();
+    restored.clear(ClearSources::default()).await.unwrap();
 }
 
 #[tokio::test]
@@ -624,7 +626,7 @@ async fn worker_closes_raw_store_after_startup_append_prune_and_clear() {
     );
 
     // 5. `Job::Clear` closed `raw_writer` before publishing `Change` / resolving `clear()`.
-    service.clear(None, None).await.unwrap();
+    service.clear(ClearSources::default()).await.unwrap();
     #[cfg(unix)]
     assert!(!has_open_fd(&raw_path));
     assert!(changes.recv().await.unwrap().record.is_none());
@@ -825,6 +827,8 @@ fn source_import_during_snapshot_write_remains_pending_until_next_write() {
         events: broadcast::channel(8).0,
         raw_store: Arc::new(dir.path().join("diagnostic-errors.sqlite")),
         file_cursors: Default::default(),
+        data: Default::default(),
+        pi_retries: Default::default(),
     };
     let record = |model| {
         Record::new(
@@ -1082,7 +1086,7 @@ async fn clear_drops_appended_lines_and_restart_drops_expired_rows_with_their_re
         changes.recv().await.unwrap();
     }
     assert_eq!(file_lines(&path).len(), 2);
-    service.clear(None, None).await.unwrap();
+    service.clear(ClearSources::default()).await.unwrap();
     assert!(changes.recv().await.unwrap().record.is_none());
     let lines = file_lines(&path);
     assert_eq!(lines.len(), 1);

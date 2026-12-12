@@ -500,7 +500,7 @@ it("separates origins, resets pagination, and hides policy actions for internal 
     within(screen.getByRole("tablist", { name: "日志来源" }))
       .getAllByRole("tab")
       .map((t) => t.textContent),
-  ).toEqual(["上游报错", "网关内部", "Claude Code", "Antigravity"]);
+  ).toEqual(["上游报错", "网关内部", "Claude Code", "Antigravity", "pi"]);
   await user.click(screen.getByRole("tab", { name: "Antigravity" }));
   await waitFor(() =>
     expect(eventCalls().at(-1)?.[1]).toEqual({
@@ -526,6 +526,76 @@ it("separates origins, resets pagination, and hides policy actions for internal 
   expect(
     within(sessionError).queryByRole("button", { name: "加入故障规则" }),
   ).not.toBeInTheDocument();
+});
+
+it("lists pi's session errors with the route pi took and whether it tried again", async () => {
+  const user = userEvent.setup();
+  const piError: EventRecord = {
+    ...record,
+    id: "pi-err",
+    clientId: "pi_session",
+    providerId: null,
+    model: "fixture-model",
+    reason: "network",
+    action: "retrying_same",
+    level: "warning",
+    status: null,
+    origin: "pi_session",
+    details: {
+      upstreamCode: "connection_error",
+      message: "fetch failed: fixture",
+      pi: { provider: "vela-claude", throughVela: true, linked: "claude" },
+    },
+  };
+  const direct: EventRecord = {
+    ...piError,
+    id: "pi-direct",
+    reason: "upstream_service",
+    action: "returned",
+    level: "error",
+    status: 503,
+    details: {
+      upstreamCode: "unavailable",
+      message: "503 fixture",
+      pi: { provider: "relay", throughVela: false },
+    },
+  };
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(async (name, args) => {
+    if (name === "get_app_events")
+      return {
+        items: args.filter.origin === "pi_session" ? [piError, direct] : [],
+        total: 2,
+        page: args.filter.page,
+        error: null,
+      };
+    if (name === "get_app_event")
+      return args.id === "pi-err" ? piError : direct;
+    return original(name, args);
+  });
+  render(<EventLog />);
+  await user.click(await screen.findByRole("tab", { name: "pi" }));
+  await waitFor(() =>
+    expect(eventCalls().at(-1)?.[1]).toEqual({
+      filter: { origin: "pi_session", page: 1, from: null, to: null },
+    }),
+  );
+  expect(screen.getByLabelText("客户端")).toBeDisabled();
+  expect(await screen.findAllByText("pi 已自动重试")).not.toHaveLength(0);
+  expect(screen.getAllByText("已反馈客户端")).not.toHaveLength(0);
+  await user.click(screen.getByRole("button", { name: "连接失败" }));
+  const linked = await screen.findByRole("dialog");
+  expect(within(linked).getByText("vela-claude")).toBeInTheDocument();
+  expect(
+    within(linked).getByText("经 Vela · 接入 Claude Code"),
+  ).toBeInTheDocument();
+  expect(
+    within(linked).queryByRole("button", { name: "加入故障规则" }),
+  ).not.toBeInTheDocument();
+  await user.click(within(linked).getByRole("button", { name: /关闭/ }));
+  await user.click(screen.getByRole("button", { name: "上游服务异常" }));
+  const own = await screen.findByRole("dialog");
+  expect(within(own).getByText("直连")).toBeInTheDocument();
 });
 
 it("opens the internal tab and clears incompatible filters when a gateway event is focused", async () => {

@@ -140,6 +140,20 @@ pub struct Details {
     pub delivery: Option<DeliveryEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<RoutingDetails>,
+    /// Of an error pi wrote: the provider it asked and how it reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pi: Option<PiDetails>,
+}
+/// The provider of pi's an error is of, and whether pi asked it through
+/// Vela: through a node that hands its requests to another client's
+/// providers (`linked`), or through its own.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PiDetails {
+    pub provider: String,
+    pub through_vela: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<crate::gateway::ClientId>,
 }
 impl Details {
     /// Field-by-field merge equality ignoring `last_progress_ms`, `delivery`,
@@ -172,6 +186,7 @@ impl Details {
             last_progress_ms: _,
             delivery: _,
             routing,
+            pi,
         } = self;
         let raw_error_eq = match (raw_error, &other.raw_error) {
             (Some(a), Some(b)) => a.digest == b.digest && a.incomplete == b.incomplete,
@@ -202,6 +217,7 @@ impl Details {
             && timeout_phase == &other.timeout_phase
             && timeout_seconds == &other.timeout_seconds
             && routing == &other.routing
+            && pi == &other.pi
     }
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -378,6 +394,18 @@ impl Details {
         self.timeout_seconds = self.timeout_seconds.filter(|v| (1..=86400).contains(v));
         self.last_progress_ms = self.last_progress_ms.map(|v| v.min(86_400_000));
         self.local_code = code(self.local_code);
+        // A provider is named in pi's own settings; a name that could be an
+        // address or a key is not kept.
+        if let Some(pi) = &mut self.pi {
+            let named = pi.provider.len() <= 64
+                && pi
+                    .provider
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+            if !named {
+                pi.provider.clear();
+            }
+        }
         self.raw_error = self
             .raw_error
             .filter(|r| uuid::Uuid::parse_str(&r.id).is_ok());

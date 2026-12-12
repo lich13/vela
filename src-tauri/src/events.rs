@@ -9,7 +9,7 @@ use crate::{
 pub(crate) use details::safe_upstream_reason;
 pub use details::{
     safe_message, CircuitEvidence, DeliveryEvidence, Details, ErrorBasis, HealthScope, Phase,
-    QuotaBasis, QuotaCheck, QuotaSource, QuotaVerdict, RoutingDetails, RoutingOutcome,
+    PiDetails, QuotaBasis, QuotaCheck, QuotaSource, QuotaVerdict, RoutingDetails, RoutingOutcome,
     RpmWaitReason,
 };
 use parking_lot::Mutex;
@@ -149,6 +149,8 @@ pub enum Origin {
     Gateway,
     Antigravity,
     ClaudeCode,
+    #[serde(rename = "pi_session")]
+    Pi,
 }
 // External identities must not become executable gateway clients.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,6 +168,10 @@ pub enum ExternalClient {
     /// untagged match and make these records look like gateway traffic.
     #[serde(rename = "claude_code")]
     ClaudeCode,
+    /// Errors pi wrote to its own session files, named apart from the
+    /// gateway client `pi` for the same reason.
+    #[serde(rename = "pi_session")]
+    Pi,
 }
 impl From<ClientId> for JournalClient {
     fn from(value: ClientId) -> Self {
@@ -184,6 +190,7 @@ impl JournalClient {
             Self::Active(client) => client.name(),
             Self::External(ExternalClient::Antigravity) => "Antigravity",
             Self::External(ExternalClient::ClaudeCode) => "Claude Code",
+            Self::External(ExternalClient::Pi) => "pi",
         }
     }
 }
@@ -291,6 +298,7 @@ impl Record {
                 return Origin::Antigravity
             }
             Some(JournalClient::External(ExternalClient::ClaudeCode)) => return Origin::ClaudeCode,
+            Some(JournalClient::External(ExternalClient::Pi)) => return Origin::Pi,
             _ => {}
         }
         let response_error = matches!(
@@ -398,6 +406,58 @@ impl Record {
             status,
             details,
         ))
+    }
+    /// An error pi recorded in a session file: an answer that ended in one,
+    /// classified from its message, with the provider pi asked and how it
+    /// reaches it as `routes` tell. `None` for any other entry.
+    pub(crate) fn pi_session_error(
+        line: &serde_json::Value,
+        routes: &crate::usage::pi_sessions::Routes,
+    ) -> Option<Self> {
+        let message = &line["message"];
+        if line["type"] != "message"
+            || message["role"] != "assistant"
+            || message["stopReason"] != "error"
+        {
+            return None;
+        }
+        let asked = message["timestamp"].as_i64()?;
+        let key = format!("pi-event:{}:{asked}", line["id"].as_str()?);
+        let timestamp = line["timestamp"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map_or(asked / 1000, |at| at.timestamp());
+        let status = crate::usage::pi_sessions::failure_status(message);
+        let code = crate::usage::pi_sessions::failure_code(message);
+        let text = message["errorMessage"].as_str().unwrap_or_default();
+        let provider = message["provider"].as_str().unwrap_or_default();
+        let model = message["model"].as_str().filter(|m| !m.is_empty());
+        let mut details = Details {
+            upstream_code: code.clone(),
+            message: raw_log_message(text),
+            pi: Some(PiDetails {
+                provider: provider.to_owned(),
+                through_vela: routes.through(provider, model.unwrap_or_default()),
+                linked: crate::usage::pi_links::node_client(provider),
+            }),
+            ..Default::default()
+        };
+        let reason = pi_session_reason(status, code.as_deref(), text, &mut details);
+        Some(Self::external(
+            ExternalClient::Pi,
+            &key,
+            u64::try_from(timestamp).ok()?,
+            model,
+            reason,
+            status,
+            details,
+        ))
+    }
+    /// What a failure pi is seen to have tried again becomes: no longer
+    /// told back to it, but tried again on the same provider.
+    fn retried_by_pi(&mut self) {
+        self.action = Action::RetryingSame;
+        self.level = Level::Warning;
     }
     /// Session errors stored before they were classified get the same
     /// classification when the journal is read, as do stored 429s that only
@@ -656,6 +716,42 @@ fn claude_session_reason(status: Option<u16>, details: &mut Details) -> Reason {
         Reason::UpstreamService
     }
 }
+/// Classifies a pi session error with the gateway's rules, its message read
+/// without the status pi begins it with; one they cannot tell falls back to
+/// what `code`, the failure's code as its usage record keeps it, says.
+fn pi_session_reason(
+    status: Option<u16>,
+    code: Option<&str>,
+    text: &str,
+    details: &mut Details,
+) -> Reason {
+    let body = text.trim_start();
+    let body = match status {
+        Some(status) => body
+            .strip_prefix(&*status.to_string())
+            .map_or(body, |rest| rest.trim_start_matches(':').trim_start()),
+        None => body,
+    };
+    let (basis, scope, reason) =
+        crate::gateway::external_details(status, code.unwrap_or_default(), body);
+    details.error_basis = basis;
+    details.health_scope = scope;
+    // A used-up allowance is no limit that passes, as the gateway tells it.
+    if code == Some("quota_exhausted")
+        && details
+            .error_basis
+            .is_none_or(|basis| basis == ErrorBasis::UnknownRateLimit)
+    {
+        details.error_basis = Some(ErrorBasis::QuotaExhausted);
+        details.health_scope = Some(HealthScope::Provider);
+        return Reason::UpstreamService;
+    }
+    match (reason, code) {
+        (Some(reason), _) => reason,
+        (None, Some("connection_error" | "timeout")) => Reason::Network,
+        _ => Reason::UpstreamService,
+    }
+}
 fn raw_log_message(value: &str) -> Option<String> {
     let text = value.split_whitespace().collect::<Vec<_>>().join(" ");
     (!text.is_empty()).then(|| text.chars().take(4096).collect())
@@ -833,6 +929,13 @@ fn session_files(dir: &Path, depth: usize, cutoff: u64, out: &mut Vec<SourceFile
     }
 }
 type SourceFile = (u64, std::fs::Metadata, std::path::PathBuf);
+/// pi's session files in `pi_home` written to since `cutoff`.
+fn pi_files(pi_home: &Path, cutoff: u64) -> Vec<SourceFile> {
+    crate::usage::pi_sessions::session_files(pi_home)
+        .into_iter()
+        .filter_map(|path| recent_file(path, cutoff))
+        .collect()
+}
 fn recent_file(path: std::path::PathBuf, cutoff: u64) -> Option<SourceFile> {
     let meta = std::fs::metadata(&path).ok()?;
     let secs = meta
@@ -1121,13 +1224,17 @@ impl Journal {
             .collect()
     }
 }
+/// The homes of the applications whose own files the log reads, where a
+/// clear leaves what they already hold unread.
+#[derive(Default)]
+pub struct ClearSources {
+    pub home: Option<std::path::PathBuf>,
+    pub claude_home: Option<std::path::PathBuf>,
+    pub pi_home: Option<std::path::PathBuf>,
+}
 enum Job {
     Append(Box<Record>),
-    Clear(
-        Option<std::path::PathBuf>,
-        Option<std::path::PathBuf>,
-        oneshot::Sender<Result<()>>,
-    ),
+    Clear(Box<ClearSources>, oneshot::Sender<Result<()>>),
     Prune,
     IdlePrune,
     #[cfg(any(feature = "desktop", test))]
@@ -1155,7 +1262,13 @@ pub struct Service {
     events: broadcast::Sender<Change>,
     raw_store: Arc<std::path::PathBuf>,
     file_cursors: Arc<Mutex<FileCursors>>,
+    /// Where Vela keeps its data, which tells the port pi reaches it on.
+    data: Arc<std::path::PathBuf>,
+    /// For each pi session file read, the failure last read in it that pi
+    /// may yet be seen to try again, by the id of its row.
+    pi_retries: Arc<Mutex<PiRetries>>,
 }
+type PiRetries = HashMap<std::path::PathBuf, crate::usage::pi_sessions::Retries<String>>;
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Filter {
@@ -1568,7 +1681,12 @@ impl Service {
                         continue;
                     }
                 }
-                if let Job::Clear(home, claude_home, tx) = job {
+                if let Job::Clear(sources_of, tx) = job {
+                    let ClearSources {
+                        home,
+                        claude_home,
+                        pi_home,
+                    } = *sources_of;
                     // Scans keep this lock until their discovered rows are added.
                     // Clear therefore cannot race with an in-flight import.
                     let mut cursors = writer_cursors.lock();
@@ -1587,6 +1705,9 @@ impl Service {
                         let mut sessions = Vec::new();
                         session_files(&home.join("projects"), 0, cutoff, &mut sessions);
                         sources.extend(sessions.into_iter().map(|(_, _, path)| path));
+                    }
+                    if let Some(home) = pi_home {
+                        sources.extend(pi_files(&home, cutoff).into_iter().map(|(_, _, p)| p));
                     }
                     let cleared = ClearMark {
                         at: now(),
@@ -1882,6 +2003,8 @@ impl Service {
             events,
             raw_store,
             file_cursors,
+            data: Arc::new(data.to_path_buf()),
+            pi_retries: Arc::default(),
         }
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Change> {
@@ -2008,6 +2131,11 @@ impl Service {
     pub fn sync_claude_logs_throttled(&self, claude_home: &Path) {
         if self.should_sync_external(2, claude_home) {
             self.sync_claude_logs(claude_home);
+        }
+    }
+    pub fn sync_pi_logs_throttled(&self, pi_home: &Path) {
+        if self.should_sync_external(3, pi_home) {
+            self.sync_pi_logs(pi_home);
         }
     }
     pub fn sync_antigravity_logs(&self, home: &Path) {
@@ -2151,6 +2279,76 @@ impl Service {
         self.add_external(discovered);
         drop(cursors);
     }
+    /// Reads the errors pi wrote to its session files in the last week: the
+    /// answers that ended in one. A failure pi is seen to try again, by the
+    /// answer to the try, is told so, whenever that answer is read.
+    pub fn sync_pi_logs(&self, pi_home: &Path) {
+        const ERROR: &[u8] = br#""stopReason":"error""#;
+        const ASSISTANT: &[u8] = br#""role":"assistant""#;
+        const OMITTED: [&[u8]; 2] = [br#""type":"context_edit""#, br#""type":"compaction""#];
+        let cutoff = now().saturating_sub(RETENTION);
+        let mut cursors = self.file_cursors.lock();
+        let cleared = self.journal.lock().cleared.clone();
+        let cutoff = cutoff.max(cleared.as_ref().map_or(0, |c| c.at));
+        let routes = crate::usage::pi_sessions::Routes::load(pi_home, Some(&self.data));
+        let sessions = pi_files(pi_home, cutoff);
+        let mut retries = self.pi_retries.lock();
+        let mut discovered: Vec<Record> = Vec::new();
+        let mut retried = Vec::new();
+        for (_, meta, path) in &sessions {
+            let tracked = retries.entry(path.clone()).or_default();
+            scan_new_lines(
+                path,
+                meta,
+                (u64::MAX, 512 * 1024),
+                &mut cursors,
+                cleared.as_deref(),
+                |_, line| {
+                    let find = |mark| memchr::memmem::find(line, mark).is_some();
+                    let error = find(ERROR);
+                    // Only an answer or an entry that leaves one out tells
+                    // of a try again, and only after a failure.
+                    let wanted = error
+                        || (!tracked.is_empty()
+                            && (find(ASSISTANT) || OMITTED.iter().any(|m| find(m))));
+                    if !wanted {
+                        return;
+                    }
+                    let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else {
+                        return;
+                    };
+                    if let Some(id) = tracked.read(&v) {
+                        match discovered.iter_mut().find(|r| r.id == id) {
+                            Some(record) => record.retried_by_pi(),
+                            None => retried.push(id),
+                        }
+                    }
+                    if let Some(record) = error
+                        .then(|| Record::pi_session_error(&v, &routes))
+                        .flatten()
+                    {
+                        tracked.fail(v["id"].as_str().unwrap_or_default(), record.id.clone());
+                        if record.last_at >= cutoff {
+                            discovered.push(record);
+                        }
+                    }
+                },
+            );
+        }
+        // Files no longer read are forgotten, with where they were read to.
+        let active: HashSet<_> = sessions.into_iter().map(|(_, _, path)| path).collect();
+        retries.retain(|path, _| {
+            let keep = active.contains(path);
+            if !keep {
+                cursors.remove(path);
+            }
+            keep
+        });
+        self.add_external(discovered);
+        self.retry_external(&retried);
+        drop(retries);
+        drop(cursors);
+    }
     fn add_external(&self, discovered: Vec<Record>) {
         if discovered.is_empty() {
             return;
@@ -2163,6 +2361,24 @@ impl Service {
             }
         }
         if guard.records.len() != before {
+            guard.dirty = true;
+            let _ = self.sender.try_send(Job::Prune);
+        }
+    }
+    /// Tells the rows `ids` of failures pi was seen to try again so.
+    fn retry_external(&self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut guard = self.journal.lock();
+        let mut changed = false;
+        for record in guard.records.iter_mut() {
+            if ids.contains(&record.id) && record.action != Action::RetryingSame {
+                Arc::make_mut(record).retried_by_pi();
+                changed = true;
+            }
+        }
+        if changed {
             guard.dirty = true;
             let _ = self.sender.try_send(Job::Prune);
         }
@@ -2196,14 +2412,10 @@ impl Service {
             .map(|reference| crate::event_raw::read(&self.raw_store, &reference.id))
             .transpose()
     }
-    pub async fn clear(
-        &self,
-        home: Option<std::path::PathBuf>,
-        claude_home: Option<std::path::PathBuf>,
-    ) -> Result<()> {
+    pub async fn clear(&self, sources: ClearSources) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         self.sender
-            .try_send(Job::Clear(home, claude_home, tx))
+            .try_send(Job::Clear(Box::new(sources), tx))
             .map_err(|_| AppError::new(code::LOG_BUSY, "日志繁忙，请重试"))?;
         rx.await
             .map_err(|_| AppError::new(code::LOG_WRITE, "日志清空失败"))?
@@ -2898,7 +3110,13 @@ mod routing_visibility_tests {
                 .unwrap();
         }
         let service = Service::new(&dir.path().join("data"));
-        service.clear(None, Some(home.clone())).await.unwrap();
+        service
+            .clear(ClearSources {
+                claude_home: Some(home.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         service.sync_claude_logs(&home);
         assert!(service.file_cursors.lock().is_empty());
 
@@ -2952,13 +3170,13 @@ mod routing_visibility_tests {
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("blocker"), b"x").unwrap();
 
-        assert!(service.clear(None, None).await.is_err());
+        assert!(service.clear(ClearSources::default()).await.is_err());
         assert_eq!(service.query(Filter::default()).total, 1);
         assert_eq!(service.detail(&alias_id).unwrap().record.id, canonical_id);
 
         // Restore path and confirm normal clear empties records and aliases.
         std::fs::remove_dir_all(&path).unwrap();
-        service.clear(None, None).await.unwrap();
+        service.clear(ClearSources::default()).await.unwrap();
         assert_eq!(service.query(Filter::default()).total, 0);
         assert!(service.detail(&alias_id).is_none());
     }
