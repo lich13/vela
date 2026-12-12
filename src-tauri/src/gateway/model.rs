@@ -915,6 +915,15 @@ pub struct ProviderCopy {
     delegate: Option<Delegate>,
 }
 impl Store {
+    /// Whether requests may go to `provider` as the mode stands: one of the
+    /// queue, or in manual mode the one chosen.
+    pub(super) fn routes_to(&self, provider: &Provider) -> bool {
+        if self.mode == "auto" {
+            provider.queued
+        } else {
+            self.selected.as_deref() == Some(provider.id.as_str())
+        }
+    }
     /// The provider `id` as it is copied, and where it stands in the list.
     pub(super) fn provider_copy(&self, id: &str) -> Result<(usize, ProviderCopy)> {
         let index = self

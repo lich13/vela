@@ -718,3 +718,190 @@ async fn a_dsh_provider_is_told_which_tools_to_take_and_keeps_what_it_was_told()
     assert_eq!(shown(&copied, 2), (false, false));
     fixture.gateway.stop().await.unwrap();
 }
+
+/// What a plugin's config holds for `key` in the attached profile's patch.
+fn setting(fixture: &Fixture, id: &str, key: &str) -> Option<String> {
+    let raw = fs::read_to_string(fixture.home.path().join("profiles/default").join(PATCH)).unwrap();
+    let (_, row) = find_row(&sequence(&raw).unwrap(), id).unwrap()?;
+    string(row.get_mapping("config")?.get(key))
+}
+/// Whether the profile on disk sends each of the two tools to the gateway.
+/// A tool's three settings are there together or not at all.
+fn sent(fixture: &Fixture) -> (bool, bool) {
+    let base = format!(
+        "http://127.0.0.1:{}/v1/tools",
+        fixture.gateway.listener_view().port
+    );
+    let tool = |address: &str, reference: &str, pick: &str, provider: &str| {
+        let whole = [
+            setting(fixture, web::WEB_API, address).as_deref() == Some(base.as_str()),
+            setting(fixture, web::WEB_API, reference).as_deref() == Some(KEY),
+            setting(fixture, web::WEB, pick).as_deref() == Some(provider),
+        ];
+        assert!(whole.iter().all(|held| *held == whole[0]), "{whole:?}");
+        whole[0]
+    };
+    (
+        tool(
+            "searchBaseURL",
+            "searchApiKeyEnv",
+            "searchProvider",
+            "deepseek-search-api",
+        ),
+        tool(
+            "fetchBaseURL",
+            "fetchApiKeyEnv",
+            "fetchProvider",
+            "deepseek-fetch-api",
+        ),
+    )
+}
+
+#[tokio::test]
+async fn the_attached_profile_follows_which_tools_a_provider_takes() {
+    use web::State::{Conflict, Idle, Managed};
+    let upstreams = Upstreams::new(2, |_, path| served(path)).await;
+    let fixture = Fixture::new(&upstreams.bases(), false).await;
+    let home = fixture.home.path();
+    let ids: Vec<_> = fixture
+        .gateway
+        .view()
+        .providers
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
+    // What the client's page is told is what the profile on disk holds.
+    let check = |view: View, search: bool, fetch: bool, step: &str| {
+        let state = |on| if on { Managed } else { Idle };
+        let tools = view.dsh_web_tools.expect(step);
+        assert_eq!(
+            (tools.search, tools.fetch),
+            (state(search), state(fetch)),
+            "{step}"
+        );
+        assert_eq!(
+            serde_json::to_value(&tools.profiles).unwrap(),
+            json!([{"profile": "default", "search": tools.search, "fetch": tools.fetch}]),
+            "{step}"
+        );
+        assert_eq!(sent(&fixture), (search, fetch), "{step}");
+    };
+    check(fixture.gateway.view(), false, false, "attached");
+    check(
+        fixture.takes(1, Some(true), None),
+        true,
+        false,
+        "switched on",
+    );
+    let queue = |queued| Edit::QueueProvider {
+        id: ids[1].clone(),
+        queued,
+    };
+    check(
+        fixture.change(queue(false)),
+        false,
+        false,
+        "out of the queue",
+    );
+    check(
+        fixture.change(queue(true)),
+        true,
+        false,
+        "back in the queue",
+    );
+    // In manual mode the first provider is the one chosen, and takes nothing.
+    let mode = |mode: &str| Edit::Mode { mode: mode.into() };
+    check(fixture.change(mode("manual")), false, false, "manual mode");
+    let chosen = fixture.change(Edit::Select { id: ids[1].clone() });
+    check(chosen, true, false, "the taker chosen");
+    check(fixture.takes(1, None, Some(true)), true, true, "pages too");
+    check(fixture.change(mode("auto")), true, true, "auto mode");
+    check(
+        fixture.takes(1, Some(false), None),
+        false,
+        true,
+        "searches off",
+    );
+    let deleted = fixture.change(Edit::DeleteProvider { id: ids[1].clone() });
+    check(deleted, false, false, "the last taker deleted");
+    check(fixture.takes(0, Some(true), Some(true)), true, true, "both");
+    assert_eq!(
+        serde_json::to_value(fixture.gateway.view().dsh_web_tools).unwrap()["search"],
+        "managed"
+    );
+
+    // What was written is where the gateway listens, with the key DSH was
+    // given for it: a search sent there as DSH sends one is answered.
+    let address = setting(&fixture, web::WEB_API, "searchBaseURL").unwrap();
+    let env = fs::read_to_string(home.join(".env")).unwrap();
+    let key = env
+        .lines()
+        .find_map(|line| line.strip_prefix("VELA_GATEWAY_KEY="))
+        .unwrap();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{address}/search"))
+        .bearer_auth(key)
+        .header("content-type", "application/json")
+        .body(SEARCH_BODY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.bytes().await.unwrap(), FOUND);
+    assert_eq!(upstreams.asked(), [asked(0, SEARCH)]);
+    // An edit that changes no taker leaves the profile as it is.
+    let path = home.join("profiles/default").join(PATCH);
+    let written = fs::read_to_string(&path).unwrap();
+    fixture.change(Edit::RenameProvider {
+        id: ids[0].clone(),
+        name: "Renamed".into(),
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), written);
+
+    // The user gives searches a key of their own. The next time the profile
+    // is brought up to date nothing of the gateway's stays beside it.
+    let (file, rows) = patch_file(&written).unwrap();
+    find_row(&rows, web::WEB_API)
+        .unwrap()
+        .unwrap()
+        .1
+        .get_mapping("config")
+        .unwrap()
+        .set("searchApiKeyEnv", "FIXTURE_OWN_KEY");
+    fs::write(&path, file.to_string()).unwrap();
+    let tools = fixture.takes(0, None, Some(false)).dsh_web_tools.unwrap();
+    assert_eq!((tools.search, tools.fetch), (Conflict, Idle));
+    let own = || setting(&fixture, web::WEB_API, "searchApiKeyEnv");
+    assert_eq!(own().as_deref(), Some("FIXTURE_OWN_KEY"));
+    assert_eq!(setting(&fixture, web::WEB_API, "searchBaseURL"), None);
+    assert_eq!(setting(&fixture, web::WEB, "searchProvider"), None);
+    assert_eq!(sent(&fixture), (false, false));
+    // With the switch off there is nothing left to disagree about.
+    let tools = fixture.takes(0, Some(false), None).dsh_web_tools.unwrap();
+    assert_eq!((tools.search, tools.fetch), (Idle, Idle));
+    assert_eq!(own().as_deref(), Some("FIXTURE_OWN_KEY"));
+
+    // Stopped, the profile holds nothing of the gateway's; started again it
+    // is sent what the providers still take.
+    check(
+        fixture.takes(0, None, Some(true)),
+        false,
+        true,
+        "pages again",
+    );
+    fixture.gateway.stop_for_exit().await.unwrap();
+    assert!(fixture.gateway.view().dsh_web_tools.is_none());
+    let stopped = fs::read_to_string(&path).unwrap();
+    assert!(!stopped.contains("/v1/tools") && !stopped.contains(KEY));
+    assert_eq!(own().as_deref(), Some("FIXTURE_OWN_KEY"));
+    fixture.gateway.resume(home).await.unwrap();
+    check(fixture.gateway.view(), false, true, "resumed");
+    fixture.gateway.stop().await.unwrap();
+    let stopped = fs::read_to_string(&path).unwrap();
+    assert!(!stopped.contains("/v1/tools") && !stopped.contains(KEY));
+    assert_eq!(own().as_deref(), Some("FIXTURE_OWN_KEY"));
+    assert_eq!(setting(&fixture, web::WEB, "fetchProvider"), None);
+}

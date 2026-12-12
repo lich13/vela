@@ -207,6 +207,9 @@ pub struct View {
     pub listener: ListenerView,
     pub grok_managed: bool,
     pub dsh_profile: Option<dsh::Options>,
+    /// How DSH's two web tools stand in the attached profiles; only DSH's,
+    /// while a profile is attached.
+    pub dsh_web_tools: Option<dsh::web::View>,
     /// How a terminal's `agy` reaches the gateway; only Antigravity's, while it runs.
     pub agy_shell: Option<agy::ShellView>,
     pub client_id: ClientId,
@@ -1173,6 +1176,7 @@ impl Gateway {
             listener: listener.clone(),
             grok_managed: s.store.grok_api_model.is_some(),
             dsh_profile: s.store.dsh.as_ref().map(|d| d.options.clone()),
+            dsh_web_tools: dsh::web::view(s.store.dsh.as_ref()),
             agy_shell: self.agy_shell(s.running),
             client_id: self.0.client,
             config_revision: None,
@@ -2187,7 +2191,9 @@ impl Gateway {
                 config_revision,
             )?;
             storage::digest(after.as_bytes())
-        } else if sync_dsh_models {
+        } else if sync_dsh_models || (self.0.client == ClientId::Dsh && dsh::web::stale(&next)) {
+            // The attached profiles also follow which of the two web tools a
+            // provider takes, whatever kind of edit changed that.
             dsh::commit_mapping(&self.0.data, home, &mut next, &s.revision)?
         } else {
             if key_edit && s.running {
@@ -3184,14 +3190,7 @@ impl Gateway {
         s.store
             .providers
             .iter()
-            .filter(|p| {
-                let eligible = if s.store.mode == "auto" {
-                    p.queued
-                } else {
-                    s.store.selected.as_deref() == Some(p.id.as_str())
-                };
-                eligible && pinned.is_none_or(|id| p.id == id)
-            })
+            .filter(|p| s.store.routes_to(p) && pinned.is_none_or(|id| p.id == id))
             .map(|p| p.id.clone())
             .collect()
     }
