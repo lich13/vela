@@ -256,6 +256,21 @@ export type CurrentConnection = {
   protocol?: GrokProtocol | null;
 };
 export type DshProfileCurrent = { profile: string; current: CurrentConnection };
+/**
+ * How one of DSH's web tools stands in the attached profiles: sent to the
+ * gateway, left alone as nobody takes it, set up by the user, or held by a
+ * plugin configuration that cannot be read.
+ */
+export type DshWebToolState = "idle" | "managed" | "conflict" | "unsupported";
+export type DshWebTools = {
+  search: DshWebToolState;
+  fetch: DshWebToolState;
+  profiles: {
+    profile: string;
+    search: DshWebToolState;
+    fetch: DshWebToolState;
+  }[];
+};
 export type PiNodeState = "absent" | "managed" | "modified" | "foreign";
 export type PiGatewayInfo = {
   /** `providers.vela` in models.json: not there, ours, ours but changed outside, or someone else's. */
@@ -291,6 +306,8 @@ export type GatewayState = {
     model: string | null;
     makeDefault: boolean;
   } | null;
+  /** DSH only, while a profile is attached: how its search and fetch tools are sent. */
+  dshWebTools?: DshWebTools | null;
   /** pi only: what stands of the gateway's node in pi's own files; null for every other client. */
   pi: PiGatewayInfo | null;
   clientId: ClientId;

@@ -2,6 +2,7 @@ import ConnectionTestIcon from "./ConnectionTestIcon";
 import Advanced from "./GatewayAdvanced";
 import { preferredDshProfile } from "./dsh-profile";
 import { piNodeNotes, piToggleNotice } from "./pi-gateway";
+import { dshWebNotes } from "./dsh-web-tools";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
 import { subscriptions } from "./subscriptions";
@@ -500,6 +501,11 @@ function GatewayContent({
               {state.dshProfile && (
                 <span className="muted">{state.dshProfile.profile}</span>
               )}
+              {dshWebNotes(state.dshWebTools).map((note) => (
+                <span key={note} className="muted">
+                  {note}
+                </span>
+              ))}
             </>
           )}
         </div>
