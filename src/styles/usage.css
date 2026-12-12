@@ -264,6 +264,10 @@
   --tab-tone: var(--accent-blue);
   --tab-soft: var(--accent-blue-soft);
 }
+.usage-tabs > button[data-tab="pi"] {
+  --tab-tone: var(--accent-fuchsia);
+  --tab-soft: var(--accent-fuchsia-soft);
+}
 .usage-tabs > button[data-tab="keys"] {
   --tab-tone: var(--accent-teal);
   --tab-soft: var(--accent-teal-soft);
@@ -552,6 +556,10 @@
 .usage-provider-inline small[data-client="dsh"] {
   --client-tone: var(--accent-emerald);
   --client-soft: var(--accent-emerald-soft);
+}
+.usage-provider-inline small[data-client="pi"] {
+  --client-tone: var(--accent-fuchsia);
+  --client-soft: var(--accent-fuchsia-soft);
 }
 .usage-provider-inline small[data-client="antigravity"],
 .usage-provider-inline small[data-client="agy"] {

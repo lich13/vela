@@ -828,7 +828,7 @@ button.exchange-button[aria-pressed="true"] {
 /* A row for each instance, a column for each platform. */
 .quick-platform-settings > div:first-of-type {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(5, 48px);
+  grid-template-columns: minmax(0, 1fr) repeat(6, 48px);
   align-items: center;
   justify-items: center;
   gap: 12px 6px;

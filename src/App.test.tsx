@@ -118,6 +118,7 @@ beforeEach(() => {
       claudeHome: "/test/.claude",
       grokHome: "/test/.grok",
       dshHome: "/test/.dsh",
+      piHome: "/test/.pi/agent",
       cliPath: "",
       theme: "dark",
       quotaRefreshSeconds: 60,

@@ -60,6 +60,7 @@ beforeEach(() => {
       claudeHome: "/fixture/claude",
       grokHome: "/fixture/grok",
       dshHome: "/fixture/dsh",
+      piHome: "/fixture/pi",
       cliPath: "",
       theme: "dark",
       quotaRefreshSeconds: 60,

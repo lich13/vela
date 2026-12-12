@@ -90,6 +90,7 @@ const savedState: ViewState = {
     claudeHome: "/fixture/claude",
     grokHome: "/fixture/grok",
     dshHome: "/fixture/dsh",
+    piHome: "/fixture/pi",
     cliPath: "",
     theme: "system",
     quotaRefreshSeconds: 60,

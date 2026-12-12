@@ -17,6 +17,7 @@ export const speedColors: Record<string, string> = {
   antigravity: "var(--accent-violet)",
   grok: "var(--accent-amber)",
   dsh: "var(--accent-emerald)",
+  pi: "var(--accent-fuchsia)",
 };
 
 /**

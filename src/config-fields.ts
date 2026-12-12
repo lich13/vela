@@ -8,6 +8,7 @@ export const configClients: readonly ConfigClientId[] = [
   "antigravity",
   "grok",
   "dsh",
+  "pi",
 ];
 
 /** Keys that hold environment variable names, not the secrets themselves. */

@@ -39,7 +39,7 @@ export default function ProviderPriceMappings({
   const { key: instanceKey } = useInstance();
   const [providers, setProviders] = useState<
     Record<ProviderPriceMapping["client"], { id: string; name: string }[]>
-  >({ codex: [], claude: [], antigravity: [], grok: [], dsh: [] });
+  >({ codex: [], claude: [], antigravity: [], grok: [], dsh: [], pi: [] });
   useEffect(() => {
     let disposed = false;
     const instance = currentInstance();

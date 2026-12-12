@@ -638,6 +638,14 @@ kbd {
     var(--shadow-sm);
 }
 
+.client-selection button[data-client="pi"][aria-pressed="true"] {
+  color: var(--accent-fuchsia);
+  background: linear-gradient(180deg, var(--accent-fuchsia-soft), var(--surface));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent-fuchsia) 30%, transparent),
+    var(--shadow-sm);
+}
+
 .quota-subscription {
   max-width: 92px;
   min-width: 0;
@@ -705,6 +713,11 @@ kbd {
 .quota-compact[data-client="dsh"] {
   --quota-client: var(--accent-emerald);
   --quota-client-soft: var(--accent-emerald-soft);
+}
+
+.quota-compact[data-client="pi"] {
+  --quota-client: var(--accent-fuchsia);
+  --quota-client-soft: var(--accent-fuchsia-soft);
 }
 
 .quota-compact[data-tone="good"] .quota-value {

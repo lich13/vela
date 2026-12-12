@@ -129,6 +129,7 @@ export const demo: ViewState = {
     claudeHome: "~/.claude",
     grokHome: "~/.grok",
     dshHome: "~/.dsh",
+    piHome: "~/.pi/agent",
     codexHome: "~/.codex",
     cliPath: "",
     theme:

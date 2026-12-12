@@ -11,4 +11,5 @@ export const clientProtocols: Record<ClientId, GrokProtocol[]> = {
   agy: ["gemini_native"],
   grok: ["responses", "chat_completions", "messages"],
   dsh: ["chat_completions"],
+  pi: ["responses", "chat_completions", "messages", "gemini_native"],
 };
