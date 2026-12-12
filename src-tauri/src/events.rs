@@ -699,11 +699,25 @@ fn external_level(reason: Reason) -> Level {
 /// Classifies a Claude Code session error with the gateway's rules and fills
 /// in the basis; errors without one fall back to how the request ended.
 fn claude_session_reason(status: Option<u16>, details: &mut Details) -> Reason {
-    let (basis, scope, reason) = crate::gateway::external_details(
+    let text = details.message.as_deref().unwrap_or_default();
+    let vague = |basis: Option<ErrorBasis>| basis.is_none_or(|b| b == ErrorBasis::UnknownRateLimit);
+    let mut found = crate::gateway::external_details(
         status,
         details.upstream_code.as_deref().unwrap_or_default(),
-        details.message.as_deref().unwrap_or_default(),
+        text,
     );
+    // Claude Code names the class of an error, `rate_limit`, and of some
+    // also the API's own code, such as `usage_limit_reached` for a used-up
+    // allowance, which says more where the class and the text do not.
+    if vague(found.0) {
+        if let Some(code) = details.upstream_type.as_deref() {
+            let typed = crate::gateway::external_details(status, code, text);
+            if !vague(typed.0) {
+                found = typed;
+            }
+        }
+    }
+    let (basis, scope, reason) = found;
     details.error_basis = basis;
     details.health_scope = scope;
     if let Some(reason) = reason {
@@ -2554,7 +2568,25 @@ mod diagnostic_record_tests {
             (Reason::RateLimit, Some(ErrorBasis::Rpm))
         );
         assert_eq!(
-            basis(limited, "API Error: fixture"),
+            basis(limited.clone(), "API Error: fixture"),
+            (Reason::RateLimit, Some(ErrorBasis::UnknownRateLimit))
+        );
+        // A used-up allowance names the API's code apart from the class.
+        let mut used_up = limited;
+        used_up["apiError"] = "usage_limit_reached".into();
+        used_up["apiErrorParams"] = serde_json::json!({
+            "plan_limit_line": "You've hit your fixture limit · resets Dec 19, 6am (UTC)"});
+        assert_eq!(
+            basis(
+                used_up.clone(),
+                "You've hit your weekly limit · resets 6am (UTC)"
+            ),
+            (Reason::RateLimit, Some(ErrorBasis::UsageLimit))
+        );
+        // A code that tells nothing leaves what the class tells.
+        used_up["apiError"] = "fixture_code".into();
+        assert_eq!(
+            basis(used_up, "API Error: fixture"),
             (Reason::RateLimit, Some(ErrorBasis::UnknownRateLimit))
         );
         assert_eq!(
@@ -2588,6 +2620,13 @@ mod diagnostic_record_tests {
                 (Reason::Capacity, Some(ErrorBasis::Capacity))
             );
         }
+        // So does a used-up allowance stored as a limit of no known kind.
+        let mut stored = Record::claude_session_error(&line(serde_json::json!({
+            "error": "rate_limit", "apiErrorStatus": 429, "apiError": "usage_limit_reached"})))
+        .unwrap();
+        stored.details.error_basis = Some(ErrorBasis::UnknownRateLimit);
+        stored.classify_stored();
+        assert_eq!(stored.details.error_basis, Some(ErrorBasis::UsageLimit));
         let mut ordinary = line(serde_json::json!({}));
         ordinary["isApiErrorMessage"] = false.into();
         assert!(Record::claude_session_error(&ordinary).is_none());
