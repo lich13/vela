@@ -638,7 +638,9 @@ impl Gateway {
                 }
                 continue;
             };
-            let state = node_state(found, next.nodes.get(&name), mode == Mode::Start);
+            // As the gateway starts, a node gone is written again; while it
+            // runs, one gone was taken out outside.
+            let state = node_state(found, next.nodes.get(&name), mode != Mode::Start);
             let why = if logins.contains(&name) && (name != NODE || mode == Mode::Start) {
                 Some(Held::LoggedIn)
             } else {
