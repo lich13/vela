@@ -326,3 +326,306 @@ async fn a_provider_set_to_make_no_images_is_not_asked_for_them() {
     assert_eq!(making.seen().len(), 1);
     f.stop().await;
 }
+
+/// Antigravity's gateway beside the shared listener, recording usage.
+struct Agy {
+    _root: Gateway,
+    f: UsageFixture,
+}
+impl std::ops::Deref for Agy {
+    type Target = UsageFixture;
+    fn deref(&self) -> &UsageFixture {
+        &self.f
+    }
+}
+impl Agy {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let root = Gateway::new(dir.path().join("data")).unwrap();
+        let agy = root
+            .agy_companion(dir.path().join("data/antigravity"))
+            .unwrap();
+        let port = settings().await.port;
+        root.set_listener_port(port, &root.listener_view().revision)
+            .unwrap();
+        let f = UsageFixture::over(dir, home, agy);
+        f.edit(Edit::Mode {
+            mode: "auto".into(),
+        });
+        let mut settings = f.gateway.view().settings;
+        settings.max_retries = 0;
+        settings.network_probe = false;
+        f.edit(Edit::Settings { settings });
+        Self { _root: root, f }
+    }
+    /// Saves a provider at `base`, with `fields` over the form's; gives its id.
+    fn save(&self, base: &str, fields: Value) -> String {
+        let n = self.gateway.view().providers.len();
+        let mut fields = fields;
+        fields.as_object_mut().unwrap().extend(
+            json!({"name": format!("fixture-G{}", n + 1), "baseUrl": base, "token": format!("{KEY}-{n}")})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        self.edit(form(fields)).providers.last().unwrap().id.clone()
+    }
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<(&str, Vec<u8>)>,
+    ) -> reqwest::Response {
+        send(&self.gateway, method, path, headers, body).await
+    }
+    async fn post(&self, path: &str, body: Value) -> reqwest::Response {
+        self.send(
+            reqwest::Method::POST,
+            path,
+            &[],
+            Some(("application/json", body.to_string().into_bytes())),
+        )
+        .await
+    }
+}
+
+/// A Gemini provider's answers: its list of models, and vectors for each
+/// content it is asked to embed.
+fn gemini_answer(sent: &Sent) -> hyper::Response<WireBody> {
+    let path = sent.uri.split('?').next().unwrap();
+    if path.ends_with("/models") {
+        json_response(
+            200,
+            json!({"models": [
+                {"name": "models/gemini-chat-fixture",
+                 "supportedGenerationMethods": ["generateContent", "countTokens", "createCachedContent"]},
+                {"name": "models/gemini-embedding-fixture",
+                 "supportedGenerationMethods": ["embedContent", "countTextTokens"]},
+                {"name": "models/gemini-undeclared-fixture"}
+            ]}),
+        )
+    } else if path.ends_with(":embedContent") {
+        json_response(
+            200,
+            json!({"embedding": {"values": [0.25, 0.5]}, "usageMetadata": {"promptTokenCount": 12}}),
+        )
+    } else if path.ends_with(":batchEmbedContents") {
+        json_response(
+            200,
+            json!({"embeddings": [{"values": [0.25]}, {"values": [0.5]}],
+                   "usageMetadata": {"promptTokenCount": 30}}),
+        )
+    } else {
+        json_response(
+            200,
+            json!({"candidates": [{"content": {"parts": [{"text": "fixture"}]}, "finishReason": "STOP"}],
+                   "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1}}),
+        )
+    }
+}
+
+#[tokio::test]
+async fn gemini_embeddings_pass_a_chat_list_are_priced_by_tokens_and_listed_as_declared() {
+    let upstream = Upstream::new(gemini_answer).await;
+    let f = Agy::new().await;
+    let id = f.save(&upstream.url(""), json!({}));
+    // The provider's own list is read once: what it declared stays known.
+    let listed = f.gateway.list_models(&id, true).await.unwrap();
+    assert_eq!(
+        listed.models,
+        ["gemini-chat-fixture", "gemini-undeclared-fixture"]
+    );
+    assert_eq!(
+        listed.methods["gemini-embedding-fixture"],
+        ["embedContent", "countTextTokens"]
+    );
+    assert!(!listed.methods.contains_key("gemini-undeclared-fixture"));
+    f.edit(Edit::ModelsProvider {
+        id,
+        allowed_models: Some(vec!["gemini-chat-fixture".into()]),
+    });
+    price(
+        &f,
+        &[(
+            "gemini-embedding-fixture",
+            json!({"input_cost_per_token": "0.001", "output_cost_per_token": "0.002"}),
+        )],
+    );
+    f.start().await;
+
+    // Antigravity is shown the chat models as they generate, and the models
+    // that only embed after them.
+    let list = f
+        .send(
+            reqwest::Method::GET,
+            "/v1beta/models?pageSize=1000",
+            &[],
+            None,
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let entries: Vec<_> = list["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["name"].as_str().unwrap(),
+                m["supportedGenerationMethods"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (
+                "models/gemini-chat-fixture",
+                json!(["generateContent", "countTokens", "createCachedContent"])
+            ),
+            (
+                "models/gemini-embedding-fixture",
+                json!(["embedContent", "countTextTokens"])
+            ),
+        ]
+    );
+
+    let one = json!({"content": {"parts": [{"text": "fixture"}]}});
+    let response = f
+        .post(
+            "/v1beta/models/gemini-embedding-fixture:embedContent",
+            one.clone(),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["embedding"]["values"],
+        json!([0.25, 0.5])
+    );
+    let many = json!({"requests": [
+        {"model": "models/gemini-embedding-fixture", "content": {"parts": [{"text": "a"}]}},
+        {"model": "models/gemini-embedding-fixture", "content": {"parts": [{"text": "b"}]}}
+    ]});
+    let response = f
+        .post(
+            "/v1/models/gemini-embedding-fixture:batchEmbedContents",
+            many.clone(),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+
+    let seen = upstream.seen();
+    let calls: Vec<_> = seen.iter().skip(1).map(|s| s.uri.as_str()).collect();
+    assert_eq!(
+        calls,
+        [
+            "/v1beta/models/gemini-embedding-fixture:embedContent",
+            "/v1/models/gemini-embedding-fixture:batchEmbedContents"
+        ]
+    );
+    assert_eq!(seen[1].json(), one);
+    assert_eq!(seen[2].json(), many);
+    assert_eq!(seen[1].headers["x-goog-api-key"], format!("{KEY}-0"));
+
+    let rows = recorded(&f.usage, 2).await;
+    let mut costs: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let attempt = &row.attempts[0];
+            assert_eq!(attempt.operation, Operation::Embedding);
+            assert_eq!(
+                attempt.requested_model.as_deref(),
+                Some("gemini-embedding-fixture")
+            );
+            assert_eq!(attempt.tokens.output, Some(0));
+            attempt.price.as_ref().unwrap().cost.clone()
+        })
+        .collect();
+    costs.sort();
+    // 12 and 30 tokens at 0.001.
+    assert_eq!(costs, ["0.012", "0.03"]);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_provider_set_not_to_embed_is_not_asked_to_and_pi_embeds_through_gemini_s() {
+    let refusing = Upstream::new(gemini_answer).await;
+    let embedding = Upstream::new(gemini_answer).await;
+    let f = Agy::new().await;
+    f.save(
+        &refusing.url(""),
+        json!({"abilities": {"embeddings": "off"}}),
+    );
+    f.save(&embedding.url(""), json!({}));
+    f.start().await;
+    let response = f
+        .post(
+            "/v1beta/models/gemini-embedding-fixture:embedContent",
+            json!({"content": {"parts": [{"text": "fixture"}]}}),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    assert!(refusing.seen().is_empty());
+    assert_eq!(embedding.seen().len(), 1);
+    // A generation still goes to the first.
+    let response = f
+        .post(
+            "/v1beta/models/gemini-chat-fixture:generateContent",
+            json!({"contents": [{"parts": [{"text": "fixture"}]}]}),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    assert_eq!(refusing.seen().len(), 1);
+    f.stop().await;
+
+    // pi's Gemini provider is asked to embed under Gemini's version, and
+    // its OpenAI providers never are.
+    let gemini = Upstream::new(gemini_answer).await;
+    let openai = Upstream::new(|_| json_response(200, json!({}))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = Gateway::new(dir.path().join("data")).unwrap();
+    let pi = root.pi_companion(dir.path().join("data/pi")).unwrap();
+    root.set_listener_port(settings().await.port, &root.listener_view().revision)
+        .unwrap();
+    let home = dir.path().join("pi-home");
+    for (protocol, base) in [
+        ("responses", openai.url("/v1")),
+        ("gemini_native", gemini.url("")),
+    ] {
+        let edit = json!({"op": "savePiProvider", "baseUrl": base, "token": KEY,
+            "name": protocol, "protocol": protocol});
+        pi.edit(
+            serde_json::from_value(edit).unwrap(),
+            &pi.view().revision,
+            &home,
+        )
+        .unwrap();
+    }
+    pi.start(&pi.view().revision, &home).await.unwrap();
+    let response = send(
+        &pi,
+        reqwest::Method::POST,
+        "/v1beta/models/gemini-embedding-fixture:batchEmbedContents",
+        &[],
+        Some((
+            "application/json",
+            json!({"requests": []}).to_string().into_bytes(),
+        )),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    assert_eq!(
+        gemini.seen()[0].uri,
+        "/v1beta/models/gemini-embedding-fixture:batchEmbedContents"
+    );
+    assert!(openai.seen().is_empty());
+    pi.stop().await.unwrap();
+}

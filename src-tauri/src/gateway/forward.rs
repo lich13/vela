@@ -996,8 +996,12 @@ async fn upstream_request(
         .unwrap_or("identity");
     let mapped = if route.client_id == super::ClientId::Agy {
         // Antigravity labels every request for billing, which only Vertex AI
-        // takes: the Gemini API refuses a request that carries the field.
-        if parts.method == hyper::Method::POST && !super::gemini::vertex(&route.provider.base_url) {
+        // takes: the Gemini API refuses a request that carries the field. The
+        // bytes of an uploaded file are no request of its.
+        if parts.method == hyper::Method::POST
+            && !super::gemini::vertex(&route.provider.base_url)
+            && !super::gemini::upload(parts.uri.path())
+        {
             replay.without(encoding, "labels").await
         } else {
             None

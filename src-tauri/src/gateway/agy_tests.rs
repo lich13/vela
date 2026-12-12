@@ -1321,15 +1321,9 @@ async fn a_handed_out_key_is_counted_under_antigravity_and_stays_out_of_the_envi
     assert_eq!(response.status(), 200);
     let listed: serde_json::Value = response.json().await.unwrap();
     assert_eq!(listed["models"][0]["name"], "models/gemini-fixture");
-    // Gemini's generation and nothing else is spoken here: what a provider
-    // keeps for its account is no path of this gateway's, whoever asks.
+    // Gemini's protocol and nothing else is spoken here, whoever asks: no
+    // other protocol's paths, and no files under a version that keeps none.
     for (method, path) in [
-        (reqwest::Method::GET, "/v1beta/files"),
-        (reqwest::Method::POST, "/v1beta/cachedContents"),
-        (
-            reqwest::Method::POST,
-            "/v1beta/models/gemini-fixture:embedContent",
-        ),
         (reqwest::Method::GET, "/v1/files"),
         (reqwest::Method::POST, "/v1/responses"),
     ] {

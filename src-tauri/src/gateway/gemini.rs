@@ -49,11 +49,13 @@ pub enum Kept {
     /// Contents cached with it, named `cachedContents/<id>`.
     CachedContents,
 }
+/// The versions of the API that keep files and cached contents.
+const KEEPING: [&str; 2] = ["/v1beta", "/v1alpha"];
 /// What `pathname` asks of what the provider keeps: the collection
 /// (`None`), or one of it by its name. A file may be asked for its bytes,
-/// `files/<id>:download`.
+/// `files/<id>:download`. Only the beta versions keep anything.
 pub fn kept(pathname: &str) -> Option<(Kept, Option<String>)> {
-    let rest = path(pathname);
+    let rest = KEEPING.iter().find_map(|v| pathname.strip_prefix(v))?;
     for (kind, collection) in [
         (Kept::Files, "/files"),
         (Kept::CachedContents, "/cachedContents"),
@@ -98,7 +100,7 @@ pub fn file_named(uri: &str) -> Option<String> {
     if files != "files" || !VERSIONS.iter().any(|v| v[1..] == *version) {
         return None;
     }
-    match kept(&format!("/{version}/files/{id}")) {
+    match kept(&format!("/v1beta/files/{id}")) {
         Some((Kept::Files, name)) => name,
         _ => None,
     }
@@ -108,7 +110,7 @@ pub fn file_named(uri: &str) -> Option<String> {
 pub fn upload(pathname: &str) -> bool {
     pathname
         .strip_prefix("/upload")
-        .is_some_and(|rest| VERSIONS.iter().any(|v| rest == format!("{v}/files")))
+        .is_some_and(|rest| KEEPING.iter().any(|v| rest == format!("{v}/files")))
 }
 /// Whether a list of every maker's models names one of Gemini's with
 /// `model`. A list in OpenAI's form says nothing of the protocol a model
@@ -292,6 +294,10 @@ mod tests {
             "/v1beta/files:register",
             "/v1beta/cachedContents/x:download",
             "/v1beta/filesx",
+            // The stable versions keep nothing.
+            "/v1/files",
+            "/v1/cachedContents/fixture",
+            "/files",
         ] {
             assert_eq!(kept(refused), None, "{refused}");
             assert!(!accepts(refused), "{refused}");
@@ -337,8 +343,8 @@ mod tests {
             "https://example.invalid/upload/v1beta/files"
         );
         assert_eq!(
-            sent("https://example.invalid/v1", "/v1beta/files/abc"),
-            "https://example.invalid/v1beta/files/abc"
+            sent("https://example.invalid/v1", "/v1alpha/files/abc"),
+            "https://example.invalid/v1alpha/files/abc"
         );
         // Vertex AI keeps neither.
         let vertex = "https://example.invalid/v1/publishers/google";
