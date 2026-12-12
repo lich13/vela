@@ -52,6 +52,8 @@ mod store;
 mod token_dimensions_tests;
 #[cfg(test)]
 mod usage_recovery_tests;
+#[cfg(test)]
+mod web_fetch_tests;
 use crate::storage::{self, Result};
 use model::*;
 use parking_lot::{Mutex, RwLock};
@@ -1184,6 +1186,9 @@ impl AttemptTrace {
         self.attempt.input_basis = m.input_basis.clone();
         self.attempt.output_reported = m.output_reported;
         self.attempt.parse_reasons = m.parse_reasons.clone();
+        if m.billable.is_some() {
+            self.attempt.billable = m.billable;
+        }
         if m.inclusive_input.is_some() {
             self.attempt.inclusive_input_tokens = m.inclusive_input;
         }
@@ -1270,8 +1275,8 @@ impl AttemptTrace {
         self.attempt.pricing_model = model;
         self.attempt.pricing_basis = Some(basis);
         self.attempt.mapping_revision = mapping;
-        if self.attempt.operation == Operation::WebSearch {
-            self.attempt.price = self.attempt.search_price();
+        if self.attempt.operation.tool() {
+            self.attempt.price = self.attempt.request_price(&self.trace.0.client);
             return;
         }
         if self

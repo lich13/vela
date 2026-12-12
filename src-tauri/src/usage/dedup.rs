@@ -393,7 +393,7 @@ pub(super) fn supplement(c: &Connection, id: &str) -> Result<()> {
             last.annotate_availability("proxy");
             // Existing billed snapshots are immutable. A previously unpriced
             // record uses a matching known rate snapshot with its own multiplier.
-            if last.price.is_none() && last.operation != super::model::Operation::WebSearch {
+            if last.price.is_none() && !last.operation.tool() {
                 last.price = previous_price
                     .as_ref()
                     .or_else(|| {

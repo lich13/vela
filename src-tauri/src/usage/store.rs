@@ -348,7 +348,7 @@ impl Store {
         super::maintenance::configure(&connection)?;
         query::register(&connection)?;
         let version: i64 = db(connection.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
-        if version > 15 {
+        if version > 16 {
             return Err(failure("用量数据库来自更高版本，已保留原文件"));
         }
         if version != 0 {
@@ -369,6 +369,11 @@ impl Store {
             if version < 15 {
                 let tx = db(connection.transaction())?;
                 storage_v12::upgrade_v14(&tx)?;
+                db(tx.commit())?;
+            }
+            if version < 16 {
+                let tx = db(connection.transaction())?;
+                storage_v12::upgrade_v15(&tx)?;
                 db(tx.commit())?;
             }
             if !storage_v12::claude_timing_current(&connection)? {
@@ -1445,6 +1450,7 @@ impl Store {
             if !cursor.daily {
                 let mut r: Record = storage_v12::load_record(&tx, rid.unwrap())?;
                 let mut updated = false;
+                let client = r.client.clone();
                 for a in &mut r.attempts {
                     let upgrade_deepseek = a.price.as_ref().is_some_and(|p| {
                         p.source == "models.dev"
@@ -1452,7 +1458,7 @@ impl Store {
                                 .is_some_and(|m| m.starts_with("deepseek-"))
                     });
                     if (a.price.is_none() || upgrade_deepseek) && a.compacted_unpriced.is_none() {
-                        a.price = a.calculate_price(pricing);
+                        a.price = a.calculate_price(pricing, &client);
                         updated |= a.price.is_some();
                     }
                 }
@@ -1464,9 +1470,10 @@ impl Store {
                 let old_body = body.as_deref().unwrap();
                 let mut d: Daily = bodies::decode(&tx, old_body)?;
                 let mut updated = false;
+                let client = d.example.client.clone();
                 for a in &mut d.example.attempts {
                     if a.price.is_none() && a.compacted_unpriced.is_none() {
-                        a.price = a.calculate_price(pricing);
+                        a.price = a.calculate_price(pricing, &client);
                         updated |= a.price.is_some();
                     }
                 }

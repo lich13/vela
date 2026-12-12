@@ -361,6 +361,7 @@ fn ordinary(decision: RoutingDecision) -> bool {
             | RoutingDecision::CompactionTakeover
             | RoutingDecision::AuxiliaryTakeover
             | RoutingDecision::WebSearchTakeover
+            | RoutingDecision::WebFetchTakeover
     )
 }
 

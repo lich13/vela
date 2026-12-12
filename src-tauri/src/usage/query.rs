@@ -98,7 +98,7 @@ pub fn register(c: &Connection) -> Result<()> {
 pub(super) const RECORD_ROWS: &str = "(SELECT r.rid,usage_text(r.key) id,r.client client_code,r.source source_code,usage_label(r.source) source,r.time,r.effective,r.duplicate,r.archived_duplicate,r.sequence local_sequence,r.session,r.entry,r.compaction,dim.provider provider_id,dim.model model_id,dim.status status,dim.operation op_code FROM v12_records r LEFT JOIN v12_attempt_rows a ON a.owner=r.rid AND a.ordinal=r.last LEFT JOIN v12_session_rows b ON b.owner=r.rid AND b.ordinal=r.last LEFT JOIN v12_dimensions dim ON dim.shape=coalesce(a.shape,b.shape))";
 /// Identical expression for daily JSON rollups; live records filter directly on `op_code` and `compaction`.
 fn operation_expression(body: &str, root: &str) -> String {
-    format!("CASE WHEN json_extract({body},'{root}.attempts[#-1].operation')='web_search' THEN 'web_search' WHEN json_extract({body},'{root}.attempts[#-1].operation')='compaction' OR json_extract({body},'{root}.attempts[#-1].compactionKind') IS NOT NULL THEN 'compaction' ELSE 'model' END")
+    format!("CASE WHEN json_extract({body},'{root}.attempts[#-1].operation') IN ('web_search','web_fetch') THEN json_extract({body},'{root}.attempts[#-1].operation') WHEN json_extract({body},'{root}.attempts[#-1].operation')='compaction' OR json_extract({body},'{root}.attempts[#-1].compactionKind') IS NOT NULL THEN 'compaction' ELSE 'model' END")
 }
 pub(super) fn metrics_schema(c: &Connection, table: &str) -> Result<()> {
     db(c.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {table}(
@@ -344,7 +344,7 @@ pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>)
     }
     if let Some(operation) = f.operation.as_deref().filter(|v| !v.is_empty()) {
         terms.push(format!(
-            "(CASE WHEN {alias}.op_code=2 THEN 'web_search' WHEN {alias}.op_code=1 OR {alias}.compaction<>0 THEN 'compaction' ELSE 'model' END)=?"
+            "(CASE WHEN {alias}.op_code=2 THEN 'web_search' WHEN {alias}.op_code=3 THEN 'web_fetch' WHEN {alias}.op_code=1 OR {alias}.compaction<>0 THEN 'compaction' ELSE 'model' END)=?"
         ));
         args.push(Value::Text(operation.into()));
     }
@@ -623,7 +623,7 @@ pub fn calculator_models(c: &Connection, client: &str) -> Result<Vec<String>> {
     let (cte, args) = selection(&scope, "");
     let sql = native_sql(format!(
         "{cte} SELECT model, coalesce(sum(attempts), 0) AS n FROM m
-         WHERE model IS NOT NULL AND model <> '' AND model <> 'unknown' AND model <> 'web_search'
+         WHERE model IS NOT NULL AND model <> '' AND model <> 'unknown' AND model NOT IN ('web_search','web_fetch')
          GROUP BY model ORDER BY n DESC, model ASC"
     ));
     let mut stmt = db(c.prepare(&sql))?;

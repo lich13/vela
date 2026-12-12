@@ -161,7 +161,7 @@ pub(super) fn register(c: &Connection) -> Result<()> {
             else {
                 return Ok(None::<String>);
             };
-            if operation == Some(2)
+            if matches!(operation, Some(2 | 3))
                 || input
                     .saturating_add(output)
                     .saturating_add(read.unwrap_or(0))
@@ -609,6 +609,7 @@ pub(super) fn scan_client_attempts(
         let is_final = db(row.get::<_, i64>(3))? != 0;
         if is_final {
             request_operation = match db(row.get::<_, i64>(16))? {
+                3 => "web_fetch",
                 2 => "web_search",
                 1 => "compaction",
                 _ if db(row.get::<_, bool>(17))? => "compaction",
@@ -909,7 +910,7 @@ pub(super) fn initialize(c: &Connection) -> Result<()> {
     create_views(c)?;
     db(c.execute_batch("CREATE INDEX v12_daily_unpacked ON daily(id) WHERE json_extract(body,'$._usageArchive') IS NULL;
       INSERT INTO metadata VALUES('storage_v12','ready'),('record_sequence','0');
-      PRAGMA user_version=15;"))
+      PRAGMA user_version=16;"))
 }
 /// Version 13 kept the identifiers of a receipt and the cursors as text.
 /// The same rows are written again with identifiers as keys and cursors
@@ -946,6 +947,14 @@ pub(super) fn upgrade_v14(c: &Connection) -> Result<()> {
         "INSERT INTO metadata VALUES('source_generation_claude','1') ON CONFLICT(key) DO UPDATE SET value=cast(value AS INTEGER)+1;
          PRAGMA user_version=15;",
     ))
+}
+/// Version 15 knew three operations, and its `records` view named a request
+/// by the code of one of them: a fetched page would read there as a model
+/// request. The view is made again with the fourth; no row is written.
+pub(super) fn upgrade_v15(c: &Connection) -> Result<()> {
+    db(c.execute_batch(&format!(
+        "DROP VIEW records; DROP VIEW v12_records; {RECORD_VIEWS} PRAGMA user_version=16;"
+    )))
 }
 /// How Claude Code session files are read: version 1 times a message from
 /// its request to the last block of it and estimates its first token.
@@ -1149,6 +1158,7 @@ fn save_attempt(
         Operation::Model => 0,
         Operation::Compaction => 1,
         Operation::WebSearch => 2,
+        Operation::WebFetch => 3,
     };
     if table == "v12_original" {
         db(c.execute(&format!("INSERT OR REPLACE INTO {table}({}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)", ATTEMPT_COLUMNS.join(",")),params![owner,ordinal as i64,shape,body,n[0],n[1],n[2],n[3],n[4],n[5],n[6],n[7],n[8],n[9],n[10],a.price.as_ref().map(|p|p.cost.as_str()),a.unpriced_count(),a.duration_ms,a.first_token_ms,a.repeat_count,provider,model,a.status,a.stream,operation]))?;
@@ -1663,7 +1673,7 @@ const RECORD_VIEWS: &str = "CREATE VIEW v12_records AS SELECT r.rid,r.key,r.clie
       CREATE TRIGGER v12_record_update INSTEAD OF UPDATE OF body,effective,duplicate,archived_duplicate ON v12_records BEGIN UPDATE v12_rows SET body=NEW.body,effective=NEW.effective,duplicate=NEW.duplicate,archived_duplicate=NEW.archived_duplicate WHERE rid=OLD.rid; END;
       CREATE TRIGGER v12_record_delete INSTEAD OF DELETE ON v12_records BEGIN DELETE FROM v12_rows WHERE rid=OLD.rid; END;
       CREATE VIEW records AS SELECT usage_text(r.key) id,r.rid,r.client client_code,r.source source_code,usage_label(r.client) client,usage_label(r.source) source,r.time,usage_value(p.value) provider,usage_value(m.value) model,dim.status status,usage_text(r.response) response,usage_signature(r.client,s.value,measure.input,measure.output,measure.cache_read,measure.cache_write,dim.operation) signature,r.effective,r.duplicate,r.archived_duplicate,r.time+r.ended ended,coalesce(usage_text(d.key),r.archived_duplicate) duplicate_of,r.sequence local_sequence,
-      json_object('_usageRow',r.rid,'attempts',json_array(json_object('operation',CASE dim.operation WHEN 1 THEN 'compaction' WHEN 2 THEN 'web_search' ELSE 'model' END,'compactionKind',CASE WHEN r.compaction THEN 'legacy' ELSE NULL END,'price',CASE WHEN measure.cost IS NULL THEN NULL ELSE json('{}') END)), 'gatewayReported',CASE WHEN r.original THEN json('{}') ELSE NULL END,'mergedSources',CASE WHEN EXISTS(SELECT 1 FROM v12_rows child WHERE child.duplicate=r.rid) THEN json('[\"session\"]') ELSE json('[]') END) body,r.entry
+      json_object('_usageRow',r.rid,'attempts',json_array(json_object('operation',CASE dim.operation WHEN 1 THEN 'compaction' WHEN 2 THEN 'web_search' WHEN 3 THEN 'web_fetch' ELSE 'model' END,'compactionKind',CASE WHEN r.compaction THEN 'legacy' ELSE NULL END,'price',CASE WHEN measure.cost IS NULL THEN NULL ELSE json('{}') END)), 'gatewayReported',CASE WHEN r.original THEN json('{}') ELSE NULL END,'mergedSources',CASE WHEN EXISTS(SELECT 1 FROM v12_rows child WHERE child.duplicate=r.rid) THEN json('[\"session\"]') ELSE json('[]') END) body,r.entry
       FROM v12_records r LEFT JOIN v12_attempt_rows a ON a.owner=r.rid AND a.ordinal=r.last LEFT JOIN v12_session_rows b ON b.owner=r.rid AND b.ordinal=r.last LEFT JOIN v12_dimensions dim ON dim.shape=coalesce(a.shape,b.shape) LEFT JOIN v12_measures measure ON measure.id=coalesce(a.measure,b.measure) LEFT JOIN v12_dictionary p ON p.id=dim.provider LEFT JOIN v12_dictionary m ON m.id=dim.model LEFT JOIN v12_dictionary s ON s.id=coalesce(a.shape,b.shape) LEFT JOIN v12_rows d ON d.rid=r.duplicate;";
 /// The view every summary reads: a row for each attempt that is kept, and the
 /// rows the daily rollups project. A new database is given this text, and so
@@ -1672,6 +1682,15 @@ fn create_metrics_view(c: &Connection) -> Result<()> {
     let original = metric_select("v12_raw_attempts", 2)
         + " WHERE EXISTS(SELECT 1 FROM v12_original o WHERE o.owner=r.rid AND o.metrics_changed)";
     db(c.execute_batch(&format!("CREATE VIEW usage_metrics AS {} UNION ALL {} UNION ALL {original} UNION ALL SELECT * FROM usage_daily_metrics;",metric_select("v12_attempts",0),metric_select("v12_sessions",0))))
+}
+/// Puts the `records` view back as version 15 made it, for a test that takes
+/// such a database over: it named three operations.
+#[cfg(test)]
+pub(super) fn records_view_of_version_15(c: &Connection) {
+    let then = RECORD_VIEWS.replace(" WHEN 3 THEN 'web_fetch'", "");
+    assert_ne!(then, RECORD_VIEWS);
+    c.execute_batch(&format!("DROP VIEW records; DROP VIEW v12_records; {then}"))
+        .unwrap();
 }
 /// Puts the view back as versions 13 and 14 made it, for a test that takes
 /// such a database over: it judged by the status alone, and by a function
@@ -1880,7 +1899,7 @@ pub(super) fn archive_selected(c: &Connection) -> Result<()> {
     db(c.execute("INSERT OR IGNORE INTO receipts(id,client,source,time,provider,response,signature,ended,effective,operation,entry)
       SELECT r.key,usage_label(r.client),usage_label(r.source),r.time,usage_key(usage_value(p.value)),r.response,
         usage_key(usage_signature(r.client,s.value,coalesce(a.input,b.input),coalesce(a.output,b.output),coalesce(a.cache_read,b.cache_read),coalesce(a.cache_write,b.cache_write),coalesce(a.operation,b.operation))),
-        r.time+r.ended,r.effective,CASE coalesce(a.operation,b.operation) WHEN 1 THEN 'compaction' WHEN 2 THEN 'web_search' ELSE 'model' END,r.entry
+        r.time+r.ended,r.effective,CASE coalesce(a.operation,b.operation) WHEN 1 THEN 'compaction' WHEN 2 THEN 'web_search' WHEN 3 THEN 'web_fetch' ELSE 'model' END,r.entry
       FROM v12_records r
       LEFT JOIN v12_attempts a ON a.owner=r.rid AND a.ordinal=r.last
       LEFT JOIN v12_sessions b ON b.owner=r.rid AND b.ordinal=r.last
