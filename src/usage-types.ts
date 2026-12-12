@@ -120,7 +120,7 @@ export type Attempt = {
   mappingRevision?: string | null;
   repeatCount?: number;
   compactedUnpriced?: number | null;
-  operation?: "model" | "web_search" | "compaction";
+  operation?: "model" | "web_search" | "web_fetch" | "compaction";
   compactionKind?: string | null;
   usageStatus?: string;
   availability?: Record<string, string>;

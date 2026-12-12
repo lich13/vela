@@ -22,7 +22,7 @@ import type {
 } from "./usage-types";
 
 import { mock } from "./test-bridge";
-import { usageAttempt, usageRecord } from "./test-fixtures";
+import { detailValue, usageAttempt, usageRecord } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -370,7 +370,7 @@ describe("usage overview", () => {
     );
   });
 
-  it("filters request types and renders stream, compaction, and search markers", async () => {
+  it("filters request types and renders stream, compaction, search, and fetch markers", async () => {
     const user = userEvent.setup();
     records = [
       record({
@@ -381,6 +381,11 @@ describe("usage overview", () => {
         id: "fixture-search",
         attempts: [attempt({ operation: "web_search", stream: false })],
       }),
+      record({
+        id: "fixture-fetch",
+        client: "dsh",
+        attempts: [attempt({ operation: "web_fetch", stream: false })],
+      }),
     ];
     await renderUsage();
     const operation = screen.getByRole("combobox", { name: "请求类型" });
@@ -388,10 +393,19 @@ describe("usage overview", () => {
       within(operation)
         .getAllByRole("option")
         .map((option) => option.textContent),
-    ).toEqual(["全部类型", "生成", "压缩", "搜索"]);
+    ).toEqual(["全部类型", "生成", "压缩", "搜索", "抓取"]);
     expect(within(bodyRows()[0]).getByText("流式")).toBeInTheDocument();
     expect(within(bodyRows()[0]).getByText("压缩")).toBeInTheDocument();
     expect(within(bodyRows()[1]).getByText("搜索")).toBeInTheDocument();
+    // A fetch stands under its own name, not under the model it never had.
+    const fetched = bodyRows()[2];
+    expect(
+      within(fetched).getByText("网页抓取", { exact: true }),
+    ).toBeInTheDocument();
+    expect(within(fetched).getByText("抓取")).toBeInTheDocument();
+    expect(within(fetched).queryByText("搜索")).toBeNull();
+    expect(fetched).not.toHaveTextContent("fixture-request");
+    expect(fetched).not.toHaveTextContent("fixture-response");
 
     await user.selectOptions(operation, "compaction");
     await waitFor(() =>
@@ -399,6 +413,27 @@ describe("usage overview", () => {
         operation: "compaction",
         page: 1,
       }),
+    );
+    await user.selectOptions(operation, "web_fetch");
+    await waitFor(() =>
+      expect(calls("get_usage_logs").at(-1)![1].filter).toMatchObject({
+        operation: "web_fetch",
+        page: 1,
+      }),
+    );
+  });
+
+  it("names the searches and the fetches among the models", async () => {
+    const user = userEvent.setup();
+    dashboard.models = [
+      { id: "web_search", totals: totals({ requests: 3 }) },
+      { id: "web_fetch", totals: totals({ requests: 2 }) },
+      { id: "fixture-model", totals: totals({ requests: 1 }) },
+    ];
+    await renderUsage();
+    await user.click(screen.getByRole("tab", { name: "模型" }));
+    expect(rowNames().sort()).toEqual(
+      ["fixture-model", "网络搜索", "网页抓取"].sort(),
     );
   });
 
@@ -744,6 +779,14 @@ describe("request details and sources", () => {
       firstTokenMs: 1250,
       expected: "—",
     },
+    {
+      label: "web fetch duration",
+      source: "proxy",
+      stream: true,
+      operation: "web_fetch" as const,
+      firstTokenMs: 1250,
+      expected: "—",
+    },
   ])(
     "groups detail fields and treats $label correctly",
     async ({ source, stream, operation, firstTokenMs, expected }) => {
@@ -770,6 +813,104 @@ describe("request details and sources", () => {
       ).toHaveTextContent(source === "proxy" ? "网关" : "Codex 会话");
     },
   );
+
+  it.each([
+    {
+      operation: "web_search" as const,
+      client: "codex",
+      type: "网络搜索",
+      basis: "搜索按次",
+      each: "每次搜索",
+      rate: "0.01",
+    },
+    {
+      operation: "web_search" as const,
+      client: "dsh",
+      type: "网络搜索",
+      basis: "搜索按次",
+      each: "每次搜索",
+      rate: "0.00075",
+    },
+    {
+      operation: "web_fetch" as const,
+      client: "dsh",
+      type: "网页抓取",
+      basis: "抓取按次",
+      each: "每次抓取",
+      rate: "0.00075",
+    },
+  ])(
+    "charges a $client $operation by the request at the $rate its price snapshot holds",
+    async ({ operation, client, type, basis, each, rate }) => {
+      records = [
+        record({
+          client,
+          attempts: [
+            attempt({
+              operation,
+              stream: false,
+              requestedModel: null,
+              responseModel: null,
+              pricingModel: operation,
+              pricingBasis: null,
+              routingDecision: `${operation}_takeover`,
+              price: {
+                version: "fixture-price-version",
+                source: "request",
+                model: operation,
+                multiplier: "2",
+                rates: { cost_per_request: rate },
+                cost: rate,
+                basis: {
+                  operation,
+                  unit: "request",
+                  quantity: 3,
+                  cost_per_request: rate,
+                },
+              },
+            }),
+          ],
+        }),
+      ];
+      await renderUsage();
+      await userEvent.click(bodyRows()[0]);
+      const detail = await screen.findByRole("dialog", { name: "请求详情" });
+      expect(detailValue(detail, "请求类型")).toHaveTextContent(type);
+      expect(detailValue(detail, "计价依据")).toHaveTextContent(basis);
+      expect(detailValue(detail, "线程调度")).toHaveTextContent(
+        operation === "web_fetch"
+          ? "网页抓取请求由指定供应商承接"
+          : "网络搜索请求由指定供应商承接",
+      );
+      expect(
+        within(detail).getByText("按次计费", { selector: "summary" }),
+      ).toBeInTheDocument();
+      expect(
+        within(detail).getByText(`3 次 × $${rate} × 2`),
+      ).toBeInTheDocument();
+      expect(
+        within(detail).getByText(each, { selector: "dt" }).nextElementSibling,
+      ).toHaveTextContent(`$${rate}`);
+    },
+  );
+
+  it("states no amount for a fetch that has no price snapshot", async () => {
+    records = [
+      record({
+        client: "dsh",
+        attempts: [
+          attempt({ operation: "web_fetch", stream: false, price: null }),
+        ],
+      }),
+    ];
+    await renderUsage();
+    await userEvent.click(bodyRows()[0]);
+    const detail = await screen.findByRole("dialog", { name: "请求详情" });
+    expect(detailValue(detail, "请求类型")).toHaveTextContent("网页抓取");
+    expect(detailValue(detail, "估算费用")).toHaveTextContent("未定价");
+    expect(within(detail).queryByText("按次计费")).toBeNull();
+    expect(detail).not.toHaveTextContent("$");
+  });
 
   it("keeps recording, session synchronization and rebuild actions in data sources", async () => {
     const user = userEvent.setup();

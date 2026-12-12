@@ -19,6 +19,7 @@ export function routingReason(reason: string): string {
         compaction_takeover: "压缩请求由指定供应商承接",
         auxiliary_takeover: "辅助请求由指定供应商承接",
         web_search_takeover: "网络搜索请求由指定供应商承接",
+        web_fetch_takeover: "网页抓取请求由指定供应商承接",
         ordinary_queue: "按普通队列建立归属",
         first_turn_unconfirmed: "首轮证据不足，按普通队列",
         new_thread_capacity_full: "新线程接收方并发已满",

@@ -936,7 +936,9 @@ export default function Usage({
           ? keyLabel(id)
           : id === "web_search"
             ? "网络搜索"
-            : id,
+            : id === "web_fetch"
+              ? "网页抓取"
+              : id,
     [activeTab, name, keyLabel],
   );
   const onRankingChange = useCallback(
@@ -1110,6 +1112,7 @@ export default function Usage({
           <option value="model">生成</option>
           <option value="compaction">压缩</option>
           <option value="web_search">搜索</option>
+          <option value="web_fetch">抓取</option>
         </select>
         {keyed && (
           <select

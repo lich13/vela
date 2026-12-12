@@ -352,15 +352,18 @@ const UsageLogRow = memo(function UsageLogRow({
           ? `多个模型（${r.attempts.length}）`
           : a.operation === "web_search"
             ? "网络搜索"
-            : (a.modelDisplayName ??
-              (a.upstreamModel ? a.requestedModel : a.responseModel) ??
-              a.requestedModel ??
-              "—")
+            : a.operation === "web_fetch"
+              ? "网页抓取"
+              : (a.modelDisplayName ??
+                (a.upstreamModel ? a.requestedModel : a.responseModel) ??
+                a.requestedModel ??
+                "—")
         : "";
       const relation =
         !modelVisible ||
         (native && r.attempts.length > 1) ||
-        a.operation === "web_search"
+        a.operation === "web_search" ||
+        a.operation === "web_fetch"
           ? null
           : modelRelation(a);
       const modelChain = modelVisible
@@ -447,6 +450,9 @@ const UsageLogRow = memo(function UsageLogRow({
                   )}
                   {a.operation === "web_search" && (
                     <span className="usage-badge search">搜索</span>
+                  )}
+                  {a.operation === "web_fetch" && (
+                    <span className="usage-badge search">抓取</span>
                   )}
                 </span>
               </span>

@@ -360,6 +360,17 @@ function AttemptDetails({
   const elapsed = timing.duration;
   const generatedSpeed = generationSpeed(a);
   const relation = modelRelation(a);
+  // A search or a fetch is charged by the request, at what its price
+  // snapshot holds for one.
+  const tool =
+    a.operation === "web_search"
+      ? "搜索"
+      : a.operation === "web_fetch"
+        ? "抓取"
+        : null;
+  const perRequest = tool ? a.price?.rates.cost_per_request : undefined;
+  const dollars = (value: string, scale = 1) =>
+    `$${(Number(value) * scale).toLocaleString("zh-CN", { maximumFractionDigits: 8 })}`;
   return (
     <>
       <h3>基本信息</h3>
@@ -384,9 +395,11 @@ function AttemptDetails({
             "请求类型",
             a.operation === "web_search"
               ? "网络搜索"
-              : a.operation === "compaction" || a.compactionKind
-                ? "压缩"
-                : "生成",
+              : a.operation === "web_fetch"
+                ? "网页抓取"
+                : a.operation === "compaction" || a.compactionKind
+                  ? "压缩"
+                  : "生成",
           ],
           [
             "用量采集",
@@ -745,8 +758,8 @@ function AttemptDetails({
                 ? "重试消耗汇总（估算）"
                 : a.pricingBasis === "request"
                   ? "请求模型（估算）"
-                  : a.operation === "web_search"
-                    ? "搜索按次"
+                  : tool
+                    ? `${tool}按次`
                     : "收到的响应模型（估算）",
           ],
           ["价格版本", a.price?.version],
@@ -773,18 +786,19 @@ function AttemptDetails({
       />
       {a.price && (
         <details>
-          <summary>
-            {a.operation === "web_search" ? "按次计费" : "单价 / 百万 Token"}
-          </summary>
-          {a.operation === "web_search" && (
+          <summary>{tool ? "按次计费" : "单价 / 百万 Token"}</summary>
+          {perRequest != null && (
             <p>
-              {a.price.basis?.quantity ?? 1} 次 × $0.01 × {a.price.multiplier}
+              {a.price.basis?.quantity ?? 1} 次 × {dollars(perRequest)} ×{" "}
+              {a.price.multiplier}
             </p>
           )}
           <DetailFields
             items={Object.entries(a.price.rates).map(([key, value]) => [
-              key === "cost_per_request" ? "每次搜索" : rateLabel(key),
-              `$${(Number(value) * (key === "cost_per_request" ? 1 : 1e6)).toLocaleString("zh-CN", { maximumFractionDigits: 8 })}`,
+              key === "cost_per_request"
+                ? `每次${tool ?? "搜索"}`
+                : rateLabel(key),
+              dollars(value, key === "cost_per_request" ? 1 : 1e6),
             ])}
           />
         </details>
