@@ -255,6 +255,51 @@ async fn a_node_changed_outside_is_left_until_the_user_has_it_written_again() {
     assert_eq!(f.info().node, PiNodeState::Foreign);
 }
 
+#[tokio::test]
+async fn a_node_taken_out_while_the_gateway_runs_stays_out_when_the_models_change() {
+    let f = fixture().await;
+    f.add("resp", "responses", &["m-resp"]);
+    f.write(MODELS_FILE, COMMENTED);
+    f.start().await.unwrap();
+    assert_eq!(f.info().node, PiNodeState::Managed);
+    // Taken out by hand: the file is as it was before the gateway.
+    f.write(MODELS_FILE, COMMENTED);
+    assert_eq!(f.info().node, PiNodeState::Modified);
+    // A change of the queue that would change the node does not put it back.
+    f.add("msg", "messages", &["m-msg"]);
+    assert!(!f.pi.sync_catalog().await.unwrap());
+    assert_eq!(f.file(MODELS_FILE).unwrap(), COMMENTED);
+    assert_eq!(f.info().node, PiNodeState::Modified);
+    // Only the user has it written again.
+    let view = f.edit(json!({"op": "rewritePiNode"})).unwrap();
+    assert_eq!(view.pi.unwrap().node, PiNodeState::Managed);
+    assert_eq!(f.node().unwrap()["models"][1]["id"], "m-msg");
+}
+
+#[tokio::test]
+async fn a_node_gone_while_vela_was_away_is_written_again_as_the_gateway_starts() {
+    let f = fixture().await;
+    f.add("resp", "responses", &["m-resp"]);
+    f.write(MODELS_FILE, COMMENTED);
+    f.start().await.unwrap();
+    // What the store holds while the gateway runs, as a Vela that went
+    // without turning it off leaves it.
+    let kept = f.pi.0.inner.lock().store.pi.clone();
+    assert!(kept.nodes.contains_key(NODE));
+    f.pi.stop().await.unwrap();
+    assert_eq!(f.file(MODELS_FILE).unwrap(), COMMENTED);
+    {
+        let mut s = f.pi.0.inner.lock();
+        f.pi.save_pi(&mut s, kept).unwrap();
+    }
+    // The file no longer holds the node the store names: starting writes it.
+    assert_eq!(f.info().node, PiNodeState::Absent);
+    f.start().await.unwrap();
+    assert_eq!(f.info().node, PiNodeState::Managed);
+    assert_eq!(f.node().unwrap()["apiKey"], f.token());
+    assert_eq!(f.node().unwrap()["models"][0]["id"], "m-resp");
+}
+
 /// Has `text` written into `models.json` once the next change of pi's files
 /// has read them.
 fn meanwhile(f: &Fixture, text: &str) {

@@ -32,6 +32,7 @@ vi.mock("./CodeMirrorSurface", () => ({
   ),
 }));
 import ConfigEditor from "./ConfigEditor";
+import { piHiddenKey } from "./pi-gateway";
 
 /** models.json as people write it, comments and trailing commas included. */
 const MODELS = `{
@@ -39,7 +40,7 @@ const MODELS = `{
   "providers": {
     "vela": {
       "baseUrl": "http://127.0.0.1:43721/v1",
-      "apiKey": "fixture-local-token",
+      "apiKey": ${JSON.stringify(piHiddenKey)},
       "models": [{ "id": "fixture-model" }, { "id": "fixture-model-mini" }]
     },
     "relay": {
@@ -243,7 +244,10 @@ it("leaves the gateway's node alone and edits the other providers of models.json
   expect(within(node).getByText("由 Vela 网关管理")).toBeInTheDocument();
   expect(within(node).queryByRole("textbox")).toBeNull();
   expect(within(node).getByText("fixture-model-mini")).toBeInTheDocument();
-  expect(node.textContent).not.toContain("fixture-local-token");
+  // Rust gives the page a placeholder for its key, which is not shown as one.
+  expect(within(node).getByText("已设置，不在页面显示")).toBeInTheDocument();
+  expect(node.textContent).not.toContain(piHiddenKey);
+  expect(node.textContent).not.toContain("••••••••");
   expect(screen.queryByRole("button", { name: "删除 provider vela" })).toBeNull();
   // Nor can another node take its name.
   await user.type(screen.getByLabelText("新 provider ID"), "vela");
@@ -269,7 +273,8 @@ it("leaves the gateway's node alone and edits the other providers of models.json
   const text = savedText();
   expect(text).toContain("// the relay");
   expect(text).toContain('"https://other.example.invalid/v1", // where it is');
-  expect(text).toContain('"fixture-local-token"');
+  // The node goes back as it came, for Rust to put its key back.
+  expect(text).toContain(`"apiKey": ${JSON.stringify(piHiddenKey)},`);
   expect(text).toContain('"output": 25');
   expect(text).toContain('{"id":"fixture-new"}');
   expect(notify).toHaveBeenCalledWith(
@@ -290,10 +295,7 @@ it("says why a models.json save is refused, keeping the draft, and warns of bloc
     await screen.findByText("models.json 含区块注释（/* */），pi 可能读不出"),
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "JSON" }));
-  const edited = files.models.text.replace(
-    "fixture-local-token",
-    "fixture-other-token",
-  );
+  const edited = files.models.text.replace(piHiddenKey, "fixture-other-token");
   await user.clear(source());
   await user.click(source());
   await user.paste(edited);

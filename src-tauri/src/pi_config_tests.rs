@@ -65,10 +65,14 @@ fn settings_and_models_read_as_they_are_and_auth_only_as_a_summary() {
     assert!(!read.read_only && !read.can_restore && !read.managed_node);
     assert_eq!(read.warning, None);
 
-    // models.json comes whole, keys and the headers of all three kinds with
-    // it: the page masks them, and can show them.
+    // models.json comes whole, the user's keys and the headers of all three
+    // kinds with it: the page masks them, and can show them. The key of the
+    // gateway's node stays here.
     let read = read_at(&home, &data, PiFileKey::Models).unwrap();
-    assert_eq!(read.text, MODELS);
+    assert_eq!(
+        read.text,
+        MODELS.replace("\"fixture-local-token\"", &hidden())
+    );
     assert!(read.managed_node && !read.read_only);
     assert_eq!(read.warning, None);
 
@@ -260,13 +264,26 @@ fn models_are_saved_with_their_comments_and_trailing_commas() {
     let (_root, home, data) = places();
     fs::write(home.join("models.json"), MODELS).unwrap();
     let read = read_at(&home, &data, PiFileKey::Models).unwrap();
-    let named = MODELS.replace(
-        "\"api\": \"openai-completions\",\n      \"apiKey\": \"fixture-relay-key\",",
-        "\"api\": \"openai-completions\",\n      \"name\": \"Relay\", // shown in /model\n      \"apiKey\": \"fixture-relay-key\",",
+    let named = |text: &str| {
+        text.replace(
+            "\"api\": \"openai-completions\",\n      \"apiKey\": \"fixture-relay-key\",",
+            "\"api\": \"openai-completions\",\n      \"name\": \"Relay\", // shown in /model\n      \"apiKey\": \"fixture-relay-key\",",
+        )
+    };
+    assert_ne!(named(MODELS), MODELS);
+    let saved = save_at(
+        &home,
+        &data,
+        PiFileKey::Models,
+        &named(&read.text),
+        &read.revision,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        named(MODELS)
     );
-    assert_ne!(named, MODELS);
-    let saved = save_at(&home, &data, PiFileKey::Models, &named, &read.revision).unwrap();
-    assert_eq!(fs::read_to_string(home.join("models.json")).unwrap(), named);
+    assert_eq!(saved.text, named(&read.text));
     assert_eq!(
         fs::read_to_string(data.join("previous-models.json")).unwrap(),
         MODELS
@@ -275,11 +292,18 @@ fn models_are_saved_with_their_comments_and_trailing_commas() {
     assert_eq!(saved.warning, None);
 
     // A block comment is kept too, with what it means for pi.
-    let blocked = named.replacen("// the relay", "/* the relay */", 1);
-    let saved = save_at(&home, &data, PiFileKey::Models, &blocked, &saved.revision).unwrap();
+    let blocked = |text: &str| named(text).replacen("// the relay", "/* the relay */", 1);
+    let saved = save_at(
+        &home,
+        &data,
+        PiFileKey::Models,
+        &blocked(&read.text),
+        &saved.revision,
+    )
+    .unwrap();
     assert_eq!(
         fs::read_to_string(home.join("models.json")).unwrap(),
-        blocked
+        blocked(MODELS)
     );
     assert_eq!(saved.warning.as_deref(), Some(BLOCK_COMMENT));
     assert_eq!(
@@ -291,7 +315,11 @@ fn models_are_saved_with_their_comments_and_trailing_commas() {
     );
 
     let restored = restore_at(&home, &data, PiFileKey::Models, &saved.revision).unwrap();
-    assert_eq!(restored.text, named);
+    assert_eq!(restored.text, named(&read.text));
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        named(MODELS)
+    );
     assert_eq!(restored.warning, None);
 }
 
@@ -361,22 +389,39 @@ fn the_vela_node_is_changed_on_the_gateway_page_only() {
             MODELS
         );
     };
-    refused(&MODELS.replace("fixture-local-token", "fixture-other-token"));
-    refused(&MODELS.replace("fixture-gateway-model", "fixture-other-model"));
-    let start = MODELS.find("    \"vela\"").unwrap();
-    let end = MODELS.find("    },\n  },\n}").unwrap() + "    },\n".len();
-    refused(&format!("{}{}", &MODELS[..start], &MODELS[end..]));
+    let shown = read.text.clone();
+    refused(&shown.replace(&hidden(), "\"fixture-other-token\""));
+    refused(&shown.replace("fixture-gateway-model", "fixture-other-model"));
+    let start = shown.find("    \"vela\"").unwrap();
+    let end = shown.find("    },\n  },\n}").unwrap() + "    },\n".len();
+    refused(&format!("{}{}", &shown[..start], &shown[end..]));
+    // The page never has the key: one sent in its place is not the node.
+    refused(MODELS);
     assert!(!data.join("previous-models.json").exists());
 
     // The same node laid out anew is the same node; other providers are free.
-    let relaid = MODELS
-        .replace(
+    let relaid = |text: &str| {
+        text.replace(
             "[{ \"id\": \"fixture-gateway-model\" }]",
             "[\n        { \"id\": \"fixture-gateway-model\" }\n      ]",
         )
-        .replace("fixture-relay-key", "fixture-new-key");
-    let saved = save_at(&home, &data, PiFileKey::Models, &relaid, &read.revision).unwrap();
+        .replace("fixture-relay-key", "fixture-new-key")
+    };
+    let saved = save_at(
+        &home,
+        &data,
+        PiFileKey::Models,
+        &relaid(&shown),
+        &read.revision,
+    )
+    .unwrap();
     assert!(saved.managed_node);
+    assert_eq!(saved.text, relaid(&shown));
+    // The node keeps its key.
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        relaid(MODELS)
+    );
 
     // Nor is one added by hand, to a file or as a new file.
     let (_root, home, data) = places();
@@ -403,19 +448,226 @@ fn the_nodes_of_pi_s_links_are_the_gateway_s_too() {
     fs::write(home.join("models.json"), linked).unwrap();
     let read = read_at(&home, &data, PiFileKey::Models).unwrap();
     assert!(read.managed_node);
+    let shown = read.text.clone();
+    assert_eq!(shown, linked.replace("\"fixture-link-key\"", &hidden()));
     for text in [
-        linked.replace("fixture-link-key", "fixture-other-key"),
-        linked.replace("\"vela-codex\": {\"apiKey\": \"fixture-link-key\"}, ", ""),
-        linked.replace("\"own\": {}", "\"own\": {}, \"vela-claude\": {}"),
+        shown.replace(&hidden(), "\"fixture-other-key\""),
+        linked.into(),
+        shown.replace(
+            &format!("\"vela-codex\": {{\"apiKey\": {}}}, ", hidden()),
+            "",
+        ),
+        shown.replace("\"own\": {}", "\"own\": {}, \"vela-claude\": {}"),
+        // A placeholder where the file has no key is no key either.
+        shown.replace(
+            "\"own\": {}",
+            &format!(
+                "\"own\": {{}}, \"vela-claude\": {{\"apiKey\": {}}}",
+                hidden()
+            ),
+        ),
     ] {
         let error = save_at(&home, &data, PiFileKey::Models, &text, &read.revision).unwrap_err();
         assert_eq!(error.code, code::MANAGED, "{text}");
         assert_eq!(error.message, MANAGED);
     }
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        linked
+    );
     // A provider that only looks like one is the user's.
-    let own = linked.replace("\"own\": {}", "\"vela-own\": {}");
-    let saved = save_at(&home, &data, PiFileKey::Models, &own, &read.revision).unwrap();
+    let own = |text: &str| text.replace("\"own\": {}", "\"vela-own\": {}");
+    let saved = save_at(
+        &home,
+        &data,
+        PiFileKey::Models,
+        &own(&shown),
+        &read.revision,
+    )
+    .unwrap();
     assert!(saved.managed_node);
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        own(linked)
+    );
+}
+
+/// pi's own node and two links', as the gateway escapes their keys, among
+/// comments, trailing commas and a provider of the user's, in CRLF.
+const LINKED: &str = "{\r\n  // the gateway's\r\n  \"providers\": {\r\n    \"vela\": {\"apiKey\": \"fixture-local-$$token\", \"models\": [{\"id\": \"m\"}]},\r\n    \"vela-codex\": {\r\n      \"name\": \"apiKey\",\r\n      \"apiKey\": \"$!fixture-link-codex\", // the link's key\r\n      \"models\": [{\"id\": \"c\"},],\r\n    },\r\n    \"own\": {\"apiKey\": \"fixture-own-key\", \"headers\": {\"apiKey\": \"fixture-own-header\"}},\r\n    \"vela-claude\": {\"apiKey\": \"fixture-link-\\\"claude\\\"\"},\r\n  },\r\n}\r\n";
+const LINKED_KEYS: [&str; 3] = [
+    "\"fixture-local-$$token\"",
+    "\"$!fixture-link-codex\"",
+    "\"fixture-link-\\\"claude\\\"\"",
+];
+/// `text` with the keys of `LINKED`'s nodes as the page is given them.
+fn shown(text: &str) -> String {
+    LINKED_KEYS
+        .iter()
+        .fold(text.to_owned(), |text, key| text.replace(key, &hidden()))
+}
+
+#[test]
+fn the_keys_of_the_gateway_s_nodes_reach_the_page_by_no_way() {
+    let (_root, home, data) = places();
+    fs::write(home.join("models.json"), LINKED).unwrap();
+    let secret = |view: &PiFileView| {
+        ["fixture-local", "fixture-link"]
+            .iter()
+            .any(|key| view.text.contains(key))
+    };
+    // Read: every other byte as it is, the user's own keys for the page to mask.
+    let read = read_at(&home, &data, PiFileKey::Models).unwrap();
+    assert_eq!(read.text, shown(LINKED));
+    assert!(!secret(&read));
+    assert!(read.text.contains("fixture-own-key") && read.text.contains("fixture-own-header"));
+    assert!(read.managed_node);
+
+    // Saved: what the page changed is written, the nodes' keys as they were.
+    let edited = |text: &str| text.replace("fixture-own-key", "fixture-own-new");
+    let saved = save_at(
+        &home,
+        &data,
+        PiFileKey::Models,
+        &edited(&read.text),
+        &read.revision,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        edited(LINKED)
+    );
+    assert_eq!(saved.text, edited(&read.text));
+    assert!(!secret(&saved));
+
+    // The file before, kept to be put back, comes as the file does; put
+    // back through the draft, as the page does, or at once.
+    let previous = previous_at(&data, PiFileKey::Models).unwrap();
+    assert_eq!(previous.text, read.text);
+    let back = save_at(
+        &home,
+        &data,
+        PiFileKey::Models,
+        &previous.text,
+        &saved.revision,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        LINKED
+    );
+    assert_eq!(back.text, read.text);
+    let again = restore_at(&home, &data, PiFileKey::Models, &back.revision).unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        edited(LINKED)
+    );
+    for view in [&previous, &back, &again] {
+        assert!(!secret(view));
+    }
+}
+
+#[test]
+fn putting_an_earlier_file_back_keeps_the_keys_the_nodes_have_now() {
+    let (_root, home, data) = places();
+    let first = "{\"providers\": {\"vela-codex\": {\"apiKey\": \"fixture-old-key\", \"models\": [{\"id\": \"c\"}]}, \"own\": {\"name\": \"Old\"}}}";
+    fs::write(home.join("models.json"), first).unwrap();
+    let read = read_at(&home, &data, PiFileKey::Models).unwrap();
+    save_at(
+        &home,
+        &data,
+        PiFileKey::Models,
+        &read.text.replace("Old", "New"),
+        &read.revision,
+    )
+    .unwrap();
+    // Linked again since, with a key of its own.
+    let relinked = |text: &str| text.replace("fixture-old-key", "fixture-new-key");
+    fs::write(
+        home.join("models.json"),
+        relinked(&first.replace("Old", "New")),
+    )
+    .unwrap();
+    let current = read_at(&home, &data, PiFileKey::Models).unwrap();
+    let previous = previous_at(&data, PiFileKey::Models).unwrap();
+    assert!(!previous.text.contains("fixture-old-key"));
+    let restored = restore_at(&home, &data, PiFileKey::Models, &current.revision).unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        relinked(first)
+    );
+    assert!(!restored.text.contains("fixture-new-key"));
+
+    // A node otherwise not as it is now is not put back, by the draft or at once.
+    fs::write(
+        home.join("models.json"),
+        relinked(first).replace("\"c\"", "\"d\""),
+    )
+    .unwrap();
+    let current = read_at(&home, &data, PiFileKey::Models).unwrap();
+    let previous = previous_at(&data, PiFileKey::Models).unwrap();
+    for error in [
+        save_at(
+            &home,
+            &data,
+            PiFileKey::Models,
+            &previous.text,
+            &current.revision,
+        )
+        .unwrap_err(),
+        restore_at(&home, &data, PiFileKey::Models, &current.revision).unwrap_err(),
+    ] {
+        assert_eq!(error.code, code::MANAGED);
+    }
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        relinked(first).replace("\"c\"", "\"d\"")
+    );
+}
+
+#[test]
+fn a_file_pi_cannot_read_keeps_the_keys_of_the_gateway_s_nodes_too() {
+    let (_root, home, data) = places();
+    let broken = "{\"providers\": {\"vela\": {\"apiKey\": \"fixture-local-token\", \"models\": [}, \"own\": {\"apiKey\": \"fixture-own-key\"}}}\n";
+    fs::write(home.join("models.json"), broken).unwrap();
+    let read = read_at(&home, &data, PiFileKey::Models).unwrap();
+    assert_eq!(
+        read.text,
+        broken.replace("\"fixture-local-token\"", &hidden())
+    );
+    assert!(!read.managed_node);
+    // Mended on the page, it is saved with the key in its place.
+    let mended = |text: &str| text.replace("[}", "[]}");
+    save_at(
+        &home,
+        &data,
+        PiFileKey::Models,
+        &mended(&read.text),
+        &read.revision,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        mended(broken)
+    );
+    // A placeholder where it has no key to put back is refused.
+    fs::write(home.join("models.json"), broken).unwrap();
+    let error = save_at(
+        &home,
+        &data,
+        PiFileKey::Models,
+        &mended(&read.text).replace(
+            "\"own\"",
+            &format!("\"vela-codex\": {{\"apiKey\": {}}}, \"own\"", hidden()),
+        ),
+        &read.revision,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, code::MANAGED);
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        broken
+    );
 }
 
 #[test]
@@ -538,5 +790,35 @@ async fn the_runtime_reads_and_saves_pis_files_in_its_home_and_polls_them() {
     assert_eq!(
         fs::read_to_string(home.join("models.json")).unwrap(),
         "{\"providers\": {}}\n"
+    );
+
+    // What the commands answer, here and to another instance's page, holds
+    // none of the gateway's keys.
+    fs::write(home.join("models.json"), LINKED).unwrap();
+    let read = read_pi_file(&rt, PiFileKey::Models).unwrap();
+    assert_eq!(read.text, shown(LINKED));
+    let saved = save_pi_file(
+        &rt,
+        PiFileKey::Models,
+        read.text.replace("fixture-own-key", "fixture-own-new"),
+        read.revision,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        saved.text,
+        shown(LINKED).replace("fixture-own-key", "fixture-own-new")
+    );
+    assert_eq!(
+        read_previous_pi_file(&rt, PiFileKey::Models).unwrap().text,
+        shown(LINKED)
+    );
+    let restored = restore_pi_file(&rt, PiFileKey::Models, saved.revision)
+        .await
+        .unwrap();
+    assert_eq!(restored.text, shown(LINKED));
+    assert_eq!(
+        fs::read_to_string(home.join("models.json")).unwrap(),
+        LINKED
     );
 }

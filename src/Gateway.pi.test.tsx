@@ -227,7 +227,7 @@ it("sets pi's default model from the node's models and takes it back", async () 
   const box = await screen.findByRole("checkbox", { name: "设为 pi 默认模型" });
   const select = screen.getByRole("combobox", { name: "pi 默认模型" });
   expect(box).toBeChecked();
-  expect(select).toHaveValue("claude-example");
+  expect(select).toHaveDisplayValue("claude-example");
   expect(
     within(select)
       .getAllByRole("option")
@@ -445,7 +445,7 @@ it("sets a model of a link's node as pi's default by its node", async () => {
     edit: { op: "setPiDefault", model: "gpt-example", provider: "vela-codex" },
     expectedRevision: pi.revision,
   });
-  expect(select).toHaveValue("vela-codex/gpt-example");
+  expect(select).toHaveDisplayValue("vela-codex/gpt-example");
   // pi's own model of that id is its own again.
   await user.selectOptions(select, "gpt-example");
   await waitFor(() =>
@@ -456,6 +456,88 @@ it("sets a model of a link's node as pi's default by its node", async () => {
     edit: { op: "setPiDefault", model: "gpt-example" },
     expectedRevision: pi.revision,
   });
+});
+
+it("tells pi's own model whose id reads as a link's apart from it", async () => {
+  const user = userEvent.setup();
+  const notify = vi.fn();
+  // A model id may hold a `/`: pi's own `vela-codex/gpt-example` reads as
+  // the link's `gpt-example`.
+  pi.pi = info({
+    models: [
+      { id: "claude-example", protocol: "messages" },
+      { id: "vela-codex/gpt-example", protocol: "responses" },
+    ],
+    defaultProvider: "vela-codex",
+    defaultModel: "gpt-example",
+    links: withLinks(
+      linkOf("codex", {
+        enabled: true,
+        node: "managed",
+        models: [{ id: "gpt-example", protocol: "responses" }],
+      }),
+    ),
+  });
+  // The nodes stay as they are while the default changes.
+  mock.command.mockImplementation(
+    async (
+      name: string,
+      args?: {
+        clientId?: ClientId;
+        edit?: { model?: string | null; provider?: string };
+      },
+    ) => {
+      if (name === "get_gateway")
+        return structuredClone(args?.clientId === "pi" ? pi : gatewayDemo);
+      if (name === "update_gateway") {
+        const model = args?.edit?.model ?? null;
+        pi = {
+          ...pi,
+          pi: {
+            ...pi.pi!,
+            defaultModel: model,
+            defaultProvider: model ? (args?.edit?.provider ?? "vela") : null,
+          },
+        };
+        return structuredClone(pi);
+      }
+      return null;
+    },
+  );
+  render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  const select = await screen.findByRole("combobox", { name: "pi 默认模型" });
+  const options = within(select).getAllByRole("option") as HTMLOptionElement[];
+  expect(options.map((o) => o.textContent)).toEqual([
+    "claude-example",
+    "vela/vela-codex/gpt-example",
+    "vela-codex/gpt-example",
+  ]);
+  expect(new Set(options.map((o) => o.value)).size).toBe(3);
+  expect(select).toHaveDisplayValue("vela-codex/gpt-example");
+  await user.selectOptions(select, "vela/vela-codex/gpt-example");
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
+      "已设为 pi 默认模型：vela/vela-codex/gpt-example",
+    ),
+  );
+  expect(mock.command).toHaveBeenLastCalledWith("update_gateway", {
+    clientId: "pi",
+    edit: { op: "setPiDefault", model: "vela-codex/gpt-example" },
+    expectedRevision: pi.revision,
+  });
+  expect(select).toHaveDisplayValue("vela/vela-codex/gpt-example");
+  await user.selectOptions(select, "vela-codex/gpt-example");
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
+      "已设为 pi 默认模型：vela-codex/gpt-example",
+    ),
+  );
+  expect(mock.command).toHaveBeenLastCalledWith("update_gateway", {
+    clientId: "pi",
+    edit: { op: "setPiDefault", model: "gpt-example", provider: "vela-codex" },
+    expectedRevision: pi.revision,
+  });
+  expect(select).toHaveDisplayValue("vela-codex/gpt-example");
 });
 
 it("writes every node changed outside again, pi's own and a link's", async () => {
