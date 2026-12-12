@@ -79,6 +79,11 @@ pub struct PiAccountItem {
     /// it is kept and can be split off.
     pub splittable: bool,
     pub updated_at: i64,
+    /// When pi has to sign in again, as near as Vela can tell: a set time
+    /// after Vela first saw the sign-in. Only for a provider whose sign-ins
+    /// end so (Google AI Ultra).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in_ends_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -195,6 +200,14 @@ struct StoredEntry {
     #[serde(default)]
     earlier: Option<Earlier>,
     updated_at: i64,
+    /// When Vela first saw the sign-in the login is of, for a provider
+    /// whose sign-ins end a set time after (see `identity::sign_in`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed_in_at: Option<i64>,
+    /// The digest of the login its provider was last asked about for the
+    /// account (see `confirm`): each login is asked about once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<String>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,7 +225,37 @@ fn expires_of(credential: &Value) -> Option<i64> {
     let at = &credential["expires"];
     at.as_i64().or_else(|| at.as_f64().map(|at| at as i64))
 }
+/// Whether `login` ends before the saved login `saved` does.
+fn ends_sooner(login: &Credential, saved: &str) -> bool {
+    matches!(
+        (login.expires(), expires_of(&value_of(saved))),
+        (Some(live), Some(saved)) if live < saved
+    )
+}
+/// The sign-in the saved login `text` of `provider` is of (see
+/// `identity::sign_in`).
+fn sign_in_of(provider: &str, text: &str) -> Option<String> {
+    let login = Credential::parse(value_of(text))?;
+    identity::sign_in(provider, &login).map(str::to_owned)
+}
+/// The earlier of two times either of which may be unknown.
+fn earliest(one: Option<i64>, other: Option<i64>) -> Option<i64> {
+    match (one, other) {
+        (Some(one), Some(other)) => Some(one.min(other)),
+        (one, other) => one.or(other),
+    }
+}
 impl StoredEntry {
+    /// Takes `login` in place of its own. A login of another sign-in than
+    /// its own is first seen now.
+    fn take(&mut self, login: &Credential, now: i64) {
+        let sign_in = identity::sign_in(&self.provider, login);
+        if sign_in_of(&self.provider, &self.credential).as_deref() != sign_in {
+            self.signed_in_at = sign_in.map(|_| now);
+        }
+        self.credential.clone_from(&login.text);
+        self.updated_at = now;
+    }
     /// Takes what is known of the account. An account nobody named takes its
     /// address for its name. Answers whether anything changed.
     fn learn(&mut self, who: &Who) -> bool {
@@ -252,6 +295,10 @@ impl StoredEntry {
             stale: oauth && expires_of(&credential).is_some_and(|at| at <= now),
             splittable: self.earlier.is_some(),
             updated_at: self.updated_at,
+            sign_in_ends_at: self
+                .signed_in_at
+                .filter(|_| self.provider == identity::GOOGLE)
+                .map(|at| at + identity::GOOGLE_SIGN_IN),
         }
     }
 }
@@ -281,7 +328,13 @@ impl Vault {
             .unwrap_or(label)
     }
     /// Saves a login nobody had saved, as account `index` of the vault.
-    fn push_new(&mut self, provider: &str, text: &str, who: Option<&Who>, now: i64) -> usize {
+    fn push_new(
+        &mut self,
+        provider: &str,
+        login: &Credential,
+        who: Option<&Who>,
+        now: i64,
+    ) -> usize {
         let email = who.and_then(|who| who.email.clone());
         self.entries.push(StoredEntry {
             id: Uuid::new_v4().to_string(),
@@ -291,11 +344,64 @@ impl Vault {
             identity: who.map(|who| who.key.clone()),
             email,
             plan: who.and_then(|who| who.plan.clone()),
-            credential: text.to_owned(),
+            credential: login.text.clone(),
             earlier: None,
             updated_at: now,
+            signed_in_at: identity::sign_in(provider, login).map(|_| now),
+            asked: None,
         });
         self.entries.len() - 1
+    }
+    /// The account of `provider` holding a login of the sign-in `login` is
+    /// of, where the login tells one.
+    fn signed_in(&self, provider: &str, login: &Credential) -> Option<usize> {
+        let sign_in = identity::sign_in(provider, login)?;
+        self.entries.iter().position(|e| {
+            e.provider == provider
+                && sign_in_of(provider, &e.credential).as_deref() == Some(sign_in)
+        })
+    }
+    /// Has every account of `provider` holding the sign-in of `login`, or
+    /// going by it, go by `who`, whose Google told the sign-in is, and take
+    /// what it tells. A login is left as it is.
+    fn confirmed(&mut self, provider: &str, login: &Credential, who: &Who) {
+        let Some(sign_in) = identity::sign_in(provider, login) else {
+            return;
+        };
+        let by_sign_in = identity::sign_in_key(provider, login);
+        for entry in self.entries.iter_mut().filter(|e| e.provider == provider) {
+            let held = sign_in_of(provider, &entry.credential).as_deref() == Some(sign_in);
+            if held || (entry.identity.is_some() && entry.identity == by_sign_in) {
+                entry.identity = Some(who.key.clone());
+                entry.learn(who);
+            }
+        }
+    }
+    /// Gives an account saved before Vela kept when it first saw a sign-in
+    /// the time the account was first the one signed in: the nearest it
+    /// knows. Answers whether anything changed.
+    fn backfill(&mut self) -> bool {
+        let mut changed = false;
+        let Self {
+            entries, providers, ..
+        } = self;
+        for entry in entries.iter_mut().filter(|e| e.signed_in_at.is_none()) {
+            if sign_in_of(&entry.provider, &entry.credential).is_none() {
+                continue;
+            }
+            let first = providers.get(&entry.provider).and_then(|book| {
+                book.activations
+                    .iter()
+                    .filter(|span| span.account == entry.id)
+                    .map(|span| span.since_ms)
+                    .min()
+            });
+            if first.is_some() {
+                entry.signed_in_at = first;
+                changed = true;
+            }
+        }
+        changed
     }
 }
 fn clean_label(raw: &str) -> Result<String> {
@@ -332,9 +438,10 @@ fn load_vault(file: &Path) -> Result<Vault> {
 }
 /// The saved account, by its id and name, whose login `login` is, as
 /// `provider`'s login in pi's `auth.json` now: the account holding that very
-/// login, else the one the login itself tells it is. A login no saved account
-/// is known to hold yet, as one signed in or switched to before the accounts
-/// are looked at again, is no account's. Reads only.
+/// login, else the one holding its sign-in, else the one the login itself
+/// tells it is. A login no saved account is known to hold yet, as one signed
+/// in or switched to before the accounts are looked at again, is no
+/// account's. Reads only.
 pub(crate) fn holder(
     data_dir: &Path,
     provider: &str,
@@ -347,6 +454,7 @@ pub(crate) fn holder(
         .iter()
         .filter(held)
         .find(|e| e.credential == login.text)
+        .or_else(|| Some(&vault.entries[vault.signed_in(provider, login)?]))
         .or_else(|| {
             let who = identity::local(provider, login)?;
             vault
@@ -411,14 +519,23 @@ struct Absorbed {
     changed: bool,
     added: bool,
 }
+impl Absorbed {
+    fn found(index: usize, changed: bool) -> Self {
+        Self {
+            index: Some(index),
+            changed,
+            added: false,
+        }
+    }
+}
 /// Takes `login`, `provider`'s login as pi holds it, into the vault. The
-/// login a saved account holds is that account's. Otherwise whose it is is
-/// told where anything tells, and an account it is found to be takes it in
-/// place of its own unless it ended sooner. Where nothing tells it apart
-/// from the login seen last, a login that gave way while it would have
-/// lasted makes a new account; one that gave way near its end is taken for
-/// its renewal, and the login before is kept for the account in case it was
-/// not.
+/// login a saved account holds is that account's, and so is a renewal of a
+/// sign-in it holds. Otherwise whose it is is told where anything tells, and
+/// an account it is found to be takes it in place of its own unless it ended
+/// sooner. Where nothing tells it apart from the login seen last, a login
+/// that gave way while it would have lasted makes a new account; one that
+/// gave way near its end is taken for its renewal, and the login before is
+/// kept for the account in case it was not.
 fn absorb(
     vault: &mut Vault,
     provider: &str,
@@ -426,18 +543,14 @@ fn absorb(
     profiles: &dyn Profiles,
     now: i64,
 ) -> Absorbed {
-    let found = |index| Absorbed {
-        index: Some(index),
-        changed: false,
-        added: false,
-    };
     let held = |e: &StoredEntry| e.provider == provider;
     if let Some(index) = vault
         .entries
         .iter()
         .position(|e| held(e) && e.credential == login.text)
     {
-        return found(index);
+        let changed = confirm(vault, index, login, profiles, now);
+        return Absorbed::found(index, changed);
     }
     let digest = storage::digest(login.text.as_bytes());
     let book = vault.providers.get(provider);
@@ -448,33 +561,75 @@ fn absorb(
             added: false,
         };
     }
-    let who = identity::identify(provider, login, profiles, now);
-    if let Some(who) = &who {
+    if let Some(index) = vault.signed_in(provider, login) {
+        let entry = &mut vault.entries[index];
+        let renewed = !ends_sooner(login, &entry.credential);
+        if renewed {
+            entry.take(login, now);
+        }
+        let confirmed = confirm(vault, index, login, profiles, now);
+        return Absorbed::found(index, renewed || confirmed);
+    }
+    // A login Google was asked about is the account's it was found to be.
+    if let Some(index) = vault
+        .entries
+        .iter()
+        .position(|e| held(e) && e.asked.as_deref() == Some(digest.as_str()))
+    {
+        return Absorbed::found(index, false);
+    }
+    let asked =
+        identity::sign_in(provider, login).is_some() && identity::asks(provider, login, now);
+    // What Google does not tell, the sign-in does, as it did before Google
+    // was asked.
+    let who = identity::identify(provider, login, profiles, now).or_else(|| {
+        identity::sign_in_key(provider, login).map(|key| Who {
+            key,
+            email: None,
+            plan: None,
+        })
+    });
+    let mut absorbed = place(vault, provider, login, who.as_ref(), now);
+    if let Some(index) = absorbed.index.filter(|_| asked) {
+        vault.entries[index].asked = Some(digest);
+        absorbed.changed = true;
+    }
+    absorbed
+}
+/// Takes `login`, `provider`'s login that no saved account holds, into the
+/// vault as `absorb` tells, `who` being whose it is told to be.
+fn place(
+    vault: &mut Vault,
+    provider: &str,
+    login: &Credential,
+    who: Option<&Who>,
+    now: i64,
+) -> Absorbed {
+    let held = |e: &StoredEntry| e.provider == provider;
+    let active = vault
+        .providers
+        .get(provider)
+        .and_then(|book| book.active.as_deref())
+        .and_then(|id| vault.entries.iter().position(|e| held(e) && e.id == id));
+    if let Some(who) = who {
+        // Of accounts found to be one, the one pi holds comes first.
         let known = vault
             .entries
             .iter()
-            .position(|e| held(e) && e.identity.as_deref() == Some(who.key.as_str()));
+            .enumerate()
+            .filter(|(_, e)| held(e) && e.identity.as_deref() == Some(who.key.as_str()))
+            .min_by_key(|(index, _)| Some(*index) != active)
+            .map(|(index, _)| index);
         if let Some(index) = known {
             let entry = &mut vault.entries[index];
-            let ended_sooner = matches!(
-                (login.expires(), expires_of(&value_of(&entry.credential))),
-                (Some(live), Some(saved)) if live < saved
-            );
             let mut changed = entry.learn(who);
-            if !ended_sooner {
-                entry.credential.clone_from(&login.text);
-                entry.updated_at = now;
+            if !ends_sooner(login, &entry.credential) {
+                entry.take(login, now);
                 changed = true;
             }
-            return Absorbed {
-                changed,
-                ..found(index)
-            };
+            return Absorbed::found(index, changed);
         }
     }
-    let active = book
-        .and_then(|book| book.active.as_deref())
-        .and_then(|id| vault.entries.iter().position(|e| held(e) && e.id == id));
     if let Some(index) = active {
         let entry = &mut vault.entries[index];
         let told_apart = who.is_some() && entry.identity.is_some();
@@ -488,25 +643,48 @@ fn absorb(
                     since_ms: now,
                 });
             }
-            entry.credential.clone_from(&login.text);
-            entry.updated_at = now;
+            entry.take(login, now);
             // Unproven: the account is known again only from what tells.
-            entry.identity = who.as_ref().map(|who| who.key.clone());
-            if let Some(who) = &who {
+            entry.identity = who.map(|who| who.key.clone());
+            if let Some(who) = who {
                 entry.learn(who);
             }
-            return Absorbed {
-                changed: true,
-                ..found(index)
-            };
+            return Absorbed::found(index, true);
         }
     }
-    let index = vault.push_new(provider, &login.text, who.as_ref(), now);
+    let index = vault.push_new(provider, login, who, now);
     Absorbed {
         index: Some(index),
         changed: true,
         added: true,
     }
+}
+/// Asks Google whose `login`, account `index`'s login or a renewal of its
+/// sign-in, is where Google has not told whose the account is: once for
+/// each login, while its access token lasts. What Google tells, every
+/// account of the sign-in goes by. Answers whether anything changed.
+fn confirm(
+    vault: &mut Vault,
+    index: usize,
+    login: &Credential,
+    profiles: &dyn Profiles,
+    now: i64,
+) -> bool {
+    let entry = &vault.entries[index];
+    let provider = entry.provider.clone();
+    let digest = storage::digest(login.text.as_bytes());
+    let due = identity::unconfirmed(&provider, entry.identity.as_deref(), login)
+        && identity::asks(&provider, login, now)
+        && entry.asked.as_deref() != Some(digest.as_str());
+    if !due {
+        return false;
+    }
+    let who = identity::identify(&provider, login, profiles, now);
+    vault.entries[index].asked = Some(digest);
+    if let Some(who) = who {
+        vault.confirmed(&provider, login, &who);
+    }
+    true
 }
 
 /// What looking at pi's logins gave.
@@ -526,7 +704,7 @@ fn state_with(paths: &Paths, raw: Option<&[u8]>, profiles: &dyn Profiles) -> Res
     let mut vault = load_vault(&paths.vault_file())?;
     let now = now_ms();
     let logins = live::logins(raw);
-    let (mut dirty, mut added) = (false, false);
+    let (mut dirty, mut added) = (vault.backfill(), false);
     let mut unknown = Vec::new();
     if let Logins::Read(members) = &logins {
         let named: BTreeSet<&str> = members.iter().map(|(p, _)| p.as_str()).collect();
@@ -928,6 +1106,12 @@ fn split_account_at(
         };
         split.name = vault.default_name(&split.provider, split.email.as_deref());
         let original = &mut vault.entries[index];
+        // When Vela first saw the sign-in it gets back is not known.
+        if sign_in_of(&original.provider, &earlier.credential)
+            != sign_in_of(&original.provider, &original.credential)
+        {
+            original.signed_in_at = None;
+        }
         original.credential = earlier.credential;
         original.identity = earlier.identity;
         original.email = earlier.email;
@@ -967,6 +1151,10 @@ struct ExchangedAccount {
     email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan: Option<String>,
+    /// When Vela first saw the sign-in, for a provider whose sign-ins end
+    /// a set time after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed_in_at: Option<i64>,
 }
 fn not_exported() -> AppError {
     err(code::IMPORT, "所选文件不是 Vela 导出的 pi 账号文件")
@@ -1012,6 +1200,7 @@ fn export_accounts_document(
                     identity: e.identity,
                     email: e.email,
                     plan: e.plan,
+                    signed_in_at: e.signed_in_at,
                 })
                 .collect(),
         };
@@ -1024,6 +1213,8 @@ struct Incoming {
     name: Option<String>,
     login: Credential,
     who: Option<Who>,
+    /// When the sign-in was first seen where the document comes from.
+    signed_in_at: Option<i64>,
 }
 impl Incoming {
     fn read(account: ExchangedAccount) -> Result<Self> {
@@ -1056,15 +1247,27 @@ impl Incoming {
             text.filter(|t| !t.is_empty() && t.len() <= 320 && !t.chars().any(char::is_control))
         };
         // What the login itself tells comes first; what the file says is
-        // taken only where it tells nothing.
-        let who = identity::local(&provider, &login).or_else(|| {
-            let key = shown(account.identity)?;
-            Some(Who {
-                key,
-                email: shown(account.email),
-                plan: shown(account.plan),
+        // taken only where it tells nothing, and a Google sign-in nothing
+        // told goes by itself.
+        let who = identity::local(&provider, &login)
+            .or_else(|| {
+                let key = shown(account.identity)?;
+                Some(Who {
+                    key,
+                    email: shown(account.email),
+                    plan: shown(account.plan),
+                })
             })
-        });
+            .or_else(|| {
+                identity::sign_in_key(&provider, &login).map(|key| Who {
+                    key,
+                    email: None,
+                    plan: None,
+                })
+            });
+        let signed_in_at = account
+            .signed_in_at
+            .filter(|at| *at > 0 && identity::sign_in(&provider, &login).is_some());
         let name = match account.name.trim() {
             "" => None,
             name => Some(clean_label(name)?),
@@ -1074,6 +1277,7 @@ impl Incoming {
             name,
             login,
             who,
+            signed_in_at,
         })
     }
 }
@@ -1110,16 +1314,21 @@ fn import_accounts_document(
                 name,
                 login,
                 who,
+                signed_in_at,
             } = account;
             let key = who.as_ref().map(|who| who.key.as_str());
-            let saved = vault.entries.iter().position(|e| {
-                e.provider == provider
-                    && (e.credential == login.text
-                        || key.is_some_and(|key| e.identity.as_deref() == Some(key)))
-            });
+            let saved = vault
+                .entries
+                .iter()
+                .position(|e| {
+                    e.provider == provider
+                        && (e.credential == login.text
+                            || key.is_some_and(|key| e.identity.as_deref() == Some(key)))
+                })
+                .or_else(|| vault.signed_in(&provider, &login));
             let index = match saved {
                 None => {
-                    let index = vault.push_new(&provider, &login.text, who.as_ref(), now);
+                    let index = vault.push_new(&provider, &login, who.as_ref(), now);
                     if let Some(name) = name {
                         vault.entries[index].name = name;
                         vault.entries[index].named = true;
@@ -1141,15 +1350,23 @@ fn import_accounts_document(
                         skipped += 1;
                         continue;
                     }
-                    entry.credential = login.text;
-                    entry.updated_at = now;
+                    entry.take(&login, now);
                     updated += 1;
                     index
                 }
             };
+            let entry = &mut vault.entries[index];
             if let Some(who) = &who {
-                vault.entries[index].learn(who);
+                // Whose Google told a sign-in is goes with it.
+                if identity::unconfirmed(&provider, entry.identity.as_deref(), &login)
+                    && !identity::unconfirmed(&provider, Some(&who.key), &login)
+                {
+                    entry.identity = Some(who.key.clone());
+                }
+                entry.learn(who);
             }
+            // The sign-in is as old as where it was first seen says.
+            entry.signed_in_at = earliest(entry.signed_in_at, signed_in_at.map(|at| at.min(now)));
         }
         Ok(added + updated > 0)
     })?;

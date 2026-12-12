@@ -1,10 +1,17 @@
 //! Whose a login in pi's `auth.json` is, as far as anything tells. Only
 //! `openai-codex` names its account there; every other provider is told by
-//! its token, by a secret that outlives renewals, or, for an Anthropic
-//! subscription, by asking Anthropic once with the token as it is. What none
-//! of these tell is left to the continuity of the logins (see `pi_auth`).
+//! its token, by a secret that outlives renewals, or, for an Anthropic or a
+//! Google AI Ultra subscription, by asking Anthropic or Google once with the
+//! token as it is. What none of these tell is left to the continuity of the
+//! logins (see `pi_auth`).
 use crate::{claude_auth::live::account_key, core, storage};
 use serde_json::{json, Value};
+
+/// pi's provider of a Google AI Ultra subscription.
+pub(crate) const GOOGLE: &str = "google-ai-ultra";
+/// How long Google keeps a sign-in of Google AI Ultra in a coding agent:
+/// past it pi has to `/login` again.
+pub(crate) const GOOGLE_SIGN_IN: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// pi's providers as it names them, in the order the accounts page lists
 /// them: its subscriptions first, then the providers of API keys.
@@ -190,16 +197,41 @@ pub(crate) fn local(provider: &str, credential: &Credential) -> Option<Who> {
                 value["enterpriseUrl"].as_str().unwrap_or_default()
             ])))
         }),
-        // Google keeps its refresh token for the life of the sign-in.
-        "google-ai-ultra" => refresh.map(|refresh| plain(digest(json!(["google", refresh])))),
         // A key that never needs renewing, handed out at sign-in.
         "openrouter" => credential
             .access()
             .map(|access| plain(digest(json!(["openrouter", access])))),
-        // Told by Anthropic alone: its token tells nothing.
-        "anthropic" => None,
+        // Told by Anthropic or Google alone: their tokens tell nothing. A
+        // Google refresh token tells the sign-in, not the account.
+        "anthropic" | GOOGLE => None,
         _ => jwt(credential),
     }
+}
+/// What one sign-in of `provider` keeps through every renewal, where that
+/// is all the login itself tells: Google renews the access token of a
+/// sign-in and never its refresh token, and each `/login` hands out another.
+pub(crate) fn sign_in<'a>(provider: &str, credential: &'a Credential) -> Option<&'a str> {
+    if provider != GOOGLE || credential.kind != Kind::Oauth {
+        return None;
+    }
+    credential.value["refresh"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+}
+/// The key a login goes by while Google has not told whose it is: its
+/// sign-in, which is all every Google AI Ultra login went by before Google
+/// was asked.
+pub(crate) fn sign_in_key(provider: &str, credential: &Credential) -> Option<String> {
+    sign_in(provider, credential).map(|refresh| digest(json!(["google", refresh])))
+}
+/// The key of the Google account `subject` is, whatever it signs in to.
+pub(crate) fn google_key(subject: &str) -> String {
+    digest(json!(["google", subject]))
+}
+/// Whether the account holding `credential` as `identity` still waits for
+/// Google to tell whose it is: it goes by its sign-in, or by nothing.
+pub(crate) fn unconfirmed(provider: &str, identity: Option<&str>, credential: &Credential) -> bool {
+    sign_in_key(provider, credential).is_some_and(|key| identity.is_none_or(|id| id == key))
 }
 /// A ChatGPT login, told the way Vela tells a Codex account.
 fn chatgpt(credential: &Credential) -> Option<Who> {
@@ -248,22 +280,46 @@ impl Profile {
         }
     }
 }
-/// Who an Anthropic subscription login is, asked of Anthropic.
+/// A Google account as its userinfo tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GoogleAccount {
+    /// What Google keeps for the account, whatever it signs in to.
+    pub subject: String,
+    pub email: Option<String>,
+}
+impl GoogleAccount {
+    pub fn who(self) -> Who {
+        Who {
+            key: google_key(&self.subject),
+            email: self.email,
+            plan: None,
+        }
+    }
+}
+/// Who a subscription login is, asked of its provider.
 pub(crate) trait Profiles: Send + Sync {
-    /// The profile of the account whose access token is `token`; `None`
-    /// where it cannot be had.
+    /// The profile of the Anthropic account whose access token is `token`;
+    /// `None` where it cannot be had.
     fn anthropic(&self, token: &str) -> Option<Profile>;
+    /// The Google account whose access token is `token`; `None` where it
+    /// cannot be had.
+    fn google(&self, token: &str) -> Option<GoogleAccount>;
 }
 /// Where Anthropic tells an OAuth login its account, as Claude Code asks it.
 pub(crate) const PROFILE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/profile";
-/// Asks Anthropic itself. The token is used as it is and never renewed.
+/// Where Google tells the holder of an access token its account.
+pub(crate) const USERINFO_ENDPOINT: &str = "https://openidconnect.googleapis.com/v1/userinfo";
+/// Asks Anthropic or Google itself. The token is used as it is and never
+/// renewed.
 pub(crate) struct Official {
-    endpoint: String,
+    anthropic: String,
+    google: String,
 }
 impl Default for Official {
     fn default() -> Self {
         Self {
-            endpoint: PROFILE_ENDPOINT.to_owned(),
+            anthropic: PROFILE_ENDPOINT.to_owned(),
+            google: USERINFO_ENDPOINT.to_owned(),
         }
     }
 }
@@ -271,14 +327,15 @@ impl Official {
     #[cfg(test)]
     pub fn at(endpoint: &str) -> Self {
         Self {
-            endpoint: endpoint.to_owned(),
+            anthropic: endpoint.to_owned(),
+            google: endpoint.to_owned(),
         }
     }
-}
-impl Profiles for Official {
-    /// Asked from a thread that may block, as everything that reads pi's
-    /// logins runs on one: the runtime answers it meanwhile.
-    fn anthropic(&self, token: &str) -> Option<Profile> {
+    /// What `endpoint` answers a GET with `token` and `headers`; `None` for
+    /// a failure or an answer that is no JSON. Asked from a thread that may
+    /// block, as everything that reads pi's logins runs on one: the runtime
+    /// answers it meanwhile.
+    fn get(&self, endpoint: &str, token: &str, headers: &[(&str, &str)]) -> Option<Value> {
         let handle = tokio::runtime::Handle::try_current().ok()?;
         // A runtime on this thread alone could not answer while it waits.
         if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
@@ -286,19 +343,33 @@ impl Profiles for Official {
         }
         let client = crate::download::direct_client(10, Some(10), "").ok()?;
         handle.block_on(async {
-            let response = client
-                .get(&self.endpoint)
-                .bearer_auth(token)
-                .header("anthropic-beta", "oauth-2025-04-20")
-                .send()
-                .await
-                .ok()?;
+            let mut request = client.get(endpoint).bearer_auth(token);
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            let response = request.send().await.ok()?;
             if !response.status().is_success() {
                 return None;
             }
-            profile(&response.json::<Value>().await.ok()?)
+            response.json::<Value>().await.ok()
         })
     }
+}
+impl Profiles for Official {
+    fn anthropic(&self, token: &str) -> Option<Profile> {
+        let beta = [("anthropic-beta", "oauth-2025-04-20")];
+        profile(&self.get(&self.anthropic, token, &beta)?)
+    }
+    fn google(&self, token: &str) -> Option<GoogleAccount> {
+        userinfo(&self.get(&self.google, token, &[])?)
+    }
+}
+/// What a userinfo answer tells: the account's subject and its address.
+pub(crate) fn userinfo(answer: &Value) -> Option<GoogleAccount> {
+    Some(GoogleAccount {
+        subject: text(&answer["sub"])?.to_owned(),
+        email: text(&answer["email"]).map(str::to_owned),
+    })
 }
 /// What a profile answer tells: the account, its organization, its address
 /// and its plan, named as Claude Code names it.
@@ -329,21 +400,38 @@ pub(crate) fn profile(answer: &Value) -> Option<Profile> {
         plan: plan.map(str::to_owned),
     })
 }
-/// Whose the login `credential` of `provider` is. An Anthropic subscription
-/// login is asked of Anthropic while its access token has not ended.
+/// Whether the login `credential` of `provider` is one whose account is
+/// asked of its provider: an Anthropic or a Google AI Ultra subscription.
+fn asked_of_provider(provider: &str, credential: &Credential) -> bool {
+    matches!(provider, "anthropic" | GOOGLE) && credential.kind == Kind::Oauth
+}
+/// Whether `identify` asks the provider of the login `credential` whose it
+/// is at `now`: only while its access token has not ended.
+pub(crate) fn asks(provider: &str, credential: &Credential, now: i64) -> bool {
+    asked_of_provider(provider, credential)
+        && credential.expires().is_some_and(|at| at > now)
+        && credential.access().is_some()
+}
+/// Whose the login `credential` of `provider` is. An Anthropic or a Google
+/// AI Ultra subscription login is asked of Anthropic or Google while its
+/// access token has not ended.
 pub(crate) fn identify(
     provider: &str,
     credential: &Credential,
     profiles: &dyn Profiles,
     now: i64,
 ) -> Option<Who> {
-    if provider != "anthropic" || credential.kind != Kind::Oauth {
+    if !asked_of_provider(provider, credential) {
         return local(provider, credential);
     }
-    if credential.expires().is_none_or(|at| at <= now) {
+    if !asks(provider, credential, now) {
         return None;
     }
-    profiles.anthropic(credential.access()?).map(Profile::who)
+    let token = credential.access()?;
+    match provider {
+        GOOGLE => profiles.google(token).map(GoogleAccount::who),
+        _ => profiles.anthropic(token).map(Profile::who),
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +454,9 @@ mod tests {
     impl Profiles for NoProfiles {
         fn anthropic(&self, _: &str) -> Option<Profile> {
             panic!("asked Anthropic")
+        }
+        fn google(&self, _: &str) -> Option<GoogleAccount> {
+            panic!("asked Google")
         }
     }
 
@@ -423,8 +514,7 @@ mod tests {
         assert_ne!(who("openai", &other).unwrap().key, alice.key);
         // A token that is no JWT tells nothing.
         assert_eq!(who("openai-codex", &oauth(json!({}))), None);
-        // Copilot: the GitHub token; Google: the refresh token; OpenRouter:
-        // the key it handed out.
+        // Copilot: the GitHub token; OpenRouter: the key it handed out.
         let copilot = |access: &str, refresh: &str| {
             who(
                 "github-copilot",
@@ -435,15 +525,29 @@ mod tests {
         };
         assert_eq!(copilot("tid=1", "gho_a"), copilot("tid=2", "gho_a"));
         assert_ne!(copilot("tid=1", "gho_a"), copilot("tid=1", "gho_b"));
+        // Google: nothing without asking; the refresh token is the sign-in,
+        // which no other provider has, keyed as every Google login was
+        // before Google was asked.
         let google = |access: &str, refresh: &str| {
-            who(
-                "google-ai-ultra",
-                &oauth(json!({"access": access, "refresh": refresh})),
-            )
-            .unwrap()
-            .key
+            oauth(json!({"access": access, "refresh": refresh, "expires": 0}))
         };
-        assert_eq!(google("ya29.a", "1//a"), google("ya29.b", "1//a"));
+        assert_eq!(who(GOOGLE, &google("ya29.a", "1//a")), None);
+        assert_eq!(local(GOOGLE, &google("ya29.a", "1//a")), None);
+        assert_eq!(sign_in(GOOGLE, &google("ya29.a", "1//a")), Some("1//a"));
+        assert_eq!(
+            sign_in_key(GOOGLE, &google("ya29.a", "1//a")),
+            Some(storage::digest(br#"["google","1//a"]"#))
+        );
+        assert_eq!(
+            sign_in_key(GOOGLE, &google("ya29.a", "1//a")),
+            sign_in_key(GOOGLE, &google("ya29.b", "1//a"))
+        );
+        assert_ne!(
+            sign_in_key(GOOGLE, &google("ya29.a", "1//a")),
+            sign_in_key(GOOGLE, &google("ya29.a", "1//b"))
+        );
+        assert_eq!(sign_in("github-copilot", &google("tid", "gho_a")), None);
+        assert_eq!(sign_in(GOOGLE, &google("ya29.a", "")), None);
         let openrouter = |access: &str| {
             who(
                 "openrouter",
@@ -519,6 +623,9 @@ mod tests {
                     plan: Some("Max".into()),
                 })
             }
+            fn google(&self, _: &str) -> Option<GoogleAccount> {
+                panic!("asked Google")
+            }
         }
         let asked = Answer(Default::default());
         let login = oauth(json!({"expires": 2_000}));
@@ -531,6 +638,63 @@ mod tests {
         // A key login of Anthropic is its key.
         let key = Credential::parse(json!({"type": "api_key", "key": "sk-ant-fixture"})).unwrap();
         assert!(identify("anthropic", &key, &NoProfiles, 0).is_some());
+    }
+
+    #[test]
+    fn a_google_subscription_is_asked_of_google_while_its_token_lasts() {
+        struct Answer(std::sync::atomic::AtomicUsize);
+        impl Profiles for Answer {
+            fn anthropic(&self, _: &str) -> Option<Profile> {
+                panic!("asked Anthropic")
+            }
+            fn google(&self, token: &str) -> Option<GoogleAccount> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (token == "fixture-access").then(|| GoogleAccount {
+                    subject: "fixture-subject".into(),
+                    email: Some("g@example.invalid".into()),
+                })
+            }
+        }
+        let asked = Answer(Default::default());
+        let login = oauth(json!({"refresh": "1//fixture", "expires": 2_000}));
+        let who = identify(GOOGLE, &login, &asked, 1_000).unwrap();
+        assert_eq!(who.key, google_key("fixture-subject"));
+        assert_eq!(who.email.as_deref(), Some("g@example.invalid"));
+        assert_eq!(who.plan, None);
+        assert!(asks(GOOGLE, &login, 1_000));
+        // Not once its access token has ended; a failure tells nothing.
+        assert!(!asks(GOOGLE, &login, 2_000));
+        assert_eq!(identify(GOOGLE, &login, &asked, 2_000), None);
+        let other = oauth(json!({"access": "fixture-other", "expires": 2_000}));
+        assert_eq!(identify(GOOGLE, &other, &asked, 1_000), None);
+        assert_eq!(asked.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // The sign-in waits for Google until an account holds what it told.
+        let by_sign_in = sign_in_key(GOOGLE, &login).unwrap();
+        assert!(unconfirmed(GOOGLE, None, &login));
+        assert!(unconfirmed(GOOGLE, Some(&by_sign_in), &login));
+        assert!(!unconfirmed(GOOGLE, Some(&who.key), &login));
+        assert!(!unconfirmed("github-copilot", None, &login));
+        // A key login of the provider is its key, and nobody is asked.
+        let key = Credential::parse(json!({"type": "api_key", "key": "fixture-key"})).unwrap();
+        assert!(!asks(GOOGLE, &key, 0));
+        assert!(identify(GOOGLE, &key, &NoProfiles, 0).is_some());
+        assert_eq!(sign_in(GOOGLE, &key), None);
+    }
+
+    #[test]
+    fn userinfo_tells_the_subject_and_the_address() {
+        let answer = json!({"sub": "1234567890", "email": "g@example.invalid", "email_verified": true, "picture": "https://example.invalid/p"});
+        assert_eq!(
+            userinfo(&answer),
+            Some(GoogleAccount {
+                subject: "1234567890".into(),
+                email: Some("g@example.invalid".into()),
+            })
+        );
+        assert_eq!(userinfo(&json!({"sub": "1234567890"})).unwrap().email, None);
+        assert_eq!(userinfo(&json!({"email": "g@example.invalid"})), None);
+        assert_eq!(userinfo(&json!({"sub": ""})), None);
+        assert_eq!(userinfo(&json!([])), None);
     }
 
     #[test]
@@ -605,6 +769,58 @@ mod tests {
         let unasked = std::thread::spawn(move || elsewhere.anthropic("fixture"));
         assert_eq!(unasked.join().unwrap(), None);
         assert!(heard.try_recv().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn google_is_asked_at_userinfo_with_the_token_as_it_is_and_a_failure_tells_nothing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1/userinfo", listener.local_addr().unwrap());
+        let (seen, mut heard) = tokio::sync::mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            for n in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = vec![0; 8192];
+                let count = stream.read(&mut bytes).await.unwrap();
+                let _ = seen.send(String::from_utf8_lossy(&bytes[..count]).into_owned());
+                let (status, body) = match n {
+                    0 => ("200 OK", json!({"sub": "fixture-subject", "email": "g@example.invalid", "name": "Fixture"}).to_string()),
+                    1 => ("401 Unauthorized", json!({"error": "invalid_token"}).to_string()),
+                    _ => ("200 OK", json!({"email": "g@example.invalid"}).to_string()),
+                };
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let official = Official::at(&endpoint);
+        let answers = tokio::task::spawn_blocking(move || {
+            (0..3)
+                .map(|_| official.google("ya29.fixture"))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            answers[0],
+            Some(GoogleAccount {
+                subject: "fixture-subject".into(),
+                email: Some("g@example.invalid".into()),
+            })
+        );
+        assert_eq!(answers[1], None);
+        assert_eq!(answers[2], None);
+        // The access token as pi holds it, and nothing else of the login.
+        let request = heard.recv().await.unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /v1/userinfo "), "{request}");
+        assert!(request.contains("authorization: bearer ya29.fixture"));
+        assert!(!request.contains("dpop") && !request.contains("anthropic-beta"));
+        for _ in 0..2 {
+            heard.recv().await.unwrap();
+        }
+        assert_eq!(
+            Official::default().google,
+            "https://openidconnect.googleapis.com/v1/userinfo"
+        );
     }
 
     #[test]
