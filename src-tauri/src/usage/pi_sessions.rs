@@ -203,14 +203,20 @@ fn list(dir: &Path, deeper: usize, out: &mut Vec<PathBuf>) -> Result<()> {
 /// `vela` node, and a node of `models.json` whose address is Vela's port on
 /// this machine, or a model of a node whose own address is. It is read from
 /// the files as they are at a sync, which tells of earlier requests too.
+/// A node for another client that Vela ever issued a key for goes through
+/// Vela whatever `models.json` holds now: it may have gone with its link, or
+/// with pi's gateway, before the requests asked of it are read.
 #[derive(Debug, Default)]
 pub(crate) struct Routes {
     providers: BTreeSet<String>,
     /// Models with an address of their own, and whether it is Vela's.
     models: BTreeMap<(String, String), bool>,
+    /// pi's nodes for other clients that keys were issued for.
+    linked: BTreeSet<&'static str>,
 }
 impl Routes {
-    /// The routes of pi in `home`, with Vela's port as `data_dir` keeps it.
+    /// The routes of pi in `home`, with Vela's port and the keys issued for
+    /// pi's links as `data_dir` keeps them.
     pub(crate) fn load(home: &Path, data_dir: Option<&Path>) -> Self {
         let read = |path: PathBuf| -> Option<Value> {
             serde_json::from_slice(&std::fs::read(path).ok()?).ok()
@@ -225,6 +231,19 @@ impl Routes {
             .ok()
             .and_then(|text| serde_json::from_str(&crate::gateway::pi::blank_jsonc(&text).0).ok());
         Self::of(&models.unwrap_or_default(), port)
+            .with_links(&super::pi_links::Links::load(data_dir))
+    }
+    /// Takes pi's node for each client `links` holds a key for to go through
+    /// Vela. A node of the same name that no key was issued for is told by
+    /// `models.json` alone.
+    pub(super) fn with_links(mut self, links: &super::pi_links::Links) -> Self {
+        self.linked.extend(
+            links
+                .clients()
+                .into_iter()
+                .filter_map(super::pi_links::node_of),
+        );
+        self
     }
     pub(super) fn of(models: &Value, port: u16) -> Self {
         let vela = |base: &Value| {
@@ -258,10 +277,12 @@ impl Routes {
     }
     /// Whether `model` of `provider` is asked through Vela.
     pub(crate) fn through(&self, provider: &str, model: &str) -> bool {
-        self.models
-            .get(&(provider.to_owned(), model.to_owned()))
-            .copied()
-            .unwrap_or_else(|| self.providers.contains(provider))
+        self.linked.contains(provider)
+            || self
+                .models
+                .get(&(provider.to_owned(), model.to_owned()))
+                .copied()
+                .unwrap_or_else(|| self.providers.contains(provider))
     }
 }
 

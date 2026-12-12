@@ -182,6 +182,104 @@ fn a_linked_request_is_one_with_the_record_of_the_client_it_reached_in_either_or
     }
 }
 
+/// pi's `models.json` once its links are gone, cut one by one or with pi's
+/// gateway stopped: none of Vela's nodes are left in it.
+fn unlink(home: &std::path::Path) {
+    fs::write(
+        home.join("models.json"),
+        json!({"providers": {}}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_linked_request_read_after_its_link_is_gone_is_still_one_with_the_record() {
+    // Read first once the links went, or read again by a rebuild after.
+    for rebuild in [false, true] {
+        let (_dir, mut store, pricing, home) = fixture();
+        let text = session(&[
+            answer(
+                "a1",
+                "vela-claude",
+                "anthropic-messages",
+                AT,
+                Some("msg-linked-1"),
+            ),
+            answer("a2", "vela-codex", "openai-responses", AT + 60_000, None),
+        ]);
+        let lines = parsed(&text);
+        store
+            .write_batch(
+                &[
+                    gateway(
+                        "gw-claude",
+                        "claude",
+                        CLAUDE_KEY,
+                        &lines[0],
+                        Some("msg-linked-1"),
+                    ),
+                    gateway("gw-codex", "codex", CODEX_KEY, &lines[1], None),
+                ],
+                None,
+            )
+            .unwrap();
+        fs::write(home.join("sessions/--fixture-cwd--/linked.jsonl"), &text).unwrap();
+        if rebuild {
+            sync(&mut store, &pricing, &home);
+            unlink(&home);
+            let report = sessions::sync(
+                &mut store,
+                &pricing,
+                &Settings::default(),
+                "pi",
+                &home,
+                true,
+            )
+            .unwrap();
+            assert_eq!(report.errors, 0);
+        } else {
+            unlink(&home);
+            sync(&mut store, &pricing, &home);
+        }
+        for (line, gateway) in lines.iter().zip(["gw-claude", "gw-codex"]) {
+            assert_eq!(
+                store.detail(&line.id).unwrap().duplicate_of.as_deref(),
+                Some(gateway),
+                "{rebuild}"
+            );
+        }
+        assert_eq!(
+            store.detail("gw-claude").unwrap().deduplication,
+            "response_id"
+        );
+        assert_eq!(
+            store.dashboard(&all_time()).unwrap().totals.requests,
+            2,
+            "{rebuild}"
+        );
+        assert_eq!(
+            groups(&store),
+            [("vela-claude".to_owned(), 1), ("vela-codex".to_owned(), 1)]
+        );
+    }
+}
+
+#[test]
+fn a_node_of_that_name_no_key_was_issued_for_is_told_by_models_json() {
+    issue_for_test(vec![(ClientId::Codex, CODEX_KEY.into())]);
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    // The user's own provider, of the name a link to Claude Code would have.
+    let own =
+        json!({"providers": {"vela-claude": {"baseUrl": "https://relay.example.invalid/v1"}}});
+    fs::write(home.join("models.json"), own.to_string()).unwrap();
+    let routes = pi_sessions::Routes::load(home, None);
+    assert!(!routes.through("vela-claude", "fixture-model"));
+    // Codex's node is gone from the file; its key is still on record.
+    assert!(routes.through("vela-codex", "fixture-model"));
+    assert!(!routes.through("vela-grok", "fixture-model"));
+}
+
 #[test]
 fn a_record_of_a_key_not_issued_to_pi_is_the_clients_own() {
     let (_dir, mut store, pricing, home) = fixture();
