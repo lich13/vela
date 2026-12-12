@@ -81,6 +81,19 @@ impl Profile {
         }
         self.write(&file.to_string());
     }
+    /// The user switches a plugin of the patch off, or on again.
+    fn switch(&self, id: &str, off: bool) {
+        let row = format!("- id: {id}\n");
+        let switched = format!("{row}  disabled: true\n");
+        let raw = self.patch();
+        let next = if off {
+            raw.replacen(&row, &switched, 1)
+        } else {
+            raw.replacen(&switched, &row, 1)
+        };
+        assert_ne!(next, raw);
+        self.write(&next);
+    }
     fn save(&self, input: &Input) {
         for (path, change) in [
             (self.path(), &input.patch),
@@ -494,6 +507,44 @@ fn what_the_user_changes_afterwards_is_the_users() {
         (WEB, "searchProvider"),
     ] {
         assert_eq!(setting(&detached, id, key), None, "{key}");
+    }
+}
+
+#[test]
+fn a_plugin_switched_off_afterwards_still_has_the_gateways_settings_taken_back() {
+    // Nothing is written to a plugin the user switched off, but what was
+    // written there before is taken back as anywhere else: switched on again
+    // it must not send either tool to a gateway that let go of them.
+    for detach in [false, true] {
+        let mut profile = Profile::new("");
+        assert_eq!(profile.sync(true, true), (Managed, Managed));
+        profile.switch(WEB_API, true);
+        if detach {
+            profile.detach();
+        } else {
+            assert_eq!(profile.sync(true, true), (Conflict, Conflict));
+        }
+        let raw = profile.patch();
+        let (_, row) = find_row(&sequence(&raw).unwrap(), WEB_API)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get("disabled").and_then(|v| v.to_bool()), Some(true));
+        profile.switch(WEB_API, false);
+        let raw = profile.patch();
+        assert!(!sent(&raw, Tool::Search, PORT), "{raw}");
+        assert!(!sent(&raw, Tool::Fetch, PORT), "{raw}");
+        for tool in Tool::ALL {
+            for (id, key) in tool.keys() {
+                assert_eq!(setting(&raw, id, key), None, "{detach} {key}");
+            }
+        }
+        if !detach {
+            // Switched on again while a provider takes both, it is sent them
+            // once more, and nothing is left behind when the profile is let go.
+            assert_eq!(profile.sync(true, true), (Managed, Managed));
+            profile.detach();
+            assert!(!profile.patch().contains(BASE));
+        }
     }
 }
 

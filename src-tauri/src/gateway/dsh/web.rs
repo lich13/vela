@@ -297,10 +297,12 @@ fn held(config: Option<&Mapping>, key: &str) -> Held {
         None => Held::Other,
     }
 }
-/// What the patch itself holds for a key, whatever the bundles say.
+/// What the patch itself holds for a key, whatever the bundles say. A row
+/// switched off is nothing to write to, but still holds what was written
+/// there: switched on again it would send the tool wherever that says.
 fn standing(seq: &Sequence, id: &str, key: &str) -> Held {
-    match row(seq, id) {
-        Row::Plain(row) => held(row.get_mapping("config").as_ref(), key),
+    match find_row(seq, id) {
+        Ok(Some((_, row))) => held(row.get_mapping("config").as_ref(), key),
         _ => Held::Nothing,
     }
 }
