@@ -1003,8 +1003,10 @@ fn settle_detached(home: &Path, store: &mut super::model::Store) -> Result<bool>
         let raw = text(&profile_dir(home, &profile.options.profile)?.join(PATCH))?;
         if owned_route(&sequence(raw.as_deref().unwrap_or("[]"))?)?.is_none() {
             // A route the user took out by hand leaves the web tools behind,
-            // still sent to the gateway: they go with it.
-            release_web(home, profile)?;
+            // still sent to the gateway: they go with it. Where the plugins
+            // cannot be read or changed now, they are left as they are: the
+            // gateway still stops, as it did before the tools were taken.
+            let _ = release_web(home, profile);
             profile.active = false;
             profile.web = Default::default();
             if dsh.options.profile == profile.options.profile {
