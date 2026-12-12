@@ -514,9 +514,9 @@ impl Service {
         let mut next: Option<usize> = None;
         let mut final_baseline = false;
         loop {
-            self.gateway(context.target.client_id)
+            self.gateway(context.target.client_id)?
                 .verify_test_version(&context.target.provider_id, &context.target.version)?;
-            self.gateway(context.target.client_id)
+            self.gateway(context.target.client_id)?
                 .test_endpoint(&context.target.provider_id, Some(&context.target.base_url))?;
             let probe = next.map(|j| tokenizer.raw.probes[j].id.clone());
             steps.push(json!({"probe":probe,"state":"requesting"}));

@@ -133,6 +133,20 @@ struct Refused {
     who: Option<Value>,
 }
 type Login = std::result::Result<Credentials, Refused>;
+/// What Claude tells of the quota of a login.
+#[derive(Debug)]
+pub(crate) struct Answer {
+    pub windows: Vec<Window>,
+    pub extra: Option<Extra>,
+    pub breakdown: Vec<Share>,
+}
+/// A quota Claude did not tell.
+#[derive(Debug)]
+pub(crate) struct Unanswered {
+    pub error: AppError,
+    /// From when Claude may be asked again, where it was asked too often.
+    pub retry_at: Option<i64>,
+}
 struct Cached {
     home: PathBuf,
     fingerprint: String,
@@ -158,6 +172,8 @@ impl Default for Service {
     }
 }
 
+/// Where Claude tells an official login its quota.
+pub(crate) const ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
 /// What is said where Claude Code holds no official login.
 pub(crate) const SIGNED_OUT: &str = "请先在 Claude Code 登录官方账号";
 /// What is said where the login has run out: Claude Code renews it only
@@ -534,13 +550,57 @@ fn parse_breakdown(value: &Value) -> Vec<Share> {
 
 impl Service {
     pub async fn get(&self, home: PathBuf, refresh: bool) -> View {
-        self.get_at(
-            home.clone(),
-            refresh,
-            "https://api.anthropic.com/api/oauth/usage",
-            login(home),
-        )
-        .await
+        self.get_at(home.clone(), refresh, ENDPOINT, login(home))
+            .await
+    }
+    /// Asks Claude at `endpoint` for the quota of the login whose access
+    /// token is `token`. Nothing is read from a settings directory and
+    /// nothing is kept: whose the login is, and for how long an answer or a
+    /// refusal holds, is for the caller to know.
+    pub(crate) async fn ask(
+        &self,
+        endpoint: &str,
+        token: &str,
+    ) -> std::result::Result<Answer, Unanswered> {
+        let unanswered = |error: AppError| Unanswered {
+            error,
+            retry_at: None,
+        };
+        let response = self
+            .client
+            .get(endpoint)
+            .bearer_auth(token)
+            .header("anthropic-beta", "oauth-2025-04-20")
+            .send()
+            .await
+            .map_err(|_| unanswered(fail("Claude 额度查询失败，请重试")))?;
+        let status = response.status();
+        if status.as_u16() == 429 {
+            return Err(Unanswered {
+                error: fail("Claude 额度查询受限，请稍后重试"),
+                retry_at: Some(super::model::limited_until_with(
+                    response.headers(),
+                    300_000,
+                    None,
+                )),
+            });
+        }
+        if !status.is_success() {
+            return Err(unanswered(fail(match status.as_u16() {
+                401 => "Claude 登录已失效，请在 Claude Code 重新登录",
+                403 => "Claude 登录没有额度读取权限",
+                _ => "Claude 额度服务暂不可用，请重试",
+            })));
+        }
+        let value: Value = response
+            .json()
+            .await
+            .map_err(|_| unanswered(fail("Claude 额度响应无法解析")))?;
+        Ok(Answer {
+            windows: parse(&value).map_err(unanswered)?,
+            extra: parse_extra(&value),
+            breakdown: parse_breakdown(&value),
+        })
     }
     /// Whose login Claude Code holds for `home`, as a view nothing was read
     /// for: Claude is not asked. It serves whoever asks about another
@@ -663,48 +723,19 @@ impl Service {
         view.plan = plan_name(&auth, &account);
         view.name(identity(&auth.who, &account, now));
         view.error = None;
-        let mut retry_at = None;
-        let result = async {
-            let response = self
-                .client
-                .get(endpoint)
-                .bearer_auth(&auth.token)
-                .header("anthropic-beta", "oauth-2025-04-20")
-                .send()
-                .await
-                .map_err(|_| fail("Claude 额度查询失败，请重试"))?;
-            let status = response.status();
-            if status.as_u16() == 429 {
-                retry_at = Some(super::model::limited_until_with(
-                    response.headers(),
-                    300_000,
-                    None,
-                ));
-                return Err(fail("Claude 额度查询受限，请稍后重试"));
-            }
-            if !status.is_success() {
-                return Err(fail(match status.as_u16() {
-                    401 => "Claude 登录已失效，请在 Claude Code 重新登录",
-                    403 => "Claude 登录没有额度读取权限",
-                    _ => "Claude 额度服务暂不可用，请重试",
-                }));
-            }
-            let value: Value = response
-                .json()
-                .await
-                .map_err(|_| fail("Claude 额度响应无法解析"))?;
-            Ok((parse(&value)?, parse_extra(&value), parse_breakdown(&value)))
-        }
-        .await;
-        match result {
-            Ok((windows, extra, breakdown)) => {
-                view.windows = windows;
-                view.extra = extra;
-                view.breakdown = breakdown;
+        let retry_at = match self.ask(endpoint, &auth.token).await {
+            Ok(answer) => {
+                view.windows = answer.windows;
+                view.extra = answer.extra;
+                view.breakdown = answer.breakdown;
                 view.updated_at = Some(super::model::now());
+                None
             }
-            Err(error) => view.error = Some(error.message),
-        }
+            Err(unanswered) => {
+                view.error = Some(unanswered.error.message);
+                unanswered.retry_at
+            }
+        };
         *cache = Some(Cached {
             home,
             fingerprint,
@@ -1109,6 +1140,39 @@ mod tests {
             .await;
         assert!(absent.error.unwrap().contains("登录"));
         assert!(absent.windows.is_empty());
+        task.abort();
+    }
+    #[tokio::test]
+    async fn a_token_alone_is_asked_with_and_a_limit_says_when_to_ask_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            for n in 0.. {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = vec![0; 8192];
+                let count = stream.read(&mut bytes).await.unwrap();
+                let headers = String::from_utf8_lossy(&bytes[..count]);
+                assert!(headers.contains("anthropic-beta: oauth-2025-04-20"));
+                assert!(headers.contains("authorization: Bearer fixture-token\r\n"));
+                let (status, extra, body) = match n {
+                    0 => ("200 OK", "", json!({"five_hour":{"utilization":30.0,"resets_at":null},"seven_day":{"utilization":40.0,"resets_at":null},"seven_day_breakdown":{"rows":[{"key":"fixture","display_name":"Fixture","percent":50.0,"percent_of_limit":20.0}]}}).to_string()),
+                    _ => ("429 Too Many Requests", "Retry-After: 60\r\n", "{}".into()),
+                };
+                stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let service = Service::default();
+        let answer = service.ask(&endpoint, "fixture-token").await.unwrap();
+        assert_eq!(answer.windows.len(), 2);
+        assert!(answer.extra.is_none());
+        assert_eq!(answer.breakdown.len(), 1);
+        let asked = super::super::model::now();
+        let limited = service.ask(&endpoint, "fixture-token").await.unwrap_err();
+        assert!(limited.error.message.contains("受限"));
+        assert!(limited.retry_at.unwrap() >= asked + 50_000);
+        // Neither is kept: that is for whoever asked.
+        assert!(service.cache.lock().await.is_none());
         task.abort();
     }
     #[tokio::test]

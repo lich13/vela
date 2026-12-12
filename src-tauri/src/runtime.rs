@@ -268,7 +268,7 @@ impl Runtime {
         self.agy.observe_home(&self.home(gateway::ClientId::Agy)?);
         self.grok.observe_home(&self.home(gateway::ClientId::Grok)?);
         self.dsh.observe_home(&self.home(gateway::ClientId::Dsh)?);
-        self.report_services();
+        self.report_services()?;
         // Told, round after round of the polling below, that someone is
         // watching: whatever rests for want of a watcher goes on.
         let watched = Arc::new(tokio::sync::Notify::new());
@@ -617,7 +617,7 @@ impl Runtime {
 
     /// Passes on what the journal, the provider tests and the usage store
     /// announce, and starts the scheduled provider tests.
-    fn report_services(self: &Arc<Self>) {
+    fn report_services(self: &Arc<Self>) -> Result<()> {
         use tokio::sync::broadcast::error::RecvError;
         let mut journal = self.diagnostics.subscribe();
         let sink = self.sink.clone();
@@ -637,7 +637,7 @@ impl Runtime {
                 sink.emit(Event::ProviderTests);
             }
         });
-        self.provider_tests.run_scheduler();
+        self.provider_tests.run_scheduler()?;
         let mut usage = self.usage.subscribe();
         let sink = self.sink.clone();
         tokio::spawn(async move {
@@ -659,6 +659,7 @@ impl Runtime {
                 }
             }
         });
+        Ok(())
     }
 
     /// Keeps prices current and, when the user asked for it, reads the
@@ -806,8 +807,8 @@ impl Runtime {
         });
     }
 
-    fn gateways(&self) -> [gateway::Gateway; 5] {
-        [
+    fn gateways(&self) -> Vec<gateway::Gateway> {
+        vec![
             self.gateway.clone(),
             self.claude.clone(),
             self.agy.clone(),

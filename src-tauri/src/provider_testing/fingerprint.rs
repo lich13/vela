@@ -125,7 +125,7 @@ impl Service {
             if let Some(expected_rev) = context.detection_revision.as_deref() {
                 let queued = self
                     .gateway(context.target.client_id)
-                    .test_candidates()
+                    .and_then(|gateway| gateway.test_candidates())
                     .is_ok_and(|items| {
                         items
                             .iter()
@@ -148,9 +148,9 @@ impl Service {
                     return Err(failure("检测条件已变化，已停止自动检测"));
                 }
             }
-            self.gateway(context.target.client_id)
+            self.gateway(context.target.client_id)?
                 .verify_test_version(&context.target.provider_id, &context.target.version)?;
-            self.gateway(context.target.client_id)
+            self.gateway(context.target.client_id)?
                 .test_endpoint(&context.target.provider_id, Some(&context.target.base_url))?;
             self.progress_checked(id, |job, output| {
                 output.group_errors.remove(&index);
@@ -324,7 +324,7 @@ impl Service {
         }
         let result = self
             .gateway(job.client_id)
-            .dequeue_degraded(&job.provider_id, &job.provider_version);
+            .and_then(|gateway| gateway.dequeue_degraded(&job.provider_id, &job.provider_version));
         let mut next = data.saved.clone();
         if let Some(mark) = next
             .degraded
