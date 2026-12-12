@@ -16,6 +16,19 @@ pub fn anthropic(base: &str) -> bool {
     })
 }
 
+/// Whether a provider of `client` that speaks `protocol` at `base` is Claude
+/// on Vertex AI, whose requests are rewritten for its addresses and
+/// credentials. Only a Messages provider of Claude Code is.
+pub fn anthropic_provider(
+    client: super::ClientId,
+    protocol: super::provider_protocol::Protocol,
+    base: &str,
+) -> bool {
+    client == super::ClientId::Claude
+        && protocol == super::provider_protocol::Protocol::Messages
+        && anthropic(base)
+}
+
 /// Vertex AI writes the snapshot date of a model after an `@`:
 /// `claude-haiku-4-5-20251001` is `claude-haiku-4-5@20251001` there. Newer
 /// models carry no date and keep their name.

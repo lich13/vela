@@ -318,12 +318,9 @@ pub fn route(
         }
     }
     let client = matched.ok_or(RouteError::Unauthorized)?;
-    // Antigravity speaks Gemini's protocol and nothing else; no other client does.
-    let spoken = if client == ClientId::Agy {
-        gemini
-    } else {
-        standard
-    };
+    // A client is spoken to at the paths of the protocols its providers may
+    // speak: Antigravity at Gemini's alone, the others at the rest.
+    let spoken = (client.speaks_gemini() && gemini) || (client.speaks_standard() && standard);
     if !spoken {
         return Err(RouteError::NotFound);
     }

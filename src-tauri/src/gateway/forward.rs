@@ -863,8 +863,7 @@ async fn upstream_request(
         Ok(uri) => uri,
         Err(_) => return Err(Unbuilt::Skip),
     };
-    let vertex = route.client_id == super::ClientId::Claude
-        && super::vertex::anthropic(&route.provider.base_url);
+    let vertex = route.vertex();
     let upstream_model = route
         .dsh_models
         .as_ref()
@@ -1070,7 +1069,7 @@ async fn plan(
         Ok(replay::RequestHints::default())
     };
     // A Gemini request says in its address what the others say in the body.
-    let gemini = gateway.client_id() == super::ClientId::Agy;
+    let gemini = super::gemini::request(gateway.client_id(), parts.uri.path());
     let stream_hint = websocket
         || (gemini && super::gemini::streams(parts.uri.path()))
         || hints.as_ref().is_ok_and(|h| h.stream)

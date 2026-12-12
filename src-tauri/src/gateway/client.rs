@@ -81,6 +81,23 @@ impl ClientId {
         self.default_protocol() == protocol
             || (self == Self::Grok && protocol != super::provider_protocol::Protocol::GeminiNative)
     }
+    /// Whether the client's providers may speak Gemini's protocol, so that
+    /// the client is spoken to at Gemini's paths.
+    pub fn speaks_gemini(self) -> bool {
+        self.accepts_protocol(super::provider_protocol::Protocol::GeminiNative)
+    }
+    /// Whether the client's providers may speak a protocol besides Gemini's,
+    /// so that the client is spoken to under `/v1`.
+    pub fn speaks_standard(self) -> bool {
+        use super::provider_protocol::Protocol;
+        [
+            Protocol::Responses,
+            Protocol::ChatCompletions,
+            Protocol::Messages,
+        ]
+        .into_iter()
+        .any(|protocol| self.accepts_protocol(protocol))
+    }
 }
 
 pub fn loopback_address(base: &str) -> bool {

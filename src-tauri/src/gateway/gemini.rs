@@ -42,6 +42,11 @@ pub fn accepts(pathname: &str) -> bool {
             .strip_prefix("/models/")
             .is_some_and(valid_model)
 }
+/// Whether a request of `client` at `pathname` is in Gemini's protocol: one at
+/// Gemini's paths, of a client whose providers may speak it.
+pub fn request(client: super::ClientId, pathname: &str) -> bool {
+    client.speaks_gemini() && accepts(pathname)
+}
 /// The model list itself, which the gateway answers for its client.
 pub fn listing(pathname: &str) -> bool {
     path(pathname) == "/models"

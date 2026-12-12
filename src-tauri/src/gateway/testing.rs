@@ -119,7 +119,7 @@ impl Target {
         let incoming = path
             .parse()
             .map_err(|_| AppError::new(code::PROVIDER, "测试接口无效"))?;
-        let uri = if self.client_id == ClientId::Agy {
+        let uri = if self.gemini() {
             super::gemini::target(&self.base_url, &incoming)
         } else {
             forward::target(&self.base_url, &incoming)
@@ -127,9 +127,14 @@ impl Target {
         .map_err(|_| AppError::new(code::PROVIDER, "测试接口地址无效"))?;
         Ok(self.connection.query_uri(uri)?.to_string())
     }
+    /// Whether the provider speaks Gemini's protocol, whose model is part of
+    /// the address.
+    pub fn gemini(&self) -> bool {
+        self.connection.protocol == provider_protocol::Protocol::GeminiNative
+    }
     /// Claude on Vertex AI, which has an address for each model and method.
     pub fn vertex(&self) -> Option<&str> {
-        (self.client_id == ClientId::Claude && super::vertex::anthropic(&self.base_url))
+        super::vertex::anthropic_provider(self.client_id, self.connection.protocol, &self.base_url)
             .then_some(self.base_url.as_str())
     }
     /// Where `payload` is posted. On Vertex AI the model and the method are
@@ -347,9 +352,11 @@ impl Gateway {
             headers
         };
         connection.authenticate(&mut headers, &provider.token)?;
-        if self.client_id() == ClientId::Claude
-            && super::vertex::anthropic(&provider.base_url)
-            && super::vertex::headers(&mut headers, &provider.token).is_none()
+        if super::vertex::anthropic_provider(
+            self.client_id(),
+            connection.protocol,
+            &provider.base_url,
+        ) && super::vertex::headers(&mut headers, &provider.token).is_none()
         {
             return Err(AppError::new(code::PROVIDER, "Token 格式无效"));
         }

@@ -588,8 +588,24 @@ struct Route {
     model_circuits: model_health::Models,
 }
 impl Route {
+    /// The protocol this provider speaks: its own where the client keeps one
+    /// for each provider, the client's otherwise.
+    fn protocol(&self) -> provider_protocol::Protocol {
+        self.grok
+            .as_ref()
+            .map_or_else(|| self.client_id.default_protocol(), |c| c.protocol)
+    }
+    /// Whether this provider speaks Gemini's protocol, whose requests say in
+    /// their address what the others say in the body.
+    fn gemini(&self) -> bool {
+        self.protocol() == provider_protocol::Protocol::GeminiNative
+    }
+    /// Whether this provider is Claude on Vertex AI.
+    fn vertex(&self) -> bool {
+        vertex::anthropic_provider(self.client_id, self.protocol(), &self.provider.base_url)
+    }
     fn accepts_protocol(&self, path: &str) -> bool {
-        if self.client_id == ClientId::Claude && vertex::anthropic(&self.provider.base_url) {
+        if self.vertex() {
             return vertex::accepts(path);
         }
         // A provider of DeepSeek Harness answers the client's web tools too,
@@ -603,7 +619,7 @@ impl Route {
         &self,
         incoming: &hyper::Uri,
     ) -> std::result::Result<hyper::Uri, Box<dyn std::error::Error + Send + Sync>> {
-        let uri = if self.client_id == ClientId::Agy {
+        let uri = if self.gemini() {
             gemini::target(&self.provider.base_url, incoming)?
         } else {
             forward::target(&self.provider.base_url, incoming)?

@@ -136,7 +136,7 @@ impl Service {
         let result = async {
             let client = client()?;
             // Gemini lists models under their own name, a page at a time.
-            let gemini = client_id == ClientId::Agy;
+            let gemini = target.gemini();
             if (gemini && crate::gateway::gemini::vertex(&target.base_url))
                 || target.vertex().is_some()
             {
@@ -352,7 +352,7 @@ impl Service {
         let target = &context.target;
         let model = target.model(&context.request.model);
         // The model is part of a Gemini address.
-        if target.client_id == ClientId::Agy && !crate::gateway::gemini::valid_model(&model) {
+        if target.gemini() && !crate::gateway::gemini::valid_model(&model) {
             return Err(failure("模型 ID 无效"));
         }
         let (path, mut payload) = payload(&context.request, &model, &target.protocol);
