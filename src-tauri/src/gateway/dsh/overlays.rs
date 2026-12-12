@@ -2,6 +2,7 @@
 use super::*;
 
 fn configs(raw: &str, settings: bool) -> Result<(YamlFile, BTreeMap<String, Mapping>)> {
+    let raw = &unfold(raw);
     let file = YamlFile::from_str(raw).map_err(|_| error("DSH 全局覆盖 YAML 无效"))?;
     let doc = yaml(raw)?;
     let mut configs = BTreeMap::new();
@@ -12,11 +13,9 @@ fn configs(raw: &str, settings: bool) -> Result<(YamlFile, BTreeMap<String, Mapp
             .ok_or_else(|| error("DSH settings 必须是映射"))?;
         for id in [PI, DEFAULT] {
             if root.contains_key(id) {
-                configs.insert(
-                    id.into(),
-                    root.get_mapping(id)
-                        .ok_or_else(|| error("DSH settings 覆盖无法静态解析"))?,
-                );
+                root.get_mapping(id)
+                    .ok_or_else(|| error("DSH settings 覆盖无法静态解析"))?;
+                configs.insert(id.into(), mapping(&root, id)?);
             }
         }
     } else {
@@ -33,11 +32,9 @@ fn configs(raw: &str, settings: bool) -> Result<(YamlFile, BTreeMap<String, Mapp
                     return Err(error("DSH home 覆盖禁用了模型插件，请先处理"));
                 }
                 if row.contains_key("config") {
-                    configs.insert(
-                        id.into(),
-                        row.get_mapping("config")
-                            .ok_or_else(|| error("DSH home 配置无法静态解析"))?,
-                    );
+                    row.get_mapping("config")
+                        .ok_or_else(|| error("DSH home 配置无法静态解析"))?;
+                    configs.insert(id.into(), mapping(&row, "config")?);
                 }
             }
         }
