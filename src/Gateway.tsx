@@ -46,6 +46,7 @@ import {
   SquarePen,
   Copy,
   Import,
+  Pi,
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
@@ -442,11 +443,38 @@ function GatewayContent({
       );
     });
   };
+  // A platform's gateway can run for pi's links alone, taking nothing of
+  // its client over; pi has no such run of its own.
+  const piOnlyOffered =
+    clientId !== "pi" &&
+    visibleClients.includes("pi") &&
+    takeover(clientId) &&
+    supports("set_gateway_pi_only");
+  const piRunning = state.listener.runningClients.includes("pi");
+  const togglePiOnly = () =>
+    run(async () => {
+      const enabled = !state.piOnly;
+      const next = await command("set_gateway_pi_only", {
+        clientId,
+        enabled,
+        expectedRevision: state.revision,
+      });
+      setState(next);
+      notify(
+        !enabled
+          ? "已停用，pi 接入保留"
+          : state.running
+            ? `${clientName(clientId)} 配置已还原，网关仅为 pi 运行`
+            : piRunning
+              ? `已仅为 pi 开启，在 pi 的 /model 选择 vela-${clientId} 模型`
+              : "已仅为 pi 开启，pi 网关启用后写入接入节点",
+      );
+    });
   const choose = (p: Provider) =>
     run(async () => {
       await edit({ op: "select", id: p.id });
       notify(
-        state.running
+        state.running || state.piOnly
           ? "已切换供应商，新请求立即生效"
           : clientId === "dsh"
             ? "已选择供应商，可在接入面板启用路由"
@@ -582,7 +610,24 @@ function GatewayContent({
                 ? "处理事务"
                 : "启用"}
           </button>
+          {piOnlyOffered && (
+            <button
+              className="secondary"
+              aria-pressed={!!state.piOnly}
+              disabled={busy}
+              title="只为 pi 的接入运行网关，不改动客户端配置"
+              onClick={togglePiOnly}
+            >
+              <Pi size={15} />
+              仅为 pi 开启
+            </button>
+          )}
         </div>
+        {piOnlyOffered && state.piOnly && !piRunning && (
+          <span className="muted gateway-pi-only-note">
+            pi 网关未启用，接入节点将在其启用后写入
+          </span>
+        )}
         <div className="gateway-provider-actions">
           <button
             className="secondary"
@@ -803,7 +848,13 @@ function GatewayContent({
         >
           <div className="gateway-diagnostics">
             <code>{state.address}</code>
-            <span>{state.running ? "运行中" : "已关闭"}</span>
+            <span>
+              {state.running
+                ? "运行中"
+                : state.piOnly
+                  ? "仅为 pi 运行"
+                  : "已关闭"}
+            </span>
             <span>活动连接 {state.activeConnections}</span>
           </div>
           {(clientId === "codex" || clientId === "grok") && (

@@ -158,7 +158,7 @@ function syncListener(port = gatewayDemo.settings.port, changed = false) {
     ? crypto.randomUUID()
     : gatewayDemo.listener.revision;
   const runningClients = states
-    .filter((state) => state.running)
+    .filter((state) => state.running || state.piOnly)
     .map((state) => state.clientId);
   for (const state of states) {
     state.settings.port = port;
@@ -176,7 +176,7 @@ function syncLinks() {
   for (const link of piGatewayDemo.pi?.links ?? []) {
     const target = gateways.find((gw) => gw.clientId === link.clientId)!;
     const written = link.enabled && piGatewayDemo.running;
-    link.targetRunning = target.running;
+    link.targetRunning = target.running || !!target.piOnly;
     link.node = written ? "managed" : "absent";
     link.models = written
       ? [{ id: `${link.clientId}-example`, protocol: "responses" }]
@@ -572,8 +572,34 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     pi.revision = crypto.randomUUID();
     return structuredClone(pi);
   }
+  if (name === "set_gateway_pi_only") {
+    // The gateway runs for pi's link alone: no client file is written.
+    if (args.expectedRevision !== s.revision)
+      throw new Error("配置已变化，请刷新后重试");
+    s.piOnly = Boolean(args.enabled);
+    s.running = false;
+    s.configProvider = s.selected;
+    const link = piGatewayDemo.pi?.links?.find(
+      (l) => l.clientId === s.clientId,
+    );
+    if (s.piOnly && link && !link.enabled) {
+      link.enabled = true;
+      s.entryKeys = [
+        ...(s.entryKeys ?? []).filter((k) => k.origin !== "pi"),
+        {
+          id: `pi-link-${s.clientId}-${crypto.randomUUID()}`,
+          name: "pi 接入",
+          origin: "pi",
+        },
+      ];
+    }
+    s.revision = crypto.randomUUID();
+    syncListener();
+    syncLinks();
+  }
   if (name === "start_gateway") {
     s.running = true;
+    s.piOnly = false;
     s.configProvider = null;
     // Turning pi's gateway on writes its nodes, and off takes them away.
     if (s.pi) s.pi.node = "managed";
@@ -582,6 +608,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
   }
   if (name === "stop_gateway") {
     s.running = false;
+    s.piOnly = false;
     s.configProvider = s.selected;
     if (s.pi) s.pi.node = "absent";
     syncListener();

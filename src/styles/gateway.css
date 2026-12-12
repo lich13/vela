@@ -71,6 +71,22 @@
   gap: 6px;
 }
 
+/* "仅为 pi 开启" pressed: the same emphasis as a provider's queue toggle. */
+.gateway-route-actions > .secondary[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+
+.gateway-route-actions > .secondary[aria-pressed="true"] svg {
+  color: var(--accent);
+}
+
+/* Sits beside the route actions and leaves the provider actions on the right. */
+.gateway-pi-only-note {
+  margin-right: auto;
+}
+
 .gateway-client-actions {
   max-width: 100%;
   min-width: 0;
