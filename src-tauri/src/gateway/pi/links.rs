@@ -141,6 +141,9 @@ impl Gateway {
         if !next.revoke_linked_keys(ClientId::Pi, keep) {
             return Ok(());
         }
+        if let Some(error) = &s.recovery_error {
+            return Err(error.clone());
+        }
         if s.running {
             takeover::check_pending_store(&self.0.data)?;
         }
