@@ -2195,6 +2195,19 @@
   background: color-mix(in srgb, var(--error) 12%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--error) 28%, var(--line));
 }
+/* Beside the name of a period that was reset ahead of its time. */
+.usage-claude-restarted {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  vertical-align: 1px;
+  color: var(--muted);
+}
 /* Where the seven days' use came from, under what this machine used of them. */
 .usage-claude-shares {
   display: flex;

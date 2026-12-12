@@ -352,7 +352,13 @@ export type ClaudeQuotaWindow = {
   label: string;
   usedPercent: number;
   resetsAt: number | null;
+  /** Where the period was reset ahead of its time, from the reset on. */
   startsAt?: number | null;
+  /**
+   * When the period was seen to have been reset ahead of its time. It still
+   * resets when it was to.
+   */
+  restartedAt?: number | null;
   /** No period of this kind is under way: nothing was used in it yet. */
   idle?: boolean;
   /** What Claude says of the period where that is not "normal". */

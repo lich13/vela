@@ -1138,9 +1138,9 @@ fn a_window_is_told_the_answer_in_the_names_it_reads() {
             "plan": "Max 20x",
             "windows": [
                 {"id": "five_hour", "label": "当前 5h", "usedPercent": 0.0, "resetsAt": null, "startsAt": null,
-                    "idle": true, "severity": null, "lockedReason": null, "usage": null},
+                    "restartedAt": null, "idle": true, "severity": null, "lockedReason": null, "usage": null},
                 {"id": "seven_day", "label": "当前 7d", "usedPercent": 8.9, "resetsAt": week.1, "startsAt": week.0,
-                    "severity": null, "lockedReason": null,
+                    "restartedAt": null, "severity": null, "lockedReason": null,
                     "usage": {"requests": 1, "tokens": 200, "reasoningTokens": 0, "reasoningReported": false, "costUsd": "0", "unpricedRequests": 1}}
             ],
             "error": null,
@@ -1171,7 +1171,7 @@ fn a_window_is_told_the_answer_in_the_names_it_reads() {
             "plan": "Max 20x",
             "windows": [
                 {"id": "seven_day", "label": "当前 7d", "usedPercent": 8.9, "resetsAt": week.1, "startsAt": week.0,
-                    "severity": null, "lockedReason": null,
+                    "restartedAt": null, "severity": null, "lockedReason": null,
                     "usage": {"requests": 1, "tokens": 200, "reasoningTokens": 0, "reasoningReported": false, "costUsd": "0", "unpricedRequests": 1}}
             ],
             "error": expired,
@@ -1195,5 +1195,168 @@ fn a_window_is_told_the_answer_in_the_names_it_reads() {
             "accountKey": null, "accounts": [], "stale": false, "extra": null,
             "breakdown": [], "subscription": null
         })
+    );
+}
+
+#[test]
+fn a_period_reset_ahead_of_its_time_counts_from_the_reset_after_a_restart_as_well() {
+    let (_dir, service) = service();
+    let week = (NOW - 3 * DAY, NOW + 4 * DAY);
+    let fable = (NOW - 2 * DAY, NOW + 5 * DAY);
+    let windows = |used: &str, fable_used: &str| {
+        vec![
+            window("seven_day", used, Some(week.0), Some(week.1)),
+            Window {
+                weekly_model: Some("Fable".into()),
+                ..window(
+                    "weekly_scoped:fable",
+                    fable_used,
+                    Some(fable.0),
+                    Some(fable.1),
+                )
+            },
+        ]
+    };
+    /// When each period is told to have begun and to have been reset, and
+    /// what the sessions used within it.
+    type Told<'a> = (&'a str, Option<i64>, Option<i64>, Option<(u64, u64)>);
+    fn begun(view: &View) -> Vec<Told<'_>> {
+        view.windows
+            .iter()
+            .map(|w| {
+                let usage = w.usage.as_ref().map(|u| (u.requests, u.tokens));
+                (w.id.as_str(), w.starts_at, w.restarted_at, usage)
+            })
+            .collect()
+    }
+    write(
+        &service,
+        &[
+            session("before", NOW - HOUR, "claude-sonnet-4-6"),
+            session("fable", NOW - 2 * HOUR, "claude-fable-5-2"),
+        ],
+    );
+    let first = told(
+        &service,
+        read("a", NOW, windows("80", "30")),
+        None,
+        &[],
+        NOW,
+    );
+    assert_eq!(
+        begun(&first),
+        [
+            ("seven_day", Some(week.0), None, Some((2, 400))),
+            ("weekly_scoped:fable", Some(fable.0), None, Some((1, 200))),
+        ]
+    );
+
+    // The week is given back: its use counts from the read before, and
+    // Fable's week, which was not, goes on as it was.
+    write(
+        &service,
+        &[session("after", NOW + HOUR / 2, "claude-sonnet-4-6")],
+    );
+    let reset = told(
+        &service,
+        read("a", NOW + HOUR, windows("0", "30")),
+        None,
+        &[],
+        NOW + HOUR,
+    );
+    assert_eq!(
+        begun(&reset),
+        [
+            ("seven_day", Some(NOW), Some(NOW), Some((1, 200))),
+            ("weekly_scoped:fable", Some(fable.0), None, Some((1, 200))),
+        ]
+    );
+    // The tray tells the week from then as well.
+    let tray = crate::tray_quota_rpc::claude_periods(&for_tray(reset.clone()).windows);
+    assert_eq!(
+        tray[0].bounds,
+        Some(crate::tray_quota_rpc::TrayQuotaBounds::Range {
+            start: NOW,
+            end: week.1
+        })
+    );
+    // Kept with the read, beside when that was.
+    let body: serde_json::Value =
+        serde_json::from_str(&metadata(&service, "claude_quota:a").unwrap()).unwrap();
+    assert_eq!(
+        body["windows"],
+        json!([
+            {"id": "seven_day", "label": "周期 seven_day", "used": "0", "resetsAt": week.1, "startsAt": NOW, "restartedAt": NOW},
+            {"id": "weekly_scoped:fable", "label": "周期 weekly_scoped:fable", "used": "30", "resetsAt": fable.1, "startsAt": fable.0, "weeklyModel": "Fable"}
+        ])
+    );
+    assert_eq!(
+        metadata(&service, "claude_quota_refreshed:a").as_deref(),
+        Some((NOW + HOUR).to_string().as_str())
+    );
+
+    // Nothing in memory, as after a restart: what was kept is told.
+    let back = told(
+        &service,
+        failed(Some("a"), UNAVAILABLE),
+        None,
+        &[],
+        NOW + 2 * HOUR,
+    );
+    assert!(back.stale);
+    assert_eq!(begun(&back), begun(&reset));
+    // A read since, of more use, is still of the week reset then.
+    write(
+        &service,
+        &[session("later", NOW + 5 * HOUR / 2, "claude-sonnet-4-6")],
+    );
+    let grown = told(
+        &service,
+        read("a", NOW + 3 * HOUR, windows("5", "30")),
+        None,
+        &[],
+        NOW + 3 * HOUR,
+    );
+    assert_eq!(
+        begun(&grown)[0],
+        ("seven_day", Some(NOW), Some(NOW), Some((2, 400)))
+    );
+    // Reset once more within the week: from the later reset on.
+    let again = told(
+        &service,
+        read("a", NOW + 4 * HOUR, windows("1", "30")),
+        None,
+        &[],
+        NOW + 4 * HOUR,
+    );
+    assert_eq!(
+        begun(&again)[0],
+        (
+            "seven_day",
+            Some(NOW + 3 * HOUR),
+            Some(NOW + 3 * HOUR),
+            Some((0, 0))
+        )
+    );
+    // The week that follows is another: none of it was reset.
+    let next = told(
+        &service,
+        read(
+            "a",
+            week.1 + HOUR,
+            vec![window(
+                "seven_day",
+                "1",
+                Some(week.1),
+                Some(week.1 + 7 * DAY),
+            )],
+        ),
+        None,
+        &[],
+        week.1 + HOUR,
+    );
+    assert_eq!(
+        (next.windows[0].starts_at, next.windows[0].restarted_at),
+        (Some(week.1), None)
     );
 }

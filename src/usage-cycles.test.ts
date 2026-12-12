@@ -112,6 +112,51 @@ describe("claudeCycles", () => {
     expect(cycleBrief(cycles.current!)).toBe("当前订阅周期");
   });
 
+  it("names the seven days reset ahead of their time, which begin at the reset", () => {
+    const reset = at(2026, 11, 9, 8, 30);
+    const cycles = claudeCycles(
+      quota({
+        windows: [
+          {
+            id: "seven_day",
+            label: "当前 7d",
+            usedPercent: 3,
+            startsAt: reset,
+            restartedAt: reset,
+            resetsAt: weekEnd,
+          },
+        ],
+      }),
+    );
+    expect(cycles.week).toEqual({
+      id: "claude:7d",
+      label: "当前 7d 周期（重置后）",
+      start: reset,
+      until: weekEnd,
+      live: true,
+    });
+    expect(cycleBrief(cycles.week!)).toBe("当前 7d 周期（重置后）");
+    expect(cycleSpan(cycles.week!)).toBe("12/09 08:30 — 12/12 13:59");
+    // Another period's reset is not the seven days'.
+    const fable = claudeCycles(
+      quota({
+        windows: [
+          ...quota().windows,
+          {
+            id: "weekly_scoped:fable",
+            label: "Fable · 当前 7d",
+            usedPercent: 1,
+            startsAt: reset,
+            restartedAt: reset,
+            resetsAt: weekEnd,
+          },
+        ],
+      }),
+    );
+    expect(fable.week?.label).toBe("当前 7d 周期");
+    expect(fable.week?.start).toBe(weekStart);
+  });
+
   it("orders the months before this one itself and drops what has no length", () => {
     const cycles = claudeCycles(
       quota({

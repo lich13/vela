@@ -976,11 +976,14 @@ export function usagePreview(
           resetsAt: null,
           idle: true,
         },
+        // Reset two days ago: it still ends when it was to, and its use
+        // counts from the reset.
         {
           id: "seven_day",
           label: "当前 7d",
           usedPercent: 61.7,
-          startsAt: now - 5 * day,
+          startsAt: now - 2 * day,
+          restartedAt: now - 2 * day,
           resetsAt: now + 2 * day,
           severity: "warning",
           usage: {

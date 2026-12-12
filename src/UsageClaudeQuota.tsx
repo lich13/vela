@@ -47,7 +47,17 @@ function QuotaWindow({
       data-tone={tone}
     >
       <div className="usage-ag-window-head">
-        <span>{window.label}</span>
+        <span>
+          {window.label}
+          {window.restartedAt != null && (
+            <small
+              className="usage-claude-restarted"
+              title={`本周期曾提前重置，用量自 ${date(window.startsAt ?? window.restartedAt)} 起计`}
+            >
+              已重置
+            </small>
+          )}
+        </span>
         <div className="usage-ag-window-badges">
           {window.lockedReason && (
             <span className="usage-claude-locked" title={window.lockedReason}>

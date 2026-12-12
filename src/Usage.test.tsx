@@ -2095,6 +2095,32 @@ describe("Claude cycles as time ranges", () => {
     await waitFor(() => expect(statsFilter().start).toBe(week.start));
   });
 
+  it("names the seven days reset ahead of their time and reads their statistics from the reset", async () => {
+    const reset = week.start + 2 * day;
+    (claudeQuota as ClaudeUsageQuota).windows[1] = {
+      id: "seven_day",
+      label: "当前 7d",
+      usedPercent: 3,
+      startsAt: reset,
+      restartedAt: reset,
+      resetsAt: week.until,
+    };
+    await openClaude();
+    await screen.findByText("最低剩余 97.0% · 当前 7d");
+    const dialog = await openMenu();
+    const sevenDays = within(dialog).getByRole("button", {
+      name: "当前 7d 周期（重置后）",
+    });
+    expect(sevenDays).toHaveTextContent(
+      `当前 7d 周期（重置后）${cycleSpan(cycle("claude:7d", reset, week.until))}`,
+    );
+    await userEvent.click(sevenDays);
+    await waitFor(() => expect(statsFilter().start).toBe(reset));
+    expect(
+      screen.getByRole("button", { name: "用量时间范围" }),
+    ).toHaveTextContent("当前 7d 周期（重置后）");
+  });
+
   it("reads the month under way from its start, and a month before it to the moment short of the next", async () => {
     await openClaude();
     await screen.findByText("最低剩余 51.8% · 当前 7d");
