@@ -26,10 +26,12 @@ pub struct Observation {
     pub retry_after: Option<std::time::Duration>,
     pub capacity_error: bool,
     pub search_content: bool,
-    /// Whether a response read whole holds what a web tool is asked for: the
-    /// results of a search, the text of a page. `None` where it has the
-    /// shape of neither.
-    pub tool_result: Option<bool>,
+    /// Whether a response read whole holds what a web search is asked for:
+    /// its `results` are not empty. `None` where it has none.
+    pub search_results: Option<bool>,
+    /// Whether a response read whole holds what a fetched page is asked for:
+    /// its `content` is not empty. `None` where it has none.
+    pub page_content: Option<bool>,
     pub opaque_output: bool,
     pub compaction_fingerprint: Option<String>,
     pub compaction_incompatible: bool,
@@ -133,9 +135,10 @@ impl Observation {
             );
         if projected {
             if let Some(results) = outer.get("results").and_then(Value::as_array) {
-                self.tool_result = Some(!results.is_empty());
-            } else if let Some(content) = outer.get("content").and_then(Value::as_str) {
-                self.tool_result = Some(!content.is_empty());
+                self.search_results = Some(!results.is_empty());
+            }
+            if let Some(content) = outer.get("content").and_then(Value::as_str) {
+                self.page_content = Some(!content.is_empty());
             }
         }
         let event = outer.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1036,6 +1039,9 @@ pub struct Protocol {
     /// The request is a call of a client's web tool, which its provider
     /// charges for by what the response holds.
     tool: bool,
+    /// The request is one for a page, not a search: its operation is
+    /// `WebFetch`.
+    page_operation: bool,
     /// The compaction leaves a window its response does not name.
     unnamed_window: bool,
     buffering: bool,
@@ -1085,6 +1091,7 @@ impl Protocol {
             took_over: false,
             compaction_operation: false,
             tool: false,
+            page_operation: false,
             unnamed_window: false,
             buffering: false,
             routing_log: None,
@@ -1420,6 +1427,7 @@ impl Protocol {
     }
     pub fn set_operation(&mut self, operation: crate::usage::model::Operation) {
         self.compaction_operation = operation == crate::usage::model::Operation::Compaction;
+        self.page_operation = operation == crate::usage::model::Operation::WebFetch;
     }
     /// The request is a call of a client's web tool: its response is looked
     /// into for what the provider charges a call for.
@@ -1592,14 +1600,20 @@ impl Protocol {
         meter.first_token_ms = self.first_usage_ms;
         if self.tool && self.finished && self.succeeded() {
             // A tool is charged only for a response that holds what was asked
-            // for: one with nothing in it, or with no body at all, is not.
-            // Of one that could not be read through nothing is known.
+            // for: a search its results, a page its text. One with nothing in
+            // it, or with no body at all, is not. Of one that could not be
+            // read through nothing is known.
+            let held = if self.page_operation {
+                self.observation.page_content
+            } else {
+                self.observation.search_results
+            };
             meter.billable = if self.transfer.upstream_bytes == 0 {
                 Some(false)
             } else if self.observation.incomplete {
                 None
             } else {
-                Some(self.observation.tool_result.unwrap_or(false))
+                Some(held.unwrap_or(false))
             };
         }
         let outcome = self.terminal().map(|t| match t {

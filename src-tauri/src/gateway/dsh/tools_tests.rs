@@ -546,19 +546,36 @@ async fn a_tool_is_charged_for_what_its_response_holds() {
     .to_string();
     // What came back, and how many times it is charged: `None` leaves the
     // request without a price.
-    let cases: [(&str, u16, &[u8], Option<u64>); 13] = [
+    let cases: [(&str, u16, &[u8], Option<u64>); 18] = [
         (SEARCH, 200, FOUND, Some(1)),
         (SEARCH, 200, filled.as_bytes(), Some(1)),
         (SEARCH, 200, br#"{"results":[]}"#, Some(0)),
         (SEARCH, 200, br#"{"results":null}"#, Some(0)),
         (SEARCH, 200, br#"{"code":0}"#, Some(0)),
         (SEARCH, 204, b"", Some(0)),
+        // A search is charged for its results, whatever else it says.
+        (SEARCH, 200, br#"{"results":[],"content":"fixture"}"#, Some(0)),
+        (SEARCH, 200, br#"{"content":"fixture"}"#, Some(0)),
+        (
+            SEARCH,
+            200,
+            br#"{"results":[{"url":"https://example.invalid/"}],"content":""}"#,
+            Some(1),
+        ),
         (SEARCH, 400, br#"{"error":{"message":"fixture"}}"#, None),
         (FETCH, 200, PAGE, Some(1)),
         (FETCH, 200, long.as_bytes(), Some(1)),
         (FETCH, 200, br#"{"content":""}"#, Some(0)),
         (FETCH, 200, br#"{"title":"fixture"}"#, Some(0)),
         (FETCH, 204, b"", Some(0)),
+        // A page is charged for its text, whatever else it says.
+        (FETCH, 200, br#"{"results":[],"content":"fixture"}"#, Some(1)),
+        (
+            FETCH,
+            200,
+            br#"{"results":[{"url":"https://example.invalid/"}]}"#,
+            Some(0),
+        ),
         (FETCH, 404, br#"{"error":{"message":"fixture"}}"#, None),
     ];
     let mut charged = 0;
@@ -604,7 +621,7 @@ async fn a_tool_is_charged_for_what_its_response_holds() {
         );
         assert_eq!(attempt.billable, Some(quantity == 1), "{case}");
     }
-    assert_eq!(charged, 4);
+    assert_eq!(charged, 6);
     // A page that is not there is the request's own failure: the provider is
     // asked for the next one all the same.
     assert_eq!(upstreams.seen.lock().len(), cases.len());
