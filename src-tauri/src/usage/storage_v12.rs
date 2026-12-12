@@ -1013,8 +1013,10 @@ pub(super) fn upgrade_v16(c: &Connection) -> Result<()> {
     )))
 }
 /// How Claude Code session files are read: version 1 times a message from
-/// its request to the last block of it and estimates its first token.
-const CLAUDE_TIMING: &str = "1";
+/// its request to the last block of it and estimates its first token;
+/// version 2 gives an API error the model of the answer before it, and a
+/// rejection that consumed nothing its usage of zeros and so a price.
+const CLAUDE_TIMING: &str = "2";
 /// Whether the Claude Code sessions were read as this version reads them.
 pub(super) fn claude_timing_current(c: &Connection) -> Result<bool> {
     db(c.query_row(
@@ -1024,10 +1026,13 @@ pub(super) fn claude_timing_current(c: &Connection) -> Result<bool> {
     ))
 }
 /// Earlier versions timed a Claude message by the first line of it and
-/// estimated no first token. The files that are left are read again, once:
+/// estimated no first token, and gave an API error neither a model nor a
+/// price. The files that are left are read again, once:
 /// the next generation invalidates their cursors, as a rebuild does, and the
 /// schema's number stays, so an earlier version still opens the database. A
 /// record read again keeps the price it had where its usage is the same.
+/// The API errors of files that are gone are mended once the files that
+/// are left have been read (`Store::repair_claude_errors`).
 pub(super) fn reread_claude_timing(c: &Connection) -> Result<()> {
     db(c.execute(
         "INSERT INTO metadata VALUES('source_generation_claude','1') ON CONFLICT(key) DO UPDATE SET value=cast(value AS INTEGER)+1",
@@ -1036,6 +1041,10 @@ pub(super) fn reread_claude_timing(c: &Connection) -> Result<()> {
     db(c.execute(
         "INSERT OR REPLACE INTO metadata VALUES('claude_timing_backfill_version',?1)",
         [CLAUDE_TIMING],
+    ))?;
+    db(c.execute(
+        "INSERT OR REPLACE INTO metadata VALUES('claude_error_repair','1')",
+        [],
     ))?;
     Ok(())
 }

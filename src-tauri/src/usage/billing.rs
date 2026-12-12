@@ -695,10 +695,11 @@ mod tests {
         let headers = fields(lines.next().unwrap());
         let bill: Vec<_> = lines.map(fields).collect();
         let column = |name: &str| headers.iter().position(|header| header == name).unwrap();
-        for (line, status, code) in [
-            ("fixture-error-limited", "429", "rate_limit"),
-            // It came back with no status.
-            ("fixture-error-dropped", "", "server_error"),
+        for (line, status, code, consumed) in [
+            // Turned away, it consumed nothing: the line's usage is zeros.
+            ("fixture-error-limited", "429", "rate_limit", "0"),
+            // It came back with no status, so nothing is known of its usage.
+            ("fixture-error-dropped", "", "server_error", ""),
         ] {
             let id = safe_id(&format!("claude:error:fixture-claude-session:{line}"));
             let row = bill
@@ -711,10 +712,10 @@ mod tests {
                 ["failed", status, code, "false"],
                 "{line}"
             );
-            // Nothing was consumed that the line tells of, and nothing priced.
+            // The model of the answer before it has no price here.
             assert_eq!(
                 ["input_tokens", "output_tokens", "cost"].map(|name| row[column(name)].as_str()),
-                ["", "", ""],
+                [consumed, consumed, ""],
                 "{line}"
             );
         }
