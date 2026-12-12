@@ -372,10 +372,11 @@ impl Entry<'_> {
             response.unwrap_or_default()
         ));
         let (provider, model) = lane.unzip();
-        let duration = (start..=start.saturating_add(LONGEST_MS))
-            .contains(&self.at)
-            .then(|| (self.at - start) as u64)
-            .unwrap_or(0);
+        let duration = if (start..=start.saturating_add(LONGEST_MS)).contains(&self.at) {
+            (self.at - start) as u64
+        } else {
+            0
+        };
         Record {
             id: id.clone(),
             client: "pi".into(),

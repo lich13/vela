@@ -364,9 +364,11 @@ pub fn sync(
         }
     }
     let mut prefixes = BTreeMap::new();
-    let routes = (client == "pi")
-        .then(|| super::pi_sessions::Routes::load(home, store.data_dir()))
-        .unwrap_or_default();
+    let routes = if client == "pi" {
+        super::pi_sessions::Routes::load(home, store.data_dir())
+    } else {
+        Default::default()
+    };
     if rebuild {
         store.begin_rebuild(client)?;
     }
