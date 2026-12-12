@@ -259,3 +259,22 @@ it("keeps the name on a conflict and retries against the latest revision", async
   });
   expect(block.getByRole("button", { name: "复制 CI" })).toBeInTheDocument();
 });
+
+it("marks the key of pi's link and leaves it to the link alone", async () => {
+  state.entryKeys = [
+    ...state.entryKeys!,
+    { id: "pi-link-codex-fixture", name: "pi 接入", origin: "pi" },
+  ];
+  const block = await open(userEvent.setup());
+  const row = block
+    .getByText("pi 接入", { selector: ".gateway-key-name" })
+    .closest(".policy-parameter") as HTMLElement;
+  expect(row.textContent).toBe("pi 接入pi 接入");
+  expect(within(row).getByText("pi 接入", { selector: ".policy-unit" })).toHaveAttribute(
+    "title",
+    "由 pi 接入管理，请在 pi 网关页断开",
+  );
+  expect(within(row).queryByRole("button")).not.toBeInTheDocument();
+  // The others keep their actions.
+  expect(block.getByRole("button", { name: "删除 团队" })).toBeEnabled();
+});

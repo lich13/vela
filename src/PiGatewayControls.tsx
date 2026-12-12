@@ -1,12 +1,19 @@
 import { useState } from "react";
 import type { GatewayEdit } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
-import { piDefaultNotice, piNodeNotes } from "./pi-gateway";
+import { piDefaultNotice, piModifiedNodes, piNodeNotes } from "./pi-gateway";
 import type { PiGatewayInfo } from "./types";
+
+/** A model of one of the gateway's nodes, as the default list offers it. */
+type Choice = { provider: string; model: string };
+/** pi's own models by their ids, a link's as pi names them: `vela-codex/<id>`. */
+const label = ({ provider, model }: Choice) =>
+  provider === "vela" ? model : `${provider}/${model}`;
 
 /**
  * pi's part of the gateway page's first row: what stands of its own files,
- * writing the node again once it was changed outside, and the default model.
+ * writing the nodes again once they were changed outside, and the default
+ * model, of pi's own node or a link's.
  */
 export default function PiGatewayControls({
   pi,
@@ -28,27 +35,49 @@ export default function PiGatewayControls({
 }) {
   const [choice, setChoice] = useState("");
   if (!pi) return null;
-  const ids = pi.models.map((m) => m.id);
-  // A default no longer in the node stays listed until it is changed.
-  if (pi.defaultModel && !ids.includes(pi.defaultModel))
-    ids.unshift(pi.defaultModel);
-  const model =
-    pi.defaultModel ?? (ids.includes(choice) ? choice : (ids[0] ?? ""));
+  const choices: Choice[] = [
+    ...pi.models.map((m) => ({ provider: "vela", model: m.id })),
+    ...(pi.links ?? []).flatMap((link) =>
+      link.models.map((m) => ({ provider: link.nodeName, model: m.id })),
+    ),
+  ];
+  const current: Choice | null = pi.defaultModel
+    ? { provider: pi.defaultProvider ?? "vela", model: pi.defaultModel }
+    : null;
+  // A default no longer in its node stays listed until it is changed.
+  if (current && !choices.some((c) => label(c) === label(current)))
+    choices.unshift(current);
+  const values = choices.map(label);
+  const value = current
+    ? label(current)
+    : values.includes(choice)
+      ? choice
+      : (values[0] ?? "");
   const setDefault = (next: string | null) =>
     run(async () => {
-      await edit({ op: "setPiDefault", model: next });
-      notify(piDefaultNotice(next));
+      const picked = choices.find((c) => label(c) === next) ?? null;
+      await edit({
+        op: "setPiDefault",
+        model: picked?.model ?? null,
+        // Left out for pi's own node, as an instance from before links takes it.
+        ...(picked && picked.provider !== "vela"
+          ? { provider: picked.provider }
+          : {}),
+      });
+      notify(piDefaultNotice(picked && next));
     });
+  const modified = piModifiedNodes(pi);
   const rewrite = async () => {
+    const names = modified.join("、");
     if (
       await confirmAction(
-        "用网关当前的模型覆盖 models.json 中被修改的 vela 节点？",
+        `用网关当前的模型覆盖 models.json 中被修改的 ${names} 节点？`,
         "重新写入",
       )
     )
       run(async () => {
         await edit({ op: "rewritePiNode" });
-        notify("已重新写入 vela 节点");
+        notify(`已重新写入 ${names} 节点`);
       });
   };
   return (
@@ -58,32 +87,32 @@ export default function PiGatewayControls({
           {note}
         </span>
       ))}
-      {running && pi.node === "modified" && (
+      {running && modified.length > 0 && (
         <button className="secondary" disabled={busy} onClick={rewrite}>
           重新写入
         </button>
       )}
-      {running && ids.length > 0 && (
+      {running && values.length > 0 && (
         <span className="pi-default">
           <label>
             <input
               type="checkbox"
-              checked={pi.defaultModel != null}
+              checked={current != null}
               disabled={busy}
-              onChange={(e) => setDefault(e.target.checked ? model : null)}
+              onChange={(e) => setDefault(e.target.checked ? value : null)}
             />
             设为 pi 默认模型
           </label>
           <select
             aria-label="pi 默认模型"
-            value={model}
+            value={value}
             disabled={busy}
             onChange={(e) => {
               setChoice(e.target.value);
-              if (pi.defaultModel != null) setDefault(e.target.value);
+              if (current != null) setDefault(e.target.value);
             }}
           >
-            {ids.map((id) => (
+            {values.map((id) => (
               <option key={id} value={id}>
                 {id}
               </option>

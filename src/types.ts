@@ -272,13 +272,33 @@ export type DshWebTools = {
   }[];
 };
 export type PiNodeState = "absent" | "managed" | "modified" | "foreign";
+/** A model of one of the gateway's nodes in pi's models.json. */
+export type PiNodeModel = { id: string; protocol: GrokProtocol };
+/** One other platform's gateway pi may be linked to, with its node. */
+export type PiLinkInfo = {
+  clientId: Exclude<ClientId, "pi">;
+  /** The node's name in models.json, pi's provider: `vela-codex` and the like. */
+  nodeName: string;
+  enabled: boolean;
+  node: PiNodeState;
+  /** auth.json holds a login of the node's name, which pi would use in place of the node's key. */
+  authConflict: boolean;
+  /** The models last written into the node, in order. */
+  models: PiNodeModel[];
+  /** The gateway linked to runs: while it does not, pi's requests are refused and pi does not ask again. */
+  targetRunning: boolean;
+  /** Linked, but the gateway no longer has the link's key; a new one is handed out as pi's gateway next starts or stops. */
+  keyMissing: boolean;
+};
 export type PiGatewayInfo = {
   /** `providers.vela` in models.json: not there, ours, ours but changed outside, or someone else's. */
   node: PiNodeState;
   /** auth.json holds a login named `vela`, which pi would use in place of the node's key. */
   authConflict: boolean;
   /** The models last written into the node, in order. */
-  models: { id: string; protocol: GrokProtocol }[];
+  models: PiNodeModel[];
+  /** The node of the default model, pi's provider: `vela`, or a link's. Absent from an instance before links. */
+  defaultProvider?: string | null;
   /** The default model Vela wrote into settings.json; null when it wrote none. */
   defaultModel: string | null;
   /** The default Vela wrote has since been changed outside. */
@@ -287,9 +307,15 @@ export type PiGatewayInfo = {
   blockComments: boolean;
   /** The pi found on this machine, or null. */
   version: string | null;
+  /** The other platforms' gateways pi may be linked to. Absent from an instance before links. */
+  links?: PiLinkInfo[];
 };
-/** A gateway key other than the client's own: the key itself is never sent. */
-export type EntryKey = { id: string; name: string };
+/**
+ * A gateway key other than the client's own: the key itself is never sent.
+ * `origin` names the client whose requests it carries where that is another's:
+ * `pi` for the key of a link of pi's, which changes with the link alone.
+ */
+export type EntryKey = { id: string; name: string; origin?: ClientId };
 export type GatewayState = {
   listener: GatewayListener;
   /** Antigravity, while its gateway runs: where the `agy` function was written. */

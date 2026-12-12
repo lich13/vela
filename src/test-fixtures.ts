@@ -460,9 +460,22 @@ export const piGatewayDemo: GatewayState = {
       { id: "claude-example", protocol: "messages" },
       { id: "gemini-example", protocol: "gemini_native" },
     ],
+    defaultProvider: "vela",
     defaultModel: "claude-example",
     defaultModified: false,
     blockComments: false,
     version: "1.2.3",
+    links: (["codex", "claude", "agy", "grok", "dsh"] as const).map(
+      (clientId) => ({
+        clientId,
+        nodeName: `vela-${clientId}`,
+        enabled: false,
+        node: "absent" as const,
+        authConflict: false,
+        models: [],
+        targetRunning: clientId === "codex",
+        keyMissing: false,
+      }),
+    ),
   },
 };

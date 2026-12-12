@@ -1,4 +1,18 @@
-import type { PiGatewayInfo } from "./types";
+import { clientName } from "./usage-types";
+import type { PiGatewayInfo, PiLinkInfo } from "./types";
+
+/**
+ * The gateway's nodes in pi's models.json, which only the gateway writes:
+ * pi's own and those of its links to the other platforms.
+ */
+export const piNodes: readonly string[] = [
+  "vela",
+  "vela-codex",
+  "vela-claude",
+  "vela-agy",
+  "vela-grok",
+  "vela-dsh",
+];
 
 /**
  * What the gateway page says of pi: the version installed on the machine
@@ -25,6 +39,38 @@ export function piNodeNotes(pi: PiGatewayInfo | null | undefined): string[] {
     ...(pi.defaultModified ? ["pi 默认模型已被外部修改"] : []),
   ];
 }
+
+/**
+ * What the row of a link says beside its switch: the gateway linked to not
+ * running, its key gone, and what stands of its node, as of pi's own.
+ */
+export function piLinkNotes(link: PiLinkInfo): string[] {
+  const name = link.nodeName;
+  const node =
+    link.node === "modified"
+      ? `${name} 节点被外部修改`
+      : link.node === "foreign"
+        ? `models.json 已有同名 ${name} 节点`
+        : null;
+  return [
+    ...(link.enabled && !link.targetRunning
+      ? [`${clientName(link.clientId)} 网关未启用，请求会被拒绝，pi 不会重试`]
+      : []),
+    ...(link.enabled && link.keyMissing
+      ? ["接入 Key 已被删除，将在 pi 网关下次启停时重新发放"]
+      : []),
+    ...(node ? [node] : []),
+    ...(link.authConflict ? [`auth.json 有同名 ${name} 登录`] : []),
+  ];
+}
+
+/** The nodes changed outside, which writing again puts back: pi's own first. */
+export const piModifiedNodes = (pi: PiGatewayInfo): string[] => [
+  ...(pi.node === "modified" ? ["vela"] : []),
+  ...(pi.links ?? [])
+    .filter((link) => link.node === "modified")
+    .map((link) => link.nodeName),
+];
 
 /** What setting or clearing pi's default model says. */
 export const piDefaultNotice = (model: string | null) =>

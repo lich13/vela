@@ -1219,3 +1219,20 @@
   justify-content: flex-start;
 }
 }
+
+/* pi's links: the platform over what stands of its node, the switch on the right. */
+.pi-links-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.pi-link-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pi-link-name .muted {
+  font-size: 12px;
+}

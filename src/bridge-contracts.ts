@@ -626,7 +626,7 @@ export type GatewayEdit =
       takeNewThreads?: boolean;
     }
   /** Writes the managed default model into pi's settings.json, or with null removes it. */
-  | { op: "setPiDefault"; model: string | null }
+  | { op: "setPiDefault"; model: string | null; provider?: string | null }
   /** Writes pi's `vela` node again after it was changed outside. */
   | { op: "rewritePiNode" }
   | { op: "import" }
@@ -1035,6 +1035,8 @@ export type SharedCommands = {
       Revision & { edit: GatewayEdit; expectedConfigRevision?: string | null },
     GatewayState
   >;
+  /** Links pi to another platform's gateway, or takes the link back; answers pi's gateway. */
+  set_pi_link: Call<Client & Revision & { enabled: boolean }, GatewayState>;
   start_gateway: Call<
     Client & Revision & { expectedConfigRevision?: string | null },
     GatewayState
@@ -1318,6 +1320,7 @@ export const sharedCommands = names<SharedCommands>()([
   "cancel_pi_import",
   "probe_provider_endpoints",
   "update_gateway",
+  "set_pi_link",
   "start_gateway",
   "stop_gateway",
   "query_provider_quota",

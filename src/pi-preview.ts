@@ -8,6 +8,7 @@ import type {
 import type { PiUsageQuota, PiUsageStats } from "./usage-types";
 import { get } from "./claude-settings";
 import { piSyntax } from "./pi-config";
+import { piNodes } from "./pi-gateway";
 
 // Everything the browser preview answers pi's own commands with. The gateway
 // state and the import, which change it, are in gateway-preview.
@@ -506,12 +507,17 @@ export function piPreview(
   }
   const wrong = piSyntax(text, key);
   if (wrong) throw wrong;
-  const node = (doc: string) =>
-    JSON.stringify(get(doc, ["providers", "vela"], true));
+  // The gateway's nodes, pi's own and its links', each as it stands.
+  const node = (doc: string) => {
+    const nodes = piNodes
+      .map((name) => [name, get(doc, ["providers", name], true)])
+      .filter(([, value]) => value !== undefined);
+    return nodes.length ? JSON.stringify(nodes) : undefined;
+  };
   if (key === "models" && node(text) !== node(file.text))
     throw {
       code: "MANAGED",
-      message: "vela 节点由 Vela 网关管理，请在网关页修改",
+      message: "vela 及 vela-* 接入节点由 Vela 网关管理，请在网关页修改",
     };
   previous.set(key, structuredClone(file));
   files[key] = {

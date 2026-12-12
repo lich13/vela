@@ -66,35 +66,45 @@ export default function GatewayKeys({
               <span className="gateway-key-name" title={key.name}>
                 {key.name}
               </span>
-              <div className="gateway-key-side">
-                <button
-                  type="button"
-                  className="icon-button"
-                  disabled={busy}
-                  aria-label={`复制 ${key.name}`}
-                  onClick={() => copy(key)}
+              {key.origin === "pi" ? (
+                // pi's link holds it: it changes with the link alone.
+                <span
+                  className="policy-unit gateway-key-side"
+                  title="由 pi 接入管理，请在 pi 网关页断开"
                 >
-                  <Copy size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-button"
-                  disabled={busy}
-                  aria-label={`重命名 ${key.name}`}
-                  onClick={() => setEditing(key)}
-                >
-                  <Pencil size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-button"
-                  disabled={busy}
-                  aria-label={`删除 ${key.name}`}
-                  onClick={() => void remove(key)}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
+                  pi 接入
+                </span>
+              ) : (
+                <div className="gateway-key-side">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    disabled={busy}
+                    aria-label={`复制 ${key.name}`}
+                    onClick={() => copy(key)}
+                  >
+                    <Copy size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    disabled={busy}
+                    aria-label={`重命名 ${key.name}`}
+                    onClick={() => setEditing(key)}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    disabled={busy}
+                    aria-label={`删除 ${key.name}`}
+                    onClick={() => void remove(key)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              )}
             </div>
           ))}
         </div>

@@ -10,6 +10,7 @@ import {
   type Editing,
 } from "./ClaudeSettings";
 import { piDocument, piEditing } from "./pi-config";
+import { piNodes } from "./pi-gateway";
 
 const apis: [string, string][] = [
   ["openai-completions", "OpenAI Chat Completions"],
@@ -17,8 +18,6 @@ const apis: [string, string][] = [
   ["anthropic-messages", "Anthropic Messages"],
   ["google-generative-ai", "Google Generative AI"],
 ];
-/** The managed node's name, which only the gateway writes. */
-const managedId = "vela";
 
 /** What each `compat` key changes, from pi 1.9.0's models reference. */
 const compatHints: Record<string, string> = {
@@ -557,11 +556,11 @@ export default function PiModels({
   const providers = object(value.providers);
   const ids = providers ? Object.keys(providers) : [];
   const shown = picked !== null && ids.includes(picked) ? picked : ids[0];
-  const managed = (id: string) => managedNode && id === managedId;
+  const managed = (id: string) => managedNode && piNodes.includes(id);
   const fresh = adding.trim();
   const valid =
     /^[A-Za-z0-9][\w.-]*$/.test(fresh) &&
-    fresh !== managedId &&
+    !piNodes.includes(fresh) &&
     !ids.includes(fresh);
   const provider = shown === undefined ? undefined : object(providers?.[shown]);
   return (

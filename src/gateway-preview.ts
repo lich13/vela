@@ -171,6 +171,19 @@ function syncListener(port = gatewayDemo.settings.port, changed = false) {
   }
 }
 syncListener();
+/** pi's links as the other gateways stand: a node for each while pi runs. */
+function syncLinks() {
+  for (const link of piGatewayDemo.pi?.links ?? []) {
+    const target = gateways.find((gw) => gw.clientId === link.clientId)!;
+    const written = link.enabled && piGatewayDemo.running;
+    link.targetRunning = target.running;
+    link.node = written ? "managed" : "absent";
+    link.models = written
+      ? [{ id: `${link.clientId}-example`, protocol: "responses" }]
+      : [];
+  }
+}
+syncLinks();
 const modelViews = new Map<string, GatewayModels>();
 const dshFiles = new Map<string, DshFileView>();
 const dshPrevious = new Map<string, string>();
@@ -537,18 +550,42 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     p.preferredBaseUrl = p.extraBaseUrls[0] ?? p.baseUrl;
     return structuredClone(s);
   }
+  if (name === "set_pi_link") {
+    // pi's link to another gateway: a key there, and a node while pi runs.
+    const pi = piGatewayDemo;
+    if (args.expectedRevision !== pi.revision)
+      throw new Error("配置已变化，请刷新后重试");
+    const link = pi.pi?.links?.find((l) => l.clientId === args.clientId);
+    if (!link) throw new Error("不能把 pi 接入该平台");
+    const target = gateways.find((gw) => gw.clientId === link.clientId)!;
+    link.enabled = Boolean(args.enabled);
+    target.entryKeys = (target.entryKeys ?? []).filter(
+      (k) => k.origin !== "pi",
+    );
+    if (link.enabled)
+      target.entryKeys.push({
+        id: `pi-link-${link.clientId}-${crypto.randomUUID()}`,
+        name: "pi 接入",
+        origin: "pi",
+      });
+    syncLinks();
+    pi.revision = crypto.randomUUID();
+    return structuredClone(pi);
+  }
   if (name === "start_gateway") {
     s.running = true;
     s.configProvider = null;
-    // Turning pi's gateway on writes its node, and off takes it away.
+    // Turning pi's gateway on writes its nodes, and off takes them away.
     if (s.pi) s.pi.node = "managed";
     syncListener();
+    syncLinks();
   }
   if (name === "stop_gateway") {
     s.running = false;
     s.configProvider = s.selected;
     if (s.pi) s.pi.node = "absent";
     syncListener();
+    syncLinks();
   }
   if (name === "query_provider_quota") {
     const provider = s.providers.find((p) => p.id === args.providerId)!;
@@ -756,6 +793,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
       );
     if (e.op === "setPiDefault" && s.pi) {
       s.pi.defaultModel = (e.model as string | null) ?? null;
+      s.pi.defaultProvider = e.model ? String(e.provider ?? "vela") : null;
       s.pi.defaultModified = false;
     }
     if (e.op === "rewritePiNode" && s.pi) s.pi.node = "managed";

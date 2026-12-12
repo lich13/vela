@@ -3,6 +3,7 @@ import Advanced from "./GatewayAdvanced";
 import { preferredDshProfile } from "./dsh-profile";
 import { piToggleNotice } from "./pi-gateway";
 import PiGatewayControls from "./PiGatewayControls";
+import PiLinks from "./PiLinks";
 import { dshWebNotes } from "./dsh-web-tools";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
@@ -315,6 +316,32 @@ function GatewayContent({
   const run = (fn: () => Promise<void>) => {
     void action(fn).catch(() => {});
   };
+  // pi's link to another platform's gateway, made or taken back.
+  const link = (target: Exclude<ClientId, "pi">, enabled: boolean) =>
+    run(async () => {
+      const current = stateRef.current;
+      if (!current) return;
+      let next: GatewayState;
+      try {
+        next = await command("set_pi_link", {
+          clientId: target,
+          enabled,
+          expectedRevision: current.revision,
+        });
+      } catch (e) {
+        await command("get_gateway", { clientId }).then(setState).catch(() => {});
+        throw e;
+      }
+      setState(next);
+      const name = clientName(target);
+      notify(
+        !enabled
+          ? `已断开 ${name}`
+          : next.running
+            ? `已接入 ${name}，在 pi 的 /model 选择 vela-${target} 模型`
+            : `已接入 ${name}，pi 网关启用后写入节点`,
+      );
+    });
   const providerEdit: ProviderCommit = useCallback(
     (payload, expected) => action(() => edit(payload, expected), false),
     [action, edit],
@@ -746,6 +773,13 @@ function GatewayContent({
             }}
           </SortableProviders>
         </div>
+        {clientId === "pi" && supports("set_pi_link") && state.pi?.links && (
+          <PiLinks
+            links={state.pi.links.filter((l) => takeover(l.clientId))}
+            busy={busy}
+            link={link}
+          />
+        )}
         <GatewayKeys
           clientId={clientId}
           keys={state.entryKeys ?? []}
