@@ -2,6 +2,20 @@
 
 最新版本置顶。每个版本只记录功能变化、修复、兼容性和必要的已知限制；下载文件请以对应 GitHub Release 为准。
 
+## v0.59.0 · 2026-12-12
+
+- 新增第六个客户端 pi（`@earendil-works/pi-coding-agent`，按 1.9.0 实测）。pi 没有“当前 provider”，Vela 与它共存：只管 `models.json` 里的 `vela` 节点、`auth.json` 里各 provider 的登录，以及勾选时 `settings.json` 的默认模型；pi 的其他 provider 和 OAuth 订阅照常直连，Vela 不转发订阅流量。见 [docs/clients.md](docs/clients.md)。
+- pi 网关：启用即在 `models.json` 写入 `vela` 节点，pi 自行重新读取后在 `/model` 选 `vela/<模型>` 即可，不必重启。同一个节点可同时有 Responses、Chat Completions、Messages、Gemini 四种协议的模型，请求按协议只交给相符的供应商；每个模型带上下文、输出上限、推理、图片输入和 models.dev 价格。网关页显示本机 pi 的版本和节点状态（被外部修改、已有别人的 `vela` 节点或 `vela` 登录、含 pi 读不出的区块注释），可“重新写入”节点、设为 pi 默认模型。pi 供应商有“新线程”（按会话与协议记录归属，Gemini 协议除外）、“完整响应后发送”和无尽模式（四种协议都提前开流并每 5 秒保活）；Messages 供应商可选 x-api-key 或 Bearer 认证，也可手填 Claude on Vertex AI 地址；网关自己的错误按 pi 请求的协议成形，并带上 pi 能识别的不可重试与额度耗尽标记。停用或退出时只撤回没有被外部改过的节点和默认模型。见 [docs/gateway.md](docs/gateway.md)。
+- pi 导入：网关页“添加”旁的“导入”从 Codex、Claude Code、Antigravity、Grok Build、DSH 的网关和 pi 自己 `models.json` 的 provider 建立独立副本，带走地址、Key、辅助端点、并发、RPM、队列、完整响应与无尽模式等设置，白名单换成上游实际的模型 ID；需要执行命令或解析变量的 Key 不执行，标“需填写 Key”就地填写。
+- pi 账号：“账号 → pi”按 provider 分组，后台自动收录 pi 里 `/login` 的登录（OAuth 与 API Key），可切换、重命名、删除、拆分误并的账号、导入和导出；切换只替换 `auth.json` 里该 provider 的一项并取 pi 自己的锁，pi 的下一个请求即用新账号。Anthropic 登录向官方账号资料接口查询一次以识别账号（见 [PRIVACY.md](PRIVACY.md)）。Vela 不代为登录，也不为 pi 续期令牌。见 [docs/clients.md](docs/clients.md)。
+- pi 用量与额度：用量页新增“pi”页签，合并网关计量与 pi 的会话文件并去重（经 Vela 的以网关记录为准，直连的按 provider 和账号分组），按 Vela 的价格表计价；“数据来源”可“重建 pi 用量”。账单导出新增 pi，客户端选项为“Claude Code、Antigravity 与 pi”（默认）、“Claude Code 与 Antigravity”、Claude Code、Antigravity、pi。pi 的 Anthropic 与 ChatGPT 订阅登录显示官方额度（同样识别提前重置），也列在托盘右键菜单。见 [docs/usage.md](docs/usage.md)。
+- pi 配置：配置页新增 pi，`settings.json` 与 `models.json` 有可视化表单与 JSON 两种模式（保留 `//` 注释和尾逗号，`vela` 节点只读），`auth.json` 只显示登录摘要；两个可编辑文件各保留一份上一版备份，可“恢复上次配置”。
+- 快捷面板与托盘：快捷面板（含 macOS 原生面板）新增第六个分段 `pi`，可启停、选择供应商、调整队列与“新线程”；冻结页与全局冻结涵盖 pi，设置的“启用平台”多一列。见 [docs/controls.md](docs/controls.md)。
+- DSH 的网络搜索与网页抓取：DSH 供应商新增“接管网络搜索请求”“接管网页抓取请求”（默认关闭）。有承接方时，Vela 在已接入的 profile 里把 `web_search`、`web_fetch` 工具指向本机网关，请求转给承接供应商的 `/tools/search`、`/tools/fetch`；用户自己设过这些项时整组不写，并在网关页提示。两类请求分别按“网络搜索”“网页抓取”按次计费（每千次成功且带回结果的请求 0.75 美元），限流和故障按工具单独冷却，不影响对话；用量的类型筛选新增“抓取”。见 [docs/gateway.md](docs/gateway.md)。
+- 用量 → Claude Code：识别官方额度的提前重置（在 claude.ai 或桌面版用掉一次 limit reset，或官方统一重置）。同一周期的重置时间不变，而起点变晚或已用比例下降至少 1 个百分点时，该周期标“已重置”，周期内用量、右键菜单的时间段和“当前 7d 周期（重置后）”都从重置时刻起算。见 [docs/usage.md](docs/usage.md)。
+- 兼容性：用量数据库保护号升至 v16，首次打开时重建请求表的两个视图以加入“网页抓取”，不改写记录；v0.58.x 及更早版本不能打开升级后的用量库。新增 `~/.vela/pi-accounts.json`（0600，含 pi 登录的完整凭据）和 `~/.vela/pi/`（pi 网关数据，以及 `settings.json`、`models.json` 的上一版备份）；pi 额度的上次读取保存在用量数据库的 metadata（`pi_quota:*`）。升级不会启用 pi 网关；Vela 会把 pi 现有的登录收录进账号库，只有启用网关、勾选默认模型、切换账号或在配置页保存时才写 pi 的文件。Windows 卸载并删除应用数据时，也会撤回 pi 的 `vela` 节点和默认模型。连接 v0.59.0 之前的服务器或 Mac 实例时，主窗口、快捷面板和托盘都不显示 pi；本版其他新功能在选中服务器实例时同样需要服务器升级到本版。
+- 已知限制：真实 OAuth 登录的自动收录与切换、Anthropic 账号资料接口实际返回的字段，以及 macOS 原生快捷面板放六个分段后的外观，只经自动测试或离线测量，待真机验收。认不出账号的 provider 按先后判断是否同一账号，每次被 pi 续期后菜单里都会出现“不是同一个账号”，确为同一账号时不必理会。只有 Anthropic 与 ChatGPT 登录有额度，GitHub Copilot 等其余 provider 没有。导入的供应商是独立副本，同一把上游 Key 在两个平台的网关各自计并发、RPM 与熔断，合计上限等于翻倍。DSH 开启“接管网页抓取请求”后，原本由 DSH 在本机完成的网页抓取改为调用供应商的抓取接口并按次计费。pi 读 `models.json` 时不认识 `/* */` 区块注释，会忽略整份文件，请改用 `//`。pi 供应商开启“新线程”后，每种用到的协议至少保留一家没有开启它的供应商，否则会话换用那种协议的模型时请求会被拒绝。
+
 ## v0.58.2 · 2026-12-10
 
 - 右键菜单与用量页的 Claude Code 额度标题显示完整邮箱，不再是遮罩后的 `s***@…`；保存在用量数据库里的上次额度仍只记遮罩后的邮箱。
