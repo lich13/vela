@@ -64,7 +64,9 @@ impl Service {
             .collect::<Vec<_>>()
         };
         for (client, prefix) in clients {
-            let counts = self.gateway(client).detection_request_counts(at);
+            let counts = self
+                .gateway(client)
+                .and_then(|gateway| gateway.detection_request_counts(at));
             let mut data = self.0.data.lock();
             data.frequency_sampled_at = Some(at);
             data.frequencies.retain(|k, _| !k.starts_with(&prefix));
@@ -106,7 +108,7 @@ impl Service {
                 "检测配置无效：固定间隔为 1–525600 分钟，智能最低间隔为 5–30 分钟",
             ));
         }
-        let gateway = self.gateway(client);
+        let gateway = self.gateway(client)?;
         if !gateway.test_candidates()?.iter().any(|p| p.id == provider) {
             return Err(failure("定时检测仅用于普通供应商"));
         }
@@ -198,23 +200,22 @@ impl Service {
         };
         let client = context.target.client_id;
         let provider = &context.target.provider_id;
-        if self
-            .gateway(client)
+        let Ok(gateway) = self.gateway(client) else {
+            return false;
+        };
+        if gateway
             .verify_test_version(provider, &context.target.version)
             .is_err()
-            || self
-                .gateway(client)
+            || gateway
                 .test_endpoint(provider, Some(&context.target.base_url))
                 .is_err()
-            || !self
-                .gateway(client)
+            || !gateway
                 .test_candidates()
                 .is_ok_and(|items| items.iter().any(|p| p.id == *provider && p.queued))
         {
             return false;
         }
-        if !self
-            .gateway(client)
+        if !gateway
             .test_target_at(provider, None, Some(&context.target.base_url))
             .is_ok_and(|current| {
                 current.headers == context.target.headers
@@ -258,7 +259,9 @@ impl Service {
             .unwrap_or_default();
         let minutes = period(&data, client, &config, provider);
         let valid = current
-            && !self.gateway(client).freeze_gate().is_frozen(client)
+            && self
+                .gateway(client)
+                .is_ok_and(|gateway| !gateway.freeze_gate().is_frozen(client))
             && context.detection_revision.as_deref()
                 == Some(config_revision(&data.saved, client, provider).as_str())
             && config.model == context.request.model
@@ -297,10 +300,10 @@ impl Service {
         self.changed();
         Ok(())
     }
-    pub fn run_scheduler(&self) {
+    pub fn run_scheduler(&self) -> Result<()> {
         let weak = Arc::downgrade(&self.0);
         let mut freeze = self
-            .gateway(ClientId::Codex)
+            .gateway(ClientId::Codex)?
             .freeze_gate()
             .subscribe_control();
         tokio::spawn(async move {
@@ -374,6 +377,7 @@ impl Service {
                 }
             }
         });
+        Ok(())
     }
     fn next_due_sleep(&self, wall: i64) -> Duration {
         let data = self.0.data.lock();
@@ -434,7 +438,10 @@ impl Service {
             ClientId::Grok,
             ClientId::Dsh,
         ] {
-            let Ok(candidates) = self.gateway(client).test_candidates() else {
+            let Ok(candidates) = self
+                .gateway(client)
+                .and_then(|gateway| gateway.test_candidates())
+            else {
                 return false;
             };
             for provider in candidates {
@@ -525,7 +532,7 @@ impl Service {
         result
     }
     fn tick_client(&self, client: ClientId, at: i64, suspended: bool) -> Result<()> {
-        let gateway = self.gateway(client);
+        let gateway = self.gateway(client)?;
         let candidates = gateway.test_candidates()?;
         let frozen = gateway.freeze_gate().is_frozen(client);
         let mut launch = vec![];

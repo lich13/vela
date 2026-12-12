@@ -116,7 +116,7 @@ impl Service {
         endpoint: Option<&str>,
         force_refresh: bool,
     ) -> Result<Models> {
-        let gateway = self.gateway(client_id);
+        let gateway = self.gateway(client_id)?;
         let endpoint = gateway.test_endpoint(provider, endpoint)?;
         let key = Self::models_key(client_id, provider, &endpoint);
         let cached = self

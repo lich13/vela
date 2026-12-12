@@ -32,6 +32,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Service) {
 fn seed_catalog(service: &Service, id: &str, models: &[&str]) {
     let endpoint = service
         .gateway(ClientId::Codex)
+        .unwrap()
         .test_endpoint(id, None)
         .unwrap();
     let mut data = service.0.data.lock();
@@ -79,6 +80,7 @@ fn business_requests(service: &Service, provider: &str, count: usize, at: i64) {
         .collect();
     service
         .gateway(ClientId::Codex)
+        .unwrap()
         .test_usage()
         .query(|store| store.write_batch(&records, None))
         .unwrap();
@@ -127,7 +129,7 @@ pub(super) fn add(
     port: u16,
     protocol: &str,
 ) -> String {
-    let gateway = service.gateway(client);
+    let gateway = service.gateway(client).unwrap();
     let args = json!({"op":match client { ClientId::Grok => "saveGrokProvider", ClientId::Dsh => "saveDshProvider", _ => "saveProvider" },
         "baseUrl":format!("http://127.0.0.1:{port}/deployment/v1"),"token":"fixture-test-token","name":"Fixture provider","protocol":protocol});
     gateway
@@ -142,13 +144,14 @@ pub(super) fn add(
 pub(super) fn ua(service: &Service, client: ClientId) {
     if client == ClientId::Codex {
         identity(
-            service.gateway(client),
+            service.gateway(client).unwrap(),
             b"fixture-business/1.0 exact  UA",
             "fixture-business",
         );
     } else {
         service
             .gateway(client)
+            .unwrap()
             .remember_test_user_agent(b"fixture-business/1.0 exact  UA");
     }
 }
@@ -167,7 +170,7 @@ fn request(service: &Service, client: ClientId, id: &str) -> Request {
     Request {
         client_id: client,
         provider_id: id.into(),
-        expected_revision: service.gateway(client).view().revision,
+        expected_revision: service.gateway(client).unwrap().view().revision,
         model: "fixture-model".into(),
         endpoint: None,
         kind: Kind::Connection,
@@ -189,6 +192,32 @@ pub(super) async fn completed(service: &Service, id: &str) -> Detail {
     })
     .await
     .expect("fixture test did not finish")
+}
+#[tokio::test]
+async fn a_client_without_a_gateway_is_refused_instead_of_panicking() {
+    // The fixture hands over no Antigravity gateway.
+    let (_dir, service) = fixture();
+    let client = ClientId::Agy;
+    let refused = |error: AppError| {
+        assert_eq!(error.code, crate::errors::code::PROVIDER_TEST);
+        assert_eq!(error.message, "该客户端未接入供应商测试");
+    };
+    refused(service.state(client, "missing").err().unwrap());
+    let request = Request {
+        client_id: client,
+        provider_id: "missing".into(),
+        expected_revision: String::new(),
+        model: "fixture-model".into(),
+        endpoint: None,
+        kind: Kind::Connection,
+        concurrency: 1,
+        prompt: None,
+        tokenizer: false,
+    };
+    refused(service.start(request).err().unwrap());
+    let models = service.models(client, "missing", "", None, false).await;
+    refused(models.err().unwrap());
+    assert!(service.0.data.lock().saved.jobs.is_empty());
 }
 #[test]
 fn analyzer_and_collector_match_reference_fixtures() {
@@ -295,7 +324,7 @@ async fn native_connection_protocols_keep_ua_mapping_and_business_accounting_sep
         assert!(service.start(request(&service, client, &id)).is_err());
         ua(&service, client);
         if client == ClientId::Dsh {
-            let gateway = service.gateway(client);
+            let gateway = service.gateway(client).unwrap();
             gateway.edit(serde_json::from_value(json!({"op":"dshModelsProvider","id":id,"mapping":{"fixture-model":"fixture-mapped"}})).unwrap(), &gateway.view().revision, dir.path()).unwrap();
         }
         let mut custom = request(&service, client, &id);
@@ -359,6 +388,7 @@ async fn native_connection_protocols_keep_ua_mapping_and_business_accounting_sep
         }
         assert!(service
             .gateway(ClientId::Codex)
+            .unwrap()
             .detection_request_counts(service.now())
             .unwrap()
             .is_empty());
@@ -385,7 +415,7 @@ async fn claude_on_vertex_is_tested_at_the_model_address_with_a_google_key() {
     })
     .await;
     let (dir, service) = fixture();
-    let gateway = service.gateway(ClientId::Claude);
+    let gateway = service.gateway(ClientId::Claude).unwrap();
     let publisher = "/v1/projects/fixture/locations/global/publishers/anthropic";
     let args = json!({"op":"saveProvider","baseUrl":format!("http://127.0.0.1:{port}{publisher}"),"token":"fixture-test-token","name":"Fixture provider"});
     gateway
@@ -466,7 +496,7 @@ async fn a_gemini_relay_with_no_list_of_its_own_is_asked_for_the_one_under_v1() 
     let codex = Gateway::new(dir.path().join("codex")).unwrap();
     let agy = codex.agy_companion(dir.path().join("antigravity")).unwrap();
     let service = Service::new(dir.path(), [codex, agy]).unwrap();
-    let gateway = service.gateway(ClientId::Agy);
+    let gateway = service.gateway(ClientId::Agy).unwrap();
     let args = json!({"op":"saveProvider","baseUrl":format!("http://127.0.0.1:{port}/relay/v1beta"),"token":"fixture-test-token","name":"Fixture provider"});
     gateway
         .edit(
@@ -636,7 +666,7 @@ async fn catalog_is_manual_persistent_and_keeps_previous_success_on_failure() {
     }}).await;
     let (dir, service) = fixture();
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     assert!(service
         .models(ClientId::Codex, &id, &gateway.view().revision, None, false)
         .await
@@ -833,7 +863,7 @@ pub(super) fn fingerprint_request(service: &Service, id: &str, concurrency: usiz
     request
 }
 fn scheduled_fingerprint(service: &Service, home: &Path, id: &str) -> Job {
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     gateway
         .edit(
             Edit::QueueProvider {
@@ -971,7 +1001,7 @@ async fn strict_client_gate_accepts_local_identity_for_every_codex_test_path() {
         }).await;
         let (dir, service) = fixture();
         let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
-        let gateway = service.gateway(ClientId::Codex);
+        let gateway = service.gateway(ClientId::Codex).unwrap();
         identity(gateway, user_agent.as_bytes(), originator);
         let target = gateway.test_target(&id, None).unwrap();
         let old = reqwest::Client::builder()
@@ -1061,7 +1091,7 @@ async fn codex_identity_reads_selected_home_and_blocks_invalid_data_without_netw
     .await;
     let (dir, service) = fixture();
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     identity(gateway, b"Codex Desktop/0.1.2 (fixture)", "Codex Desktop");
     seed_catalog(&service, &id, &["fixture-model"]);
     let selected = dir.path().join("selected-codex");
@@ -1156,7 +1186,7 @@ async fn client_restrictions_keep_complete_redacted_errors_without_retry_or_degr
         let (dir, service) = fixture();
         let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
         ua(&service, ClientId::Codex);
-        let gateway = service.gateway(ClientId::Codex);
+        let gateway = service.gateway(ClientId::Codex).unwrap();
         let models = service
             .models(ClientId::Codex, &id, &gateway.view().revision, None, true)
             .await
@@ -1268,6 +1298,7 @@ async fn fingerprint_completes_all_three_groups_even_above_99() {
         assert_eq!(
             service
                 .gateway(ClientId::Codex)
+                .unwrap()
                 .detection_request_counts(service.now())
                 .unwrap()
                 .get(&id)
@@ -1330,7 +1361,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     let output = before.output.unwrap().groups[&2].clone();
     // A later business request must not change the identity of this job's retry.
     identity(
-        service.gateway(ClientId::Codex),
+        service.gateway(ClientId::Codex).unwrap(),
         b"fixture-new/2.0",
         "fixture-new",
     );
@@ -1391,7 +1422,7 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
     let (dir, service) = fixture();
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
     ua(&service, ClientId::Codex);
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     gateway
         .edit(
             Edit::QueueProvider {
@@ -1503,7 +1534,7 @@ async fn detection_resets_after_sleep_and_exits_without_accumulating_periods() {
     let (dir, service) = fixture();
     let id = add(&service, dir.path(), ClientId::Codex, 1, "responses");
     ua(&service, ClientId::Codex);
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     gateway
         .edit(
             Edit::QueueProvider {
@@ -1627,7 +1658,7 @@ async fn a_search_taker_connection_uses_ordinary_chat_and_streamed_text() {
     let (dir, service) = fixture();
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
     ua(&service, ClientId::Codex);
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     let previous = gateway.view();
     gateway
         .edit(
@@ -1716,7 +1747,7 @@ async fn defaults_use_each_provider_catalog_and_missing_catalog_uses_platform_de
             .models(
                 ClientId::Codex,
                 id,
-                &service.gateway(ClientId::Codex).view().revision,
+                &service.gateway(ClientId::Codex).unwrap().view().revision,
                 None,
                 true,
             )
@@ -1814,7 +1845,7 @@ async fn ordinary_chat_rejects_empty_and_incomplete_responses() {
 }
 
 pub(super) fn enable_detection(service: &Service, home: &Path, id: &str, mode: &str, minimum: u32) {
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     gateway
         .edit(
             Edit::QueueProvider {
@@ -1851,7 +1882,7 @@ async fn smart_schedule_is_independent_durable_and_sampling_does_not_move_deadli
     let (dir, service) = fixture();
     let a = add(&service, dir.path(), ClientId::Codex, 1, "responses");
     let b = add(&service, dir.path(), ClientId::Codex, 2, "responses");
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     gateway
         .edit(
             Edit::Mode {
@@ -2109,7 +2140,7 @@ async fn endpoint_selection_is_fixed_and_catalogs_are_isolated() {
         "responses",
     );
     ua(&service, ClientId::Codex);
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     let endpoint = format!("http://127.0.0.1:{auxiliary_port}/deployment/v1");
     gateway
         .edit(
@@ -2241,7 +2272,7 @@ async fn interrupted_response_keeps_network_reason_and_redacted_partial_body() {
         .models(
             ClientId::Codex,
             &id,
-            &service.gateway(ClientId::Codex).view().revision,
+            &service.gateway(ClientId::Codex).unwrap().view().revision,
             None,
             true,
         )
@@ -2328,7 +2359,14 @@ async fn manual_detection_changes_prevent_old_automatic_disposition() {
         .unwrap()
         .degraded
         .is_empty());
-    assert!(service.gateway(ClientId::Codex).test_candidates().unwrap()[0].queued);
+    assert!(
+        service
+            .gateway(ClientId::Codex)
+            .unwrap()
+            .test_candidates()
+            .unwrap()[0]
+            .queued
+    );
 }
 #[tokio::test]
 async fn aggregate_downgrade_is_guarded_and_marked_providers_never_recheck() {
@@ -2358,7 +2396,7 @@ async fn aggregate_downgrade_is_guarded_and_marked_providers_never_recheck() {
     service.cancel(&job.id).unwrap();
     completed(&service, &job.id).await;
     drop(permit);
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     gateway
         .edit(
             Edit::QueueProvider {
@@ -2379,7 +2417,11 @@ async fn aggregate_downgrade_is_guarded_and_marked_providers_never_recheck() {
 }
 
 fn seed_client_catalog(service: &Service, client: ClientId, id: &str, model: &str) {
-    let endpoint = service.gateway(client).test_endpoint(id, None).unwrap();
+    let endpoint = service
+        .gateway(client)
+        .unwrap()
+        .test_endpoint(id, None)
+        .unwrap();
     let mut data = service.0.data.lock();
     let mut next = data.saved.clone();
     next.models.insert(
@@ -2449,7 +2491,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
         ua(&service, client);
         seed_client_catalog(&service, client, &id, "fixture-model");
         if client == ClientId::Dsh {
-            let g = service.gateway(client);
+            let g = service.gateway(client).unwrap();
             g.edit(serde_json::from_value(json!({"op":"dshModelsProvider","id":id,"mapping":{"fixture-model":"deepseek-v4-pro"}})).unwrap(),&g.view().revision,dir.path()).unwrap();
         }
         for samples in [1, 3] {
@@ -2557,7 +2599,7 @@ async fn scheduled_single_sample_dequeues_but_partial_three_does_not() {
         let client = ClientId::Claude;
         let id = add(&service, dir.path(), client, port, "messages");
         ua(&service, client);
-        let g = service.gateway(client);
+        let g = service.gateway(client).unwrap();
         g.edit(
             Edit::QueueProvider {
                 id: id.clone(),
@@ -2627,7 +2669,7 @@ async fn lm_mixed_evidence_only_dequeues_automatic_jobs_in_their_own_platform() 
         };
         let id = add(&service, dir.path(), client, 1, protocol);
         ua(&service, client);
-        let gateway = service.gateway(client);
+        let gateway = service.gateway(client).unwrap();
         let requested = if client == ClientId::Dsh {
             "fixture-mapped-model"
         } else {
@@ -2849,7 +2891,7 @@ async fn automatic_identity_change_prevents_disposition_and_dequeue_failure_keep
         })
         .unwrap();
     identity(
-        service.gateway(ClientId::Codex),
+        service.gateway(ClientId::Codex).unwrap(),
         b"fixture-changed/2.0",
         "fixture-changed",
     );
@@ -2869,7 +2911,14 @@ async fn automatic_identity_change_prevents_disposition_and_dequeue_failure_keep
     let mark = &state.degraded[&id];
     assert!(!mark.queue_removed);
     assert!(mark.error.is_some());
-    assert!(service.gateway(ClientId::Codex).test_candidates().unwrap()[0].queued);
+    assert!(
+        service
+            .gateway(ClientId::Codex)
+            .unwrap()
+            .test_candidates()
+            .unwrap()[0]
+            .queued
+    );
     service.cancel(&job.id).unwrap();
     completed(&service, &job.id).await;
     drop(permits);
@@ -2985,6 +3034,7 @@ fn business_counts_are_isolated_for_each_client_with_the_same_provider_id() {
     }
     service
         .gateway(ClientId::Codex)
+        .unwrap()
         .test_usage()
         .query(|store| store.write_batch(&records, None))
         .unwrap();
@@ -2992,6 +3042,7 @@ fn business_counts_are_isolated_for_each_client_with_the_same_provider_id() {
         assert_eq!(
             service
                 .gateway(*client)
+                .unwrap()
                 .detection_request_counts(at)
                 .unwrap()["fixture-shared"],
             (index + 1) as u64
@@ -3383,6 +3434,7 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
     ua(&service, ClientId::Claude);
     let target = service
         .gateway(ClientId::Claude)
+        .unwrap()
         .test_target_at(&id, None, None)
         .unwrap();
     let req = request(&service, ClientId::Claude, &id);
@@ -3729,7 +3781,7 @@ async fn frozen_detection_cancels_queued_dispatch_and_restarts_the_interval() {
         service.tick(at + 60_000, false).unwrap();
         let job = service.state(ClientId::Codex, &id).unwrap().jobs[0].clone();
         assert_eq!(job.status, "queued");
-        let gate = service.gateway(ClientId::Codex).freeze_gate();
+        let gate = service.gateway(ClientId::Codex).unwrap().freeze_gate();
         gate.set_selected(Some(ClientId::Codex), true).unwrap();
         if tick_while_frozen {
             service.tick(at + 65_000, false).unwrap();
@@ -3785,6 +3837,7 @@ async fn freezing_keeps_started_detection_rounds_and_manual_tests_running() {
     let job = service.state(ClientId::Codex, &id).unwrap().jobs[0].clone();
     service
         .gateway(ClientId::Codex)
+        .unwrap()
         .freeze_gate()
         .set_selected(Some(ClientId::Codex), true)
         .unwrap();
@@ -3905,7 +3958,7 @@ async fn in_manual_mode_automatic_detection_skips_unselected_queued_providers() 
     let a = add(&service, dir.path(), ClientId::Codex, port_a, "responses");
     let b = add(&service, dir.path(), ClientId::Codex, port_b, "responses");
     ua(&service, ClientId::Codex);
-    let gateway = service.gateway(ClientId::Codex);
+    let gateway = service.gateway(ClientId::Codex).unwrap();
     gateway
         .edit(
             Edit::Select { id: a.clone() },

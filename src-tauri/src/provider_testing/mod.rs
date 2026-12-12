@@ -315,12 +315,13 @@ impl Service {
             }),
         })))
     }
-    fn gateway(&self, client: ClientId) -> &Gateway {
+    /// The gateway of a client; an error for a client none was handed over for.
+    fn gateway(&self, client: ClientId) -> Result<&Gateway> {
         self.0
             .gateways
             .iter()
             .find(|gateway| gateway.client_id() == client)
-            .expect("four clients")
+            .ok_or_else(|| failure("该客户端未接入供应商测试"))
     }
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.0.events.subscribe()
@@ -370,7 +371,7 @@ impl Service {
         Ok(())
     }
     pub fn state(&self, client: ClientId, provider: &str) -> Result<State> {
-        self.gateway(client).test_endpoint(provider, None)?;
+        self.gateway(client)?.test_endpoint(provider, None)?;
         let mut data = self.0.data.lock();
         let updating = data.bank_updating;
         let checked_at = data.saved.bank.checked_at;
@@ -538,7 +539,7 @@ impl Service {
         outcome
     }
     fn start_job_inner(&self, mut request: Request, automatic: bool) -> Result<Job> {
-        let target = self.gateway(request.client_id).test_target_at(
+        let target = self.gateway(request.client_id)?.test_target_at(
             &request.provider_id,
             Some(&request.expected_revision),
             request.endpoint.as_deref(),
@@ -735,11 +736,10 @@ impl Service {
                     .get(&id)
                     .cloned()
                     .ok_or_else(|| failure("测试上下文已失效"))?;
-                service
-                    .gateway(context.target.client_id)
+                let gateway = service.gateway(context.target.client_id)?;
+                gateway
                     .verify_test_version(&context.target.provider_id, &context.target.version)?;
-                service
-                    .gateway(context.target.client_id)
+                gateway
                     .test_endpoint(&context.target.provider_id, Some(&context.target.base_url))?;
                 let prep_svc = service.clone();
                 let prep_id = id.clone();
@@ -934,7 +934,7 @@ impl Service {
                 .get(id)
                 .cloned()
                 .ok_or_else(|| failure("原测试上下文已失效，请重新测试"))?;
-            self.gateway(ctx.target.client_id)
+            self.gateway(ctx.target.client_id)?
                 .verify_test_version(&ctx.target.provider_id, &ctx.target.version)?;
             if data.saved.jobs.iter().any(|j| {
                 j.id != id
@@ -979,7 +979,7 @@ impl Service {
             .get(id)
             .cloned()
             .ok_or_else(|| failure("原测试上下文已失效，请重新测试"))?;
-        self.gateway(context.target.client_id)
+        self.gateway(context.target.client_id)?
             .verify_test_version(&context.target.provider_id, &context.target.version)?;
         if data.saved.jobs.iter().any(|j| {
             j.id != id
