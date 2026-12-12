@@ -29,7 +29,7 @@ Vela 面向本机使用。账号、供应商地址、访问令牌和客户端配
 | 用户配置的目标 | 已保存供应商主、副地址：业务转发、额度、模型列表、端点测速、连接测试、模型指纹及可选分词器探测 | 按用户启用的功能与现有刷新间隔 |
 | 模型检测资源 | `api.github.com` 与 `raw.githubusercontent.com`：校验并下载 ModelTrace／LM Detector 的公开指纹资源 | 仅用户在指纹库点击“一键更新”，两个来源一并检查；每个来源的全部文件固定同一提交，无供应商凭据 |
 | 系统浏览器 | `github.com`：项目仓库和发布页 | 用户主动打开 |
-| pi 的登录 | `api.anthropic.com/api/oauth/profile`：识别 pi 的 Anthropic 登录属于哪个账号；`api.anthropic.com/api/oauth/usage` 与 `chatgpt.com/backend-api/wham/usage`：读取 pi 的 Anthropic、ChatGPT 登录的官方额度。三者都原样使用 pi `auth.json` 里的访问令牌，不续期 | 账号资料：每份新出现的 Anthropic 登录在访问令牌未过期时最多一次；额度：账号页或用量页的 pi 视图需要显示额度时（结果在内存保留 5 分钟），手动刷新和右键打开托盘菜单时 |
+| pi 的登录 | `api.anthropic.com/api/oauth/profile`：识别 pi 的 Anthropic 登录属于哪个账号；`openidconnect.googleapis.com/v1/userinfo`：识别 pi 的 Google AI Ultra 登录属于哪个账号；`api.anthropic.com/api/oauth/usage` 与 `chatgpt.com/backend-api/wham/usage`：读取 pi 的 Anthropic、ChatGPT 登录的官方额度。四者都原样使用 pi `auth.json` 里的访问令牌，不续期 | 账号资料：每份新出现的 Anthropic 或 Google AI Ultra 登录在访问令牌未过期时最多一次，Google AI Ultra 同一次登录已识别后不再查询；额度：账号页或用量页的 pi 视图需要显示额度时（结果在内存保留 5 分钟），手动刷新和右键打开托盘菜单时 |
 | 原生 CLI 登录 | Codex 官方 CLI 自行完成认证及网络通信；应用识别 Codex 的 `auth.openai.com`／`chatgpt.com` 登录链接并转交浏览器 | 用户主动登录或刷新 |
 | 服务器实例 | 用户添加的 SSH 主机别名：由系统 `ssh` 连接并在远端执行固定命令（Linux 服务器为 `vela-server rpc-stdio`，Mac 为 Vela app 自身的 `rpc-stdio`），传输界面读取和操作对方所需的数据 | 仅在用户添加并选中或测试服务器实例时；主机、用户、端口和密钥来自 `~/.ssh/config` |
 | 本机通信 | 网关回环连接、Tauri IPC、原生 CLI 的本机登录回调 | 对应本机操作；不属于对外请求 |
@@ -123,9 +123,9 @@ Vela 读写 pi 的配置目录（`PI_CODING_AGENT_DIR`，未设置时为 `~/.pi/
 
 上一版的 `settings.json`、`models.json` 各保留一份私有备份（`~/.vela/pi/previous-settings.json`、`previous-models.json`），供“恢复上次配置”使用。网关在 `~/.vela/pi/gateway.json` 只记它写入的 `vela` 节点、默认模型及其原值，以及写入过程中两个文件的版本摘要，不保存文件全文，不复制用户其他 provider 的凭据。
 
-Vela 在后台轮询 pi 的 `auth.json`（有 Vela 窗口可见时每 2 秒，否则每 10 秒；先比对文件元数据，变化时才读取），用户在 pi 里 `/login` 后几秒内把新登录收录进账号库。账号库 `~/.vela/pi-accounts.json`（0600，未加密）保存 pi 各 provider 登录的完整凭据副本、名称、邮箱、套餐、身份摘要和各账号成为当前登录的时间记录，由这一自动收录和导入写入，不收录网关的 `vela` 登录；Vela 不为 pi 的任何令牌续期，也不代为登录；列表与事件不含凭据。账号页“导出”只在用户点击并选定位置后写出一个本地 JSON 文件（默认名 `vela-pi-accounts.json`，0600），包含所选账号的完整登录凭据，由用户自行保管；“导入”读取这样的文件，其中有以 `!` 开头的 Key 时整份拒绝，因为 pi 会把它当作命令执行。
+Vela 在后台轮询 pi 的 `auth.json`（有 Vela 窗口可见时每 2 秒，否则每 10 秒；先比对文件元数据，变化时才读取），用户在 pi 里 `/login` 后几秒内把新登录收录进账号库。账号库 `~/.vela/pi-accounts.json`（0600，未加密）保存 pi 各 provider 登录的完整凭据副本、名称、邮箱、套餐、身份摘要和各账号成为当前登录的时间记录，Google AI Ultra 账号另有 Vela 第一次看到这次登录的时间和最近一次查询过的登录的摘要，由这一自动收录和导入写入，不收录网关的 `vela` 登录；Vela 不为 pi 的任何令牌续期，也不代为登录；列表与事件不含凭据。账号页“导出”只在用户点击并选定位置后写出一个本地 JSON 文件（默认名 `vela-pi-accounts.json`，0600），包含所选账号的完整登录凭据（Google AI Ultra 账号还有第一次看到这次登录的时间），由用户自行保管；“导入”读取这样的文件，其中有以 `!` 开头的 Key 时整份拒绝，因为 pi 会把它当作命令执行。
 
-识别一份登录属于哪个账号时，ChatGPT 登录在本机解析访问令牌里的用户、工作区、邮箱和套餐声明；GitHub Copilot、Google AI Ultra、OpenRouter 与 API Key 只取续期时不变部分的摘要；其他令牌是 JWT 的取签发方与主体的摘要。这些都不联网。Anthropic 登录向 `GET https://api.anthropic.com/api/oauth/profile` 查询一次，请求带 `Authorization: Bearer <pi 的访问令牌>` 和 `anthropic-beta: oauth-2025-04-20`，10 秒超时；只在访问令牌未过期时查询，每份新凭据最多查一次，只读取账号与组织 UUID、邮箱、组织类型、额度档位和 `has_claude_max`／`has_claude_pro`。
+识别一份登录属于哪个账号时，ChatGPT 登录在本机解析访问令牌里的用户、工作区、邮箱和套餐声明；GitHub Copilot、OpenRouter 与 API Key 只取续期时不变部分的摘要；其他令牌是 JWT 的取签发方与主体的摘要。这些都不联网。Anthropic 登录向 `GET https://api.anthropic.com/api/oauth/profile` 查询一次，请求带 `Authorization: Bearer <pi 的访问令牌>` 和 `anthropic-beta: oauth-2025-04-20`，10 秒超时；只在访问令牌未过期时查询，每份新凭据最多查一次，只读取账号与组织 UUID、邮箱、组织类型、额度档位和 `has_claude_max`／`has_claude_pro`。Google AI Ultra 登录向 `GET https://openidconnect.googleapis.com/v1/userinfo` 查询，请求只带 `Authorization: Bearer <pi 的访问令牌>`，10 秒超时；只在访问令牌未过期时查询，每份新凭据最多查一次，刷新令牌与已识别账号相同（同一次登录的续期）时不查询，只读取 `sub` 和 `email`；账号库只保存 `sub` 的摘要。查不到时按刷新令牌的摘要区分。Vela 不读取、不使用这份登录里的 DPoP 密钥，也不为它续期。
 
 额度：pi 的 Anthropic 登录用 Claude 的额度接口、ChatGPT（`openai-codex`）登录用 Codex 的额度接口，原样使用 `auth.json` 里的访问令牌，令牌过期时显示“等待 pi 续期”，Vela 不为 pi 续期任何登录。读到的结果在内存中保留 5 分钟；Anthropic 登录的周期另保存在用量数据库的 metadata（`pi_quota:<账号键>`、`pi_quota_refreshed:<账号键>`），用于识别提前重置。其他 provider 的登录不查询额度。
 
