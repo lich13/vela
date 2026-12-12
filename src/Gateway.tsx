@@ -1,9 +1,9 @@
 import ConnectionTestIcon from "./ConnectionTestIcon";
 import Advanced from "./GatewayAdvanced";
 import { preferredDshProfile } from "./dsh-profile";
-import { piToggleNotice } from "./pi-gateway";
+import { piReloadHint, piToggleNotice, piWebNotice } from "./pi-gateway";
 import PiGatewayControls from "./PiGatewayControls";
-import PiLinks from "./PiLinks";
+import PiLinks, { type PiWebModels } from "./PiLinks";
 import { dshWebNotes } from "./dsh-web-tools";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
@@ -335,13 +335,22 @@ function GatewayContent({
       }
       setState(next);
       const name = clientName(target);
-      notify(
-        !enabled
-          ? `已断开 ${name}`
-          : next.running
-            ? `已接入 ${name}，在 pi 的 /model 选择 vela-${target} 模型`
-            : `已接入 ${name}，pi 网关启用后写入节点`,
-      );
+      // The link's provider goes into, or out of, pi's web search with it.
+      const searched =
+        next.running && target !== "claude" && !!next.pi?.web?.enabled;
+      const done = !enabled
+        ? `已断开 ${name}`
+        : next.running
+          ? `已接入 ${name}，在 pi 的 /model 选择 vela-${target} 模型`
+          : `已接入 ${name}，pi 网关启用后写入节点`;
+      notify(searched ? `${done}；网络搜索设置${piReloadHint}` : done);
+    });
+  // pi's web search sent through the linked gateways, or back.
+  const search = (enabled: boolean, models: PiWebModels, model = false) =>
+    run(async () => {
+      const running = !!stateRef.current?.running;
+      await edit({ op: "setPiWeb", enabled, models });
+      notify(piWebNotice(enabled, running, model));
     });
   const providerEdit: ProviderCommit = useCallback(
     (payload, expected) => action(() => edit(payload, expected), false),
@@ -823,6 +832,9 @@ function GatewayContent({
             links={state.pi.links.filter((l) => takeover(l.clientId))}
             busy={busy}
             link={link}
+            web={state.pi.web}
+            running={state.running}
+            search={search}
           />
         )}
         <GatewayKeys

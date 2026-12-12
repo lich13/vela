@@ -8,10 +8,20 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
 import Gateway from "./Gateway";
-import { piLinkNotes, piNodeNotes } from "./pi-gateway";
+import {
+  piLinkNotes,
+  piNodeNotes,
+  piWebBackendNotes,
+  piWebNotes,
+} from "./pi-gateway";
 import { setInstanceState } from "./instance";
 import { gatewayDemo, piGatewayDemo } from "./test-fixtures";
-import type { PiLinkInfo } from "./types";
+import type {
+  PiLinkInfo,
+  PiWebBackend,
+  PiWebInfo,
+  PiWebProvider,
+} from "./types";
 
 let pi: GatewayState;
 const info = (patch: Partial<PiGatewayInfo>): PiGatewayInfo => ({
@@ -599,4 +609,305 @@ it("hides the links from an instance that cannot make them, and Antigravity from
     machines: [],
     connection: { status: "local", version: null, error: null, unsupported: [] },
   });
+});
+
+/** pi's web search as Rust tells of it, with `patch` over it. */
+const webOf = (patch: Partial<PiWebInfo> = {}): PiWebInfo => ({
+  enabled: false,
+  path: "~/.pi/agent/web-search.json",
+  file: "absent",
+  error: null,
+  pathOverrides: [],
+  backends: [],
+  ...patch,
+});
+const backendOf = (
+  backend: PiWebProvider,
+  clientId: PiWebBackend["clientId"],
+  patch: Partial<PiWebBackend> = {},
+): PiWebBackend => ({
+  backend,
+  clientId,
+  models: [],
+  model: null,
+  written: false,
+  skipped: null,
+  overrides: [],
+  ...patch,
+});
+
+it("says what stands of pi's web search beside its switch and each provider", () => {
+  expect(piWebNotes(webOf(), true, ["Codex"])).toEqual([]);
+  expect(
+    piWebNotes(
+      webOf({
+        enabled: true,
+        file: "modified",
+        backends: [backendOf("openai", "codex")],
+      }),
+      true,
+      ["Codex"],
+    ),
+  ).toEqual(["web-search.json 被外部修改，已停止写入"]);
+  // Asked for with pi's gateway off and nothing linked to search through.
+  expect(piWebNotes(webOf({ enabled: true }), false, ["Codex", "DSH"])).toEqual(
+    ["pi 网关启用后写入", "接入 Codex、DSH 后写入"],
+  );
+  expect(
+    piWebNotes(
+      webOf({
+        enabled: true,
+        file: "modified",
+        error: "web-search.json 不是有效 JSON",
+        pathOverrides: ["XDG_CONFIG_HOME"],
+      }),
+      true,
+      [],
+    ),
+  ).toEqual([
+    "web-search.json 不是有效 JSON",
+    "环境变量 XDG_CONFIG_HOME 可能让 pi-web-access 改读其他位置的配置",
+  ]);
+  expect(
+    piWebBackendNotes(backendOf("openai", "codex", { written: true })),
+  ).toEqual(["经 Codex · 已写入"]);
+  // A variable in its place: written, but not told as taken over.
+  expect(
+    piWebBackendNotes(
+      backendOf("openai", "codex", {
+        written: true,
+        overrides: ["OPENAI_API_KEY"],
+      }),
+    ),
+  ).toEqual(["经 Codex", "环境变量 OPENAI_API_KEY 会覆盖 Vela 写入的配置"]);
+  expect(
+    piWebBackendNotes(
+      backendOf("xai", "grok", { skipped: "没有 Responses 协议的模型" }),
+    ),
+  ).toEqual(["经 Grok Build", "没有 Responses 协议的模型"]);
+});
+
+it("sends pi's web search through the linked gateways with a model for each provider", async () => {
+  const user = userEvent.setup();
+  const notify = vi.fn();
+  const backends = (written: boolean) => [
+    backendOf("deepseek", "dsh", { written }),
+    backendOf("openai", "codex", {
+      models: ["c-one", "c-two"],
+      model: "c-one",
+      written,
+    }),
+    // Grok Build's models that speak Responses alone, as Rust lists them.
+    backendOf("xai", "grok", { models: ["g-one"], model: "g-one", written }),
+  ];
+  const linked = withLinks(
+    linkOf("codex", { enabled: true, node: "managed" }),
+    linkOf("grok", { enabled: true, node: "managed" }),
+    linkOf("dsh", { enabled: true, node: "managed" }),
+  );
+  pi.pi = info({ links: linked, web: webOf({ backends: backends(false) }) });
+  mock.command.mockImplementation(
+    async (
+      name: string,
+      args?: {
+        clientId?: ClientId;
+        edit?: {
+          op: string;
+          enabled?: boolean;
+          models?: Partial<Record<PiWebProvider, string>>;
+        };
+      },
+    ) => {
+      if (name === "get_gateway")
+        return structuredClone(args?.clientId === "pi" ? pi : gatewayDemo);
+      if (name === "update_gateway" && args?.edit?.op === "setPiWeb") {
+        const { enabled = false, models = {} } = args.edit;
+        pi = {
+          ...pi,
+          revision: `${pi.revision}+`,
+          pi: info({
+            links: linked,
+            web: webOf({
+              enabled,
+              file: enabled ? "managed" : "absent",
+              backends: backends(enabled).map((b) => ({
+                ...b,
+                model: models[b.backend] ?? b.model,
+              })),
+            }),
+          }),
+        };
+        return structuredClone(pi);
+      }
+      return null;
+    },
+  );
+  render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  const block = within(
+    (await screen.findByText("接入其他平台")).closest("details")!,
+  );
+  const toggle = block.getByRole("checkbox", { name: "pi 网络搜索走 Vela" });
+  expect(toggle).not.toBeChecked();
+  expect(
+    block.getByText(/写入 ~\/\.pi\/agent\/web-search\.json，关闭、断开平台或停用 pi 网关时还原/),
+  ).toBeInTheDocument();
+  expect(
+    block.getByText(/DeepSeek 网页抓取、Gemini 视频与网页读取等共用这组设置的功能也会改走 Vela/),
+  ).toBeInTheDocument();
+  // Off, no provider is listed.
+  expect(block.queryByText("OpenAI 搜索")).toBeNull();
+
+  await user.click(toggle);
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
+      "已写入 web-search.json，重新加载 pi 后生效",
+    ),
+  );
+  expect(mock.command).toHaveBeenCalledWith("update_gateway", {
+    clientId: "pi",
+    edit: {
+      op: "setPiWeb",
+      enabled: true,
+      models: { openai: "c-one", xai: "g-one" },
+    },
+    expectedRevision: piGatewayDemo.revision,
+  });
+  expect(toggle).toBeChecked();
+  expect(block.getByText("DeepSeek 搜索")).toBeInTheDocument();
+  expect(block.getByText("经 DSH · 已写入")).toBeInTheDocument();
+  // DeepSeek searches with no model of its own.
+  expect(block.queryByRole("combobox", { name: "DeepSeek 搜索模型" })).toBeNull();
+  expect(
+    within(block.getByRole("combobox", { name: "xAI 搜索模型" }))
+      .getAllByRole("option")
+      .map((o) => o.textContent),
+  ).toEqual(["g-one"]);
+  const openai = block.getByRole("combobox", { name: "OpenAI 搜索模型" });
+  expect(openai).toHaveValue("c-one");
+  await user.selectOptions(openai, "c-two");
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
+      "已更新搜索模型，重新加载 pi 后生效",
+    ),
+  );
+  expect(mock.command).toHaveBeenLastCalledWith("update_gateway", {
+    clientId: "pi",
+    edit: {
+      op: "setPiWeb",
+      enabled: true,
+      models: { openai: "c-two", xai: "g-one" },
+    },
+    expectedRevision: `${piGatewayDemo.revision}+`,
+  });
+  expect(openai).toHaveValue("c-two");
+
+  await user.click(toggle);
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
+      "已还原 web-search.json，重新加载 pi 后生效",
+    ),
+  );
+  expect(toggle).not.toBeChecked();
+  expect(block.queryByText("OpenAI 搜索")).toBeNull();
+});
+
+it("tells of a variable in place of what was written, and of a link that changes the search", async () => {
+  const user = userEvent.setup();
+  const notify = vi.fn();
+  pi.pi = info({
+    links: withLinks(linkOf("codex", { enabled: true, node: "managed" })),
+    web: webOf({
+      enabled: true,
+      file: "managed",
+      pathOverrides: ["XDG_CONFIG_HOME"],
+      backends: [
+        backendOf("openai", "codex", {
+          models: ["c-one"],
+          model: "c-one",
+          written: true,
+          overrides: ["OPENAI_API_KEY"],
+        }),
+      ],
+    }),
+  });
+  mock.command.mockImplementation(
+    async (name: string, args?: { clientId?: ClientId }) => {
+      if (name === "get_gateway" || name === "set_pi_link")
+        return structuredClone(args?.clientId === "pi" || name === "set_pi_link" ? pi : gatewayDemo);
+      return null;
+    },
+  );
+  render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  const block = within(
+    (await screen.findByText("接入其他平台")).closest("details")!,
+  );
+  expect(
+    block.getByText("环境变量 OPENAI_API_KEY 会覆盖 Vela 写入的配置"),
+  ).toBeInTheDocument();
+  expect(block.getByText("经 Codex")).toBeInTheDocument();
+  expect(block.queryByText("经 Codex · 已写入")).toBeNull();
+  expect(
+    block.getByText(
+      "环境变量 XDG_CONFIG_HOME 可能让 pi-web-access 改读其他位置的配置",
+    ),
+  ).toBeInTheDocument();
+  // A link made while the search goes through the gateway changes it too.
+  await user.click(block.getByRole("checkbox", { name: "接入 Grok Build" }));
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
+      "已接入 Grok Build，在 pi 的 /model 选择 vela-grok 模型；网络搜索设置重新加载 pi 后生效",
+    ),
+  );
+});
+
+it("writes web-search.json again once changed outside, and hides the search without pi-web-access", async () => {
+  const user = userEvent.setup();
+  const notify = vi.fn();
+  pi.pi = info({
+    node: "managed",
+    web: webOf({ enabled: true, file: "modified" }),
+  });
+  render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+  expect(
+    await screen.findByText("web-search.json 被外部修改，已停止写入"),
+  ).toBeInTheDocument();
+  mock.confirm.mockResolvedValueOnce(true);
+  await user.click(screen.getByRole("button", { name: "重新写入" }));
+  expect(mock.confirm).toHaveBeenCalledWith(
+    "用网关当前的设置覆盖 web-search.json 中被修改的搜索配置？",
+    "重新写入",
+  );
+  await waitFor(() =>
+    expect(notify).toHaveBeenLastCalledWith(
+      "已重新写入 web-search.json，重新加载 pi 后生效",
+    ),
+  );
+  expect(mock.command).toHaveBeenCalledWith("update_gateway", {
+    clientId: "pi",
+    edit: { op: "rewritePiNode" },
+    expectedRevision: pi.revision,
+  });
+  // Both changed outside: one question for both.
+  act(() =>
+    mock.listeners.get("gateway-state")?.({
+      ...pi,
+      pi: info({ node: "modified", web: webOf({ enabled: true, file: "modified" }) }),
+    }),
+  );
+  mock.confirm.mockResolvedValueOnce(false);
+  await user.click(await screen.findByRole("button", { name: "重新写入" }));
+  expect(mock.confirm).toHaveBeenLastCalledWith(
+    "用网关当前的模型覆盖 models.json 中被修改的 vela 节点，并重新写入 web-search.json？",
+    "重新写入",
+  );
+  // Without pi-web-access there is no switch.
+  act(() =>
+    mock.listeners.get("gateway-state")?.({ ...pi, pi: info({ web: null }) }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("checkbox", { name: "pi 网络搜索走 Vela" }),
+    ).toBeNull(),
+  );
+  expect(screen.getByText("接入其他平台")).toBeInTheDocument();
 });

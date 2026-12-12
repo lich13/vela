@@ -1252,3 +1252,10 @@
 .pi-link-name .muted {
   font-size: 12px;
 }
+
+/* pi's web search: a provider's search model in place of a link's switch. */
+.pi-web-model {
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+}

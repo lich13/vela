@@ -1,5 +1,11 @@
 import { clientName } from "./usage-types";
-import type { PiGatewayInfo, PiLinkInfo } from "./types";
+import type {
+  PiGatewayInfo,
+  PiLinkInfo,
+  PiWebBackend,
+  PiWebInfo,
+  PiWebProvider,
+} from "./types";
 
 /**
  * The gateway's nodes in pi's models.json, which only the gateway writes:
@@ -78,6 +84,82 @@ export const piModifiedNodes = (pi: PiGatewayInfo): string[] => [
     .filter((link) => link.node === "modified")
     .map((link) => link.nodeName),
 ];
+
+/** web-search.json changed outside since Vela wrote it, which writing again puts back. */
+export const piWebModified = (pi: PiGatewayInfo): boolean =>
+  !!pi.web && pi.web.file === "modified" && !pi.web.error;
+
+/** What each of pi-web-access's providers is called. */
+export const piWebProviderNames: Record<PiWebProvider, string> = {
+  deepseek: "DeepSeek",
+  openai: "OpenAI",
+  xai: "xAI",
+  gemini: "Gemini",
+};
+
+/** pi-web-access reads its settings once, as pi loads it. */
+export const piReloadHint = "重新加载 pi 后生效";
+
+/**
+ * What the row of pi's web search switch says: the file that cannot be read
+ * or was changed outside, pi's gateway off, no platform linked to search
+ * through, and variables that may point pi-web-access at another file.
+ * `platforms` names those that could be linked.
+ */
+export function piWebNotes(
+  web: PiWebInfo,
+  running: boolean,
+  platforms: string[],
+): string[] {
+  return [
+    ...(web.error ? [web.error] : []),
+    ...(web.enabled && !web.error && web.file === "modified"
+      ? ["web-search.json 被外部修改，已停止写入"]
+      : []),
+    ...(web.enabled && !running ? ["pi 网关启用后写入"] : []),
+    ...(web.enabled && web.backends.length === 0 && platforms.length > 0
+      ? [`接入 ${platforms.join("、")} 后写入`]
+      : []),
+    ...web.pathOverrides.map(
+      (name) => `环境变量 ${name} 可能让 pi-web-access 改读其他位置的配置`,
+    ),
+  ];
+}
+
+/**
+ * What a provider's row says: the platform it goes through and whether it
+ * is written, why it is not, and the variables that take the place of what
+ * was written. One of those keeps it from being told as written.
+ */
+export function piWebBackendNotes(backend: PiWebBackend): string[] {
+  const overridden = backend.overrides.map(
+    (name) => `环境变量 ${name} 会覆盖 Vela 写入的配置`,
+  );
+  const written = backend.written && overridden.length === 0;
+  return [
+    `经 ${clientName(backend.clientId)}${written ? " · 已写入" : ""}`,
+    ...(backend.skipped ? [backend.skipped] : []),
+    ...overridden,
+  ];
+}
+
+/** What turning pi's web search on or off, or choosing a model for it, says. */
+export function piWebNotice(
+  enabled: boolean,
+  running: boolean,
+  model: boolean,
+): string {
+  if (!running)
+    return enabled
+      ? "已开启 pi 网络搜索走 Vela，pi 网关启用后写入 web-search.json"
+      : "已关闭 pi 网络搜索走 Vela";
+  const done = model
+    ? "已更新搜索模型"
+    : enabled
+      ? "已写入 web-search.json"
+      : "已还原 web-search.json";
+  return `${done}，${piReloadHint}`;
+}
 
 /** What setting or clearing pi's default model says. */
 export const piDefaultNotice = (model: string | null) =>

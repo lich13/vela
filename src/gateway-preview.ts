@@ -9,6 +9,7 @@ import type {
   GatewayState,
   GatewaySettings,
   GrokProtocol,
+  PiWebProvider,
   Provider,
   ProviderQuota,
 } from "./types";
@@ -182,6 +183,50 @@ function syncLinks() {
       ? [{ id: `${link.clientId}-example`, protocol: "responses" }]
       : [];
   }
+  syncWeb();
+}
+/** pi's web search: the provider each platform serves, and what the user asked. */
+const webProviders: Partial<Record<string, PiWebProvider>> = {
+  dsh: "deepseek",
+  codex: "openai",
+  grok: "xai",
+  agy: "gemini",
+};
+const webWish: {
+  on: boolean;
+  models: Partial<Record<PiWebProvider, string>>;
+} = { on: false, models: {} };
+/** pi's web search as the links stand: written while pi's gateway runs. */
+function syncWeb() {
+  const pi = piGatewayDemo.pi;
+  if (!pi) return;
+  const written = webWish.on && piGatewayDemo.running;
+  const backends = (pi.links ?? []).flatMap((link) => {
+    const backend = webProviders[link.clientId];
+    if (!link.enabled || !backend) return [];
+    const models =
+      backend === "deepseek" ? [] : link.models.map((model) => model.id);
+    const wished = webWish.models[backend];
+    return [
+      {
+        backend,
+        clientId: link.clientId,
+        models,
+        model: wished && models.includes(wished) ? wished : (models[0] ?? null),
+        written,
+        skipped: null,
+        overrides: [],
+      },
+    ];
+  });
+  pi.web = {
+    enabled: webWish.on,
+    path: "~/.pi/agent/web-search.json",
+    file: written && backends.length > 0 ? "managed" : "absent",
+    error: null,
+    pathOverrides: [],
+    backends,
+  };
 }
 syncLinks();
 const modelViews = new Map<string, GatewayModels>();
@@ -824,6 +869,11 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
       s.pi.defaultModified = false;
     }
     if (e.op === "rewritePiNode" && s.pi) s.pi.node = "managed";
+    if (e.op === "setPiWeb" && s.pi) {
+      webWish.on = Boolean(e.enabled);
+      webWish.models = { ...(e.models as typeof webWish.models) };
+      syncWeb();
+    }
     if (
       e.op === "saveProvider" ||
       e.op === "saveDshProvider" ||

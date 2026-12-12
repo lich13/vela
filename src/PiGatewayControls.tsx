@@ -1,7 +1,13 @@
 import { useState } from "react";
 import type { GatewayEdit } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
-import { piDefaultNotice, piModifiedNodes, piNodeNotes } from "./pi-gateway";
+import {
+  piDefaultNotice,
+  piModifiedNodes,
+  piNodeNotes,
+  piReloadHint,
+  piWebModified,
+} from "./pi-gateway";
 import type { PiGatewayInfo } from "./types";
 
 /** A model of one of the gateway's nodes, as the default list offers it. */
@@ -18,8 +24,8 @@ const optionOf = ({ provider, model }: Choice) =>
 
 /**
  * pi's part of the gateway page's first row: what stands of its own files,
- * writing the nodes again once they were changed outside, and the default
- * model, of pi's own node or a link's.
+ * writing the nodes and web-search.json again once they were changed
+ * outside, and the default model, of pi's own node or a link's.
  */
 export default function PiGatewayControls({
   pi,
@@ -81,17 +87,19 @@ export default function PiGatewayControls({
       notify(piDefaultNotice(picked && names[at]));
     });
   const modified = piModifiedNodes(pi);
+  const web = piWebModified(pi);
   const rewrite = async () => {
     const names = modified.join("、");
-    if (
-      await confirmAction(
-        `用网关当前的模型覆盖 models.json 中被修改的 ${names} 节点？`,
-        "重新写入",
-      )
-    )
+    const question = !modified.length
+      ? "用网关当前的设置覆盖 web-search.json 中被修改的搜索配置？"
+      : `用网关当前的模型覆盖 models.json 中被修改的 ${names} 节点${web ? "，并重新写入 web-search.json" : ""}？`;
+    const done = !modified.length
+      ? `已重新写入 web-search.json，${piReloadHint}`
+      : `已重新写入 ${names} 节点${web ? `和 web-search.json，${piReloadHint}` : ""}`;
+    if (await confirmAction(question, "重新写入"))
       run(async () => {
         await edit({ op: "rewritePiNode" });
-        notify(`已重新写入 ${names} 节点`);
+        notify(done);
       });
   };
   return (
@@ -101,7 +109,7 @@ export default function PiGatewayControls({
           {note}
         </span>
       ))}
-      {running && modified.length > 0 && (
+      {running && (modified.length > 0 || web) && (
         <button className="secondary" disabled={busy} onClick={rewrite}>
           重新写入
         </button>

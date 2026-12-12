@@ -309,6 +309,39 @@ export type PiGatewayInfo = {
   version: string | null;
   /** The other platforms' gateways pi may be linked to. Absent from an instance before links. */
   links?: PiLinkInfo[];
+  /** pi's web search through the gateway; null where pi-web-access is not installed, absent from an instance before it. */
+  web?: PiWebInfo | null;
+};
+/** A provider of pi-web-access's that a linked platform's gateway serves natively. */
+export type PiWebProvider = "deepseek" | "openai" | "xai" | "gemini";
+/** One of those, for a platform pi is linked to. */
+export type PiWebBackend = {
+  backend: PiWebProvider;
+  /** The platform whose gateway serves it. */
+  clientId: Exclude<ClientId, "pi">;
+  /** The models it may search with, of the link's node in the protocol it speaks; none for DeepSeek, which takes none. */
+  models: string[];
+  /** The model it searches with. */
+  model: string | null;
+  /** It is written into web-search.json. */
+  written: boolean;
+  /** Why it is not, while asked for and pi's gateway runs. */
+  skipped: string | null;
+  /** Variables that take the place of what is written for it. */
+  overrides: string[];
+};
+/** What stands of pi's web search through the gateway. */
+export type PiWebInfo = {
+  enabled: boolean;
+  /** Where pi-web-access reads its settings, `~` for the home directory. */
+  path: string;
+  /** The keys Vela wrote there: none, as written, or changed outside since. */
+  file: PiNodeState;
+  /** Why the file cannot be read. */
+  error: string | null;
+  /** Variables the shell exports that may point pi-web-access at another file. */
+  pathOverrides: string[];
+  backends: PiWebBackend[];
 };
 /**
  * A gateway key other than the client's own: the key itself is never sent.

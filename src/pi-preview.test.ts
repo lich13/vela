@@ -178,3 +178,41 @@ it("answers for pi's logins, its usage and what can be imported", async () => {
     protocol: ready.protocol,
   });
 });
+
+it("sends pi's web search through the preview's links, with a model for each provider", async () => {
+  let pi = await gateway("pi");
+  expect(pi.pi?.web).toMatchObject({ enabled: false, backends: [] });
+  pi = (await run("set_pi_link", {
+    clientId: "codex",
+    enabled: true,
+    expectedRevision: pi.revision,
+  })) as GatewayState;
+  const on = (await run("update_gateway", {
+    clientId: "pi",
+    edit: { op: "setPiWeb", enabled: true, models: { openai: "codex-example" } },
+    expectedRevision: pi.revision,
+  })) as GatewayState;
+  expect(on.pi?.web).toMatchObject({
+    enabled: true,
+    path: "~/.pi/agent/web-search.json",
+    backends: [
+      {
+        backend: "openai",
+        clientId: "codex",
+        models: ["codex-example"],
+        model: "codex-example",
+      },
+    ],
+  });
+  const off = (await run("update_gateway", {
+    clientId: "pi",
+    edit: { op: "setPiWeb", enabled: false, models: {} },
+    expectedRevision: on.revision,
+  })) as GatewayState;
+  expect(off.pi?.web).toMatchObject({ enabled: false, file: "absent" });
+  await run("set_pi_link", {
+    clientId: "codex",
+    enabled: false,
+    expectedRevision: off.revision,
+  });
+});

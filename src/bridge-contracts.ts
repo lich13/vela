@@ -22,6 +22,7 @@ import type {
   LoginState,
   ModelCatalog,
   ModelMetadata,
+  PiWebProvider,
   Preferences,
   ProviderQuota,
   StartupState,
@@ -636,8 +637,14 @@ export type GatewayEdit =
     }
   /** Writes the managed default model into pi's settings.json, or with null removes it. */
   | { op: "setPiDefault"; model: string | null; provider?: string | null }
-  /** Writes pi's `vela` node again after it was changed outside. */
+  /** Writes pi's nodes, and web-search.json, again after they were changed outside. */
   | { op: "rewritePiNode" }
+  /** Sends pi's web search through the linked gateways with these models, or with enabled off puts back what was there. */
+  | {
+      op: "setPiWeb";
+      enabled: boolean;
+      models: Partial<Record<PiWebProvider, string>>;
+    }
   | { op: "import" }
   | {
       op: "dshModelsProvider";
