@@ -39,6 +39,20 @@ impl Protocol {
         }) || path == "/models"
             || path.starts_with("/models/")
     }
+    /// Whether a request of pi's at `path` is this protocol's. pi speaks to
+    /// one gateway in all four, and some paths would be more than one's: a
+    /// call of a Gemini model is Gemini's wherever its version puts it, the
+    /// models under `/v1` are the other three's, and those under Gemini's
+    /// other versions are Gemini's.
+    pub fn accepts_pi(self, path: &str) -> bool {
+        let gemini = super::gemini::model(path).is_some()
+            || (super::gemini::accepts(path) && path != "/v1" && !path.starts_with("/v1/"));
+        if gemini {
+            self == Self::GeminiNative
+        } else {
+            self != Self::GeminiNative && self.accepts(path)
+        }
+    }
 }
 
 /// How a Messages provider is sent its key.
@@ -58,8 +72,7 @@ pub struct Connection {
     pub headers: BTreeMap<String, String>,
     pub query: BTreeMap<String, String>,
     /// Messages only: how the key goes upstream; `None` is the protocol's
-    /// way. Saved for pi's providers; the request path reads it once pi's
-    /// forwarding does.
+    /// way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub messages_auth: Option<MessagesAuth>,
 }
@@ -77,7 +90,11 @@ impl Connection {
                     hyper::header::HeaderValue::from_static("2023-06-01"),
                 );
             }
-            ("x-api-key", token.to_owned())
+            if self.messages_auth == Some(MessagesAuth::Bearer) {
+                ("authorization", format!("Bearer {token}"))
+            } else {
+                ("x-api-key", token.to_owned())
+            }
         } else {
             ("authorization", format!("Bearer {token}"))
         };
@@ -112,5 +129,67 @@ impl Connection {
         url.as_str()
             .parse()
             .map_err(|_| error("供应商接口地址无效"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_of_pi_s_is_one_protocol_s_and_gemini_calls_are_gemini_s_alone() {
+        use Protocol::*;
+        for (path, takers) in [
+            ("/v1/responses", &[Responses][..]),
+            ("/v1/chat/completions", &[ChatCompletions]),
+            ("/v1/messages", &[Messages]),
+            ("/v1/messages/count_tokens", &[Messages]),
+            ("/v1beta/models/m:streamGenerateContent", &[GeminiNative]),
+            ("/v1beta/models/m:countTokens", &[GeminiNative]),
+            // Asked under `/v1`, a model's call is still Gemini's.
+            ("/v1/models/m:streamGenerateContent", &[GeminiNative]),
+            ("/v1/models/m:generateContent", &[GeminiNative]),
+            ("/v1beta/models", &[GeminiNative]),
+            ("/v1beta/models/m", &[GeminiNative]),
+            ("/v1/models", &[Responses, ChatCompletions, Messages]),
+            ("/v1/models/m", &[Responses, ChatCompletions, Messages]),
+            ("/v1/embeddings", &[]),
+        ] {
+            let taken: Vec<_> = [Responses, ChatCompletions, Messages, GeminiNative]
+                .into_iter()
+                .filter(|protocol| protocol.accepts_pi(path))
+                .collect();
+            assert_eq!(taken, takers, "{path}");
+        }
+        // Grok's stays as it was: every protocol of its own takes `/v1/models/*`.
+        assert!(Responses.accepts("/v1/models/m:streamGenerateContent"));
+        assert!(GeminiNative.accepts("/v1/models"));
+    }
+
+    #[test]
+    fn a_messages_provider_is_sent_its_key_the_way_it_keeps() {
+        let sent = |messages_auth| {
+            let mut headers = hyper::HeaderMap::new();
+            headers.insert("authorization", "Bearer local".parse().unwrap());
+            headers.insert("x-api-key", "local".parse().unwrap());
+            Connection {
+                protocol: Protocol::Messages,
+                messages_auth,
+                ..Default::default()
+            }
+            .authenticate(&mut headers, "fixture-key")
+            .unwrap();
+            headers
+        };
+        for auth in [None, Some(MessagesAuth::ApiKey)] {
+            let headers = sent(auth);
+            assert_eq!(headers["x-api-key"], "fixture-key");
+            assert!(!headers.contains_key("authorization"));
+            assert_eq!(headers["anthropic-version"], "2023-06-01");
+        }
+        let headers = sent(Some(MessagesAuth::Bearer));
+        assert_eq!(headers["authorization"], "Bearer fixture-key");
+        assert!(!headers.contains_key("x-api-key"));
+        assert_eq!(headers["anthropic-version"], "2023-06-01");
     }
 }

@@ -84,7 +84,21 @@ impl Call {
     /// The failure that ends a stream already opened, as this protocol says
     /// it. `kind` is the upstream's own name for the error where it gave one.
     fn failure(self, status: u16, kind: Option<&str>, message: &str) -> Frame<Bytes> {
-        let (event, payload) = match self {
+        let (event, payload) = self.payload(status, kind, message);
+        let event = event
+            .map(|name| format!("event: {name}\n"))
+            .unwrap_or_default();
+        Frame::data(Bytes::from(format!("\n\n{event}data: {payload}\n\n")))
+    }
+    /// An error as this protocol says it, and the event that carries it in
+    /// a stream. Anthropic's and Google's are the same as a whole answer.
+    pub(super) fn payload(
+        self,
+        status: u16,
+        kind: Option<&str>,
+        message: &str,
+    ) -> (Option<&'static str>, Value) {
+        match self {
             Self::Messages => (
                 Some("error"),
                 json!({
@@ -118,11 +132,7 @@ impl Call {
                     "error": {"code": status, "message": message, "status": google_status(status)},
                 }),
             ),
-        };
-        let event = event
-            .map(|name| format!("event: {name}\n"))
-            .unwrap_or_default();
-        Frame::data(Bytes::from(format!("\n\n{event}data: {payload}\n\n")))
+        }
     }
 }
 
@@ -174,6 +184,7 @@ async fn response_error_frame(
     call: Call,
     response: Response<WireBody>,
     fallback_status: u16,
+    client: ClientId,
 ) -> Frame<Bytes> {
     let status = response.status().as_u16();
     let effective_status = if status >= 400 {
@@ -181,6 +192,27 @@ async fn response_error_frame(
     } else {
         fallback_status
     };
+    // Inside a stream pi sees no status, and of Chat's error no more than
+    // its message: whatever it decides by is put in the message.
+    let pi = client == ClientId::Pi;
+    let fail = |kind: Option<&str>, message: &str| {
+        if pi {
+            call.failure(
+                effective_status,
+                kind,
+                &format!("{effective_status} {message}"),
+            )
+        } else {
+            call.failure(effective_status, kind, message)
+        }
+    };
+    if let Some(said) = response
+        .extensions()
+        .get::<super::forward::Said>()
+        .filter(|_| pi)
+    {
+        return fail(None, &said.for_pi());
+    }
     let encoding = response
         .headers()
         .get(header::CONTENT_ENCODING)
@@ -238,7 +270,7 @@ async fn response_error_frame(
                 .filter(|s| !s.is_empty())
         });
         if let Some(message) = raw_message {
-            return call.failure(effective_status, kind, message);
+            return fail(kind, message);
         }
         if let Some(kind) = kind.filter(|kind| *kind != "message") {
             return call.failure(
@@ -255,7 +287,7 @@ async fn response_error_frame(
             if !trimmed.is_empty() && !lower.starts_with("<!doctype") && !lower.starts_with("<html")
             {
                 let snippet: String = trimmed.chars().take(512).collect();
-                return call.failure(effective_status, None, &snippet);
+                return fail(None, &snippet);
             }
         }
     }
@@ -295,7 +327,9 @@ pub(super) async fn waiting(
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let _ = tx
-                .send(Ok(response_error_frame(call, response, status).await))
+                .send(Ok(
+                    response_error_frame(call, response, status, client).await
+                ))
                 .await;
             return;
         }
@@ -312,7 +346,7 @@ pub(super) async fn waiting(
         // A streamed request must get events; JSON cannot be spliced into an SSE body.
         if !is_sse {
             let _ = tx
-                .send(Ok(response_error_frame(call, response, 502).await))
+                .send(Ok(response_error_frame(call, response, 502, client).await))
                 .await;
             return;
         }
@@ -396,6 +430,72 @@ mod tests {
             ("/v1beta/models/gemini-fixture:countTokens", None),
         ] {
             assert_eq!(Call::of(&uri.parse().unwrap()), call, "{uri}");
+        }
+    }
+
+    /// The frame that ends an opened stream, as text.
+    async fn told(
+        call: Call,
+        response: super::Response<super::WireBody>,
+        client: super::ClientId,
+    ) -> String {
+        let frame = super::response_error_frame(call, response, 502, client).await;
+        String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn pi_is_told_inside_its_stream_what_it_decides_by() {
+        use super::super::forward::error;
+        use hyper::StatusCode;
+        let upstream = || {
+            hyper::Response::builder()
+                .status(429)
+                .body(super::super::replay::full(
+                    r#"{"error":{"message":"fixture slow down"}}"#,
+                ))
+                .unwrap()
+        };
+        let budget = || {
+            error(
+                StatusCode::GATEWAY_TIMEOUT,
+                crate::errors::code::RETRY_BUDGET_EXHAUSTED,
+                "排队与重试等待预算已耗尽",
+            )
+        };
+        // Chat's error reaches pi as its message alone: the status is in it.
+        let chat = told(Call::Chat, upstream(), super::ClientId::Pi).await;
+        assert!(
+            chat.contains(r#""message":"429 fixture slow down""#),
+            "{chat}"
+        );
+        let gemini = told(Call::Gemini, upstream(), super::ClientId::Pi).await;
+        assert!(gemini.contains(r#""code":429"#), "{gemini}");
+        assert!(
+            gemini.contains(r#""message":"429 fixture slow down""#),
+            "{gemini}"
+        );
+        // The gateway's own end, in pi's words for it.
+        let chat = told(Call::Chat, budget(), super::ClientId::Pi).await;
+        assert!(
+            chat.contains(r#""message":"504 out of budget: 排队与重试等待预算已耗尽""#),
+            "{chat}"
+        );
+        let messages = told(Call::Messages, budget(), super::ClientId::Pi).await;
+        assert!(messages.starts_with("\n\nevent: error\n"), "{messages}");
+        assert!(messages.contains("504 out of budget"), "{messages}");
+        // Every other client is told as before.
+        for client in [
+            super::ClientId::Claude,
+            super::ClientId::Grok,
+            super::ClientId::Dsh,
+        ] {
+            let chat = told(Call::Chat, upstream(), client).await;
+            assert!(chat.contains(r#""message":"fixture slow down""#), "{chat}");
+            let chat = told(Call::Chat, budget(), client).await;
+            assert!(
+                chat.contains(r#""message":"排队与重试等待预算已耗尽""#),
+                "{chat}"
+            );
         }
     }
 }

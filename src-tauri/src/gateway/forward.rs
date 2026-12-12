@@ -25,6 +25,9 @@ use tokio::sync::watch;
 #[cfg(test)]
 #[path = "error_frame_delivery_tests.rs"]
 mod error_frame_delivery_tests;
+#[cfg(test)]
+#[path = "pi_forward_tests.rs"]
+mod pi_forward_tests;
 #[derive(Clone, Copy)]
 struct ReceivedAt(i64);
 /// The id of the handed-out key a request came in with. A request that came
@@ -83,12 +86,13 @@ pub async fn serve(
                         async move{
                             Ok::<_,Infallible>(match routed {
                             Ok(g) => {
+                                let (client, path) = (g.client_id(), request.uri().path().to_owned());
                                 let mut client_stop = g.request_state().shutdown.as_ref().map(watch::Sender::subscribe);
-                                tokio::select! {
+                                answer(client, &path, tokio::select! {
                                     biased;
                                     _ = stopping(&mut client_stop) => error(StatusCode::SERVICE_UNAVAILABLE, code::GATEWAY_STOPPED, "客户端网关已停止"),
                                     response = forward(g,request) => response,
-                                }
+                                })
                             },
                             Err(super::listener::RouteError::NotFound) => error(StatusCode::NOT_FOUND, code::CLIENT, "客户端网关路径不存在"),
                             Err(super::listener::RouteError::Unauthorized) => error(StatusCode::UNAUTHORIZED, code::LOCAL_AUTH, "客户端网关凭据不匹配"),
@@ -230,21 +234,109 @@ async fn send_error_frame(
 pub(super) fn error(status: StatusCode, error_code: &str, message: &str) -> Response<WireBody> {
     let mut builder = Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, "application/json");
-    if matches!(
-        error_code,
-        code::CANCELLED | code::RETRY_BUDGET_EXHAUSTED | code::STOPPED
-    ) {
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(Said {
+            code: error_code.into(),
+            message: message.into(),
+            quota: false,
+        });
+    if final_code(error_code) {
         builder = builder.header("x-should-retry", "false");
     }
     builder
-        .body(replay::full(
-            serde_json::to_vec(
-                &serde_json::json!({"error":{"type":"vela_gateway","code":error_code,"message":message}}),
-            )
-            .unwrap(),
-        ))
+        .body(replay::full(own_body(error_code, message)))
         .unwrap()
+}
+/// Whether the gateway's error is the end of the request, which asking
+/// again would not change.
+fn final_code(error_code: &str) -> bool {
+    matches!(
+        error_code,
+        code::CANCELLED | code::RETRY_BUDGET_EXHAUSTED | code::STOPPED
+    )
+}
+fn own_body(error_code: &str, message: &str) -> Vec<u8> {
+    serde_json::to_vec(
+        &serde_json::json!({"error":{"type":"vela_gateway","code":error_code,"message":message}}),
+    )
+    .unwrap()
+}
+/// What the gateway answered of its own accord, kept beside the answer so
+/// that it can be told again in the words of the client's protocol.
+#[derive(Clone)]
+pub(super) struct Said {
+    code: String,
+    message: String,
+    /// The provider's quota was asked and found spent.
+    quota: bool,
+}
+/// pi's own words for what is final: pi retries or stops by what the
+/// message says and reads no header, and these are among the words it stops
+/// on (`out of budget`, pi-ai's `utils/retry.js`).
+const PI_FINAL: &str = "out of budget";
+/// pi's word for a spent quota, OpenAI's code, which it stops on too.
+const PI_QUOTA: &str = "insufficient_quota";
+impl Said {
+    /// The message as pi is told it: with the word it stops on where asking
+    /// again would change nothing.
+    pub(super) fn for_pi(&self) -> String {
+        if final_code(&self.code) {
+            format!("{PI_FINAL}: {}", self.message)
+        } else if self.quota {
+            format!("{PI_QUOTA}: {}", self.message)
+        } else {
+            self.message.clone()
+        }
+    }
+}
+/// The gateway's own error, told pi in the shape of the protocol it asked
+/// in: Anthropic's at the Messages paths, Google's at Gemini's, whose error
+/// pi sees no status of but the body's own code. The OpenAI paths keep the
+/// gateway's shape, which their SDK reads. What an upstream answered goes
+/// back as it came.
+fn told_pi(path: &str, mut response: Response<WireBody>) -> Response<WireBody> {
+    use super::held_stream::Call;
+    let Some(said) = response.extensions().get::<Said>().cloned() else {
+        return response;
+    };
+    let message = said.for_pi();
+    let path = path.trim_end_matches('/');
+    let shape = if path == "/v1/messages" || path.starts_with("/v1/messages/") {
+        Some(Call::Messages)
+    } else if super::provider_protocol::Protocol::GeminiNative.accepts_pi(path) {
+        Some(Call::Gemini)
+    } else {
+        None
+    };
+    let body = match shape {
+        Some(call) => {
+            serde_json::to_vec(&call.payload(response.status().as_u16(), None, &message).1).unwrap()
+        }
+        None => own_body(&said.code, &message),
+    };
+    response.headers_mut().remove(header::CONTENT_LENGTH);
+    *response.body_mut() = replay::full(body);
+    response
+}
+/// The answer that leaves the gateway for `client`.
+fn answer(client: super::ClientId, path: &str, response: Response<WireBody>) -> Response<WireBody> {
+    if client == super::ClientId::Pi {
+        told_pi(path, response)
+    } else {
+        response
+    }
+}
+/// A provider's quota was asked and found spent, and no other could serve.
+fn quota_spent() -> Response<WireBody> {
+    let mut response = error(
+        StatusCode::TOO_MANY_REQUESTS,
+        code::HTTP,
+        "本次额度查询确认耗尽，没有可用的替代供应商",
+    );
+    if let Some(said) = response.extensions_mut().get_mut::<Said>() {
+        said.quota = true;
+    }
+    response
 }
 fn is_messages_path(path: &str) -> bool {
     path.trim_end_matches('/') == "/v1/messages"
@@ -964,9 +1056,6 @@ async fn upstream_request(
         return Err(Unbuilt::Skip);
     };
     upstream.headers_mut().insert(header::AUTHORIZATION, auth);
-    if vertex && super::vertex::headers(upstream.headers_mut(), &route.provider.token).is_none() {
-        return Err(Unbuilt::Skip);
-    }
     if let Some(connection) = &route.grok {
         if connection
             .authenticate(upstream.headers_mut(), &route.provider.token)
@@ -978,6 +1067,10 @@ async fn upstream_request(
                 "供应商认证配置无效",
             ))));
         }
+    }
+    // Last: Google's key takes the place of whatever the connection set.
+    if vertex && super::vertex::headers(upstream.headers_mut(), &route.provider.token).is_none() {
+        return Err(Unbuilt::Skip);
     }
     if let Some(length) = mapped_length {
         upstream.headers_mut().remove(header::CONTENT_ENCODING);
@@ -1022,6 +1115,9 @@ struct Plan {
     /// They do for Claude because a provider of its queue asks to be given
     /// new or compacted conversations.
     claude_threads: bool,
+    /// They do for pi because a provider of the request's protocol asks to
+    /// be given new ones, and the request names its session.
+    pi_threads: bool,
     owned_search: bool,
     ownership: Option<std::sync::Arc<super::compaction::Lease>>,
     established_capacity_owner: Option<String>,
@@ -1069,7 +1165,11 @@ async fn plan(
         Ok(replay::RequestHints::default())
     };
     // A Gemini request says in its address what the others say in the body.
-    let gemini = super::gemini::request(gateway.client_id(), parts.uri.path());
+    let gemini = if gateway.client_id() == super::ClientId::Pi {
+        super::provider_protocol::Protocol::GeminiNative.accepts_pi(parts.uri.path())
+    } else {
+        super::gemini::request(gateway.client_id(), parts.uri.path())
+    };
     let stream_hint = websocket
         || (gemini && super::gemini::streams(parts.uri.path()))
         || hints.as_ref().is_ok_and(|h| h.stream)
@@ -1171,7 +1271,25 @@ async fn plan(
         && ids.iter().filter_map(|id| routes.get(id)).any(|route| {
             route.provider.take_new_threads || route.provider.handoff_after_compaction
         });
-    let threads = gateway.client_id() == super::ClientId::Codex || claude_threads;
+    // pi's likewise, in each protocol apart, once a provider of the protocol
+    // asks for new ones. Only a request that names its session has one: a
+    // summary, a call of a Gemini model, or a conversation kept out of the
+    // prompt cache names none, and starts at the head of the queue.
+    let pi_identity = (gateway.client_id() == super::ClientId::Pi
+        && parts.method == hyper::Method::POST
+        && !websocket)
+        .then(|| pi_conversing(&parts.uri))
+        .flatten()
+        .map(|protocol| super::compaction::pi_identity(&parts.headers, protocol.name()));
+    let pi_threads = mode == "auto"
+        && pi_identity
+            .as_ref()
+            .is_some_and(|(session, _)| session.is_some())
+        && ids
+            .iter()
+            .filter_map(|id| routes.get(id))
+            .any(|route| route.provider.take_new_threads);
+    let threads = gateway.client_id() == super::ClientId::Codex || claude_threads || pi_threads;
     let (thread, thread_identity) = if gateway.client_id() == super::ClientId::Codex
         && operation == crate::usage::model::Operation::WebSearch
         && !websocket
@@ -1179,6 +1297,8 @@ async fn plan(
         super::compaction::search_identity(&parts.headers)
     } else if claude_threads {
         super::compaction::claude_identity(&parts.headers)
+    } else if let Some(identity) = pi_identity {
+        identity
     } else {
         super::compaction::identity(&parts.headers)
     };
@@ -1238,11 +1358,13 @@ async fn plan(
             }
         }
     } else if mode == "auto"
-        && ((gateway.client_id() == super::ClientId::Codex && responses) || claude_threads)
+        && ((gateway.client_id() == super::ClientId::Codex && responses)
+            || claude_threads
+            || pi_threads)
         && !unknown_affinity
         && !auxiliary
     {
-        let queued = match super::compaction::queued(gateway) {
+        let mut queued = match super::compaction::queued(gateway) {
             Ok(queued) => queued,
             Err(e) => {
                 return Err(Box::new(error(
@@ -1252,6 +1374,10 @@ async fn plan(
                 )))
             }
         };
+        if pi_threads {
+            // A pi conversation is kept among the providers of its protocol.
+            queued.retain(|provider| routes.contains_key(&provider.id));
+        }
         if let Some(session) = thread.clone().filter(|_| {
             queued
                 .iter()
@@ -1333,6 +1459,7 @@ async fn plan(
         auxiliary,
         threads,
         claude_threads,
+        pi_threads,
         owned_search,
         ownership,
         established_capacity_owner,
@@ -1340,15 +1467,27 @@ async fn plan(
         delegated,
     })
 }
+/// The protocol of a pi call that names its session: one of the three whose
+/// requests carry it. Gemini's carry none.
+fn pi_conversing(uri: &Uri) -> Option<super::provider_protocol::Protocol> {
+    use super::{held_stream::Call, provider_protocol::Protocol};
+    match Call::of(uri)? {
+        Call::Messages => Some(Protocol::Messages),
+        Call::Responses => Some(Protocol::Responses),
+        Call::Chat => Some(Protocol::ChatCompletions),
+        Call::Gemini => None,
+    }
+}
 impl Plan {
     /// Whether the request's route is decided and recorded by its
-    /// conversation: a Codex or Claude model call, or a search that follows
-    /// its conversation's owner.
+    /// conversation: a Codex, Claude or pi model call, or a search that
+    /// follows its conversation's owner.
     fn tracked(&self, mode: &str) -> bool {
         mode == "auto"
             && self.threads
             && (self.responses
                 || self.claude_threads
+                || self.pi_threads
                 || (self.owned_search && self.ownership.is_some()))
     }
 }
@@ -1778,14 +1917,17 @@ impl Exchange<'_> {
             && super::held_stream::Call::of(&self.parts.uri).is_some()
     }
     /// The client's stream is opened before `route` answers and kept alive
-    /// meanwhile. Endless mode does so for Messages alone.
+    /// meanwhile. Endless mode does so for Messages, and for pi in each of
+    /// its protocols: pi gives up on a stream that sends nothing for its idle
+    /// limit, and any byte, a comment line too, keeps it waiting.
     fn opens_early(&self, route: &Route) -> bool {
         use super::held_stream::Call;
         self.plan.stream_hint
             && !self.websocket
             && Call::of(&self.parts.uri).is_some_and(|call| {
                 route.provider.buffer_complete_response
-                    || (call == Call::Messages && self.endless(route))
+                    || (self.endless(route)
+                        && (call == Call::Messages || route.client_id == super::ClientId::Pi))
             })
     }
     fn max_waiting(&self) -> usize {
@@ -2465,11 +2607,7 @@ impl Exchange<'_> {
                             .insert((owner.provider.id.clone(), owner.provider.version.clone()));
                         self.failover
                             .failure(super::failover::Failure::AccountRejected);
-                        self.last = Some(error(
-                            StatusCode::TOO_MANY_REQUESTS,
-                            code::HTTP,
-                            "本次额度查询确认耗尽，没有可用的替代供应商",
-                        ));
+                        self.last = Some(quota_spent());
                         self.last_category = code::HTTP;
                         self.last_error = cause.map(Into::into);
                     }
@@ -4839,6 +4977,16 @@ async fn forward_inner(
             "本地网关认证失败",
         );
     };
+    if gateway.client_id() == super::ClientId::Pi && request.headers().contains_key(header::UPGRADE)
+    {
+        // pi speaks HTTP and server-sent events alone: what asks to become
+        // something else is not pi's, and is neither bridged nor tunnelled.
+        return error(
+            StatusCode::BAD_REQUEST,
+            code::WS_UNSUPPORTED,
+            "pi 网关不支持协议升级",
+        );
+    }
     let websocket = request
         .headers()
         .get(header::UPGRADE)
@@ -4954,7 +5102,10 @@ async fn forward_inner(
         };
         let mut failover = super::failover::Tracker::new(plan.usage_trace.clone());
         failover.attach_wait_budget(&request_budget);
-        if mode == "auto" && plan.threads && (plan.responses || plan.claude_threads) {
+        if mode == "auto"
+            && plan.threads
+            && (plan.responses || plan.claude_threads || plan.pi_threads)
+        {
             failover.diagnostics(&gateway);
             if let Some(log) = failover.routing() {
                 log.pending(

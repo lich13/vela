@@ -99,6 +99,9 @@ impl Service {
         if client == ClientId::Agy && config.enabled {
             return Err(failure("Antigravity 支持连接测试"));
         }
+        if config.enabled && self.gateway(client)?.pi_gemini_provider(provider) {
+            return Err(failure(super::PI_GEMINI));
+        }
         config.model = config.model.trim().into();
         if !["smart", "fixed"].contains(&config.mode.as_str())
             || !(1..=525600).contains(&config.interval_minutes)

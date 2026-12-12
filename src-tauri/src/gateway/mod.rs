@@ -628,6 +628,9 @@ impl Route {
         if self.client_id == ClientId::Dsh && delegation::dsh_tool_path(path).is_some() {
             return true;
         }
+        if self.client_id == ClientId::Pi {
+            return self.protocol().accepts_pi(path);
+        }
         self.grok.as_ref().is_none_or(|c| c.protocol.accepts(path))
     }
     fn target(
@@ -1951,13 +1954,44 @@ impl Gateway {
             ));
         }
         let threads = matches!(self.0.client, ClientId::Codex | ClientId::Claude);
-        if !threads && matches!(&edit, Edit::TakeoverProvider { .. }) {
+        if self.0.client == ClientId::Pi {
+            // pi's providers take new conversations but no compacted ones:
+            // its summaries name no conversation. Nor does a Gemini request.
+            let (id, handoff, take) = match &edit {
+                Edit::TakeoverProvider {
+                    id,
+                    handoff_after_compaction,
+                    take_new_threads,
+                }
+                | Edit::PolicyProvider {
+                    id,
+                    handoff_after_compaction,
+                    take_new_threads,
+                    ..
+                } => (Some(id), *handoff_after_compaction, *take_new_threads),
+                _ => (None, None, None),
+            };
+            if handoff == Some(true) {
+                return Err(AppError::new(code::SETTINGS, "pi 不适用压缩后接管"));
+            }
+            if take == Some(true)
+                && id
+                    .and_then(|id| s.store.grok_connections.get(id))
+                    .is_some_and(|c| c.protocol == provider_protocol::Protocol::GeminiNative)
+            {
+                return Err(AppError::new(
+                    code::SETTINGS,
+                    "Gemini 协议的请求不带会话标识，不能接收新线程",
+                ));
+            }
+        } else if !threads && matches!(&edit, Edit::TakeoverProvider { .. }) {
             return Err(AppError::new(
                 code::SETTINGS,
                 "接管策略仅适用于 Codex 和 Claude Code",
             ));
         }
         if !threads
+            && self.0.client != ClientId::Pi
             && matches!(
                 &edit,
                 Edit::PolicyProvider {
