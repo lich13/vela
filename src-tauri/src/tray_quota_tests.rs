@@ -1375,6 +1375,7 @@ fn pi_login(
                     label: (*label).into(),
                     remaining: Some(Decimal::from(*left)),
                     bounds: None,
+                    restarted_at: None,
                 })
                 .collect(),
         }],
