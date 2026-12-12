@@ -524,16 +524,15 @@ impl Runtime {
                             gateway::ClientId::Claude,
                             gateway::ClientId::Grok,
                             gateway::ClientId::Dsh,
+                            gateway::ClientId::Pi,
                         ] {
                             if !attentive && !(client == gateway::ClientId::Codex && sign_ins.codex)
                             {
                                 continue;
                             }
-                            if let Ok(stamp) = poll_rt.home(client).and_then(|home| {
-                                poll_rt
-                                    .gateway(client)
-                                    .config_stamp(&home, moved_cache.entry(client).or_default())
-                            }) {
+                            if let Ok(stamp) = poll_rt
+                                .editor_config_stamp(client, moved_cache.entry(client).or_default())
+                            {
                                 if moved_versions.get(&client) != Some(&stamp) {
                                     changed_clients.push((client, stamp.1.clone(), stamp.2));
                                     moved_versions.insert(client, stamp);
@@ -917,6 +916,19 @@ impl Runtime {
     }
     pub(crate) fn sign_ins(&self) -> SignIns {
         self.sink.sign_ins()
+    }
+    /// How a client's configuration stands, for the poll to compare. pi's
+    /// three files are told together.
+    pub(crate) fn editor_config_stamp(
+        &self,
+        client: gateway::ClientId,
+        cache: &mut auth_cache::Cache<Result<String>>,
+    ) -> Result<(String, String, bool)> {
+        let home = self.home(client)?;
+        if client == gateway::ClientId::Pi {
+            return crate::pi_config::config_stamp(&home);
+        }
+        self.gateway(client).config_stamp(&home, cache)
     }
     /// Announces a client's configuration file as it now stands.
     pub(crate) fn publish_config(&self, client: gateway::ClientId, revision: &str, guarded: bool) {
