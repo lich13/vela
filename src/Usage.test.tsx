@@ -2116,9 +2116,10 @@ describe("Claude cycles as time ranges", () => {
     );
     await userEvent.click(sevenDays);
     await waitFor(() => expect(statsFilter().start).toBe(reset));
-    expect(
-      screen.getByRole("button", { name: "用量时间范围" }),
-    ).toHaveTextContent("当前 7d 周期（重置后）");
+    // The time button is a column wide: the menu tells of the reset, the button keeps the short name.
+    const button = screen.getByRole("button", { name: "用量时间范围" });
+    expect(button).toHaveTextContent("当前 7d 周期");
+    expect(button).not.toHaveTextContent("重置后");
   });
 
   it("reads the month under way from its start, and a month before it to the moment short of the next", async () => {

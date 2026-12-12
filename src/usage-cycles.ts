@@ -160,6 +160,10 @@ export const cycleSpan = (cycle: ClaudeCycle) =>
  * alone: the button is a column wide, and the years are in its title.
  */
 export const cycleBrief = (cycle: ClaudeCycle) =>
-  cycle.live ? cycle.label : `订阅周期 ${between(monthDay, cycle)}`;
+  cycle.id === weekCycle
+    ? "当前 7d 周期"
+    : cycle.live
+      ? cycle.label
+      : `订阅周期 ${between(monthDay, cycle)}`;
 /** The bounds to the second. */
 export const cycleExact = (cycle: ClaudeCycle) => between(second, cycle);

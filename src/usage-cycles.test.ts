@@ -135,7 +135,8 @@ describe("claudeCycles", () => {
       until: weekEnd,
       live: true,
     });
-    expect(cycleBrief(cycles.week!)).toBe("当前 7d 周期（重置后）");
+    // The time button is a column wide: it keeps the short name.
+    expect(cycleBrief(cycles.week!)).toBe("当前 7d 周期");
     expect(cycleSpan(cycles.week!)).toBe("12/09 08:30 — 12/12 13:59");
     // Another period's reset is not the seven days'.
     const fable = claudeCycles(
