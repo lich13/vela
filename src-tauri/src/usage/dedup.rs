@@ -457,6 +457,7 @@ pub(super) fn supplement(c: &Connection, links: &Links, id: &str) -> Result<()> 
                 .final_attempt()
                 .cloned()
                 .expect("checked final attempt");
+            let client = current.client.clone();
             let last = current.attempts.last_mut().expect("checked final attempt");
             let mut consensus = Tokens::default();
             macro_rules! agree { ($($f:ident),*) => {$(
@@ -538,9 +539,10 @@ pub(super) fn supplement(c: &Connection, links: &Links, id: &str) -> Result<()> 
             }
             last.annotate_availability("proxy");
             // Existing billed snapshots are immutable. A previously unpriced
-            // record uses a matching known rate snapshot with its own multiplier.
+            // record uses a matching known rate snapshot with its own
+            // multiplier, charged by the rule it would have been as it ended.
             if last.price.is_none() && !last.operation.tool() {
-                last.price = previous_price
+                let quote = previous_price
                     .as_ref()
                     .or_else(|| {
                         donors
@@ -549,16 +551,14 @@ pub(super) fn supplement(c: &Connection, links: &Links, id: &str) -> Result<()> 
                             .find(|p| Some(p.model.as_str()) == last.pricing_model.as_deref())
                     })
                     .filter(|p| Some(p.model.as_str()) == last.pricing_model.as_deref())
-                    .and_then(|p| {
-                        Quote {
-                            model: p.model.clone(),
-                            data: p.basis.clone(),
-                            version: p.version.clone(),
-                            source: p.source.clone(),
-                            multiplier: last.cost_multiplier.clone(),
-                        }
-                        .calculate(&last.tokens, last.price_tier())
+                    .map(|p| Quote {
+                        model: p.model.clone(),
+                        data: p.basis.clone(),
+                        version: p.version.clone(),
+                        source: p.source.clone(),
+                        multiplier: last.cost_multiplier.clone(),
                     });
+                last.price = last.charge(quote.as_ref(), &client);
             }
             current.gateway_reported = Some(original);
         }
