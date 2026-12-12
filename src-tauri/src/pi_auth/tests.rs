@@ -1,6 +1,6 @@
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use identity::Profile;
+use identity::{GoogleAccount, Profile};
 use std::{
     fs,
     sync::atomic::{AtomicUsize, Ordering},
@@ -15,12 +15,18 @@ impl Profiles for NoProfiles {
     fn anthropic(&self, _: &str) -> Option<Profile> {
         None
     }
+    fn google(&self, _: &str) -> Option<GoogleAccount> {
+        None
+    }
 }
 /// Answers for the tokens it knows and counts what it was asked.
 #[derive(Default)]
 struct Answers {
     known: BTreeMap<String, Profile>,
     asked: AtomicUsize,
+    /// Google's answers, and how often Google was asked.
+    google: BTreeMap<String, GoogleAccount>,
+    asked_google: AtomicUsize,
 }
 impl Answers {
     fn with(mut self, token: &str, account: &str) -> Self {
@@ -38,11 +44,29 @@ impl Answers {
     fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
     }
+    /// Google tells that `token` is the account `subject`'s.
+    fn with_google(mut self, token: &str, subject: &str) -> Self {
+        self.google.insert(
+            token.to_owned(),
+            GoogleAccount {
+                subject: subject.to_owned(),
+                email: Some(format!("{subject}@example.invalid")),
+            },
+        );
+        self
+    }
+    fn asked_google(&self) -> usize {
+        self.asked_google.load(Ordering::SeqCst)
+    }
 }
 impl Profiles for Answers {
     fn anthropic(&self, token: &str) -> Option<Profile> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         self.known.get(token).cloned()
+    }
+    fn google(&self, token: &str) -> Option<GoogleAccount> {
+        self.asked_google.fetch_add(1, Ordering::SeqCst);
+        self.google.get(token).cloned()
     }
 }
 
