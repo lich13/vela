@@ -6,9 +6,14 @@ import {
   powerPreview,
 } from "./power-preview";
 import { gatewayPreview } from "./gateway-preview";
+import { piCommands, piPreview } from "./pi-preview";
 import { instanceCommands, instancePreview } from "./instance-preview";
 import { providerTestingPreview } from "./provider-testing-preview";
-import type { ClaudeAuthState, QuickPreferences } from "./bridge-contracts";
+import type {
+  ClaudeAuthState,
+  PiImportResult,
+  QuickPreferences,
+} from "./bridge-contracts";
 import {
   GATEWAY_CLIENTS,
   type ClientId,
@@ -342,6 +347,19 @@ export async function run(
   if (usageCommands.includes(name)) return usagePreview(name, args, emit);
   if (powerCommands.includes(name)) return powerPreview(name, args, emit);
   if (instanceCommands.includes(name)) return instancePreview(name, args, emit);
+  if (piCommands.includes(name)) return piPreview(name, args, emit);
+  // pi's files are read and saved by its own commands; these refuse it, as
+  // the app does, and never answer with another client's document.
+  if (
+    args.clientId === "pi" &&
+    [
+      "read_config",
+      "read_previous_config",
+      "validate_config",
+      "save_config",
+    ].includes(name)
+  )
+    throw { code: "UNSUPPORTED", message: "pi 的配置文件不经由此命令读写" };
   if (name === "get_quick") return { ...quick };
   if (name === "set_quick") {
     // With an instance named, the list is that instance's and no other's.
@@ -405,10 +423,15 @@ export async function run(
       "preview_grok_import",
       "cancel_grok_import",
       "commit_grok_import",
+      "preview_pi_import",
+      "cancel_pi_import",
+      "commit_pi_import",
     ].includes(name)
   ) {
     const result = gatewayPreview(name, args);
     if (name === "commit_grok_import") emit("gateway-state", result);
+    if (name === "commit_pi_import")
+      emit("gateway-state", (result as PiImportResult).state);
     return result;
   }
   if (
