@@ -1042,6 +1042,15 @@ impl ProviderCopy {
         }
     }
 }
+/// Whether a provider on `connection` is sent its key as a bearer token
+/// where its protocol, Messages, would send `x-api-key`. Every other
+/// protocol has one way of its own, and so does a provider with none.
+pub(super) fn sends_bearer(connection: Option<&super::provider_protocol::Connection>) -> bool {
+    use super::provider_protocol::{MessagesAuth, Protocol};
+    connection.is_some_and(|c| {
+        c.protocol == Protocol::Messages && c.messages_auth == Some(MessagesAuth::Bearer)
+    })
+}
 impl Store {
     /// Whether requests may go to `provider` as the mode stands: one of the
     /// queue, or in manual mode the one chosen.
@@ -1084,22 +1093,26 @@ impl Store {
 
     /// Whether a provider here already reaches `base` with `token` over
     /// `protocol`; one that keeps no protocol of its own matches any. Given
-    /// `headers`, only one that sends just those counts.
+    /// `connection`, only one that sends just its headers, and its key the
+    /// way it does, counts.
     pub(super) fn holds(
         &self,
         base: &str,
         token: &str,
         protocol: super::provider_protocol::Protocol,
-        headers: Option<&BTreeMap<String, String>>,
+        connection: Option<&super::provider_protocol::Connection>,
     ) -> bool {
         let Ok(url) = base_url(base, self.settings.port) else {
             return false;
         };
         self.providers.iter().any(|p| {
-            let connection = self.grok_connections.get(&p.id);
+            let held = self.grok_connections.get(&p.id);
             p.token == token
-                && connection.is_none_or(|c| c.protocol == protocol)
-                && headers.is_none_or(|h| connection.map_or(h.is_empty(), |c| c.headers == *h))
+                && held.is_none_or(|c| c.protocol == protocol)
+                && connection.is_none_or(|wanted| {
+                    held.map_or(wanted.headers.is_empty(), |c| c.headers == wanted.headers)
+                        && sends_bearer(held) == sends_bearer(Some(wanted))
+                })
                 && base_url(&p.base_url, self.settings.port).is_ok_and(|u| {
                     u.as_str().trim_end_matches('/') == url.as_str().trim_end_matches('/')
                 })

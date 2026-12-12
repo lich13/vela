@@ -61,7 +61,8 @@ impl Candidate {
     }
 
     /// Whether this settled item and `other` are one provider with its key:
-    /// the same address, key, protocol and headers.
+    /// the same address, key, protocol and headers, the key sent the same
+    /// way.
     fn same(&self, other: &Candidate) -> bool {
         let usable = |c: &Candidate| {
             matches!(
@@ -72,15 +73,20 @@ impl Candidate {
         let (Some(a), Some(b)) = (&self.copy, &other.copy) else {
             return false;
         };
-        let headers =
-            |copy: &ProviderCopy| copy.grok_connection.as_ref().map(|c| c.headers.clone());
+        let way = |copy: &ProviderCopy| {
+            let connection = copy.grok_connection.as_ref();
+            (
+                connection.map(|c| c.headers.clone()),
+                model::sends_bearer(connection),
+            )
+        };
         usable(self)
             && usable(other)
             && !a.provider.token.is_empty()
             && a.provider.token == b.provider.token
             && self.item.protocol == other.item.protocol
             && self.item.base_url == other.item.base_url
-            && headers(a) == headers(b)
+            && way(a) == way(b)
     }
 }
 
@@ -539,13 +545,13 @@ fn found(
 }
 
 /// Whether a provider in `store` already reaches where `copy` does, the way
-/// it does.
+/// it does: with the same headers, and its key sent the same way.
 fn held(store: &Store, copy: &ProviderCopy, protocol: Protocol) -> bool {
     store.holds(
         &copy.provider.base_url,
         &copy.provider.token,
         protocol,
-        copy.grok_connection.as_ref().map(|c| &c.headers),
+        copy.grok_connection.as_ref(),
     )
 }
 
