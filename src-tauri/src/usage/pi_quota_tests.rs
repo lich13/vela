@@ -1,7 +1,10 @@
 //! pi's logins asked for their quotas, of a fake in place of ChatGPT and
 //! Claude.
 use super::*;
-use crate::usage::Remaining;
+use crate::usage::{
+    model::{Attempt, Record, Tokens},
+    Remaining,
+};
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::fs;
@@ -356,6 +359,8 @@ fn an_account_carries_the_tray_fields_and_its_provider() {
         },
         provider: "anthropic".into(),
         provider_label: "Anthropic".into(),
+        usage: Vec::new(),
+        local: None,
     };
     let value = serde_json::to_value(PiUsageQuota {
         accounts: vec![account],
@@ -367,4 +372,154 @@ fn an_account_carries_the_tray_fields_and_its_provider() {
     assert_eq!(account["refreshedAt"], serde_json::Value::Null);
     assert_eq!(account["provider"], "anthropic");
     assert_eq!(account["providerLabel"], "Anthropic");
+}
+
+/// pi's answer of `provider` asked directly at `at`, with `tokens` of output.
+fn answered(id: &str, provider: &str, at: i64, output: u64) -> Record {
+    Record {
+        id: id.into(),
+        client: "pi".into(),
+        source: "pi".into(),
+        session_id: Some("fixture-session".into()),
+        started_at: at,
+        finished_at: Some(at + 1000),
+        completed: output > 0,
+        attempts: vec![Attempt {
+            id: format!("{id}-attempt"),
+            api_provider: Some(provider.into()),
+            requested_model: Some("fixture-model".into()),
+            outcome: if output > 0 { "completed" } else { "failed" }.into(),
+            started_at: at,
+            duration_ms: 1000,
+            transport: "session_direct".into(),
+            tokens: Tokens {
+                input: Some(10),
+                output: Some(output),
+                ..Tokens::default()
+            },
+            ..Attempt::default()
+        }],
+        ..Record::default()
+    }
+}
+
+#[tokio::test]
+async fn a_period_tells_what_pi_sent_its_provider_while_the_account_held_the_login() {
+    let (dir, usage) = setup("periods", logins(now() + HOUR));
+    let at = now();
+    // The Anthropic account took the login ten hours ago; before that
+    // another one held it.
+    let accounts_path = dir.path().join("pi-accounts.json");
+    let mut accounts: Value = serde_json::from_slice(&fs::read(&accounts_path).unwrap()).unwrap();
+    accounts["providers"]["anthropic"]["activations"] = json!([
+        {"account": "periods-other", "sinceMs": at - 50 * HOUR},
+        {"account": "periods-a", "sinceMs": at - 10 * HOUR},
+    ]);
+    fs::write(&accounts_path, accounts.to_string()).unwrap();
+    usage
+        .query(|db| {
+            db.write_batch(
+                &[
+                    // Within the five hours, the account's.
+                    answered("p-1", "anthropic", at - 30 * 60_000, 5),
+                    // Within the week only, the account's.
+                    answered("p-2", "anthropic", at - 90 * 60_000 - 3 * HOUR, 5),
+                    // Within the week, but the other account's.
+                    answered("p-3", "anthropic", at - 20 * HOUR, 5),
+                    // Another provider's.
+                    answered("p-4", "relay", at - 30 * 60_000, 5),
+                    // ChatGPT's, whose account no activations tell.
+                    answered("p-5", "openai-codex", at - 30 * 60_000, 7),
+                ],
+                None,
+            )
+        })
+        .unwrap();
+    let fake = Fake {
+        claude: Mutex::new(vec![Ok(windows(40))]),
+        ..Fake::default()
+    };
+    let (accounts, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    let requests = |account: &PiQuotaAccount| -> Vec<Option<u64>> {
+        account
+            .usage
+            .iter()
+            .map(|usage| usage.as_ref().map(|usage| usage.requests))
+            .collect()
+    };
+    assert_eq!(requests(&accounts[0]), [Some(1), Some(2)]);
+    assert_eq!(accounts[0].usage[0].as_ref().unwrap().tokens, 15);
+    assert_eq!(requests(&accounts[1]), [Some(1)]);
+    assert!(accounts[2].usage.is_empty());
+    // The tray is told the quota alone.
+    let tray = Asked {
+        quota_only: true,
+        asking: false,
+        ..asked(false)
+    };
+    let (listed, _) = ask(&fake, &dir, &usage, tray).await;
+    assert!(listed.iter().all(|account| account.usage.is_empty()));
+}
+
+#[tokio::test]
+async fn google_ai_ultra_tells_its_use_and_when_its_allowance_ran_out() {
+    let mut auth = logins(now() + HOUR);
+    auth["google-ai-ultra"] = json!({"type": "oauth", "access": "fixture-ultra-token", "refresh": "fixture", "expires": now() + HOUR});
+    let (dir, usage) = setup("ultra", auth);
+    let at = now();
+    let exhausted = at - 2 * HOUR;
+    usage
+        .query(|db| {
+            db.write_batch(
+                &[
+                    answered("u-1", "google-ai-ultra", at - 3 * HOUR, 5),
+                    answered("u-2", "google-ai-ultra", exhausted - 1000, 0),
+                    // Older than the thirty days.
+                    answered("u-3", "google-ai-ultra", at - 40 * 24 * HOUR, 5),
+                ],
+                None,
+            )?;
+            db.save_pi_allowance(&crate::usage::pi_sessions::Exhausted {
+                provider: "google-ai-ultra".into(),
+                at: exhausted,
+                resets_at: Some(at + 24 * HOUR),
+            })
+        })
+        .unwrap();
+    let fake = Fake {
+        claude: Mutex::new(vec![Ok(windows(40)), Ok(windows(40))]),
+        ..Fake::default()
+    };
+    let ultra = |accounts: &[PiQuotaAccount]| {
+        accounts
+            .iter()
+            .find(|account| account.provider == "google-ai-ultra")
+            .cloned()
+            .unwrap()
+    };
+    let (accounts, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    let card = ultra(&accounts);
+    assert_eq!(card.provider_label, "Google AI Ultra");
+    assert_eq!(card.account.note.as_deref(), Some(NO_QUOTA_API));
+    assert!(card.account.tracks.is_empty());
+    let local = card.local.unwrap();
+    assert_eq!(local.usage.requests, 2);
+    assert_eq!(
+        (local.exhausted_at, local.resets_at),
+        (Some(exhausted), Some(at + 24 * HOUR))
+    );
+    // Not asked of Google, nor in the tray.
+    assert!(!fake
+        .asked
+        .lock()
+        .iter()
+        .any(|asked| asked.contains("ultra")));
+    // A request it answered since says the allowance is back.
+    usage
+        .query(|db| db.write_batch(&[answered("u-4", "google-ai-ultra", at - HOUR, 5)], None))
+        .unwrap();
+    let (accounts, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    let local = ultra(&accounts).local.unwrap();
+    assert_eq!(local.usage.requests, 3);
+    assert_eq!((local.exhausted_at, local.resets_at), (None, None));
 }

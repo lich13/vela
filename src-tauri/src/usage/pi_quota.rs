@@ -4,11 +4,19 @@
 //! end the login pi holds. A token past its end waits for pi to renew it.
 //! Vela knows how to ask ChatGPT's and Claude's logins; pi's other logins
 //! are listed without a quota.
+//!
+//! What pi's sessions on this machine sent a provider directly is told with
+//! its login: within each period of the quota, and for Google AI Ultra,
+//! which has none to ask, over the last 30 days, with what Google last said
+//! of the plan's allowance.
 use super::{
-    claude_local::KeptWindow,
-    claude_quota::{self, Window},
+    claude_local::{KeptWindow, Tally},
+    claude_quota::{self, Window, WindowUsage},
     codex_quota,
     model::{failure, now},
+    pi_sessions::Vault,
+    storage_v12,
+    store::Store,
 };
 use crate::{
     core::QuotaLogin,
@@ -17,7 +25,8 @@ use crate::{
     runtime::{Event, Runtime},
     storage::{self, Result},
     tray_quota_rpc::{
-        claude_periods, codex_track, TrayQuotaAccount, TrayQuotaResponse, TrayQuotaTrack,
+        claude_periods, codex_track, TrayQuotaAccount, TrayQuotaBounds, TrayQuotaPeriod,
+        TrayQuotaResponse, TrayQuotaTrack,
     },
 };
 use parking_lot::Mutex;
@@ -39,6 +48,12 @@ const ASKED: [(&str, &str); 2] = [
     ("openai-codex", "ChatGPT Plus/Pro (Codex)"),
 ];
 pub(crate) const NO_QUOTA: &str = "此登录暂无额度查询";
+/// The provider whose plan has an allowance no one can ask after, and what
+/// pi calls it.
+const ULTRA: (&str, &str) = ("google-ai-ultra", "Google AI Ultra");
+pub(crate) const NO_QUOTA_API: &str = "Google 未提供额度查询接口";
+/// How far back the use of a provider without a quota is counted.
+const LOCAL_DAYS: i64 = 30;
 /// What is said of a login whose access token has run out: pi renews it
 /// when it next uses it.
 pub(crate) const AWAITING: &str = "等待 pi 续期";
@@ -55,6 +70,29 @@ pub struct PiQuotaAccount {
     pub account: TrayQuotaAccount,
     pub provider: String,
     pub provider_label: String,
+    /// What pi's sessions sent the provider directly within each period of
+    /// the first track, in their order; none for a period that does not
+    /// tell where it began, or where whose use it was cannot be told.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<Option<WindowUsage>>,
+    /// Of a provider with no quota to ask: what pi's sessions sent it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalUsage>,
+}
+
+/// What pi's sessions sent a provider directly since `since`, and what it
+/// last said of the plan's allowance.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalUsage {
+    pub since: i64,
+    pub usage: WindowUsage,
+    /// When the provider said the allowance was used up, where that still
+    /// holds: it has not said when it comes back or that is still to come,
+    /// and no request it answered came after.
+    pub exhausted_at: Option<i64>,
+    /// When it said the allowance comes back.
+    pub resets_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -223,11 +261,13 @@ async fn quotas(
 ) -> (Vec<PiQuotaAccount>, Option<bool>) {
     let mut accounts = Vec::new();
     let mut changed = None;
+    let vault = Vault::load(data);
     for login in logins(home) {
         let label = ASKED
             .iter()
             .find(|(provider, _)| *provider == login.provider)
             .map(|(_, label)| *label);
+        let ultra = login.provider == ULTRA.0;
         let quota = label.is_some() && login.oauth;
         if asked.quota_only && !quota {
             continue;
@@ -248,13 +288,18 @@ async fn quotas(
             id: key.clone(),
             name: Some(saved.as_ref().map_or(UNNAMED, |(_, name)| name).to_owned()),
             current: true,
-            note: (!quota).then(|| NO_QUOTA.to_owned()),
+            note: (!quota).then(|| if ultra { NO_QUOTA_API } else { NO_QUOTA }.to_owned()),
             ..TrayQuotaAccount::default()
         };
         let mut account = PiQuotaAccount {
             account: named.clone(),
             provider: login.provider.clone(),
-            provider_label: label.unwrap_or(&login.provider).to_owned(),
+            provider_label: label
+                .or(ultra.then_some(ULTRA.1))
+                .unwrap_or(&login.provider)
+                .to_owned(),
+            usage: Vec::new(),
+            local: None,
         };
         if quota {
             let token = storage::digest(login.access.as_deref().unwrap_or_default().as_bytes());
@@ -294,9 +339,110 @@ async fn quotas(
                 };
             }
         }
+        // The tray tells the quota alone.
+        if !asked.quota_only {
+            let holder = saved.as_ref().map(|(id, _)| id.as_str());
+            let periods = account
+                .account
+                .tracks
+                .first()
+                .map_or(&[][..], |track| &track.periods[..]);
+            if !periods.is_empty() {
+                account.usage = usage
+                    .read(|db| period_usage(db, &vault, &login.provider, holder, periods))
+                    .unwrap_or_default();
+            }
+            if ultra {
+                account.local = usage
+                    .read(|db| local_usage(db, &login.provider, now()))
+                    .ok();
+            }
+        }
         accounts.push(account);
     }
     (accounts, changed)
+}
+
+/// What pi's sessions sent `provider` directly within each of `periods`,
+/// counted as `claude_local` counts Claude Code's: only what they sent while
+/// the account `holder` held the login, where the accounts tell who held it
+/// when; nothing where they do and the login is no account's.
+fn period_usage(
+    db: &Store,
+    vault: &Vault,
+    provider: &str,
+    holder: Option<&str>,
+    periods: &[TrayQuotaPeriod],
+) -> Result<Vec<Option<WindowUsage>>> {
+    let told = vault.tracks(provider);
+    let spans: Vec<_> = periods
+        .iter()
+        .map(|period| match period.bounds {
+            Some(TrayQuotaBounds::Range { start, end })
+                if start < end && (holder.is_some() || !told) =>
+            {
+                Some((start, end))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut tallies: Vec<Tally> = spans.iter().map(|_| Tally::default()).collect();
+    let from = spans.iter().flatten().map(|(start, _)| *start).min();
+    let until = spans.iter().flatten().map(|(_, end)| *end).max();
+    if let (Some(from), Some(until)) = (from, until) {
+        storage_v12::scan_client_attempts(&db.connection, "pi", from, until - 1, None, |row| {
+            if row.api_provider.as_deref() != Some(provider)
+                || (told
+                    && vault
+                        .account_at(provider, row.time)
+                        .map(|entry| entry.id.as_str())
+                        != holder)
+            {
+                return Ok(());
+            }
+            for (span, tally) in spans.iter().zip(&mut tallies) {
+                if span.is_some_and(|(start, end)| start <= row.time && row.time < end) {
+                    tally.add(&row);
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(spans
+        .iter()
+        .zip(tallies)
+        .map(|(span, tally)| span.map(|_| tally.usage()))
+        .collect())
+}
+
+/// What pi's sessions sent `provider` directly in the `LOCAL_DAYS` before
+/// `at`, and whether its allowance was used up then.
+fn local_usage(db: &Store, provider: &str, at: i64) -> Result<LocalUsage> {
+    let since = at - LOCAL_DAYS * 86_400_000;
+    let mut tally = Tally::default();
+    // The last request the provider answered: a failure is answered with
+    // nothing.
+    let mut answered = None;
+    storage_v12::scan_client_attempts(&db.connection, "pi", since, at, None, |row| {
+        if row.api_provider.as_deref() == Some(provider) {
+            if row.is_final && row.tokens.output.is_some_and(|n| n > 0) {
+                answered = answered.max(Some(row.time));
+            }
+            tally.add(&row);
+        }
+        Ok(())
+    })?;
+    let told = db.pi_allowance(provider)?.filter(|(when, resets)| {
+        *when >= since
+            && resets.is_none_or(|resets| resets > at)
+            && answered.is_none_or(|answered| answered < *when)
+    });
+    Ok(LocalUsage {
+        since,
+        usage: tally.usage(),
+        exhausted_at: told.map(|(when, _)| when),
+        resets_at: told.and_then(|(_, resets)| resets),
+    })
 }
 
 /// What asking `login`'s provider for its quota comes to: the periods, the

@@ -106,7 +106,13 @@ impl Vault {
     }
     /// The account of `provider` signed in at `at`; before the first that
     /// was recorded, that first.
-    fn account_at(&self, provider: &str, at: i64) -> Option<&VaultEntry> {
+    /// Whether the accounts tell who held `provider`'s login when.
+    pub(super) fn tracks(&self, provider: &str) -> bool {
+        self.providers
+            .get(provider)
+            .is_some_and(|book| !book.activations.is_empty())
+    }
+    pub(super) fn account_at(&self, provider: &str, at: i64) -> Option<&VaultEntry> {
         let spans = &self.providers.get(provider)?.activations;
         let span = spans
             .iter()

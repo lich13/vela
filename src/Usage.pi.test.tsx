@@ -119,12 +119,39 @@ const quota: PiUsageQuota = {
           ],
         },
       ],
+      usage: [
+        {
+          requests: 3,
+          tokens: 1200,
+          reasoningTokens: 0,
+          reasoningReported: false,
+          costUsd: "0.25",
+          unpricedRequests: 0,
+        },
+        null,
+      ],
     }),
     login("openai-codex", "ChatGPT Plus/Pro (Codex)", {
       note: "登录已失效，请在 pi 重新登录",
       expired: true,
     }),
     login("openrouter", "openrouter", { note: "此登录暂无额度查询" }),
+    login("google-ai-ultra", "Google AI Ultra", {
+      note: "Google 未提供额度查询接口",
+      local: {
+        since: at - 30 * 24 * hour,
+        usage: {
+          requests: 7,
+          tokens: 3400,
+          reasoningTokens: 0,
+          reasoningReported: false,
+          costUsd: "1.5",
+          unpricedRequests: 0,
+        },
+        exhaustedAt: at - hour,
+        resetsAt: at + 48 * hour,
+      },
+    }),
   ],
 };
 const local: InstanceState = {
@@ -245,6 +272,19 @@ it("shows each login's quota under its provider and reads it again when pi's quo
   );
   // The week was reset ahead of its time: it counts from the reset.
   expect(within(claude).getByText("已重置")).toBeInTheDocument();
+  // What pi's sessions sent Anthropic directly within the five hours.
+  const stats = within(claude).getByTitle("本机直连会话在此周期内的用量");
+  expect(within(stats).getByText("3")).toBeInTheDocument();
+  expect(within(stats).getByText("$0.2500")).toBeInTheDocument();
+  expect(within(claude).getAllByTitle("本机直连会话在此周期内的用量")).toHaveLength(1);
+  // Google AI Ultra has no quota to ask: its use here, and its allowance.
+  const ultra = within(card).getByRole("region", { name: "Google AI Ultra" });
+  expect(within(ultra).getByText("Google 未提供额度查询接口")).toBeInTheDocument();
+  const used = within(ultra).getByRole("group", { name: "本机用量" });
+  expect(within(used).getByText("7")).toBeInTheDocument();
+  expect(within(used).getByRole("status")).toHaveTextContent(
+    /^额度已用尽（于 .+） · 预计 .+ 重置$/,
+  );
   const chatgpt = within(card).getByRole("region", {
     name: "ChatGPT Plus/Pro (Codex)",
   });

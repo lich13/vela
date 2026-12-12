@@ -431,12 +431,12 @@ fn span(window: &Window) -> Option<Span> {
 }
 /// What the sessions used within one span.
 #[derive(Default)]
-struct Tally {
+pub(super) struct Tally {
     sum: WindowAcc,
     reasoning_reported: bool,
 }
 impl Tally {
-    fn add(&mut self, row: &storage_v12::AntigravityAttemptRow) {
+    pub(super) fn add(&mut self, row: &storage_v12::AntigravityAttemptRow) {
         // A request is counted where its last attempt is, and is unpriced
         // where any of its attempts is.
         self.sum.requests += u64::from(row.is_final);
@@ -452,7 +452,7 @@ impl Tally {
         self.reasoning_reported |= row.tokens.reasoning.is_some();
         self.sum.cost += row.cost.as_deref().and_then(decimal).unwrap_or_default();
     }
-    fn usage(self) -> WindowUsage {
+    pub(super) fn usage(self) -> WindowUsage {
         WindowUsage {
             requests: self.sum.requests,
             tokens: self.sum.tokens,
