@@ -272,14 +272,21 @@ export const fields: Record<string, Field[]> = {
   ],
 };
 let lastTreeText: string | null = null;
+let lastTreeJsonc = false;
 let lastTreeNode: Node | null = null;
 
-export function tree(text: string): Node {
-  if (lastTreeText === text && lastTreeNode !== null) return lastTreeNode;
+/**
+ * The document's tree. `jsonc` takes `//` and block comments and trailing
+ * commas as well, for files such as pi's models.json; they stay in the text
+ * through every patch.
+ */
+export function tree(text: string, jsonc = false): Node {
+  if (lastTreeText === text && lastTreeJsonc === jsonc && lastTreeNode !== null)
+    return lastTreeNode;
   const errors: ParseError[] = [];
   const node = parseTree(text, errors, {
-    allowTrailingComma: false,
-    disallowComments: true,
+    allowTrailingComma: jsonc,
+    disallowComments: !jsonc,
     allowEmptyContent: false,
   });
   if (!node || errors.length || node.type !== "object")
@@ -297,19 +304,25 @@ export function tree(text: string): Node {
   };
   visit(node);
   lastTreeText = text;
+  lastTreeJsonc = jsonc;
   lastTreeNode = node;
   return node;
 }
-export function get(text: string, path: Path): Json | undefined {
-  const n = findNodeAtLocation(tree(text), path);
+export function get(
+  text: string,
+  path: Path,
+  jsonc = false,
+): Json | undefined {
+  const n = findNodeAtLocation(tree(text, jsonc), path);
   return n ? (getNodeValue(n) as Json) : undefined;
 }
 export function patch(
   text: string,
   path: Path,
   value: Json | undefined,
+  jsonc = false,
 ): string {
-  const root = tree(text);
+  const root = tree(text, jsonc);
   if (!path.length) throw new Error("不能替换配置根节点");
   const replace = (start: number, end: number, content: string) =>
     text.slice(0, start) + content + text.slice(end);
@@ -398,18 +411,29 @@ export const sensitive = (path: Path) =>
 export const managed = (path: Path) =>
   path[0] === "env" &&
   (path[1] === "ANTHROPIC_BASE_URL" || path[1] === "ANTHROPIC_AUTH_TOKEN");
-function redact(value: Json, path: Path = []): Json {
-  if (sensitive(path)) return "••••••••";
-  if (Array.isArray(value)) return value.map((v, i) => redact(v, [...path, i]));
+function redact(
+  value: Json,
+  path: Path = [],
+  secret: (path: Path) => boolean = sensitive,
+): Json {
+  if (secret(path)) return "••••••••";
+  if (Array.isArray(value))
+    return value.map((v, i) => redact(v, [...path, i], secret));
   if (value && typeof value === "object")
     return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, redact(v, [...path, k])]),
+      Object.entries(value).map(([k, v]) => [
+        k,
+        redact(v, [...path, k], secret),
+      ]),
     );
   return value;
 }
+/** What differs between two drafts, with every value `secret` names masked. */
 export function changes(
   before: string,
   after: string,
+  secret: (path: Path) => boolean = sensitive,
+  jsonc = false,
 ): { path: string; before: string; after: string }[] {
   const result: { path: string; before: string; after: string }[] = [];
   const walk = (a: Json | undefined, b: Json | undefined, path: Path) => {
@@ -426,7 +450,7 @@ export function changes(
         walk(a[k], b[k], [...path, k]);
     } else {
       const display = (v: Json | undefined) =>
-        v === undefined ? "未设置" : JSON.stringify(redact(v, path));
+        v === undefined ? "未设置" : JSON.stringify(redact(v, path, secret));
       result.push({
         path: path.join("."),
         before: display(a),
@@ -434,6 +458,6 @@ export function changes(
       });
     }
   };
-  walk(get(before, []), get(after, []), []);
+  walk(get(before, [], jsonc), get(after, [], jsonc), []);
   return result;
 }

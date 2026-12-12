@@ -54,13 +54,19 @@ type Props = {
   onMessage: (s: string) => void;
   /** The platforms the instance shown has on; every one where it is not said. */
   enabledClients?: readonly ClientId[];
+  /** Opens pi's logins on the accounts page. */
+  onOpenPiAccounts?: () => void;
 };
 /** Antigravity keeps two files: the app's and the `agy` CLI's. */
 type AntigravityFile = "app" | "cli";
 /** Codes of errors that describe the draft itself rather than an action. */
 const draftCodes = ["TOML", "JSON", "YAML", "CONFIG_TYPE"];
 
-export default function ConfigEditor({ enabledClients, ...props }: Props) {
+export default function ConfigEditor({
+  enabledClients,
+  onOpenPiAccounts,
+  ...props
+}: Props) {
   const [stored, select] = useClientSelection("config");
   // Antigravity's files go with `agy`, the gateway's name for it.
   const visibleClients = enabledClients
@@ -118,6 +124,7 @@ export default function ConfigEditor({ enabledClients, ...props }: Props) {
           select={choose}
           onDirty={changed}
           onMessage={props.onMessage}
+          onOpenAccounts={onOpenPiAccounts}
         />
       </Suspense>
     );

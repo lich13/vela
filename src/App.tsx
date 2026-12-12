@@ -949,6 +949,10 @@ function Shell() {
                 onDirty={setDirty}
                 onMessage={notify}
                 enabledClients={enabled}
+                onOpenPiAccounts={() => {
+                  setAccountClient("pi");
+                  void navigate("accounts");
+                }}
               />
             </Suspense>
           )

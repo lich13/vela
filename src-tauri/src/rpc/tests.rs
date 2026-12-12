@@ -182,12 +182,42 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
         call(&rt, "get_pi_auth_state", Value::Null).await.unwrap(),
         json!({"groups": [], "unreadable": false, "revision": "missing"})
     );
+    // pi's files read as empty ones, and nothing earlier is kept.
     for key in ["settings", "models", "auth"] {
-        for name in ["read_pi_file", "read_previous_pi_file"] {
-            let view = call(&rt, name, json!({ "key": key })).await.unwrap();
-            assert_eq!(view["key"], key, "{name}");
-            assert_eq!(view["readOnly"], true, "{name}");
-        }
+        let view = call(&rt, "read_pi_file", json!({ "key": key }))
+            .await
+            .unwrap();
+        assert_eq!(view["key"], key);
+        assert_eq!(view["revision"], "missing");
+        assert_eq!(view["readOnly"], key == "auth");
+        assert_eq!(view["warning"], Value::Null);
+        let error = call(&rt, "read_previous_pi_file", json!({ "key": key }))
+            .await
+            .unwrap_err();
+        assert_ne!(error.code, code::UNSUPPORTED, "{key}");
+    }
+    for (name, args, expected) in [
+        (
+            "save_pi_file",
+            json!({"key": "models", "text": "{}", "expectedRevision": "missing"}),
+            code::CONFIG_TYPE,
+        ),
+        (
+            "save_pi_file",
+            json!({"key": "auth", "text": "{}", "expectedRevision": "missing"}),
+            code::CONFIG,
+        ),
+        (
+            "restore_pi_file",
+            json!({"key": "settings", "expectedRevision": "missing"}),
+            code::RESTORE,
+        ),
+    ] {
+        assert_eq!(
+            call(&rt, name, args).await.unwrap_err().code,
+            expected,
+            "{name}"
+        );
     }
     let preview = call(&rt, "preview_pi_import", Value::Null).await.unwrap();
     assert_eq!(preview["token"], Value::Null);
@@ -256,14 +286,6 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
         (
             "import_pi_account_document",
             json!({"document": {}, "expectedRevision": revision()}),
-        ),
-        (
-            "save_pi_file",
-            json!({"key": "models", "text": "{}", "expectedRevision": revision()}),
-        ),
-        (
-            "restore_pi_file",
-            json!({"key": "models", "expectedRevision": revision()}),
         ),
         ("read_config", json!({"clientId": "pi"})),
         ("read_previous_config", json!({"clientId": "pi"})),

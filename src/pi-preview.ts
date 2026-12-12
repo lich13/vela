@@ -6,6 +6,8 @@ import type {
   PiImportItem,
 } from "./bridge-contracts";
 import type { PiUsageQuota, PiUsageStats } from "./usage-types";
+import { get } from "./claude-settings";
+import { piSyntax } from "./pi-config";
 
 // Everything the browser preview answers pi's own commands with. The gateway
 // state and the import, which change it, are in gateway-preview.
@@ -88,56 +90,79 @@ const files: Record<PiFileKey, PiFileView> = {
       defaultModel: "claude-example",
       defaultThinkingLevel: "medium",
       theme: "dark",
-      compaction: { enabled: true, reserveTokens: 16384 },
+      quietStartup: "header",
+      httpIdleTimeoutMs: "disabled",
+      compaction: {
+        enabled: true,
+        reserveTokens: 16384,
+        modelOverrides: { "vela/claude-example": { reserveTokens: 40000 } },
+      },
       enabledModels: ["vela/*", "anthropic/claude-example"],
+      packages: [
+        "npm:@example/pi-tools",
+        { source: "git:example.invalid/pi-skills", skills: ["!legacy/*"] },
+      ],
+      futureSetting: { kept: true },
     }),
     revision: "preview-pi-settings",
     readOnly: false,
     canRestore: false,
     managedNode: false,
+    warning: null,
   },
   models: {
     key: "models",
-    text: json({
-      providers: {
-        vela: {
-          baseUrl: "http://127.0.0.1:43721/v1",
-          api: "openai-responses",
-          apiKey: "••••••••",
-          models: [
-            { id: "gpt-example", api: "openai-responses" },
-            { id: "claude-example", api: "anthropic-messages" },
-            { id: "gemini-example", api: "google-generative-ai" },
-          ],
+    // models.json takes comments and trailing commas, and they are kept.
+    text: `{
+  // Written by the Vela gateway.
+  "providers": {
+    "vela": {
+      "baseUrl": "http://127.0.0.1:43721/v1",
+      "api": "openai-responses",
+      "apiKey": "fixture-local-token",
+      "models": [
+        { "id": "gpt-example", "api": "openai-responses" },
+        { "id": "claude-example", "api": "anthropic-messages" },
+        { "id": "gemini-example", "api": "google-generative-ai" }
+      ]
+    },
+    "team-relay": {
+      "name": "Team relay",
+      "baseUrl": "https://relay.example.invalid/v1",
+      "api": "openai-completions",
+      "apiKey": "fixture-relay-key",
+      "headers": { "X-Fixture": "fixture-header-value" },
+      "compat": { "supportsDeveloperRole": false },
+      "models": [
+        {
+          "id": "fixture-model",
+          "reasoning": true,
+          "contextWindow": 200000,
+          "cost": { "input": 1, "output": 4, "cacheRead": 0.1, "cacheWrite": 1.25 },
         },
-        "team-relay": {
-          baseUrl: "https://relay.example.invalid/v1",
-          api: "openai-completions",
-          apiKey: "••••••••",
-          models: [{ id: "fixture-model" }],
-        },
-      },
-    }),
+      ],
+    },
+  },
+}
+`,
     revision: "preview-pi-models",
     readOnly: false,
     canRestore: false,
     managedNode: true,
+    warning: null,
   },
   auth: {
     key: "auth",
     text: json({
-      anthropic: { type: "oauth", access: "••••••••", refresh: "••••••••" },
-      "openai-codex": {
-        type: "oauth",
-        access: "••••••••",
-        refresh: "••••••••",
-      },
-      openrouter: { type: "api_key", key: "••••••••" },
+      anthropic: { type: "oauth", expired: false },
+      "openai-codex": { type: "oauth", expired: true },
+      openrouter: { type: "api_key" },
     }),
     revision: "preview-pi-auth-file",
     readOnly: true,
     canRestore: false,
     managedNode: false,
+    warning: null,
   },
 };
 const previous = new Map<PiFileKey, PiFileView>();
@@ -441,24 +466,32 @@ export function piPreview(
   if (args.expectedRevision !== file.revision)
     throw { code: "CONFLICT", message: "配置已被外部修改，草稿已保留" };
   let text: string;
-  if (name === "save_pi_file") {
-    text = String(args.text);
-    try {
-      JSON.parse(text);
-    } catch {
-      throw { code: "JSON", message: "JSON 语法错误", line: 1, column: 1 };
-    }
-  } else {
+  if (name === "save_pi_file") text = String(args.text);
+  else {
     const kept = previous.get(key);
     if (!kept) throw new Error("没有可恢复的配置");
     text = kept.text;
   }
+  const wrong = piSyntax(text, key);
+  if (wrong) throw wrong;
+  const node = (doc: string) =>
+    JSON.stringify(get(doc, ["providers", "vela"], true));
+  if (key === "models" && node(text) !== node(file.text))
+    throw {
+      code: "MANAGED",
+      message: "vela 节点由 Vela 网关管理，请在网关页修改",
+    };
   previous.set(key, structuredClone(file));
   files[key] = {
     ...file,
     text,
     revision: crypto.randomUUID(),
     canRestore: true,
+    managedNode: key === "models" && node(text) !== undefined,
+    warning:
+      key === "models" && text.includes("/*")
+        ? "models.json 含区块注释（/* */），pi 可能读不出"
+        : null,
   };
   emit("config-state", {
     clientId: "pi",
