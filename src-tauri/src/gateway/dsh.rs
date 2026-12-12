@@ -961,14 +961,7 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
         0,
         &[],
     )?;
-    input.patch.after = patch_file.to_string();
-    if current.is_empty() {
-        input.patch.after.insert_str(
-            usize::from(current.as_node().unwrap().text_range().start()),
-            "[]\n",
-        );
-    }
-    sequence(&input.patch.after)?;
+    input.patch.after = patch_text(&patch_file, &current)?;
     input.environment.after = env_set(
         input.environment.before.as_deref().unwrap_or(""),
         env_value(snapshot.environment.before.as_deref().unwrap_or(""))?.as_deref(),
@@ -984,6 +977,18 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
     overlays::restore(snapshot, input)?;
     Ok(())
 }
+/// The text of an edited patch. One left with no rows is written `[]`.
+fn patch_text(file: &YamlFile, seq: &Sequence) -> Result<String> {
+    let mut raw = file.to_string();
+    if seq.is_empty() {
+        raw.insert_str(
+            usize::from(seq.as_node().unwrap().text_range().start()),
+            "[]\n",
+        );
+    }
+    sequence(&raw)?;
+    Ok(raw)
+}
 /// A change that was cut off after it rewrote a profile's patch and before it
 /// saved the store leaves that profile recorded as attached. A profile whose
 /// patch no longer holds the owned route counts as detached. Returns whether
@@ -997,7 +1002,14 @@ fn settle_detached(home: &Path, store: &mut super::model::Store) -> Result<bool>
     for profile in profiles.values_mut().filter(|p| p.active) {
         let raw = text(&profile_dir(home, &profile.options.profile)?.join(PATCH))?;
         if owned_route(&sequence(raw.as_deref().unwrap_or("[]"))?)?.is_none() {
+            // A route the user took out by hand leaves the web tools behind,
+            // still sent to the gateway: they go with it.
+            release_web(home, profile)?;
             profile.active = false;
+            profile.web = Default::default();
+            if dsh.options.profile == profile.options.profile {
+                dsh.web = Default::default();
+            }
             changed = true;
         }
     }
@@ -1006,6 +1018,30 @@ fn settle_detached(home: &Path, store: &mut super::model::Store) -> Result<bool>
         dsh.profiles = profiles;
     }
     Ok(changed)
+}
+/// Takes back the web tools' settings in a profile's patch that still hold
+/// what was written, and changes nothing else of it.
+fn release_web(home: &Path, profile: &ProfileSnapshot) -> Result<()> {
+    if profile.web.untouched() {
+        return Ok(());
+    }
+    let input = Input::read(home, &profile.options.profile)?;
+    let Some(raw) = input.patch.before.as_deref() else {
+        return Ok(());
+    };
+    let (file, seq) = patch_file(raw)?;
+    web::settle(&seq, &input, web::Wanted::default(), &profile.web, 0, &[])?;
+    let after = patch_text(&file, &seq)?;
+    if after == raw {
+        return Ok(());
+    }
+    let path = input.dir.join(PATCH);
+    editor::no_symlinks(home, &path)?;
+    storage::atomic_write_user(
+        &path,
+        after.as_bytes(),
+        Some(&storage::revision(Some(raw.as_bytes()))),
+    )
 }
 /// The files one DSH change rewrites together. Nothing is persisted about the
 /// transaction itself: a failed write puts the already written files back.

@@ -546,19 +546,46 @@ async fn a_tool_is_charged_for_what_its_response_holds() {
     .to_string();
     // What came back, and how many times it is charged: `None` leaves the
     // request without a price.
-    let cases: [(&str, u16, &[u8], Option<u64>); 13] = [
+    let cases: [(&str, u16, &[u8], Option<u64>); 18] = [
         (SEARCH, 200, FOUND, Some(1)),
         (SEARCH, 200, filled.as_bytes(), Some(1)),
         (SEARCH, 200, br#"{"results":[]}"#, Some(0)),
         (SEARCH, 200, br#"{"results":null}"#, Some(0)),
         (SEARCH, 200, br#"{"code":0}"#, Some(0)),
         (SEARCH, 204, b"", Some(0)),
+        // A search is charged for its results, whatever else it says.
+        (
+            SEARCH,
+            200,
+            br#"{"results":[],"content":"fixture"}"#,
+            Some(0),
+        ),
+        (SEARCH, 200, br#"{"content":"fixture"}"#, Some(0)),
+        (
+            SEARCH,
+            200,
+            br#"{"results":[{"url":"https://example.invalid/"}],"content":""}"#,
+            Some(1),
+        ),
         (SEARCH, 400, br#"{"error":{"message":"fixture"}}"#, None),
         (FETCH, 200, PAGE, Some(1)),
         (FETCH, 200, long.as_bytes(), Some(1)),
         (FETCH, 200, br#"{"content":""}"#, Some(0)),
         (FETCH, 200, br#"{"title":"fixture"}"#, Some(0)),
         (FETCH, 204, b"", Some(0)),
+        // A page is charged for its text, whatever else it says.
+        (
+            FETCH,
+            200,
+            br#"{"results":[],"content":"fixture"}"#,
+            Some(1),
+        ),
+        (
+            FETCH,
+            200,
+            br#"{"results":[{"url":"https://example.invalid/"}]}"#,
+            Some(0),
+        ),
         (FETCH, 404, br#"{"error":{"message":"fixture"}}"#, None),
     ];
     let mut charged = 0;
@@ -604,7 +631,7 @@ async fn a_tool_is_charged_for_what_its_response_holds() {
         );
         assert_eq!(attempt.billable, Some(quantity == 1), "{case}");
     }
-    assert_eq!(charged, 4);
+    assert_eq!(charged, 6);
     // A page that is not there is the request's own failure: the provider is
     // asked for the next one all the same.
     assert_eq!(upstreams.seen.lock().len(), cases.len());
@@ -904,4 +931,38 @@ async fn the_attached_profile_follows_which_tools_a_provider_takes() {
     assert!(!stopped.contains("/v1/tools") && !stopped.contains(KEY));
     assert_eq!(own().as_deref(), Some("FIXTURE_OWN_KEY"));
     assert_eq!(setting(&fixture, web::WEB, "fetchProvider"), None);
+}
+
+#[tokio::test]
+async fn a_route_taken_out_by_hand_takes_the_tools_with_it_when_stopped() {
+    let upstreams = Upstreams::new(1, |_, path| served(path)).await;
+    let fixture = Fixture::new(&upstreams.bases(), false).await;
+    fixture.takes(0, Some(true), Some(true));
+    assert_eq!(sent(&fixture), (true, true));
+    // The user takes the gateway's route out of the profile, and nothing else.
+    let path = fixture.home.path().join("profiles/default").join(PATCH);
+    let (file, rows) = patch_file(&fs::read_to_string(&path).unwrap()).unwrap();
+    find_row(&rows, PI)
+        .unwrap()
+        .unwrap()
+        .1
+        .get_mapping("config")
+        .unwrap()
+        .get_mapping("providers")
+        .unwrap()
+        .remove(ROUTE);
+    fs::write(&path, file.to_string()).unwrap();
+    // Stopped, the profile sends neither tool to the gateway that let go of
+    // them, and the route stays out.
+    fixture.gateway.stop().await.unwrap();
+    assert!(fixture.gateway.view().dsh_web_tools.is_none());
+    assert_eq!(sent(&fixture), (false, false));
+    let stopped = fs::read_to_string(&path).unwrap();
+    assert!(!stopped.contains("/v1/tools"), "{stopped}");
+    assert!(owned_route(&sequence(&stopped).unwrap()).unwrap().is_none());
+    assert_eq!(setting(&fixture, web::WEB, "fetchProvider"), None);
+    let state = fixture.gateway.0.inner.lock();
+    let snapshot = state.store.dsh.as_ref().unwrap();
+    assert!(!snapshot.active);
+    assert!(snapshot.entries().values().all(|p| p.web.untouched()));
 }
