@@ -275,10 +275,21 @@ function ProviderApiForm({
   // DSH's search and fetch tools call endpoints of their own, which name no
   // model and which few providers have: a new provider starts with both off.
   const toolsOffered = clientId === "dsh";
-  // Grok and pi name a protocol for each provider, and their saves carry no
+  // Grok and pi name a protocol for each provider; Grok's saves carry no
   // endless mode.
   const perProvider = clientId === "grok" || clientId === "pi";
-  const endlessOffered = !perProvider;
+  const endlessOffered = clientId !== "grok";
+  // How a pi provider on Messages is sent its key, and whether it takes pi's
+  // new sessions. A Gemini request carries no session to tell a new one by.
+  // null is the protocol's default, `x-api-key`.
+  const [messagesAuth, setMessagesAuth] = useState(
+    dialog.item?.messagesAuth ?? null,
+  );
+  const [takeNewThreads, setTakeNewThreads] = useState(
+    Boolean(dialog.item?.takeNewThreads),
+  );
+  const authOffered = clientId === "pi" && protocol === "messages";
+  const threadsOffered = clientId === "pi" && protocol !== "gemini_native";
   const [takeWebSearch, setTakeWebSearch] = useState(
     dialog.item ? Boolean(dialog.item.takeWebSearch) : !toolsOffered,
   );
@@ -475,6 +486,8 @@ function ProviderApiForm({
     webSearchModel,
     webSearchEffort,
     takeWebFetch,
+    messagesAuth,
+    takeNewThreads,
   ]);
   const initialDraft = useRef(snapshot);
   useEffect(() => {
@@ -561,13 +574,13 @@ function ProviderApiForm({
               }
             : clientId === "pi"
               ? {
-                  // The same fields as Grok's; pi is offered no search
-                  // takeover, so `search` says there is none.
                   op: "savePiProvider",
                   ...draft,
                   protocol,
-                  ...search,
+                  ...endless,
                   bufferCompleteResponse,
+                  messagesAuth: authOffered ? messagesAuth : null,
+                  takeNewThreads: threadsOffered && takeNewThreads,
                 }
               : clientId === "dsh"
                 ? {
@@ -637,6 +650,26 @@ function ProviderApiForm({
               ))}
             </select>
           </label>
+        )}
+        {authOffered && (
+          <div className="segmented" role="group" aria-label="认证方式">
+            <button
+              type="button"
+              aria-pressed={messagesAuth !== "bearer"}
+              disabled={busy}
+              onClick={() => setMessagesAuth("apiKey")}
+            >
+              x-api-key
+            </button>
+            <button
+              type="button"
+              aria-pressed={messagesAuth === "bearer"}
+              disabled={busy}
+              onClick={() => setMessagesAuth("bearer")}
+            >
+              Authorization: Bearer
+            </button>
+          </div>
         )}
         {publisher && (
           <div className="segmented" role="group" aria-label="接入方式">
@@ -908,6 +941,17 @@ function ProviderApiForm({
           />
           <span>完整响应后发送</span>
         </label>
+        {threadsOffered && (
+          <label className="provider-search-setting">
+            <input
+              type="checkbox"
+              checked={takeNewThreads}
+              disabled={busy}
+              onChange={(e) => setTakeNewThreads(e.target.checked)}
+            />
+            <span>接管新线程</span>
+          </label>
+        )}
         {takeoverOffered && (
           <>
             <label

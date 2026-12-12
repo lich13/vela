@@ -157,7 +157,7 @@ it("answers for pi's logins, its usage and what can be imported", async () => {
   })) as PiImportResult;
   expect(result.results).toEqual([
     { id: ready.id, status: "success", error: null },
-    { id: keyed.id, status: "skipped", error: keyed.reason },
+    { id: keyed.id, status: "skipped", error: "需填写 Key" },
   ]);
   expect(result.state.clientId).toBe("pi");
   expect(result.state.providers.at(-1)).toMatchObject({

@@ -834,6 +834,12 @@ pub enum Edit {
     ImportCopy {
         copy: Box<ProviderCopy>,
     },
+    /// Made by this app's Rust from what pi's import took in, never from a
+    /// request: each copy is added last, as a provider of its own.
+    #[serde(skip)]
+    ImportCopies {
+        copies: Vec<ProviderCopy>,
+    },
     DshModelsProvider {
         id: String,
         mapping: super::dsh::ModelMapping,
@@ -954,19 +960,134 @@ pub fn name(value: &str) -> Result<String> {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCopy {
-    provider: Provider,
+    pub(super) provider: Provider,
     #[serde(default)]
-    quota_access_token: Option<String>,
+    pub(super) quota_access_token: Option<String>,
     #[serde(default)]
-    endpoints: Option<Vec<String>>,
+    pub(super) endpoints: Option<Vec<String>>,
     #[serde(default)]
-    grok_connection: Option<super::grok_config::Connection>,
+    pub(super) grok_connection: Option<super::grok_config::Connection>,
     #[serde(default)]
-    dsh_models: Option<super::dsh::ModelMapping>,
+    pub(super) dsh_models: Option<super::dsh::ModelMapping>,
     #[serde(default)]
-    model_map: Option<BTreeMap<String, String>>,
+    pub(super) model_map: Option<BTreeMap<String, String>>,
     #[serde(default)]
-    delegate: Option<Delegate>,
+    pub(super) delegate: Option<Delegate>,
+}
+impl ProviderCopy {
+    /// The copy as pi's gateway takes it from `source`'s: on the protocol
+    /// `source` reaches it by, its models named as the upstream knows them,
+    /// and with nothing kept that only `source`'s own form shows or that
+    /// pi's gateway has no use for.
+    pub(super) fn for_pi(self, source: super::ClientId) -> Self {
+        use super::provider_protocol::{Connection, MessagesAuth, Protocol};
+        use super::ClientId;
+        let Self {
+            mut provider,
+            quota_access_token,
+            endpoints,
+            grok_connection,
+            dsh_models,
+            model_map,
+            delegate: _,
+        } = self;
+        let connection = match source {
+            ClientId::Codex => Connection {
+                protocol: Protocol::Responses,
+                ..Default::default()
+            },
+            // Claude Code's gateway sends the key as a bearer token.
+            ClientId::Claude => Connection {
+                protocol: Protocol::Messages,
+                messages_auth: Some(MessagesAuth::Bearer),
+                ..Default::default()
+            },
+            _ => grok_connection.unwrap_or_else(|| Connection {
+                protocol: source.default_protocol(),
+                ..Default::default()
+            }),
+        };
+        // pi asks for the upstream's own models: what a mapping would have
+        // sent in place of the ones listed.
+        let upstream = |model: &String| -> String {
+            match source {
+                ClientId::Claude => model_map
+                    .as_ref()
+                    .and_then(|mapping| mapped_model(mapping, model)),
+                ClientId::Dsh => dsh_models
+                    .as_ref()
+                    .and_then(|mapping| mapping.resolve(model)),
+                _ => None,
+            }
+            .unwrap_or(model)
+            .to_owned()
+        };
+        provider.allowed_models = provider.allowed_models.map(|models| {
+            let mut seen = std::collections::BTreeSet::new();
+            models
+                .iter()
+                .map(upstream)
+                .filter(|model| seen.insert(model.clone()))
+                .collect()
+        });
+        // The risk codes `source` would have used, now that they are pi's.
+        if provider.risk_codes.is_none() && !source.default_risk_codes().is_empty() {
+            provider.risk_codes = Some(source.default_risk_codes().to_vec());
+        }
+        provider.handoff_after_compaction = false;
+        provider.take_new_threads = false;
+        provider.end_on_message_stop = false;
+        provider.filter_count_tokens = false;
+        Self {
+            provider,
+            quota_access_token,
+            endpoints,
+            grok_connection: Some(connection),
+            dsh_models: None,
+            model_map: None,
+            delegate: None,
+        }
+    }
+    /// A provider of pi's own `models.json` as pi's gateway takes it in.
+    pub(super) fn pi_node(
+        name: String,
+        base_url: String,
+        token: String,
+        connection: super::grok_config::Connection,
+        allowed_models: Option<Vec<String>>,
+    ) -> Self {
+        Self {
+            provider: Provider {
+                id: String::new(),
+                name,
+                base_url,
+                token,
+                queued: true,
+                version: String::new(),
+                max_concurrency: 0,
+                max_rpm: 0,
+                allowed_models,
+                handoff_after_compaction: false,
+                take_new_threads: false,
+                end_on_message_stop: false,
+                filter_count_tokens: false,
+                buffer_complete_response: false,
+                endless_mode: false,
+                upstream_retry_seconds: DEFAULT_UPSTREAM_RETRY_SECONDS,
+                normal_retry_seconds: DEFAULT_NORMAL_RETRY_SECONDS,
+                risk_codes: None,
+                retry_intensity: None,
+                limit_retry_seconds: None,
+                limit_rest_seconds: None,
+            },
+            quota_access_token: None,
+            endpoints: None,
+            grok_connection: Some(connection),
+            dsh_models: None,
+            model_map: None,
+            delegate: None,
+        }
+    }
 }
 impl Store {
     /// Whether requests may go to `provider` as the mode stands: one of the
@@ -997,6 +1118,30 @@ impl Store {
         Ok((index, copy))
     }
 
+    /// Whether a provider here already reaches `base` with `token` over
+    /// `protocol`; one that keeps no protocol of its own matches any. Given
+    /// `headers`, only one that sends just those counts.
+    pub(super) fn holds(
+        &self,
+        base: &str,
+        token: &str,
+        protocol: super::provider_protocol::Protocol,
+        headers: Option<&BTreeMap<String, String>>,
+    ) -> bool {
+        let Ok(url) = base_url(base, self.settings.port) else {
+            return false;
+        };
+        self.providers.iter().any(|p| {
+            let connection = self.grok_connections.get(&p.id);
+            p.token == token
+                && connection.is_none_or(|c| c.protocol == protocol)
+                && headers.is_none_or(|h| connection.map_or(h.is_empty(), |c| c.headers == *h))
+                && base_url(&p.base_url, self.settings.port).is_ok_and(|u| {
+                    u.as_str().trim_end_matches('/') == url.as_str().trim_end_matches('/')
+                })
+        })
+    }
+
     /// Adds a copy at `index` as a provider of its own: a new id and version.
     fn add_copy(&mut self, copy: ProviderCopy, index: usize) {
         let mut provider = copy.provider;
@@ -1025,10 +1170,14 @@ impl Store {
     }
 }
 fn copy_name(original: &str) -> String {
-    const SUFFIX: &str = " (copy)";
-    let keep = 120 - SUFFIX.chars().count();
+    suffixed_name(original, " (copy)")
+}
+/// A name with `suffix` after it, the original shortened to stay within the
+/// name limit.
+pub(super) fn suffixed_name(original: &str, suffix: &str) -> String {
+    let keep = 120usize.saturating_sub(suffix.chars().count());
     let base: String = original.chars().take(keep).collect();
-    format!("{}{SUFFIX}", base.trim_end())
+    format!("{}{suffix}", base.trim_end())
 }
 pub(super) fn is_local_ip(ip: std::net::IpAddr) -> bool {
     let ip = match ip {
@@ -1395,23 +1544,27 @@ impl Store {
                     base_url(&copy.provider.base_url, self.settings.port)?.into();
                 self.add_copy(*copy, self.providers.len());
             }
+            Edit::ImportCopies { copies } => {
+                let first = self.providers.len();
+                for mut copy in copies {
+                    copy.provider.base_url =
+                        base_url(&copy.provider.base_url, self.settings.port)?.into();
+                    self.add_copy(copy, self.providers.len());
+                }
+                // As a provider added by hand, the first one is chosen when
+                // none was.
+                if self.selected.is_none() {
+                    self.selected = self.providers.get(first).map(|p| p.id.clone());
+                }
+            }
             Edit::ImportLink {
                 base_url: raw,
                 token,
                 display_name,
                 protocol,
             } => {
-                let url = base_url(&raw, self.settings.port)?;
-                if self.providers.iter().any(|p| {
-                    p.token == token
-                        && self
-                            .grok_connections
-                            .get(&p.id)
-                            .is_none_or(|c| c.protocol == protocol)
-                        && base_url(&p.base_url, self.settings.port).is_ok_and(|u| {
-                            u.as_str().trim_end_matches('/') == url.as_str().trim_end_matches('/')
-                        })
-                }) {
+                base_url(&raw, self.settings.port)?;
+                if self.holds(&raw, &token, protocol, None) {
                     return Err(AppError::new(code::DUPLICATE, "该供应商已存在"));
                 }
                 let selected = self.selected.clone();

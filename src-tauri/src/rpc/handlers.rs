@@ -512,7 +512,15 @@ pub(crate) async fn commit_grok_import(
 /// What pi's gateway could take in from pi's own `models.json` and the other
 /// platforms' gateways.
 pub(crate) fn preview_pi_import(r: &Runtime) -> Result<gateway::pi::PiImportPreview> {
-    r.pi.preview_pi_import()
+    let sources = [
+        ClientId::Codex,
+        ClientId::Claude,
+        ClientId::Agy,
+        ClientId::Grok,
+        ClientId::Dsh,
+    ]
+    .map(|client| r.gateway(client));
+    r.pi.preview_pi_import(&r.home(ClientId::Pi)?, &sources)
 }
 /// Takes in the chosen items of a preview, with the keys typed for those that
 /// need one.
@@ -526,12 +534,13 @@ pub(crate) async fn commit_pi_import(
     let _guard = r.official_tx.lock().await;
     let result =
         r.pi.commit_pi_import(
+            &r.home(ClientId::Pi)?,
             &token,
             &selected,
             &keys.unwrap_or_default(),
             &expected_revision,
         )
-        .await;
+        .map_err(|e| r.config_failure(ClientId::Pi, e));
     let _ = r.refresh();
     result
 }

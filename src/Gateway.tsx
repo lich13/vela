@@ -43,6 +43,7 @@ import {
   RotateCcw,
   SquarePen,
   Copy,
+  Import,
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
@@ -52,6 +53,7 @@ import "./styles/gateway.css";
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
 const DshProfile = lazy(() => import("./DshProfile"));
 const GrokImport = lazy(() => import("./GrokImport"));
+const PiImport = lazy(() => import("./PiImport"));
 const GatewayModels = lazy(() => import("./GatewayModels"));
 
 function safeUrlHost(raw: string): string {
@@ -69,6 +71,7 @@ type Dialog =
       item: Provider;
     }
   | { kind: "grokImport" }
+  | { kind: "piImport" }
   | { kind: "dsh" }
   | { kind: "provider"; item?: Provider; tab?: ProviderTab }
   | { kind: "quota"; item: Provider }
@@ -160,7 +163,7 @@ function GatewayContent({
     action?: ProviderAction;
   } | null;
 }) {
-  const { remote, takeover, state: instance } = useInstance();
+  const { remote, takeover, supports, state: instance } = useInstance();
   // Where else a copy of a provider can go. A server never takes over agy,
   // so its providers stay on the machine they are on.
   const elsewhere =
@@ -550,6 +553,16 @@ function GatewayContent({
             <Plus size={15} />
             添加
           </button>
+          {clientId === "pi" && supports("preview_pi_import") && (
+            <button
+              className="secondary"
+              disabled={busy}
+              onClick={() => setDialog({ kind: "piImport" })}
+            >
+              <Import size={15} />
+              导入
+            </button>
+          )}
         </div>
       </div>
       {state.configWarning && (
@@ -898,6 +911,11 @@ function GatewayContent({
             update={setState}
             notify={notify}
           />
+        </Suspense>
+      )}
+      {dialog?.kind === "piImport" && (
+        <Suspense fallback={null}>
+          <PiImport close={() => setDialog(null)} update={setState} />
         </Suspense>
       )}
       {dialog?.kind === "testing" && (

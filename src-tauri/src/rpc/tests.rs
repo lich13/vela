@@ -193,6 +193,15 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
     assert_eq!(preview["token"], Value::Null);
     assert_eq!(preview["items"], json!([]));
     assert!(preview["revision"].is_string());
+    // With nothing to import there is no preview to commit.
+    let commit = call(
+        &rt,
+        "commit_pi_import",
+        json!({"token": "fixture", "selected": [], "expectedRevision": preview["revision"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(commit.code, code::CONFLICT);
     call(&rt, "cancel_pi_import", json!({"token": "fixture"}))
         .await
         .unwrap();
@@ -255,10 +264,6 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
         (
             "restore_pi_file",
             json!({"key": "models", "expectedRevision": revision()}),
-        ),
-        (
-            "commit_pi_import",
-            json!({"token": "fixture", "selected": [], "expectedRevision": revision()}),
         ),
         ("read_config", json!({"clientId": "pi"})),
         ("read_previous_config", json!({"clientId": "pi"})),

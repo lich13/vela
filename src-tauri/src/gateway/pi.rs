@@ -158,36 +158,13 @@ impl Gateway {
         self.0.registry.changed();
         self.try_view()
     }
-
-    /// The providers of pi's own `models.json` and of the other platforms'
-    /// gateways that could be imported (B1). None can be yet.
-    pub fn preview_pi_import(&self) -> Result<PiImportPreview> {
-        Ok(PiImportPreview {
-            token: None,
-            revision: self.try_view()?.revision,
-            items: Vec::new(),
-            error: None,
-        })
-    }
-
-    /// Imports what a preview held (B1).
-    pub async fn commit_pi_import(
-        &self,
-        _token: &str,
-        _selected: &[String],
-        _keys: &BTreeMap<String, String>,
-        _expected: &str,
-    ) -> Result<PiImportResult> {
-        Err(crate::rpc::unsupported())
-    }
-
-    /// Forgets what a preview held (B1).
-    pub fn cancel_pi_import(&self, _token: &str) {}
 }
+
+/// The import of other platforms' providers and of pi's own.
+pub(super) mod import;
 
 /// Where an import item comes from: another platform's gateway, or pi's own
 /// `models.json`.
-#[allow(dead_code)] // Made once pi's takeover (B1) is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PiImportSource {
@@ -199,7 +176,6 @@ pub enum PiImportSource {
     Pi,
 }
 
-#[allow(dead_code)] // Made once pi's takeover (B1) is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PiImportStatus {
@@ -214,7 +190,6 @@ pub enum PiImportStatus {
 }
 
 /// One provider an import could bring in. It names no key.
-#[allow(dead_code)] // Made once pi's takeover (B1) is.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PiImportItem {
@@ -241,7 +216,6 @@ pub struct PiImportPreview {
     pub error: Option<String>,
 }
 
-#[allow(dead_code)] // Made once pi's takeover (B1) is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PiImportOutcome {
@@ -250,7 +224,6 @@ pub enum PiImportOutcome {
     Skipped,
 }
 
-#[allow(dead_code)] // Made once pi's takeover (B1) is.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PiImportItemResult {
@@ -259,7 +232,6 @@ pub struct PiImportItemResult {
     pub error: Option<String>,
 }
 
-#[allow(dead_code)] // Made once pi's takeover (B1) is.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PiImportResult {

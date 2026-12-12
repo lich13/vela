@@ -140,6 +140,9 @@ const agyGatewayDemo: GatewayState = {
 };
 // pi's own providers, on protocols of their own: never a copy of Codex's.
 const piGatewayDemo: GatewayState = structuredClone(basePiGatewayDemo);
+// What pi's form shows: a key sent as a bearer token, new sessions taken.
+Object.assign(piGatewayDemo.providers[1], { messagesAuth: "bearer" });
+Object.assign(piGatewayDemo.providers[0], { takeNewThreads: true });
 /** Every client's gateway, in the switcher's order. */
 const gateways = [
   gatewayDemo,
@@ -477,13 +480,14 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     const results: PiImportResult["results"] = (args.selected as string[]).map(
       (id) => {
         const item = piImportItems.find((i) => i.id === id);
-        if (!item) return { id, status: "failed", error: "该供应商已不存在" };
-        if (
-          item.status === "imported" ||
-          item.status === "unsupported" ||
-          (item.status === "needsKey" && !keys[id])
-        )
+        if (!item)
+          return { id, status: "failed", error: "导入项已不存在，请重新预览" };
+        if (item.status === "imported")
+          return { id, status: "skipped", error: "已导入" };
+        if (item.status === "unsupported")
           return { id, status: "skipped", error: item.reason };
+        if (item.status === "needsKey" && !keys[id]?.trim())
+          return { id, status: "skipped", error: "需填写 Key" };
         piGatewayDemo.providers.push({
           ...structuredClone(piGatewayDemo.providers[0]),
           id: crypto.randomUUID(),
@@ -491,6 +495,9 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           baseUrl: item.baseUrl,
           preferredBaseUrl: item.baseUrl,
           protocol: item.protocol,
+          // Claude Code's gateway sends the key as a bearer token.
+          messagesAuth: item.source === "claude" ? "bearer" : null,
+          takeNewThreads: false,
         });
         item.status = "imported";
         item.reason = null;
