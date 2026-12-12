@@ -377,9 +377,11 @@ fn write(
         let (_, row) = find_row(seq, &written.row)?.ok_or_else(unwritable)?;
         if !row.contains_key("config") {
             // A config in the patch replaces the plugin's whole config, so
-            // what the plugin had is said again.
-            let inherited = inherited(input, &written.row).ok().flatten();
-            row.set("config", inherited.unwrap_or_default());
+            // what the plugin had is said again. With nothing to say,
+            // `mapping` makes it in the row's layout.
+            if let Some(inherited) = inherited(input, &written.row).ok().flatten() {
+                row.set("config", inherited);
+            }
             made.entry(written.row.clone()).or_insert(Made::Config);
         }
         let config = mapping(&row, "config")?;

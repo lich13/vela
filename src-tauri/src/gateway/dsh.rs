@@ -67,8 +67,9 @@ fn yaml(raw: &str) -> Result<Document> {
     }
     file.document().ok_or_else(|| error("DSH 配置为空"))
 }
+/// A profile or home patch to edit, its managed mappings unfolded.
 fn patch_file(raw: &str) -> Result<(YamlFile, Sequence)> {
-    let file = YamlFile::from_str(raw).map_err(|_| error("DSH YAML 格式不支持"))?;
+    let file = YamlFile::from_str(&unfold(raw)).map_err(|_| error("DSH YAML 格式不支持"))?;
     if file.documents().count() != 1 {
         return Err(error("DSH 配置必须是单个 YAML 文档"));
     }
@@ -80,7 +81,7 @@ fn patch_file(raw: &str) -> Result<(YamlFile, Sequence)> {
 }
 fn credential_file(raw: Option<&str>) -> Result<(YamlFile, Document)> {
     credentials(raw)?;
-    let file = YamlFile::from_str(raw.unwrap_or("version: 1\nrefs: {}\n"))
+    let file = YamlFile::from_str(&unfold(raw.unwrap_or("version: 1\nrefs: {}\n")))
         .map_err(|_| error("DSH 凭据 YAML 无效"))?;
     let doc = file.document().ok_or_else(|| error("DSH 凭据文档为空"))?;
     Ok((file, doc))
@@ -93,13 +94,149 @@ fn sequence(raw: &str) -> Result<Sequence> {
 fn string(node: Option<YamlNode>) -> Option<String> {
     node?.as_scalar().map(|s| s.as_string())
 }
+/// The mapping under `key`, made if missing. yaml-edit lays a block mapping
+/// made inside a flow one out as block text, which no parser reads, so under
+/// a flow parent it is made flow. Under a block parent a `{}` gives way to a
+/// block mapping, so what is added to it is laid out as block.
 fn mapping(parent: &Mapping, key: &str) -> Result<Mapping> {
-    if !parent.contains_key(key) {
+    let empty = parent
+        .get_mapping(key)
+        .is_some_and(|map| map.is_flow_style() && map.is_empty());
+    if parent.is_flow_style() && !parent.contains_key(key) {
+        parent.set(key, Mapping::new_flow());
+    } else if !parent.is_flow_style() && (empty || !parent.contains_key(key)) {
         parent.set(key, Mapping::new());
     }
     parent
         .get_mapping(key)
         .ok_or_else(|| error("受管配置必须是普通 YAML 映射，不能是标签或别名"))
+}
+/// The mappings the gateway edits in a DSH file, each with the mapping that
+/// holds it: in a patch the configs of its plugins' rows and the providers of
+/// the model plugin; in settings the configs of the two model plugins and
+/// those providers; in the credentials the references.
+fn edited(doc: &Document) -> Vec<(Mapping, &'static str)> {
+    let mut found = vec![];
+    if let Some(rows) = doc.as_sequence() {
+        for row in rows.values().filter_map(|node| node.as_mapping().cloned()) {
+            let id = string(row.get("id")).unwrap_or_default();
+            if [PI, DEFAULT, web::WEB, web::WEB_API].contains(&id.as_str()) {
+                if id == PI {
+                    if let Some(config) = row.get_mapping("config") {
+                        found.push((config, "providers"));
+                    }
+                }
+                found.push((row, "config"));
+            }
+        }
+    } else if let Some(root) = doc.as_mapping() {
+        if let Some(config) = root.get_mapping(PI) {
+            found.push((config, "providers"));
+        }
+        for key in [PI, DEFAULT, "refs"] {
+            found.push((root.clone(), key));
+        }
+    }
+    found
+}
+/// `raw` with each mapping the gateway edits that is written flow over
+/// several lines rewritten as a block mapping, comments between its entries
+/// aside. DSH writes a flow mapping that way once it no longer fits on a
+/// line. yaml-edit puts an entry it adds to such a mapping, or what is left
+/// when it takes one out, at a column DSH's parser rejects, and it cannot move
+/// the entries into a block mapping either: it puts their continuation lines
+/// at the first column. So the text is rewritten before yaml-edit reads it.
+fn unfold(raw: &str) -> String {
+    let mut raw = raw.to_owned();
+    // Each pass unfolds one mapping; a config and its providers may take two.
+    for _ in 0..16 {
+        let Some(doc) = YamlFile::from_str(&raw).ok().and_then(|f| f.document()) else {
+            break;
+        };
+        let Some(next) = edited(&doc)
+            .iter()
+            .find_map(|(parent, key)| unfold_one(&raw, parent, key))
+        else {
+            break;
+        };
+        raw = next;
+    }
+    raw
+}
+fn unfold_one(raw: &str, parent: &Mapping, key: &str) -> Option<String> {
+    let map = parent.get_mapping(key)?;
+    let range = map.as_node()?.text_range();
+    let text = &raw[usize::from(range.start())..usize::from(range.end())];
+    if parent.is_flow_style() || !map.is_flow_style() || !text.trim_end().contains('\n') {
+        return None;
+    }
+    let start = usize::from(range.start()) + text.find('{')?;
+    let end = usize::from(range.start()) + text.rfind('}')? + 1;
+    let at = usize::from(
+        parent
+            .find_entry_by_key(key)?
+            .key_node()?
+            .as_node()?
+            .text_range()
+            .start(),
+    );
+    let column = at - raw[..at].rfind('\n').map_or(0, |i| i + 1);
+    let node = |node: YamlNode| {
+        let range = node.as_node()?.text_range();
+        Some(raw[usize::from(range.start())..usize::from(range.end())].trim())
+    };
+    let mut entries = String::new();
+    for entry in map.entries() {
+        entries.push('\n');
+        entries.push_str(&" ".repeat(column + 2));
+        entries.push_str(node(entry.key_node()?)?);
+        entries.push(':');
+        if let Some(value) = entry.value_node() {
+            // Indentation inside a flow node carries no meaning beyond
+            // being deeper than the key that holds it.
+            let mut lines = node(value)?.lines();
+            entries.push(' ');
+            entries.push_str(lines.next().unwrap_or_default());
+            let rest: Vec<_> = lines.collect();
+            let least = rest
+                .iter()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| l.len() - l.trim_start().len())
+                .min()
+                .unwrap_or(0);
+            for line in rest {
+                entries.push('\n');
+                if !line.trim().is_empty() {
+                    entries.push_str(&" ".repeat(column + 4));
+                    entries.push_str(&line[least..]);
+                }
+            }
+        }
+    }
+    if entries.is_empty() {
+        entries.push_str(" {}");
+    }
+    // `key:` stays, and so does a comment after it.
+    let head = raw[..start].trim_end();
+    Some(format!("{head}{entries}{}", &raw[end..]))
+}
+/// Whether a strict YAML parser, as DSH uses, reads `raw`.
+fn strict(raw: &str) -> bool {
+    saphyr_parser::Parser::new_from_str(raw).all(|event| event.is_ok())
+}
+/// yaml-edit reads and writes some layouts that DSH's parser rejects. A YAML
+/// file DSH could read before a change must stay readable after it.
+fn check_written(input: &Input) -> Result<()> {
+    let changes = [&input.patch, &input.credentials]
+        .into_iter()
+        .chain(&input.home_patch)
+        .chain(&input.settings);
+    for change in changes {
+        if change.before.as_deref().is_none_or(strict) && !strict(&change.after) {
+            return Err(error("DSH 配置生成结果无效，原文件未修改"));
+        }
+    }
+    Ok(())
 }
 fn find_row(seq: &Sequence, id: &str) -> Result<Option<(usize, Mapping)>> {
     let mut found = None;
@@ -134,27 +271,28 @@ fn row_config(seq: &Sequence, id: &str, inherited: Option<&Mapping>) -> Result<M
     {
         return Err(error("DSH 受管插件被禁用或使用动态条件，请人工选择"));
     }
-    if !row.contains_key("config") {
-        row.set("config", inherited.cloned().unwrap_or_else(Mapping::new));
+    if let Some(inherited) = inherited.filter(|_| !row.contains_key("config")) {
+        row.set("config", inherited.clone());
     }
     mapping(&row, "config")
 }
 fn editable_patch(raw: &str, make_default: bool, more: &[&str]) -> Result<(YamlFile, Sequence)> {
-    let (_, seq) = patch_file(raw)?;
+    let (file, seq) = patch_file(raw)?;
+    let raw = &file.to_string();
     // yaml-edit cannot append a block mapping to a flow sequence, and appending
     // after a trailing comment can join the new row to that comment. Insert
     // complete rows before the existing block instead, leaving its bytes intact.
     if seq.is_flow_style() && !seq.is_empty() {
         return Err(error("接入前请将 profile patch 展开为多行 YAML 数组"));
     }
-    let mut rows = String::new();
+    let mut rows = vec![];
     for id in [PI, DEFAULT].into_iter().chain(more.iter().copied()) {
         if (id != DEFAULT || make_default) && find_row(&seq, id)?.is_none() {
-            rows.push_str(&format!("- id: {id}\n"));
+            rows.push(format!("- id: {id}"));
         }
     }
     if rows.is_empty() {
-        return patch_file(raw);
+        return Ok((file, seq));
     }
     let range = seq.as_node().unwrap().text_range();
     let start = usize::from(range.start());
@@ -163,6 +301,18 @@ fn editable_patch(raw: &str, make_default: bool, more: &[&str]) -> Result<(YamlF
     } else {
         start
     };
+    // The rows start at the sequence's column, and so does the row after them.
+    let line = &raw[raw[..start].rfind('\n').map_or(0, |i| i + 1)..start];
+    let indent = if line.bytes().all(|b| b == b' ') {
+        line
+    } else {
+        ""
+    };
+    let mut rows = rows.join(&format!("\n{indent}"));
+    rows.push('\n');
+    if !seq.is_empty() {
+        rows.push_str(indent);
+    }
     let next = format!("{}{}{}", &raw[..start], rows, &raw[end..]);
     patch_file(&next)
 }
@@ -718,6 +868,7 @@ fn prepare_shared(
         options.model = model.map(str::to_owned);
     }
     overlays::prepare(input, &options, &route, shared)?;
+    check_written(input)?;
     options.model = model.map(str::to_owned);
     let mut result = Snapshot {
         options,
@@ -975,7 +1126,7 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
     );
     input.credentials.after = credential_file.to_string();
     overlays::restore(snapshot, input)?;
-    Ok(())
+    check_written(input)
 }
 /// The text of an edited patch. One left with no rows is written `[]`.
 fn patch_text(file: &YamlFile, seq: &Sequence) -> Result<String> {
@@ -1036,6 +1187,9 @@ fn release_web(home: &Path, profile: &ProfileSnapshot) -> Result<()> {
     let after = patch_text(&file, &seq)?;
     if after == raw {
         return Ok(());
+    }
+    if strict(raw) && !strict(&after) {
+        return Err(error("DSH 配置生成结果无效，原文件未修改"));
     }
     let path = input.dir.join(PATCH);
     editor::no_symlinks(home, &path)?;
@@ -2091,3 +2245,6 @@ mod profile_editor_tests;
 
 #[cfg(test)]
 mod routing_tests;
+
+#[cfg(test)]
+mod yaml_tests;
