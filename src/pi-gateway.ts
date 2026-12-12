@@ -15,6 +15,13 @@ export const piNodes: readonly string[] = [
 ];
 
 /**
+ * What the configuration page is given in place of the key of one of those
+ * nodes, as Rust's `pi_config::HIDDEN_KEY` spells it: the keys never leave
+ * Rust, and a save keeps the one on disk.
+ */
+export const piHiddenKey = "（由 Vela 网关管理，不在此显示）";
+
+/**
  * What the gateway page says of pi: the version installed on the machine
  * the gateway runs on, and of its own files: whether the gateway's `vela`
  * node stands in models.json, whether a login of that name in auth.json

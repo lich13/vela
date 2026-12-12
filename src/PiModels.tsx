@@ -10,7 +10,7 @@ import {
   type Editing,
 } from "./ClaudeSettings";
 import { piDocument, piEditing } from "./pi-config";
-import { piNodes } from "./pi-gateway";
+import { piHiddenKey, piNodes } from "./pi-gateway";
 
 const apis: [string, string][] = [
   ["openai-completions", "OpenAI Chat Completions"],
@@ -424,6 +424,9 @@ function Managed({ provider }: { provider: { [key: string]: Json } }) {
           <span className="config-readonly">
             {provider.apiKey === undefined ? (
               "未设置"
+            ) : provider.apiKey === piHiddenKey ? (
+              // Rust keeps the key: there is nothing here to show.
+              "已设置，不在页面显示"
             ) : (
               <>
                 <code>••••••••</code>已设置

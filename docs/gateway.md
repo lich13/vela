@@ -254,7 +254,7 @@ pi 把 Key 里的 `$NAME`、`${NAME}` 读作环境变量、以 `!` 开头的读�
 
 - **打开**：在目标平台的网关发放一把访问 Key，名称为“pi 接入”（与已有 Key 重名时为“pi 接入 2”等），再记下接入；pi 网关运行中时立即在 `models.json` 写入节点，否则等 pi 网关启用时写入。节点写入失败（如下文的同名节点或登录）时撤回接入并删除刚发放的 Key。每次接入都发放一把新的 Key，ID 为 `pi-link-<平台>-<UUID>`：断开后马上重新接入，持旧 Key 的连接也不会重新放行。
 - **关闭**：先从 `models.json` 移除节点，再删除 Key。删除 Key 失败时提示“已断开接入，但未能删除 X 网关中的 pi 接入 Key：…；将在 pi 网关下次启停时重试”，Key 暂时留在该平台的列表上。
-- **节点**：名为 `vela-codex`、`vela-claude`、`vela-agy`、`vela-grok`、`vela-dsh`，显示名为“Vela (<平台名>)”，`apiKey` 是该平台的“pi 接入”Key（写法同上文的转义），同样写 `compat.sendSessionAffinityHeaders: true`。模型清单与参数取该平台自己的本地模型列表，规则同上文；pi 网关运行期间，该平台的队列、模式、白名单或模型列表变化后节点随之重写。各平台的协议与地址：
+- **节点**：名为 `vela-codex`、`vela-claude`、`vela-agy`、`vela-grok`、`vela-dsh`，显示名为“Vela (<平台名>)”，`apiKey` 是该平台的“pi 接入”Key（写法同上文的转义；配置页只显示占位文字，见[账号与客户端配置](clients.md)），同样写 `compat.sendSessionAffinityHeaders: true`。模型清单与参数取该平台自己的本地模型列表，规则同上文；pi 网关运行期间，该平台的队列、模式、白名单或模型列表变化后节点随之重写。各平台的协议与地址：
 
 | 平台 | `api` | `baseUrl` |
 | --- | --- | --- |
