@@ -251,6 +251,41 @@ async fn a_node_changed_outside_is_left_until_the_user_has_it_written_again() {
     assert_eq!(f.info().node, PiNodeState::Foreign);
 }
 
+/// Has `text` written into `models.json` once the next change of pi's files
+/// has read them.
+fn meanwhile(f: &Fixture, text: &str) {
+    let (path, text) = (f.home.join(MODELS_FILE), text.to_owned());
+    MEANWHILE.set(Some(Box::new(move || std::fs::write(path, text).unwrap())));
+}
+
+#[tokio::test]
+async fn a_node_changed_after_it_was_found_as_written_is_neither_taken_out_nor_written_over() {
+    let f = fixture().await;
+    f.add("resp", "responses", &["m-one"]);
+    f.start().await.unwrap();
+    let written = f.file(MODELS_FILE).unwrap();
+    let mine = written.replace("\"name\": \"Vela\"", "\"name\": \"Mine\"");
+    // Turning off finds the node as written; the user's change comes before
+    // it is taken out. The gateway stops all the same.
+    meanwhile(&f, &mine);
+    let view = f.pi.stop().await.unwrap();
+    assert!(!view.running);
+    assert_eq!(view.error, Some(changed().message));
+    assert_eq!(f.file(MODELS_FILE).unwrap(), mine);
+    assert_eq!(f.pi.0.inner.lock().store.pi.pending, None);
+    // A change of the queue finds it as written; the user's comes before
+    // it is written again.
+    f.write(MODELS_FILE, &written);
+    f.start().await.unwrap();
+    f.add("msg", "messages", &["m-msg"]);
+    meanwhile(&f, &mine);
+    let error = f.pi.sync_catalog().await.err().unwrap();
+    assert_eq!(error.code, code::CONFLICT);
+    assert_eq!(f.file(MODELS_FILE).unwrap(), mine);
+    assert_eq!(f.pi.0.inner.lock().store.pi.pending, None);
+    assert_eq!(f.info().node, PiNodeState::Modified);
+}
+
 #[tokio::test]
 async fn a_block_comment_is_told_and_the_node_written_all_the_same() {
     let f = fixture().await;
@@ -543,6 +578,72 @@ async fn a_change_cut_off_after_any_file_is_finished_when_vela_opens_again() {
             kept.node.unwrap().models,
             written.node.clone().unwrap().models
         );
+    }
+}
+
+#[tokio::test]
+async fn a_start_cut_off_comes_back_with_the_gateway_its_files_name() {
+    const RESPONSES: &str = r#"{"id":"resp_fixture","object":"response","model":"m-one","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}"#;
+    let upstream = crate::gateway::test_support::loopback::serve(|_| async {
+        hyper::Response::builder()
+            .header("content-type", "application/json")
+            .body(replay::full(RESPONSES))
+            .unwrap()
+    })
+    .await;
+    for cut in 0..=2 {
+        let f = fixture().await;
+        let view = f
+            .edit(json!({
+                "op": "savePiProvider",
+                "name": "resp",
+                "baseUrl": format!("http://127.0.0.1:{upstream}/v1"),
+                "token": "fixture-upstream",
+                "protocol": "responses",
+            }))
+            .unwrap();
+        let id = view.providers.last().unwrap().id.clone();
+        f.edit(json!({"op": "modelsProvider", "id": id, "allowedModels": ["m-one"]}))
+            .unwrap();
+        f.write(SETTINGS_FILE, SETTINGS);
+        f.start().await.unwrap();
+        f.edit(json!({"op": "setPiDefault", "model": "m-one"}))
+            .unwrap();
+        // Turned off, then on again: Vela goes before the file `cut`, the
+        // last time after both and before the store says so.
+        f.pi.stop().await.unwrap();
+        CUT.set(Some(cut));
+        let started = f.start().await;
+        CUT.set(None);
+        assert_eq!(started.err().unwrap().message, "fixture: cut off");
+        // Opened again, Vela finishes pi's files and serves what they name.
+        let again = reopen(&f);
+        again.resume(&f.home).await.unwrap();
+        assert!(again.view().running, "cut {cut}");
+        assert_eq!(f.settings()["defaultProvider"], "vela");
+        assert_eq!(f.settings()["defaultModel"], "m-one");
+        let node = f.node().unwrap();
+        let key = node["apiKey"].as_str().unwrap();
+        assert_eq!(key, again.0.inner.lock().store.local_token, "cut {cut}");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        for (key, status) in [(key, 200), ("fixture-wrong", 401)] {
+            let response = client
+                .post(format!("{}/responses", node["baseUrl"].as_str().unwrap()))
+                .bearer_auth(key)
+                .json(&json!({"model": "m-one", "input": "fixture"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "cut {cut}");
+        }
+        // And turned off, takes back all it wrote.
+        again.stop().await.unwrap();
+        assert_eq!(f.file(MODELS_FILE), None, "cut {cut}");
+        assert_eq!(f.file(SETTINGS_FILE).unwrap(), SETTINGS, "cut {cut}");
     }
 }
 

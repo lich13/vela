@@ -295,22 +295,27 @@ impl Gateway {
         s.editable_mut().store.pi = next.pi;
         Ok(())
     }
-    /// Writes `edits` into pi's files in `home` and keeps `next`. A file the
-    /// edit leaves as it is is not written.
+    /// Writes `edits` into pi's files in `home` and keeps `next`. Each edit
+    /// comes with its file as read when the gateway's part of it was found
+    /// there: one changed since is not written, and the change fails. A file
+    /// the edit leaves as it is is not written.
     fn commit_pi(
         &self,
         s: &mut Inner,
         home: &Path,
-        edits: Vec<(&str, FileEdit)>,
+        edits: Vec<(&str, Option<String>, FileEdit)>,
         mut next: Snapshot,
     ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(change) = MEANWHILE.take() {
+            change();
+        }
         next.home = Some(home.to_owned());
         next.pending = None;
         let mut files = BTreeMap::new();
         let mut writes = Vec::new();
-        for (name, edit) in edits {
+        for (name, before, edit) in edits {
             let path = home.join(name);
-            let before = read(&path)?;
             let after = apply(&edit, before.as_deref())?;
             if after == before {
                 continue;
@@ -419,6 +424,7 @@ impl Gateway {
                 if found != Some(&node.value()) {
                     edits.push((
                         MODELS_FILE,
+                        raw.clone(),
                         FileEdit::Node {
                             node: Some(node.clone()),
                             made: false,
@@ -429,9 +435,10 @@ impl Gateway {
             }
         }
         if let Some(model) = next.default_model.clone() {
-            let settings = Settings::parse(read(&home.join(SETTINGS_FILE))?.as_deref())?;
+            let raw = read(&home.join(SETTINGS_FILE))?;
+            let settings = Settings::parse(raw.as_deref())?;
             let (edit, applied) = default_edit(&settings, next.default.as_ref(), &model);
-            edits.push((SETTINGS_FILE, edit));
+            edits.push((SETTINGS_FILE, raw, edit));
             next.default = Some(applied);
         }
         self.commit_pi(s, home, edits, next)
@@ -453,15 +460,14 @@ impl Gateway {
         let mut failure = None;
         if let Some(node) = &written.node {
             match read(&home.join(MODELS_FILE)).and_then(|raw| {
-                raw.as_deref()
-                    .map(Models::parse)
-                    .transpose()
-                    .map(|doc| doc.and_then(|doc| doc.node().cloned()))
+                let doc = raw.as_deref().map(Models::parse).transpose()?;
+                Ok((doc.and_then(|doc| doc.node().cloned()), raw))
             }) {
-                Ok(found) => {
+                Ok((found, raw)) => {
                     if found == Some(node.value()) {
                         edits.push((
                             MODELS_FILE,
+                            raw,
                             FileEdit::Node {
                                 node: None,
                                 made: written.created,
@@ -477,9 +483,11 @@ impl Gateway {
             }
         }
         if let Some(applied) = &written.default {
-            match read(&home.join(SETTINGS_FILE)).and_then(|raw| Settings::parse(raw.as_deref())) {
-                Ok(settings) => match restore_edit(&settings, applied) {
-                    Some(edit) => edits.push((SETTINGS_FILE, edit)),
+            match read(&home.join(SETTINGS_FILE))
+                .and_then(|raw| Ok((Settings::parse(raw.as_deref())?, raw)))
+            {
+                Ok((settings, raw)) => match restore_edit(&settings, applied) {
+                    Some(edit) => edits.push((SETTINGS_FILE, raw, edit)),
                     // Changed outside: the user chose another default.
                     None => next.default_model = None,
                 },
@@ -526,7 +534,7 @@ impl Gateway {
             node: Some(node),
             made: false,
         };
-        self.commit_pi(&mut s, &home, vec![(MODELS_FILE, edit)], next)?;
+        self.commit_pi(&mut s, &home, vec![(MODELS_FILE, raw, edit)], next)?;
         Ok(true)
     }
     /// Writes the node again over what was changed outside, once the user
@@ -572,7 +580,7 @@ impl Gateway {
                 node: Some(node),
                 made: false,
             };
-            self.commit_pi(&mut s, &home, vec![(MODELS_FILE, edit)], next)?;
+            self.commit_pi(&mut s, &home, vec![(MODELS_FILE, raw, edit)], next)?;
         }
         self.0.registry.changed();
         self.try_view()
@@ -598,7 +606,8 @@ impl Gateway {
             let Some(home) = written.home.clone() else {
                 return Err(AppError::new(code::GATEWAY_STOPPED, "请先启用 pi 网关"));
             };
-            let settings = Settings::parse(read(&home.join(SETTINGS_FILE))?.as_deref())?;
+            let raw = read(&home.join(SETTINGS_FILE))?;
+            let settings = Settings::parse(raw.as_deref())?;
             let mut next = written.clone();
             let mut edits = Vec::new();
             match model {
@@ -614,7 +623,7 @@ impl Gateway {
                         ));
                     }
                     let (edit, applied) = default_edit(&settings, written.default.as_ref(), model);
-                    edits.push((SETTINGS_FILE, edit));
+                    edits.push((SETTINGS_FILE, raw, edit));
                     (next.default_model, next.default) = (Some(model.into()), Some(applied));
                 }
                 None => {
@@ -623,7 +632,7 @@ impl Gateway {
                         .as_ref()
                         .and_then(|applied| restore_edit(&settings, applied))
                     {
-                        edits.push((SETTINGS_FILE, edit));
+                        edits.push((SETTINGS_FILE, raw, edit));
                     }
                     (next.default_model, next.default) = (None, None);
                 }
@@ -722,6 +731,10 @@ thread_local! {
     /// Where a change in a test stops as if Vela had gone: before the file
     /// of that index is written.
     static CUT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// What a test changes in pi's files once a change has read them and
+    /// before it writes them.
+    static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
