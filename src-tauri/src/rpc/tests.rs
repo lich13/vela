@@ -230,6 +230,8 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
     assert_eq!(preview["token"], Value::Null);
     assert_eq!(preview["items"], json!([]));
     assert!(preview["revision"].is_string());
+    // CC Switch is looked for in the home of the user the server runs as.
+    assert_eq!(preview["notes"], json!({"ccswitch": "未找到 CC Switch"}));
     // With nothing to import there is no preview to commit.
     let commit = call(
         &rt,

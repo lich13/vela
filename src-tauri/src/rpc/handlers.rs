@@ -517,18 +517,10 @@ pub(crate) async fn commit_grok_import(
     let _ = r.refresh();
     result
 }
-/// What pi's gateway could take in from pi's own `models.json` and the other
-/// platforms' gateways.
+/// What pi's gateway could take in from pi's own `models.json` and from CC
+/// Switch, in the home of the user Vela runs as.
 pub(crate) fn preview_pi_import(r: &Runtime) -> Result<gateway::pi::PiImportPreview> {
-    let sources = [
-        ClientId::Codex,
-        ClientId::Claude,
-        ClientId::Agy,
-        ClientId::Grok,
-        ClientId::Dsh,
-    ]
-    .map(|client| r.gateway(client));
-    r.pi.preview_pi_import(&r.home(ClientId::Pi)?, &sources)
+    r.pi.preview_pi_import(&r.home(ClientId::Pi)?, &r.user_home)
 }
 /// Takes in the chosen items of a preview, with the keys typed for those that
 /// need one.

@@ -221,20 +221,15 @@ impl Gateway {
     }
 }
 
-/// The import of other platforms' providers and of pi's own.
+/// The import of providers from outside Vela: pi's own, and CC Switch's.
 pub(super) mod import;
 
-/// Where an import item comes from: another platform's gateway, or pi's own
-/// `models.json`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// Where an import item comes from: pi's own `models.json`, or CC Switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PiImportSource {
-    Codex,
-    Claude,
-    Agy,
-    Grok,
-    Dsh,
     Pi,
+    CcSwitch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -257,6 +252,9 @@ pub struct PiImportItem {
     /// Unique within the preview.
     pub id: String,
     pub source: PiImportSource,
+    /// CC Switch only: the app its card is for, as `Claude Code`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     pub name: String,
     pub base_url: String,
     pub protocol: provider_protocol::Protocol,
@@ -274,7 +272,12 @@ pub struct PiImportPreview {
     pub token: Option<String>,
     pub revision: String,
     pub items: Vec<PiImportItem>,
+    /// Why pi's own `models.json` could not be read.
     pub error: Option<String>,
+    /// What stands of a source that lists nothing: not found, or why it
+    /// could not be read.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<PiImportSource, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

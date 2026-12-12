@@ -979,81 +979,9 @@ pub struct ProviderCopy {
     pub(super) delegate: Option<Delegate>,
 }
 impl ProviderCopy {
-    /// The copy as pi's gateway takes it from `source`'s: on the protocol
-    /// `source` reaches it by, its models named as the upstream knows them,
-    /// and with nothing kept that only `source`'s own form shows or that
-    /// pi's gateway has no use for.
-    pub(super) fn for_pi(self, source: super::ClientId) -> Self {
-        use super::provider_protocol::{Connection, MessagesAuth, Protocol};
-        use super::ClientId;
-        let Self {
-            mut provider,
-            quota_access_token,
-            endpoints,
-            grok_connection,
-            dsh_models,
-            model_map,
-            delegate: _,
-        } = self;
-        let connection = match source {
-            ClientId::Codex => Connection {
-                protocol: Protocol::Responses,
-                ..Default::default()
-            },
-            // Claude Code's gateway sends the key as a bearer token.
-            ClientId::Claude => Connection {
-                protocol: Protocol::Messages,
-                messages_auth: Some(MessagesAuth::Bearer),
-                ..Default::default()
-            },
-            _ => grok_connection.unwrap_or_else(|| Connection {
-                protocol: source.default_protocol(),
-                ..Default::default()
-            }),
-        };
-        // pi asks for the upstream's own models: what a mapping would have
-        // sent in place of the ones listed.
-        let upstream = |model: &String| -> String {
-            match source {
-                ClientId::Claude => model_map
-                    .as_ref()
-                    .and_then(|mapping| mapped_model(mapping, model)),
-                ClientId::Dsh => dsh_models
-                    .as_ref()
-                    .and_then(|mapping| mapping.resolve(model)),
-                _ => None,
-            }
-            .unwrap_or(model)
-            .to_owned()
-        };
-        provider.allowed_models = provider.allowed_models.map(|models| {
-            let mut seen = std::collections::BTreeSet::new();
-            models
-                .iter()
-                .map(upstream)
-                .filter(|model| seen.insert(model.clone()))
-                .collect()
-        });
-        // The risk codes `source` would have used, now that they are pi's.
-        if provider.risk_codes.is_none() && !source.default_risk_codes().is_empty() {
-            provider.risk_codes = Some(source.default_risk_codes().to_vec());
-        }
-        provider.handoff_after_compaction = false;
-        provider.take_new_threads = false;
-        provider.end_on_message_stop = false;
-        provider.filter_count_tokens = false;
-        Self {
-            provider,
-            quota_access_token,
-            endpoints,
-            grok_connection: Some(connection),
-            dsh_models: None,
-            model_map: None,
-            delegate: None,
-        }
-    }
-    /// A provider of pi's own `models.json` as pi's gateway takes it in.
-    pub(super) fn pi_node(
+    /// A provider found outside Vela, in pi's own `models.json` or in CC
+    /// Switch, as pi's gateway takes it in.
+    pub(super) fn external(
         name: String,
         base_url: String,
         token: String,
