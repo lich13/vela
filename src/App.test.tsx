@@ -362,7 +362,7 @@ describe("user workflows", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Claude 账号列表")).not.toBeInTheDocument();
 
-    // pi's logins are listed and no more yet: nothing to add or exchange.
+    // pi's logins are listed and exchanged; pi signs in on its own.
     await user.click(client("pi"));
     expect(pressed()).toEqual([
       ["Codex", "false"],
@@ -376,9 +376,7 @@ describe("user workflows", () => {
     expect(
       heading().getByRole("button", { name: "刷新 pi 账号" }),
     ).toHaveTextContent("刷新");
-    expect(
-      heading().queryByRole("group", { name: "账号导入导出" }),
-    ).not.toBeInTheDocument();
+    expect(exchange()).toEqual(["导入", "导出"]);
     expect(
       heading().queryByRole("button", { name: "添加账号" }),
     ).not.toBeInTheDocument();

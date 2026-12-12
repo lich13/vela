@@ -33,7 +33,7 @@ let auth: PiAuthState = {
   groups: [
     {
       provider: "anthropic",
-      label: "Anthropic (Claude Pro/Max)",
+      label: "Anthropic",
       loginPresent: true,
       quota: true,
       accounts: [
@@ -52,7 +52,7 @@ let auth: PiAuthState = {
     },
     {
       provider: "openai-codex",
-      label: "ChatGPT Plus/Pro (Codex)",
+      label: "OpenAI Codex",
       loginPresent: true,
       quota: true,
       accounts: [
@@ -410,18 +410,25 @@ export function piPreview(
     }
     if (name === "rename_pi_account") item.name = String(args.name);
     if (name === "delete_pi_account") {
-      if (item.current) throw new Error("正在使用中的账号无法直接删除");
+      if (item.current)
+        throw new Error("正在使用中的账号不可直接删除，请先切换到其他账号");
       group.accounts = group.accounts.filter((a) => a.id !== item.id);
     }
+    // The account gets its earlier login back; the one it holds now, and
+    // with it the provider's current mark, becomes an account of its own.
     if (name === "split_pi_account") {
       if (!item.splittable) throw new Error("该账号没有可拆分的登录");
-      item.splittable = false;
-      group.accounts.push({
+      const split: PiAccountItem = {
         ...structuredClone(item),
         id: crypto.randomUUID(),
-        name: `${item.name}（拆分）`,
-        current: false,
-      });
+        name: `${group.label} ${group.accounts.length + 1}`,
+        email: null,
+        plan: null,
+        splittable: false,
+      };
+      item.splittable = false;
+      item.current = false;
+      group.accounts.splice(group.accounts.indexOf(item) + 1, 0, split);
     }
     next.revision = crypto.randomUUID();
     auth = next;

@@ -655,7 +655,12 @@ function Shell() {
                 onDirtyChange={accountsDraftChanged}
               />
             ) : shownAccountClient === "pi" ? (
-              <PiAccounts heading={accountHeading} setError={setError} />
+              <PiAccounts
+                heading={accountHeading}
+                notify={notify}
+                setError={setError}
+                onDirtyChange={accountsDraftChanged}
+              />
             ) : (
               <>
             <div className="page-heading">
