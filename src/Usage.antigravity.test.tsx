@@ -1764,6 +1764,48 @@ it("shows what this machine used within a Claude period beside what Claude says 
   expect(within(fable).getByText("已用 5.0%")).toBeInTheDocument();
 });
 
+it("marks a Claude period reset ahead of its time and bounds it from the reset", () => {
+  const reset = localTime(2026, 11, 9, 8, 30);
+  render(
+    <UsageClaudeQuota
+      quota={claudeQuota({
+        windows: [
+          {
+            id: "seven_day",
+            label: "当前 7d",
+            usedPercent: 3,
+            startsAt: reset,
+            restartedAt: reset,
+            resetsAt: weekEnd,
+          },
+          {
+            id: "weekly_scoped:fable",
+            label: "Fable · 当前 7d",
+            usedPercent: 40,
+            startsAt: weekStart,
+            restartedAt: null,
+            resetsAt: weekEnd,
+          },
+        ],
+      })}
+    />,
+  );
+  const [week, fable] = Array.from(
+    document.querySelectorAll<HTMLElement>(".usage-claude-window"),
+  );
+  expect(within(week).getByText("已重置")).toHaveAttribute(
+    "title",
+    "本周期曾提前重置，用量自 12/09 08:30:00 起计",
+  );
+  expect(
+    within(week).getByText("12/09 08:30:00 — 12/12 13:59:59"),
+  ).toBeInTheDocument();
+  expect(within(fable).queryByText("已重置")).not.toBeInTheDocument();
+  expect(
+    within(fable).getByText("12/05 13:59:59 — 12/12 13:59:59"),
+  ).toBeInTheDocument();
+});
+
 it("lists where the seven days' use came from, and use beyond the plan only for an account that has it", () => {
   const breakdown = [
     { key: "claude_code", name: "Claude Code", percent: 94.5, percentOfLimit: 9 },

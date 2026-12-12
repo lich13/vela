@@ -108,9 +108,11 @@ export function claudeCycles(quota: ClaudeUsageQuota | null): ClaudeCycles {
     }));
   return {
     supported: quota.subscription !== undefined,
+    // Reset ahead of its time, the seven days begin at the reset as told.
     week: weekBounds && {
       id: weekCycle,
-      label: "当前 7d 周期",
+      label:
+        sevenDay?.restartedAt != null ? "当前 7d 周期（重置后）" : "当前 7d 周期",
       ...weekBounds,
       live: true,
     },

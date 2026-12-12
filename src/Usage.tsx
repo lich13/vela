@@ -1582,7 +1582,7 @@ function TimeRange({
             aria-label="Claude 周期"
           >
             {cycleOption(
-              "当前 7d 周期",
+              cycles.week?.label ?? "当前 7d 周期",
               cycles.week,
               cycles.week && cycleSpan(cycles.week),
               cycles.missing.week,
