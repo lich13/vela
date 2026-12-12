@@ -189,6 +189,7 @@ beforeEach(() => {
               claudeHome: "/fixture/claude",
               grokHome: "/fixture/grok",
               dshHome: "/fixture/dsh",
+              piHome: "/fixture/pi",
               cliPath: "",
               theme: "dark",
               quotaRefreshSeconds: 60,
@@ -445,6 +446,7 @@ describe("usage records", () => {
       "模型",
       "Claude Code",
       "Antigravity",
+      "pi",
       "定价",
     ]);
     await userEvent.keyboard("{Escape}");

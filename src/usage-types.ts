@@ -314,6 +314,35 @@ export type AntigravityUsageStats = {
   providers?: AntigravityProviderGroup[];
   families: AntigravityFamilyGroup[];
 };
+/** pi's own history; `providers` carries pi's own provider names. */
+export type PiUsageStats = AntigravityUsageStats;
+/** One account in the tray's quota menu, with the periods of each of its tracks. */
+export type TrayQuotaAccount = {
+  id: string;
+  name: string | null;
+  plan: string | null;
+  current: boolean;
+  refreshedAt: number | null;
+  tracks: {
+    name: string | null;
+    periods: {
+      label: string;
+      remaining: string | null;
+      bounds:
+        | { kind: "range"; start: number; end: number }
+        | { kind: "until"; end: number }
+        | null;
+    }[];
+  }[];
+  note: string | null;
+  expired: boolean;
+};
+/** A pi login's quota, under the pi provider the login is of. */
+export type PiQuotaAccount = TrayQuotaAccount & {
+  provider: string;
+  providerLabel: string;
+};
+export type PiUsageQuota = { accounts: PiQuotaAccount[] };
 /**
  * One of the periods Claude counts an account's use over. An instance from
  * before v0.58 says only how much is used and when it resets.
@@ -510,7 +539,7 @@ export type UsageSpeed = UsageRate & {
   at: number;
   /** The dial's labelled marks: `label` USD per hour stands at `level`. */
   dial: { label: string; level: number }[];
-  /** Every client, idle or not: codex, claude, antigravity, grok, dsh. */
+  /** Every client, idle or not: codex, claude, antigravity, grok, dsh, pi. */
   clients: ({ id: string } & UsageRate)[];
   /**
    * Antigravity by account and quota track ("gemini" or "claude_gpt"); only
@@ -553,7 +582,7 @@ export type UsageState = {
 };
 export type ProviderPriceMapping = {
   /** Usage names the Antigravity gateway `antigravity`; its gateway id is `agy`. */
-  client: "codex" | "claude" | "antigravity" | "grok" | "dsh";
+  client: "codex" | "claude" | "antigravity" | "grok" | "dsh" | "pi";
   provider: string;
   enabled: boolean;
   matchOn: "request" | "response";
@@ -653,7 +682,9 @@ export const clientName = (c: string) =>
           ? "Claude Code"
           : c === "grok"
             ? "Grok Build"
-            : c;
+            : c === "pi"
+              ? "pi"
+              : c;
 
 export function averageFirstToken(
   t: Pick<Totals, "firstTokenSumMs" | "firstTokenSamples"> | null | undefined,

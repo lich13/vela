@@ -3,6 +3,7 @@ import type {
   GatewayModels,
   DshFileView,
   DshFileKey,
+  PiImportResult,
 } from "./bridge-contracts";
 import type {
   GatewayState,
@@ -19,12 +20,14 @@ import {
   DEFAULT_RISK_CODES,
   DEFAULT_UPSTREAM_RETRY_SECONDS,
 } from "./types";
+import { piImportItems } from "./pi-preview";
 import { densePreview, previewKeys } from "./preview-fixtures";
 import {
   claudeGatewayDemo as baseClaudeGatewayDemo,
   gatewayDemo as baseGatewayDemo,
   grokGatewayDemo as baseGrokGatewayDemo,
   idleProvider as idle,
+  piGatewayDemo as basePiGatewayDemo,
 } from "./test-fixtures";
 const healthy: Provider["health"] = {
   state: "closed",
@@ -135,14 +138,19 @@ const agyGatewayDemo: GatewayState = {
   running: false,
   agyShell: null,
 };
+// pi's own providers, on protocols of their own: never a copy of Codex's.
+const piGatewayDemo: GatewayState = structuredClone(basePiGatewayDemo);
+/** Every client's gateway, in the switcher's order. */
+const gateways = [
+  gatewayDemo,
+  claudeGatewayDemo,
+  agyGatewayDemo,
+  grokGatewayDemo,
+  dshGatewayDemo,
+  piGatewayDemo,
+];
 function syncListener(port = gatewayDemo.settings.port, changed = false) {
-  const states = [
-    gatewayDemo,
-    claudeGatewayDemo,
-    agyGatewayDemo,
-    grokGatewayDemo,
-    dshGatewayDemo,
-  ];
+  const states = gateways;
   const revision = changed
     ? crypto.randomUUID()
     : gatewayDemo.listener.revision;
@@ -173,13 +181,7 @@ const modelIndex = {
 export function gatewayPreview(name: string, args: Record<string, unknown>) {
   if (name === "get_gateway_directory") {
     return Object.fromEntries(
-      [
-        gatewayDemo,
-        claudeGatewayDemo,
-        agyGatewayDemo,
-        grokGatewayDemo,
-        dshGatewayDemo,
-      ].map((gw) => [
+      gateways.map((gw) => [
         gw.clientId,
         {
           providers: gw.providers.map(({ id, name }) => ({ id, name })),
@@ -188,16 +190,9 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
       ]),
     );
   }
+  // Only Codex, and a command that names no client, gets Codex's gateway.
   const s =
-    args.clientId === "dsh"
-      ? dshGatewayDemo
-      : args.clientId === "agy"
-        ? agyGatewayDemo
-        : args.clientId === "claude"
-          ? claudeGatewayDemo
-          : args.clientId === "grok"
-            ? grokGatewayDemo
-            : gatewayDemo;
+    gateways.find((gw) => gw.clientId === args.clientId) ?? gatewayDemo;
   if (name === "cancel_gateway_wait") {
     const found = s.pendingRequests.some((r) => r.requestId === args.requestId);
     s.pendingRequests = s.pendingRequests.filter(
@@ -249,7 +244,9 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
         hint:
           s.clientId === "codex"
             ? "开启“接管模型列表”后，Codex 启动时读取本列表"
-            : "DSH 接入或同步时写入模型列表",
+            : s.clientId === "pi"
+              ? "启用网关时写入 pi 的 models.json"
+              : "DSH 接入或同步时写入模型列表",
         models: [
           {
             id: "fixture-model",
@@ -465,6 +462,44 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
       error: null,
     };
   if (name === "commit_grok_import") return structuredClone(grokGatewayDemo);
+  if (name === "cancel_pi_import") return null;
+  if (name === "preview_pi_import")
+    return {
+      token: "preview-pi-import",
+      revision: piGatewayDemo.revision,
+      items: structuredClone(piImportItems),
+      error: null,
+    };
+  if (name === "commit_pi_import") {
+    if (args.expectedRevision !== piGatewayDemo.revision)
+      throw { code: "CONFLICT", message: "供应商列表已更新，请重新导入" };
+    const keys = (args.keys ?? {}) as Record<string, string>;
+    const results: PiImportResult["results"] = (args.selected as string[]).map(
+      (id) => {
+        const item = piImportItems.find((i) => i.id === id);
+        if (!item) return { id, status: "failed", error: "该供应商已不存在" };
+        if (
+          item.status === "imported" ||
+          item.status === "unsupported" ||
+          (item.status === "needsKey" && !keys[id])
+        )
+          return { id, status: "skipped", error: item.reason };
+        piGatewayDemo.providers.push({
+          ...structuredClone(piGatewayDemo.providers[0]),
+          id: crypto.randomUUID(),
+          name: item.name,
+          baseUrl: item.baseUrl,
+          preferredBaseUrl: item.baseUrl,
+          protocol: item.protocol,
+        });
+        item.status = "imported";
+        item.reason = null;
+        return { id, status: "success", error: null };
+      },
+    );
+    piGatewayDemo.revision = crypto.randomUUID();
+    return { state: structuredClone(piGatewayDemo), results };
+  }
   if (name === "probe_provider_endpoints") {
     const p = s.providers.find((p) => p.id === args.providerId);
     if (!p) throw new Error("供应商不存在");
@@ -483,11 +518,14 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
   if (name === "start_gateway") {
     s.running = true;
     s.configProvider = null;
+    // Turning pi's gateway on writes its node, and off takes it away.
+    if (s.pi) s.pi.node = "managed";
     syncListener();
   }
   if (name === "stop_gateway") {
     s.running = false;
     s.configProvider = s.selected;
+    if (s.pi) s.pi.node = "absent";
     syncListener();
   }
   if (name === "query_provider_quota") {
@@ -694,15 +732,25 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
         (a, b) =>
           (e.ids as string[]).indexOf(a.id) - (e.ids as string[]).indexOf(b.id),
       );
+    if (e.op === "setPiDefault" && s.pi) {
+      s.pi.defaultModel = (e.model as string | null) ?? null;
+      s.pi.defaultModified = false;
+    }
+    if (e.op === "rewritePiNode" && s.pi) s.pi.node = "managed";
     if (
       e.op === "saveProvider" ||
       e.op === "saveDshProvider" ||
-      e.op === "saveGrokProvider"
+      e.op === "saveGrokProvider" ||
+      e.op === "savePiProvider"
     ) {
       if (p) {
         p.baseUrl = String(e.baseUrl);
-        if (e.op === "saveGrokProvider")
+        if (e.op === "saveGrokProvider" || e.op === "savePiProvider")
           p.protocol = e.protocol as GrokProtocol;
+        if (e.messagesAuth !== undefined)
+          p.messagesAuth = e.messagesAuth as Provider["messagesAuth"];
+        if (e.takeNewThreads !== undefined)
+          p.takeNewThreads = Boolean(e.takeNewThreads);
         if (e.takeCompaction !== undefined)
           p.takeCompaction = Boolean(e.takeCompaction);
         if (e.compactionModel !== undefined)
@@ -744,9 +792,12 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
       } else
         s.providers.push({
           ...structuredClone(idle),
-          ...(e.op === "saveDshProvider" || e.op === "saveGrokProvider"
+          ...(e.op === "saveDshProvider" ||
+          e.op === "saveGrokProvider" ||
+          e.op === "savePiProvider"
             ? { protocol: e.protocol as GrokProtocol }
             : {}),
+          messagesAuth: (e.messagesAuth as Provider["messagesAuth"]) ?? null,
           id: crypto.randomUUID(),
           takeCompaction: Boolean(e.takeCompaction),
           compactionModel: String(e.compactionModel ?? ""),
@@ -793,7 +844,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           rpmLimited: false,
           allowedModels: null,
           handoffAfterCompaction: false,
-          takeNewThreads: false,
+          takeNewThreads: Boolean(e.takeNewThreads),
         });
     }
     if (["modelsProvider", "policyProvider"].includes(e.op as string) && p)

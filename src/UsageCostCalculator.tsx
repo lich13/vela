@@ -29,6 +29,7 @@ const clients: [Client, string][] = [
   ["grok", "Grok Build"],
   ["dsh", "DeepSeek Harness"],
   ["antigravity", "Antigravity"],
+  ["pi", "pi"],
 ];
 /** Usage names the Antigravity gateway `antigravity`; its gateway id is `agy`. */
 const gatewayOf = (client: Client): ClientId =>
@@ -50,10 +51,12 @@ export default function UsageCostCalculator({
   filter: UsageFilter;
   close: () => void;
 }) {
-  const { takeover } = useInstance();
-  // A server does not run the agy gateway, so it has no usage of it to cost.
+  const { takeover, knowsPi } = useInstance();
+  // A server does not run the agy gateway, so it has no usage of it to cost;
+  // one from before pi has none of pi's.
   const offered = clients.filter(
-    ([id]) => id !== "antigravity" || takeover("agy"),
+    ([id]) =>
+      (id !== "antigravity" || takeover("agy")) && (id !== "pi" || knowsPi),
   );
   const [client, setClient] = useState<Client>(
     () => offered.find(([id]) => id === filter.client)?.[0] ?? "claude",

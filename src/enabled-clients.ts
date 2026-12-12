@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import type { QuickPreferences } from "./bridge-contracts";
+import { instanceClients } from "./instance";
 import { subscriptions } from "./subscriptions";
-import { GATEWAY_CLIENTS, type ClientId } from "./types";
+import type { ClientId } from "./types";
 
 /**
  * The platforms an instance has turned off: its own entry, even an empty one,
@@ -14,13 +15,17 @@ export const hiddenClients = (
 ): ClientId[] =>
   prefs?.hiddenClientsByInstance?.[instance] ?? prefs?.hiddenClients ?? [];
 
-/** The platforms an instance shows, in the switcher's order; all of them until the preferences are read. */
+/**
+ * The platforms an instance shows, in the switcher's order; all of them until
+ * the preferences are read. One the instance does not know is never among
+ * them, whatever the preferences say.
+ */
 export function enabledClients(
   prefs: QuickPreferences | null | undefined,
   instance: string,
 ): ClientId[] {
   const hidden = hiddenClients(prefs, instance);
-  return GATEWAY_CLIENTS.filter((id) => !hidden.includes(id));
+  return instanceClients(instance).filter((id) => !hidden.includes(id));
 }
 
 /**

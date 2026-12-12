@@ -79,6 +79,7 @@ import "./styles/usage.css";
 
 const Pricing = lazy(() => import("./UsagePricing"));
 const UsageAntigravity = lazy(() => import("./UsageAntigravity"));
+const UsagePi = lazy(() => import("./UsagePi"));
 const UsageClaudeQuota = lazy(() => import("./UsageClaudeQuota"));
 const UsageCurvesPanel = lazy(() => import("./UsageCurves"));
 const UsageBill = lazy(() => import("./UsageBill"));
@@ -157,7 +158,7 @@ const empty: UsagePage = { rows: [], page: 1, total: 0, detailSince: 0 };
 /** No host has its providers shown apart: what an instance that keeps none says. */
 const unsplit: string[] = [];
 /** The gateways that hand keys out, in the order the page lists their keys. */
-const keyGateways = ["codex", "claude", "grok", "dsh", "agy"] as const;
+const keyGateways = ["codex", "claude", "grok", "dsh", "agy", "pi"] as const;
 type QuotaAnswer = CommandResult<"refresh_antigravity_usage_quota">;
 /** The instances whose Antigravity quota is being asked for, each once at a time. */
 const quotaAsked = new Map<string, Promise<QuotaAnswer>>();
@@ -194,7 +195,7 @@ export default function Usage({
 }: {
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const { remote, supports, key: instanceKey } = useInstance();
+  const { remote, supports, key: instanceKey, knowsPi } = useInstance();
   // A server from before the quota had a command of its own still asks for it
   // while it reads the statistics, and reports the failure with them.
   const quotaApart = supports("refresh_antigravity_usage_quota");
@@ -307,10 +308,14 @@ export default function Usage({
     !(keyed && (entryKey === ownEntryKey || keyOptions.includes(entryKey)));
   const activeEntryKey = keyLost ? "" : entryKey;
   const activeTab =
-    (tab === "curves" && !charted) || (tab === "keys" && !keyed)
+    (tab === "curves" && !charted) ||
+    (tab === "keys" && !keyed) ||
+    // An instance from before pi has no page of its own for it.
+    (tab === "pi" && !knowsPi)
       ? "requests"
       : tab;
-  const independent = activeTab === "antigravity" || activeTab === "claude";
+  const independent =
+    activeTab === "antigravity" || activeTab === "claude" || activeTab === "pi";
   // The cycles come with Claude's quota, so it is read on whichever page one
   // of them is the time range, and not on Claude Code's own alone.
   const quotaWanted =
@@ -347,9 +352,9 @@ export default function Usage({
       !(await confirmAction("离开定价会丢弃未保存的修改。"))
     )
       return;
-    if (next === "antigravity" || next === "claude") {
+    if (next === "antigravity" || next === "claude" || next === "pi") {
       if (activeEntryKey || next !== client) resetPages();
-      // Those two pages do not count by key.
+      // Those pages do not count by key.
       setEntryKey("");
       if (next !== client) {
         setClient(next);
@@ -525,7 +530,9 @@ export default function Usage({
         const name =
           activeTab === "claude"
             ? "get_claude_usage_stats"
-            : "get_antigravity_usage_stats";
+            : activeTab === "pi"
+              ? "get_pi_usage_stats"
+              : "get_antigravity_usage_stats";
         const params = { filter: query() };
         if (changed) pending.current.delete(name + JSON.stringify(params));
         const stats = await request(name, params);
@@ -781,6 +788,14 @@ export default function Usage({
       // The names on the page stay as they are.
       .catch(() => {});
   }, [acceptKeys]);
+  // An instance from before pi counts nothing for it, and the page lists no
+  // such client there to go back from.
+  useEffect(() => {
+    if (!knowsPi && client === "pi") {
+      setClient("");
+      setProvider("");
+    }
+  }, [knowsPi, client]);
   useEffect(() => {
     keysAsOf.current = {};
     providersAsOf.current = {};
@@ -1071,6 +1086,7 @@ export default function Usage({
           <option value="antigravity">Antigravity</option>
           <option value="grok">Grok Build</option>
           <option value="dsh">DeepSeek Harness</option>
+          {knowsPi && <option value="pi">pi</option>}
         </select>
         <select
           aria-label="用量供应商"
@@ -1097,6 +1113,7 @@ export default function Usage({
           {(client === "antigravity" ||
             activeTab === "antigravity" ||
             client === "claude" ||
+            client === "pi" ||
             provider === "session") && (
             <option value="session">本机会话（未归属）</option>
           )}
@@ -1185,6 +1202,7 @@ export default function Usage({
             ...(keyed ? [["keys", "Key"]] : []),
             ["claude", "Claude Code"],
             ["antigravity", "Antigravity"],
+            ...(knowsPi ? [["pi", "pi"]] : []),
             ["pricing", "定价"],
           ].map(([id, n]) => (
             <button
@@ -1231,23 +1249,27 @@ export default function Usage({
               onAccountChange={setClaudeAccount}
             />
           )}
-          <UsageAntigravityWithSpeed
-            visible={visible}
-            speedSupported={speedSupported}
-            client={activeTab as "claude" | "antigravity"}
-            stats={agStats}
-            quotaError={agQuotaError}
-            busy={agBusy}
-            currentAccountId={agCurrentAccount}
-            selectedProvider={provider}
-            providerName={name}
-            onSelectProvider={(nextProvider) => {
-              if (nextProvider) setClient(activeTab);
-              setProvider(nextProvider);
-              setCurvePick("");
-              resetPages();
-            }}
-          />
+          {activeTab === "pi" ? (
+            <UsagePi stats={agStats} busy={agBusy} />
+          ) : (
+            <UsageAntigravityWithSpeed
+              visible={visible}
+              speedSupported={speedSupported}
+              client={activeTab as "claude" | "antigravity"}
+              stats={agStats}
+              quotaError={agQuotaError}
+              busy={agBusy}
+              currentAccountId={agCurrentAccount}
+              selectedProvider={provider}
+              providerName={name}
+              onSelectProvider={(nextProvider) => {
+                if (nextProvider) setClient(activeTab);
+                setProvider(nextProvider);
+                setCurvePick("");
+                resetPages();
+              }}
+            />
+          )}
         </Suspense>
       ) : curved ? (
         <Suspense fallback={null}>

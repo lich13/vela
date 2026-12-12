@@ -270,6 +270,7 @@ export const idleProvider = {
   riskCodes: [],
   retryIntensity: DEFAULT_RETRY_INTENSITY,
   modelMap: {},
+  messagesAuth: null,
 } satisfies Partial<Provider>;
 
 export const gatewayDemo: GatewayState = {
@@ -357,6 +358,7 @@ export const gatewayDemo: GatewayState = {
   ],
   grokManaged: false,
   dshProfile: null,
+  pi: null,
   current: {
     kind: "provider",
     id: "primary",
@@ -414,4 +416,52 @@ export const grokGatewayDemo: GatewayState = {
     handoffAfterCompaction: false,
     takeNewThreads: false,
   })),
+};
+
+/** pi's gateway: a provider on each of three protocols, and its node written. */
+export const piGatewayDemo: GatewayState = {
+  ...structuredClone(gatewayDemo),
+  clientId: "pi",
+  revision: "preview-pi",
+  address: "http://127.0.0.1:43721/v1",
+  settings: { ...gatewayDemo.settings },
+  running: true,
+  selected: "pi-relay",
+  configProvider: null,
+  handoffWaiting: [],
+  providers: (
+    [
+      ["pi-relay", "relay.example.invalid", "/v1", "responses"],
+      ["pi-messages", "messages.example.invalid", "", "messages"],
+      ["pi-gemini", "gemini.example.invalid", "", "gemini_native"],
+    ] as const
+  ).map(([id, host, path, protocol]) => ({
+    ...structuredClone(gatewayDemo.providers[0]),
+    id,
+    name: host,
+    baseUrl: `https://${host}${path}`,
+    preferredBaseUrl: `https://${host}${path}`,
+    protocol,
+    maxConcurrency: 0,
+    maxRpm: 0,
+    riskCodes: [...DEFAULT_RISK_CODES.pi],
+  })),
+  current: {
+    kind: "gateway",
+    model: null,
+    modelSource: null,
+    warning: null,
+  },
+  pi: {
+    node: "managed",
+    authConflict: false,
+    models: [
+      { id: "gpt-example", protocol: "responses" },
+      { id: "claude-example", protocol: "messages" },
+      { id: "gemini-example", protocol: "gemini_native" },
+    ],
+    defaultModel: "claude-example",
+    defaultModified: false,
+    version: "1.2.3",
+  },
 };

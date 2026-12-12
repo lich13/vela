@@ -1,17 +1,19 @@
 /** `agy` is the Antigravity CLI on the gateway; `antigravity` names the app's own files and usage. */
-export type ClientId = "codex" | "claude" | "agy" | "grok" | "dsh";
+export type ClientId = "codex" | "claude" | "agy" | "grok" | "dsh" | "pi";
 export const GATEWAY_CLIENTS: readonly ClientId[] = [
   "codex",
   "claude",
   "agy",
   "grok",
   "dsh",
+  "pi",
 ];
 export type Preferences = {
   codexHome: string;
   claudeHome: string;
   grokHome: string;
   dshHome: string;
+  piHome: string;
   cliPath: string;
   theme: "system" | "dark" | "light";
   quotaRefreshSeconds: number;
@@ -98,6 +100,7 @@ export const DEFAULT_RISK_CODES: Record<ClientId, number[]> = {
   agy: [],
   grok: [],
   dsh: [524],
+  pi: [],
 };
 export const errorOf = (e: unknown): AppError =>
   typeof e === "object" && e !== null && "message" in e
@@ -223,6 +226,8 @@ export type Provider = {
   retryIntensity: number;
   /** Claude only: request model to the upstream model sent in its place. */
   modelMap: Record<string, string>;
+  /** Messages protocol only: how the key is sent upstream. null means the protocol's default (`x-api-key`). */
+  messagesAuth: "apiKey" | "bearer" | null;
 };
 export type GatewayListener = {
   port: number;
@@ -251,6 +256,21 @@ export type CurrentConnection = {
   protocol?: GrokProtocol | null;
 };
 export type DshProfileCurrent = { profile: string; current: CurrentConnection };
+export type PiNodeState = "absent" | "managed" | "modified" | "foreign";
+export type PiGatewayInfo = {
+  /** `providers.vela` in models.json: not there, ours, ours but changed outside, or someone else's. */
+  node: PiNodeState;
+  /** auth.json holds a login named `vela`, which pi would use in place of the node's key. */
+  authConflict: boolean;
+  /** The models last written into the node, in order. */
+  models: { id: string; protocol: GrokProtocol }[];
+  /** The default model Vela wrote into settings.json; null when it wrote none. */
+  defaultModel: string | null;
+  /** The default Vela wrote has since been changed outside. */
+  defaultModified: boolean;
+  /** The pi found on this machine, or null. */
+  version: string | null;
+};
 /** A gateway key other than the client's own: the key itself is never sent. */
 export type EntryKey = { id: string; name: string };
 export type GatewayState = {
@@ -271,6 +291,8 @@ export type GatewayState = {
     model: string | null;
     makeDefault: boolean;
   } | null;
+  /** pi only: what stands of the gateway's node in pi's own files; null for every other client. */
+  pi: PiGatewayInfo | null;
   clientId: ClientId;
   revision: string;
   running: boolean;

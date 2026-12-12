@@ -379,7 +379,14 @@ const switcher = () =>
   within(screen.getByRole("navigation", { name: "客户端" }))
     .getAllByRole("button")
     .map((b) => b.textContent);
-const order = ["Codex", "Claude Code", "Antigravity", "Grok Build", "DSH"];
+const order = [
+  "Codex",
+  "Claude Code",
+  "Antigravity",
+  "Grok Build",
+  "DSH",
+  "pi",
+];
 
 it("DSH 视图的切换列包含 Antigravity，顺序固定，可切过去再切回来", async () => {
   const u = userEvent.setup();

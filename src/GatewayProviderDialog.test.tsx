@@ -883,3 +883,101 @@ describe("Vertex AI access", () => {
     expect(screen.queryByLabelText("区域")).not.toBeInTheDocument();
   });
 });
+
+describe("pi provider", () => {
+  /** Opens the form on a saved pi provider, or on a new one without `item`. */
+  const open = (item?: Partial<Provider>) => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="pi"
+        connectionMode="bearer"
+        dialog={{
+          kind: "provider",
+          item: item && { ...claudeGatewayDemo.providers[0], ...item },
+        }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+      />,
+    );
+    return save;
+  };
+
+  it("offers a new pi provider every protocol and saves it as pi's own, with Grok's fields and nothing of Codex's", async () => {
+    const user = userEvent.setup();
+    const save = open();
+    const protocol = screen.getByLabelText("API 协议");
+    expect(
+      [...protocol.querySelectorAll("option")].map((option) => [
+        option.value,
+        option.textContent,
+      ]),
+    ).toEqual([
+      ["responses", "Responses"],
+      ["chat_completions", "Chat Completions"],
+      ["messages", "Messages"],
+      ["gemini_native", "Gemini Native"],
+    ]);
+    expect(protocol).toHaveValue("responses");
+    // Neither Codex's key names nor its connection modes.
+    expect(screen.queryByLabelText("OPENAI_API_KEY")).toBeNull();
+    expect(screen.queryByLabelText("experimental_bearer_token")).toBeNull();
+    for (const name of [
+      "无尽模式",
+      "接管压缩请求",
+      "接管辅助请求",
+      "接管网络搜索请求",
+      "接管网页抓取请求",
+    ])
+      expect(screen.queryByRole("checkbox", { name })).toBeNull();
+
+    await user.selectOptions(protocol, "gemini_native");
+    await user.type(
+      screen.getByLabelText("baseUrl"),
+      "https://fixture.example.invalid",
+    );
+    await user.type(screen.getByLabelText("apiKey"), "fixture-token");
+    await user.click(screen.getByRole("checkbox", { name: "完整响应后发送" }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledTimes(1);
+    // Field for field what Grok saves: nothing of endless mode, the other
+    // takeovers, or what the later work adds (messagesAuth, takeNewThreads).
+    expect(save).toHaveBeenCalledWith(
+      {
+        op: "savePiProvider",
+        bufferCompleteResponse: true,
+        id: null,
+        name: "",
+        baseUrl: "https://fixture.example.invalid",
+        token: "fixture-token",
+        protocol: "gemini_native",
+        takeWebSearch: false,
+        webSearchModel: "",
+        webSearchEffort: "",
+      },
+      "fixture-revision",
+    );
+  });
+
+  it("opens a saved pi provider on the protocol it was saved with", async () => {
+    const user = userEvent.setup();
+    const save = open({ protocol: "messages" });
+    expect(screen.getByLabelText("API 协议")).toHaveValue("messages");
+    await user.selectOptions(
+      screen.getByLabelText("API 协议"),
+      "chat_completions",
+    );
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "savePiProvider",
+        id: claudeGatewayDemo.providers[0].id,
+        protocol: "chat_completions",
+      }),
+      "fixture-revision",
+    );
+  });
+});

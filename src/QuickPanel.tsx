@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { command, preview } from "./bridge";
 import { useInstance } from "./instance";
+import { piToggleNotice } from "./pi-gateway";
 import { useOwnPreferences } from "./own-preferences";
 import { QuickInstances } from "./InstanceSwitch";
 import { errorOf, type GatewayState, type ViewState } from "./types";
@@ -347,7 +348,8 @@ function QuickContent({
             ? "供应商已切换，新请求已生效"
             : clientId === "dsh"
               ? "已选择供应商，可在接入面板启用路由"
-              : clientId === "agy"
+              : // Neither writes a file of its client's until its gateway is on.
+                clientId === "agy" || clientId === "pi"
                 ? "已选择供应商，启用网关后生效"
                 : `配置已切换，请重新打开 ${clientName(clientId)}`,
         );
@@ -509,13 +511,15 @@ function QuickContent({
                               });
                         setGateway(next);
                         setNotice(
-                          clientId !== "agy"
-                            ? `配置已切换，请重新打开 ${clientName(clientId)}`
-                            : !next.running
-                              ? "已停用，新运行的 agy 恢复直连"
-                              : agyUnwired(next.agyShell)
-                                ? agyUnwiredText
-                                : "已接入，请打开新的终端运行 agy",
+                          clientId === "pi"
+                            ? piToggleNotice(next.running)
+                            : clientId !== "agy"
+                              ? `配置已切换，请重新打开 ${clientName(clientId)}`
+                              : !next.running
+                                ? "已停用，新运行的 agy 恢复直连"
+                                : agyUnwired(next.agyShell)
+                                  ? agyUnwiredText
+                                  : "已接入，请打开新的终端运行 agy",
                         );
                       })
                     }

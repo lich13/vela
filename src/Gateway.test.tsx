@@ -886,6 +886,7 @@ it.each([
   ["grok", ["API", "白名单", "端点"]],
   ["dsh", ["API", "模型映射", "端点"]],
   ["agy", ["API", "白名单", "端点"]],
+  ["pi", ["API", "白名单", "端点"]],
 ] as const)(
   "%s keeps five operations on the row and the rest in the edit dialog's tabs",
   async (clientId, tabs) => {

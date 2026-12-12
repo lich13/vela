@@ -42,6 +42,7 @@ import {
   claudeGatewayDemo,
   gatewayDemo,
   grokGatewayDemo,
+  piGatewayDemo,
 } from "./test-fixtures";
 
 type CommandArgs = {
@@ -105,6 +106,7 @@ beforeEach(() => {
     agy: { ...structuredClone(grokGatewayDemo), clientId: "agy" },
     grok: structuredClone(grokGatewayDemo),
     dsh: { ...structuredClone(grokGatewayDemo), clientId: "dsh" },
+    pi: structuredClone(piGatewayDemo),
   };
   revealToken = async (clientId) => `fixture-stored-${clientId}-token`;
   nextUpdateError = null;

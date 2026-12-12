@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Drawer } from "./Drawer";
 import { command } from "./bridge";
 import { errorOf } from "./types";
+import { useInstance } from "./instance";
 import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
 import { date } from "./usage-format";
@@ -18,6 +19,8 @@ export default function Sources({
   onClose: () => void;
   onChange: (v: UsageState) => void;
 }) {
+  // An instance from before pi has no history of pi's to sync or rebuild.
+  const { knowsPi } = useInstance();
   const [draft, setDraft] = useState(state.settings),
     [busy, setBusy] = useState(false),
     [error, setError] = useTransientError();
@@ -60,7 +63,14 @@ export default function Sources({
   return (
     <Drawer title="数据来源" onClose={() => void close()}>
       <div className="usage-source-list">
-        {["proxy", "codex", "claude", "grok", "antigravity"].map((id) => (
+        {[
+          "proxy",
+          "codex",
+          "claude",
+          "grok",
+          "antigravity",
+          ...(knowsPi ? ["pi"] : []),
+        ].map((id) => (
           <div key={id}>
             <b>{id === "proxy" ? "网关" : clientName(id)}</b>
             <span>{numeric(counts[id] ?? 0)} 条</span>
@@ -136,6 +146,21 @@ export default function Sources({
         >
           重建 Grok 用量
         </button>
+        {knowsPi && (
+          <button
+            disabled={busy || state.syncing}
+            onClick={() =>
+              void confirmAction(
+                "重建 pi 会话用量？网关记录会保留。",
+                "重建",
+              ).then((ok) => {
+                if (ok) return run("sync_usage", { rebuild: "pi" });
+              })
+            }
+          >
+            重建 pi 用量
+          </button>
+        )}
         <button
           disabled={busy || state.syncing}
           onClick={() => void run("sync_usage", { rebuild: "antigravity" })}

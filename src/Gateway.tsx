@@ -1,6 +1,7 @@
 import ConnectionTestIcon from "./ConnectionTestIcon";
 import Advanced from "./GatewayAdvanced";
 import { preferredDshProfile } from "./dsh-profile";
+import { piNodeNotes, piToggleNotice } from "./pi-gateway";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
 import { subscriptions } from "./subscriptions";
@@ -391,13 +392,15 @@ function GatewayContent({
             });
       setState(next);
       notify(
-        clientId !== "agy"
-          ? `配置已切换，请重新打开 ${clientName(clientId)}`
-          : !next.running
-            ? "已停用，新运行的 agy 恢复直连"
-            : agyUnwired(next.agyShell)
-              ? agyUnwiredText
-              : "已接入，请打开新的终端运行 agy",
+        clientId === "pi"
+          ? piToggleNotice(next.running)
+          : clientId !== "agy"
+            ? `配置已切换，请重新打开 ${clientName(clientId)}`
+            : !next.running
+              ? "已停用，新运行的 agy 恢复直连"
+              : agyUnwired(next.agyShell)
+                ? agyUnwiredText
+                : "已接入，请打开新的终端运行 agy",
       );
     });
   };
@@ -409,7 +412,8 @@ function GatewayContent({
           ? "已切换供应商，新请求立即生效"
           : clientId === "dsh"
             ? "已选择供应商，可在接入面板启用路由"
-            : clientId === "agy"
+            : // Neither writes a file of its client's until its gateway is on.
+              clientId === "agy" || clientId === "pi"
               ? "已选择供应商，启用网关后生效"
               : `文件已切换，请重新打开 ${clientName(clientId)}`,
       );
@@ -477,6 +481,12 @@ function GatewayContent({
                 {`agy 已保存的模型“${state.agyShell.unlistedModel}”可能不在网关模型列表中，agy 会改用“${state.agyShell.fallbackModel}”`}
               </span>
             )}
+          {clientId === "pi" &&
+            piNodeNotes(state.pi).map((note) => (
+              <span key={note} className="muted">
+                {note}
+              </span>
+            ))}
           {clientId === "grok" && !state.running && (
             <button className="secondary" disabled={busy} onClick={importGrok}>
               {state.grokManaged ? "接入当前配置" : "导入并接入"}

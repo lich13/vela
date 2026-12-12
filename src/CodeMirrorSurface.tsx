@@ -566,6 +566,8 @@ export type CodeMirrorSurfaceProps =
       ariaLabel: string;
       value: string;
       theme: "light" | "dark";
+      /** False shows the text without taking edits; editable where it is not said. */
+      editable?: boolean;
       maskSecrets: boolean;
       onSave: () => void;
       validateText: (text: string) => Promise<void>;
@@ -590,7 +592,7 @@ export default function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
   onSaveRef.current = props.mode === "yaml" ? null : props.onSave;
   validateRef.current = props.mode === "yaml" ? null : props.validateText;
 
-  const editable = props.mode === "yaml" ? props.editable : true;
+  const editable = props.editable ?? true;
   const maskSecrets = props.mode !== "yaml" && props.maskSecrets;
 
   useEffect(() => {

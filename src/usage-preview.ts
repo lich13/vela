@@ -70,6 +70,34 @@ const rows: UsageRecord[] = Array.from({ length: 47 }, (_, i) => {
     deduplication: "独立记录",
   };
 });
+// pi's own sessions, and one request of pi's that the gateway carried.
+rows.push(
+  ...Array.from({ length: 3 }, (_, i): UsageRecord => {
+    const base = structuredClone(rows[7]);
+    const at = Date.now() - (i * 3 + 1) * 1500000;
+    return {
+      ...base,
+      id: `fixture-pi-request-${i}`,
+      client: "pi",
+      source: i ? "pi" : "proxy",
+      startedAt: at,
+      finishedAt: at + 5200,
+      sessionId: i ? "fixture-pi-session" : null,
+      attempts: [
+        {
+          ...base.attempts[0],
+          id: `fixture-pi-attempt-${i}`,
+          provider: i ? null : "pi-relay",
+          requestedModel: "claude-example",
+          responseModel: "claude-example",
+          pricingModel: "claude-example",
+          status: i ? null : 200,
+          startedAt: at,
+        },
+      ],
+    };
+  }),
+);
 const app = rows[4];
 app.client = "antigravity";
 app.source = "antigravity";
@@ -617,6 +645,7 @@ function speedPreview(): UsageSpeed {
     ["antigravity", 7, 37],
     ["grok", 2.4, 59],
     ["dsh", 0.8, 83],
+    ["pi", 5, 67],
   ];
   const spent = swells.map(([id, most, period], i) => {
     const wave = Math.sin((seconds / period + i / 5) * 2 * Math.PI);
@@ -699,6 +728,14 @@ export function usagePreview(
       claude: {
         files: 4,
         imported: 9,
+        skipped: 0,
+        errors: 0,
+        lastError: null,
+        completedAt: Date.now(),
+      },
+      pi: {
+        files: 1,
+        imported: 2,
         skipped: 0,
         errors: 0,
         lastError: null,

@@ -101,6 +101,7 @@ it("says nothing of keys until the instance hands one out or has counted one", a
       "模型",
       "Claude Code",
       "Antigravity",
+      "pi",
       "定价",
     ]);
     expect(screen.getByLabelText("用量客户端").parentElement).toHaveClass(
@@ -138,6 +139,7 @@ it("narrows the overview and the request list to the key chosen", async () => {
     "Key",
     "Claude Code",
     "Antigravity",
+    "pi",
     "定价",
   ]);
   expect(filters("get_usage_dashboard").at(-1)!.entryKey).toBeUndefined();

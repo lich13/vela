@@ -35,12 +35,13 @@
     --line-strong: rgba(148, 174, 219, 0.26);
     --backdrop: rgba(3, 8, 20, 0.62);
 
-    /* Multi-tone accents: Cyan + Cobalt + Indigo/Violet + Amber + Emerald + Rose + Teal */
+    /* Multi-tone accents: Cyan + Cobalt + Indigo/Violet + Amber + Emerald + Fuchsia + Rose + Teal */
     --accent: #38bdf8;
     --accent-blue: #60a5fa;
     --accent-violet: #a78bfa;
     --accent-amber: #fbbf24;
     --accent-emerald: #34d399;
+    --accent-fuchsia: #e879f9;
     --accent-rose: #fb7185;
     --accent-teal: #2dd4bf;
     --accent-slate: #94a3b8;
@@ -49,6 +50,7 @@
     --accent-violet-soft: rgba(167, 139, 250, 0.15);
     --accent-amber-soft: rgba(251, 191, 36, 0.14);
     --accent-emerald-soft: rgba(52, 211, 153, 0.14);
+    --accent-fuchsia-soft: rgba(232, 121, 249, 0.14);
     --accent-rose-soft: rgba(251, 113, 133, 0.14);
     --accent-teal-soft: rgba(45, 212, 191, 0.13);
     --accent-slate-soft: rgba(148, 163, 184, 0.13);
@@ -130,6 +132,7 @@
     --accent-violet: #6d28d9;
     --accent-amber: #b45309;
     --accent-emerald: #059669;
+    --accent-fuchsia: #c026d3;
     --accent-rose: #e11d48;
     --accent-teal: #0d9488;
     --accent-slate: #475569;
@@ -138,6 +141,7 @@
     --accent-violet-soft: rgba(109, 40, 217, 0.1);
     --accent-amber-soft: rgba(217, 119, 6, 0.11);
     --accent-emerald-soft: rgba(5, 150, 105, 0.11);
+    --accent-fuchsia-soft: rgba(192, 38, 211, 0.1);
     --accent-rose-soft: rgba(225, 29, 72, 0.1);
     --accent-teal-soft: rgba(13, 148, 136, 0.1);
     --accent-slate-soft: rgba(71, 85, 105, 0.1);

@@ -33,10 +33,13 @@ import type {
   ClaudeUsageQuota,
   Dashboard,
   ModelsDevState,
+  PiUsageQuota,
+  PiUsageStats,
   PriceComparison,
   PricingConfig,
   PricingView,
   PricingSearchPage,
+  TrayQuotaAccount,
   UsageCurves,
   UsageFilter,
   Totals,
@@ -118,6 +121,77 @@ export type ClaudeAuthState = {
   /** The switch went through but .claude.json still names the previous account. */
   profilePending?: boolean;
   revision: string;
+};
+export type PiCredentialKind = "oauth" | "apiKey";
+export type PiAccountItem = {
+  id: string;
+  /** pi's provider id, as it is keyed in auth.json. */
+  provider: string;
+  kind: PiCredentialKind;
+  name: string;
+  email: string | null;
+  plan: string | null;
+  current: boolean;
+  /** The access token is past its expiry; pi renews it when it next uses the login. */
+  stale: boolean;
+  /** Taken for a renewal of this account without proof; the login before it is kept and can be split off. */
+  splittable: boolean;
+  updatedAt: number;
+};
+export type PiLoginGroup = {
+  provider: string;
+  /** The provider's display name. */
+  label: string;
+  /** auth.json holds a login for this provider now. */
+  loginPresent: boolean;
+  /** Vela can read a quota for this provider's logins. */
+  quota: boolean;
+  accounts: PiAccountItem[];
+};
+export type PiAuthState = {
+  groups: PiLoginGroup[];
+  /** auth.json is there but cannot be read whole; nothing is saved or switched. */
+  unreadable: boolean;
+  revision: string;
+};
+export type PiFileKey = "settings" | "models" | "auth";
+export type PiFileView = {
+  key: PiFileKey;
+  /** Masked where the file holds secrets; `auth` is a masked summary, never the file. */
+  text: string;
+  revision: string;
+  readOnly: boolean;
+  canRestore: boolean;
+  /** `models` only: the gateway's `vela` node is in the file and belongs to it. */
+  managedNode: boolean;
+};
+export type PiImportSource = "codex" | "claude" | "agy" | "grok" | "dsh" | "pi";
+export type PiImportItem = {
+  /** Unique within the preview. */
+  id: string;
+  source: PiImportSource;
+  name: string;
+  baseUrl: string;
+  protocol: GrokProtocol;
+  models: string[];
+  /** ready: can be imported. imported: pi already has it. needsKey: importable once a key is typed. unsupported: cannot be expressed as one provider. */
+  status: "ready" | "imported" | "needsKey" | "unsupported";
+  /** Why it is `needsKey` or `unsupported`. */
+  reason: string | null;
+};
+export type PiImportPreview = {
+  token: string | null;
+  revision: string;
+  items: PiImportItem[];
+  error: string | null;
+};
+export type PiImportResult = {
+  state: GatewayState;
+  results: {
+    id: string;
+    status: "success" | "failed" | "skipped";
+    error: string | null;
+  }[];
 };
 export type ProviderTestMode =
   | "text"
@@ -519,6 +593,28 @@ export type GatewayEdit =
       name?: string | null;
       protocol: GrokProtocol;
     }
+  | {
+      op: "savePiProvider";
+      bufferCompleteResponse?: boolean;
+      takeWebSearch?: boolean;
+      /** "" clears the model. */
+      webSearchModel?: string;
+      /** "" clears the effort. */
+      webSearchEffort?: string;
+      id?: string | null;
+      baseUrl: string;
+      token: string;
+      quotaAccessToken?: string;
+      name?: string | null;
+      protocol: GrokProtocol;
+      /** Messages protocol only; null goes back to the protocol's default. */
+      messagesAuth?: "apiKey" | "bearer" | null;
+      takeNewThreads?: boolean;
+    }
+  /** Writes the managed default model into pi's settings.json, or with null removes it. */
+  | { op: "setPiDefault"; model: string | null }
+  /** Writes pi's `vela` node again after it was changed outside. */
+  | { op: "rewritePiNode" }
   | { op: "import" }
   | {
       op: "dshModelsProvider";
@@ -707,6 +803,20 @@ type DesktopCommands = {
       skipped: number;
     } | null
   >;
+  /** How many accounts were written. */
+  export_pi_accounts: Call<
+    Revision & { instance: string; ids: string[] },
+    number | null
+  >;
+  import_pi_accounts: Call<
+    Revision & { instance: string },
+    {
+      state: PiAuthState;
+      added: number;
+      updated: number;
+      skipped: number;
+    } | null
+  >;
   check_for_updates: Call<None, UpdateInfo>;
   open_github: Call<None, void>;
   open_update_release: Call<None, void>;
@@ -816,6 +926,16 @@ export type SharedCommands = {
     ClaudeAuthState
   >;
   delete_claude_account: Call<{ id: string } & Revision, ClaudeAuthState>;
+  get_pi_auth_state: Call<None, PiAuthState>;
+  switch_pi_account: Call<{ id: string } & Revision, PiAuthState>;
+  rename_pi_account: Call<{ id: string; name: string } & Revision, PiAuthState>;
+  delete_pi_account: Call<{ id: string } & Revision, PiAuthState>;
+  /** Gives the login an account was taken to renew back to it, as an account of its own. */
+  split_pi_account: Call<{ id: string } & Revision, PiAuthState>;
+  read_pi_file: Call<{ key: PiFileKey }, PiFileView>;
+  read_previous_pi_file: Call<{ key: PiFileKey }, PiFileView>;
+  save_pi_file: Call<{ key: PiFileKey; text: string } & Revision, PiFileView>;
+  restore_pi_file: Call<{ key: PiFileKey } & Revision, PiFileView>;
   read_config: Call<Client, ConfigDocument>;
   read_previous_config: Call<Client, string>;
   validate_config: Call<Client & { text: string }, void>;
@@ -881,6 +1001,17 @@ export type SharedCommands = {
   preview_grok_import: Call<{ selected?: string | null }, GrokImportPreview>;
   commit_grok_import: Call<{ token: string } & Revision, GatewayState>;
   cancel_grok_import: Call<{ token?: string | null }, void>;
+  preview_pi_import: Call<None, PiImportPreview>;
+  /** `keys` holds what was typed for the items that need one, by item id. */
+  commit_pi_import: Call<
+    {
+      token: string;
+      selected: string[];
+      keys?: Record<string, string>;
+    } & Revision,
+    PiImportResult
+  >;
+  cancel_pi_import: Call<{ token: string }, void>;
   probe_provider_endpoints: Call<Provider, GatewayState>;
   update_gateway: Call<
     Client &
@@ -1004,35 +1135,19 @@ export type SharedCommands = {
     { refresh: boolean; account?: string | null },
     ClaudeUsageQuota
   >;
+  get_pi_usage_stats: Call<{ filter: UsageFilter }, PiUsageStats>;
+  /** `account` names a saved pi account by its id; without one, every login in use. */
+  get_pi_usage_quota: Call<
+    { refresh: boolean; account?: string | null },
+    PiUsageQuota
+  >;
   get_tray_quota: Call<
     {
-      client: "codex" | "claude" | "antigravity" | "grok";
+      client: "codex" | "claude" | "antigravity" | "grok" | "pi";
       ask: boolean;
       accountKey?: string | null;
     },
-    {
-      accounts: {
-        id: string;
-        name: string | null;
-        plan: string | null;
-        current: boolean;
-        refreshedAt: number | null;
-        tracks: {
-          name: string | null;
-          periods: {
-            label: string;
-            remaining: string | null;
-            bounds:
-              | { kind: "range"; start: number; end: number }
-              | { kind: "until"; end: number }
-              | null;
-          }[];
-        }[];
-        note: string | null;
-        expired: boolean;
-      }[];
-      partial: boolean;
-    }
+    { accounts: TrayQuotaAccount[]; partial: boolean }
   >;
   get_usage_logs: Call<{ filter: UsageFilter }, UsagePage>;
   get_usage_detail: Call<{ id: string }, UsageRecord>;
@@ -1093,6 +1208,8 @@ export const desktopCommands = names<DesktopCommands>()([
   "import_antigravity_accounts",
   "export_claude_accounts",
   "import_claude_accounts",
+  "export_pi_accounts",
+  "import_pi_accounts",
   "export_usage_bill",
   "preview_account_import",
   "prepare_account_template",
@@ -1142,6 +1259,15 @@ export const sharedCommands = names<SharedCommands>()([
   "switch_claude_account",
   "rename_claude_account",
   "delete_claude_account",
+  "get_pi_auth_state",
+  "switch_pi_account",
+  "rename_pi_account",
+  "delete_pi_account",
+  "split_pi_account",
+  "read_pi_file",
+  "read_previous_pi_file",
+  "save_pi_file",
+  "restore_pi_file",
   "read_config",
   "read_previous_config",
   "validate_config",
@@ -1170,6 +1296,9 @@ export const sharedCommands = names<SharedCommands>()([
   "preview_grok_import",
   "commit_grok_import",
   "cancel_grok_import",
+  "preview_pi_import",
+  "commit_pi_import",
+  "cancel_pi_import",
   "probe_provider_endpoints",
   "update_gateway",
   "start_gateway",
@@ -1200,6 +1329,8 @@ export const sharedCommands = names<SharedCommands>()([
   "refresh_antigravity_usage_quota",
   "get_claude_usage_stats",
   "get_claude_usage_quota",
+  "get_pi_usage_stats",
+  "get_pi_usage_quota",
   "get_tray_quota",
   "get_usage_logs",
   "get_usage_detail",
@@ -1234,6 +1365,8 @@ export const internalCommands = [
   "import_antigravity_account_document",
   "export_claude_account_document",
   "import_claude_account_document",
+  "export_pi_account_document",
+  "import_pi_account_document",
 ] as const;
 export type InternalCommand = (typeof internalCommands)[number];
 type CommandMap = DesktopCommands & SharedCommands;
@@ -1275,11 +1408,14 @@ type SharedEvents = {
   };
   "antigravity-auth-state": AntigravityAuthState;
   "claude-auth-state": ClaudeAuthState;
+  "pi-auth-state": PiAuthState;
   "provider-tests": null;
   "usage-state": null;
   "pricing-state": null;
   /** The quota periods saved for an Antigravity account changed or were refreshed. */
   "antigravity-quota": { changed?: boolean } | null;
+  /** The quota read for a pi login changed or was refreshed. */
+  "pi-quota": { changed?: boolean } | null;
   /** The journal changed; the log page reloads rather than read the payload. */
   "app-event": unknown;
 };
@@ -1313,10 +1449,12 @@ export const sharedEvents = names<SharedEvents>()([
   "config-state",
   "antigravity-auth-state",
   "claude-auth-state",
+  "pi-auth-state",
   "provider-tests",
   "usage-state",
   "pricing-state",
   "antigravity-quota",
+  "pi-quota",
   "app-event",
 ]);
 const desktopEvents = names<DesktopEvents>()([

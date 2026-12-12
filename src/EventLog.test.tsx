@@ -395,7 +395,7 @@ it("queries providers only on mount and keeps event names through filtering and 
   await screen.findByRole("button", { name: /模型不支持/ });
   const gateways = () =>
     mock.command.mock.calls.filter(([name]) => name === "get_gateway");
-  expect(gateways()).toHaveLength(5);
+  expect(gateways()).toHaveLength(6);
   const initial = eventCalls().length;
   await user.selectOptions(
     screen.getByRole("combobox", { name: "客户端" }),
@@ -404,7 +404,7 @@ it("queries providers only on mount and keeps event names through filtering and 
   await waitFor(() => expect(eventCalls()).toHaveLength(initial + 1));
   await user.click(screen.getByRole("button", { name: "下一页" }));
   await waitFor(() => expect(eventCalls()).toHaveLength(initial + 2));
-  expect(gateways()).toHaveLength(5);
+  expect(gateways()).toHaveLength(6);
   act(() =>
     mock.listeners.get("gateway-state")?.({
       clientId: "codex",
@@ -870,7 +870,7 @@ it("falls back to per-client get_gateway when a cold remote server rejects get_g
   await waitFor(() =>
     expect(
       mock.command.mock.calls.filter(([name]) => name === "get_gateway"),
-    ).toHaveLength(5),
+    ).toHaveLength(6),
   );
   const providerSelect = screen.getByRole("combobox", { name: "供应商" });
   expect(

@@ -491,6 +491,16 @@
   gap: 12px;
 }
 
+/* pi's editor is laid out as DSH's, in pi's own colour. */
+.pi-config-page .dsh-file-selectors {
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--accent-fuchsia-soft) 32%, var(--surface-subtle)) 0%,
+      color-mix(in srgb, var(--surface-subtle) 72%, var(--surface)) 100%
+    );
+}
+
 .dsh-file-selectors label {
   display: flex;
   align-items: center;

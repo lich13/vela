@@ -2,7 +2,7 @@ import { Fragment, useState } from "react";
 import { command } from "./bridge";
 import { clientName, clients, quickClientName } from "./ClientSelection";
 import { hiddenClients, useQuickPreferences } from "./enabled-clients";
-import { useInstance } from "./instance";
+import { instanceClients, useInstance } from "./instance";
 import { errorOf, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
 
@@ -58,20 +58,26 @@ export default function PlatformSettings({
         ))}
         {rows.map((row) => {
           const hidden = hiddenClients(prefs, row.id);
+          // A platform the instance does not know has nothing to turn on.
+          const known = instanceClients(row.id);
           return (
             <Fragment key={row.id}>
               <span className="instance-name" title={row.name}>
                 {row.name}
               </span>
-              {clients.map((id) => (
-                <input
-                  key={id}
-                  type="checkbox"
-                  aria-label={`${row.name} ${quickClientName(id)}`}
-                  checked={!hidden.includes(id)}
-                  onChange={(e) => void set(row.id, id, e.target.checked)}
-                />
-              ))}
+              {clients.map((id) =>
+                known.includes(id) ? (
+                  <input
+                    key={id}
+                    type="checkbox"
+                    aria-label={`${row.name} ${quickClientName(id)}`}
+                    checked={!hidden.includes(id)}
+                    onChange={(e) => void set(row.id, id, e.target.checked)}
+                  />
+                ) : (
+                  <span key={id} />
+                ),
+              )}
             </Fragment>
           );
         })}

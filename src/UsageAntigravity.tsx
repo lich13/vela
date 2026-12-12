@@ -115,7 +115,7 @@ export default function UsageAntigravity({
   providerName,
   onSelectProvider,
 }: {
-  client?: "antigravity" | "claude";
+  client?: "antigravity" | "claude" | "pi";
   stats: AntigravityUsageStats | null;
   /**
    * Why the quota asked for after the statistics could not be read. An
@@ -358,10 +358,10 @@ export default function UsageAntigravity({
       {(stats.providers ?? []).length > 0 && (
         <section
           className="usage-ag-card"
-          aria-label={client === "claude" ? "供应商分布" : "账号分布"}
+          aria-label={client === "antigravity" ? "账号分布" : "供应商分布"}
         >
           <h2 className="usage-ag-section-title">
-            {client === "claude" ? "供应商分布" : "账号分布"}
+            {client === "antigravity" ? "账号分布" : "供应商分布"}
           </h2>
           <div className="usage-ag-families">
             {(stats.providers ?? []).map((prov) => {
@@ -438,10 +438,10 @@ export default function UsageAntigravity({
       {stats.families.length > 0 && (
         <section
           className="usage-ag-card"
-          aria-label={client === "claude" ? "模型分布" : "模型家族分布"}
+          aria-label={client === "antigravity" ? "模型家族分布" : "模型分布"}
         >
           <h2 className="usage-ag-section-title">
-            {client === "claude" ? "模型分布" : "模型家族分布"}
+            {client === "antigravity" ? "模型家族分布" : "模型分布"}
           </h2>
           <div className="usage-ag-families">
             {stats.families.map((fam) => (

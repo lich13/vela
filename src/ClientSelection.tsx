@@ -13,8 +13,9 @@ export const quickClientName = (client: ConfigClientId) =>
     agy: "agy",
     grok: "Grok",
     dsh: "DSH",
+    pi: "pi",
     antigravity: "Antigravity",
-  })[client];
+  } satisfies Record<ConfigClientId, string>)[client];
 export function useClientSelection(
   surface: "config",
 ): readonly [
@@ -35,6 +36,7 @@ export function useClientSelection(surface: "main" | "quick" | "config") {
       return stored === "claude" ||
         stored === "grok" ||
         stored === "dsh" ||
+        stored === "pi" ||
         stored === (surface === "config" ? "antigravity" : "agy")
         ? stored
         : "codex";

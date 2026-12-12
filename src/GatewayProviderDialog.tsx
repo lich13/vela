@@ -3,6 +3,7 @@ import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { subscriptions } from "./subscriptions";
 import { command } from "./bridge";
 import { useInstance } from "./instance";
+import { clientProtocols, protocolNames } from "./client-protocols";
 import {
   DEFAULT_LIMIT_REST_SECONDS,
   DEFAULT_LIMIT_RETRY_SECONDS,
@@ -274,6 +275,10 @@ function ProviderApiForm({
   // DSH's search and fetch tools call endpoints of their own, which name no
   // model and which few providers have: a new provider starts with both off.
   const toolsOffered = clientId === "dsh";
+  // Grok and pi name a protocol for each provider, and their saves carry no
+  // endless mode.
+  const perProvider = clientId === "grok" || clientId === "pi";
+  const endlessOffered = !perProvider;
   const [takeWebSearch, setTakeWebSearch] = useState(
     dialog.item ? Boolean(dialog.item.takeWebSearch) : !toolsOffered,
   );
@@ -349,7 +354,7 @@ function ProviderApiForm({
   }, [clientId, providerId, suggesting]);
   const seenAddress = providerId ? undefined : baseUrl;
   useEffect(() => {
-    if (!endlessMode || clientId === "grok") return;
+    if (!endlessMode || !endlessOffered) return;
     if (!providerId && !seenAddress) return;
     let gone = false;
     const run = async () => {
@@ -394,7 +399,7 @@ function ProviderApiForm({
       gone = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [clientId, providerId, seenAddress, endlessMode]);
+  }, [clientId, providerId, seenAddress, endlessMode, endlessOffered]);
 
   const secret = useReveal(
     dialog.item && !token
@@ -554,27 +559,37 @@ function ProviderApiForm({
                 ...search,
                 bufferCompleteResponse,
               }
-            : clientId === "dsh"
+            : clientId === "pi"
               ? {
-                  op: "saveDshProvider",
+                  // The same fields as Grok's; pi is offered no search
+                  // takeover, so `search` says there is none.
+                  op: "savePiProvider",
                   ...draft,
                   protocol,
-                  ...endless,
-                  takeWebSearch: searching,
-                  takeWebFetch,
+                  ...search,
                   bufferCompleteResponse,
                 }
-              : {
-                  op: "saveProvider",
-                  ...draft,
-                  ...endless,
-                  ...takeover,
-                  bufferCompleteResponse,
-                  ...(clientId === "codex" ? search : {}),
-                  ...(clientId === "claude"
-                    ? { ...search, endOnMessageStop, filterCountTokens }
-                    : {}),
-                };
+              : clientId === "dsh"
+                ? {
+                    op: "saveDshProvider",
+                    ...draft,
+                    protocol,
+                    ...endless,
+                    takeWebSearch: searching,
+                    takeWebFetch,
+                    bufferCompleteResponse,
+                  }
+                : {
+                    op: "saveProvider",
+                    ...draft,
+                    ...endless,
+                    ...takeover,
+                    bufferCompleteResponse,
+                    ...(clientId === "codex" ? search : {}),
+                    ...(clientId === "claude"
+                      ? { ...search, endOnMessageStop, filterCountTokens }
+                      : {}),
+                  };
         void (async () => {
           let expected = baseline.current;
           if (item && renamed !== savedName.current) {
@@ -608,16 +623,18 @@ function ProviderApiForm({
             placeholder={dialog.item ? undefined : "可选"}
           />
         </label>
-        {clientId === "grok" && (
+        {perProvider && (
           <label>
             API 协议
             <select
               value={protocol}
               onChange={(e) => setProtocol(e.target.value as typeof protocol)}
             >
-              <option value="responses">Responses</option>
-              <option value="chat_completions">Chat Completions</option>
-              <option value="messages">Messages</option>
+              {clientProtocols[clientId].map((id) => (
+                <option key={id} value={id}>
+                  {protocolNames[id]}
+                </option>
+              ))}
             </select>
           </label>
         )}
@@ -694,7 +711,11 @@ function ProviderApiForm({
         <label>
           <span className="field-label-row">
             <span>
-              {clientId === "claude" ? "ANTHROPIC_BASE_URL" : "base_url"}
+              {clientId === "claude"
+                ? "ANTHROPIC_BASE_URL"
+                : clientId === "pi"
+                  ? "baseUrl"
+                  : "base_url"}
             </span>
             {clientId === "dsh" && !dialog.item && (
               <button
@@ -734,11 +755,13 @@ function ProviderApiForm({
               ? "ANTHROPIC_AUTH_TOKEN"
               : clientId === "grok" || clientId === "dsh"
                 ? "api_key"
-                : clientId === "agy"
-                  ? "API Key"
-                  : connectionMode === "apiKey"
-                    ? "OPENAI_API_KEY"
-                    : "experimental_bearer_token"}
+                : clientId === "pi"
+                  ? "apiKey"
+                  : clientId === "agy"
+                    ? "API Key"
+                    : connectionMode === "apiKey"
+                      ? "OPENAI_API_KEY"
+                      : "experimental_bearer_token"}
           <span className="provider-token-input">
             <input
               required={!dialog.item}
@@ -1068,7 +1091,7 @@ function ProviderApiForm({
             <span>接管网页抓取请求</span>
           </label>
         )}
-        {clientId !== "grok" && (
+        {endlessOffered && (
           <label className="provider-search-setting">
             <input
               type="checkbox"
@@ -1079,7 +1102,7 @@ function ProviderApiForm({
             <span>无尽模式</span>
           </label>
         )}
-        {clientId !== "grok" && endlessMode && (
+        {endlessOffered && endlessMode && (
           <div className="provider-retry-settings">
             <label
               className="provider-retry-setting"

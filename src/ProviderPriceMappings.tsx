@@ -36,10 +36,10 @@ export default function ProviderPriceMappings({
   const baseline = useRef(view.revision);
   const [retry, setRetry] = useState(false),
     [error, setError] = useTransientError();
-  const { key: instanceKey } = useInstance();
+  const { key: instanceKey, knowsPi } = useInstance();
   const [providers, setProviders] = useState<
     Record<ProviderPriceMapping["client"], { id: string; name: string }[]>
-  >({ codex: [], claude: [], antigravity: [], grok: [], dsh: [] });
+  >({ codex: [], claude: [], antigravity: [], grok: [], dsh: [], pi: [] });
   useEffect(() => {
     let disposed = false;
     const instance = currentInstance();
@@ -150,6 +150,10 @@ export default function ProviderPriceMappings({
                     <option value="antigravity">Antigravity</option>
                     <option value="grok">Grok Build</option>
                     <option value="dsh">DeepSeek Harness</option>
+                    {/* A rule kept for pi stays readable where pi is not known. */}
+                    {(knowsPi || rule.client === "pi") && (
+                      <option value="pi">pi</option>
+                    )}
                   </select>
                 </label>
                 <label className="usage-field">
