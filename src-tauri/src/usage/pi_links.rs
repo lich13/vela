@@ -61,9 +61,6 @@ impl Links {
                 .collect(),
         )
     }
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
     /// Whether the gateway's record `r` is of a request pi made through a
     /// node for its client.
     pub(crate) fn linked(&self, r: &Record) -> bool {

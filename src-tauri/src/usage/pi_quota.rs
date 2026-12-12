@@ -363,6 +363,12 @@ async fn quotas(
     (accounts, changed)
 }
 
+/// Whether `row` is one of pi's sessions sent `provider` directly.
+fn direct(row: &storage_v12::AntigravityAttemptRow, provider: &str) -> bool {
+    row.api_provider.as_deref() == Some(provider)
+        && row.transport.as_deref() == Some(super::pi_sessions::DIRECT)
+}
+
 /// What pi's sessions sent `provider` directly within each of `periods`,
 /// counted as `claude_local` counts Claude Code's: only what they sent while
 /// the account `holder` held the login, where the accounts tell who held it
@@ -391,7 +397,7 @@ fn period_usage(
     let until = spans.iter().flatten().map(|(_, end)| *end).max();
     if let (Some(from), Some(until)) = (from, until) {
         storage_v12::scan_client_attempts(&db.connection, "pi", from, until - 1, None, |row| {
-            if row.api_provider.as_deref() != Some(provider)
+            if !direct(&row, provider)
                 || (told
                     && vault
                         .account_at(provider, row.time)
@@ -424,7 +430,7 @@ fn local_usage(db: &Store, provider: &str, at: i64) -> Result<LocalUsage> {
     // nothing.
     let mut answered = None;
     storage_v12::scan_client_attempts(&db.connection, "pi", since, at, None, |row| {
-        if row.api_provider.as_deref() == Some(provider) {
+        if direct(&row, provider) {
             if row.is_final && row.tokens.output.is_some_and(|n| n > 0) {
                 answered = answered.max(Some(row.time));
             }

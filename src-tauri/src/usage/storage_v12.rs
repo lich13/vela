@@ -499,12 +499,15 @@ pub(super) struct AntigravityAttemptRow {
     /// The provider of the client's own the request went to, where the
     /// client's records tell it: pi's sessions do.
     pub api_provider: Option<String>,
+    /// How the attempt was read: whether one of pi's went through Vela.
+    pub transport: Option<String>,
 }
 
 struct StatsShape {
     display_name: Option<String>,
     cache_savings_rates: Option<(rust_decimal::Decimal, rust_decimal::Decimal)>,
     api_provider: Option<String>,
+    transport: Option<String>,
 }
 #[derive(serde::Deserialize)]
 struct StatsPrice {
@@ -609,6 +612,7 @@ pub(super) fn scan_client_attempts_with(
                 let decoded = std::sync::Arc::new(StatsShape {
                     display_name: value["modelDisplayName"].as_str().map(str::to_owned),
                     api_provider: value["apiProvider"].as_str().map(str::to_owned),
+                    transport: value["transport"].as_str().map(str::to_owned),
                     cache_savings_rates: price
                         .as_ref()
                         .and_then(|p| super::pricing::cache_savings_rates(&p.rates, &p.multiplier)),
@@ -676,6 +680,7 @@ pub(super) fn scan_client_attempts_with(
             request_unpriced: opt_u64(14)?.unwrap_or(0) > 0,
             provider_unpriced: false,
             api_provider: shape.as_ref().and_then(|s| s.api_provider.clone()),
+            transport: shape.as_ref().and_then(|s| s.transport.clone()),
         });
     }
     flush(&mut attempts, request_operation, &mut visit)

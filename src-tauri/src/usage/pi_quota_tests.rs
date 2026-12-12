@@ -416,6 +416,9 @@ async fn a_period_tells_what_pi_sent_its_provider_while_the_account_held_the_log
         {"account": "periods-a", "sinceMs": at - 10 * HOUR},
     ]);
     fs::write(&accounts_path, accounts.to_string()).unwrap();
+    // A provider of pi's under Anthropic's name that went through Vela.
+    let mut through = answered("p-6", "anthropic", at - 20 * 60_000, 5);
+    through.attempts[0].transport = "session".into();
     usage
         .query(|db| {
             db.write_batch(
@@ -430,6 +433,7 @@ async fn a_period_tells_what_pi_sent_its_provider_while_the_account_held_the_log
                     answered("p-4", "relay", at - 30 * 60_000, 5),
                     // ChatGPT's, whose account no activations tell.
                     answered("p-5", "openai-codex", at - 30 * 60_000, 7),
+                    through,
                 ],
                 None,
             )

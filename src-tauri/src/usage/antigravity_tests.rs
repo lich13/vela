@@ -1386,6 +1386,7 @@ fn antigravity_stats_aggregate_token_mix_savings_dual_tracks_and_sessions() {
             request_unpriced: false,
             provider_unpriced: false,
             api_provider: None,
+            transport: None,
         }
     };
     let mut single_off_peak = UsageStatsAggregator::new(&Filter::default(), peak_ms + 1_000);
