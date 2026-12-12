@@ -37,6 +37,9 @@ const MAX_RETAINED_RETRY_CONTEXTS: usize = 16;
 pub(crate) fn failure(message: &str) -> AppError {
     AppError::new(crate::errors::code::PROVIDER_TEST, message)
 }
+/// A provider of pi's in Gemini's protocol, whose models no fingerprint bank
+/// holds, is tested for its connection alone, as Antigravity's are.
+const PI_GEMINI: &str = "Gemini 协议的供应商仅支持连接测试";
 use crate::storage::now_ms as now;
 fn client_key(client: ClientId) -> &'static str {
     match client {
@@ -481,6 +484,13 @@ impl Service {
         if request.client_id == ClientId::Agy && request.kind == Kind::Fingerprint {
             return Err(failure("Antigravity 支持连接测试"));
         }
+        if request.kind == Kind::Fingerprint
+            && self
+                .gateway(request.client_id)?
+                .pi_gemini_provider(&request.provider_id)
+        {
+            return Err(failure(PI_GEMINI));
+        }
         self.start_job(request, false)
     }
     pub fn set_prompt(&self, prompt: String) -> Result<()> {
@@ -546,6 +556,12 @@ impl Service {
             request.endpoint.as_deref(),
         )?;
         request.endpoint = Some(target.base_url.clone());
+        // A provider of pi's may have turned to Gemini's protocol since its
+        // detection was set.
+        if request.kind == Kind::Fingerprint && request.client_id == ClientId::Pi && target.gemini()
+        {
+            return Err(failure(PI_GEMINI));
+        }
         // Remembered as picked, before the default choice resolves to a model.
         let selected = request.model.clone();
         if request.kind == Kind::Connection && request.model.is_empty() {
@@ -1108,5 +1124,8 @@ impl Service {
         Ok(saved)
     }
 }
+#[cfg(test)]
+#[path = "pi_gemini_tests.rs"]
+mod pi_gemini_tests;
 #[cfg(test)]
 mod tests;

@@ -250,6 +250,17 @@ impl Gateway {
             .map(|url| url.trim_end_matches('/').to_owned())
             .ok_or_else(|| AppError::new(code::PROVIDER, "测试端点未配置或已删除，请重新选择"))
     }
+    /// Whether a provider of pi's speaks Gemini's protocol, which no
+    /// fingerprint bank holds a model of.
+    pub(crate) fn pi_gemini_provider(&self, id: &str) -> bool {
+        self.client_id() == ClientId::Pi
+            && self
+                .request_state()
+                .store
+                .grok_connections
+                .get(id)
+                .is_some_and(|c| c.protocol == provider_protocol::Protocol::GeminiNative)
+    }
     pub(crate) fn test_target_at(
         &self,
         id: &str,
@@ -293,6 +304,15 @@ impl Gateway {
             .collect())
     }
     pub(crate) fn test_target(&self, id: &str, expected: Option<&str>) -> Result<Target> {
+        // Before pi has sent anything through the gateway, the installed pi
+        // says what it would send. Asked outside the state's lock: it runs pi.
+        let recorded = self.client_id() != ClientId::Pi
+            || self.request_state().effective_user_agent().is_some();
+        let installed = if recorded {
+            None
+        } else {
+            crate::pi_version::user_agent()
+        };
         let state = self.request_state();
         if expected.is_some_and(|expected| {
             self.view_revision(&state)
@@ -341,6 +361,7 @@ impl Gateway {
             let user_agent = state
                 .effective_user_agent()
                 .and_then(|raw| header::HeaderValue::from_bytes(raw).ok())
+                .or_else(|| installed.and_then(|agent| header::HeaderValue::from_str(&agent).ok()))
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
                     AppError::new(

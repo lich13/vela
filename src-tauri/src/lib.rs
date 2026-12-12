@@ -35,6 +35,7 @@ mod notifications;
 mod official;
 mod pi_auth;
 mod pi_config;
+mod pi_version;
 #[cfg(feature = "desktop")]
 mod power;
 #[cfg(feature = "desktop")]
