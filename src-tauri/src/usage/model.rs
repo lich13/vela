@@ -1376,7 +1376,9 @@ pub fn verdict(source: &str, status: Option<u16>, outcome: &str, completed: bool
             "rejected" | "model_unavailable" | "failure" => Some(false),
             _ => status.map(|status| ((200..300).contains(&status) || status == 101) && completed),
         },
-        // A pi session tells of every answer and every try that failed.
+        // A pi session tells of every answer and every try that failed. A
+        // request the user stopped is neither, and a failure pi tried again
+        // counts as the try after it does.
         "pi" => match outcome {
             "completed" => Some(completed),
             "failed" => Some(false),

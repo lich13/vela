@@ -381,6 +381,11 @@ impl Store {
                 storage_v12::reread_claude_timing(&tx)?;
                 db(tx.commit())?;
             }
+            if !storage_v12::pi_sessions_current(&connection)? {
+                let tx = db(connection.transaction())?;
+                storage_v12::reread_pi_sessions(&tx)?;
+                db(tx.commit())?;
+            }
             storage_v12::ensure_indexes(&connection)?;
             protect_sidecars(dir)?;
             return Ok(Self {
@@ -963,6 +968,28 @@ impl Store {
             params![key, value],
         ))?;
         Ok(written > 0)
+    }
+    /// Keeps what a provider of pi's said last of its allowance being used
+    /// up, unless what is kept is no older.
+    pub(super) fn save_pi_allowance(&mut self, told: &super::pi_sessions::Exhausted) -> Result<()> {
+        let key = format!("pi_allowance:{}", told.provider);
+        let kept = self
+            .metadata_value(&key)?
+            .and_then(|kept| serde_json::from_str::<Value>(&kept).ok());
+        if kept.is_some_and(|kept| kept["at"].as_i64().is_some_and(|at| at >= told.at)) {
+            return Ok(());
+        }
+        let body = serde_json::json!({"at": told.at, "resetsAt": told.resets_at});
+        self.save_metadata_value(&key, &body.to_string())?;
+        Ok(())
+    }
+    /// What a provider of pi's said last of its allowance being used up:
+    /// when, and when it said the allowance comes back.
+    pub(super) fn pi_allowance(&self, provider: &str) -> Result<Option<(i64, Option<i64>)>> {
+        let kept = self
+            .metadata_value(&format!("pi_allowance:{provider}"))?
+            .and_then(|kept| serde_json::from_str::<Value>(&kept).ok());
+        Ok(kept.and_then(|kept| Some((kept["at"].as_i64()?, kept["resetsAt"].as_i64()))))
     }
     /// The quota periods saved for the account, none where it was never read.
     fn antigravity_quota(&self, id: &str) -> Result<super::antigravity::quota::Periods> {

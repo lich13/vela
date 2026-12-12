@@ -902,6 +902,9 @@ impl sessions::Repository for SessionStore {
     fn data_dir(&self) -> Option<&Path> {
         Some(&self.service.0.data_dir)
     }
+    fn save_pi_allowance(&mut self, told: &pi_sessions::Exhausted) -> Result<()> {
+        self.service.query(|db| db.save_pi_allowance(told))
+    }
     fn cursor(&self, id: &str) -> Result<Option<String>> {
         self.reader.cursor(id)
     }

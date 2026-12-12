@@ -349,6 +349,16 @@ fn retained(key: &str) -> bool {
             | "generationConfig"
             | "thinkingConfig"
             | "thinkingLevel"
+            // What a pi session file says of how a request went: the effort
+            // its provider was asked with, how long it took, the images it
+            // made, the error it ended in, and the entries that leave a
+            // failure out of what is asked when pi tries it again.
+            | "providerThinkingLevel"
+            | "durationMs"
+            | "imageOutput"
+            | "diagnostics"
+            | "targetId"
+            | "replacement"
     )
 }
 impl Projector {

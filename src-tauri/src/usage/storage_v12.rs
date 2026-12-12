@@ -911,6 +911,11 @@ pub(super) fn initialize(c: &Connection) -> Result<()> {
         "INSERT INTO metadata VALUES('claude_timing_backfill_version',?1)",
         [CLAUDE_TIMING],
     ))?;
+    // Nor a pi session.
+    db(c.execute(
+        "INSERT INTO metadata VALUES('pi_session_read_version',?1)",
+        [PI_SESSIONS],
+    ))?;
     create_tables(c)?;
     query::metrics_schema(c, "usage_daily_metrics")?;
     create_views(c)?;
@@ -986,6 +991,34 @@ pub(super) fn reread_claude_timing(c: &Connection) -> Result<()> {
     db(c.execute(
         "INSERT OR REPLACE INTO metadata VALUES('claude_timing_backfill_version',?1)",
         [CLAUDE_TIMING],
+    ))?;
+    Ok(())
+}
+/// How pi's session files are read: version 1 tells the status and code of
+/// a failure, a request the user stopped and a failure pi tried again, the
+/// effort a request asked for and how long pi timed it.
+const PI_SESSIONS: &str = "1";
+/// Whether pi's sessions were read as this version reads them.
+pub(super) fn pi_sessions_current(c: &Connection) -> Result<bool> {
+    db(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='pi_session_read_version' AND value=?1)",
+        [PI_SESSIONS],
+        |row| row.get(0),
+    ))
+}
+/// Earlier versions counted a request the user stopped and a failure pi
+/// tried again as errors, and read neither the status of a failure nor the
+/// effort asked. The files that are left are read again, once, as the
+/// Claude Code sessions were (`reread_claude_timing`): a record read again
+/// is updated where it is.
+pub(super) fn reread_pi_sessions(c: &Connection) -> Result<()> {
+    db(c.execute(
+        "INSERT INTO metadata VALUES('source_generation_pi','1') ON CONFLICT(key) DO UPDATE SET value=cast(value AS INTEGER)+1",
+        [],
+    ))?;
+    db(c.execute(
+        "INSERT OR REPLACE INTO metadata VALUES('pi_session_read_version',?1)",
+        [PI_SESSIONS],
     ))?;
     Ok(())
 }

@@ -397,8 +397,9 @@ fn usage(
 /// How an attempt the usage records say failed ended: by its status where
 /// that is one of an error, and by the error it gave where not. Antigravity
 /// writes a status it was answered with as that error; the names are those
-/// it and Claude Code give a limit, a refusal and a fault of the service.
-fn kind(status: Option<u16>, error_code: Option<&str>) -> FailureKind {
+/// it, Claude Code and pi give a limit, a refusal and a fault of the
+/// service.
+pub(super) fn kind(status: Option<u16>, error_code: Option<&str>) -> FailureKind {
     let refused = |status: u16| match status {
         429 => Some(FailureKind::Limited),
         400..=499 => Some(FailureKind::Rejected),
@@ -415,11 +416,16 @@ fn kind(status: Option<u16>, error_code: Option<&str>) -> FailureKind {
         return kind;
     }
     match error_code {
-        Some("RESOURCE_EXHAUSTED" | "rate_limit") => FailureKind::Limited,
+        Some(
+            "RESOURCE_EXHAUSTED" | "rate_limit" | "resource_exhausted" | "rate_limit_error"
+            | "quota_exhausted",
+        ) => FailureKind::Limited,
         Some("UNAUTHENTICATED" | "authentication_failed" | "invalid_request" | "billing_error") => {
             FailureKind::Rejected
         }
-        Some("UPSTREAM_ERROR" | "server_error") => FailureKind::Server,
+        Some("UPSTREAM_ERROR" | "server_error" | "overloaded" | "overloaded_error") => {
+            FailureKind::Server
+        }
         _ => FailureKind::Broken,
     }
 }

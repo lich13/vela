@@ -241,6 +241,10 @@ pub trait Repository {
     fn data_dir(&self) -> Option<&Path> {
         None
     }
+    /// Keeps what a provider of pi's said last of its allowance being used up.
+    fn save_pi_allowance(&mut self, _told: &super::pi_sessions::Exhausted) -> Result<()> {
+        Ok(())
+    }
     fn cursor(&self, id: &str) -> Result<Option<String>>;
     fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
         let mut out = std::collections::HashMap::with_capacity(ids.len());
@@ -372,6 +376,8 @@ pub fn sync(
     if rebuild {
         store.begin_rebuild(client)?;
     }
+    // What pi's providers said of their allowances, the latest of each.
+    let mut exhausted = Vec::new();
     for (path, key) in paths.into_iter().zip(keys) {
         let (key, saved_raw, saved, scanned_meta) = match scans.pop_front() {
             Some(None) => {
@@ -498,16 +504,18 @@ pub fn sync(
                 let Some(at) = timestamp(&v["timestamp"]) else {
                     continue;
                 };
-                let record = if client == "codex" {
-                    codex(&v, &mut c, at, &prefix)
+                let records: Vec<Record> = if client == "codex" {
+                    codex(&v, &mut c, at, &prefix).into_iter().collect()
                 } else if client == "grok" {
-                    grok::parse(&v, &mut c, at)
+                    grok::parse(&v, &mut c, at).into_iter().collect()
                 } else if client == "pi" {
-                    super::pi_sessions::parse(&v, &mut c.pi, at, &routes)
+                    let records = super::pi_sessions::parse(&v, &mut c.pi, at, &routes);
+                    exhausted.append(&mut c.pi.exhausted);
+                    records
                 } else {
-                    claude(&v, &mut c, at)
+                    claude(&v, &mut c, at).into_iter().collect()
                 };
-                if let Some(mut r) = record {
+                for mut r in records {
                     for a in &mut r.attempts {
                         a.cost_multiplier = settings.multiplier.clone();
                         a.pricing_model = a.response_model.clone().or(a.requested_model.clone());
@@ -589,6 +597,19 @@ pub fn sync(
         report.phase = "rebuilding".into();
         store.progress(&report);
         store.finish_rebuild(client)?;
+    }
+    let mut latest = BTreeMap::<&str, &super::pi_sessions::Exhausted>::new();
+    for told in &exhausted {
+        let kept = latest.entry(&told.provider).or_insert(told);
+        if told.at > kept.at {
+            *kept = told;
+        }
+    }
+    for told in latest.into_values() {
+        // Told again by the next read of the file that tells it.
+        if let Err(error) = store.save_pi_allowance(told) {
+            report.failed(&error);
+        }
     }
     report.phase = "complete".into();
     report.completed_at = Some(now());
@@ -770,7 +791,7 @@ fn codex(v: &Value, c: &mut Cursor, at: i64, prefix: &[String]) -> Option<Record
     Some(record)
 }
 /// The efforts a Claude Code session line may name, weakest first.
-const EFFORTS: [&str; 8] = [
+pub(super) const EFFORTS: [&str; 8] = [
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
 fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
@@ -1026,6 +1047,9 @@ mod test_support {
         }
         fn data_dir(&self) -> Option<&Path> {
             self.data_dir()
+        }
+        fn save_pi_allowance(&mut self, told: &super::super::pi_sessions::Exhausted) -> Result<()> {
+            Store::save_pi_allowance(self, told)
         }
         fn cursor(&self, id: &str) -> Result<Option<String>> {
             Store::cursor(self, id)
