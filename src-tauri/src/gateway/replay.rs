@@ -116,6 +116,11 @@ pub struct RequestHints {
     pub auxiliary: bool,
     #[serde(skip)]
     pub search_tools: SearchTools,
+    /// The tools the request declares by kind, and how it asks them to be
+    /// used.
+    #[serde(skip)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub tools: super::declared::DeclaredTools,
     #[serde(skip)]
     pub routing_evidence: crate::usage::model::RoutingEvidence,
 }
@@ -171,6 +176,7 @@ impl RequestHints {
                 .unwrap_or(false),
             auxiliary: value.get("generate").and_then(serde_json::Value::as_bool) == Some(false),
             search_tools: SearchTools::of(value.get("tools")),
+            tools: super::declared::DeclaredTools::of(&value),
             ..Default::default()
         };
         if let Some(input) = value.get("input").and_then(serde_json::Value::as_array) {
@@ -1023,6 +1029,43 @@ mod capacity_tests {
                 .unwrap();
             let hints = replay.inspect(encoding, "application/json").await.unwrap();
             assert_eq!(hints.effort.as_deref(), Some(effort), "{encoding}");
+        }
+    }
+
+    #[tokio::test]
+    async fn declared_tools_are_read_however_the_request_is_inspected() {
+        use crate::gateway::declared::{HostedTool, ToolChoice};
+        let dir = tempfile::tempdir().unwrap();
+        let request = |input: String| {
+            json!({
+                "model": "fixture-model",
+                "input": input,
+                "tools": [{"type": "web_search"}, {"type": "x_search"}, {"type": "function", "name": "lookup"}],
+                "tool_choice": {"type": "x_search"}
+            })
+            .to_string()
+            .into_bytes()
+        };
+        let small = request("fixture".into());
+        for (body, encoding) in [
+            (small.clone(), "identity"),
+            (
+                crate::gateway::test_support::encoded("gzip", &small),
+                "gzip",
+            ),
+            (request("x".repeat(256 * 1024)), "identity"),
+        ] {
+            let replay = Replay::capture_progress(Full::new(Bytes::from(body)), dir.path(), None)
+                .await
+                .unwrap();
+            let hints = replay.inspect(encoding, "application/json").await.unwrap();
+            assert!(hints.tools.has(HostedTool::WebSearch), "{encoding}");
+            assert!(hints.tools.has(HostedTool::XSearch), "{encoding}");
+            assert!(hints.tools.other, "{encoding}");
+            assert_eq!(hints.tools.choice, ToolChoice::Named("x_search".into()));
+            assert!(hints.tools.forces(HostedTool::XSearch));
+            // The search tools the routing reads today are as they were.
+            assert_eq!(hints.search_tools, SearchTools::Among, "{encoding}");
         }
     }
 }

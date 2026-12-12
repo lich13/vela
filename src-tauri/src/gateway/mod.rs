@@ -56,6 +56,7 @@ pub(crate) use compaction::HandoffWaiting;
 #[cfg(test)]
 mod config_poll_tests;
 mod connector;
+mod declared;
 mod delegation;
 #[cfg(test)]
 mod diagnostic_test_support;
