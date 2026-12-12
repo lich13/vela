@@ -263,15 +263,22 @@ function ProviderApiForm({
   const [takeAuxiliary, setTakeAuxiliary] = useState(
     dialog.item ? Boolean(dialog.item.takeAuxiliary) : true,
   );
-  // Codex, Claude and Grok providers can serve the web searches their client
-  // sends. Grok's is a Responses request, which a provider on another
+  // Codex, Claude, Grok and DSH providers can serve the web searches their
+  // client sends. Grok's is a Responses request, which a provider on another
   // protocol is never sent.
   const searchOffered =
     clientId === "claude" ||
     clientId === "codex" ||
+    clientId === "dsh" ||
     (clientId === "grok" && protocol === "responses");
+  // DSH's search and fetch tools call endpoints of their own, which name no
+  // model and which few providers have: a new provider starts with both off.
+  const toolsOffered = clientId === "dsh";
   const [takeWebSearch, setTakeWebSearch] = useState(
-    dialog.item ? Boolean(dialog.item.takeWebSearch) : true,
+    dialog.item ? Boolean(dialog.item.takeWebSearch) : !toolsOffered,
+  );
+  const [takeWebFetch, setTakeWebFetch] = useState(
+    Boolean(dialog.item?.takeWebFetch),
   );
   // What a takeover's model and effort send while its option is switched off
   // or hidden.
@@ -316,7 +323,7 @@ function ProviderApiForm({
   const providerId = dialog.item?.id;
   const suggesting =
     (takeoverOffered && (takeCompaction || takeAuxiliary)) ||
-    (searchOffered && takeWebSearch);
+    (searchOffered && !toolsOffered && takeWebSearch);
   useEffect(() => {
     if (!providerId || !suggesting) return;
     let gone = false;
@@ -462,6 +469,7 @@ function ProviderApiForm({
     takeWebSearch,
     webSearchModel,
     webSearchEffort,
+    takeWebFetch,
   ]);
   const initialDraft = useRef(snapshot);
   useEffect(() => {
@@ -552,6 +560,8 @@ function ProviderApiForm({
                   ...draft,
                   protocol,
                   ...endless,
+                  takeWebSearch: searching,
+                  takeWebFetch,
                   bufferCompleteResponse,
                 }
               : {
@@ -1003,7 +1013,7 @@ function ProviderApiForm({
                 接管网络搜索请求
               </span>
             </label>
-            {takeWebSearch && (
+            {takeWebSearch && !toolsOffered && (
               <div className="provider-retry-settings">
                 <label
                   className="provider-retry-setting provider-takeover-model"
@@ -1043,6 +1053,20 @@ function ProviderApiForm({
               </div>
             )}
           </>
+        )}
+        {toolsOffered && (
+          <label
+            className="provider-search-setting"
+            title="开启后，本供应商加入抓取队列：客户端抓取工具发出的网页抓取请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列。请只在供应商支持网页抓取时开启"
+          >
+            <input
+              type="checkbox"
+              checked={takeWebFetch}
+              disabled={busy}
+              onChange={(e) => setTakeWebFetch(e.target.checked)}
+            />
+            <span>接管网页抓取请求</span>
+          </label>
         )}
         {clientId !== "grok" && (
           <label className="provider-search-setting">

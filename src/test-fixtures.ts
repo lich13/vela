@@ -256,6 +256,7 @@ export const idleProvider = {
   auxiliaryModel: "",
   auxiliaryEffort: "",
   takeWebSearch: false,
+  takeWebFetch: false,
   webSearchModel: "",
   webSearchEffort: "",
   endOnMessageStop: false,

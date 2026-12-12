@@ -717,6 +717,8 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           p.auxiliaryEffort = String(e.auxiliaryEffort);
         if (e.takeWebSearch !== undefined)
           p.takeWebSearch = Boolean(e.takeWebSearch);
+        if (e.takeWebFetch !== undefined)
+          p.takeWebFetch = Boolean(e.takeWebFetch);
         if (e.webSearchModel !== undefined)
           p.webSearchModel = String(e.webSearchModel);
         if (e.webSearchEffort !== undefined)
@@ -753,6 +755,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           auxiliaryModel: String(e.auxiliaryModel ?? ""),
           auxiliaryEffort: String(e.auxiliaryEffort ?? ""),
           takeWebSearch: Boolean(e.takeWebSearch),
+          takeWebFetch: Boolean(e.takeWebFetch),
           webSearchModel: String(e.webSearchModel ?? ""),
           webSearchEffort: String(e.webSearchEffort ?? ""),
           endOnMessageStop: Boolean(e.endOnMessageStop),

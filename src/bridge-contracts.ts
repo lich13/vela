@@ -501,6 +501,9 @@ export type GatewayEdit =
     }
   | {
       op: "saveDshProvider";
+      /** The search and fetch tools name no model: neither has one to replace. */
+      takeWebSearch?: boolean;
+      takeWebFetch?: boolean;
       bufferCompleteResponse?: boolean;
       endlessMode?: boolean;
       upstreamRetrySeconds?: number;

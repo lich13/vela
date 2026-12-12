@@ -265,6 +265,7 @@ describe("request takeover", () => {
   afterEach(() => vi.mocked(command).mockReset());
   const takeovers = ["接管压缩请求", "接管辅助请求"];
   const search = "接管网络搜索请求";
+  const fetch = "接管网页抓取请求";
   const fields = [
     "takeCompaction",
     "compactionModel",
@@ -273,7 +274,6 @@ describe("request takeover", () => {
     "auxiliaryModel",
     "auxiliaryEffort",
   ];
-  const searchFields = ["takeWebSearch", "webSearchModel", "webSearchEffort"];
   /** Opens the form on a saved provider, or on a new one without `item`. */
   const open = (
     clientId: "codex" | "claude" | "grok" | "dsh",
@@ -499,21 +499,109 @@ describe("request takeover", () => {
       const save = open(clientId, {});
       for (const name of takeovers)
         expect(screen.queryByRole("checkbox", { name })).toBeNull();
-      // Of the two, Grok Build alone has web searches to hand over, and a
-      // saved provider's stay as they are.
-      expect(screen.queryAllByRole("checkbox", { name: search })).toHaveLength(
-        clientId === "grok" ? 1 : 0,
-      );
-      if (clientId === "grok")
-        expect(
-          screen.getByRole("checkbox", { name: search }),
-        ).not.toBeChecked();
+      // Both have web searches to hand over, and a saved provider's stay as
+      // they are.
+      expect(screen.getByRole("checkbox", { name: search })).not.toBeChecked();
       await user.click(screen.getByRole("button", { name: "保存" }));
       expect(save).toHaveBeenCalledTimes(1);
-      for (const field of clientId === "grok"
-        ? fields
-        : [...fields, ...searchFields])
+      for (const field of fields)
         expect(save.mock.calls[0][0]).not.toHaveProperty(field);
+    },
+  );
+
+  it("offers a new DSH provider the searches and the fetches, both off and neither with a model", async () => {
+    const user = userEvent.setup();
+    const save = open("dsh");
+    // Few providers have the two tool endpoints: a new one starts without.
+    for (const name of [search, fetch])
+      expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
+
+    await user.click(screen.getByRole("checkbox", { name: search }));
+    await user.click(screen.getByRole("checkbox", { name: fetch }));
+    // The tools name no model: there is none to replace.
+    expect(screen.queryByLabelText("搜索模型")).toBeNull();
+    expect(screen.queryByLabelText("搜索思考强度")).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: fetch }));
+
+    await user.type(
+      screen.getByLabelText("base_url"),
+      "https://fixture.example.invalid/v1",
+    );
+    await user.type(screen.getByLabelText("api_key"), "fixture-token");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveDshProvider",
+        id: null,
+        protocol: "chat_completions",
+        takeWebSearch: true,
+        takeWebFetch: false,
+      }),
+      "fixture-revision",
+    );
+    for (const field of [...fields, "webSearchModel", "webSearchEffort"])
+      expect(save.mock.calls[0][0]).not.toHaveProperty(field);
+  });
+
+  it("loads a saved DSH provider's two tool takeovers, reads no model list and saves each on its own", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    const dirty = vi.fn();
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="dsh"
+        connectionMode="bearer"
+        dialog={{
+          kind: "provider",
+          item: {
+            ...claudeGatewayDemo.providers[0],
+            takeWebSearch: true,
+            takeWebFetch: false,
+            // Not DSH's to use: neither is shown, and neither is sent.
+            webSearchModel: "fixture-search",
+            webSearchEffort: "low",
+          },
+        }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+        onDirtyChange={dirty}
+      />,
+    );
+    expect(screen.getByRole("checkbox", { name: search })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: fetch })).not.toBeChecked();
+    expect(screen.queryByLabelText("搜索模型")).toBeNull();
+    expect(screen.queryByLabelText("搜索思考强度")).toBeNull();
+    expect(dirty).toHaveBeenLastCalledWith(false);
+
+    await user.click(screen.getByRole("checkbox", { name: fetch }));
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    await user.click(screen.getByRole("checkbox", { name: search }));
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveDshProvider",
+        takeWebSearch: false,
+        takeWebFetch: true,
+      }),
+      "fixture-revision",
+    );
+    for (const field of ["webSearchModel", "webSearchEffort"])
+      expect(save.mock.calls[0][0]).not.toHaveProperty(field);
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it.each(["codex", "claude", "grok"] as const)(
+    "leaves %s without the web fetches",
+    async (clientId) => {
+      const user = userEvent.setup();
+      const save = open(clientId, { protocol: "responses" });
+      expect(screen.getByRole("checkbox", { name: search })).toBeInTheDocument();
+      expect(screen.queryByRole("checkbox", { name: fetch })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "保存" }));
+      expect(save.mock.calls[0][0]).not.toHaveProperty("takeWebFetch");
     },
   );
 
