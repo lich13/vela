@@ -29,6 +29,30 @@ impl ClientId {
             Self::Pi => "pi",
         }
     }
+    /// The name the client goes by on the wire, as serde spells it.
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Agy => "agy",
+            Self::Grok => "grok",
+            Self::Dsh => "dsh",
+            Self::Pi => "pi",
+        }
+    }
+    /// The provider pi's gateway writes into pi's `models.json` to reach this
+    /// client's gateway: `vela` for pi's own providers, `vela-<client>` for a
+    /// link to another platform's.
+    pub fn pi_node(self) -> &'static str {
+        match self {
+            Self::Pi => "vela",
+            Self::Codex => "vela-codex",
+            Self::Claude => "vela-claude",
+            Self::Agy => "vela-agy",
+            Self::Grok => "vela-grok",
+            Self::Dsh => "vela-dsh",
+        }
+    }
     /// The platform a client's calls are filed under in the usage ledger.
     /// Antigravity is one platform there, whichever way a call was seen: by
     /// this gateway, from the app's own server or from a CLI session.
@@ -106,6 +130,33 @@ impl ClientId {
         .into_iter()
         .any(|protocol| self.accepts_protocol(protocol))
     }
+}
+
+/// The gateways pi can be linked to, in the order they are listed.
+pub const PI_LINKABLE: [ClientId; 5] = [
+    ClientId::Codex,
+    ClientId::Claude,
+    ClientId::Agy,
+    ClientId::Grok,
+    ClientId::Dsh,
+];
+/// Every node of pi's `models.json` that Vela manages: its own, then one
+/// for each platform pi can be linked to.
+pub const PI_NODES: [&str; 6] = [
+    "vela",
+    "vela-codex",
+    "vela-claude",
+    "vela-agy",
+    "vela-grok",
+    "vela-dsh",
+];
+/// The client whose gateway the node of pi's `models.json` named `name`
+/// reaches, where that node is one Vela manages: pi for `vela`, Claude Code
+/// for `vela-claude`, and so on.
+pub fn pi_node_client(name: &str) -> Option<ClientId> {
+    std::iter::once(ClientId::Pi)
+        .chain(PI_LINKABLE)
+        .find(|client| client.pi_node() == name)
 }
 
 /// The address pi is given for a model of `protocol`, as its SDK for that
@@ -207,6 +258,22 @@ mod tests {
         ] {
             assert!(!client.speaks_gemini() && client.speaks_standard());
         }
+    }
+
+    #[test]
+    fn each_node_vela_writes_into_pi_s_models_names_one_gateway() {
+        let nodes: Vec<_> = std::iter::once(ClientId::Pi)
+            .chain(PI_LINKABLE)
+            .map(ClientId::pi_node)
+            .collect();
+        assert_eq!(nodes, PI_NODES);
+        for client in std::iter::once(ClientId::Pi).chain(PI_LINKABLE) {
+            assert_eq!(pi_node_client(client.pi_node()), Some(client));
+            assert_eq!(serde_json::to_value(client).unwrap(), client.wire_name());
+        }
+        assert_eq!(pi_node_client("vela-pi"), None);
+        assert_eq!(pi_node_client("VELA"), None);
+        assert!(!PI_LINKABLE.contains(&ClientId::Pi));
     }
 
     #[test]

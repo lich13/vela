@@ -524,8 +524,9 @@ impl Server {
             return Err(AppError::new(code::BUSY, "服务器正在停止"));
         }
         // `agy` is taken over through the shell startup files of whoever
-        // sits at the machine, which a server has no business rewriting.
-        if matches!(command, "start_gateway" | "stop_gateway")
+        // sits at the machine, which a server has no business rewriting; nor
+        // is pi linked to it there.
+        if matches!(command, "start_gateway" | "stop_gateway" | "set_pi_link")
             && args.get("clientId").and_then(Value::as_str) == Some("agy")
         {
             return Err(rpc::unsupported());

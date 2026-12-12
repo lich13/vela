@@ -170,12 +170,43 @@ async fn the_view_carries_pi_s_part_and_every_provider_s_way_of_sending_its_key(
         .unwrap()
         .remove("version")
         .is_some());
+    // Every platform pi may be linked to is listed, none linked yet.
+    let links = value["pi"]
+        .as_object_mut()
+        .unwrap()
+        .remove("links")
+        .unwrap();
+    assert_eq!(
+        links[0],
+        json!({
+            "clientId": "codex",
+            "nodeName": "vela-codex",
+            "enabled": false,
+            "node": "absent",
+            "authConflict": false,
+            "models": [],
+            "targetRunning": false,
+            "keyMissing": false,
+        })
+    );
+    let listed: Vec<_> = links
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| link["clientId"].as_str().unwrap())
+        .collect();
+    // A server has no Antigravity to link to.
+    let platforms = ["codex", "claude", "agy", "grok", "dsh"]
+        .into_iter()
+        .filter(|client| cfg!(feature = "desktop") || *client != "agy");
+    assert_eq!(listed, platforms.collect::<Vec<_>>());
     assert_eq!(
         value["pi"],
         json!({
             "node": "absent",
             "authConflict": false,
             "models": [],
+            "defaultProvider": null,
             "defaultModel": null,
             "defaultModified": false,
             "blockComments": false,

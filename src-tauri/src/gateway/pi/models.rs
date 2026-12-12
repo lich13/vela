@@ -1,7 +1,11 @@
-//! The node the gateway writes into pi's `models.json`: every model of the
-//! providers requests may go to, each sent by the protocol of the first of
-//! them that has it, at the address pi's SDK for that protocol expects.
-use super::super::{client::pi_address, model::Store, provider_protocol::Protocol, Gateway};
+//! The nodes the gateway writes into pi's `models.json`: pi's own, with every
+//! model of the providers requests may go to, each sent by the protocol of
+//! the first of them that has it, at the address pi's SDK for that protocol
+//! expects; and one for each other platform's gateway pi is linked to, with
+//! that gateway's models in the protocol its client speaks.
+use super::super::{
+    client::pi_address, dsh, model::Store, provider_protocol::Protocol, ClientId, Gateway,
+};
 use crate::storage::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,10 +42,42 @@ pub(crate) fn escape(token: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Compat {
     pub send_session_affinity_headers: bool,
+    /// DSH's, as its own route has them: DeepSeek's Chat Completions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_reasoning_content_on_assistant_messages: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_store: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_developer_role: Option<bool>,
+}
+impl Compat {
+    /// What the nodes of every gateway ask: pi names its session in a
+    /// header, which keeps a conversation on its provider.
+    fn of(client: ClientId) -> Self {
+        let base = Self {
+            send_session_affinity_headers: true,
+            ..Self::default()
+        };
+        if client != ClientId::Dsh {
+            return base;
+        }
+        Self {
+            max_tokens_field: Some("max_tokens".into()),
+            requires_reasoning_content_on_assistant_messages: Some(true),
+            thinking_format: Some("deepseek".into()),
+            supports_store: Some(false),
+            supports_developer_role: Some(false),
+            ..base
+        }
+    }
 }
 
 /// What a million tokens cost, in dollars, as pi counts them.
@@ -71,7 +107,7 @@ pub(crate) struct Model {
     pub cost: Option<Cost>,
 }
 
-/// `providers.vela`, in the order its members are written.
+/// A node of `providers`, in the order its members are written.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Node {
@@ -83,15 +119,26 @@ pub(crate) struct Node {
     pub models: Vec<Model>,
 }
 impl Node {
+    /// pi's own node, `vela`.
     pub(crate) fn new(port: u16, token: &str, models: Vec<Model>) -> Self {
         Self {
             name: "Vela".into(),
             base_url: pi_address(port, Protocol::ChatCompletions),
             api: api(Protocol::ChatCompletions).into(),
             api_key: escape(token),
-            compat: Compat {
-                send_session_affinity_headers: true,
-            },
+            compat: Compat::of(ClientId::Pi),
+            models,
+        }
+    }
+    /// The node of a link to `client`'s gateway, which pi reaches with `token`.
+    pub(crate) fn link(client: ClientId, port: u16, token: &str, models: Vec<Model>) -> Self {
+        let protocol = client.default_protocol();
+        Self {
+            name: format!("Vela ({})", client.name()),
+            base_url: pi_address(port, protocol),
+            api: api(protocol).into(),
+            api_key: escape(token),
+            compat: Compat::of(client),
             models,
         }
     }
@@ -114,22 +161,30 @@ fn cost(price: &Value) -> Option<Cost> {
 }
 
 impl Gateway {
-    /// The models the node is to hold: those of the providers requests may
-    /// go to, with what models.dev and the user tell of each. A model only
-    /// typed in goes by the first of those providers that allows it, and is
-    /// left out where none does.
+    /// The models the gateway's node is to hold: those of the providers
+    /// requests may go to, with what models.dev and the user tell of each. A
+    /// model only typed in goes by the first of those providers that allows
+    /// it, and is left out where none does. Grok's and pi's own are each sent
+    /// by its provider's protocol; every other client's gateway is spoken to
+    /// in its client's, whatever its providers speak; DSH's holds DeepSeek's
+    /// two official models alone.
     pub(crate) fn pi_models(&self, port: u16) -> Result<Vec<Model>> {
+        let client = self.0.client;
         let models = self.union_models(None, Store::in_use)?;
         let usage = self.0.usage.lock().clone();
         let prices = usage.as_ref().and_then(|u| u.prices().ok());
         let (choices, _) = self.0.model_list.snapshot();
         let s = self.request_state();
-        let protocol_of = |id: &str| {
-            s.store
+        if client == ClientId::Dsh {
+            return Ok(dsh_models(&s.store, port, prices));
+        }
+        let protocol_of = |id: &str| match client {
+            ClientId::Grok | ClientId::Pi => s
+                .store
                 .grok_connections
                 .get(id)
-                .map(|c| c.protocol)
-                .unwrap_or_default()
+                .map_or_else(|| client.default_protocol(), |c| c.protocol),
+            _ => client.default_protocol(),
         };
         let candidates = s.store.in_use();
         let mut out = Vec::new();
@@ -170,6 +225,48 @@ impl Gateway {
         }
         Ok(out)
     }
+}
+
+/// DSH's node: the two official models its client lists, as its own route
+/// describes them.
+fn dsh_models(
+    store: &Store,
+    port: u16,
+    prices: Option<&crate::usage::pricing::Pricing>,
+) -> Vec<Model> {
+    let protocol = ClientId::Dsh.default_protocol();
+    dsh::models::for_store(store)
+        .into_iter()
+        .filter(|model| {
+            [dsh::models::FLASH, dsh::models::PRO]
+                .into_iter()
+                .any(|id| model["id"] == id)
+        })
+        .filter_map(|model| {
+            let id = model["id"].as_str()?.to_owned();
+            let input = model["input"]
+                .as_array()
+                .map(|kinds| {
+                    kinds
+                        .iter()
+                        .filter_map(|kind| kind.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_else(|| vec!["text".into()]);
+            Some(Model {
+                cost: prices
+                    .and_then(|p| p.models_dev.price_from(&id, None))
+                    .and_then(|(price, _)| cost(&price)),
+                api: api(protocol).into(),
+                base_url: pi_address(port, protocol),
+                context_window: model["contextWindow"].as_u64(),
+                max_tokens: model["maxTokens"].as_u64(),
+                reasoning: model.get("reasoningEfforts").map(|_| true),
+                input,
+                id,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

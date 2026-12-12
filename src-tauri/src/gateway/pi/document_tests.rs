@@ -36,13 +36,13 @@ fn a_node_takes_the_place_of_the_one_there_and_every_other_byte_stays() {
     let raw = "{\r\n  // pi\r\n  \"providers\": {\r\n    \"a\": {\"baseUrl\": \"http://a.example.invalid//v1\"}, // keep\r\n    /* block */\r\n    \"vela\": {\"old\": 1},\r\n  },\r\n}\r\n";
     let models = Models::parse(raw).unwrap();
     assert!(models.block_comments);
-    assert_eq!(models.node(), Some(&json!({"old": 1})));
-    let out = models.with_node(&node()).unwrap();
+    assert_eq!(models.node(NODE), Some(&json!({"old": 1})));
+    let out = models.with_node(NODE, &node()).unwrap();
     assert_eq!(
         out,
         raw.replace("{\"old\": 1}", "{\r\n      \"name\": \"Vela\"\r\n    }")
     );
-    assert_eq!(Models::parse(&out).unwrap().node(), Some(&node()));
+    assert_eq!(Models::parse(&out).unwrap().node(NODE), Some(&node()));
 }
 
 #[test]
@@ -50,44 +50,50 @@ fn a_node_is_added_in_the_file_s_own_layout() {
     // Tabs, after the last provider.
     let raw = "{\n\t\"providers\": {\n\t\t\"a\": {}\n\t}\n}\n";
     assert_eq!(
-        Models::parse(raw).unwrap().with_node(&node()).unwrap(),
+        Models::parse(raw).unwrap().with_node(NODE, &node()).unwrap(),
         "{\n\t\"providers\": {\n\t\t\"a\": {},\n\t\t\"vela\": {\n\t\t\t\"name\": \"Vela\"\n\t\t}\n\t}\n}\n"
     );
     // No providers yet.
     let raw = "{\n  \"$schema\": \"https://pi.dev/schemas/models.schema.json\"\n}\n";
     assert_eq!(
-        Models::parse(raw).unwrap().with_node(&node()).unwrap(),
+        Models::parse(raw).unwrap().with_node(NODE, &node()).unwrap(),
         "{\n  \"$schema\": \"https://pi.dev/schemas/models.schema.json\",\n  \"providers\": {\n    \"vela\": {\n      \"name\": \"Vela\"\n    }\n  }\n}\n"
     );
     // An empty one, written anew where nothing is written in it.
     let raw = "{\n  \"providers\": {}\n}\n";
     assert_eq!(
-        Models::parse(raw).unwrap().with_node(&node()).unwrap(),
+        Models::parse(raw)
+            .unwrap()
+            .with_node(NODE, &node())
+            .unwrap(),
         "{\n  \"providers\": {\n    \"vela\": {\n      \"name\": \"Vela\"\n    }\n  }\n}\n"
     );
     let raw = "{\n  \"providers\": { // none yet\n  }\n}\n";
     assert_eq!(
-        Models::parse(raw).unwrap().with_node(&node()).unwrap(),
+        Models::parse(raw).unwrap().with_node(NODE, &node()).unwrap(),
         "{\n  \"providers\": {\n    \"vela\": {\n      \"name\": \"Vela\"\n    } // none yet\n  }\n}\n"
     );
     // One line stays one line.
     assert_eq!(
         Models::parse(r#"{"providers":{"a":{}}}"#)
             .unwrap()
-            .with_node(&node())
+            .with_node(NODE, &node())
             .unwrap(),
         r#"{"providers":{"a":{}, "vela": {"name":"Vela"}}}"#
     );
     // After a trailing comma and a comment the file keeps both.
     let raw = "{\n  \"providers\": {\n    \"a\": {}, // a\n  },\n}\n";
-    let out = Models::parse(raw).unwrap().with_node(&node()).unwrap();
+    let out = Models::parse(raw)
+        .unwrap()
+        .with_node(NODE, &node())
+        .unwrap();
     assert_eq!(
         out,
         "{\n  \"providers\": {\n    \"a\": {},\n    \"vela\": {\n      \"name\": \"Vela\"\n    }, // a\n  },\n}\n"
     );
     // A file of none is the node alone.
     assert_eq!(
-        fresh(&node()),
+        fresh(NODE, &node()),
         "{\n  \"providers\": {\n    \"vela\": {\n      \"name\": \"Vela\"\n    }\n  }\n}\n"
     );
 }
@@ -131,20 +137,20 @@ fn taking_the_node_out_leaves_the_neighbours_and_their_comments() {
             r#"{"providers":{"a":{}}}"#,
         ),
     ] {
-        let out = Models::parse(raw).unwrap().without().unwrap().unwrap();
+        let out = Models::parse(raw).unwrap().without(NODE).unwrap().unwrap();
         assert_eq!(out, expected, "{raw}");
     }
     assert_eq!(
         Models::parse("{\"providers\": {\"a\": {}}}")
             .unwrap()
-            .without()
+            .without(NODE)
             .unwrap(),
         None
     );
     // What the gateway made, the node taken out again, is an empty shell.
-    let made = Models::parse(&fresh(&node()))
+    let made = Models::parse(&fresh(NODE, &node()))
         .unwrap()
-        .without()
+        .without(NODE)
         .unwrap()
         .unwrap();
     assert!(is_shell(&made));
@@ -161,10 +167,44 @@ fn a_node_put_in_and_taken_out_again_leaves_the_file_as_it_was() {
         "{\"providers\":{\"a\":{}}}",
         "{ \"providers\": { \"a\": {} } }",
     ] {
-        let out = Models::parse(raw).unwrap().with_node(&node()).unwrap();
-        let back = Models::parse(&out).unwrap().without().unwrap().unwrap();
+        let out = Models::parse(raw).unwrap().with_node(NODE, &node()).unwrap();
+        let back = Models::parse(&out).unwrap().without(NODE).unwrap().unwrap();
         assert_eq!(back, raw, "{out}");
     }
+}
+
+#[test]
+fn each_node_is_put_in_and_taken_out_by_its_own_name_beside_the_others() {
+    let raw = "{\n  // mine\n  \"providers\": {\n    \"own\": {}\n  }\n}\n";
+    let codex = json!({"name": "Vela (Codex)"});
+    let first = Models::parse(raw)
+        .unwrap()
+        .with_node(NODE, &node())
+        .unwrap();
+    let both = Models::parse(&first)
+        .unwrap()
+        .with_node("vela-codex", &codex)
+        .unwrap();
+    let models = Models::parse(&both).unwrap();
+    assert_eq!(models.node(NODE), Some(&node()));
+    assert_eq!(models.node("vela-codex"), Some(&codex));
+    assert_eq!(models.node("vela-claude"), None);
+    // One taken out leaves the other where it was.
+    let back = models.without(NODE).unwrap().unwrap();
+    let left = Models::parse(&back).unwrap();
+    assert_eq!(left.node(NODE), None);
+    assert_eq!(left.node("vela-codex"), Some(&codex));
+    assert_eq!(left.without("vela-codex").unwrap().unwrap(), raw);
+    // A file the gateway made holds the node under the name it was given.
+    assert_eq!(
+        serde_json::from_str::<Value>(&fresh("vela-dsh", &codex)).unwrap(),
+        json!({"providers": {"vela-dsh": codex}})
+    );
+    // Any of the managed names twice is a file pi does not read as written.
+    let error = Models::parse("{\"providers\": {\"vela-grok\": {}, \"vela-grok\": {}}}")
+        .err()
+        .unwrap();
+    assert_eq!(error.code, code::CONFIG);
 }
 
 #[test]
@@ -192,7 +232,7 @@ fn settings_change_only_the_keys_asked_and_keep_the_rest_of_the_bytes() {
         .unwrap()
         .with(MODEL, Some("\"fixture-model\""))
         .unwrap()
-        .with_pattern(SCOPE)
+        .with_pattern(&scope(NODE))
         .unwrap();
     assert_eq!(
         next.raw(),
@@ -204,24 +244,24 @@ fn settings_change_only_the_keys_asked_and_keep_the_rest_of_the_bytes() {
         .unwrap()
         .with(MODEL, None)
         .unwrap()
-        .without_pattern(SCOPE)
+        .without_pattern(&scope(NODE))
         .unwrap();
     assert_eq!(back.raw(), raw);
     // A list on one line, and no list at all.
     let one = "{\"enabledModels\": [\"a\", 2]}";
     let added = Settings::parse(Some(one))
         .unwrap()
-        .with_pattern(SCOPE)
+        .with_pattern(&scope(NODE))
         .unwrap();
     assert_eq!(added.raw(), "{\"enabledModels\": [\"a\", 2, \"vela/*\"]}");
-    assert_eq!(added.without_pattern(SCOPE).unwrap().raw(), one);
+    assert_eq!(added.without_pattern(&scope(NODE)).unwrap().raw(), one);
     assert!(Settings::parse(Some("{}"))
         .unwrap()
-        .with_pattern(SCOPE)
+        .with_pattern(&scope(NODE))
         .is_err());
     assert!(Settings::parse(Some("{\"enabledModels\": []}"))
         .unwrap()
-        .with_pattern(SCOPE)
+        .with_pattern(&scope(NODE))
         .is_err());
     // A file that is not there yet is written as pi writes one.
     let made = Settings::parse(None)

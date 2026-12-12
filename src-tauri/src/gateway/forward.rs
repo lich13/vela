@@ -34,6 +34,18 @@ struct ReceivedAt(i64);
 /// in with the client's own key carries none.
 #[derive(Clone)]
 pub(super) struct EntryKeyId(pub(super) String);
+/// The client whose requests a request is, where that is not the gateway's
+/// own: pi's, come in with the key of a link of pi's. It is answered and
+/// kept as pi's requests are.
+#[derive(Clone, Copy)]
+pub(super) struct Caller(pub(super) super::ClientId);
+/// The client whose request this is: the one `Caller` names, else the
+/// gateway's own.
+fn caller(gateway: &Gateway, extensions: &hyper::http::Extensions) -> super::ClientId {
+    extensions
+        .get::<Caller>()
+        .map_or_else(|| gateway.client_id(), |caller| caller.0)
+}
 const MAX_GATEWAY_CONNECTIONS: usize = 1024;
 
 pub async fn serve(
@@ -74,9 +86,10 @@ pub async fn serve(
                         super::wire_progress::Tracked::with_permit(socket, activity.clone(), permit);
                     let connection_activity = activity.clone();
                     let service=hyper::service::service_fn(move|mut request: Request<Incoming>|{
-                        let routed = super::listener::route(request.uri(), request.headers(), &registry).and_then(|(client, uri)| {
+                        let routed = super::listener::routed(request.uri(), request.headers(), &registry).and_then(|(routed, uri)| {
                             *request.uri_mut() = uri;
-                            registry.gateway(client).ok_or(super::listener::RouteError::NotFound)
+                            request.extensions_mut().insert(Caller(routed.caller));
+                            registry.gateway(routed.client).ok_or(super::listener::RouteError::NotFound)
                         });
                         let delivery = std::sync::Arc::new(super::protocol::Delivery::default());
                         delivery.track(activity.clone());
@@ -86,7 +99,7 @@ pub async fn serve(
                         async move{
                             Ok::<_,Infallible>(match routed {
                             Ok(g) => {
-                                let (client, path) = (g.client_id(), request.uri().path().to_owned());
+                                let (client, path) = (caller(&g, request.extensions()), request.uri().path().to_owned());
                                 let mut client_stop = g.request_state().shutdown.as_ref().map(watch::Sender::subscribe);
                                 answer(client, &path, tokio::select! {
                                     biased;
@@ -318,7 +331,7 @@ fn told_pi(path: &str, mut response: Response<WireBody>) -> Response<WireBody> {
     *response.body_mut() = replay::full(body);
     response
 }
-/// The answer that leaves the gateway for `client`.
+/// The answer that leaves the gateway for `client`, whose request it was.
 fn answer(client: super::ClientId, path: &str, response: Response<WireBody>) -> Response<WireBody> {
     if client == super::ClientId::Pi {
         told_pi(path, response)
@@ -1261,10 +1274,15 @@ async fn plan(
         parts.uri.path().trim_end_matches('/'),
         "/responses" | "/v1/responses" | "/responses/compact" | "/v1/responses/compact"
     );
+    // pi's request through another's gateway is kept as pi's own are: its
+    // conversations by the session pi names, and none taken over after a
+    // compaction, which pi's requests do not tell of.
+    let pi = caller(gateway, &parts.extensions) == super::ClientId::Pi;
     // Claude's conversations have no owner until a provider of the queue
     // asks for new or compacted ones; until then every request starts at the
     // head of the queue, as it always has.
-    let claude_threads = gateway.client_id() == super::ClientId::Claude
+    let claude_threads = !pi
+        && gateway.client_id() == super::ClientId::Claude
         && mode == "auto"
         && parts.method == hyper::Method::POST
         && is_messages_path(parts.uri.path())
@@ -1275,9 +1293,7 @@ async fn plan(
     // asks for new ones. Only a request that names its session has one: a
     // summary, a call of a Gemini model, or a conversation kept out of the
     // prompt cache names none, and starts at the head of the queue.
-    let pi_identity = (gateway.client_id() == super::ClientId::Pi
-        && parts.method == hyper::Method::POST
-        && !websocket)
+    let pi_identity = (pi && parts.method == hyper::Method::POST && !websocket)
         .then(|| pi_conversing(&parts.uri))
         .flatten()
         .map(|protocol| super::compaction::pi_identity(&parts.headers, protocol.name()));
@@ -1289,16 +1305,14 @@ async fn plan(
             .iter()
             .filter_map(|id| routes.get(id))
             .any(|route| route.provider.take_new_threads);
-    let threads = gateway.client_id() == super::ClientId::Codex || claude_threads || pi_threads;
-    let (thread, thread_identity) = if gateway.client_id() == super::ClientId::Codex
-        && operation == crate::usage::model::Operation::WebSearch
-        && !websocket
-    {
+    let codex = !pi && gateway.client_id() == super::ClientId::Codex;
+    let threads = codex || claude_threads || pi_threads;
+    let (thread, thread_identity) = if let Some(identity) = pi_identity {
+        identity
+    } else if codex && operation == crate::usage::model::Operation::WebSearch && !websocket {
         super::compaction::search_identity(&parts.headers)
     } else if claude_threads {
         super::compaction::claude_identity(&parts.headers)
-    } else if let Some(identity) = pi_identity {
-        identity
     } else {
         super::compaction::identity(&parts.headers)
     };
@@ -1331,7 +1345,7 @@ async fn plan(
             }
         }
     }
-    let owned_search = gateway.client_id() == super::ClientId::Codex
+    let owned_search = codex
         && mode == "auto"
         && !websocket
         && operation == crate::usage::model::Operation::WebSearch
@@ -1358,9 +1372,7 @@ async fn plan(
             }
         }
     } else if mode == "auto"
-        && ((gateway.client_id() == super::ClientId::Codex && responses)
-            || claude_threads
-            || pi_threads)
+        && ((codex && responses) || claude_threads || pi_threads)
         && !unknown_affinity
         && !auxiliary
     {
@@ -1927,7 +1939,8 @@ impl Exchange<'_> {
             && Call::of(&self.parts.uri).is_some_and(|call| {
                 route.provider.buffer_complete_response
                     || (self.endless(route)
-                        && (call == Call::Messages || route.client_id == super::ClientId::Pi))
+                        && (call == Call::Messages
+                            || caller(self.gateway, &self.parts.extensions) == super::ClientId::Pi))
             })
     }
     fn max_waiting(&self) -> usize {
@@ -4922,7 +4935,7 @@ async fn forward(gateway: Gateway, request: Request<Incoming>) -> Response<WireB
     });
     if let Some(call) = call {
         let (started, received) = tokio::sync::oneshot::channel();
-        let client = gateway.client_id();
+        let client = caller(&gateway, request.extensions());
         // Keep the unboxed forwarding state out of the waiting future.
         super::held_stream::waiting(
             Box::pin(forward_inner(gateway, request, Some(started))),
@@ -4940,8 +4953,22 @@ async fn forward_inner(
     mut request: Request<Incoming>,
     mut stream_started: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Response<WireBody> {
-    let (settings, mode, mut ids, credential, running) = {
+    let (settings, mode, mut ids, credential, origin, running) = {
         let s = gateway.request_state();
+        // The listener chose the client by the credentials as they were
+        // published; these are the ones the client has now.
+        let credential = super::listener::credential(
+            request.headers(),
+            &s.store.local_token,
+            &s.store.entry_keys,
+        );
+        let origin = credential.flatten().and_then(|id| {
+            s.store
+                .entry_keys
+                .iter()
+                .find(|key| key.id == id)
+                .and_then(|key| key.origin)
+        });
         let ids = if s.store.mode == "auto" {
             s.store
                 .providers
@@ -4956,14 +4983,8 @@ async fn forward_inner(
             s.store.settings.clone(),
             s.store.mode.clone(),
             ids,
-            // The listener chose the client by the credentials as they were
-            // published; these are the ones the client has now.
-            super::listener::credential(
-                request.headers(),
-                &s.store.local_token,
-                &s.store.entry_keys,
-            )
-            .map(|key| key.map(str::to_owned)),
+            credential.map(|key| key.map(str::to_owned)),
+            origin,
             s.running,
         )
     };
@@ -5002,6 +5023,10 @@ async fn forward_inner(
         // asks for is kept under it.
         request.extensions_mut().insert(EntryKeyId(id));
     }
+    // Whose requests the key carries is what the client has it as now.
+    request
+        .extensions_mut()
+        .insert(Caller(origin.unwrap_or_else(|| gateway.client_id())));
     if gateway.client_id() == super::ClientId::Agy && super::gemini::telemetry(request.uri().path())
     {
         // Antigravity's own metrics: a gateway answers them and sends nothing on.

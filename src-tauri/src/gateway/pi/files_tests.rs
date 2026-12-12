@@ -53,9 +53,13 @@ impl Fixture {
     }
     /// The node found in `models.json`.
     fn node(&self) -> Option<Value> {
+        self.node_of(NODE)
+    }
+    /// The node `name` found in `models.json`.
+    fn node_of(&self, name: &str) -> Option<Value> {
         Models::parse(&self.file(MODELS_FILE)?)
             .unwrap()
-            .node()
+            .node(name)
             .cloned()
     }
     fn settings(&self) -> Value {
@@ -149,7 +153,7 @@ async fn the_node_comes_with_the_gateway_and_goes_with_it_leaving_every_other_by
     assert_eq!(view.error, None);
     assert_eq!(f.file(MODELS_FILE).unwrap(), COMMENTED);
     assert_eq!(f.info().node, PiNodeState::Absent);
-    assert!(f.pi.0.inner.lock().store.pi.node.is_none());
+    assert!(f.pi.0.inner.lock().store.pi.nodes.is_empty());
 }
 
 #[tokio::test]
@@ -574,10 +578,7 @@ async fn a_change_cut_off_after_any_file_is_finished_when_vela_opens_again() {
         assert_eq!(f.file(MODELS_FILE).unwrap(), models, "cut {cut}");
         assert_eq!(f.file(SETTINGS_FILE).unwrap(), settings, "cut {cut}");
         assert_eq!(kept.default, written.default, "cut {cut}");
-        assert_eq!(
-            kept.node.unwrap().models,
-            written.node.clone().unwrap().models
-        );
+        assert_eq!(kept.nodes[NODE].models, written.nodes[NODE].models);
     }
 }
 
@@ -669,7 +670,13 @@ async fn a_file_changed_outside_meanwhile_is_left_when_a_cut_off_change_is_finis
     let again = reopen(&f);
     assert_eq!(f.file(SETTINGS_FILE).unwrap(), changed);
     let kept = again.0.inner.lock().store.pi.clone();
-    assert_eq!((kept.pending, kept.node, kept.default), (None, None, None));
+    assert_eq!(
+        (kept.pending, kept.nodes.is_empty(), kept.default),
+        (None, true, None)
+    );
     // The wish stays, to be written at the next start.
-    assert_eq!(kept.default_model.as_deref(), Some("m-one"));
+    assert_eq!(
+        kept.default_model.map(|chosen| chosen.model).as_deref(),
+        Some("m-one")
+    );
 }

@@ -2014,7 +2014,7 @@ async fn first_create(
 }
 /// A connection made with a handed-out key lasts no longer than the key: once
 /// that is taken back no turn starts on it. The turn in flight is left to end.
-fn key_held(g: &Gateway, entry_key: Option<&str>) -> Result<(), Failure> {
+pub(super) fn key_held(g: &Gateway, entry_key: Option<&str>) -> Result<(), Failure> {
     let held = entry_key.is_none_or(|id| {
         g.request_state()
             .store

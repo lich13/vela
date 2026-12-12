@@ -35,7 +35,9 @@ mod connectivity;
 pub mod freeze;
 mod listener;
 pub(crate) mod registry;
-pub use client::{claude_home, dsh_home, grok_home, pi_home, ClientId};
+pub use client::{
+    claude_home, dsh_home, grok_home, pi_home, pi_node_client, ClientId, PI_LINKABLE, PI_NODES,
+};
 // Which of pi's providers are Vela, for reading pi's sessions.
 pub(crate) use client::{loopback_address, DEFAULT_SHARED_PORT};
 pub use listener::View as ListenerView;
@@ -258,6 +260,19 @@ pub struct View {
 pub struct EntryKeyView {
     pub id: String,
     pub name: String,
+    /// The client a key carries the requests of, where that is another's:
+    /// the key is then a link's, and changes with the link alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ClientId>,
+}
+impl From<&model::EntryKey> for EntryKeyView {
+    fn from(key: &model::EntryKey) -> Self {
+        Self {
+            id: key.id.clone(),
+            name: key.name.clone(),
+            origin: key.origin,
+        }
+    }
 }
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -514,9 +529,10 @@ struct ViewConfigCache {
     grok: crate::auth_cache::Cache<(Option<Vec<u8>>, CachedConfigPair)>,
     grok_status: Option<GrokStatusCache>,
     dsh_status: Option<DshStatusCache>,
-    /// pi's node and whether `models.json` holds a block comment.
-    pi_models: crate::auth_cache::Cache<Result<(Option<serde_json::Value>, bool)>>,
-    pi_auth: crate::auth_cache::Cache<bool>,
+    /// pi's nodes of the gateway's and whether `models.json` holds a block comment.
+    pi_models: crate::auth_cache::Cache<Result<(BTreeMap<String, serde_json::Value>, bool)>>,
+    /// The logins of pi's `auth.json` named as one of the gateway's nodes.
+    pi_auth: crate::auth_cache::Cache<std::collections::BTreeSet<String>>,
     /// pi's `defaultProvider` and `defaultModel`.
     pi_settings:
         crate::auth_cache::Cache<Option<(Option<serde_json::Value>, Option<serde_json::Value>)>>,
@@ -1367,15 +1383,7 @@ impl Gateway {
             model_catalog_official_status: official.0,
             model_catalog_official_error: official.1,
             model_catalog_error: self.0.catalog_error.lock().clone(),
-            entry_keys: s
-                .store
-                .entry_keys
-                .iter()
-                .map(|key| EntryKeyView {
-                    id: key.id.clone(),
-                    name: key.name.clone(),
-                })
-                .collect(),
+            entry_keys: s.store.entry_keys.iter().map(EntryKeyView::from).collect(),
         };
         // Selection readers need only connection identity and provider matching data.
         let mut config = Store::view_skeleton(
@@ -1386,6 +1394,7 @@ impl Gateway {
         );
         // pi's part of the view is read against what its gateway wrote.
         config.pi = s.store.pi.clone();
+        config.pi_links = s.store.pi_links.clone();
         Ok((view, s.home.clone(), config))
     }
     fn collect_path_stamps(
@@ -1618,8 +1627,15 @@ impl Gateway {
             self.agy_saved_model(shell, home);
         }
         let mut pi_warning = None;
-        if let (Some(info), Some(home)) = (view.pi.as_mut(), home) {
-            (*info, pi_warning) = self.read_pi_view(home, &store.pi, view.running);
+        if let Some(info) = view.pi.as_mut() {
+            match home {
+                Some(home) => {
+                    (*info, pi_warning) =
+                        self.read_pi_view(home, &store.pi, &store.pi_links, view.running);
+                }
+                // Before pi's gateway first ran there is nothing of pi's files to tell.
+                None => info.links = self.links_view(&store.pi_links, |_| Default::default()),
+            }
         }
         let mut current = match (self.0.client, home) {
             (ClientId::Agy, _) => agy::current(view.running),
@@ -1811,17 +1827,10 @@ impl Gateway {
                 .map(|p| EntryKeyView {
                     id: p.id.clone(),
                     name: p.name.clone(),
+                    origin: None,
                 })
                 .collect(),
-            entry_keys: s
-                .store
-                .entry_keys
-                .iter()
-                .map(|key| EntryKeyView {
-                    id: key.id.clone(),
-                    name: key.name.clone(),
-                })
-                .collect(),
+            entry_keys: s.store.entry_keys.iter().map(EntryKeyView::from).collect(),
         }
     }
     pub fn guarded_home(&self) -> bool {
@@ -1920,8 +1929,14 @@ impl Gateway {
         // pi's default model and node go into pi's own files.
         if self.0.client == ClientId::Pi {
             match &edit {
-                Edit::SetPiDefault { model } => {
-                    return self.set_pi_default(model.as_deref(), expected)
+                Edit::SetPiDefault { model, provider } => {
+                    let chosen = model.clone().map(|model| pi::Chosen {
+                        provider: provider
+                            .clone()
+                            .unwrap_or_else(|| ClientId::Pi.pi_node().into()),
+                        model,
+                    });
+                    return self.set_pi_default(chosen, expected);
                 }
                 Edit::RewritePiNode => return self.rewrite_pi_node(expected),
                 _ => {}
@@ -2370,6 +2385,9 @@ impl Gateway {
         if catalog {
             self.schedule_catalog_sync();
         }
+        if !key_edit {
+            self.pi_link_models_changed();
+        }
         self.try_view()
     }
     pub async fn start(&self, expected: &str, home: &Path) -> Result<View> {
@@ -2514,6 +2532,7 @@ impl Gateway {
         }
         self.0.registry.changed();
         self.schedule_catalog_sync_if_enabled();
+        self.pi_link_models_changed();
         self.try_view()
     }
     pub async fn stop_checked(&self, expected_config: Option<&str>) -> Result<View> {
@@ -2730,6 +2749,7 @@ impl Gateway {
         }
         self.0.registry.changed();
         self.schedule_catalog_sync_if_enabled();
+        self.pi_link_models_changed();
         stopped?;
         self.try_view()
     }
@@ -3032,6 +3052,10 @@ impl Gateway {
                     })
                     .collect();
             }
+        }
+        drop(s);
+        if force {
+            self.pi_link_models_changed();
         }
         Ok(result)
     }

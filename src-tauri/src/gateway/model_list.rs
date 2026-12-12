@@ -502,6 +502,7 @@ impl Gateway {
         })?;
         self.changed();
         self.schedule_catalog_sync_if_enabled();
+        self.pi_link_models_changed();
         self.gateway_models()
     }
     async fn refresh_model_ids(&self, ids: Vec<String>) -> Result<()> {

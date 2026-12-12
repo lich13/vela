@@ -5,16 +5,20 @@
 //! `settings.json` is plain JSON. Only the gateway's own members are written;
 //! everything else keeps its bytes, comments, order and line ends.
 use super::super::claude_config::{insertion, object, Member};
+use super::super::client::PI_NODES;
 use crate::errors::code;
 use crate::storage::{AppError, Result};
-use serde::{de::IgnoredAny, Serialize};
+use serde::{de::IgnoredAny, ser::SerializeMap, Serialize, Serializer};
 use serde_json::Value;
 use std::ops::Range;
 
-/// The name of the gateway's provider in `models.json`.
+/// The name of the node of pi's own providers in `models.json`; a link to
+/// another platform's gateway has a node of its own beside it.
 pub(crate) const NODE: &str = "vela";
-/// The pattern of `enabledModels` that takes in every model of the node.
-pub(crate) const SCOPE: &str = "vela/*";
+/// The pattern of `enabledModels` that takes in every model of `node`.
+pub(crate) fn scope(node: &str) -> String {
+    format!("{node}/*")
+}
 
 fn unreadable() -> AppError {
     AppError::new(
@@ -213,29 +217,34 @@ fn edited(text: &str, range: Range<usize>, with: &str) -> String {
     out.push_str(&text[range.end..]);
     out
 }
-
-#[derive(Serialize)]
-struct Providers<'a, T: Serialize> {
-    vela: &'a T,
+/// An object of one member, `name`, whose value is `value`.
+struct One<'a, T: Serialize>(&'a str, &'a T);
+impl<T: Serialize> Serialize for One<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(self.0, self.1)?;
+        map.end()
+    }
 }
 #[derive(Serialize)]
 struct Root<'a, T: Serialize> {
-    providers: Providers<'a, T>,
+    providers: One<'a, T>,
 }
 
-/// The `models.json` the gateway makes when there is none: its node alone.
-pub(crate) fn fresh<T: Serialize>(node: &T) -> String {
+/// The `models.json` the gateway makes when there is none: the node `name`
+/// alone.
+pub(crate) fn fresh<T: Serialize>(name: &str, node: &T) -> String {
     let root = Root {
-        providers: Providers { vela: node },
+        providers: One(name, node),
     };
     format!("{}\n", layout(&root, "", "  ", "\n", true))
 }
 
-/// The document as read and the value it holds with the node taken out.
-fn without_node(mut value: Value) -> (Value, Option<Value>) {
+/// The document as read and the value it holds with the node `name` taken out.
+fn without_node(mut value: Value, name: &str) -> (Value, Option<Value>) {
     let mut node = None;
     if let Some(providers) = value.get_mut("providers").and_then(Value::as_object_mut) {
-        node = providers.remove(NODE);
+        node = providers.remove(name);
         if providers.is_empty() {
             value.as_object_mut().map(|root| root.remove("providers"));
         }
@@ -268,7 +277,9 @@ impl Models {
         let providers = match unique(&root, "providers", unreadable)? {
             Some(index) if value["providers"].is_object() => {
                 let members = object(&blank, root[index].span.start, unreadable)?;
-                unique(&members, NODE, unreadable)?;
+                for name in PI_NODES {
+                    unique(&members, name, unreadable)?;
+                }
                 Some((index, members))
             }
             Some(_) => return Err(unreadable()),
@@ -284,13 +295,13 @@ impl Models {
             providers,
         })
     }
-    fn member(&self) -> Option<&Member> {
+    fn member(&self, name: &str) -> Option<&Member> {
         let (_, members) = self.providers.as_ref()?;
-        members.iter().find(|m| m.key == NODE)
+        members.iter().find(|m| m.key == name)
     }
-    /// The node as it stands in the file.
-    pub(crate) fn node(&self) -> Option<&Value> {
-        self.value.get("providers")?.get(NODE)
+    /// The node `name` as it stands in the file.
+    pub(crate) fn node(&self, name: &str) -> Option<&Value> {
+        self.value.get("providers")?.get(name)
     }
     /// The indent one level adds: the root's first member's, else two spaces.
     fn unit(&self) -> String {
@@ -305,11 +316,11 @@ impl Models {
             unit
         }
     }
-    /// The file with `node` in place of the one there, or added.
-    pub(crate) fn with_node<T: Serialize>(&self, node: &T) -> Result<String> {
+    /// The file with `node` in place of the one named `name` there, or added.
+    pub(crate) fn with_node<T: Serialize>(&self, name: &str, node: &T) -> Result<String> {
         let text = &self.raw;
         let (newline, multiline, unit) = (newline(text), text.contains('\n'), self.unit());
-        let (range, with) = match (&self.providers, self.member()) {
+        let (range, with) = match (&self.providers, self.member(name)) {
             (Some(_), Some(member)) => (
                 member.span.clone(),
                 layout(
@@ -328,30 +339,18 @@ impl Models {
             {
                 let member = &self.root[*index];
                 let indent = line_indent(text, member.start);
-                let value = layout(
-                    &Providers { vela: node },
-                    &indent,
-                    &unit,
-                    newline,
-                    multiline,
-                );
+                let value = layout(&One(name, node), &indent, &unit, newline, multiline);
                 (member.span.clone(), value)
             }
             (Some((index, members)), None) => {
                 let open = self.root[*index].span.start;
                 let indent = member_indent(text, open, members);
                 let value = layout(node, &indent, &unit, newline, multiline);
-                insertion(text, open, members, vec![(NODE.into(), value)])
+                insertion(text, open, members, vec![(name.into(), value)])
             }
             (None, _) => {
                 let indent = member_indent(text, self.start, &self.root);
-                let value = layout(
-                    &Providers { vela: node },
-                    &indent,
-                    &unit,
-                    newline,
-                    multiline,
-                );
+                let value = layout(&One(name, node), &indent, &unit, newline, multiline);
                 insertion(
                     text,
                     self.start,
@@ -362,24 +361,24 @@ impl Models {
         };
         let out = edited(text, range, &with);
         let node = serde_json::to_value(node).map_err(|_| unsafe_edit())?;
-        self.check(&out, Some(&node))?;
+        self.check(&out, name, Some(&node))?;
         Ok(out)
     }
-    /// The file without the node; none when it has none.
-    pub(crate) fn without(&self) -> Result<Option<String>> {
-        let Some(member) = self.member() else {
+    /// The file without the node `name`; none when it has none.
+    pub(crate) fn without(&self, name: &str) -> Result<Option<String>> {
+        let Some(member) = self.member(name) else {
             return Ok(None);
         };
         let out = edited(&self.raw, cut(&self.raw, member.start..member.span.end), "");
-        self.check(&out, None)?;
+        self.check(&out, name, None)?;
         Ok(Some(out))
     }
-    /// `out` reads as pi reads it, holds `node` as the node and is otherwise
-    /// what the file held.
-    fn check(&self, out: &str, node: Option<&Value>) -> Result<()> {
+    /// `out` reads as pi reads it, holds `node` as the node `name` and is
+    /// otherwise what the file held.
+    fn check(&self, out: &str, name: &str, node: Option<&Value>) -> Result<()> {
         let after: Value = serde_json::from_str(&blank(out).0).map_err(|_| unsafe_edit())?;
-        let (before, _) = without_node(self.value.clone());
-        let (after, written) = without_node(after);
+        let (before, _) = without_node(self.value.clone(), name);
+        let (after, written) = without_node(after, name);
         if before != after || written.as_ref() != node {
             return Err(unsafe_edit());
         }

@@ -284,15 +284,33 @@ pub fn credential<'a>(
     held.next().is_none().then_some(first)
 }
 
-/// Unprefixed routes use an exact local token, or one of the keys the client
-/// handed out besides it: whichever it is, no other credential of any client
-/// may match as well.
-/// Models and protocol paths never infer a client (Grok also supports messages).
+/// Where a request is routed: the client whose gateway serves it, and the
+/// client whose requests the credential carries. The two differ for the key
+/// of a link of pi's: pi speaks through the other gateway then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Routed {
+    pub client: ClientId,
+    pub caller: ClientId,
+}
+
+#[cfg(test)]
 pub fn route(
     uri: &hyper::Uri,
     headers: &hyper::HeaderMap,
     registry: &Registry,
 ) -> std::result::Result<(ClientId, hyper::Uri), RouteError> {
+    routed(uri, headers, registry).map(|(routed, uri)| (routed.client, uri))
+}
+
+/// Unprefixed routes use an exact local token, or one of the keys the client
+/// handed out besides it: whichever it is, no other credential of any client
+/// may match as well.
+/// Models and protocol paths never infer a client (Grok also supports messages).
+pub fn routed(
+    uri: &hyper::Uri,
+    headers: &hyper::HeaderMap,
+    registry: &Registry,
+) -> std::result::Result<(Routed, hyper::Uri), RouteError> {
     let path = uri.path();
     let standard =
         path == "/v1" || path.starts_with("/v1/") || path.trim_end_matches('/') == "/alpha/search";
@@ -308,16 +326,22 @@ pub fn route(
         .collect();
     let mut matched = None;
     for gateway in gateways {
-        for credential in std::iter::once(&gateway.token).chain(&gateway.keys) {
+        let credentials = std::iter::once((&gateway.token, None))
+            .chain(gateway.keys.iter().map(|(token, origin)| (token, *origin)));
+        for (credential, origin) in credentials {
             if authorized(headers, credential) {
                 if matched.is_some() {
                     return Err(RouteError::Unauthorized);
                 }
-                matched = Some(gateway.client);
+                matched = Some(Routed {
+                    client: gateway.client,
+                    caller: origin.unwrap_or(gateway.client),
+                });
             }
         }
     }
-    let client = matched.ok_or(RouteError::Unauthorized)?;
+    let routed = matched.ok_or(RouteError::Unauthorized)?;
+    let client = routed.client;
     // A client is spoken to at the paths of the protocols its providers may
     // speak: Antigravity at Gemini's alone, the others at the rest.
     let spoken = (client.speaks_gemini() && gemini) || (client.speaks_standard() && standard);
@@ -327,7 +351,7 @@ pub fn route(
     if path.trim_end_matches('/') == "/alpha/search" && client != ClientId::Codex {
         return Err(RouteError::NotFound);
     }
-    Ok((client, uri.clone()))
+    Ok((routed, uri.clone()))
 }
 
 #[cfg(test)]

@@ -1,15 +1,22 @@
 //! pi on the gateway. Each provider speaks its own protocol, as Grok's do,
 //! and pi reaches all of them through one node, `providers.vela`, of its
 //! `models.json`, written while the gateway runs; the default model the user
-//! picks goes into pi's `settings.json` meanwhile. The import of other
+//! picks goes into pi's `settings.json` meanwhile. pi may also be linked to
+//! other platforms' gateways, each reached through a node of its own beside
+//! `vela`, with a key that gateway handed out for the link. The import of other
 //! platforms' providers is still to come (B1).
 use super::*;
 
 pub(super) mod document;
 pub(super) mod files;
+pub(super) mod links;
 pub(super) mod models;
 pub(crate) use document::blank as blank_jsonc;
-pub(crate) use files::Snapshot;
+pub(crate) use files::{Chosen, Snapshot};
+#[allow(unused_imports)] // Read by the usage statistics.
+pub use links::issued_link_keys;
+pub(crate) use links::Links;
+pub use links::PiLinkInfo;
 
 /// What stands of the gateway's node in `models.json`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -44,6 +51,9 @@ pub struct PiGatewayInfo {
     pub auth_conflict: bool,
     /// The models last written into the node, in order.
     pub models: Vec<PiNodeModel>,
+    /// The node of the default model, pi's provider; `vela` for one of the
+    /// gateway's own.
+    pub default_provider: Option<String>,
     /// The default model written into `settings.json`; none when none was.
     pub default_model: Option<String>,
     /// That default has since been changed outside.
@@ -52,6 +62,8 @@ pub struct PiGatewayInfo {
     pub block_comments: bool,
     /// The version of the pi found on this machine.
     pub version: Option<String>,
+    /// The other platforms' gateways pi may be linked to, each with its node.
+    pub links: Vec<PiLinkInfo>,
 }
 
 pub(super) fn current(running: bool) -> current::Current {
@@ -77,6 +89,8 @@ impl Gateway {
             let mut s = gateway.0.inner.lock();
             gateway.settle_pi(&mut s)
         });
+        // So are the keys of pi's links, as the links stand.
+        let settled = settled.and_then(|()| gateway.reconcile_links());
         if let Err(error) = settled {
             gateway.0.inner.lock().error = Some(error.message);
         }
@@ -110,7 +124,11 @@ impl Gateway {
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(ClientId::Pi, &token);
         let port = self.try_listener_view()?.port;
+        // The links' keys first, so that each node is made with its own; a
+        // gateway whose keys cannot be brought to the links is told of after.
+        let reconciled = self.reconcile_links();
         let models = self.pi_models(port)?;
+        let mut nodes = self.link_nodes(port);
         let _settings = self.pi_guard(Some(home), true)?;
         {
             let mut s = self.0.inner.lock();
@@ -143,8 +161,11 @@ impl Gateway {
                     });
                     self.replace_store(&mut s, next);
                     let path = self.0.data.join("gateway.json");
-                    let node = models::Node::new(port, &s.store.local_token, models);
-                    let taken = self.take_over_pi(&mut s, home, node).and_then(|()| {
+                    nodes.insert(
+                        document::NODE.into(),
+                        models::Node::new(port, &s.store.local_token, models),
+                    );
+                    let taken = self.take_over_pi(&mut s, home, nodes).and_then(|_held| {
                         let store = s.store.clone();
                         s.revision = store.persist(&path, &s.revision)?;
                         Ok(())
@@ -171,7 +192,7 @@ impl Gateway {
                     }
                     s.last_successful = None;
                     s.shutdown = Some(watch::channel(false).0);
-                    s.error = None;
+                    s.error = reconciled.err().map(|error| error.message);
                     self.0.admission.configure_store(&s.store, true);
                     self.0.compaction.provider_names(&s.store.providers);
                     self.wake_endpoint_prober();
@@ -214,6 +235,9 @@ impl Gateway {
             self.wake_endpoint_prober();
         }
         drop(settings);
+        if let Err(error) = self.reconcile_links() {
+            self.0.inner.lock().error.get_or_insert(error.message);
+        }
         self.0.registry.listener.deactivate(ClientId::Pi).await?;
         self.0.clients.lock().clear();
         self.0.registry.changed();

@@ -9,13 +9,16 @@ use std::sync::{Arc, Weak};
 pub(super) struct TokenEntry {
     pub client: ClientId,
     pub token: String,
-    /// The keys the client handed out besides `token`. A client stays one
-    /// entry however many it has.
-    pub keys: Vec<String>,
+    /// The keys the client handed out besides `token`, each with the client
+    /// whose requests it carries where that is another's: pi's, for the key
+    /// of a link of pi's. A client stays one entry however many it has.
+    pub keys: Vec<(String, Option<ClientId>)>,
     pub shared: Weak<Shared>,
 }
-fn tokens(keys: &[EntryKey]) -> Vec<String> {
-    keys.iter().map(|key| key.token.clone()).collect()
+fn tokens(keys: &[EntryKey]) -> Vec<(String, Option<ClientId>)> {
+    keys.iter()
+        .map(|key| (key.token.clone(), key.origin))
+        .collect()
 }
 
 pub struct Registry {
@@ -54,6 +57,16 @@ impl Registry {
     }
     pub(super) fn tokens_snapshot(&self) -> Arc<Vec<TokenEntry>> {
         self.tokens.read().clone()
+    }
+    /// The keys `client` holds for the requests of `caller`, as published.
+    pub(super) fn keys_for(&self, client: ClientId, caller: ClientId) -> Vec<String> {
+        self.tokens_snapshot()
+            .iter()
+            .filter(|entry| entry.client == client && entry.shared.strong_count() > 0)
+            .flat_map(|entry| &entry.keys)
+            .filter(|(_, origin)| *origin == Some(caller))
+            .map(|(token, _)| token.clone())
+            .collect()
     }
     fn update_tokens(&self, edit: impl FnOnce(&mut Vec<TokenEntry>)) {
         let mut current = self.tokens.write();

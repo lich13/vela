@@ -1,4 +1,4 @@
-//! pi's takeover: the node in `models.json` and the default model in
+//! pi's takeover: the nodes in `models.json` and the default model in
 //! `settings.json`, and what the store keeps of both.
 //!
 //! A change of pi's files first records in the store what each file held
@@ -6,13 +6,16 @@
 //! change cut off in between is finished at the next start, stop or sync,
 //! or when Vela opens again: a file that holds what it is to hold is done,
 //! one that still holds what it held is written, and one that holds neither
-//! was changed outside and is left as it is.
-use super::document::{self, Models, Settings, MODEL, PROVIDER, SCOPE};
+//! was changed outside and is left as it is. However many nodes a change
+//! puts in or takes out, each file is written once.
+use super::document::{self, Models, Settings, MODEL, NODE, PROVIDER};
+use super::links::PiLinkNode;
 use super::models::{self as nodes, Node};
 use super::*;
 use crate::locks::{DirLock, Terms};
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 pub(crate) const MODELS_FILE: &str = "models.json";
@@ -27,27 +30,69 @@ const SETTINGS_LOCK: Terms = Terms {
 
 /// What the gateway wrote into pi's files, kept in the store.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "SnapshotFile")]
 pub struct Snapshot {
     /// pi's directory the files are in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::gateway) home: Option<PathBuf>,
-    /// The node as last written; none while there is none of the gateway's.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(in crate::gateway) node: Option<Node>,
+    /// The nodes as last written, by name; none of a name while there is
+    /// none of the gateway's under it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(in crate::gateway) nodes: BTreeMap<String, Node>,
     /// `models.json` was made by the gateway, and goes once it holds nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(in crate::gateway) created: bool,
     /// The model the user wants as pi's default, written whenever the
-    /// gateway runs.
+    /// gateway runs and its node is there.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(in crate::gateway) default_model: Option<String>,
+    pub(in crate::gateway) default_model: Option<Chosen>,
     /// What was written into `settings.json` for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::gateway) default: Option<Applied>,
     /// A change whose files are being written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(in crate::gateway) pending: Option<Box<Pending>>,
+}
+/// The snapshot as kept, before links too: the one node, `vela`, and the
+/// default model named alone.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SnapshotFile {
+    home: Option<PathBuf>,
+    node: Option<Node>,
+    nodes: BTreeMap<String, Node>,
+    created: bool,
+    default_model: Option<ChosenFile>,
+    default: Option<Applied>,
+    pending: Option<Box<Pending>>,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ChosenFile {
+    Model(String),
+    Chosen(Chosen),
+}
+impl From<SnapshotFile> for Snapshot {
+    fn from(file: SnapshotFile) -> Self {
+        let mut nodes = file.nodes;
+        if let Some(node) = file.node {
+            nodes.entry(NODE.into()).or_insert(node);
+        }
+        Self {
+            home: file.home,
+            nodes,
+            created: file.created,
+            default_model: file.default_model.map(|chosen| match chosen {
+                ChosenFile::Model(model) => Chosen {
+                    provider: NODE.into(),
+                    model,
+                },
+                ChosenFile::Chosen(chosen) => chosen,
+            }),
+            default: file.default,
+            pending: file.pending,
+        }
+    }
 }
 impl Snapshot {
     pub(in crate::gateway) fn is_empty(&self) -> bool {
@@ -70,15 +115,29 @@ impl Snapshot {
     }
 }
 
+/// A model of one of the gateway's nodes: the node's name, pi's provider,
+/// and the model's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chosen {
+    pub(in crate::gateway) provider: String,
+    pub(in crate::gateway) model: String,
+}
+fn own_node() -> String {
+    NODE.into()
+}
+
 /// The default model as written into `settings.json`, and what the keys
 /// held before, as the file spelled it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Applied {
+    /// The node it is of; `vela` in what was written before links.
+    #[serde(default = "own_node")]
+    pub(in crate::gateway) provider: String,
     pub(in crate::gateway) model: String,
     pub(in crate::gateway) provider_before: Option<String>,
     pub(in crate::gateway) model_before: Option<String>,
-    /// `vela/*` was added to the user's `enabledModels`.
+    /// `<provider>/*` was added to the user's `enabledModels`.
     pub(in crate::gateway) scoped: bool,
 }
 
@@ -104,14 +163,24 @@ pub struct Step {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FileEdit {
-    /// The node put in, or taken out; a file the gateway `made` goes once
-    /// no more than an empty `providers` is left of it.
+    /// The node `vela` put in, or taken out, as changes before links were
+    /// kept.
     Node { node: Option<Node>, made: bool },
-    /// Keys set to the JSON given, or taken out, then `vela/*` added to or
-    /// taken out of `enabledModels`.
+    /// Each node named put in, or taken out; a file the gateway `made` goes
+    /// once no more than an empty `providers` is left of it.
+    Nodes {
+        nodes: BTreeMap<String, Option<Node>>,
+        made: bool,
+    },
+    /// Keys set to the JSON given, or taken out, then patterns added to or
+    /// taken out of `enabledModels`: `vela/*` by `scope`, as changes before
+    /// links were kept, then each of `scopes` in turn.
     Settings {
         keys: Vec<(String, Option<String>)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<bool>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scopes: Vec<(String, bool)>,
     },
 }
 
@@ -127,37 +196,59 @@ fn revision(text: Option<&str>) -> String {
 fn changed() -> AppError {
     AppError::new(code::CONFLICT, "pi 的配置文件已被外部修改，请重试")
 }
+/// The nodes put into `current`, or taken out of it, in turn; none where the
+/// file is to go.
+fn put_nodes<'a>(
+    nodes: impl IntoIterator<Item = (&'a str, Option<&'a Node>)>,
+    made: bool,
+    current: Option<&str>,
+) -> Result<Option<String>> {
+    let mut text = current.map(str::to_owned);
+    for (name, node) in nodes {
+        text = match (node, text) {
+            (Some(node), Some(text)) => Some(Models::parse(&text)?.with_node(name, node)?),
+            (Some(node), None) => Some(document::fresh(name, node)),
+            (None, Some(text)) => Some(Models::parse(&text)?.without(name)?.unwrap_or(text)),
+            (None, None) => None,
+        };
+    }
+    Ok(text.filter(|out| !(made && document::is_shell(out))))
+}
 /// `edit` done on `current`; none where the file is to go.
 fn apply(edit: &FileEdit, current: Option<&str>) -> Result<Option<String>> {
     match edit {
-        FileEdit::Node {
-            node: Some(node), ..
-        } => Ok(Some(match current {
-            Some(text) => Models::parse(text)?.with_node(node)?,
-            None => document::fresh(node),
-        })),
-        FileEdit::Node { node: None, made } => {
-            let Some(text) = current else {
-                return Ok(None);
-            };
-            let out = Models::parse(text)?
-                .without()?
-                .unwrap_or_else(|| text.to_owned());
-            Ok((!(*made && document::is_shell(&out))).then_some(out))
-        }
-        FileEdit::Settings { keys, scope } => {
-            if current.is_none() && keys.iter().all(|(_, v)| v.is_none()) && *scope != Some(true) {
+        FileEdit::Node { node, made } => put_nodes([(NODE, node.as_ref())], *made, current),
+        FileEdit::Nodes { nodes, made } => put_nodes(
+            nodes
+                .iter()
+                .map(|(name, node)| (name.as_str(), node.as_ref())),
+            *made,
+            current,
+        ),
+        FileEdit::Settings {
+            keys,
+            scope,
+            scopes,
+        } => {
+            let legacy = scope.map(|add| (document::scope(NODE), add));
+            let patterns: Vec<_> = legacy.iter().chain(scopes).collect();
+            if current.is_none()
+                && keys.iter().all(|(_, v)| v.is_none())
+                && !patterns.iter().any(|(_, add)| *add)
+            {
                 return Ok(None);
             }
             let mut settings = Settings::parse(current)?;
             for (key, value) in keys {
                 settings = settings.with(key, value.as_deref())?;
             }
-            settings = match scope {
-                Some(true) => settings.with_pattern(SCOPE)?,
-                Some(false) => settings.without_pattern(SCOPE)?,
-                None => settings,
-            };
+            for (pattern, add) in patterns {
+                settings = if *add {
+                    settings.with_pattern(pattern)?
+                } else {
+                    settings.without_pattern(pattern)?
+                };
+            }
             Ok(Some(settings.raw().to_owned()))
         }
     }
@@ -185,7 +276,7 @@ fn lock_settings(home: &Path) -> Result<Option<DirLock>> {
         .ok_or_else(|| AppError::new(code::BUSY, "pi 正在改写 settings.json，请稍后重试"))
 }
 
-/// What stands of the node: `found` in the file against what was `written`.
+/// What stands of a node: `found` in the file against what was `written`.
 /// A node gone while the gateway runs was changed outside.
 fn node_state(found: Option<&Value>, written: Option<&Node>, running: bool) -> PiNodeState {
     match (found, written) {
@@ -196,13 +287,24 @@ fn node_state(found: Option<&Value>, written: Option<&Node>, running: bool) -> P
         _ => PiNodeState::Modified,
     }
 }
-/// `auth.json` holds a login named `vela`, which pi takes over the node's key.
-fn auth_conflict(raw: Option<&[u8]>) -> bool {
+/// The logins of `auth.json` named as one of the gateway's nodes, which pi
+/// takes over that node's key.
+fn logins(raw: Option<&[u8]>) -> BTreeSet<String> {
     raw.and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
-        .is_some_and(|auth| auth.get(document::NODE).is_some())
+        .and_then(|auth| {
+            let auth = auth.as_object()?;
+            Some(
+                PI_NODES
+                    .iter()
+                    .filter(|name| auth.contains_key(**name))
+                    .map(|name| (*name).to_owned())
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
 }
 fn default_changed(settings: &Settings, applied: &Applied) -> bool {
-    settings.get(PROVIDER) != Some(&Value::from(document::NODE))
+    settings.get(PROVIDER) != Some(&Value::from(applied.provider.as_str()))
         || settings.get(MODEL) != Some(&Value::from(applied.model.as_str()))
 }
 /// Whether `pattern` takes in `name` as pi's `enabledModels` matches one:
@@ -219,43 +321,57 @@ fn glob(pattern: &[u8], name: &[u8]) -> bool {
         _ => false,
     }
 }
-fn covers(scope: &[&str], model: &str) -> bool {
-    let full = format!("{}/{model}", document::NODE);
+fn covers(scope: &[&str], chosen: &Chosen) -> bool {
+    let full = format!("{}/{}", chosen.provider, chosen.model);
     scope
         .iter()
-        .any(|p| glob(p.as_bytes(), full.as_bytes()) || glob(p.as_bytes(), model.as_bytes()))
+        .any(|p| glob(p.as_bytes(), full.as_bytes()) || glob(p.as_bytes(), chosen.model.as_bytes()))
 }
-/// The edit that makes `model` pi's default. Values written before by the
-/// gateway and still standing keep what the keys held before them.
+/// The edit that makes `chosen` pi's default. Values written before by the
+/// gateway and still standing keep what the keys held before them; the
+/// pattern added for another node before goes.
 fn default_edit(
     settings: &Settings,
     applied: Option<&Applied>,
-    model: &str,
+    chosen: &Chosen,
 ) -> (FileEdit, Applied) {
     let kept = applied.filter(|applied| !default_changed(settings, applied));
-    let (provider_before, model_before, scoped) = match kept {
+    let (provider_before, model_before) = match kept {
         Some(applied) => (
             applied.provider_before.clone(),
             applied.model_before.clone(),
-            applied.scoped,
         ),
-        None => (settings.spelled(PROVIDER), settings.spelled(MODEL), false),
+        None => (settings.spelled(PROVIDER), settings.spelled(MODEL)),
     };
+    let mut scopes = Vec::new();
+    let mut scoped = false;
+    if let Some(applied) = kept.filter(|applied| applied.scoped) {
+        if applied.provider == chosen.provider {
+            scoped = true;
+        } else {
+            scopes.push((document::scope(&applied.provider), false));
+        }
+    }
     let add = !scoped
         && settings
             .scope()
-            .is_some_and(|scope| !scope.is_empty() && !covers(&scope, model));
+            .is_some_and(|scope| !scope.is_empty() && !covers(&scope, chosen));
+    if add {
+        scopes.push((document::scope(&chosen.provider), true));
+    }
     let quoted = |text: &str| serde_json::to_string(text).expect("a string serializes");
     (
         FileEdit::Settings {
             keys: vec![
-                (PROVIDER.into(), Some(quoted(document::NODE))),
-                (MODEL.into(), Some(quoted(model))),
+                (PROVIDER.into(), Some(quoted(&chosen.provider))),
+                (MODEL.into(), Some(quoted(&chosen.model))),
             ],
-            scope: add.then_some(true),
+            scope: None,
+            scopes,
         },
         Applied {
-            model: model.into(),
+            provider: chosen.provider.clone(),
+            model: chosen.model.clone(),
             provider_before,
             model_before,
             scoped: scoped || add,
@@ -270,20 +386,63 @@ fn restore_edit(settings: &Settings, applied: &Applied) -> Option<FileEdit> {
             (PROVIDER.into(), applied.provider_before.clone()),
             (MODEL.into(), applied.model_before.clone()),
         ],
-        scope: applied.scoped.then_some(false),
+        scope: None,
+        scopes: if applied.scoped {
+            vec![(document::scope(&applied.provider), false)]
+        } else {
+            vec![]
+        },
     })
 }
-fn foreign() -> AppError {
+pub(in crate::gateway) fn foreign(node: &str) -> AppError {
     AppError::new(
         code::CONFLICT,
-        "pi 的 models.json 已有不是 Vela 写入的 vela 节点，请改名或删除后再启用",
+        &format!("pi 的 models.json 已有不是 Vela 写入的 {node} 节点，请改名或删除后再启用"),
     )
 }
-fn logged_in() -> AppError {
+pub(in crate::gateway) fn logged_in(node: &str) -> AppError {
     AppError::new(
         code::CONFLICT,
-        "pi 的 auth.json 已有名为 vela 的登录，pi 会用它代替网关的 Key；请先在 pi 中退出该登录",
+        &format!(
+            "pi 的 auth.json 已有名为 {node} 的登录，pi 会用它代替网关的 Key；请先在 pi 中退出该登录"
+        ),
     )
+}
+
+/// How a change of the nodes treats one it finds not as written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::gateway) enum Mode {
+    /// The gateway starts: a node gone from the file is written again, and
+    /// the default model with the nodes. Someone else's `vela`, or a login
+    /// in its place, keeps the gateway off.
+    Start,
+    /// What a node is to hold changed: one changed outside is left as it is.
+    Sync,
+    /// The user asked for the nodes changed outside to be written again.
+    Rewrite,
+}
+
+/// Why a node was left as it was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::gateway) enum Held {
+    /// Someone else's is there under its name.
+    Foreign,
+    /// `auth.json` holds a login of its name, which pi takes over its key.
+    LoggedIn,
+    /// It was changed outside since it was written.
+    Modified,
+}
+impl Held {
+    pub(in crate::gateway) fn error(self, node: &str) -> AppError {
+        match self {
+            Self::Foreign => foreign(node),
+            Self::LoggedIn => logged_in(node),
+            Self::Modified => AppError::new(
+                code::CONFLICT,
+                &format!("{node} 节点已被外部修改，请先重新写入"),
+            ),
+        }
+    }
 }
 
 impl Gateway {
@@ -365,28 +524,68 @@ impl Gateway {
         }
         Ok(())
     }
+    /// `edit` without the nodes of links whose key their gateway no longer
+    /// has, and the names of those.
+    fn unrevoked(&self, edit: &FileEdit) -> (FileEdit, Vec<String>) {
+        let FileEdit::Nodes { nodes, made } = edit else {
+            return (edit.clone(), vec![]);
+        };
+        let mut kept = BTreeMap::new();
+        let mut revoked = Vec::new();
+        for (name, node) in nodes {
+            let held = |node: &Node| match pi_node_client(name).filter(|c| *c != ClientId::Pi) {
+                Some(client) => self
+                    .0
+                    .registry
+                    .keys_for(client, ClientId::Pi)
+                    .iter()
+                    .any(|token| nodes::escape(token) == node.api_key),
+                None => true,
+            };
+            if node.as_ref().is_some_and(|node| !held(node)) {
+                revoked.push(name.clone());
+            } else {
+                kept.insert(name.clone(), node.clone());
+            }
+        }
+        (
+            FileEdit::Nodes {
+                nodes: kept,
+                made: *made,
+            },
+            revoked,
+        )
+    }
     /// Finishes a change that was cut off. The caller holds the lock on
-    /// `settings.json`.
+    /// `settings.json`. A link's node whose key was taken back meanwhile is
+    /// not put in.
     pub(super) fn settle_pi(&self, s: &mut Inner) -> Result<()> {
         let Some(pending) = s.store.pi.pending.clone() else {
             return Ok(());
         };
-        if let Some(home) = s.store.pi.home.clone() {
+        let mut next = pending.next;
+        // Where the change was written, which a first start names alone.
+        if let Some(home) = next.home.clone().or_else(|| s.store.pi.home.clone()) {
             for (name, step) in &pending.files {
                 let path = home.join(name);
                 let current = read(&path)?;
                 if revision(current.as_deref()) != step.before {
                     continue;
                 }
-                // Not written yet: written now, where it still comes out as planned.
-                if let Ok(after) = apply(&step.edit, current.as_deref()) {
-                    if revision(after.as_deref()) == step.after {
+                let (edit, revoked) = self.unrevoked(&step.edit);
+                for name in &revoked {
+                    next.nodes.remove(name);
+                }
+                // Not written yet: written now, where it still comes out as
+                // planned, or as planned less the nodes of keys taken back.
+                if let Ok(after) = apply(&edit, current.as_deref()) {
+                    if !revoked.is_empty() || revision(after.as_deref()) == step.after {
                         put(&path, current.as_deref(), after.as_deref())?;
                     }
                 }
             }
         }
-        self.save_pi(s, pending.next)
+        self.save_pi(s, next)
     }
     /// The lock on `settings.json` in `home`, or else the directory last
     /// written, that a change of pi's files takes: always where `settings`
@@ -398,52 +597,133 @@ impl Gateway {
                 return Ok(None);
             }
             home.map(Path::to_owned)
+                .or_else(|| {
+                    let pending = s.store.pi.pending.as_ref();
+                    pending.and_then(|pending| pending.next.home.clone())
+                })
                 .or_else(|| s.store.pi.home.clone())
                 .or_else(|| s.home.clone())
         };
         home.map_or(Ok(None), |home| lock_settings(&home))
     }
-    /// Takes pi's files over as the gateway starts: the node, and the
-    /// default model the user asked for. A node changed outside is left as
-    /// it is; someone else's node or login named `vela` stops the start.
-    pub(super) fn take_over_pi(&self, s: &mut Inner, home: &Path, node: Node) -> Result<()> {
-        self.settle_pi(s)?;
-        if auth_conflict(storage::read_user_optional(&home.join(AUTH_FILE))?.as_deref()) {
-            return Err(logged_in());
-        }
+    /// Puts each node of `wanted` into `models.json`, or with none takes it
+    /// out, each where it stands as written; nodes not named stay as they
+    /// are. The default model goes with its node; as the gateway starts it
+    /// is written with the nodes. Answers the nodes left as they were found,
+    /// and why.
+    pub(in crate::gateway) fn align_pi(
+        &self,
+        s: &mut Inner,
+        home: &Path,
+        wanted: BTreeMap<String, Option<Node>>,
+        mode: Mode,
+    ) -> Result<Vec<(String, Held)>> {
+        let logins = logins(storage::read_user_optional(&home.join(AUTH_FILE))?.as_deref());
         let raw = read(&home.join(MODELS_FILE))?;
         let doc = raw.as_deref().map(Models::parse).transpose()?;
         let mut next = s.store.pi.of(home);
-        let found = doc.as_ref().and_then(Models::node);
-        let mut edits = Vec::new();
-        match node_state(found, next.node.as_ref(), false) {
-            PiNodeState::Foreign => return Err(foreign()),
-            PiNodeState::Modified => {}
-            PiNodeState::Absent | PiNodeState::Managed => {
-                next.created |= raw.is_none();
-                if found != Some(&node.value()) {
-                    edits.push((
-                        MODELS_FILE,
-                        raw.clone(),
-                        FileEdit::Node {
-                            node: Some(node.clone()),
-                            made: false,
-                        },
-                    ));
+        let mut put = BTreeMap::new();
+        let mut held = Vec::new();
+        let mut removed = BTreeSet::new();
+        for (name, node) in wanted {
+            let found = doc.as_ref().and_then(|doc| doc.node(&name));
+            let Some(node) = node else {
+                // Taken out where it stands as written; changed outside, it
+                // is the gateway's no more either way.
+                if let Some(written) = next.nodes.remove(&name) {
+                    if found == Some(&written.value()) {
+                        put.insert(name.clone(), None);
+                    }
+                    removed.insert(name);
                 }
-                next.node = Some(node);
+                continue;
+            };
+            let state = node_state(found, next.nodes.get(&name), mode == Mode::Start);
+            let why = if logins.contains(&name) && (name != NODE || mode == Mode::Start) {
+                Some(Held::LoggedIn)
+            } else {
+                match state {
+                    PiNodeState::Foreign => Some(Held::Foreign),
+                    PiNodeState::Modified if mode != Mode::Rewrite => Some(Held::Modified),
+                    _ => None,
+                }
+            };
+            match why {
+                Some(Held::Foreign | Held::LoggedIn) if name == NODE && mode == Mode::Start => {
+                    return Err(why.unwrap().error(NODE));
+                }
+                Some(why) => held.push((name, why)),
+                None => {
+                    next.created |= raw.is_none();
+                    if found != Some(&node.value()) {
+                        put.insert(name.clone(), Some(node.clone()));
+                    }
+                    next.nodes.insert(name, node);
+                }
             }
         }
-        if let Some(model) = next.default_model.clone() {
-            let raw = read(&home.join(SETTINGS_FILE))?;
-            let settings = Settings::parse(raw.as_deref())?;
-            let (edit, applied) = default_edit(&settings, next.default.as_ref(), &model);
-            edits.push((SETTINGS_FILE, raw, edit));
-            next.default = Some(applied);
+        let mut edits = Vec::new();
+        if !put.is_empty() {
+            edits.push((
+                MODELS_FILE,
+                raw,
+                FileEdit::Nodes {
+                    nodes: put,
+                    made: next.created,
+                },
+            ));
         }
-        self.commit_pi(s, home, edits, next)
+        if let Some(chosen) = next.default_model.clone() {
+            let gone = removed.contains(&chosen.provider);
+            let start = mode == Mode::Start && next.nodes.contains_key(&chosen.provider);
+            if gone || start {
+                let raw = read(&home.join(SETTINGS_FILE))?;
+                let settings = Settings::parse(raw.as_deref())?;
+                if gone {
+                    // The default went with its node: what it replaced comes
+                    // back, and the wish goes with it.
+                    if let Some(edit) = next
+                        .default
+                        .as_ref()
+                        .and_then(|applied| restore_edit(&settings, applied))
+                    {
+                        edits.push((SETTINGS_FILE, raw, edit));
+                    }
+                    (next.default_model, next.default) = (None, None);
+                } else {
+                    let (edit, applied) = default_edit(&settings, next.default.as_ref(), &chosen);
+                    edits.push((SETTINGS_FILE, raw, edit));
+                    next.default = Some(applied);
+                }
+            }
+        }
+        self.commit_pi(s, home, edits, next)?;
+        Ok(held)
     }
-    /// Takes the gateway's node and default model back out of pi's files,
+    /// Takes pi's files over as the gateway starts: `nodes`, and the default
+    /// model the user asked for. A node changed outside is left as it is;
+    /// someone else's node or login named `vela` stops the start, one named
+    /// as a link's leaves that link's node out. Nodes written before and not
+    /// among `nodes` go.
+    pub(super) fn take_over_pi(
+        &self,
+        s: &mut Inner,
+        home: &Path,
+        nodes: BTreeMap<String, Node>,
+    ) -> Result<Vec<(String, Held)>> {
+        self.settle_pi(s)?;
+        let mut wanted: BTreeMap<_, _> = s
+            .store
+            .pi
+            .of(home)
+            .nodes
+            .into_keys()
+            .map(|name| (name, None))
+            .collect();
+        wanted.extend(nodes.into_iter().map(|(name, node)| (name, Some(node))));
+        self.align_pi(s, home, wanted, Mode::Start)
+    }
+    /// Takes the gateway's nodes and default model back out of pi's files,
     /// each only where it is still as written.
     pub(super) fn release_pi(&self, s: &mut Inner) -> Result<()> {
         self.settle_pi(s)?;
@@ -458,18 +738,26 @@ impl Gateway {
         };
         let mut edits = Vec::new();
         let mut failure = None;
-        if let Some(node) = &written.node {
+        if !written.nodes.is_empty() {
             match read(&home.join(MODELS_FILE)).and_then(|raw| {
                 let doc = raw.as_deref().map(Models::parse).transpose()?;
-                Ok((doc.and_then(|doc| doc.node().cloned()), raw))
+                Ok((doc, raw))
             }) {
-                Ok((found, raw)) => {
-                    if found == Some(node.value()) {
+                Ok((doc, raw)) => {
+                    let nodes: BTreeMap<_, _> = written
+                        .nodes
+                        .iter()
+                        .filter(|(name, node)| {
+                            doc.as_ref().and_then(|doc| doc.node(name)) == Some(&node.value())
+                        })
+                        .map(|(name, _)| (name.clone(), None))
+                        .collect();
+                    if !nodes.is_empty() {
                         edits.push((
                             MODELS_FILE,
                             raw,
-                            FileEdit::Node {
-                                node: None,
+                            FileEdit::Nodes {
+                                nodes,
                                 made: written.created,
                             },
                         ));
@@ -477,7 +765,7 @@ impl Gateway {
                 }
                 // Kept, to be taken out once the file can be read.
                 Err(error) => {
-                    (next.node, next.created) = (written.node.clone(), written.created);
+                    (next.nodes, next.created) = (written.nodes.clone(), written.created);
                     failure = Some(error);
                 }
             }
@@ -500,51 +788,52 @@ impl Gateway {
         self.commit_pi(s, &home, edits, next)?;
         failure.map_or(Ok(()), Err)
     }
-    /// Brings the node up to what the gateway serves now. A node changed
-    /// outside is left alone. Answers whether the file was written.
+    /// The nodes the gateway is to write now: its own, and one for each link
+    /// whose gateway is there and has the link's key. Read with no lock of
+    /// the gateway's held.
+    pub(in crate::gateway) fn pi_nodes(&self, port: u16) -> Result<BTreeMap<String, Node>> {
+        let models = self.pi_models(port)?;
+        let token = self.0.inner.lock().store.local_token.clone();
+        let mut out = self.link_nodes(port);
+        out.insert(NODE.into(), Node::new(port, &token, models));
+        Ok(out)
+    }
+    /// Brings the nodes up to what the gateways serve now. A node changed
+    /// outside is left alone. Answers whether a file was written.
     pub(in crate::gateway) fn sync_pi(&self) -> Result<bool> {
         if !self.0.inner.lock().running {
             return Ok(false);
         }
         let port = self.try_listener_view()?.port;
-        let models = self.pi_models(port)?;
+        let nodes = self.pi_nodes(port)?;
         let _settings = self.pi_guard(None, false)?;
         let mut s = self.0.inner.lock();
         if !s.running {
             return Ok(false);
         }
         self.settle_pi(&mut s)?;
-        let (Some(home), Some(written)) = (s.store.pi.home.clone(), s.store.pi.node.clone()) else {
+        let Some(home) = s.store.pi.home.clone() else {
             return Ok(false);
         };
-        let node = Node::new(port, &s.store.local_token, models);
-        if node == written {
-            return Ok(false);
-        }
-        let raw = read(&home.join(MODELS_FILE))?;
-        let found = raw.as_deref().map(Models::parse).transpose()?;
-        if found.as_ref().and_then(Models::node) != Some(&written.value()) {
-            return Ok(false);
-        }
-        let next = Snapshot {
-            node: Some(node.clone()),
-            ..s.store.pi.clone()
-        };
-        let edit = FileEdit::Node {
-            node: Some(node),
-            made: false,
-        };
-        self.commit_pi(&mut s, &home, vec![(MODELS_FILE, raw, edit)], next)?;
-        Ok(true)
+        let before = s.store.pi.clone();
+        // Only the nodes of links still on, with the key they were made with.
+        let wanted = nodes
+            .into_iter()
+            .filter(|(name, node)| self.link_current(&s, name, node))
+            .filter(|(name, node)| before.nodes.get(name) != Some(node))
+            .map(|(name, node)| (name, Some(node)))
+            .collect();
+        self.align_pi(&mut s, &home, wanted, Mode::Sync)?;
+        Ok(s.store.pi != before)
     }
-    /// Writes the node again over what was changed outside, once the user
+    /// Writes the nodes again over what was changed outside, once the user
     /// says so.
     pub(in crate::gateway) fn rewrite_pi_node(&self, expected: &str) -> Result<View> {
         if !self.0.inner.lock().running {
             return Err(AppError::new(code::GATEWAY_STOPPED, "请先启用 pi 网关"));
         }
         let port = self.try_listener_view()?.port;
-        let models = self.pi_models(port)?;
+        let nodes = self.pi_nodes(port)?;
         let _settings = self.pi_guard(None, false)?;
         {
             let mut s = self.0.inner.lock();
@@ -563,33 +852,31 @@ impl Gateway {
                 .ok_or_else(|| AppError::new(code::GATEWAY_STOPPED, "请先启用 pi 网关"))?;
             let raw = read(&home.join(MODELS_FILE))?;
             let doc = raw.as_deref().map(Models::parse).transpose()?;
-            let found = doc.as_ref().and_then(Models::node);
-            if node_state(found, s.store.pi.node.as_ref(), true) != PiNodeState::Modified {
-                return Err(AppError::new(
-                    code::STATE,
-                    "vela 节点未被外部修改，无需重新写入",
-                ));
+            let modified: BTreeMap<_, _> = nodes
+                .into_iter()
+                .filter(|(name, node)| self.link_current(&s, name, node))
+                .filter(|(name, _)| {
+                    node_state(
+                        doc.as_ref().and_then(|doc| doc.node(name)),
+                        s.store.pi.nodes.get(name),
+                        true,
+                    ) == PiNodeState::Modified
+                })
+                .map(|(name, node)| (name, Some(node)))
+                .collect();
+            if modified.is_empty() {
+                return Err(AppError::new(code::STATE, "节点未被外部修改，无需重新写入"));
             }
-            let node = Node::new(port, &s.store.local_token, models);
-            let next = Snapshot {
-                node: Some(node.clone()),
-                created: s.store.pi.created || raw.is_none(),
-                ..s.store.pi.clone()
-            };
-            let edit = FileEdit::Node {
-                node: Some(node),
-                made: false,
-            };
-            self.commit_pi(&mut s, &home, vec![(MODELS_FILE, raw, edit)], next)?;
+            self.align_pi(&mut s, &home, modified, Mode::Rewrite)?;
         }
         self.0.registry.changed();
         self.try_view()
     }
-    /// Makes `model` of the node pi's default, or with none puts back what
-    /// the default replaced.
+    /// Makes `chosen`, a model of one of the gateway's nodes, pi's default,
+    /// or with none puts back what the default replaced.
     pub(in crate::gateway) fn set_pi_default(
         &self,
-        model: Option<&str>,
+        chosen: Option<Chosen>,
         expected: &str,
     ) -> Result<View> {
         let _settings = self.pi_guard(None, true)?;
@@ -610,21 +897,22 @@ impl Gateway {
             let settings = Settings::parse(raw.as_deref())?;
             let mut next = written.clone();
             let mut edits = Vec::new();
-            match model {
-                Some(model) => {
+            match chosen {
+                Some(chosen) => {
                     if !written
-                        .node
-                        .as_ref()
-                        .is_some_and(|node| node.models.iter().any(|m| m.id == model))
+                        .nodes
+                        .get(&chosen.provider)
+                        .is_some_and(|node| node.models.iter().any(|m| m.id == chosen.model))
                     {
                         return Err(AppError::new(
                             code::MODELS,
-                            "vela 节点中没有该模型，请刷新后重试",
+                            &format!("{} 节点中没有该模型，请刷新后重试", chosen.provider),
                         ));
                     }
-                    let (edit, applied) = default_edit(&settings, written.default.as_ref(), model);
+                    let (edit, applied) =
+                        default_edit(&settings, written.default.as_ref(), &chosen);
                     edits.push((SETTINGS_FILE, raw, edit));
-                    (next.default_model, next.default) = (Some(model.into()), Some(applied));
+                    (next.default_model, next.default) = (Some(chosen), Some(applied));
                 }
                 None => {
                     if let Some(edit) = written
@@ -644,15 +932,20 @@ impl Gateway {
     }
 }
 
-/// The node found in `models.json` and whether it holds a block comment.
-fn models_found(raw: Option<Vec<u8>>) -> Result<(Option<Value>, bool)> {
+/// The gateway's nodes found in `models.json`, by name, and whether the
+/// file holds a block comment.
+fn models_found(raw: Option<Vec<u8>>) -> Result<(BTreeMap<String, Value>, bool)> {
     let Some(raw) = raw else {
-        return Ok((None, false));
+        return Ok((BTreeMap::new(), false));
     };
     let text = String::from_utf8(raw)
         .map_err(|_| AppError::new(code::CONFIG, "pi 的 models.json 不是 UTF-8 文本"))?;
     let doc = Models::parse(&text)?;
-    Ok((doc.node().cloned(), doc.block_comments))
+    let found = PI_NODES
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), doc.node(name)?.clone())))
+        .collect();
+    Ok((found, doc.block_comments))
 }
 /// `defaultProvider` and `defaultModel`, where `settings.json` can be read.
 fn defaults(raw: Option<Vec<u8>>) -> Option<(Option<Value>, Option<Value>)> {
@@ -662,6 +955,16 @@ fn defaults(raw: Option<Vec<u8>>) -> Option<(Option<Value>, Option<Value>)> {
         settings.get(MODEL).cloned(),
     ))
 }
+/// The models written into `node`, in order.
+fn node_models(node: Option<&Node>) -> Vec<PiNodeModel> {
+    node.iter()
+        .flat_map(|node| &node.models)
+        .map(|model| PiNodeModel {
+            id: model.id.clone(),
+            protocol: nodes::protocol(&model.api).unwrap_or_default(),
+        })
+        .collect()
+}
 
 impl Gateway {
     /// pi's part of the view, read from pi's files in `home` with no lock of
@@ -670,9 +973,10 @@ impl Gateway {
         &self,
         home: &Path,
         written: &Snapshot,
+        links: &Links,
         running: bool,
     ) -> (PiGatewayInfo, Option<String>) {
-        let (models, auth_conflict, defaults) = {
+        let (models, logins, defaults) = {
             let mut cache = self.0.view_config_cache.lock();
             let cache = &mut *cache;
             (
@@ -682,8 +986,9 @@ impl Gateway {
                     .and_then(|found| (*found).clone()),
                 cache
                     .pi_auth
-                    .read_user(&home.join(AUTH_FILE), |raw| auth_conflict(raw.as_deref()))
-                    .is_ok_and(|conflict| *conflict),
+                    .read_user(&home.join(AUTH_FILE), |raw| logins(raw.as_deref()))
+                    .map(|logins| (*logins).clone())
+                    .unwrap_or_default(),
                 cache
                     .pi_settings
                     .read_user(&home.join(SETTINGS_FILE), defaults)
@@ -693,34 +998,46 @@ impl Gateway {
         };
         let written = written.of(home);
         let (found, block_comments, warning) = match &models {
-            Ok((found, blocks)) => (found.as_ref(), *blocks, None),
+            Ok((found, blocks)) => (Some(found), *blocks, None),
             Err(error) => (None, false, Some(error.message.clone())),
         };
+        let state = |name: &str| {
+            node_state(
+                found.and_then(|found| found.get(name)),
+                written.nodes.get(name),
+                running,
+            )
+        };
+        let chosen = written
+            .default
+            .as_ref()
+            .map(|applied| Chosen {
+                provider: applied.provider.clone(),
+                model: applied.model.clone(),
+            })
+            .or(written.default_model.clone());
         let info = PiGatewayInfo {
-            node: node_state(found, written.node.as_ref(), running),
-            auth_conflict,
-            models: written
-                .node
-                .iter()
-                .flat_map(|node| &node.models)
-                .map(|model| PiNodeModel {
-                    id: model.id.clone(),
-                    protocol: nodes::protocol(&model.api).unwrap_or_default(),
-                })
-                .collect(),
-            default_model: written
-                .default
-                .as_ref()
-                .map(|applied| applied.model.clone())
-                .or(written.default_model.clone()),
+            node: state(NODE),
+            auth_conflict: logins.contains(NODE),
+            models: node_models(written.nodes.get(NODE)),
+            default_provider: chosen.as_ref().map(|chosen| chosen.provider.clone()),
+            default_model: chosen.map(|chosen| chosen.model),
             default_modified: written.default.as_ref().is_some_and(|applied| {
                 defaults.as_ref().is_some_and(|(provider, model)| {
-                    provider.as_ref() != Some(&Value::from(document::NODE))
+                    provider.as_ref() != Some(&Value::from(applied.provider.as_str()))
                         || model.as_ref() != Some(&Value::from(applied.model.as_str()))
                 })
             }),
             block_comments,
             version: crate::pi_version::version(),
+            links: self.links_view(links, |client| {
+                let name = client.pi_node();
+                PiLinkNode {
+                    node: state(name),
+                    auth_conflict: logins.contains(name),
+                    models: node_models(written.nodes.get(name)),
+                }
+            }),
         };
         (info, warning)
     }
@@ -730,7 +1047,8 @@ impl Gateway {
 thread_local! {
     /// Where a change in a test stops as if Vela had gone: before the file
     /// of that index is written.
-    static CUT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(in crate::gateway) static CUT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
     /// What a test changes in pi's files once a change has read them and
     /// before it writes them.
     static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -759,7 +1077,60 @@ mod tests {
             (vec!["m"], "m", true),
             (vec!["x", "vela/*m*"], "some-model", true),
         ] {
-            assert_eq!(covers(&scope, model), covered, "{scope:?} {model}");
+            let chosen = Chosen {
+                provider: NODE.into(),
+                model: model.into(),
+            };
+            assert_eq!(covers(&scope, &chosen), covered, "{scope:?} {model}");
         }
+        // A link's node is matched by its own name.
+        let chosen = Chosen {
+            provider: "vela-codex".into(),
+            model: "m".into(),
+        };
+        assert!(!covers(&["vela/*"], &chosen));
+        assert!(covers(&["vela-codex/*"], &chosen));
+    }
+
+    #[test]
+    fn a_snapshot_kept_before_links_reads_as_the_node_vela_and_its_default() {
+        let node = nodes::Node::new(18_000, "gs_fixture", vec![]);
+        let kept = serde_json::json!({
+            "home": "/pi-home",
+            "node": node.value(),
+            "created": true,
+            "defaultModel": "m-one",
+            "default": {"model": "m-one", "providerBefore": null, "modelBefore": null, "scoped": true},
+        });
+        let snapshot: Snapshot = serde_json::from_value(kept).unwrap();
+        assert_eq!(snapshot.nodes.get(NODE), Some(&node));
+        assert_eq!(
+            snapshot.default_model,
+            Some(Chosen {
+                provider: NODE.into(),
+                model: "m-one".into()
+            })
+        );
+        assert_eq!(snapshot.default.as_ref().unwrap().provider, NODE);
+        assert!(snapshot.created);
+        // Kept again, it is kept by name, and reads back as it is.
+        let again = serde_json::to_value(&snapshot).unwrap();
+        assert!(again.get("node").is_none());
+        assert_eq!(
+            again["defaultModel"],
+            serde_json::json!({"provider": "vela", "model": "m-one"})
+        );
+        assert_eq!(serde_json::from_value::<Snapshot>(again).unwrap(), snapshot);
+        // A change cut off before links is finished as it was planned.
+        let edit: FileEdit = serde_json::from_value(serde_json::json!({
+            "kind": "settings", "keys": [["defaultModel", "\"m\""]], "scope": true,
+        }))
+        .unwrap();
+        let out = apply(&edit, Some("{\"enabledModels\": [\"a/*\"]}"))
+            .unwrap()
+            .unwrap();
+        let out: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(out["enabledModels"], serde_json::json!(["a/*", "vela/*"]));
+        assert_eq!(out["defaultModel"], "m");
     }
 }

@@ -613,6 +613,9 @@ pub struct Store {
     /// What pi's gateway wrote into pi's own files.
     #[serde(default, skip_serializing_if = "super::pi::Snapshot::is_empty")]
     pub pi: super::pi::Snapshot,
+    /// pi's links to other platforms' gateways, and every key they were handed.
+    #[serde(default, skip_serializing_if = "super::pi::Links::is_empty")]
+    pub pi_links: super::pi::Links,
     pub settings: Settings,
     pub mode: String,
     pub selected: Option<String>,
@@ -631,9 +634,23 @@ pub struct EntryKey {
     pub id: String,
     pub name: String,
     pub token: String,
+    /// The client whose requests the key carries, where that is another's:
+    /// pi's, for the key a link of pi's to this gateway was handed. Such a
+    /// key is the link's own, made and taken back with it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<super::ClientId>,
 }
 /// What the client's own key is called wherever keys are listed.
 pub const OWN_KEY_NAME: &str = "本机 Key";
+/// What the key a link of pi's is handed is called, with a number after it
+/// where the name is taken.
+pub const PI_LINK_KEY_NAME: &str = "pi 接入";
+fn linked_key() -> AppError {
+    AppError::new(
+        code::CONFLICT,
+        "该 Key 由 pi 接入管理，请在 pi 网关页断开接入",
+    )
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Resume {
@@ -675,6 +692,7 @@ impl Store {
             model_catalog_official: false,
             dsh: None,
             pi: Default::default(),
+            pi_links: Default::default(),
             settings,
             mode: "manual".into(),
             selected: None,
@@ -824,10 +842,13 @@ pub enum Edit {
         protocol: super::grok_config::Protocol,
     },
     /// Writes the default model of pi's settings, or with none takes it out.
+    /// The model is one of the node `provider`'s; `vela` where none is named.
     SetPiDefault {
         model: Option<String>,
+        #[serde(default)]
+        provider: Option<String>,
     },
-    /// Writes pi's node again after it was changed outside.
+    /// Writes pi's nodes again after they were changed outside.
     RewritePiNode,
     DuplicateProvider {
         id: String,
@@ -1330,10 +1351,46 @@ impl Store {
             .ok_or_else(|| AppError::new(code::PROVIDER, "供应商不存在"))
     }
     fn entry_key_mut(&mut self, id: &str) -> Result<&mut EntryKey> {
-        self.entry_keys
+        let key = self
+            .entry_keys
             .iter_mut()
             .find(|key| key.id == id)
-            .ok_or_else(|| AppError::new(code::MISSING, "Key 不存在，请刷新后重试"))
+            .ok_or_else(|| AppError::new(code::MISSING, "Key 不存在，请刷新后重试"))?;
+        // A link's key changes with the link alone.
+        if key.origin.is_some() {
+            return Err(linked_key());
+        }
+        Ok(key)
+    }
+    /// Hands out a key of `client`'s gateway for a link of `origin`'s: a new
+    /// id each time, so that what held the last one is not let in again with it.
+    pub(super) fn issue_linked_key(
+        &mut self,
+        client: super::ClientId,
+        origin: super::ClientId,
+    ) -> EntryKey {
+        let taken =
+            |name: &str| name == OWN_KEY_NAME || self.entry_keys.iter().any(|key| key.name == name);
+        let name = std::iter::once(PI_LINK_KEY_NAME.to_owned())
+            .chain((2..).map(|n| format!("{PI_LINK_KEY_NAME} {n}")))
+            .find(|name| !taken(name))
+            .expect("an untaken name");
+        let key = EntryKey {
+            id: format!("pi-link-{}-{}", client.wire_name(), uuid::Uuid::new_v4()),
+            name,
+            token: new_local_token(),
+            origin: Some(origin),
+        };
+        self.entry_keys.push(key.clone());
+        key
+    }
+    /// Takes back the keys of `origin`'s links that `keep` does not name;
+    /// whether any was.
+    pub(super) fn revoke_linked_keys(&mut self, origin: super::ClientId, keep: &[String]) -> bool {
+        let before = self.entry_keys.len();
+        self.entry_keys
+            .retain(|key| key.origin != Some(origin) || keep.contains(&key.id));
+        self.entry_keys.len() != before
     }
     /// Records the wire protocol of a Grok, DSH or pi provider that was just
     /// saved, and how a Messages one is sent its key: `messages_auth` absent
@@ -1953,6 +2010,7 @@ impl Store {
                         id: uuid::Uuid::new_v4().to_string(),
                         name: given,
                         token: new_local_token(),
+                        origin: None,
                     }),
                 }
             }

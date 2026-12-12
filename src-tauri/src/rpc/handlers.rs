@@ -595,6 +595,21 @@ pub(crate) async fn update_gateway(
     }
     Ok(result)
 }
+/// Links pi to another platform's gateway, or takes the link back.
+pub(crate) async fn set_pi_link(
+    r: &Runtime,
+    client_id: ClientId,
+    enabled: bool,
+    expected_revision: String,
+) -> Result<gateway::View> {
+    let _official_guard = r.official_tx.lock().await;
+    let result =
+        r.pi.set_pi_link(client_id, enabled, &expected_revision)
+            .await
+            .map_err(|e| r.config_failure(ClientId::Pi, e));
+    let _ = r.refresh();
+    result
+}
 /// A provider of this instance, with its tokens, for another to add.
 pub(crate) fn export_provider_copy(
     r: &Runtime,
