@@ -1,0 +1,84 @@
+.pi-import-group h3 {
+  margin: 14px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pi-import-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.pi-import-row strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi-import-row > label {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pi-import-row > label > span {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+
+.pi-import-row > label > span > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pi-import-row > label > span > .exchange-error {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.pi-import-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.pi-import-badge[data-status="needsKey"] {
+  color: var(--warning);
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 32%, var(--line));
+}
+
+.pi-import-badge[data-status="unsupported"] {
+  color: var(--error);
+  background: var(--error-soft);
+  border-color: color-mix(in srgb, var(--error) 32%, var(--line));
+}
+
+.pi-import-key {
+  flex-basis: 100%;
+  margin-left: 26px;
+}
+
+.pi-import-failed {
+  color: var(--error);
+}

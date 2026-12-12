@@ -594,13 +594,16 @@ export type GatewayEdit =
       protocol: GrokProtocol;
     }
   | {
+      /** pi has no search of its own to take over. */
       op: "savePiProvider";
       bufferCompleteResponse?: boolean;
-      takeWebSearch?: boolean;
-      /** "" clears the model. */
-      webSearchModel?: string;
-      /** "" clears the effort. */
-      webSearchEffort?: string;
+      endlessMode?: boolean;
+      upstreamRetrySeconds?: number;
+      limitRetrySeconds?: number;
+      limitRestSeconds?: number;
+      normalRetrySeconds?: number;
+      riskCodes?: number[];
+      retryIntensity?: number;
       id?: string | null;
       baseUrl: string;
       token: string;

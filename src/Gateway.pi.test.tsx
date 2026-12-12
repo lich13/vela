@@ -42,6 +42,38 @@ beforeEach(() => {
 });
 afterEach(() => localStorage.clear());
 
+it("offers pi's page, and no other, an import beside 添加", async () => {
+  mock.command.mockImplementation(
+    async (name: string, args?: { clientId?: ClientId }) => {
+      if (name === "get_gateway")
+        return structuredClone(args?.clientId === "pi" ? pi : gatewayDemo);
+      if (name === "preview_pi_import")
+        return { token: null, revision: pi.revision, items: [], error: null };
+      return null;
+    },
+  );
+  const user = userEvent.setup();
+  render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
+  await screen.findByRole("button", { name: "添加" });
+  await user.click(screen.getByRole("button", { name: "导入" }));
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "导入供应商" }),
+  );
+  expect(await dialog.findByText("没有可导入的供应商")).toBeInTheDocument();
+  await user.click(dialog.getByRole("button", { name: "取消" }));
+  expect(screen.queryByRole("dialog", { name: "导入供应商" })).toBeNull();
+
+  await user.click(
+    within(screen.getByRole("navigation", { name: "客户端" })).getByRole(
+      "button",
+      { name: "Codex" },
+    ),
+  );
+  await screen.findByLabelText(`${gatewayDemo.providers[0].name} 操作`);
+  expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "导入" })).toBeNull();
+});
+
 it("says what stands of pi's node, and nothing where it is not written or the client is another", () => {
   expect(piNodeNotes(info({ node: "managed" }))).toEqual([
     "已写入 models.json",

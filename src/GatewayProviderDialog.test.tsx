@@ -122,7 +122,7 @@ describe("Claude reliability controls", () => {
 
 describe("endless mode retry settings", () => {
   const open = (
-    clientId: "codex" | "claude" | "grok" | "dsh" | "agy",
+    clientId: "codex" | "claude" | "grok" | "dsh" | "agy" | "pi",
     save = vi.fn().mockResolvedValue(undefined),
   ) => {
     render(
@@ -146,7 +146,7 @@ describe("endless mode retry settings", () => {
     return save;
   };
 
-  it.each(["codex", "claude", "dsh"] as const)(
+  it.each(["codex", "claude", "dsh", "pi"] as const)(
     "offers %s the three waits, the rest, the risk codes and the intensity",
     async (clientId) => {
       const user = userEvent.setup();
@@ -178,7 +178,12 @@ describe("endless mode retry settings", () => {
       await user.click(screen.getByRole("button", { name: "保存" }));
       expect(save).toHaveBeenCalledWith(
         expect.objectContaining({
-          op: clientId === "dsh" ? "saveDshProvider" : "saveProvider",
+          op:
+            clientId === "dsh"
+              ? "saveDshProvider"
+              : clientId === "pi"
+                ? "savePiProvider"
+                : "saveProvider",
           endlessMode: true,
           upstreamRetrySeconds: 33,
           limitRetrySeconds: 12,
@@ -197,6 +202,7 @@ describe("endless mode retry settings", () => {
     ["grok", "saveGrokProvider"],
     ["dsh", "saveDshProvider"],
     ["agy", "saveProvider"],
+    ["pi", "savePiProvider"],
   ] as const)(
     "offers %s a provider that sends complete responses only",
     async (clientId, op) => {
@@ -906,7 +912,7 @@ describe("pi provider", () => {
     return save;
   };
 
-  it("offers a new pi provider every protocol and saves it as pi's own, with Grok's fields and nothing of Codex's", async () => {
+  it("offers a new pi provider every protocol and saves it as pi's own, with nothing of Codex's", async () => {
     const user = userEvent.setup();
     const save = open();
     const protocol = screen.getByLabelText("API 协议");
@@ -922,44 +928,151 @@ describe("pi provider", () => {
       ["gemini_native", "Gemini Native"],
     ]);
     expect(protocol).toHaveValue("responses");
-    // Neither Codex's key names nor its connection modes.
+    // Neither Codex's key names, its connection modes nor Vertex.
     expect(screen.queryByLabelText("OPENAI_API_KEY")).toBeNull();
     expect(screen.queryByLabelText("experimental_bearer_token")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Vertex AI" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "认证方式" })).toBeNull();
     for (const name of [
-      "无尽模式",
       "接管压缩请求",
       "接管辅助请求",
       "接管网络搜索请求",
       "接管网页抓取请求",
     ])
       expect(screen.queryByRole("checkbox", { name })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "无尽模式" })).not.toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "接管新线程" }),
+    ).not.toBeChecked();
 
-    await user.selectOptions(protocol, "gemini_native");
     await user.type(
       screen.getByLabelText("baseUrl"),
       "https://fixture.example.invalid",
     );
     await user.type(screen.getByLabelText("apiKey"), "fixture-token");
     await user.click(screen.getByRole("checkbox", { name: "完整响应后发送" }));
+    await user.click(screen.getByRole("checkbox", { name: "接管新线程" }));
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledTimes(1);
-    // Field for field what Grok saves: nothing of endless mode, the other
-    // takeovers, or what the later work adds (messagesAuth, takeNewThreads).
+    // Field for field: endless mode as Codex has it, no search takeover.
     expect(save).toHaveBeenCalledWith(
       {
         op: "savePiProvider",
-        bufferCompleteResponse: true,
         id: null,
         name: "",
         baseUrl: "https://fixture.example.invalid",
         token: "fixture-token",
-        protocol: "gemini_native",
-        takeWebSearch: false,
-        webSearchModel: "",
-        webSearchEffort: "",
+        protocol: "responses",
+        endlessMode: false,
+        upstreamRetrySeconds: 33,
+        limitRetrySeconds: 33,
+        limitRestSeconds: 8,
+        normalRetrySeconds: 3,
+        riskCodes: [],
+        retryIntensity: 5,
+        bufferCompleteResponse: true,
+        messagesAuth: null,
+        takeNewThreads: true,
       },
       "fixture-revision",
     );
+  });
+
+  it("asks a Messages provider how it is sent its key", async () => {
+    const user = userEvent.setup();
+    const dirty = vi.fn();
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="pi"
+        connectionMode="bearer"
+        dialog={{
+          kind: "provider",
+          item: { ...claudeGatewayDemo.providers[0], protocol: "messages" },
+        }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+        onDirtyChange={dirty}
+      />,
+    );
+    const auth = screen.getByRole("group", { name: "认证方式" });
+    const apiKey = within(auth).getByRole("button", { name: "x-api-key" });
+    const bearer = within(auth).getByRole("button", {
+      name: "Authorization: Bearer",
+    });
+    expect(apiKey).toHaveAttribute("aria-pressed", "true");
+    expect(bearer).toHaveAttribute("aria-pressed", "false");
+    await user.click(bearer);
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "savePiProvider",
+        protocol: "messages",
+        messagesAuth: "bearer",
+      }),
+      "fixture-revision",
+    );
+  });
+
+  it("opens a saved bearer provider on bearer and forgets it off Messages", async () => {
+    const user = userEvent.setup();
+    const save = open({ protocol: "messages", messagesAuth: "bearer" });
+    expect(
+      screen.getByRole("button", { name: "Authorization: Bearer" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await user.selectOptions(screen.getByLabelText("API 协议"), "responses");
+    expect(screen.queryByRole("group", { name: "认证方式" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ protocol: "responses", messagesAuth: null }),
+      "fixture-revision",
+    );
+  });
+
+  it("gives a Gemini provider no new threads to take", async () => {
+    const user = userEvent.setup();
+    const save = open({ takeNewThreads: true });
+    expect(screen.getByRole("checkbox", { name: "接管新线程" })).toBeChecked();
+    await user.selectOptions(
+      screen.getByLabelText("API 协议"),
+      "gemini_native",
+    );
+    expect(screen.queryByRole("checkbox", { name: "接管新线程" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        protocol: "gemini_native",
+        takeNewThreads: false,
+      }),
+      "fixture-revision",
+    );
+  });
+
+  it("leaves the other clients' forms without pi's choices", () => {
+    for (const clientId of ["codex", "claude", "agy", "grok", "dsh"] as const) {
+      const { unmount } = render(
+        <GatewayProviderDialog
+          update={() => {}}
+          notify={() => {}}
+          clientId={clientId}
+          connectionMode="bearer"
+          dialog={{
+            kind: "provider",
+            item: { ...claudeGatewayDemo.providers[0], protocol: "messages" },
+          }}
+          revision="fixture-revision"
+          close={() => {}}
+          save={vi.fn()}
+        />,
+      );
+      expect(screen.queryByRole("group", { name: "认证方式" })).toBeNull();
+      expect(screen.queryByRole("checkbox", { name: "接管新线程" })).toBeNull();
+      unmount();
+    }
   });
 
   it("opens a saved pi provider on the protocol it was saved with", async () => {
