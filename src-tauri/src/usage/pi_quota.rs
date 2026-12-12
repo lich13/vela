@@ -9,11 +9,11 @@ use super::{
     claude_quota::{self, Window},
     codex_quota,
     model::{failure, now},
-    pi_sessions::Vault,
 };
 use crate::{
     core::QuotaLogin,
     gateway::ClientId,
+    pi_auth::{self, identity::Credential},
     runtime::{Event, Runtime},
     storage::{self, Result},
     tray_quota_rpc::{
@@ -131,6 +131,9 @@ struct Login {
     expires: Option<i64>,
     /// The ChatGPT account the login is of, where pi keeps it.
     account_id: Option<String>,
+    /// The member as Vela's saved accounts hold it, where it is a login pi
+    /// takes.
+    credential: Option<Credential>,
 }
 /// The logins of pi in `home`, those with a quota first. A file that cannot
 /// be read, as pi may be writing it, holds none.
@@ -152,6 +155,7 @@ fn logins(home: &Path) -> Vec<Login> {
                 .as_i64()
                 .or_else(|| login["expires"].as_f64().map(|at| at as i64)),
             account_id: text(&login["accountId"]),
+            credential: Credential::parse(login.clone()),
         })
         .collect();
     logins.sort_by_key(|login| {
@@ -208,8 +212,8 @@ struct Asked<'a> {
     quota_only: bool,
 }
 /// pi's logins in `home` with their quotas, under the accounts Vela keeps
-/// in `data`; and, where any was asked of its provider, whether what was
-/// read is not what had been.
+/// in `data` that hold them; and, where any was asked of its provider,
+/// whether what was read is not what had been.
 async fn quotas(
     asker: &impl Ask,
     usage: &super::Service,
@@ -217,7 +221,6 @@ async fn quotas(
     data: &Path,
     asked: Asked<'_>,
 ) -> (Vec<PiQuotaAccount>, Option<bool>) {
-    let vault = Vault::load(data);
     let mut accounts = Vec::new();
     let mut changed = None;
     for login in logins(home) {
@@ -229,14 +232,21 @@ async fn quotas(
         if asked.quota_only && !quota {
             continue;
         }
-        let saved = vault.active(&login.provider);
-        let key = saved.map_or_else(|| format!("pi:{}", login.provider), |a| a.id.clone());
+        // The account that holds this very login, not the one the accounts
+        // last named for the provider: pi may have taken another since.
+        let saved = login
+            .credential
+            .as_ref()
+            .and_then(|credential| pi_auth::holder(data, &login.provider, credential));
+        let key = saved
+            .as_ref()
+            .map_or_else(|| format!("pi:{}", login.provider), |(id, _)| id.clone());
         if asked.only.is_some_and(|only| only != key) {
             continue;
         }
         let named = TrayQuotaAccount {
             id: key.clone(),
-            name: Some(saved.map_or_else(|| UNNAMED.to_owned(), |a| a.name.clone())),
+            name: Some(saved.as_ref().map_or(UNNAMED, |(_, name)| name).to_owned()),
             current: true,
             note: (!quota).then(|| NO_QUOTA.to_owned()),
             ..TrayQuotaAccount::default()
@@ -259,7 +269,7 @@ async fn quotas(
                 }
                 _ if !asked.asking => None,
                 _ => {
-                    let read = fetch(asker, usage, &login, &key).await;
+                    let read = fetch(asker, usage, &login, &key, saved.is_some()).await;
                     let new = held.as_ref().is_none_or(|(_, old)| {
                         (&old.tracks, &old.note) != (&read.tracks, &read.note)
                     });
@@ -290,12 +300,14 @@ async fn quotas(
 }
 
 /// What asking `login`'s provider for its quota comes to: the periods, the
-/// plan, or why there are none. `key` is the account the login is of.
+/// plan, or why there are none. `key` is the account the login is of, a
+/// saved one where `saved`.
 async fn fetch(
     asker: &impl Ask,
     usage: &super::Service,
     login: &Login,
     key: &str,
+    saved: bool,
 ) -> TrayQuotaAccount {
     let mut account = TrayQuotaAccount::default();
     let token = login
@@ -304,7 +316,9 @@ async fn fetch(
         .filter(|_| login.expires.is_none_or(|end| end > now()));
     match login.provider.as_str() {
         "anthropic" => {
-            let kept = kept(usage, key);
+            // Only a saved account's periods are kept and read against: a
+            // login no account is known to hold yet is told on its own.
+            let kept = if saved { kept(usage, key) } else { None };
             let answer = match token {
                 Some(token) => asker.claude(token).await.map_err(|unanswered| {
                     let message = unanswered.error.message;
@@ -327,7 +341,7 @@ async fn fetch(
                         &mut windows,
                         at,
                     );
-                    if let Err(error) = keep(usage, key, &windows, at) {
+                    if let Some(Err(error)) = saved.then(|| keep(usage, key, &windows, at)) {
                         account.note = Some(error.message);
                     }
                     account.tracks = vec![track(claude_periods(&windows))];

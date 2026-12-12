@@ -55,7 +55,7 @@ pub async fn get_pi_usage_stats(r: &Runtime, filter: Filter) -> Result<PiUsageSt
 
 /// pi's logins as Vela keeps them (`pi-accounts.json`, written by
 /// `crate::pi_auth`): the saved accounts of every provider, and for each
-/// provider the one signed in now and from when each was.
+/// provider from when each was the one signed in.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Vault {
@@ -65,8 +65,6 @@ pub(super) struct Vault {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct VaultBook {
-    /// The account signed in now.
-    active: Option<String>,
     /// From when each account was the one signed in.
     activations: Vec<Activation>,
 }
@@ -93,10 +91,6 @@ impl Vault {
     }
     fn entry(&self, id: &str) -> Option<&VaultEntry> {
         self.entries.iter().find(|entry| entry.id == id)
-    }
-    /// The account of `provider` signed in now.
-    pub(super) fn active(&self, provider: &str) -> Option<&VaultEntry> {
-        self.entry(self.providers.get(provider)?.active.as_deref()?)
     }
     /// The account of `provider` signed in at `at`; before the first that
     /// was recorded, that first.

@@ -253,11 +253,14 @@ function Row({
   typed: string;
   type: (key: string) => void;
 }) {
+  // No address is given where the gateway would not take it.
   const detail = [
     item.baseUrl,
     protocolNames[item.protocol],
     item.models.length ? `${item.models.length} 个模型` : "全部模型",
-  ].join(" · ");
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const badge = badges[item.status];
   return (
     <div className="pi-import-row">

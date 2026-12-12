@@ -73,18 +73,27 @@ fn windows(week_used: i64) -> Vec<Window> {
 
 /// A data directory with pi's agent directory in it, the logins `auth` in
 /// pi's `auth.json` and the accounts `prefix-a` and `prefix-c` saved of the
-/// Anthropic and ChatGPT ones.
+/// Anthropic and ChatGPT ones, holding them.
 fn setup(prefix: &str, auth: Value) -> (tempfile::TempDir, super::super::Service) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("agent");
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("auth.json"), auth.to_string()).unwrap();
+    let saved = |id: String, provider: &str, name: &str| {
+        json!({
+            "id": id,
+            "provider": provider,
+            "name": name,
+            "credential": Credential::parse(auth[provider].clone()).unwrap().text,
+            "updatedAt": 0,
+        })
+    };
     fs::write(
         dir.path().join("pi-accounts.json"),
         json!({
             "entries": [
-                {"id": format!("{prefix}-a"), "provider": "anthropic", "name": "工作账号"},
-                {"id": format!("{prefix}-c"), "provider": "openai-codex", "name": "团队账号"},
+                saved(format!("{prefix}-a"), "anthropic", "工作账号"),
+                saved(format!("{prefix}-c"), "openai-codex", "团队账号"),
             ],
             // As `crate::pi_auth` keeps it.
             "schema": 1,
@@ -252,6 +261,88 @@ async fn a_period_reset_ahead_of_its_time_is_told_and_kept() {
         Some("Claude 额度查询失败，请重试")
     );
     assert_eq!(week(&third).restarted_at, Some(restarted));
+}
+
+#[tokio::test]
+async fn a_login_no_saved_account_holds_yet_is_told_as_no_account_s() {
+    let auth = logins(now() + HOUR);
+    let (dir, usage) = setup("switched", auth.clone());
+    let fake = Fake {
+        claude: Mutex::new(vec![Ok(windows(60)), Ok(windows(5))]),
+        ..Fake::default()
+    };
+    let (first, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert_eq!(first[0].account.id, "switched-a");
+    let (_, read_at) = kept(&usage, "switched-a").expect("kept for the account");
+    // pi has taken another Anthropic login, which the accounts, still naming
+    // the first one, have not yet.
+    let mut other = auth;
+    other["anthropic"]["access"] = json!("fixture-anthropic-other");
+    other["anthropic"]["refresh"] = json!("fixture-other");
+    fs::write(
+        dir.path().join("agent").join("auth.json"),
+        other.to_string(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let (second, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert_eq!(fake.asked.lock()[2], "claude:fixture-anthropic-other");
+    let claude = &second[0].account;
+    assert_eq!(
+        (claude.id.as_str(), claude.name.as_deref()),
+        ("pi:anthropic", Some(UNNAMED))
+    );
+    // Its periods are neither read against the first account's nor kept as
+    // theirs, nor kept at all.
+    assert_eq!(claude.tracks[0].periods[1].restarted_at, None);
+    let (windows, at) = kept(&usage, "switched-a").unwrap();
+    assert_eq!(at, read_at);
+    let week = windows.iter().find(|w| w.id == "seven_day").unwrap();
+    assert_eq!(week.used_percent, 60.0);
+    assert!(kept(&usage, "pi:anthropic").is_none());
+    // The ChatGPT login is still the one its account holds.
+    assert_eq!(second[1].account.id, "switched-c");
+}
+
+#[tokio::test]
+async fn a_renewed_login_is_still_its_account_s() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("agent");
+    fs::create_dir_all(&home).unwrap();
+    let login = |n: u8| {
+        let claims =
+            json!({"iss": "https://issuer.example.invalid", "sub": "fixture-user", "n": n});
+        json!({
+            "type": "oauth",
+            "access": format!("e30.{}.fixture", URL_SAFE_NO_PAD.encode(claims.to_string())),
+            "refresh": format!("fixture-{n}"),
+            "expires": now() + HOUR,
+        })
+    };
+    let saved = Credential::parse(login(1)).unwrap();
+    let who = crate::pi_auth::identity::local("xai", &saved).unwrap();
+    fs::write(
+        dir.path().join("pi-accounts.json"),
+        json!({
+            "entries": [{"id": "renewed-x", "provider": "xai", "name": "xAI 账号", "identity": who.key, "credential": saved.text, "updatedAt": 0}],
+            "schema": 1,
+            "providers": {"xai": {"active": "renewed-x"}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // pi has renewed the login since it was saved.
+    fs::write(home.join("auth.json"), json!({"xai": login(2)}).to_string()).unwrap();
+    let usage = super::super::Service::new(dir.path());
+    let (accounts, _) = quotas(&Fake::default(), &usage, &home, dir.path(), asked(false)).await;
+    assert_eq!(
+        (
+            accounts[0].account.id.as_str(),
+            accounts[0].account.name.as_deref()
+        ),
+        ("renewed-x", Some("xAI 账号"))
+    );
 }
 
 #[test]
