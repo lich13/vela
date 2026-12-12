@@ -212,3 +212,13 @@ https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/models-manager/promp
 When the user chooses the official list for Codex's model picker, Vela downloads `codex-rs/models-manager/models.json` from the `main` branch of openai/codex (Apache-2.0) at run time and writes it unmodified as the catalog. The file is not bundled with Vela.
 
 https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json
+
+## pi integration reference
+
+The pi integration (v0.59.0) follows approaches of two MIT-licensed projects as architectural reference only; it is independently written in Rust and TypeScript and contains no code from either project.
+
+- cc-switch at `662e21c58219f436115913241dc422b348319d10` (MIT; the cc-switch notice above applies): node-level read-modify-write of pi's `models.json`, touching only the application's own provider key and comparing it with the last written value before replacing or removing it, so that other providers and unknown fields are kept; and `app=pi` in `ccswitch://v1/import` links. Unlike cc-switch, Vela edits the file's own bytes in place, keeping comments, order and formatting.
+- yetone/magpie at `99be47a5f5ceab7666922cd687da0088b7e61d1e` (MIT): one provider node in `models.json` carrying models of several protocols, each with its own `api` and `baseUrl`; per-model metadata (`contextWindow`, `maxTokens`, `reasoning`, `input`, `cost`) so pi does not fall back to its defaults; `enabledModels` handling that never creates the list, adds the application's pattern only to an existing list and takes it out again on disconnect; and the principle that a refresh token has a single holder, under which Vela never refreshes pi's tokens and leaves renewal to pi.
+
+https://github.com/farion1231/cc-switch/tree/662e21c58219f436115913241dc422b348319d10
+https://github.com/yetone/magpie/tree/99be47a5f5ceab7666922cd687da0088b7e61d1e
