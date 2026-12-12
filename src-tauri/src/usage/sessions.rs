@@ -24,6 +24,8 @@ struct Cursor {
     session: Option<String>,
     parent: Option<String>,
     fork_at: Option<i64>,
+    /// The model of the latest turn of a Codex session, or of the latest
+    /// answer in a Claude Code session file.
     model: Option<String>,
     total: Tokens,
     signature: Option<String>,
@@ -33,6 +35,8 @@ struct Cursor {
     usage_end: Option<i64>,
     last_usage_at: Option<i64>,
     chain: BTreeMap<String, (Option<String>, i64)>,
+    /// The model each answer in `chain` came from, by the id of its line.
+    chain_models: BTreeMap<String, String>,
     messages: BTreeMap<String, (i64, Option<u64>, bool)>,
     message_usage: BTreeMap<String, String>,
     /// When each request of a Claude Code session was sent, by its id.
@@ -833,6 +837,7 @@ fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
                 .min_by_key(|(_, (_, time))| time)
                 .map(|(k, _)| k.clone())?;
             c.chain.remove(&key);
+            c.chain_models.remove(&key);
         }
     }
     if v["type"] != "assistant" {
@@ -842,6 +847,15 @@ fn claude(v: &Value, c: &mut Cursor, at: i64) -> Option<Record> {
         return claude_error(v, c, parent, at);
     }
     let m = &v["message"];
+    // A line Claude Code made up itself, with no request behind it, names
+    // `<synthetic>`; any other answer names the model it came from.
+    if let Some(model) = model_id(m["model"].as_str().filter(|name| *name != "<synthetic>")) {
+        let line = v["uuid"].as_str().map(safe_id);
+        if let Some(line) = line.filter(|line| c.chain.contains_key(line)) {
+            c.chain_models.insert(line, model.clone());
+        }
+        c.model = Some(model);
+    }
     let mid = safe_id(m["id"].as_str()?);
     let u = m.get("usage")?;
     let mut tokens = parse_tokens(u, true);
@@ -988,15 +1002,19 @@ fn code(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 /// An API error Claude Code wrote down in place of an answer: a request that
-/// failed. The line names no model and no consumption, so the record has
-/// neither; its id is the digest of the session and the line together.
+/// failed. Its id is the digest of the session and the line together. The
+/// line names no model, so the request is taken to have asked for the one
+/// the answer before it came from; no model answered it. A file with no
+/// answer before the line leaves the model unknown.
 fn claude_error(v: &Value, c: &Cursor, parent: Option<String>, at: i64) -> Option<Record> {
     let id = safe_id(&format!(
         "claude:error:{}:{}",
         v["sessionId"].as_str()?,
         v["uuid"].as_str()?
     ));
-    let start = parent.and_then(|id| c.chain.get(&id).map(|(_, at)| *at));
+    let start = parent
+        .as_ref()
+        .and_then(|id| c.chain.get(id).map(|(_, at)| *at));
     let mut r = base(
         "claude",
         id,
@@ -1010,13 +1028,37 @@ fn claude_error(v: &Value, c: &Cursor, parent: Option<String>, at: i64) -> Optio
         },
     );
     let a = &mut r.attempts[0];
+    a.requested_model = answered_before(c, parent).or_else(|| c.model.clone());
     a.outcome = "failed".into();
     a.status = v["apiErrorStatus"]
         .as_u64()
         .and_then(|status| u16::try_from(status).ok())
         .filter(|status| (100..600).contains(status));
     a.error_code = code(&v["error"]);
+    // A request turned away with a status that consumed nothing is what the
+    // gateway calls an unbilled rejection: the zeros Claude Code writes of
+    // its usage are what it consumed, priced as any usage is, at nothing.
+    // Of a failure with no status nothing is known.
+    if a.status.is_some_and(|status| status >= 400) {
+        let usage = &v["message"]["usage"];
+        let tokens = has_counters(usage).then(|| parse_tokens(usage, true));
+        if let Some(tokens) = tokens.filter(|tokens| !tokens.has_consumption()) {
+            a.tokens = tokens;
+        }
+    }
     Some(r)
+}
+/// The model of the answer nearest before the line `parent` names in its
+/// conversation, as far back as the chain kept of the file goes.
+fn answered_before(c: &Cursor, mut parent: Option<String>) -> Option<String> {
+    for _ in 0..c.chain.len() {
+        let line = parent?;
+        if let Some(model) = c.chain_models.get(&line) {
+            return Some(model.clone());
+        }
+        parent = c.chain.get(&line)?.0.clone();
+    }
+    None
 }
 
 #[cfg(test)]

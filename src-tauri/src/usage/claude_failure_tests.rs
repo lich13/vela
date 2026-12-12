@@ -2,7 +2,8 @@
 //! answer. These read such files as a sync does and say what is left of them.
 use super::super::{model::*, pricing::Pricing, query, storage_v12, store::Store};
 use super::{sync, Report};
-use std::{fs, path::Path};
+use serde_json::{json, Value};
+use std::{fs, io::Write, path::Path};
 
 const DAY: i64 = 86_400_000;
 const HOUR: i64 = 3_600_000;
@@ -165,13 +166,18 @@ fn an_api_error_in_a_session_file_is_a_failed_request_and_an_ended_message_a_suc
     assert_eq!(attempt.outcome, "failed");
     assert_eq!(attempt.status, Some(429));
     assert_eq!(attempt.error_code.as_deref(), Some("rate_limit"));
-    // The line's model is a placeholder and its usage all zeros: neither is
-    // a model that answered or a consumption that was reported.
+    // The line's model is a placeholder: the request asked for the model of
+    // the answer before it, and no model answered. Turned away, it consumed
+    // what its usage says, nothing; the fixture's model has no price here.
     assert_eq!(
-        (&attempt.requested_model, &attempt.response_model),
-        (&None, &None)
+        (attempt.requested_model.as_deref(), &attempt.response_model),
+        (Some("claude-fixture"), &None)
     );
-    assert_eq!(attempt.tokens, Tokens::default());
+    assert_eq!(
+        (attempt.tokens.input, attempt.tokens.output),
+        (Some(0), Some(0))
+    );
+    assert!(!attempt.tokens.has_consumption());
     assert_eq!(attempt.response_id, None);
     assert!(attempt.price.is_none());
     assert_eq!(attempt.transport, "session");
@@ -190,6 +196,10 @@ fn an_api_error_in_a_session_file_is_a_failed_request_and_an_ended_message_a_suc
     // No answer came back, so there is no status; it failed all the same.
     assert_eq!(attempt.status, None);
     assert_eq!(attempt.error_code.as_deref(), Some("server_error"));
+    // The turn it answers follows the failure before it, which names no
+    // model: the answer before that one does. Of its usage nothing is known.
+    assert_eq!(attempt.requested_model.as_deref(), Some("claude-fixture"));
+    assert_eq!(attempt.tokens, Tokens::default());
     assert_eq!(dropped.session_id, session);
     assert_eq!(dropped.finished_at, Some(BASE + 121_000));
     assert_eq!(dropped.known_success(), Some(false));
@@ -764,4 +774,423 @@ fn the_requests_before_a_failure_are_found_by_their_time() {
             "{sql}"
         );
     }
+}
+
+/// A line of a session file of the fixture's session: `fields`, the line's
+/// id, the line it follows and when it was written.
+fn entry(line: &str, parent: Option<&str>, at: i64, fields: Value) -> String {
+    let mut entry =
+        json!({"sessionId": FIXTURE, "uuid": line, "parentUuid": parent, "timestamp": at});
+    for (key, value) in fields.as_object().unwrap() {
+        entry[key] = value.clone();
+    }
+    entry.to_string()
+}
+fn prompt(line: &str, parent: Option<&str>, at: i64) -> String {
+    entry(
+        line,
+        parent,
+        at,
+        json!({"type": "user", "message": {"role": "user",
+            "content": "fixture-content.example.invalid"}}),
+    )
+}
+/// The answer `message` of `model`, which ended.
+fn reply(line: &str, parent: &str, at: i64, message: &str, model: &str) -> String {
+    entry(
+        line,
+        Some(parent),
+        at,
+        json!({"type": "assistant", "message": {"id": message, "model": model,
+            "role": "assistant", "stop_reason": "end_turn",
+            "usage": {"input_tokens": 100, "output_tokens": 8,
+                "cache_read_input_tokens": 20, "cache_creation_input_tokens": 5}}}),
+    )
+}
+/// What Claude Code 2.1 writes once the account's allowance is used up: an
+/// API error with a placeholder for a model and a usage of zeros.
+fn used_up(line: &str, parent: &str, at: i64) -> String {
+    entry(
+        line,
+        Some(parent),
+        at,
+        json!({"type": "assistant", "isApiErrorMessage": true, "apiErrorStatus": 429,
+            "apiError": "usage_limit_reached", "apiErrorType": "rate_limit_error",
+            "error": "rate_limit", "requestId": "fixture-request",
+            "message": {"id": "fixture-synthetic", "model": "<synthetic>",
+                "role": "assistant", "stop_reason": "stop_sequence",
+                "usage": {"input_tokens": 0, "output_tokens": 0,
+                    "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
+                    "server_tool_use": {"web_search_requests": 0}},
+                "content": [{"type": "text", "text": "fixture-content.example.invalid"}]}}),
+    )
+}
+/// The same line as a subagent of the session writes it.
+fn in_agent(line: String) -> String {
+    let mut line: Value = serde_json::from_str(&line).unwrap();
+    line["isSidechain"] = true.into();
+    line["agentId"] = "fixture-agent".into();
+    line.to_string()
+}
+fn append(home: &Path, relative: &str, lines: &[String]) {
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(home.join(relative))
+        .unwrap();
+    file.write_all(self::file(lines).as_bytes()).unwrap();
+}
+/// Gives each of `models` a price for every kind of token.
+fn price(prices: &Pricing, models: &[&str]) {
+    let view = prices.view();
+    let mut config = view.config;
+    config.auto_update = false;
+    for model in models {
+        config.fixed.insert(
+            (*model).into(),
+            json!({"input_cost_per_token": "0.01", "output_cost_per_token": "0.01",
+                "cache_read_input_token_cost": "0.01",
+                "cache_creation_input_token_cost": "0.01"}),
+        );
+    }
+    prices.configure(config, &view.revision).unwrap();
+}
+const MAIN: &str = "projects/fixture/fixture-claude-session.jsonl";
+const AGENT: &str = "projects/fixture/fixture-claude-session/subagents/agent-fixture.jsonl";
+
+/// What the record of the error line `line` says it asked for and consumed,
+/// and what it cost.
+fn asked(store: &Store, line: &str) -> (Option<String>, Option<String>, Tokens, Option<String>) {
+    let row = store.detail(&error_id(FIXTURE, line)).unwrap();
+    let a = row.final_attempt().unwrap();
+    assert_eq!(
+        (a.outcome.as_str(), row.completed),
+        ("failed", false),
+        "{line}"
+    );
+    assert_eq!(a.response_model, None, "{line}");
+    (
+        a.requested_model.clone(),
+        a.pricing_model.clone(),
+        a.tokens.clone(),
+        a.price.as_ref().map(|price| price.cost.clone()),
+    )
+}
+/// The usage of zeros a used-up allowance is written with.
+fn zeros() -> Tokens {
+    parse_tokens(
+        &json!({"input_tokens": 0, "output_tokens": 0,
+            "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}),
+        true,
+    )
+}
+
+#[test]
+fn a_used_up_allowance_asked_for_the_model_of_the_answer_before_it_and_cost_nothing() {
+    let (dir, mut store, prices) = fixture();
+    let home = dir.path().join("home");
+    price(
+        &prices,
+        &[
+            "claude-fixture",
+            "claude-fixture-other",
+            "claude-fixture-agent",
+        ],
+    );
+    write(
+        &home,
+        MAIN,
+        &file(&[
+            prompt("fixture-p1", None, BASE),
+            reply(
+                "fixture-r1",
+                "fixture-p1",
+                BASE + 1_000,
+                "fixture-m1",
+                "claude-fixture",
+            ),
+            prompt("fixture-p2", Some("fixture-r1"), BASE + 2_000),
+            used_up("fixture-e1", "fixture-p2", BASE + 3_000),
+            prompt("fixture-p3", Some("fixture-e1"), BASE + 60_000),
+            reply(
+                "fixture-r2",
+                "fixture-p3",
+                BASE + 61_000,
+                "fixture-m2",
+                "claude-fixture-other",
+            ),
+            // The conversation went back to the first answer and on from
+            // there: the answer before this turn is that one, not the last
+            // one of the file.
+            prompt("fixture-p4", Some("fixture-r1"), BASE + 120_000),
+            used_up("fixture-e2", "fixture-p4", BASE + 121_000),
+            // A line the file holds nothing before: the last answer of it.
+            used_up("fixture-e3", "fixture-elsewhere", BASE + 180_000),
+        ]),
+    );
+    write(
+        &home,
+        AGENT,
+        &file(&[
+            in_agent(prompt("fixture-a1", None, BASE + 4_000)),
+            in_agent(reply(
+                "fixture-a2",
+                "fixture-a1",
+                BASE + 5_000,
+                "fixture-m3",
+                "claude-fixture-agent",
+            )),
+            in_agent(prompt("fixture-a3", Some("fixture-a2"), BASE + 6_000)),
+            in_agent(used_up("fixture-a4", "fixture-a3", BASE + 7_000)),
+        ]),
+    );
+    let report = read(&mut store, &prices, &home, false);
+    assert_eq!((report.imported, report.errors), (7, 0));
+    for (line, model) in [
+        ("fixture-e1", "claude-fixture"),
+        ("fixture-e2", "claude-fixture"),
+        ("fixture-e3", "claude-fixture-other"),
+        ("fixture-a4", "claude-fixture-agent"),
+    ] {
+        // Asked for that model, which is what it is priced by: it consumed
+        // nothing and cost nothing.
+        assert_eq!(
+            asked(&store, line),
+            (
+                Some(model.into()),
+                Some(model.into()),
+                zeros(),
+                Some("0".into())
+            ),
+            "{line}"
+        );
+        let row = store.detail(&error_id(FIXTURE, line)).unwrap();
+        assert_eq!(row.final_attempt().unwrap().status, Some(429), "{line}");
+        assert_eq!(row.cost(), Some(rust_decimal::Decimal::ZERO), "{line}");
+    }
+    // Every request has a price: the three answers and the four failures.
+    let totals = store.dashboard(&all_time()).unwrap().totals;
+    assert_eq!((totals.requests, totals.unpriced), (7, 0));
+    assert_eq!(counted(&store), (7, 7, 3));
+    // Nothing the files identify their lines by, nor what they say in words,
+    // is kept.
+    let kept = serde_json::to_string(&rows(&store)).unwrap();
+    for told in [
+        "fixture-e1",
+        "fixture-a4",
+        "fixture-p4",
+        "fixture-m1",
+        "fixture-elsewhere",
+        "fixture-request",
+        "synthetic",
+        "usage_limit_reached",
+        "example.invalid",
+    ] {
+        assert!(!kept.contains(told), "{told}");
+    }
+}
+
+#[test]
+fn the_answer_before_a_failure_may_have_been_read_by_an_earlier_sync() {
+    let (dir, mut store, prices) = fixture();
+    let home = dir.path().join("home");
+    price(&prices, &["claude-fixture"]);
+    write(
+        &home,
+        MAIN,
+        &file(&[
+            prompt("fixture-p1", None, BASE),
+            reply(
+                "fixture-r1",
+                "fixture-p1",
+                BASE + 1_000,
+                "fixture-m1",
+                "claude-fixture",
+            ),
+        ]),
+    );
+    assert_eq!(read(&mut store, &prices, &home, false).imported, 1);
+    append(
+        &home,
+        MAIN,
+        &[
+            prompt("fixture-p2", Some("fixture-r1"), BASE + 2_000),
+            used_up("fixture-e1", "fixture-p2", BASE + 3_000),
+        ],
+    );
+    assert_eq!(read(&mut store, &prices, &home, false).imported, 1);
+    // And one whose line the file holds nothing before, the sync after.
+    append(
+        &home,
+        MAIN,
+        &[used_up("fixture-e2", "fixture-elsewhere", BASE + 60_000)],
+    );
+    assert_eq!(read(&mut store, &prices, &home, false).imported, 1);
+    for line in ["fixture-e1", "fixture-e2"] {
+        assert_eq!(
+            asked(&store, line),
+            (
+                Some("claude-fixture".into()),
+                Some("claude-fixture".into()),
+                zeros(),
+                Some("0".into())
+            ),
+            "{line}"
+        );
+    }
+    assert_eq!(store.dashboard(&all_time()).unwrap().totals.unpriced, 0);
+}
+
+#[test]
+fn with_no_answer_before_it_in_its_file_a_failure_names_no_model() {
+    let (dir, mut store, prices) = fixture();
+    let home = dir.path().join("home");
+    price(&prices, &["claude-fixture"]);
+    // The session's own file, read first, has an answer, and after it a
+    // failure whose line tells nothing of its usage.
+    let mut unreported: Value =
+        serde_json::from_str(&used_up("fixture-e0", "fixture-p2", BASE + 3_000)).unwrap();
+    unreported["message"]
+        .as_object_mut()
+        .unwrap()
+        .remove("usage");
+    write(
+        &home,
+        MAIN,
+        &file(&[
+            prompt("fixture-p1", None, BASE),
+            reply(
+                "fixture-r1",
+                "fixture-p1",
+                BASE + 1_000,
+                "fixture-m1",
+                "claude-fixture",
+            ),
+            prompt("fixture-p2", Some("fixture-r1"), BASE + 2_000),
+            unreported.to_string(),
+        ]),
+    );
+    // A subagent's file has no answer before its failure: only a line
+    // Claude Code made up itself, with a placeholder for a model.
+    write(
+        &home,
+        AGENT,
+        &file(&[
+            in_agent(prompt("fixture-a1", None, BASE + 4_000)),
+            in_agent(entry(
+                "fixture-a2",
+                Some("fixture-a1"),
+                BASE + 4_500,
+                json!({"type": "assistant", "message": {"id": "fixture-synthetic",
+                    "model": "<synthetic>", "role": "assistant",
+                    "stop_reason": "stop_sequence",
+                    "usage": {"input_tokens": 0, "output_tokens": 0}}}),
+            )),
+            in_agent(prompt("fixture-a3", Some("fixture-a2"), BASE + 5_000)),
+            in_agent(used_up("fixture-a4", "fixture-a3", BASE + 6_000)),
+        ]),
+    );
+    let report = read(&mut store, &prices, &home, false);
+    assert_eq!((report.imported, report.errors), (3, 0));
+    // The model is known, its usage is not, so there is no price.
+    assert_eq!(
+        asked(&store, "fixture-e0"),
+        (
+            Some("claude-fixture".into()),
+            Some("claude-fixture".into()),
+            Tokens::default(),
+            None
+        )
+    );
+    // No answer of another file lends it a model: it consumed nothing, but
+    // with no model there is nothing to price it by.
+    assert_eq!(asked(&store, "fixture-a4"), (None, None, zeros(), None));
+    let totals = store.dashboard(&all_time()).unwrap().totals;
+    assert_eq!((totals.requests, totals.unpriced), (3, 2));
+}
+
+#[test]
+fn failures_an_earlier_version_read_are_read_again_where_their_files_are_left() {
+    let (dir, mut store, prices) = fixture();
+    let home = dir.path().join("home");
+    let path = |name: &str| format!("projects/fixture/{name}.jsonl");
+    for (name, at) in [("fixture-left", BASE), ("fixture-gone", BASE + DAY)] {
+        let line = |n: &str| format!("{name}-{n}");
+        write(
+            &home,
+            &path(name),
+            &file(&[
+                prompt(&line("p1"), None, at),
+                reply(
+                    &line("r1"),
+                    &line("p1"),
+                    at + 1_000,
+                    &line("m1"),
+                    "claude-fixture",
+                ),
+                prompt(&line("p2"), Some(&line("r1")), at + 2_000),
+                used_up(&line("e1"), &line("p2"), at + 3_000),
+            ]),
+        );
+    }
+    // Read with no prices yet, then made what an earlier version made of
+    // the failures: no model and no usage. A record with less output than
+    // the one stored does not take its place, so that one goes first.
+    assert_eq!(read(&mut store, &prices, &home, false).imported, 4);
+    let failures = ["fixture-left-e1", "fixture-gone-e1"].map(|line| error_id(FIXTURE, line));
+    for id in &failures {
+        let mut earlier = store.detail(id).unwrap();
+        let a = &mut earlier.attempts[0];
+        a.requested_model = None;
+        a.pricing_model = None;
+        a.tokens = Tokens::default();
+        storage_v12::remove_record(&store.connection, id).unwrap();
+        store.write_batch(&[earlier], None).unwrap();
+    }
+    let earlier = store.detail(&failures[1]).unwrap();
+    let a = &earlier.attempts[0];
+    assert_eq!(
+        (&a.requested_model, &a.tokens, &a.price),
+        (&None, &Tokens::default(), &None)
+    );
+    // Its database was read as version 1 read sessions.
+    let generation = store.source_generation("claude").unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE metadata SET value='1' WHERE key='claude_timing_backfill_version'",
+            [],
+        )
+        .unwrap();
+    price(&prices, &["claude-fixture"]);
+    assert_eq!(read(&mut store, &prices, &home, false).imported, 0);
+    drop(store);
+    fs::remove_file(home.join(path("fixture-gone"))).unwrap();
+
+    // Opening it asks for the files to be read again, once.
+    for _ in 0..2 {
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.source_generation("claude").unwrap(), generation + 1);
+    }
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(read(&mut store, &prices, &home, false).imported, 2);
+    // The failure whose file is left is the same record, now with the model
+    // asked for and its usage of zeros, at no cost.
+    assert_eq!(
+        asked(&store, "fixture-left-e1"),
+        (
+            Some("claude-fixture".into()),
+            Some("claude-fixture".into()),
+            zeros(),
+            Some("0".into())
+        )
+    );
+    // The one whose file is gone stays as it was.
+    assert_eq!(
+        serde_json::to_value(store.detail(&failures[1]).unwrap()).unwrap(),
+        serde_json::to_value(&earlier).unwrap()
+    );
+    // Nothing is counted twice, and nothing is read again after.
+    assert_eq!(store.logs(&Filter::default()).unwrap().total, 4);
+    assert_eq!(counted(&store), (4, 4, 2));
+    assert_eq!(read(&mut store, &prices, &home, false).imported, 0);
 }
