@@ -178,11 +178,18 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
     let rt =
         crate::runtime::Runtime::at(Arc::new(NullSink), root.to_path_buf(), root.join(".codex"))
             .unwrap();
-    assert_eq!(
-        call(&rt, "get_pi_auth_state", Value::Null).await.unwrap(),
-        json!({"groups": [], "unreadable": false, "revision": "missing"})
-    );
-    // pi's files read as empty ones, and nothing earlier is kept.
+    let accounts = call(&rt, "get_pi_auth_state", Value::Null).await.unwrap();
+    assert_eq!(accounts["groups"], json!([]));
+    assert_eq!(accounts["unreadable"], false);
+    assert!(accounts["revision"].is_string());
+    let missing = call(
+        &rt,
+        "switch_pi_account",
+        json!({"id": "a", "expectedRevision": accounts["revision"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, code::ACCOUNT);
     for key in ["settings", "models", "auth"] {
         let view = call(&rt, "read_pi_file", json!({ "key": key }))
             .await
@@ -263,30 +270,6 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
     assert!(directory.get("pi").is_some());
     let revision = || json!("missing");
     for (name, args) in [
-        (
-            "switch_pi_account",
-            json!({"id": "a", "expectedRevision": revision()}),
-        ),
-        (
-            "rename_pi_account",
-            json!({"id": "a", "name": "b", "expectedRevision": revision()}),
-        ),
-        (
-            "delete_pi_account",
-            json!({"id": "a", "expectedRevision": revision()}),
-        ),
-        (
-            "split_pi_account",
-            json!({"id": "a", "expectedRevision": revision()}),
-        ),
-        (
-            "export_pi_account_document",
-            json!({"ids": ["a"], "expectedRevision": revision()}),
-        ),
-        (
-            "import_pi_account_document",
-            json!({"document": {}, "expectedRevision": revision()}),
-        ),
         ("read_config", json!({"clientId": "pi"})),
         ("read_previous_config", json!({"clientId": "pi"})),
         ("validate_config", json!({"clientId": "pi", "text": "{}"})),

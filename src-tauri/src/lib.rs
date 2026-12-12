@@ -254,6 +254,7 @@ pub(crate) struct DrainedMainEvents {
     config_states: Vec<serde_json::Value>,
     antigravity_auth: Option<antigravity::auth::AntigravityAuthState>,
     claude_auth: Option<claude_auth::ClaudeAuthState>,
+    pi_auth: Option<pi_auth::PiAuthState>,
     switch_error: Option<AppError>,
 }
 
@@ -265,6 +266,7 @@ pub(crate) struct PendingMainEvents {
     config_states: Mutex<std::collections::BTreeMap<String, serde_json::Value>>,
     antigravity_auth: Mutex<Option<antigravity::auth::AntigravityAuthState>>,
     claude_auth: Mutex<Option<claude_auth::ClaudeAuthState>>,
+    pi_auth: Mutex<Option<pi_auth::PiAuthState>>,
     switch_error: Mutex<Option<AppError>>,
     provider_tests: AtomicBool,
     pricing_state: AtomicBool,
@@ -283,6 +285,12 @@ impl PendingMainEvents {
     }
     fn record_claude_auth(&self, state: &claude_auth::ClaudeAuthState) {
         let mut slot = self.claude_auth.lock();
+        let mut next = state.clone();
+        next.added |= slot.as_ref().is_some_and(|s| s.added);
+        *slot = Some(next);
+    }
+    fn record_pi_auth(&self, state: &pi_auth::PiAuthState) {
+        let mut slot = self.pi_auth.lock();
         let mut next = state.clone();
         next.added |= slot.as_ref().is_some_and(|s| s.added);
         *slot = Some(next);
@@ -330,6 +338,7 @@ impl PendingMainEvents {
         DrainedMainEvents {
             antigravity_auth: self.antigravity_auth.lock().take(),
             claude_auth: self.claude_auth.lock().take(),
+            pi_auth: self.pi_auth.lock().take(),
             app_event,
             notification_state,
             provider_tests,
@@ -461,11 +470,7 @@ impl runtime::Sink for Host {
             }
             Event::AntigravityAuth(state) => emit_antigravity_auth_state(app, state),
             Event::ClaudeAuth(state) => emit_claude_auth_state(app, state),
-            Event::PiAuth(state) => {
-                if let Some(window) = main_visible_window(app) {
-                    let _ = window.emit(name, state);
-                }
-            }
+            Event::PiAuth(state) => emit_pi_auth_state(app, state),
             Event::Notice(message) => emit_switch_notice(app, *message),
             Event::Journal(change) => emit_main_app_event(app, change),
             Event::ProviderTests => emit_if_main_visible(app, MainSignal::ProviderTests, ()),
@@ -669,6 +674,16 @@ fn emit_claude_auth_state(app: &tauri::AppHandle, state: &claude_auth::ClaudeAut
         r.shell.pending_main.record_claude_auth(state);
     }
 }
+/// Tells the main window pi's accounts, or keeps the latest for when it is
+/// shown, with the mark of a login that newly joined them, as for Claude's.
+#[cfg(feature = "desktop")]
+fn emit_pi_auth_state(app: &tauri::AppHandle, state: &pi_auth::PiAuthState) {
+    if let Some(window) = main_visible_window(app) {
+        let _ = window.emit("pi-auth-state", state);
+    } else if let Some(r) = app.try_state::<Arc<Runtime>>() {
+        r.shell.pending_main.record_pi_auth(state);
+    }
+}
 #[cfg(feature = "desktop")]
 pub(crate) fn sync_window_on_show(app: &tauri::AppHandle, label: &str) {
     let Some(window) = app.get_webview_window(label) else {
@@ -702,6 +717,12 @@ pub(crate) fn sync_window_on_show(app: &tauri::AppHandle, label: &str) {
             let _ = window.emit("claude-auth-state", &state);
             if state.added {
                 let _ = window.emit("switch-notice", claude_auth::ADDED_NOTICE);
+            }
+        }
+        if let Some(state) = drained.pi_auth {
+            let _ = window.emit("pi-auth-state", &state);
+            if state.added {
+                let _ = window.emit("switch-notice", pi_auth::ADDED_NOTICE);
             }
         }
         if let Some(change) = drained.app_event {

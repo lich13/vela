@@ -665,8 +665,9 @@ const LOCK_LOST: &str = "Claude Code 的登录锁已被其他进程接管，已�
 /// has `renew` mark the locks every `beat` meanwhile, as their holder does
 /// while it works: left unmarked that long they are taken for abandoned.
 /// Answers what `work` gave and whether the locks were this holder's to the
-/// end. Once one is someone else's nothing is marked again.
-fn kept_while<T>(
+/// end. Once one is someone else's nothing is marked again. pi's switch
+/// holds its lock the same way.
+pub(crate) fn kept_while<T>(
     beat: Duration,
     renew: &mut (dyn FnMut() -> bool + Send),
     work: impl FnOnce() -> T,
