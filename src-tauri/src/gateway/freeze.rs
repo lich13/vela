@@ -12,6 +12,7 @@ const CLIENTS: &[ClientId] = &[
     ClientId::Agy,
     ClientId::Grok,
     ClientId::Dsh,
+    ClientId::Pi,
 ];
 const N: usize = CLIENTS.len();
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +27,7 @@ impl Scope {
             Self::Client(ClientId::Agy) => 2,
             Self::Client(ClientId::Grok) => 3,
             Self::Client(ClientId::Dsh) => 4,
+            Self::Client(ClientId::Pi) => 5,
         }
     }
 }

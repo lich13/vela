@@ -33,6 +33,8 @@ mod models_dev;
 #[cfg(feature = "desktop")]
 mod notifications;
 mod official;
+mod pi_auth;
+mod pi_config;
 #[cfg(feature = "desktop")]
 mod power;
 #[cfg(feature = "desktop")]
@@ -459,13 +461,18 @@ impl runtime::Sink for Host {
             }
             Event::AntigravityAuth(state) => emit_antigravity_auth_state(app, state),
             Event::ClaudeAuth(state) => emit_claude_auth_state(app, state),
+            Event::PiAuth(state) => {
+                if let Some(window) = main_visible_window(app) {
+                    let _ = window.emit(name, state);
+                }
+            }
             Event::Notice(message) => emit_switch_notice(app, *message),
             Event::Journal(change) => emit_main_app_event(app, change),
             Event::ProviderTests => emit_if_main_visible(app, MainSignal::ProviderTests, ()),
             Event::Usage => emit_if_main_visible(app, MainSignal::UsageState, ()),
             Event::Pricing => emit_if_main_visible(app, MainSignal::PricingState, ()),
             // A page that was hidden reads the periods again when it is shown.
-            Event::AntigravityQuota { changed } => {
+            Event::AntigravityQuota { changed } | Event::PiQuota { changed } => {
                 if *changed {
                     if let Some(window) = main_visible_window(app) {
                         let _ = window.emit(name, serde_json::json!({ "changed": true }));
@@ -722,7 +729,7 @@ pub(crate) fn sync_window_on_show(app: &tauri::AppHandle, label: &str) {
     if let Ok(state) = r.state() {
         let _ = window.emit("switch-state", &state);
     }
-    for g in [&r.gateway, &r.claude, &r.agy, &r.grok, &r.dsh] {
+    for g in [&r.gateway, &r.claude, &r.agy, &r.grok, &r.dsh, &r.pi] {
         if let Ok(view) = g.try_view() {
             let _ = window.emit("gateway-state", &view);
             let client_id = g.client_id();
@@ -1702,6 +1709,8 @@ pub fn run() {
             antigravity::auth::import_antigravity_accounts,
             claude_auth::export_claude_accounts,
             claude_auth::import_claude_accounts,
+            pi_auth::export_pi_accounts,
+            pi_auth::import_pi_accounts,
             usage::commands::export_usage_bill,
             usage::commands::open_pricing_directory,
             links::get_provider_imports,

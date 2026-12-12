@@ -190,13 +190,24 @@ pub(crate) fn export_account_documents(
         .lock()
         .exchange_export_documents(&ids, &expected_revision, &format)
 }
+/// pi keeps three files, which the `*_pi_file` commands read and write by
+/// their keys; none of them is the one file these commands mean.
+fn one_file(client_id: ClientId) -> Result<()> {
+    if client_id == ClientId::Pi {
+        return Err(crate::rpc::unsupported());
+    }
+    Ok(())
+}
 pub(crate) fn read_config(r: &Runtime, client_id: ClientId) -> Result<configuration::Document> {
+    one_file(client_id)?;
     r.gateway(client_id).read_config(&r.home(client_id)?)
 }
 pub(crate) fn read_previous_config(r: &Runtime, client_id: ClientId) -> Result<String> {
+    one_file(client_id)?;
     r.gateway(client_id).previous_config()
 }
 pub(crate) fn validate_config(client_id: ClientId, text: String) -> Result<()> {
+    one_file(client_id)?;
     configuration::validate(client_id, &text)
 }
 pub(crate) async fn save_config(
@@ -205,6 +216,7 @@ pub(crate) async fn save_config(
     expected_revision: String,
     client_id: ClientId,
 ) -> Result<configuration::Document> {
+    one_file(client_id)?;
     let _official_guard = r.official_tx.lock().await;
     let home = r.home(client_id)?;
     if client_id == ClientId::Codex {
@@ -263,6 +275,12 @@ pub(crate) async fn set_preferences(
             "请先停止 Grok Build 网关并处理恢复事务",
         ));
     }
+    if r.pi.guarded_home() && r.core.lock().preferences().pi_home != preferences.pi_home {
+        return Err(AppError::new(
+            code::GATEWAY,
+            "请先停止 pi 网关并处理恢复事务",
+        ));
+    }
     let s = {
         let mut core = r.core.lock();
         preferences.quota_refresh_seconds = core.preferences().quota_refresh_seconds;
@@ -273,6 +291,7 @@ pub(crate) async fn set_preferences(
     r.claude.observe_home(&r.home(ClientId::Claude)?);
     r.grok.observe_home(&r.home(ClientId::Grok)?);
     r.dsh.observe_home(&r.home(ClientId::Dsh)?);
+    r.pi.observe_home(&r.home(ClientId::Pi)?);
     r.publish(s.clone());
     Ok(s)
 }
@@ -315,6 +334,7 @@ pub(crate) fn get_gateway_directory(
         ClientId::Agy,
         ClientId::Grok,
         ClientId::Dsh,
+        ClientId::Pi,
     ]
     .into_iter()
     .map(|client| (client, r.gateway(client).directory_view()))
@@ -489,6 +509,36 @@ pub(crate) async fn commit_grok_import(
     let _ = r.refresh();
     result
 }
+/// What pi's gateway could take in from pi's own `models.json` and the other
+/// platforms' gateways.
+pub(crate) fn preview_pi_import(r: &Runtime) -> Result<gateway::pi::PiImportPreview> {
+    r.pi.preview_pi_import()
+}
+/// Takes in the chosen items of a preview, with the keys typed for those that
+/// need one.
+pub(crate) async fn commit_pi_import(
+    r: &Runtime,
+    token: String,
+    selected: Vec<String>,
+    keys: Option<std::collections::BTreeMap<String, String>>,
+    expected_revision: String,
+) -> Result<gateway::pi::PiImportResult> {
+    let _guard = r.official_tx.lock().await;
+    let result =
+        r.pi.commit_pi_import(
+            &token,
+            &selected,
+            &keys.unwrap_or_default(),
+            &expected_revision,
+        )
+        .await;
+    let _ = r.refresh();
+    result
+}
+pub(crate) fn cancel_pi_import(r: &Runtime, token: String) -> Result<()> {
+    r.pi.cancel_pi_import(&token);
+    Ok(())
+}
 pub(crate) async fn probe_provider_endpoints(
     r: &Runtime,
     client_id: ClientId,
@@ -626,6 +676,8 @@ pub(crate) async fn stop_gateway(
     let result = stop_gateway_for(r, client_id, expected_config_revision.as_deref()).await?;
     if client_id == ClientId::Agy {
         r.notice("已停用，新运行的 agy 恢复直连");
+    } else if client_id == ClientId::Pi {
+        r.notice("网关已停用");
     } else {
         r.notice(&format!(
             "已写入当前供应商，请重新打开 {}",

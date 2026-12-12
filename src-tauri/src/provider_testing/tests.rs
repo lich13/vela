@@ -18,11 +18,12 @@ pub(super) fn fixture() -> (tempfile::TempDir, Service) {
     let claude = codex.companion(dir.path().join("claude")).unwrap();
     let grok = codex.grok_companion(dir.path().join("grok")).unwrap();
     let dsh = codex.dsh_companion(dir.path().join("dsh")).unwrap();
+    let pi = codex.pi_companion(dir.path().join("pi")).unwrap();
     let usage = crate::usage::Service::new(dir.path());
-    for gateway in [&codex, &claude, &grok, &dsh] {
+    for gateway in [&codex, &claude, &grok, &dsh, &pi] {
         gateway.set_usage(usage.clone());
     }
-    let service = Service::new(dir.path(), [codex, claude, grok, dsh]).unwrap();
+    let service = Service::new(dir.path(), [codex, claude, grok, dsh, pi]).unwrap();
     service
         .0
         .clock
@@ -2938,7 +2939,8 @@ fn detection_controls_and_marks_are_isolated_for_identical_provider_ids() {
     let claude = codex.companion(dir.path().join("claude")).unwrap();
     let grok = codex.grok_companion(dir.path().join("grok")).unwrap();
     let dsh = codex.dsh_companion(dir.path().join("dsh")).unwrap();
-    let service = Service::new(dir.path(), [codex, claude, grok, dsh]).unwrap();
+    let pi = codex.pi_companion(dir.path().join("pi")).unwrap();
+    let service = Service::new(dir.path(), [codex, claude, grok, dsh, pi]).unwrap();
     let codex = service.state(ClientId::Codex, &id).unwrap();
     let claude = service.state(ClientId::Claude, &id).unwrap();
     assert_eq!(codex.platform.engine, Engine::ModelTrace);
@@ -3994,7 +3996,8 @@ fn legacy_inline_modeltrace_bank_migrates_to_separate_file_keeping_schema_3_idle
     let claude = codex.companion(dir.path().join("claude")).unwrap();
     let grok = codex.grok_companion(dir.path().join("grok")).unwrap();
     let dsh = codex.dsh_companion(dir.path().join("dsh")).unwrap();
-    let gateways = [codex, claude, grok, dsh];
+    let pi = codex.pi_companion(dir.path().join("pi")).unwrap();
+    let gateways = [codex, claude, grok, dsh, pi];
 
     let manifest = modeltrace::manifest();
     let (mut data, mut version) = modeltrace::bundled().unwrap();

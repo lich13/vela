@@ -89,6 +89,7 @@ fn parse(raw: &str) -> Result<Parsed> {
         Some("agy" | "antigravity") => Some(gateway::ClientId::Agy),
         Some("grok") => Some(gateway::ClientId::Grok),
         Some("dsh") => Some(gateway::ClientId::Dsh),
+        Some("pi") => Some(gateway::ClientId::Pi),
         _ => None,
     };
     use gateway::provider_protocol::Protocol;

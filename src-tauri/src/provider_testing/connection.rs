@@ -56,6 +56,9 @@ pub fn default_model(client: ClientId) -> &'static str {
         ClientId::Agy => "gemini-2.5-flash",
         ClientId::Dsh => "deepseek-v4-pro",
         ClientId::Codex => downgrade::DEFAULT_TEST_MODEL,
+        // pi's providers each speak their own protocol: no one model fits
+        // them all, and the first of a provider's list stands in.
+        ClientId::Pi => "",
     }
 }
 impl Service {
@@ -136,7 +139,7 @@ impl Service {
         let result = async {
             let client = client()?;
             // Gemini lists models under their own name, a page at a time.
-            let gemini = client_id == ClientId::Agy;
+            let gemini = target.gemini();
             if (gemini && crate::gateway::gemini::vertex(&target.base_url))
                 || target.vertex().is_some()
             {
@@ -352,7 +355,7 @@ impl Service {
         let target = &context.target;
         let model = target.model(&context.request.model);
         // The model is part of a Gemini address.
-        if target.client_id == ClientId::Agy && !crate::gateway::gemini::valid_model(&model) {
+        if target.gemini() && !crate::gateway::gemini::valid_model(&model) {
             return Err(failure("模型 ID 无效"));
         }
         let (path, mut payload) = payload(&context.request, &model, &target.protocol);

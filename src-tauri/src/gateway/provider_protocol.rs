@@ -41,12 +41,27 @@ impl Protocol {
     }
 }
 
+/// How a Messages provider is sent its key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MessagesAuth {
+    /// `x-api-key`, Anthropic's own.
+    ApiKey,
+    /// `Authorization: Bearer`, which some relays take alone.
+    Bearer,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Connection {
     pub protocol: Protocol,
     pub headers: BTreeMap<String, String>,
     pub query: BTreeMap<String, String>,
+    /// Messages only: how the key goes upstream; `None` is the protocol's
+    /// way. Saved for pi's providers; the request path reads it once pi's
+    /// forwarding does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages_auth: Option<MessagesAuth>,
 }
 impl Connection {
     pub fn authenticate(&self, headers: &mut hyper::HeaderMap, token: &str) -> Result<()> {

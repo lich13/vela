@@ -21,6 +21,11 @@ use crate::{
     },
     configuration::tree::{patch_config_tree, read_config_tree},
     errors::code,
+    pi_auth::{
+        delete_pi_account, export_pi_account_document, get_pi_auth_state,
+        import_pi_account_document, rename_pi_account, split_pi_account, switch_pi_account,
+    },
+    pi_config::{read_pi_file, read_previous_pi_file, restore_pi_file, save_pi_file},
     runtime::Runtime,
     storage::{AppError, Result},
     tray_quota_rpc::get_tray_quota,
@@ -32,6 +37,7 @@ use crate::{
         get_usage_state, refresh_antigravity_usage_quota, reload_pricing, search_pricing,
         set_usage_settings, sync_usage, update_models_dev, update_pricing,
     },
+    usage::{pi_quota::get_pi_usage_quota, pi_sessions::get_pi_usage_stats},
 };
 use handlers::*;
 use serde_json::{Map, Value};
@@ -67,6 +73,8 @@ const INTERNAL: &[&str] = &[
     "import_antigravity_account_document",
     "export_claude_account_document",
     "import_claude_account_document",
+    "export_pi_account_document",
+    "import_pi_account_document",
 ];
 
 pub(crate) fn internal(name: &str) -> bool {
@@ -145,6 +153,17 @@ commands! {
     blocking delete_claude_account(id, expected_revision);
     blocking export_claude_account_document(ids, expected_revision);
     blocking import_claude_account_document(document, expected_revision);
+    async get_pi_auth_state();
+    async switch_pi_account(id, expected_revision);
+    blocking rename_pi_account(id, name, expected_revision);
+    blocking delete_pi_account(id, expected_revision);
+    blocking split_pi_account(id, expected_revision);
+    blocking export_pi_account_document(ids, expected_revision);
+    blocking import_pi_account_document(document, expected_revision);
+    blocking read_pi_file(key);
+    blocking read_previous_pi_file(key);
+    async save_pi_file(key, text, expected_revision);
+    async restore_pi_file(key, expected_revision);
     blocking read_config(client_id);
     blocking read_previous_config(client_id);
     plain validate_config(client_id, text);
@@ -173,6 +192,9 @@ commands! {
     blocking preview_grok_import(selected);
     async commit_grok_import(token, expected_revision);
     blocking cancel_grok_import(token);
+    blocking preview_pi_import();
+    async commit_pi_import(token, selected, keys, expected_revision);
+    blocking cancel_pi_import(token);
     async probe_provider_endpoints(client_id, provider_id);
     async update_gateway(client_id, edit, expected_revision, expected_config_revision);
     blocking export_provider_copy(client_id, provider_id);
@@ -206,6 +228,8 @@ commands! {
     async refresh_antigravity_usage_quota();
     async get_claude_usage_stats(filter);
     async get_claude_usage_quota(refresh, account);
+    async get_pi_usage_stats(filter);
+    async get_pi_usage_quota(refresh, account);
     async get_tray_quota(client, ask, account_key);
     async get_usage_logs(filter);
     async get_usage_detail(id);

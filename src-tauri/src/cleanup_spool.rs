@@ -67,6 +67,7 @@ pub fn clean(data: &Path) -> usize {
         data.join("antigravity"),
         data.join("grok"),
         data.join("dsh"),
+        data.join("pi"),
     ] {
         if root != data && !owned(&root, true) {
             continue;

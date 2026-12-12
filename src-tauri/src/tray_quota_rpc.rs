@@ -23,6 +23,7 @@ pub(crate) enum TrayQuotaClient {
     Claude,
     Antigravity,
     Grok,
+    Pi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +217,7 @@ pub(crate) async fn get_tray_quota(
         TrayQuotaClient::Claude => claude(runtime, ask).await,
         TrayQuotaClient::Antigravity => antigravity(runtime, ask).await,
         TrayQuotaClient::Grok => grok(runtime, ask).await,
+        TrayQuotaClient::Pi => crate::usage::pi_quota::tray(runtime, ask, account_key).await,
     }
 }
 

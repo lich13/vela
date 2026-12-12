@@ -171,6 +171,7 @@ pub const ALL_CLIENTS: &[ClientId] = &[
     ClientId::Agy,
     ClientId::Grok,
     ClientId::Dsh,
+    ClientId::Pi,
 ];
 
 /// The platforms the panel shows for an instance, in the order of the tabs.
@@ -190,6 +191,7 @@ pub fn quick_client_label(client: ClientId) -> &'static str {
         ClientId::Agy => "agy",
         ClientId::Grok => "Grok",
         ClientId::Dsh => "DSH",
+        ClientId::Pi => "pi",
     }
 }
 
@@ -3526,6 +3528,7 @@ mod tests {
                 ("agy", "$0.00", 0.0),
                 ("Grok", "$0.00", 0.0),
                 ("DSH", "$0.00", 0.0),
+                ("pi", "$0.00", 0.0),
             ]
         );
     }

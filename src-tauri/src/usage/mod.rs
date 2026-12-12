@@ -30,6 +30,8 @@ pub(crate) mod grok_quota;
 mod grok_usage_tests;
 mod maintenance;
 pub mod model;
+pub(crate) mod pi_quota;
+pub(crate) mod pi_sessions;
 pub mod pricing;
 #[cfg(test)]
 mod pricing_mapping_tests;
@@ -1170,7 +1172,7 @@ impl AttemptTrace {
     pub fn anthropic(&self) -> Option<bool> {
         match self.trace.0.client.as_str() {
             "claude" => Some(true),
-            "grok" | "dsh" => None,
+            "grok" | "dsh" | "pi" => None,
             _ => Some(false),
         }
     }

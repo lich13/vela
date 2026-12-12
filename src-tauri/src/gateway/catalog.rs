@@ -972,10 +972,11 @@ async fn fetch(
     let fail = |message: &str| (message.to_owned(), None);
     let claude = input.client_id == super::ClientId::Claude
         || connection.is_some_and(|c| c.protocol == super::grok_config::Protocol::Messages);
+    let protocol = connection.map_or_else(|| input.client_id.default_protocol(), |c| c.protocol);
     // Gemini lists models under their own name, a page at a time.
-    let gemini = input.client_id == super::ClientId::Agy;
+    let gemini = protocol == super::grok_config::Protocol::GeminiNative;
     if (gemini && super::gemini::vertex(&input.base))
-        || (input.client_id == super::ClientId::Claude && super::vertex::anthropic(&input.base))
+        || super::vertex::anthropic_provider(input.client_id, protocol, &input.base)
     {
         return Err(fail("Vertex AI 没有模型列表接口，请在白名单填写模型 ID"));
     }

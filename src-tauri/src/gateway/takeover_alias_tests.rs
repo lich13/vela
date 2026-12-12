@@ -16,6 +16,7 @@ fn seed(client: ClientId, home: &Path) {
     let text = match client {
         ClientId::Dsh => panic!("DSH profile path is covered separately"),
         ClientId::Agy => panic!("Antigravity has no connection file to manage"),
+        ClientId::Pi => panic!("pi's node is written by pi's own takeover"),
         ClientId::Codex => format!("# keep fixture\nmodel_provider = 'custom'\n[model_providers.custom]\nbase_url = '{BASE}'\nexperimental_bearer_token = '{UPSTREAM}'\nwire_api = 'responses'\n"),
         ClientId::Claude => serde_json::to_string_pretty(&json!({"fixture":"keep", "env":{"ANTHROPIC_BASE_URL":BASE,"ANTHROPIC_AUTH_TOKEN":UPSTREAM}})).unwrap(),
         ClientId::Grok => format!("# keep fixture\n[models]\ndefault = 'fixture-model'\n[model.fixture-model]\nmodel = 'fixture-model'\napi_backend = 'responses'\nbase_url = '{BASE}'\napi_key = '{UPSTREAM}'\n"),
@@ -83,6 +84,7 @@ fn gateway_for(client: ClientId, data: &Path) -> (Gateway, Gateway) {
     let gateway = match client {
         ClientId::Dsh => panic!("DSH profile path is covered separately"),
         ClientId::Agy => panic!("Antigravity has no connection file to manage"),
+        ClientId::Pi => panic!("pi's node is written by pi's own takeover"),
         ClientId::Codex => root.clone(),
         ClientId::Claude => root.companion(data.join("claude")).unwrap(),
         ClientId::Grok => root.grok_companion(data.join("grok")).unwrap(),
