@@ -272,6 +272,26 @@ pi 把 Key 里的 `$NAME`、`${NAME}` 读作环境变量、以 `!` 开头的读�
 
 只接受 Codex 或 Claude Code 请求特征的上游可能拒绝经接入转来的 pi 请求；目标平台的网关停用期间，pi 在该节点上的请求都会失败。
 
+### pi 网络搜索走 Vela
+
+装有 pi 的网络搜索扩展 pi-web-access（pi 目录的 `npm/node_modules/pi-web-access`，或 `settings.json` 的 `packages` 列出它）时，“接入其他平台”区在各平台之后多一个开关“pi 网络搜索走 Vela”；没装时不显示，所选实例早于 v0.60.0 时也没有。打开后，pi-web-access 的搜索改走已接入平台的网关，由各家官方原生搜索回答。按 pi-web-access 0.48.0 的设置项写入 `web-search.json`：
+
+| 已接入的平台 | 搜索源 | 写入的键 |
+| --- | --- | --- |
+| DSH | `deepseek` | `deepseekBaseUrl`（`http://127.0.0.1:<端口>`，不带 `/v1`，扩展自己拼接口路径）、`deepseekApiKey` |
+| Codex | `openai` | `openaiResponsesUrl`（`http://127.0.0.1:<端口>/v1/responses`）、`openaiApiKey`、`openaiSearchModel`、`openaiSearchProviders: []` |
+| Grok Build | `xai` | `xaiResponsesUrl`（同上）、`xaiApiKey`、`xaiSearchModel`、`xaiSearchTools: ["web_search", "x_search"]` |
+| Antigravity | `gemini` | `geminiBaseUrl`（`http://127.0.0.1:<端口>`，扩展自己加 `/v1beta`）、`geminiApiKey`、`searchModel` |
+
+- **Key**：各平台为 pi 接入发放的访问 Key；以 `$` 或 `!` 开头时前面多写一个 `$`，pi-web-access 读回原值。`openaiSearchProviders` 写成空列表，否则 pi-web-access 会先用 pi 已登录的 `openai-codex`／`openai` 搜索，不经 Vela。
+- **路由**：`searchRouting.providers` 按 deepseek、openai、xai、gemini 的顺序排在用户原有的搜索源之前，同名的只留一个；`fallbackOn` 含 `transient`、`quota`、`network`、`empty`、`invalid-response`、`unsupported`，再接用户原有的类别。网关上的模型不会原生搜索时，回答里没有搜索调用（`invalid-response`）或报不支持（`unsupported`），搜索换下一个来源。`useCurrentModel` 写成 `false`，不用 pi 当前的模型和登录搜索。`searchProvider`／`provider` 会让 pi-web-access 忽略 `searchRouting`，开关打开期间暂时移除，还原时放回；`timeoutMs` 等其他字段保留。
+- **搜索模型**：开关打开后每个搜索源一行，标出经哪个平台、是否已写入。需要模型的各有一个下拉，只列该平台接入节点里协议相符的模型（OpenAI、xAI 为 Responses，Gemini 为 Gemini Native；Grok Build 的其他协议模型不列），默认第一个，所选保存在 pi 网关的 `gateway.json`。没有候选模型、或 `webSearch.allowedProviders` 不含它的搜索源跳过并说明原因。
+- **写入时机**：只在 pi 网关运行时写入，接入或断开平台、Key 重新发放、端口变化时随节点一起改写，pi 网关停用（含退出）时还原。写入、切换与还原后提示“重新加载 pi 后生效”：pi-web-access 只在第一次读设置时缓存，要在 pi 里 `/reload` 或重开 pi。
+- **还原**：网关记下每个写入的键和写入前的原文。关闭开关、断开对应平台、停用 pi 网关时，把仍是写入值的键还原（断开一个平台只还原它那几个键）；文件由网关创建、还原后为空时删除。键被外部修改后停止写入，开关行提示“web-search.json 被外部修改，已停止写入”，此时改搜索模型被拒绝；停用时被改的键保持原样。“重新写入”连同节点一起覆盖。写入与 `models.json` 同在一次带恢复记录的变更里，中断后在 Vela 启动或 pi 网关启停时收尾；收尾时对应平台的 Key 已被撤回的，这份文件保持原样。
+- **文件位置**：沿用 pi-web-access 的查找规则。pi 目录是自定义的（`PI_CODING_AGENT_DIR`，或在 Vela 里设了其他目录）时用 `<pi 目录>/web-search.json`；否则 `XDG_CONFIG_HOME` 已设置时依次找 `$XDG_CONFIG_HOME/pi/web-search.json`、`~/.pi/web-search.json`，都没有时用前者；未设置时依次找 `~/.pi/agent/web-search.json`、`~/.pi/web-search.json`，都没有时用前者。写过之后固定在记下的路径，直到还原。
+- **环境变量**：pi-web-access 让环境变量优先于设置文件：`DEEPSEEK_API_KEY`、`PI_DEEPSEEK_BASE_URL`、`OPENAI_API_KEY`、`XAI_API_KEY`、`GEMINI_API_KEY`、`GOOGLE_GEMINI_BASE_URL`。开关打开时，Vela 检查自己进程的环境，以及家目录下 shell 启动文件（`.zshenv`、`.zprofile`、`.zshrc`、`.zlogin`、`.bash_profile`、`.bash_login`、`.profile`、`.bashrc`、fish 的 `config.fish`）用 `export` 或 `set -x` 导出的变量名（不读取值）。发现时在对应搜索源一行提示“环境变量 X 会覆盖 Vela 写入的配置”，不再标“已写入”；shell 启动文件导出 `XDG_CONFIG_HOME` 或 `PI_CODING_AGENT_DIR` 而 Vela 自己没有时，开关行提示它可能让 pi-web-access 改读其他位置的配置。Windows 不检查 PowerShell profile；pi 从其他方式启动（终端程序自己的环境、launchd 等）继承的变量 Vela 看不到，以 pi 里的实际搜索为准。
+- **影响范围**：pi-web-access 的 DeepSeek 网页抓取、Gemini 的视频理解（含上传）、网页读取与搜索共用这组 Key 和地址，开关打开后也改走 Vela 的对应网关。
+
 ### 仅为 pi 开启
 
 Codex、Claude Code、Antigravity、Grok Build、DSH 的网关页在“启用”右侧有“仅为 pi 开启”按钮：该平台的网关只为 pi 的接入运行，不接管该平台的客户端。pi 不是本实例启用的平台、或所选实例早于 v0.60.0 时不显示；服务器版没有 Antigravity，命令也拒绝；pi 自己的网关页没有这个按钮。
