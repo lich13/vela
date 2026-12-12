@@ -262,6 +262,44 @@ it("shows the takeover controls for Claude and for no client without threads", a
   ).not.toBeInTheDocument();
 });
 
+it("lets pi's providers take new threads, except those speaking Gemini", async () => {
+  const user = userEvent.setup();
+  const commit = vi.fn().mockResolvedValue(undefined);
+  const props = {
+    clientId: "pi" as const,
+    revision: "pi-revision",
+    disabled: false,
+    commit,
+    report: vi.fn(),
+  };
+  const view = render(
+    <ProviderControls
+      {...props}
+      provider={{ ...provider, protocol: "messages", takeNewThreads: false }}
+    />,
+  );
+  // pi's summaries carry no session, so there is nothing to hand off after.
+  expect(
+    screen.queryByRole("button", { name: `${provider.name} 压缩后接管` }),
+  ).not.toBeInTheDocument();
+  await user.click(
+    screen.getByRole("button", { name: `${provider.name} 新线程接管` }),
+  );
+  expect(commit).toHaveBeenCalledWith(
+    { op: "takeoverProvider", id: provider.id, takeNewThreads: true },
+    "pi-revision",
+  );
+  view.rerender(
+    <ProviderControls
+      {...props}
+      provider={{ ...provider, protocol: "gemini_native" }}
+    />,
+  );
+  expect(
+    screen.queryByRole("button", { name: `${provider.name} 新线程接管` }),
+  ).not.toBeInTheDocument();
+});
+
 it("edits the provider RPM cap in the shared control", async () => {
   const user = userEvent.setup();
   const commit = vi.fn().mockResolvedValue(undefined);

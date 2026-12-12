@@ -128,7 +128,11 @@ pub struct ProviderCardModel {
     pub runtime_alert: Option<String>,
     pub fault_event_id: Option<String>,
     pub fault_provider_id: Option<String>,
+    /// Whether the provider may take over after a compaction.
     pub show_codex_policies: bool,
+    /// Whether the provider may take new threads: Codex's, Claude's, and pi's
+    /// but those speaking Gemini, with which pi sends no session.
+    pub show_new_threads: bool,
     pub handoff_after_compaction: bool,
     pub take_new_threads: bool,
     pub concurrency_label: String,
@@ -1094,6 +1098,13 @@ pub(crate) fn derive_gateway_card(
                 fault_event_id: fault.map(|f| f.event_id.clone()),
                 fault_provider_id: fault.map(|_| p.id.clone()),
                 show_codex_policies: matches!(view.client_id, ClientId::Codex | ClientId::Claude),
+                show_new_threads: match view.client_id {
+                    ClientId::Codex | ClientId::Claude => true,
+                    ClientId::Pi => {
+                        p.protocol != Some(gateway::grok_config::Protocol::GeminiNative)
+                    }
+                    _ => false,
+                },
                 handoff_after_compaction: p.handoff_after_compaction,
                 take_new_threads: p.take_new_threads,
                 concurrency_label: format!("并发 {}/{conc_cap}", p.active_requests),

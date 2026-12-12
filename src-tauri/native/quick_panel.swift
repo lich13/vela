@@ -110,6 +110,7 @@ struct ProviderCardModel: Codable, Equatable, Identifiable {
     let faultEventId: String?
     let faultProviderId: String?
     let showCodexPolicies: Bool
+    let showNewThreads: Bool
     let handoffAfterCompaction: Bool
     let takeNewThreads: Bool
     let concurrencyLabel: String
@@ -382,7 +383,7 @@ extension QuotaCardModel {
 extension ProviderCardModel {
     private enum CodingKeys: String, CodingKey {
         case id, name, priority, selected, selectLabel, handoffStatus
-        case runtimeAlert, faultEventId, faultProviderId, showCodexPolicies
+        case runtimeAlert, faultEventId, faultProviderId, showCodexPolicies, showNewThreads
         case handoffAfterCompaction, takeNewThreads, concurrencyLabel, maxConcurrency
         case rpmLabel, maxRpm, queued, queueLabel, canMoveUp, canMoveDown, quota
     }
@@ -398,6 +399,7 @@ extension ProviderCardModel {
         faultEventId = try c.decodeIfPresent(String.self, forKey: .faultEventId)
         faultProviderId = try c.decodeIfPresent(String.self, forKey: .faultProviderId)
         showCodexPolicies = try c.decodeIfPresent(Bool.self, forKey: .showCodexPolicies) ?? false
+        showNewThreads = try c.decodeIfPresent(Bool.self, forKey: .showNewThreads) ?? showCodexPolicies
         handoffAfterCompaction = try c.decodeIfPresent(Bool.self, forKey: .handoffAfterCompaction) ?? false
         takeNewThreads = try c.decodeIfPresent(Bool.self, forKey: .takeNewThreads) ?? false
         concurrencyLabel = try c.decodeIfPresent(String.self, forKey: .concurrencyLabel) ?? "0/∞"
@@ -1942,6 +1944,8 @@ struct QuickProviderRowView: View {
                             "clientId": clientId
                         ])
                     }
+                }
+                if provider.showNewThreads {
                     policyChip("新线程", active: provider.takeNewThreads) {
                         store.dispatch([
                             "op": "toggleProviderPolicy",

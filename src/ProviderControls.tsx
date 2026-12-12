@@ -174,35 +174,41 @@ function ProviderControls({
       setSaving(false);
     }
   };
+  // pi's sessions are told apart, so a provider may take new ones; pi sends
+  // no session with Gemini, and its summaries carry none to hand off after.
+  const newThreads =
+    clientId === "codex" ||
+    clientId === "claude" ||
+    (clientId === "pi" && provider.protocol !== "gemini_native");
   return (
     <div className="provider-controls">
       {(clientId === "codex" || clientId === "claude") && (
-        <>
-          <button
-            type="button"
-            className="provider-takeover"
-            aria-label={`${provider.name} 压缩后接管`}
-            title="压缩后接管"
-            aria-pressed={provider.handoffAfterCompaction}
-            disabled={disabled || saving}
-            onClick={() => void togglePolicy("handoffAfterCompaction")}
-          >
-            <span className="policy-dot" />
-            压缩后
-          </button>
-          <button
-            type="button"
-            className="provider-takeover"
-            aria-label={`${provider.name} 新线程接管`}
-            title="新线程接管"
-            aria-pressed={provider.takeNewThreads}
-            disabled={disabled || saving}
-            onClick={() => void togglePolicy("takeNewThreads")}
-          >
-            <span className="policy-dot" />
-            新线程
-          </button>
-        </>
+        <button
+          type="button"
+          className="provider-takeover"
+          aria-label={`${provider.name} 压缩后接管`}
+          title="压缩后接管"
+          aria-pressed={provider.handoffAfterCompaction}
+          disabled={disabled || saving}
+          onClick={() => void togglePolicy("handoffAfterCompaction")}
+        >
+          <span className="policy-dot" />
+          压缩后
+        </button>
+      )}
+      {newThreads && (
+        <button
+          type="button"
+          className="provider-takeover"
+          aria-label={`${provider.name} 新线程接管`}
+          title="新线程接管"
+          aria-pressed={provider.takeNewThreads}
+          disabled={disabled || saving}
+          onClick={() => void togglePolicy("takeNewThreads")}
+        >
+          <span className="policy-dot" />
+          新线程
+        </button>
       )}
       <button
         ref={concurrencyRef}
