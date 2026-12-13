@@ -29,6 +29,8 @@ pub(crate) mod grok_quota;
 #[cfg(test)]
 mod grok_usage_tests;
 mod maintenance;
+#[cfg(test)]
+mod metered_tools_tests;
 pub mod model;
 #[cfg(test)]
 mod operations_v17_tests;
