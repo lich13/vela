@@ -152,33 +152,27 @@ fn published(id: &str) -> Option<String> {
     if let Some(model) = aliases().get(bare) {
         return Some(model.clone());
     }
-    let variants = crate::models_dev::names(&id, true);
-    for variant in variants {
+    for variant in crate::models_dev::names(&id, true) {
         if let Some(model) = aliases().get(&variant) {
             return Some(model.clone());
         }
         if catalog().contains_key(&variant) {
             return Some(variant);
         }
-        for (alias, model) in aliases() {
-            if variant
-                .strip_prefix(&format!("{alias}-"))
-                .is_some_and(|suffix| {
-                    dated(suffix) || alias.starts_with("gpt-") && codex_suffix(suffix)
-                })
-            {
-                return Some(model.clone());
-            }
+        // A spelling followed by a date or a Codex suffix. Every spelling that
+        // ends before a `-` is looked up, shortest first: the order in which a
+        // walk of the sorted table meets the ones that match.
+        let spellings = || variant.match_indices('-').map(|(at, _)| &variant[..at]);
+        let suffixed = |spelling: &str| {
+            let suffix = &variant[spelling.len() + 1..];
+            dated(suffix) || spelling.starts_with("gpt-") && codex_suffix(suffix)
+        };
+        if let Some(model) = spellings().find_map(|s| aliases().get(s).filter(|_| suffixed(s))) {
+            return Some(model.clone());
         }
-        for model in catalog().keys() {
-            for spelling in [model.clone(), model.replace('.', "-")] {
-                if let Some(suffix) = variant.strip_prefix(&format!("{spelling}-")) {
-                    let codex = model.starts_with("gpt-") && codex_suffix(suffix);
-                    if dated(suffix) || codex {
-                        return Some(model.clone());
-                    }
-                }
-            }
+        // Only dotted keys are left: every hyphenated key is an alias above.
+        if let Some(model) = spellings().find(|s| catalog().contains_key(*s) && suffixed(s)) {
+            return Some(model.into());
         }
     }
     None
