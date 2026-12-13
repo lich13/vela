@@ -883,12 +883,42 @@ pub(super) const STATUS_CODES: &[Code] = &[
         category: ServiceError,
     },
 ];
-pub(super) const LIMIT_HEADERS: &[(&str, ErrorBasis)] = &[
-    ("anthropic-ratelimit-input-tokens-remaining", InputTokens),
-    ("anthropic-ratelimit-output-tokens-remaining", OutputTokens),
-    ("x-ratelimit-remaining-tokens", Tpm),
-    ("anthropic-ratelimit-tokens-remaining", Tpm),
-    ("x-ratelimit-remaining-project-tokens", Tpm),
-    ("x-ratelimit-remaining-requests", Rpm),
-    ("anthropic-ratelimit-requests-remaining", Rpm),
+/// The header that tells what is left of a limit, the one that tells when it
+/// resets, and the limit. The first one used up names the limit.
+pub(super) const LIMIT_HEADERS: &[(&str, &str, ErrorBasis)] = &[
+    (
+        "anthropic-ratelimit-input-tokens-remaining",
+        "anthropic-ratelimit-input-tokens-reset",
+        InputTokens,
+    ),
+    (
+        "anthropic-ratelimit-output-tokens-remaining",
+        "anthropic-ratelimit-output-tokens-reset",
+        OutputTokens,
+    ),
+    (
+        "x-ratelimit-remaining-tokens",
+        "x-ratelimit-reset-tokens",
+        Tpm,
+    ),
+    (
+        "anthropic-ratelimit-tokens-remaining",
+        "anthropic-ratelimit-tokens-reset",
+        Tpm,
+    ),
+    (
+        "x-ratelimit-remaining-project-tokens",
+        "x-ratelimit-reset-project-tokens",
+        Tpm,
+    ),
+    (
+        "x-ratelimit-remaining-requests",
+        "x-ratelimit-reset-requests",
+        Rpm,
+    ),
+    (
+        "anthropic-ratelimit-requests-remaining",
+        "anthropic-ratelimit-requests-reset",
+        Rpm,
+    ),
 ];
