@@ -1033,7 +1033,13 @@ fn system_packages_are_told_by_their_managers_records() {
     // Ubuntu's `dsh` and `pi` are other programs: under `/bin` before
     // `/usr/bin` took it in, or for one architecture of several.
     write(&info.join("dsh.list"), "/.\n/bin\n/bin/dsh\n");
-    write(&info.join("pi:amd64.list"), "/.\n/usr/bin/pi\n");
+    // Windows takes no `:` in a file's name; dpkg is not there anyway.
+    let pi = if cfg!(windows) {
+        "pi.list"
+    } else {
+        "pi:amd64.list"
+    };
+    write(&info.join(pi), "/.\n/usr/bin/pi\n");
     assert_eq!(told(Dsh, "/usr/bin/dsh", &debian), other("dsh"));
     assert_eq!(told(Pi, "/usr/bin/pi", &debian), other("pi"));
     assert_eq!(
@@ -1719,7 +1725,13 @@ fn a_cli_off_the_path_is_found_where_its_manager_put_it() {
     let names = spec(ClientId::Codex).names;
     let unset = |_: &str| None;
     let bun = home.join(".bun/bin").join(names[0]);
-    let volta = home.join(".volta/bin").join(names[0]);
+    // Volta keeps its programs in the local app data on Windows.
+    let volta = if cfg!(windows) {
+        home.join("AppData/Local/Volta/bin")
+    } else {
+        home.join(".volta/bin")
+    }
+    .join(names[0]);
     write(&volta, "fixture");
     write(&bun, "fixture");
     // Not on the path: Bun's folder, searched before Volta's.
