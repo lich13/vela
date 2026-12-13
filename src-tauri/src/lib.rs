@@ -400,7 +400,7 @@ impl runtime::Sink for Host {
                     let _ = window.emit(name, state);
                 }
                 #[cfg(target_os = "macos")]
-                quick_macos::notify_state_changed(app);
+                quick_macos::accounts_changed(app, state.error.clone());
             }
             Event::Error(error) => emit_switch_error(app, (*error).clone()),
             Event::StartupError(error) => {

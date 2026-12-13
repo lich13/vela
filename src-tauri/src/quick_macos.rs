@@ -3,7 +3,6 @@
 //! `native/quick_panel.swift` is a pure renderer and window host.
 
 use crate::{
-    core::ViewState,
     gateway::{self, quota::QuotaView, ClientId, ProviderView},
     instances::{self, InstanceState},
     power, process_control, quick,
@@ -785,6 +784,8 @@ struct EphemeralState {
     limit_close_seq: u64,
     /// Bumped by every one-off failure of a slot, so only its newest timer clears it.
     error_seqs: [u64; 3],
+    /// Why this machine's accounts could not be read, as the last state told.
+    accounts_error: Option<String>,
     cancelling_waits: HashSet<String>,
     quotas: HashMap<(ClientId, String), QuotaView>,
     in_flight_quotas: HashSet<(ClientId, String, String)>,
@@ -1156,13 +1157,8 @@ impl Host {
         let selected_client = shown_client(&prefs, &visible_clients);
         let client_visible = selected_client.is_some();
 
-        let accounts: Option<ViewState> = r.state().ok();
-        let pref_theme = accounts
-            .as_ref()
-            .map(|a| a.preferences.theme.as_str())
-            .unwrap_or("system");
-        let appearance_mode = match pref_theme {
-            "dark" | "light" => pref_theme.to_owned(),
+        let appearance_mode = match r.core.lock().preferences().theme.as_str() {
+            theme @ ("dark" | "light") => theme.to_owned(),
             _ => "system".to_owned(),
         };
 
@@ -1272,7 +1268,7 @@ impl Host {
             .local_error
             .clone()
             .or(gateway_err)
-            .or_else(|| accounts.filter(|_| server.is_none()).and_then(|a| a.error));
+            .or_else(|| st.accounts_error.clone().filter(|_| server.is_none()));
         let (instances, instance_status, instance_retry) = instance_row(st.instances.as_ref());
         // The dials rest until the shown instance has been read.
         let speed = speed_supported(st.instances.as_ref()).then(|| {
@@ -2702,6 +2698,15 @@ pub fn hide(app: &tauri::AppHandle) {
     } else {
         let _ = app.run_on_main_thread(do_hide);
     }
+}
+
+/// This machine's account state was told anew. Only why it could not be read
+/// is kept: the panel reads the rest where it lives.
+pub fn accounts_changed(app: &tauri::AppHandle, error: Option<String>) {
+    if let Some(host) = PANEL_HOST.get() {
+        host.state.lock().accounts_error = error;
+    }
+    notify_state_changed(app);
 }
 
 pub fn notify_state_changed(_app: &tauri::AppHandle) {
