@@ -746,7 +746,7 @@
   width: max-content;
   padding: 5px 8px;
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: var(--elevated);
   color: var(--ink);
   white-space: normal;
