@@ -437,20 +437,29 @@ impl Runtime {
                 // receiving its response. Only a web panel needs the
                 // latter: the native one refreshes itself. Nobody watching
                 // needs it either, and the view is not read to find out.
+                // The view read to find out is the one `refresh`, asked
+                // right after, tells: it is not read a second time.
+                let read = Mutex::new(None);
                 let ticking = |attentive: bool| {
+                    let mut read = read.lock();
+                    *read = None;
                     g.has_health_wait()
-                        || (cfg!(not(target_os = "macos"))
-                            && attentive
-                            && g.try_view().is_ok_and(|view| {
+                        || (cfg!(not(target_os = "macos")) && attentive && {
+                            let view = g.try_view();
+                            let receiving = view.as_ref().is_ok_and(|view| {
                                 view.pending_requests
                                     .iter()
                                     .any(|request| request.received_bytes.is_some())
-                            }))
+                            });
+                            *read = Some(view);
+                            receiving
+                        })
                 };
                 let refresh = |attentive: bool| {
                     g.report_diagnostics();
+                    let view = read.lock().take();
                     if attentive {
-                        r.tell_gateway(&g);
+                        r.tell_view(view.unwrap_or_else(|| g.try_view()));
                     }
                 };
                 follow_gateway(events, &watched, || r.sink.attentive(), ticking, refresh).await;
@@ -1003,7 +1012,10 @@ impl Runtime {
         }
     }
     fn tell_gateway(&self, gateway: &gateway::Gateway) {
-        match gateway.try_view() {
+        self.tell_view(gateway.try_view());
+    }
+    fn tell_view(&self, view: Result<gateway::View>) {
+        match view {
             Ok(view) => self.sink.emit(Event::Gateway(&view)),
             Err(error) => self.sink.emit(Event::Error(&error)),
         }
