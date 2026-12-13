@@ -42,7 +42,6 @@ export default function ProviderEndpoints({
   const [notice, setNotice] = useState("");
   const [failedSwap, setFailedSwap] = useState<string | null>(null);
   const baseline = useRef<EditRevision>(revision);
-  const mounted = useRef(true);
   const dirty = draft !== null;
   const urls = draft ?? runtime.extraBaseUrls;
   // A list put back as the gateway has it is no longer a draft.
@@ -52,12 +51,6 @@ export default function ProviderEndpoints({
         ? null
         : next,
     );
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   useDirtyReport(dirty, onDirtyChange);
   useBusyReport(busy, onBusyChange);
   useEffect(() => {
@@ -87,7 +80,7 @@ export default function ProviderEndpoints({
       setFailedSwap(edit.op === "swapEndpoint" ? String(edit.baseUrl) : null);
       setError(errorOf(e).message);
     } finally {
-      if (mounted.current) setBusy(false);
+      setBusy(false);
     }
   };
   const measure = async () => {
@@ -98,11 +91,11 @@ export default function ProviderEndpoints({
         clientId,
         providerId: provider.id,
       });
-      if (mounted.current) update(state);
+      update(state);
     } catch (e) {
-      if (mounted.current) setError(errorOf(e).message);
+      setError(errorOf(e).message);
     } finally {
-      if (mounted.current) setProbing(false);
+      setProbing(false);
     }
   };
   const result = (url: string) => {
