@@ -2038,24 +2038,34 @@ impl Exchange<'_> {
             self.ids.clear();
             return false;
         }
-        self.claude_owner = None;
-        self.unpinned = None;
-        self.set_unbounded(false);
+        self.unfix();
         self.request_budget.begin_again();
         self.request_budget.attach_traffic(&self.traffic);
         self.attempted = 0;
         self.ordinary_attempts = 0;
         self.transient_retries = 0;
-        self.retry_owner = None;
         // What that provider refused says nothing about the next.
         self.hard_denied.clear();
         self.capacity_protected = false;
+        self.rpm_retry_after = None;
+        self.end_capacity_wait();
+        true
+    }
+    /// The request has no provider to go back to any more: not the one
+    /// endless mode fixed it to, with what that set aside, nor the one a
+    /// retry returns to.
+    fn unfix(&mut self) {
+        self.claude_owner = None;
+        self.retry_owner = None;
+        self.unpinned = None;
+        self.set_unbounded(false);
+    }
+    /// No capacity cooldown is left for the request to wait out.
+    fn end_capacity_wait(&mut self) {
         self.capacity_pending = false;
         self.capacity_wait_owner = None;
         self.capacity_retry_after = None;
-        self.rpm_retry_after = None;
         self.capacity_sources.clear();
-        true
     }
     /// A provider this request may go to is set to take requests of `kind`:
     /// the kind has a queue, and the request is not the ordinary queue's.
@@ -2195,10 +2205,7 @@ impl Exchange<'_> {
         if needed && ids.is_empty() {
             return false;
         }
-        self.unpinned = None;
-        self.claude_owner = None;
-        self.retry_owner = None;
-        self.set_unbounded(false);
+        self.unfix();
         self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
         self.ids = ids;
         self.ordinary_attempts = attempts;
@@ -2230,19 +2237,13 @@ impl Exchange<'_> {
             }
             self.busy.retain(|busy| busy != id);
             if !manual_locked && self.delegate(kind) {
-                self.claude_owner = None;
-                self.retry_owner = None;
-                self.unpinned = None;
-                self.set_unbounded(false);
+                self.unfix();
                 self.request_budget.begin_again();
                 self.request_budget.attach_traffic(&self.traffic);
                 self.attempted = 0;
                 self.ordinary_attempts = 0;
                 self.transient_retries = 0;
-                self.capacity_pending = false;
-                self.capacity_wait_owner = None;
-                self.capacity_retry_after = None;
-                self.capacity_sources.clear();
+                self.end_capacity_wait();
                 return true;
             }
             let settled_any =
@@ -2257,23 +2258,14 @@ impl Exchange<'_> {
                 self.ids = ordinary.ids;
                 self.routes = ordinary.routes;
             } else {
-                self.claude_owner = None;
-                self.retry_owner = None;
-                self.unpinned = None;
-                self.set_unbounded(false);
+                self.unfix();
                 self.ids.clear();
                 return false;
             }
         }
         if !self.reselects() {
-            self.claude_owner = None;
-            self.retry_owner = None;
-            self.unpinned = None;
-            self.capacity_pending = false;
-            self.capacity_wait_owner = None;
-            self.capacity_retry_after = None;
-            self.capacity_sources.clear();
-            self.set_unbounded(false);
+            self.unfix();
+            self.end_capacity_wait();
             self.ids.clear();
             if self.plan.cursor_pinned.is_some()
                 || (self.plan.unknown_affinity && self.total_attempted > 0)
@@ -2301,13 +2293,8 @@ impl Exchange<'_> {
         self.plan.pinned = (self.mode == "manual")
             .then(|| self.gateway.routing_ids(None).into_iter().next())
             .flatten();
-        self.claude_owner = None;
-        self.retry_owner = None;
-        self.capacity_pending = false;
-        self.capacity_wait_owner = None;
-        self.capacity_retry_after = None;
-        self.capacity_sources.clear();
-        self.set_unbounded(false);
+        self.unfix();
+        self.end_capacity_wait();
         self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
         (self.ids, self.routes) = super::attempt::queue(
             self.gateway,
@@ -2358,10 +2345,7 @@ impl Exchange<'_> {
                     &self.hard_denied,
                     self.parts.uri.path(),
                 );
-                self.capacity_pending = false;
-                self.capacity_wait_owner = None;
-                self.capacity_retry_after = None;
-                self.capacity_sources.clear();
+                self.end_capacity_wait();
             }
             if let Some(position) = self
                 .previous_provider
@@ -2747,9 +2731,7 @@ impl Exchange<'_> {
                 .capacity_wait_owner
                 .take()
                 .filter(|owner| self.ids.contains(owner));
-            self.capacity_pending = false;
-            self.capacity_retry_after = None;
-            self.capacity_sources.clear();
+            self.end_capacity_wait();
             return End::Again;
         }
         End::Stop
