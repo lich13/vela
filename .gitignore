@@ -12,6 +12,7 @@ artifacts/
 !src-tauri/src/usage/fixtures/pi/*.jsonl
 !src-tauri/src/gateway/fixtures/*.jsonl
 __pycache__/
+.claude/
 auth.json
 config.toml
 .env*

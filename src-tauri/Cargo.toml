@@ -1,7 +1,7 @@
 [package]
 name = "vela"
 version = "0.62.0"
-description = "Independent Codex, Claude Code, Antigravity (agy), Grok Build and DSH providers and local gateways"
+description = "Independent Codex, Claude Code, Antigravity (agy), Grok Build, DSH and pi providers and local gateways"
 edition = "2021"
 rust-version = "1.92"
 license = "MIT"
@@ -13,6 +13,8 @@ crate-type = ["rlib"]
 [[bin]]
 name = "vela"
 path = "src/main.rs"
+# It has no tests of its own; those that run the program are in tests/.
+test = false
 
 [features]
 default = ["desktop"]
@@ -89,7 +91,7 @@ mime = "0.3"
 multer = "3"
 flate2 = "1"
 brotli = "9"
-zstd = "0.14.3"
+zstd = { version = "0.14.3", default-features = false }
 yawc = { version = "0.4.2", default-features = false, features = ["zlib", "rustls-ring"] }
 rusqlite = { version = "0.41", features = ["bundled", "functions", "fallible_uint"] }
 rust_decimal = { version = "1", features = ["serde-str"] }
