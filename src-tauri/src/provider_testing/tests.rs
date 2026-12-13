@@ -2228,6 +2228,18 @@ fn deleting_a_provider_with_detection_on_lets_the_scheduler_rest_and_drops_what_
         .detection_timing
         .contains_key(&scope_key(ClientId::Codex, &other)));
 }
+#[test]
+fn an_automatic_round_that_cannot_start_waits_before_it_is_tried_again() {
+    let (dir, service) = fixture();
+    let id = add(&service, dir.path(), ClientId::Codex, 1, "responses");
+    // No Codex request has gone through the gateway: no round can start.
+    enable_detection(&service, dir.path(), &id, "fixed", 5);
+    let at = service.now() + 61_000;
+    service.tick(at, false).unwrap();
+    assert!(status(&service, &id).error.is_some());
+    assert!(service.state(ClientId::Codex, &id).unwrap().jobs.is_empty());
+    assert_eq!(service.next_due_sleep(at), Duration::from_secs(60));
+}
 #[tokio::test]
 async fn endpoint_selection_is_fixed_and_catalogs_are_isolated() {
     let primary = Arc::new(std::sync::atomic::AtomicUsize::new(0));

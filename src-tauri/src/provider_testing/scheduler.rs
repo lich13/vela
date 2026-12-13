@@ -383,7 +383,7 @@ impl Service {
         });
         Ok(())
     }
-    fn next_due_sleep(&self, wall: i64) -> Duration {
+    pub(super) fn next_due_sleep(&self, wall: i64) -> Duration {
         let data = self.0.data.lock();
         // Active automatic jobs or never-ticked enabled detections wake promptly.
         if data.saved.jobs.iter().any(|j| j.automatic && !j.terminal()) {
@@ -403,7 +403,9 @@ impl Service {
                 needs_immediate_eval = true;
                 break;
             };
-            if let Some(next_at) = status.next_at {
+            // A round that failed to start is tried again after the default
+            // wait, not at once, every second, while its time stays past.
+            if let Some(next_at) = status.next_at.filter(|_| status.error.is_none()) {
                 let rem = next_at.saturating_sub(wall).max(0);
                 earliest_ms = Some(earliest_ms.map_or(rem, |cur| cur.min(rem)));
             }
@@ -734,21 +736,23 @@ impl Service {
             }
         }
         for (provider_id, config) in launch {
-            let revision = gateway.try_view()?.revision;
-            if let Err(error) = self.start_job(
-                Request {
-                    client_id: client,
-                    provider_id: provider_id.clone(),
-                    expected_revision: revision,
-                    model: config.model,
-                    endpoint: config.endpoint,
-                    kind: Kind::Fingerprint,
-                    concurrency: 1,
-                    prompt: None,
-                    tokenizer: false,
-                },
-                true,
-            ) {
+            let started = gateway.try_view().and_then(|view| {
+                self.start_job(
+                    Request {
+                        client_id: client,
+                        provider_id: provider_id.clone(),
+                        expected_revision: view.revision,
+                        model: config.model,
+                        endpoint: config.endpoint,
+                        kind: Kind::Fingerprint,
+                        concurrency: 1,
+                        prompt: None,
+                        tokenizer: false,
+                    },
+                    true,
+                )
+            });
+            if let Err(error) = started {
                 if let Some(status) = self
                     .0
                     .data
