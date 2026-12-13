@@ -1386,39 +1386,48 @@ impl Core {
         {
             return Err(AppError::new(code::PREFERENCES, "刷新间隔需为 10–86400 秒"));
         }
-        let dsh = Path::new(&prefs.dsh_home);
-        if !dsh.is_absolute() {
-            return Err(AppError::new(code::PATH, "DSH 目录必须是绝对路径"));
-        }
-        storage::resolve_user_path(dsh)?;
-        let pi = Path::new(&prefs.pi_home);
-        if !pi.is_absolute() {
-            return Err(AppError::new(code::PATH, "pi 目录必须是绝对路径"));
-        }
-        storage::resolve_user_path(pi)?;
-        let grok = Path::new(&prefs.grok_home);
-        if !grok.is_absolute() {
-            return Err(AppError::new(code::PATH, "Grok Build 目录必须是绝对路径"));
-        }
-        storage::resolve_user_path(grok)?;
-        let claude = Path::new(&prefs.claude_home);
-        if !claude.is_absolute() {
-            return Err(AppError::new(code::PATH, "Claude 配置目录必须是绝对路径"));
-        }
-        storage::resolve_user_path(claude)?;
         if !["system", "dark", "light"].contains(&prefs.theme.as_str()) {
             return Err(AppError::new(code::THEME, "主题无效"));
         }
-        let root = PathBuf::from(&prefs.codex_home);
-        if !root.is_absolute() {
-            return Err(AppError::new(code::PATH, "请选择已存在的 Codex 配置目录"));
+        // Only the folders this save changes are checked: one that is missing
+        // or was removed since must not keep the switches from being saved.
+        let current = &self.store.preferences;
+        for (chosen, kept, name) in [
+            (&prefs.dsh_home, &current.dsh_home, "DSH 目录"),
+            (&prefs.pi_home, &current.pi_home, "pi 目录"),
+            (&prefs.grok_home, &current.grok_home, "Grok Build 目录"),
+            (&prefs.claude_home, &current.claude_home, "Claude 配置目录"),
+        ] {
+            if chosen == kept {
+                continue;
+            }
+            let path = Path::new(chosen);
+            if !path.is_absolute() {
+                return Err(AppError::new(code::PATH, &format!("{name}必须是绝对路径")));
+            }
+            storage::resolve_user_path(path)?;
         }
-        let codex_managed = storage::managed_user_uid(&root)?.is_some();
-        let resolved_root = storage::resolve_user_path(&root)?;
-        if !storage::is_existing_user_dir(&resolved_root)? {
-            return Err(AppError::new(code::PATH, "请选择已存在的 Codex 配置目录"));
-        }
-        if !prefs.cli_path.is_empty()
+        let codex_home = if prefs.codex_home == current.codex_home {
+            current.codex_home.clone()
+        } else {
+            let root = PathBuf::from(&prefs.codex_home);
+            if !root.is_absolute() {
+                return Err(AppError::new(code::PATH, "请选择已存在的 Codex 配置目录"));
+            }
+            let codex_managed = storage::managed_user_uid(&root)?.is_some();
+            let resolved_root = storage::resolve_user_path(&root)?;
+            if !storage::is_existing_user_dir(&resolved_root)? {
+                return Err(AppError::new(code::PATH, "请选择已存在的 Codex 配置目录"));
+            }
+            let normalized: PathBuf = if codex_managed {
+                resolved_root.components().collect()
+            } else {
+                std::fs::canonicalize(&resolved_root).map_err(storage::io_error)?
+            };
+            normalized.to_string_lossy().into()
+        };
+        if prefs.cli_path != current.cli_path
+            && !prefs.cli_path.is_empty()
             && (!Path::new(&prefs.cli_path).is_absolute() || !Path::new(&prefs.cli_path).is_file())
         {
             return Err(AppError::new(
@@ -1426,14 +1435,9 @@ impl Core {
                 "请选择 Codex CLI 可执行文件的绝对路径",
             ));
         }
-        let normalized_codex = if codex_managed {
-            resolved_root.components().collect()
-        } else {
-            std::fs::canonicalize(&resolved_root).map_err(storage::io_error)?
-        };
         let old = self.store.clone();
         self.store.preferences = prefs;
-        self.store.preferences.codex_home = normalized_codex.to_string_lossy().into();
+        self.store.preferences.codex_home = codex_home;
         if let Err(e) = self.persist() {
             self.store = old;
             return Err(e);
@@ -1986,6 +1990,29 @@ mod tests {
         let mut prefs = c.preferences();
         prefs.pi_home = "relative/agent".into();
         assert_eq!(c.set_preferences(prefs).unwrap_err().code, code::PATH);
+    }
+    #[test]
+    fn switches_save_without_a_codex_directory_and_a_new_one_is_still_checked() {
+        let t = tempfile::tempdir().unwrap();
+        // A first launch on a machine where Codex never ran.
+        let mut c = Core::new(t.path().join("app"), t.path().join("missing-codex")).unwrap();
+        let mut prefs = c.preferences();
+        prefs.auto_check_updates = false;
+        prefs.system_notifications = false;
+        prefs.theme = "dark".into();
+        let saved = c.set_preferences(prefs).unwrap().preferences;
+        assert!(!saved.auto_check_updates && !saved.system_notifications);
+        assert_eq!(saved.codex_home, c.preferences().codex_home);
+
+        let mut moved = c.preferences();
+        moved.codex_home = t.path().join("still-missing").to_string_lossy().into();
+        assert_eq!(c.set_preferences(moved).unwrap_err().code, code::PATH);
+        let mut cli = c.preferences();
+        cli.cli_path = "relative/codex".into();
+        assert_eq!(c.set_preferences(cli).unwrap_err().code, code::CLI);
+        let mut theme = c.preferences();
+        theme.theme = "sepia".into();
+        assert_eq!(c.set_preferences(theme).unwrap_err().code, code::THEME);
     }
 }
 
