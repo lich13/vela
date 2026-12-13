@@ -106,14 +106,7 @@ function ShareRow({
   ...where
 }: {
   label: string;
-  row: {
-    sharePercent: number;
-    requests: number;
-    tokens: number;
-    reasoningTokens: number;
-    reasoningReported?: boolean;
-    costUsd: string;
-  };
+  row: Omit<AntigravityUsageStats["families"][number], "family" | "label">;
   cost: string;
   action?: ReactNode;
   "data-provider"?: string;
