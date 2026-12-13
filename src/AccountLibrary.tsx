@@ -1,4 +1,10 @@
-import type { ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ArrowLeftRight,
   Check,
@@ -12,9 +18,104 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import type { EventMap } from "./bridge-contracts";
+import { subscriptions } from "./subscriptions";
+import { errorOf } from "./types";
 
 // What the Claude Code, Antigravity and pi account pages share. Each page
 // still decides what a row tells of its account and what its menu offers.
+
+type AccountEvent =
+  | "claude-auth-state"
+  | "antigravity-auth-state"
+  | "pi-auth-state";
+
+/**
+ * The saved accounts of one client as its page holds them: read once, kept
+ * current by the client's `event`, and changed by one operation at a time.
+ * `read` has to stay the same function from one render to the next.
+ */
+export function useAccountLibrary<K extends AccountEvent>(
+  event: K,
+  read: () => Promise<EventMap[K]>,
+  notify: (msg: string) => void,
+  setError: (msg: string) => void,
+) {
+  type State = EventMap[K];
+  const [state, setState] = useState<State | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Without a first state the list has nothing to show, so a failed first
+  // read stays in its place; later failures go to the banner.
+  const [loadError, setLoadError] = useState("");
+  const sequence = useRef(0);
+  const received = useRef(false);
+  received.current = state !== null;
+
+  const load = useCallback(async () => {
+    const id = ++sequence.current;
+    try {
+      const next = await read();
+      if (id === sequence.current) setState(next);
+    } catch (e) {
+      if (id === sequence.current)
+        (received.current ? setError : setLoadError)(errorOf(e).message);
+    }
+  }, [read, setError]);
+  /** Takes a state that is newer than any read still on its way. */
+  const accept = useCallback((next: State) => {
+    sequence.current++;
+    setState(next);
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const events = subscriptions((e) => setError(errorOf(e).message));
+    events.watch(event, accept);
+    return () => {
+      sequence.current++;
+      events.dispose();
+    };
+  }, [event, load, accept, setError]);
+
+  /**
+   * Runs one operation and resolves to whether it went through. A failure is
+   * told through `fail`, which is the banner unless a dialog shows its own,
+   * and the accounts are read again.
+   */
+  const attempt = async (
+    fn: () => Promise<void>,
+    fail: (message: string) => void = setError,
+  ) => {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+      return true;
+    } catch (e) {
+      fail(errorOf(e).message);
+      void load();
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  /** Makes a change that answers with the new state, then tells `notice`. */
+  const run = (
+    fn: () => Promise<State>,
+    notice: (next: State) => string,
+    fail?: (message: string) => void,
+  ) => {
+    const id = ++sequence.current;
+    return attempt(async () => {
+      const next = await fn();
+      // An event that came in the meantime is newer than this answer.
+      if (id === sequence.current) setState(next);
+      notify(notice(next));
+    }, fail);
+  };
+
+  return { state, busy, loadError, load, accept, attempt, run };
+}
 
 /**
  * The heading row of an account page, with import and export as a pair and a

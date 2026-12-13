@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Info, Pencil, Trash2 } from "lucide-react";
 import {
   AccountMenuItem,
   AccountRow,
   AccountsEmpty,
   AccountsHeading,
+  useAccountLibrary,
 } from "./AccountLibrary";
 import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { currentInstance, useInstance } from "./instance";
-import { subscriptions } from "./subscriptions";
 import type {
   AntigravityAccountItem,
   AntigravityAuthState,
@@ -17,7 +17,6 @@ import type {
 import { AppModal } from "./AppDialogs";
 import { confirmAction } from "./confirmation";
 import Modal from "./Modal";
-import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
 
 type Props = {
@@ -33,6 +32,8 @@ type DialogState =
   | { type: "rename"; item: AntigravityAccountItem }
   | { type: "delete"; item: AntigravityAccountItem };
 
+const read = () => command("get_antigravity_auth_state");
+
 export default function AntigravityAccounts({
   heading,
   notify,
@@ -46,20 +47,13 @@ export default function AntigravityAccounts({
   const exchanges =
     supports("import_antigravity_account_document") &&
     supports("export_antigravity_account_document");
-  const [state, setState] = useState<AntigravityAuthState | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { state, busy, loadError, load, accept, attempt, run } =
+    useAccountLibrary("antigravity-auth-state", read, notify, setError);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [search, setSearch] = useState("");
 
   const [name, setName] = useState("");
-  const sequence = useRef(0);
-  const received = useRef(false);
-  received.current = state !== null;
-
   const [dialogError, setDialogError] = useTransientError();
-  // Without a first state the list has nothing to show, so a failed first
-  // read stays in its place; later failures go to the banner.
-  const [loadError, setLoadError] = useState("");
   const isDialogDirty = dialog?.type === "rename" && name !== dialog.item.name;
   useDirtyReport(isDialogDirty, onDirtyChange);
   const closeDialog = () => {
@@ -78,80 +72,25 @@ export default function AntigravityAccounts({
     setDialogError("");
   };
 
-  const load = useCallback(async () => {
-    const id = ++sequence.current;
-    try {
-      const next = await command("get_antigravity_auth_state");
-      if (id === sequence.current) setState(next);
-    } catch (e) {
-      if (id === sequence.current)
-        (received.current ? setError : setLoadError)(errorOf(e).message);
-    }
-  }, [setError]);
-
-  useEffect(() => {
-    void load();
-    const events = subscriptions((e) => setError(errorOf(e).message));
-    events.watch("antigravity-auth-state", (next) => {
-      sequence.current++;
-      setState(next);
-    });
-    return () => {
-      sequence.current++;
-      events.dispose();
-    };
-  }, [load, notify, setError]);
-
   const runAction = async (
     fn: () => Promise<AntigravityAuthState>,
-    formatNotice: (next: AntigravityAuthState) => string,
+    notice: (next: AntigravityAuthState) => string,
   ) => {
-    setBusy(true);
-    const id = ++sequence.current;
-    setError("");
     setDialogError("");
-    try {
-      const next = await fn();
-      if (id === sequence.current) setState(next);
-      const msg = formatNotice(next);
-      if (next.relaunchFailed)
-        notify(`${msg}；自动重启 Antigravity 失败，请手动打开应用`);
-      else if (msg) notify(msg);
-      closeDialog();
-    } catch (e) {
-      if (dialog) setDialogError(errorOf(e).message);
-      else setError(errorOf(e).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /** Runs an import; `run` resolves to nothing when its dialog was dismissed. */
-  const transfer = async (run: () => Promise<string | null>) => {
-    setBusy(true);
-    setError("");
-    try {
-      const msg = await run();
-      if (msg) notify(msg);
-    } catch (e) {
-      setError(errorOf(e).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
+    const told = (next: AntigravityAuthState) =>
+      notice(next) +
+      (next.relaunchFailed ? "；自动重启 Antigravity 失败，请手动打开应用" : "");
+    if (await run(fn, told, dialog ? setDialogError : undefined)) closeDialog();
   };
 
   // Accounts removed while the picker is open drop out of the selection.
   const exportable = (state?.accounts ?? [])
     .map((a) => a.id)
     .filter((id) => exportIds?.includes(id));
-  const exportSelected = async () => {
+  const exportSelected = () => {
     if (!state || !exportable.length) return;
-    setBusy(true);
-    setError("");
     setDialogError("");
-    try {
+    void attempt(async () => {
       const count = await command("export_antigravity_accounts", {
         instance: currentInstance(),
         ids: exportable,
@@ -161,12 +100,7 @@ export default function AntigravityAccounts({
       if (count == null) return;
       notify(`已导出 ${count} 个账号；文件包含登录凭据，请妥善保管`);
       closeExport();
-    } catch (e) {
-      setDialogError(errorOf(e).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
+    }, setDialogError);
   };
 
   const shown = (state?.accounts ?? []).filter((a) =>
@@ -187,20 +121,23 @@ export default function AntigravityAccounts({
         search={search}
         onSearch={setSearch}
         onImport={() =>
-          void transfer(async () => {
+          void attempt(async () => {
             const result = await command("import_antigravity_accounts", {
               instance: currentInstance(),
               expectedRevision: state!.revision,
             });
-            if (!result) return null;
-            setState(result.state);
+            // The open dialog was dismissed.
+            if (!result) return;
+            accept(result.state);
             const skipped = result.skipped
               ? `${result.skipped} 个账号已存在`
               : "";
-            return result.added
-              ? `已导入 ${result.added} 个账号` +
-                  (skipped && `，${skipped}，未改动`)
-              : `没有新账号可导入${skipped && `，${skipped}`}`;
+            notify(
+              result.added
+                ? `已导入 ${result.added} 个账号` +
+                    (skipped && `，${skipped}，未改动`)
+                : `没有新账号可导入${skipped && `，${skipped}`}`,
+            );
           })
         }
         onExport={() => {
@@ -425,7 +362,7 @@ export default function AntigravityAccounts({
               type="button"
               className="primary"
               disabled={busy || !exportable.length}
-              onClick={() => void exportSelected()}
+              onClick={exportSelected}
             >
               导出所选
             </button>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, Info, Pencil, Trash2 } from "lucide-react";
 import {
   AccountMenuItem,
@@ -6,6 +6,7 @@ import {
   AccountsEmpty,
   AccountsHeading,
   PlanBadge,
+  useAccountLibrary,
 } from "./AccountLibrary";
 import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
@@ -31,6 +32,8 @@ type DialogState =
   | { type: "rename"; item: ClaudeAccountItem }
   | { type: "delete"; item: ClaudeAccountItem };
 
+const read = () => command("get_claude_auth_state");
+
 export default function ClaudeAccounts({
   heading,
   notify,
@@ -44,23 +47,16 @@ export default function ClaudeAccounts({
   const exchanges =
     supports("import_claude_account_document") &&
     supports("export_claude_account_document");
-  const [state, setState] = useState<ClaudeAuthState | null>(null);
+  const { state, busy, loadError, load, accept, attempt, run } =
+    useAccountLibrary("claude-auth-state", read, notify, setError);
   // While the Claude gateway runs, requests go to its provider, not to the
   // account chosen here.
   const [gatewayRunning, setGatewayRunning] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [search, setSearch] = useState("");
 
   const [name, setName] = useState("");
-  const sequence = useRef(0);
-  const received = useRef(false);
-  received.current = state !== null;
-
   const [dialogError, setDialogError] = useTransientError();
-  // Without a first state the list has nothing to show, so a failed first
-  // read stays in its place; later failures go to the banner.
-  const [loadError, setLoadError] = useState("");
   const isDialogDirty = dialog?.type === "rename" && name !== dialog.item.name;
   useDirtyReport(isDialogDirty, onDirtyChange);
   const closeDialog = () => {
@@ -79,19 +75,7 @@ export default function ClaudeAccounts({
     setDialogError("");
   };
 
-  const load = useCallback(async () => {
-    const id = ++sequence.current;
-    try {
-      const next = await command("get_claude_auth_state");
-      if (id === sequence.current) setState(next);
-    } catch (e) {
-      if (id === sequence.current)
-        (received.current ? setError : setLoadError)(errorOf(e).message);
-    }
-  }, [setError]);
-
   useEffect(() => {
-    void load();
     let gone = false;
     // An event is newer than a first read that is still on its way.
     let gatewayKnown = false;
@@ -103,10 +87,6 @@ export default function ClaudeAccounts({
       })
       .catch(() => {});
     const events = subscriptions((e) => setError(errorOf(e).message));
-    events.watch("claude-auth-state", (next) => {
-      sequence.current++;
-      setState(next);
-    });
     events.watch("gateway-state", (next) => {
       if (next.clientId !== "claude") return;
       gatewayKnown = true;
@@ -114,58 +94,27 @@ export default function ClaudeAccounts({
     });
     return () => {
       gone = true;
-      sequence.current++;
       events.dispose();
     };
-  }, [load, setError]);
+  }, [setError]);
 
   const runAction = async (
     fn: () => Promise<ClaudeAuthState>,
-    formatNotice: (next: ClaudeAuthState) => string,
+    notice: (next: ClaudeAuthState) => string,
   ) => {
-    setBusy(true);
-    const id = ++sequence.current;
-    setError("");
     setDialogError("");
-    try {
-      const next = await fn();
-      if (id === sequence.current) setState(next);
-      notify(formatNotice(next));
+    if (await run(fn, notice, dialog ? setDialogError : undefined))
       closeDialog();
-    } catch (e) {
-      if (dialog) setDialogError(errorOf(e).message);
-      else setError(errorOf(e).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /** Runs an import; `run` resolves to nothing when its dialog was dismissed. */
-  const transfer = async (run: () => Promise<string | null>) => {
-    setBusy(true);
-    setError("");
-    try {
-      const msg = await run();
-      if (msg) notify(msg);
-    } catch (e) {
-      setError(errorOf(e).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
   };
 
   // Accounts removed while the picker is open drop out of the selection.
   const exportable = (state?.accounts ?? [])
     .map((a) => a.id)
     .filter((id) => exportIds?.includes(id));
-  const exportSelected = async () => {
+  const exportSelected = () => {
     if (!state || !exportable.length) return;
-    setBusy(true);
-    setError("");
     setDialogError("");
-    try {
+    void attempt(async () => {
       const count = await command("export_claude_accounts", {
         instance: currentInstance(),
         ids: exportable,
@@ -175,12 +124,7 @@ export default function ClaudeAccounts({
       if (count == null) return;
       notify(`已导出 ${count} 个账号；文件包含登录凭据，请妥善保管`);
       closeExport();
-    } catch (e) {
-      setDialogError(errorOf(e).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
+    }, setDialogError);
   };
 
   // One email can hold a login in several organizations, so those match too.
@@ -202,20 +146,23 @@ export default function ClaudeAccounts({
         search={search}
         onSearch={setSearch}
         onImport={() =>
-          void transfer(async () => {
+          void attempt(async () => {
             const result = await command("import_claude_accounts", {
               instance: currentInstance(),
               expectedRevision: state!.revision,
             });
-            if (!result) return null;
-            setState(result.state);
+            // The open dialog was dismissed.
+            if (!result) return;
+            accept(result.state);
             const skipped = result.skipped
               ? `${result.skipped} 个账号本机的登录相同或更新`
               : "";
-            return result.added || result.updated
-              ? `已导入 ${result.added} 个账号，更新 ${result.updated} 个` +
-                  (skipped && `；${skipped}，未改动`)
-              : `没有可导入的账号${skipped && `，${skipped}`}`;
+            notify(
+              result.added || result.updated
+                ? `已导入 ${result.added} 个账号，更新 ${result.updated} 个` +
+                    (skipped && `；${skipped}，未改动`)
+                : `没有可导入的账号${skipped && `，${skipped}`}`,
+            );
           })
         }
         onExport={() => {
@@ -465,7 +412,7 @@ export default function ClaudeAccounts({
               type="button"
               className="primary"
               disabled={busy || !exportable.length}
-              onClick={() => void exportSelected()}
+              onClick={exportSelected}
             >
               导出所选
             </button>

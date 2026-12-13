@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, Pencil, Split, Trash2 } from "lucide-react";
 import {
   AccountMenuItem,
@@ -6,6 +6,7 @@ import {
   AccountsEmpty,
   AccountsHeading,
   PlanBadge,
+  useAccountLibrary,
 } from "./AccountLibrary";
 import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
@@ -19,8 +20,6 @@ import type { PiQuotaAccount } from "./usage-types";
 import { AppModal } from "./AppDialogs";
 import { confirmAction } from "./confirmation";
 import Modal from "./Modal";
-import { subscriptions } from "./subscriptions";
-import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
 
 type Props = {
@@ -71,6 +70,8 @@ function quotaOf(group: PiLoginGroup, quota: PiQuotaAccount[]) {
   return { text: `剩余 ${tightest.remaining} · ${tightest.label}`, tone };
 }
 
+const read = () => command("get_pi_auth_state");
+
 /**
  * pi's logins, one list for each of pi's providers. A switch puts a saved
  * login in place of its provider's in pi's auth.json; pi uses it from its
@@ -88,20 +89,13 @@ export default function PiAccounts({
   const exchanges =
     supports("import_pi_account_document") &&
     supports("export_pi_account_document");
-  const [state, setState] = useState<PiAuthState | null>(null);
+  const { state, busy, loadError, load, accept, attempt, run } =
+    useAccountLibrary("pi-auth-state", read, notify, setError);
   const [quota, setQuota] = useState<PiQuotaAccount[]>([]);
-  const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [search, setSearch] = useState("");
   const [name, setName] = useState("");
-  const sequence = useRef(0);
-  const received = useRef(false);
-  received.current = state !== null;
-
   const [dialogError, setDialogError] = useTransientError();
-  // Without a first state the list has nothing to show, so a failed first
-  // read stays in its place; later failures go to the banner.
-  const [loadError, setLoadError] = useState("");
   const isDialogDirty = dialog?.type === "rename" && name !== dialog.item.name;
   useDirtyReport(isDialogDirty, onDirtyChange);
   const closeDialog = () => {
@@ -120,31 +114,6 @@ export default function PiAccounts({
     setDialogError("");
   };
 
-  const load = useCallback(async () => {
-    const id = ++sequence.current;
-    try {
-      const next = await command("get_pi_auth_state");
-      if (id === sequence.current) setState(next);
-    } catch (e) {
-      if (id === sequence.current)
-        (received.current ? setError : setLoadError)(errorOf(e).message);
-    }
-  }, [setError]);
-
-  useEffect(() => {
-    void load();
-    const events = subscriptions((e) => setError(errorOf(e).message));
-    // An event is newer than a read that is still on its way.
-    events.watch("pi-auth-state", (next) => {
-      sequence.current++;
-      setState(next);
-    });
-    return () => {
-      sequence.current++;
-      events.dispose();
-    };
-  }, [load, setError]);
-
   // The capsules follow whose login each provider holds. A quota that cannot
   // be read shows none; the usage page tells why.
   const revision = state?.revision;
@@ -161,40 +130,21 @@ export default function PiAccounts({
     };
   }, [revision]);
 
-  const runAction = async (
-    fn: () => Promise<PiAuthState>,
-    message: string,
-  ) => {
-    setBusy(true);
-    const id = ++sequence.current;
-    setError("");
+  const runAction = async (fn: () => Promise<PiAuthState>, message: string) => {
     setDialogError("");
-    try {
-      const next = await fn();
-      if (id === sequence.current) setState(next);
-      notify(message);
+    if (await run(fn, () => message, dialog ? setDialogError : undefined))
       closeDialog();
-    } catch (e) {
-      if (dialog) setDialogError(errorOf(e).message);
-      else setError(errorOf(e).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
   };
 
-  const importAccounts = async () => {
-    if (!state) return;
-    setBusy(true);
-    setError("");
-    try {
+  const importAccounts = () =>
+    attempt(async () => {
       const result = await command("import_pi_accounts", {
         instance: currentInstance(),
-        expectedRevision: state.revision,
+        expectedRevision: state!.revision,
       });
+      // The open dialog was dismissed.
       if (!result) return;
-      sequence.current++;
-      setState(result.state);
+      accept(result.state);
       const skipped = result.skipped
         ? `${result.skipped} 个账号本机的登录相同或更新`
         : "";
@@ -204,25 +154,17 @@ export default function PiAccounts({
               (skipped && `；${skipped}，未改动`)
           : `没有可导入的账号${skipped && `，${skipped}`}`,
       );
-    } catch (e) {
-      setError(errorOf(e).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const all = (state?.groups ?? []).flatMap((g) => g.accounts);
   // Accounts removed while the picker is open drop out of the selection.
   const exportable = all
     .map((a) => a.id)
     .filter((id) => exportIds?.includes(id));
-  const exportSelected = async () => {
+  const exportSelected = () => {
     if (!state || !exportable.length) return;
-    setBusy(true);
-    setError("");
     setDialogError("");
-    try {
+    void attempt(async () => {
       const count = await command("export_pi_accounts", {
         instance: currentInstance(),
         ids: exportable,
@@ -232,12 +174,7 @@ export default function PiAccounts({
       if (count == null) return;
       notify(`已导出 ${count} 个账号；文件包含登录凭据，请妥善保管`);
       closeExport();
-    } catch (e) {
-      setDialogError(errorOf(e).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
+    }, setDialogError);
   };
 
   const needle = search.trim().toLowerCase();
@@ -556,7 +493,7 @@ export default function PiAccounts({
               type="button"
               className="primary"
               disabled={busy || !exportable.length}
-              onClick={() => void exportSelected()}
+              onClick={exportSelected}
             >
               导出所选
             </button>
