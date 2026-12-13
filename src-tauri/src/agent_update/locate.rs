@@ -318,14 +318,14 @@ fn known_as(client: ClientId) -> Known {
 
 /// The CLI of `client` the user would run: for Codex the one chosen in the
 /// settings, where one is, as Vela's login runs it; otherwise the one
-/// `find_cli` finds. A chosen one that is not there is not stood in for.
+/// [`entry`] finds. A chosen one that is not there is not stood in for.
 pub(super) fn find(client: ClientId, places: &Places, which: Which) -> Result<Found, Absent> {
     let entry = match (client, &places.codex_cli) {
         (ClientId::Codex, Some(chosen)) if chosen.is_absolute() && chosen.is_file() => {
             chosen.clone()
         }
         (ClientId::Codex, Some(_)) => return Err(Absent::Chosen),
-        _ => crate::login::find_cli(spec(client).names).ok_or(Absent::Nowhere)?,
+        _ => entry(spec(client).names).ok_or(Absent::Nowhere)?,
     };
     let (real, install) = located(client, &entry, places, which)?;
     let refused = refusal(client, &entry, &real, &install.source, euid());
@@ -339,6 +339,155 @@ pub(super) fn find(client: ClientId, places: &Places, which: Which) -> Result<Fo
         path: install.path,
         env: install.env,
     })
+}
+
+/// Reads an environment variable: the process's, or a test's.
+pub(super) type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
+
+/// The program by one of `names` the user would run: the one the gateways'
+/// login finds, else the first in the folders managers and installers put
+/// theirs in. An app opened from the desktop has not the shell's path.
+pub(super) fn entry(names: &[&str]) -> Option<PathBuf> {
+    let env = |name: &str| std::env::var_os(name);
+    entry_from(
+        names,
+        || crate::login::find_cli(names),
+        dirs::home_dir().as_deref(),
+        &env,
+    )
+}
+
+/// [`entry`], with what is on the path, the home and the environment given.
+pub(super) fn entry_from(
+    names: &[&str],
+    on_path: impl FnOnce() -> Option<PathBuf>,
+    home: Option<&Path>,
+    env: Env,
+) -> Option<PathBuf> {
+    on_path().or_else(|| {
+        let dirs = if cfg!(windows) {
+            windows_dirs(home, env)
+        } else {
+            unix_dirs(home, env, cfg!(target_os = "macos"))
+        };
+        dirs.iter()
+            .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+            .find(|path| path.is_file())
+    })
+}
+
+/// `name` as set and not empty.
+fn set(env: Env, name: &str) -> Option<PathBuf> {
+    env(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Where managers and installers put programs on macOS and Linux, beyond
+/// the folders `find_cli` searches: Node's package and version managers
+/// first, then the CLIs' own installers, Nix, the other package managers
+/// and the system's.
+pub(super) fn unix_dirs(home: Option<&Path>, env: Env, macos: bool) -> Vec<PathBuf> {
+    let at = |path: &str| home.map(|home| home.join(path));
+    let or = |name: &str, default: &str| set(env, name).or_else(|| at(default));
+    let mut dirs: Vec<Option<PathBuf>> = vec![or("BUN_INSTALL", ".bun").map(|bun| bun.join("bin"))];
+    // pnpm 11 keeps its programs in `bin`, where 10's were beside it.
+    let pnpm = or(
+        "PNPM_HOME",
+        if macos {
+            "Library/pnpm"
+        } else {
+            ".local/share/pnpm"
+        },
+    );
+    dirs.extend([pnpm.as_ref().map(|pnpm| pnpm.join("bin")), pnpm]);
+    dirs.extend([
+        at(".yarn/bin"),
+        at(".config/yarn/global/node_modules/.bin"),
+        or("VOLTA_HOME", ".volta").map(|volta| volta.join("bin")),
+        or("MISE_DATA_DIR", ".local/share/mise").map(|mise| mise.join("shims")),
+        or("ASDF_DATA_DIR", ".asdf").map(|asdf| asdf.join("shims")),
+        or("NODENV_ROOT", ".nodenv").map(|nodenv| nodenv.join("shims")),
+    ]);
+    // fnm's default node; on macOS once under Application Support.
+    let fnm = |root: Option<PathBuf>| root.map(|root| root.join("aliases/default/bin"));
+    match set(env, "FNM_DIR") {
+        Some(root) => dirs.push(fnm(Some(root))),
+        None => {
+            dirs.push(fnm(at(".local/share/fnm")));
+            if macos {
+                dirs.push(fnm(at("Library/Application Support/fnm")));
+            }
+            dirs.push(fnm(at(".fnm")));
+        }
+    }
+    dirs.extend([
+        at(".deno/bin"),
+        or("PI_CODING_AGENT_DIR", ".pi/agent").map(|pi| pi.join("bin")),
+        or("GROK_HOME", ".grok").map(|grok| grok.join("bin")),
+        at(".nix-profile/bin"),
+        set(env, "USER")
+            .or_else(|| set(env, "LOGNAME"))
+            .map(|user| Path::new("/etc/profiles/per-user").join(user).join("bin")),
+    ]);
+    dirs.extend(
+        [
+            "/nix/var/nix/profiles/default/bin",
+            "/run/current-system/sw/bin",
+            "/home/linuxbrew/.linuxbrew/bin",
+        ]
+        .map(|dir| Some(PathBuf::from(dir))),
+    );
+    dirs.push(at(".linuxbrew/bin"));
+    dirs.extend(
+        ["/opt/local/bin", "/snap/bin", "/usr/bin", "/bin"].map(|dir| Some(PathBuf::from(dir))),
+    );
+    dirs.into_iter().flatten().collect()
+}
+
+/// Where managers and installers put programs on Windows, beyond the
+/// folders `find_cli` searches: Node's package and version managers, the
+/// other package managers, then the CLIs' own installers.
+pub(super) fn windows_dirs(home: Option<&Path>, env: Env) -> Vec<PathBuf> {
+    let at = |path: &str| home.map(|home| home.join(path));
+    let local = set(env, "LOCALAPPDATA").or_else(|| at("AppData/Local"));
+    let local_at = |path: &str| local.as_ref().map(|local| local.join(path));
+    let mut dirs: Vec<Option<PathBuf>> = vec![set(env, "BUN_INSTALL")
+        .or_else(|| at(".bun"))
+        .map(|bun| bun.join("bin"))];
+    let pnpm = set(env, "PNPM_HOME").or_else(|| local_at("pnpm"));
+    dirs.extend([pnpm.as_ref().map(|pnpm| pnpm.join("bin")), pnpm]);
+    dirs.extend([
+        local_at("Yarn/bin"),
+        at(".yarn/bin"),
+        set(env, "VOLTA_HOME")
+            .or_else(|| local_at("Volta"))
+            .map(|volta| volta.join("bin")),
+        set(env, "SCOOP")
+            .or_else(|| at("scoop"))
+            .map(|scoop| scoop.join("shims")),
+        Some(
+            set(env, "ChocolateyInstall")
+                .unwrap_or_else(|| PathBuf::from("C:\\ProgramData\\chocolatey"))
+                .join("bin"),
+        ),
+        local_at("Microsoft/WinGet/Links"),
+        set(env, "MISE_DATA_DIR")
+            .or_else(|| local_at("mise"))
+            .map(|mise| mise.join("shims")),
+        at(".deno/bin"),
+        set(env, "PI_CODING_AGENT_DIR")
+            .or_else(|| at(".pi/agent"))
+            .map(|pi| pi.join("bin")),
+        at(".local/bin"),
+        local_at("Programs/OpenAI/Codex/bin"),
+        local_at("agy/bin"),
+        set(env, "GROK_HOME")
+            .or_else(|| at(".grok"))
+            .map(|grok| grok.join("bin")),
+        local_at("Programs/DeepSeek Harness/resources/runtime/cli/bin"),
+    ]);
+    dirs.into_iter().flatten().collect()
 }
 
 /// Where the CLI `entry` starts came from, with the file `entry` leads to.

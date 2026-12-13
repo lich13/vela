@@ -500,7 +500,7 @@ async fn check_dsh(places: Places, deadline: Instant) -> AgentVersion {
 
 /// The version of the DSH found and where it came from: the one the
 /// gateway's search finds, told by the file that gave its version; else the
-/// one `find_cli` finds, told as the other CLIs are, its version read from
+/// one the other CLIs' search finds, told as they are, its version read from
 /// the files it leads to.
 fn dsh_found(
     places: &Places,
@@ -510,7 +510,7 @@ fn dsh_found(
     if let Some((installed, file)) = official::installed(&places.dsh) {
         return Ok((installed, locate::dsh_source(&file)));
     }
-    let entry = crate::login::find_cli(spec(ClientId::Dsh).names).ok_or(locate::Absent::Nowhere)?;
+    let entry = locate::entry(spec(ClientId::Dsh).names).ok_or(locate::Absent::Nowhere)?;
     let (_, install) = locate::located(ClientId::Dsh, &entry, places, which)?;
     let (installed, file) =
         official::installed_from(&install.target).ok_or(locate::Absent::Nowhere)?;

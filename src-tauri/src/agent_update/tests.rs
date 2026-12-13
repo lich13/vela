@@ -1537,6 +1537,200 @@ fn each_install_is_updated_by_what_updates_it() {
     );
 }
 
+/// Folders as written, whatever the system's separator.
+fn spelled(dirs: Vec<PathBuf>) -> Vec<String> {
+    dirs.iter()
+        .map(|dir| dir.display().to_string().replace('\\', "/"))
+        .collect()
+}
+
+#[test]
+fn off_the_path_the_folders_of_managers_and_installers_are_searched_in_order() {
+    let unset = |_: &str| None;
+    let linux = spelled(locate::unix_dirs(
+        Some(Path::new("/home/fixture")),
+        &unset,
+        false,
+    ));
+    assert_eq!(
+        linux,
+        [
+            "/home/fixture/.bun/bin",
+            "/home/fixture/.local/share/pnpm/bin",
+            "/home/fixture/.local/share/pnpm",
+            "/home/fixture/.yarn/bin",
+            "/home/fixture/.config/yarn/global/node_modules/.bin",
+            "/home/fixture/.volta/bin",
+            "/home/fixture/.local/share/mise/shims",
+            "/home/fixture/.asdf/shims",
+            "/home/fixture/.nodenv/shims",
+            "/home/fixture/.local/share/fnm/aliases/default/bin",
+            "/home/fixture/.fnm/aliases/default/bin",
+            "/home/fixture/.deno/bin",
+            "/home/fixture/.pi/agent/bin",
+            "/home/fixture/.grok/bin",
+            "/home/fixture/.nix-profile/bin",
+            "/nix/var/nix/profiles/default/bin",
+            "/run/current-system/sw/bin",
+            "/home/linuxbrew/.linuxbrew/bin",
+            "/home/fixture/.linuxbrew/bin",
+            "/opt/local/bin",
+            "/snap/bin",
+            "/usr/bin",
+            "/bin",
+        ]
+    );
+    // The managers' own variables first; one set empty is not set.
+    let env = |name: &str| {
+        let value = match name {
+            "BUN_INSTALL" => "/opt/fixture/bun",
+            "PNPM_HOME" => "/opt/fixture/pnpm",
+            "VOLTA_HOME" => "",
+            "MISE_DATA_DIR" => "/opt/fixture/mise",
+            "ASDF_DATA_DIR" => "/opt/fixture/asdf",
+            "NODENV_ROOT" => "/opt/fixture/nodenv",
+            "FNM_DIR" => "/opt/fixture/fnm",
+            "PI_CODING_AGENT_DIR" => "/opt/fixture/pi",
+            "GROK_HOME" => "/opt/fixture/grok",
+            "USER" => "fixture",
+            _ => return None,
+        };
+        Some(OsString::from(value))
+    };
+    let mac = spelled(locate::unix_dirs(
+        Some(Path::new("/Users/fixture")),
+        &env,
+        true,
+    ));
+    assert_eq!(
+        mac[..17],
+        [
+            "/opt/fixture/bun/bin",
+            "/opt/fixture/pnpm/bin",
+            "/opt/fixture/pnpm",
+            "/Users/fixture/.yarn/bin",
+            "/Users/fixture/.config/yarn/global/node_modules/.bin",
+            "/Users/fixture/.volta/bin",
+            "/opt/fixture/mise/shims",
+            "/opt/fixture/asdf/shims",
+            "/opt/fixture/nodenv/shims",
+            "/opt/fixture/fnm/aliases/default/bin",
+            "/Users/fixture/.deno/bin",
+            "/opt/fixture/pi/bin",
+            "/opt/fixture/grok/bin",
+            "/Users/fixture/.nix-profile/bin",
+            "/etc/profiles/per-user/fixture/bin",
+            "/nix/var/nix/profiles/default/bin",
+            "/run/current-system/sw/bin",
+        ]
+    );
+    // macOS's own defaults for pnpm and the fnm of old.
+    let mac = spelled(locate::unix_dirs(
+        Some(Path::new("/Users/fixture")),
+        &unset,
+        true,
+    ));
+    assert_eq!(
+        mac[1..3],
+        [
+            "/Users/fixture/Library/pnpm/bin",
+            "/Users/fixture/Library/pnpm"
+        ]
+    );
+    assert_eq!(
+        mac[9..12],
+        [
+            "/Users/fixture/.local/share/fnm/aliases/default/bin",
+            "/Users/fixture/Library/Application Support/fnm/aliases/default/bin",
+            "/Users/fixture/.fnm/aliases/default/bin",
+        ]
+    );
+    // Without a home, only the folders of the system.
+    assert_eq!(
+        spelled(locate::unix_dirs(None, &unset, false))[..2],
+        [
+            "/nix/var/nix/profiles/default/bin",
+            "/run/current-system/sw/bin"
+        ]
+    );
+    let local = |name: &str| {
+        (name == "LOCALAPPDATA").then(|| OsString::from("C:\\Users\\fixture\\AppData\\Local"))
+    };
+    let windows = spelled(locate::windows_dirs(
+        Some(Path::new("C:\\Users\\fixture")),
+        &local,
+    ));
+    assert_eq!(
+        windows,
+        [
+            "C:/Users/fixture/.bun/bin",
+            "C:/Users/fixture/AppData/Local/pnpm/bin",
+            "C:/Users/fixture/AppData/Local/pnpm",
+            "C:/Users/fixture/AppData/Local/Yarn/bin",
+            "C:/Users/fixture/.yarn/bin",
+            "C:/Users/fixture/AppData/Local/Volta/bin",
+            "C:/Users/fixture/scoop/shims",
+            "C:/ProgramData/chocolatey/bin",
+            "C:/Users/fixture/AppData/Local/Microsoft/WinGet/Links",
+            "C:/Users/fixture/AppData/Local/mise/shims",
+            "C:/Users/fixture/.deno/bin",
+            "C:/Users/fixture/.pi/agent/bin",
+            "C:/Users/fixture/.local/bin",
+            "C:/Users/fixture/AppData/Local/Programs/OpenAI/Codex/bin",
+            "C:/Users/fixture/AppData/Local/agy/bin",
+            "C:/Users/fixture/.grok/bin",
+            "C:/Users/fixture/AppData/Local/Programs/DeepSeek Harness/resources/runtime/cli/bin",
+        ]
+    );
+    // Scoop's and Chocolatey's own variables.
+    let moved = |name: &str| match name {
+        "SCOOP" => Some(OsString::from("D:\\scoop")),
+        "ChocolateyInstall" => Some(OsString::from("D:\\chocolatey")),
+        _ => None,
+    };
+    let windows = spelled(locate::windows_dirs(
+        Some(Path::new("C:\\Users\\fixture")),
+        &moved,
+    ));
+    assert_eq!(windows[6..8], ["D:/scoop/shims", "D:/chocolatey/bin"]);
+    // Where `LOCALAPPDATA` is not told, it is the home's.
+    assert_eq!(windows[1], "C:/Users/fixture/AppData/Local/pnpm/bin");
+}
+
+#[test]
+fn a_cli_off_the_path_is_found_where_its_manager_put_it() {
+    let (_dir, home) = folder();
+    let names = spec(ClientId::Codex).names;
+    let unset = |_: &str| None;
+    let bun = home.join(".bun/bin").join(names[0]);
+    let volta = home.join(".volta/bin").join(names[0]);
+    write(&volta, "fixture");
+    write(&bun, "fixture");
+    // Not on the path: Bun's folder, searched before Volta's.
+    assert_eq!(
+        locate::entry_from(names, || None, Some(&home), &unset),
+        Some(bun.clone())
+    );
+    // On the path: that one, as the gateways' login finds it.
+    let on_path = home.join("path").join(names[0]);
+    assert_eq!(
+        locate::entry_from(names, || Some(on_path.clone()), Some(&home), &unset),
+        Some(on_path)
+    );
+    // Bun moved elsewhere: its folder in the home is not Bun's.
+    let elsewhere =
+        |name: &str| (name == "BUN_INSTALL").then(|| home.join("other").into_os_string());
+    assert_eq!(
+        locate::entry_from(names, || None, Some(&home), &elsewhere),
+        Some(volta)
+    );
+    // A folder that is not there is passed over.
+    assert_eq!(
+        locate::entry_from(&["vela-fixture-cli"], || None, Some(&home), &unset),
+        None
+    );
+}
+
 #[test]
 fn each_source_is_sent_under_the_name_the_window_knows() {
     use Origin::*;
