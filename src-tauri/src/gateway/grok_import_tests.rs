@@ -710,6 +710,64 @@ fn commit_restores_written_files_when_a_later_write_fails() {
     fixture.commit(&preview).unwrap();
 }
 
+/// A Grok home with no config.toml of its own: the models come from the
+/// managed layer beside it.
+fn managed_only() -> Fixture {
+    let fixture = Fixture::new("", Some(IMPORT_ENV));
+    fs::remove_file(fixture.home.join("config.toml")).unwrap();
+    fs::write(fixture.home.join("managed_config.toml"), IMPORT_CONFIG).unwrap();
+    fixture
+}
+
+#[test]
+fn commit_makes_the_config_a_home_without_one_lacks() {
+    let fixture = managed_only();
+    let config_path = fixture.home.join("config.toml");
+    let preview = fixture.valid_preview(None, true);
+    assert_eq!(preview.selected, "native-model");
+    assert!(!config_path.exists());
+
+    fixture.commit(&preview).unwrap();
+    let written = fs::read_to_string(&config_path).unwrap();
+    let profile = grok_config::profile_with_env(&written, &|_| None).unwrap();
+    assert_eq!(profile.selected, grok_config::MANAGED);
+    assert_eq!(
+        profile.pair.base_url.as_deref(),
+        Some("https://api.example.invalid/v1")
+    );
+    assert_eq!(
+        profile.pair.token.as_deref(),
+        Some("fixture-import-api-key")
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("managed_config.toml")).unwrap(),
+        IMPORT_CONFIG
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_commit_takes_back_the_config_it_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = managed_only();
+    let config_path = fixture.home.join("config.toml");
+    let preview = fixture.valid_preview(None, true);
+
+    fs::set_permissions(&fixture.data, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = fixture.commit(&preview);
+    fs::set_permissions(&fixture.data, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_ne!(result.err().unwrap().code, "RECOVERY");
+    assert!(!config_path.exists());
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("endpoint.env")).unwrap(),
+        IMPORT_ENV
+    );
+    let preview = fixture.valid_preview(None, true);
+    fixture.commit(&preview).unwrap();
+    assert!(config_path.exists());
+}
+
 #[test]
 fn preview_rejects_an_unknown_selected_model_without_creating_a_token() {
     let fixture = Fixture::new(IMPORT_CONFIG, None);

@@ -9,7 +9,7 @@ use futures_util::{stream, StreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
 };
 
@@ -300,63 +300,80 @@ impl Gateway {
         protocol: Option<Protocol>,
         candidates: fn(&Store) -> Vec<&ProviderEntry>,
     ) -> Result<Vec<Model>> {
-        let state = self.request_state();
         let (file, _) = self.0.model_list.snapshot();
+        Ok(self.union_with(&file, protocol, candidates))
+    }
+    /// `union_models` with the user's choices as `file` holds them.
+    fn union_with(
+        &self,
+        file: &File,
+        protocol: Option<Protocol>,
+        candidates: fn(&Store) -> Vec<&ProviderEntry>,
+    ) -> Vec<Model> {
+        // The gateway's lock is held only to see which providers are asked;
+        // their lists are merged after it is let go.
+        let providers: Vec<_> = {
+            let state = self.request_state();
+            candidates(&state.store)
+                .into_iter()
+                .filter(|provider| {
+                    protocol.is_none_or(|protocol| {
+                        state
+                            .store
+                            .grok_connections
+                            .get(&provider.id)
+                            .is_some_and(|c| c.protocol == protocol)
+                    })
+                })
+                .map(|p| {
+                    let source = Source {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                    };
+                    (source, p.version.clone(), p.allowed_models.clone())
+                })
+                .collect()
+        };
+        let bare = |id: String| Model {
+            id,
+            providers: vec![],
+            manual: false,
+            first: false,
+            source: None,
+            pinned: None,
+            metadata: None,
+            custom: None,
+            price: None,
+        };
         let mut models: Vec<Model> = vec![];
-        for provider in candidates(&state.store) {
-            if protocol.is_some_and(|protocol| {
-                state
-                    .store
-                    .grok_connections
-                    .get(&provider.id)
-                    .is_none_or(|c| c.protocol != protocol)
-            }) {
-                continue;
-            }
-            let cached = self.0.catalog.cached(&provider.id, &provider.version);
-            let ids = provider
-                .allowed_models
-                .as_ref()
-                .or_else(|| (!cached.stale).then_some(&cached.models));
-            for id in ids.into_iter().flatten() {
-                let index = if let Some(index) = models.iter().position(|m| &m.id == id) {
-                    index
+        let mut index: HashMap<String, usize> = HashMap::new();
+        for (provider, version, allowed) in providers {
+            let ids = allowed.unwrap_or_else(|| {
+                let cached = self.0.catalog.cached(&provider.id, &version);
+                if cached.stale {
+                    vec![]
                 } else {
-                    models.push(Model {
-                        id: id.clone(),
-                        providers: vec![],
-                        manual: false,
-                        first: false,
-                        source: None,
-                        pinned: None,
-                        metadata: None,
-                        custom: None,
-                        price: None,
-                    });
+                    cached.models
+                }
+            });
+            for id in ids {
+                let at = *index.entry(id).or_insert_with_key(|id| {
+                    models.push(bare(id.clone()));
                     models.len() - 1
-                };
-                if !models[index].providers.iter().any(|p| p.id == provider.id) {
-                    models[index].providers.push(Source {
-                        id: provider.id.clone(),
-                        name: provider.name.clone(),
-                    });
+                });
+                if !models[at].providers.iter().any(|p| p.id == provider.id) {
+                    models[at].providers.push(provider.clone());
                 }
             }
         }
         for manual in &file.manual {
-            if let Some(model) = models.iter_mut().find(|m| m.id == manual.id) {
-                model.manual = true;
+            if let Some(&at) = index.get(&manual.id) {
+                models[at].manual = true;
             } else {
+                index.insert(manual.id.clone(), models.len());
                 models.push(Model {
-                    id: manual.id.clone(),
-                    providers: vec![],
                     manual: true,
-                    first: false,
-                    source: None,
-                    pinned: None,
-                    metadata: None,
-                    custom: None,
-                    price: None,
+                    ..bare(manual.id.clone())
                 });
             }
         }
@@ -365,21 +382,17 @@ impl Gateway {
             model.pinned = file.pins.get(&model.id).cloned();
             model.custom = file.custom.get(&model.id).cloned();
         }
-        if let Some(index) = file
-            .first
-            .as_ref()
-            .and_then(|first| models.iter().position(|m| &m.id == first))
-        {
-            models[index].first = true;
-            models[..=index].rotate_right(1);
+        if let Some(&at) = file.first.as_ref().and_then(|first| index.get(first)) {
+            models[at].first = true;
+            models[..=at].rotate_right(1);
         }
-        Ok(models)
+        models
     }
     pub fn gateway_models(&self) -> Result<View> {
-        let mut models = self.union_models(None, Store::queue)?;
+        let (file, error) = self.0.model_list.snapshot();
+        let mut models = self.union_with(&file, None, Store::queue);
         let usage = self.0.usage.lock().clone();
         let prices = usage.as_ref().and_then(|u| u.prices().ok());
-        let (file, _) = self.0.model_list.snapshot();
         for model in &mut models {
             if let Some(prices) = &prices {
                 model.metadata = prices
@@ -427,7 +440,7 @@ impl Gateway {
             models,
             providers,
             models_dev: prices.map(|p| p.models_dev.view()).unwrap_or_default(),
-            error: self.0.model_list.snapshot().1,
+            error,
         })
     }
     pub fn edit_model_list(

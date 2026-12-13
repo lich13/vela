@@ -441,14 +441,13 @@ fn write_pair(
         ClientId::Dsh => return Err(AppError::new(code::CONFIG, "请使用 DSH profile 接入")),
         ClientId::Agy => return Err(unmanaged()),
         ClientId::Pi => return Err(pi_node()),
+        // Every Grok record carries its snapshot, which writes the file.
+        ClientId::Grok => return Err(AppError::new(code::RECOVERY, "缺少 Grok 配置事务")),
         ClientId::Codex => {
             let completed = complete(text, &parse(text)?)?;
             patch(completed.as_deref().unwrap_or(text), target)?
         }
         ClientId::Claude => super::claude_config::patch(text, target)?,
-        ClientId::Grok => super::grok_config::Snapshot::new(text, target)?
-            .applied()
-            .to_owned(),
     };
     let output = if let Some((hint, apply)) = hint {
         hint.patch(&output, apply)?
@@ -1262,6 +1261,69 @@ pub(super) mod tests {
                 fs::metadata(path).unwrap().permissions().mode() & 0o777,
                 0o600
             );
+        }
+    }
+    #[test]
+    fn an_api_write_cut_between_its_two_files_is_finished_and_a_foreign_value_is_not() {
+        let before = Pair::new("https://before.example.invalid/v1", "fixture-before");
+        let applied = Pair::new(&ClientId::Codex.address(15722), "gs_fixture_local");
+        let exit = Pair::new("https://exit.example.invalid/v1", "fixture-exit");
+        let external = Pair::new("https://external.example.invalid/v1", "fixture-external");
+        // (whether starting had finished, whose address config.toml holds,
+        // whose key auth.json holds, whether recovery may go on)
+        for (config_applied, base, key, known) in [
+            // Starting was cut after config.toml, and so was stopping.
+            (false, &applied, &before, true),
+            (true, &exit, &applied, true),
+            (true, &external, &applied, false),
+            (true, &exit, &external, false),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let home = t.path().join("home");
+            fs::create_dir(&home).unwrap();
+            let config = format!(
+                "model_provider = 'relay'\n[model_providers.relay]\nbase_url = '{}'\nrequires_openai_auth = true\n",
+                base.base_url.as_deref().unwrap()
+            );
+            let auth =
+                serde_json::json!({"auth_mode": "apikey", "OPENAI_API_KEY": key.token, "kept": 1})
+                    .to_string();
+            fs::write(home.join("config.toml"), &config).unwrap();
+            fs::write(home.join("auth.json"), &auth).unwrap();
+            let record = Journal {
+                claude_hint: None,
+                client: ClientId::Codex,
+                connection: Connection::ApiKey {
+                    provider: "relay".into(),
+                },
+                grok: None,
+                version: 2,
+                path: home.join("config.toml"),
+                before: before.clone(),
+                applied: applied.clone(),
+                exit: exit.clone(),
+                live: true,
+                config_applied,
+                store_before: None,
+                store_after: None,
+            };
+            save(t.path(), &record).unwrap();
+            if known {
+                recover(t.path()).unwrap();
+                assert!(codex_api::read(&home, "relay").unwrap().1 == exit);
+                assert!(fs::read_to_string(home.join("auth.json"))
+                    .unwrap()
+                    .contains("\"kept\""));
+                assert!(!t.path().join(FILE).exists());
+            } else {
+                assert_eq!(recover(t.path()).err().unwrap().code, code::CONFLICT);
+                assert_eq!(
+                    fs::read_to_string(home.join("config.toml")).unwrap(),
+                    config
+                );
+                assert_eq!(fs::read_to_string(home.join("auth.json")).unwrap(), auth);
+                assert!(t.path().join(FILE).exists());
+            }
         }
     }
     #[test]

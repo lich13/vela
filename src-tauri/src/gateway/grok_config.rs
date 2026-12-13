@@ -150,8 +150,7 @@ pub(super) fn profile_doc_with_env(
         table = doc
             .get("model_providers")
             .and_then(|v| v.get(provider))
-            .and_then(Item::as_table)
-            .cloned()
+            .and_then(|item| item.clone().into_table().ok())
             .ok_or_else(|| error("Grok 当前模型引用的供应商不存在"))?;
     }
     if let Some(selected_table) = selected_table {
@@ -432,9 +431,6 @@ impl Serialize for Snapshot {
     }
 }
 impl Snapshot {
-    pub fn new(text: &str, target: &Pair) -> Result<Self> {
-        Self::with_protocol(text, target, None)
-    }
     pub fn with_protocol(text: &str, target: &Pair, protocol: Option<Protocol>) -> Result<Self> {
         Self::build(text, target, protocol, None, false)
     }
@@ -497,9 +493,7 @@ impl Snapshot {
             "model_provider",
             "env_http_headers",
             "api_base_url",
-            "mtls_cert_dir",
             "query_params",
-            "auth_provider_command",
         ] {
             table.remove(field);
         }
@@ -677,9 +671,6 @@ impl Snapshot {
     pub fn unchanged(&self, text: &str) -> Result<bool> {
         Ok(self.owned(text)? == self.owned(&self.applied)?)
     }
-    pub fn applied(&self) -> &str {
-        &self.applied
-    }
 }
 
 /// One model of the queue offered in Grok's own picker.
@@ -802,65 +793,13 @@ pub(super) fn catalog(text: &str, models: Option<&[CatalogModel]>) -> Result<Str
             }
         }
     }
-    if toml_item_eq(orig.as_item(), doc.as_item()) {
+    if toml_item_json(orig.as_item()) == toml_item_json(doc.as_item()) {
         Ok(text.to_owned())
     } else {
         Ok(doc.to_string())
     }
 }
 
-fn toml_scalar_eq(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
-    use toml_edit::Value as V;
-    match (a, b) {
-        (V::String(x), V::String(y)) => x.value() == y.value(),
-        (V::Integer(x), V::Integer(y)) => x.value() == y.value(),
-        (V::Float(x), V::Float(y)) => x.value().to_bits() == y.value().to_bits(),
-        (V::Boolean(x), V::Boolean(y)) => x.value() == y.value(),
-        (V::Datetime(x), V::Datetime(y)) => x.value() == y.value(),
-        (V::Array(x), V::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| toml_scalar_eq(u, v))
-        }
-        (V::InlineTable(x), V::InlineTable(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .all(|(k, u)| y.get(k).is_some_and(|v| toml_scalar_eq(u, v)))
-        }
-        _ => false,
-    }
-}
-
-fn toml_table_eq(a: &toml_edit::Table, b: &toml_edit::Table) -> bool {
-    let count_non_none = |t: &toml_edit::Table| t.iter().filter(|(_, v)| !v.is_none()).count();
-    count_non_none(a) == count_non_none(b)
-        && a.iter()
-            .filter(|(_, v)| !v.is_none())
-            .all(|(k, u)| b.get(k).is_some_and(|v| toml_item_eq(u, v)))
-}
-
-fn toml_item_eq(a: &toml_edit::Item, b: &toml_edit::Item) -> bool {
-    use toml_edit::Item as I;
-    match (a, b) {
-        (I::None, I::None) => true,
-        (I::Value(x), I::Value(y)) => toml_scalar_eq(x, y),
-        (I::Table(x), I::Table(y)) => toml_table_eq(x, y),
-        (I::Value(toml_edit::Value::InlineTable(x)), I::Table(y))
-        | (I::Table(y), I::Value(toml_edit::Value::InlineTable(x))) => {
-            let count_non_none = y.iter().filter(|(_, v)| !v.is_none()).count();
-            x.len() == count_non_none
-                && x.iter().all(|(k, u)| {
-                    y.get(k)
-                        .and_then(I::as_value)
-                        .is_some_and(|v| toml_scalar_eq(u, v))
-                })
-        }
-        (I::ArrayOfTables(x), I::ArrayOfTables(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| toml_table_eq(u, v))
-        }
-        _ => false,
-    }
-}
-
-/// Returns whether the file was rewritten.
 fn toml_scalar_json(val: &toml_edit::Value) -> serde_json::Value {
     use serde_json::json;
     match val {
@@ -909,6 +848,7 @@ pub(crate) fn toml_doc_json(
     let doc: DocumentMut = text.parse()?;
     Ok(toml_item_json(doc.as_item()).unwrap_or_else(|| serde_json::json!({})))
 }
+/// Returns whether the file was rewritten.
 pub(super) fn sync_catalog(path: &Path, models: Option<&[CatalogModel]>) -> Result<bool> {
     let Some(raw) = storage::read_user_optional(path)? else {
         return Ok(false);

@@ -211,6 +211,31 @@ mod files {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_function_comes_out_of_a_profile_another_now_stands_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(home.join(".profile"), "export A=1\n").unwrap();
+        let shells = shells(home, "/bin/bash");
+        assert_eq!(
+            install(&shells, &environment_file(home)).profiles,
+            ["~/.profile"]
+        );
+        // Made since by some installer, and read first from now on.
+        std::fs::write(home.join(".bash_profile"), "export B=2\n").unwrap();
+        assert!(remove(&shells).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(home.join(".profile")).unwrap(),
+            "export A=1\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join(".bash_profile")).unwrap(),
+            "export B=2\n"
+        );
+        assert!(!home.join(".bash_login").exists());
+    }
+
     #[test]
     fn installing_twice_changes_nothing_and_removing_gives_the_file_back() {
         let dir = tempfile::tempdir().unwrap();
