@@ -457,13 +457,14 @@ export default function Usage({
   // A range that ends now ends a little later each time it is asked for, so
   // no two readings of it are one request. A reading that is only the next
   // in turn leaves the one under way to answer: taking its place each time
-  // would leave a reading slower than the turns never answered.
+  // would leave a reading slower than the turns never answered. Nor does it
+  // call the page busy: what is on the page stays there to be used.
   const loadOverview = useCallback(
     async (inTurn = false) => {
       if (inTurn && overviewFlight.current) return;
       const id = ++sequence.current;
       overviewFlight.current = true;
-      setBusy(true);
+      if (!inTurn) setBusy(true);
       try {
         const filter = query();
         const overview = await request("get_usage_dashboard", {
@@ -497,11 +498,11 @@ export default function Usage({
     pickedUntil,
   ].join("|");
   const loadCurves = useCallback(
-    async (fresh = false) => {
-      if (!fresh && curveFlight.current === curveScope) return;
+    async (inTurn = false) => {
+      if (inTurn && curveFlight.current === curveScope) return;
       const id = ++curveSequence.current;
       curveFlight.current = curveScope;
-      setCurvesBusy(true);
+      if (!inTurn) setCurvesBusy(true);
       try {
         const data = await request("get_usage_curves", {
           filter: { ...span(), client: client || undefined },
@@ -530,7 +531,7 @@ export default function Usage({
       if (inTurn && rowsFlight.current) return;
       const id = ++rowsSequence.current;
       rowsFlight.current = true;
-      setRowsBusy(true);
+      if (!inTurn) setRowsBusy(true);
       try {
         const rows = await request("get_usage_logs", {
           filter: { ...query(), status: status || undefined, page },
@@ -553,10 +554,10 @@ export default function Usage({
    * were saved anew since, and a reading under way may have set out before.
    */
   const readClientStats = useCallback(
-    async (changed = false): Promise<boolean> => {
+    async (changed = false, inTurn = false): Promise<boolean> => {
       const id = ++agSequence.current;
       agFlight.current = true;
-      setAgBusy(true);
+      if (!inTurn) setAgBusy(true);
       try {
         const name =
           activeTab === "claude"
@@ -593,7 +594,7 @@ export default function Usage({
       // read, so its answer is the one waited for.
       const under = apart ? quotaAsked.get(currentInstance()) : undefined;
       const round = ++quotaSequence.current;
-      if (!(await readClientStats()) || !apart) return;
+      if (!(await readClientStats(false, inTurn)) || !apart) return;
       if (round !== quotaSequence.current) return;
       // The history is on the page. The quota takes its time to be answered,
       // so it is asked after.
@@ -604,7 +605,7 @@ export default function Usage({
       // An instance that tells of the periods it saves has had them read
       // again by now; one from before that tells of them only here.
       if (answer.changed && heard === quotaHeard.current)
-        await readClientStats(true);
+        await readClientStats(true, inTurn);
     },
     [readClientStats, activeTab, quotaApart],
   );
@@ -669,7 +670,7 @@ export default function Usage({
       return Promise.all([
         ...(totalled ? [loadOverview(!fresh)] : []),
         ...(activeTab === "requests" ? [loadRows(!fresh)] : []),
-        ...(curved ? [loadCurves(fresh)] : []),
+        ...(curved ? [loadCurves(!fresh)] : []),
         ...(independent ? [loadClientStats(!fresh)] : []),
         // Only its own page has Claude asked anew: a cycle's bounds are as
         // good from what the instance last heard.

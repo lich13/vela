@@ -680,6 +680,10 @@ describe("usage records", () => {
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(overviews).toHaveLength(1);
     expect(pages).toHaveLength(1);
+    // A refresh that only comes round leaves the page as it is to be used.
+    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /导出账单/ })).toBeEnabled();
+    expect(screen.getByRole("table")).toHaveAttribute("aria-busy", "false");
     // The range ends now, later at each refresh: each would be a new request.
     await act(async () => vi.advanceTimersByTime(10_000));
     expect(overviews).toHaveLength(1);
@@ -708,6 +712,16 @@ describe("usage records", () => {
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(overviews).toHaveLength(2);
     expect(pages).toHaveLength(2);
+    // Refreshing by hand does not wait for it, and the page is busy until
+    // that is answered.
+    const refresh = screen.getByRole("button", { name: "刷新用量" });
+    fireEvent.click(refresh);
+    await flush();
+    expect(overviews).toHaveLength(3);
+    expect(pages).toHaveLength(3);
+    expect(refresh).toBeDisabled();
+    await act(async () => overviews[2](structuredClone(dashboard)));
+    expect(refresh).toBeEnabled();
   });
 
   it("keeps unavailable counts and prices distinct from measured zero", async () => {
