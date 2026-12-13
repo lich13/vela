@@ -903,7 +903,7 @@ button.exchange-button[aria-pressed="true"] {
 }
 
 .app-update-chevron {
-  transition: transform 0.15s ease;
+  transition: transform 120ms ease;
 }
 
 .app-update-chevron.open {
