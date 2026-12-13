@@ -993,7 +993,21 @@ fn record(
                     .then(|| resolve_model_alias(text(chat, &["responseModel"])))
                     .flatten()
             })
-            .or_else(|| resolve_model_alias(text(chat, &["model"])));
+            .or_else(|| resolve_model_alias(text(chat, &["model"])))
+            // A label that is itself an enum name places an attempt that
+            // names no model of its own.
+            .or_else(|| {
+                explicit_attempt_model
+                    .is_none()
+                    .then(|| {
+                        resolve_model_alias(
+                            text(info, &["modelDisplayName"])
+                                .or_else(|| text(chat, &["modelDisplayName"]))
+                                .or_else(|| text(entry, &["modelDisplayName"])),
+                        )
+                    })
+                    .flatten()
+            });
         // Only a backend name no list places keeps its own spelling, less the
         // effort suffix; that effort is then the attempt's.
         let (backend, suffix_effort) = match explicit_attempt_model.as_deref() {

@@ -1108,6 +1108,37 @@ fn known_placeholders_and_enums_resolve_pricing_and_effort_while_unknown_stays_u
     assert_eq!(legacy.pricing_model.as_deref(), Some("claude-opus-4-6"));
 }
 
+#[test]
+fn an_enum_name_in_the_label_places_a_retry_and_the_final_answer_that_name_no_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let pricing = Pricing::new(dir.path()).unwrap();
+    let v = json!({
+        "executionId": "exec",
+        "stepIndices": [0],
+        "chatModel": {
+            "modelDisplayName": "MODEL_GOOGLE_GEMINI_3_PRO_HIGH",
+            "customMetadata": {"request_id": "enum-label"},
+            "usage": {"responseId": "last", "inputTokens": "10", "outputTokens": "5"},
+            "retryInfos": [
+                {"traceId": "first", "error": "unavailable", "modelDisplayName": "MODEL_GOOGLE_GEMINI_3_FLASH", "usage": {"inputTokens": "2", "outputTokens": "1"}},
+                {"usage": {"responseId": "last", "inputTokens": "10", "outputTokens": "5"}}
+            ]
+        }
+    });
+    let mut r = parsed(&v);
+    price(&mut r, &pricing, &Settings::default());
+    let models: Vec<_> = r
+        .attempts
+        .iter()
+        .map(|a| a.response_model.as_deref())
+        .collect();
+    assert_eq!(
+        models,
+        [Some("gemini-3-flash"), Some("gemini-3-pro-preview")]
+    );
+    assert!(r.attempts.iter().all(|a| a.price.is_some()));
+}
+
 #[tokio::test]
 async fn multi_window_endpoints_merge_fresher_trajectories_and_fallback_for_brain_only_sessions() {
     let pages = json!([
