@@ -344,12 +344,9 @@ body:has(.quick-panel),
 }
 
 .quick-name {
-  display: inline-flex;
-  align-items: center;
-  flex-direction: row;
+  display: block;
   min-width: 0;
   flex: 1;
-  gap: 5px;
   padding: 2px 0;
 }
 
@@ -373,7 +370,6 @@ body:has(.quick-panel),
 .quick-provider-main .quick-name {
   flex: 1 1 80px;
   min-width: 0;
-  display: inline-flex;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

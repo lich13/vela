@@ -1008,10 +1008,9 @@ kbd {
   margin-top: 8px;
 }
 
+/* A block, not a flex container: only a block draws the ellipsis of its own text. */
 .provider-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  display: block;
   flex: 1;
   min-width: 0;
   overflow: hidden;
