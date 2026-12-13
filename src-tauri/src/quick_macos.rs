@@ -2763,8 +2763,11 @@ pub fn on_freeze_changed(_app: &tauri::AppHandle) {
 
 pub fn push_quota(app: &tauri::AppHandle, client_id: ClientId, quota: QuotaView) {
     if let Some(host) = PANEL_HOST.get() {
+        // Hidden, the panel builds no view to check the version against:
+        // whatever reads the answer kept checks it again.
         let cur_providers = app
             .try_state::<Arc<Runtime>>()
+            .filter(|_| is_visible())
             .and_then(|r| r.gateway(client_id).try_view().ok())
             .map(|v| v.providers);
         let key = (client_id, quota.provider_id.clone());
