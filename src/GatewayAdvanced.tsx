@@ -53,10 +53,9 @@ export default function Advanced({
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const editing = localDraft !== null || Object.keys(rawValues).length > 0;
   const draft = localDraft ?? settings;
-  const baseRevision = useRef<EditRevision>(revision);
-  useEffect(() => {
-    if (!editing && !error && !retrySave) baseRevision.current = revision;
-  }, [editing, error, retrySave, revision]);
+  // The revision the draft was begun from; an unedited form saves over the
+  // one it shows.
+  const baseRevision = useRef(revision);
   const formId = useId();
   const basic: [NumberField, string][] = [
     ["port", "共享本地端口"],
@@ -264,7 +263,7 @@ export default function Advanced({
           setError("");
           void save(
             { ...draft, customFailureRules: settings.customFailureRules },
-            retrySave ? null : baseRevision.current,
+            retrySave ? null : editing ? baseRevision.current : revision,
           )
             .then(() => {
               setLocalDraft(null);
@@ -275,7 +274,6 @@ export default function Advanced({
             .catch((e) => {
               if (!editing) onDirtyChange?.(true);
               setLocalDraft((prev) => prev ?? settings);
-              baseRevision.current = null;
               setRetrySave(true);
               setError(errorOf(e).message);
             });
