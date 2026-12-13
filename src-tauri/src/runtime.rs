@@ -1041,13 +1041,10 @@ impl Runtime {
     }
 }
 
-pub(crate) const VISIBLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-pub(crate) const HIDDEN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+const VISIBLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+const HIDDEN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
-pub(crate) async fn wait_next_background_poll(
-    has_visible_windows: bool,
-    wake: &tokio::sync::Notify,
-) {
+async fn wait_next_background_poll(has_visible_windows: bool, wake: &tokio::sync::Notify) {
     if has_visible_windows {
         tokio::time::sleep(VISIBLE_POLL_INTERVAL).await;
     } else {
@@ -1149,17 +1146,11 @@ pub(crate) fn take_announced(events: &mut tokio::sync::broadcast::Receiver<()>) 
     any
 }
 
-pub(crate) const fn should_poll_editor_configs(
-    has_visible_windows: bool,
-    background_active: bool,
-) -> bool {
+const fn should_poll_editor_configs(has_visible_windows: bool, background_active: bool) -> bool {
     has_visible_windows || background_active
 }
 
-pub(crate) fn emit_account_sync_diagnostic(
-    diagnostics: &events::Service,
-    state: &ViewState,
-) -> bool {
+fn emit_account_sync_diagnostic(diagnostics: &events::Service, state: &ViewState) -> bool {
     let should_emit = state.error.is_some()
         || state
             .auth_sync
@@ -1185,13 +1176,13 @@ pub(crate) fn emit_account_sync_diagnostic(
     should_emit
 }
 
-pub(crate) enum PollStateUpdate {
+enum PollStateUpdate {
     Unchanged,
     StateChanged(ViewState),
     ErrorChanged(ViewState),
 }
 
-pub(crate) fn poll_account_state_step(
+fn poll_account_state_step(
     core: &Mutex<Core>,
     gateway: &gateway::Gateway,
     last: &mut Option<ViewState>,
@@ -1429,6 +1420,136 @@ mod idle_tests {
         assert!(!take_announced(&mut announced));
         announce.send(()).unwrap();
         assert!(take_announced(&mut announced));
+    }
+}
+
+#[cfg(test)]
+mod poll_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn background_poll_uses_two_speed_interval_and_wakes_immediately_on_window_show() {
+        let wake = Arc::new(tokio::sync::Notify::new());
+
+        // Visible mode polls every 2s.
+        let wake_visible = wake.clone();
+        let visible_wait =
+            tokio::spawn(async move { wait_next_background_poll(true, &wake_visible).await });
+        tokio::time::advance(Duration::from_millis(1900)).await;
+        tokio::task::yield_now().await;
+        assert!(!visible_wait.is_finished());
+        tokio::time::advance(Duration::from_millis(150)).await;
+        visible_wait.await.unwrap();
+
+        // Hidden tray-resident mode never hangs forever: it completes after 10s even when idle.
+        let wake_hidden = wake.clone();
+        let hidden_wait =
+            tokio::spawn(async move { wait_next_background_poll(false, &wake_hidden).await });
+        tokio::time::advance(Duration::from_secs(9)).await;
+        tokio::task::yield_now().await;
+        assert!(!hidden_wait.is_finished());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        hidden_wait.await.unwrap();
+
+        // Showing a window notifies wake and interrupts the 10s hidden sleep immediately.
+        let wake_early = wake.clone();
+        let early_wait =
+            tokio::spawn(async move { wait_next_background_poll(false, &wake_early).await });
+        tokio::task::yield_now().await;
+        wake.notify_one();
+        tokio::time::timeout(Duration::from_millis(50), early_wait)
+            .await
+            .expect("window wake should interrupt hidden sleep immediately")
+            .unwrap();
+
+        // UI-only editor config stamps skip only when hidden AND idle.
+        assert!(!should_poll_editor_configs(false, false));
+        assert!(should_poll_editor_configs(true, false));
+        assert!(should_poll_editor_configs(false, true));
+    }
+
+    #[test]
+    fn hidden_poll_step_still_syncs_external_auth_updates_tooltip_and_emits_account_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let home = dir.path().join("codex-home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        let core = Mutex::new(Core::new(data.clone(), home.clone()).unwrap());
+        let gateway = gateway::Gateway::new(data.join("gateway")).unwrap();
+        let diagnostics = events::Service::new(&data);
+        let mut last = None;
+
+        // Initial missing auth.json poll updates state without importing an account.
+        match poll_account_state_step(&core, &gateway, &mut last) {
+            PollStateUpdate::StateChanged(initial) => {
+                assert!(initial.accounts.is_empty());
+                // The tray is the desktop's.
+                #[cfg(feature = "desktop")]
+                assert_eq!(crate::tray_tooltip_text(&initial), "Vela · 未保存账号");
+            }
+            _ => panic!("expected initial state update"),
+        }
+
+        // External terminal login writes a valid API key auth.json while windows remain hidden.
+        storage::atomic_write(
+            &home.join("auth.json"),
+            br#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-fixture-external-login"}"#,
+            None,
+        )
+        .unwrap();
+        let synced = loop {
+            match poll_account_state_step(&core, &gateway, &mut last) {
+                PollStateUpdate::StateChanged(state) => break state,
+                PollStateUpdate::ErrorChanged(_) => continue,
+                PollStateUpdate::Unchanged => panic!("expected external auth.json sync"),
+            }
+        };
+        assert_eq!(synced.accounts.len(), 1);
+        assert!(synced.accounts[0].current);
+        #[cfg(feature = "desktop")]
+        assert_eq!(crate::tray_tooltip_text(&synced), "Vela · API Key");
+        assert!(!emit_account_sync_diagnostic(&diagnostics, &synced));
+
+        // Corrupting auth.json while hidden triggers AccountSync diagnostic emission.
+        storage::atomic_write(&home.join("auth.json"), b"{invalid-json", None).unwrap();
+        let broken = loop {
+            match poll_account_state_step(&core, &gateway, &mut last) {
+                PollStateUpdate::StateChanged(state) => break state,
+                PollStateUpdate::ErrorChanged(_) => continue,
+                PollStateUpdate::Unchanged => panic!("expected invalid auth.json state update"),
+            }
+        };
+        assert!(emit_account_sync_diagnostic(&diagnostics, &broken));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let page = diagnostics.query(events::Filter::default());
+            if page
+                .items
+                .iter()
+                .any(|item| item.record.reason == events::Reason::AccountSync)
+            {
+                let record = &page
+                    .items
+                    .iter()
+                    .find(|item| item.record.reason == events::Reason::AccountSync)
+                    .unwrap()
+                    .record;
+                assert_eq!(record.details.local_code.as_deref(), Some(code::AUTH));
+                assert!(record
+                    .details
+                    .message
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty()));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "AccountSync diagnostic was not persisted"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
