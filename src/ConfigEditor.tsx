@@ -24,7 +24,7 @@ import ClientSelection, {
 } from "./ClientSelection";
 import type { ConfigTreeControl } from "./ConfigTreeSettings";
 import type { ConfigTreeNode } from "./config-tree";
-import { changes, formatJson, get } from "./claude-settings";
+import { changes, formatJson, get, type Json } from "./claude-settings";
 import {
   codexFields,
   codexTables,
@@ -61,6 +61,15 @@ type Props = {
 type AntigravityFile = "app" | "cli";
 /** Codes of errors that describe the draft itself rather than an action. */
 const draftCodes = ["TOML", "JSON", "YAML", "CONFIG_TYPE"];
+/** Claude settings whose change asks for Claude Code to be opened again. */
+const restartKeys = [
+  "model",
+  "env",
+  "effortLevel",
+  "modelSettings",
+  "promptCacheTtl",
+  "subagentPromptCacheTtl",
+];
 
 export default function ConfigEditor({
   enabledClients,
@@ -357,26 +366,18 @@ function EditorContent({
               text: submitted,
               expectedRevision: current.revision,
             }));
-      const restart =
-        clientId === "codex" ||
-        (clientId === "claude" &&
-          [
-            "model",
-            "env",
-            "effortLevel",
-            "modelSettings",
-            "promptCacheTtl",
-            "subagentPromptCacheTtl",
-          ].some((key) => {
-            try {
-              return (
-                JSON.stringify(get(current.text, [key])) !==
-                JSON.stringify(get(d.text, [key]))
-              );
-            } catch {
-              return true;
-            }
-          }));
+      let restart = clientId === "codex";
+      if (clientId === "claude")
+        try {
+          const before = get(current.text, []) as { [key: string]: Json },
+            after = get(d.text, []) as { [key: string]: Json };
+          restart = restartKeys.some(
+            (key) =>
+              JSON.stringify(before[key]) !== JSON.stringify(after[key]),
+          );
+        } catch {
+          restart = true;
+        }
       docRef.current = d;
       if (textRef.current === submitted) textRef.current = d.text;
       setDoc(d);
