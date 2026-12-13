@@ -69,6 +69,17 @@ pub(crate) fn installed(home: &Path) -> Option<(semver::Version, PathBuf)> {
     }
     #[cfg(target_os = "macos")]
     roots.push(PathBuf::from("/Applications/DeepSeek Harness.app/Contents"));
+    installed_in(roots)
+}
+
+/// The version of the DSH `entry` starts, as [`installed`] tells it from the
+/// directories `entry` really is in: for a `dsh` found off the PATH.
+pub(crate) fn installed_from(entry: &Path) -> Option<(semver::Version, PathBuf)> {
+    let binary = std::fs::canonicalize(entry).ok()?;
+    installed_in(binary.ancestors().take(9).map(Path::to_owned).collect())
+}
+
+fn installed_in(roots: Vec<PathBuf>) -> Option<(semver::Version, PathBuf)> {
     for root in roots {
         #[cfg(target_os = "macos")]
         if let Ok(info) = plist::Value::from_file(root.join("Info.plist")) {

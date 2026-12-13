@@ -100,13 +100,19 @@ impl AgentVersion {
     }
 }
 
+/// How an update went, as the versions read before and after it tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum UpdateStatus {
-    /// The version went up.
+    /// Both versions were read, and the one after is higher.
     Updated,
     /// The update said it succeeded, and the version stayed.
     Unchanged,
+    /// The update said it succeeded, and the version went down.
+    Downgraded,
+    /// The update said it succeeded, and a version could not be read: see
+    /// the error.
+    Unverified,
     Failed,
     TimedOut,
 }
@@ -121,6 +127,11 @@ pub(crate) struct UpdateOutcome {
     pub code: Option<i32>,
     /// The end of what the update printed, masked, where it did not update.
     pub output: Option<String>,
+    /// Which version could not be read, and why.
+    pub error: Option<String>,
+    /// The platform as checked again once the update was done: what the
+    /// window shows of it from then on.
+    pub version: Option<AgentVersion>,
 }
 
 /// What each platform's CLI is called and how it is updated.
@@ -178,7 +189,8 @@ fn spec(client: ClientId) -> Spec {
     }
 }
 
-/// The directories the platforms keep their files in, as Vela knows them.
+/// The directories the platforms keep their files in, as Vela knows them,
+/// and the Codex CLI chosen in the settings.
 #[derive(Clone, Debug, Default)]
 struct Places {
     pub codex: PathBuf,
@@ -186,6 +198,7 @@ struct Places {
     pub grok: PathBuf,
     pub dsh: PathBuf,
     pub pi: PathBuf,
+    pub codex_cli: Option<PathBuf>,
 }
 
 impl Places {
@@ -196,8 +209,20 @@ impl Places {
             grok: r.home(ClientId::Grok)?,
             dsh: r.home(ClientId::Dsh)?,
             pi: r.home(ClientId::Pi)?,
+            codex_cli: chosen(locate::as_root(), || r.core.lock().preferences().cli_path),
         })
     }
+}
+
+/// The Codex CLI chosen in the settings, which Vela's login runs too, where
+/// one is. Root never reads it: the settings are not root's alone.
+fn chosen(root: bool, configured: impl FnOnce() -> String) -> Option<PathBuf> {
+    if root {
+        return None;
+    }
+    Some(configured())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
 }
 
 /// What a platform's own settings say about its updates.
@@ -229,35 +254,69 @@ pub(crate) async fn check_agent_versions(
     Ok(futures_util::future::join_all(checks).await)
 }
 
+/// A version read from a CLI, or why it could not be.
+type Probed = std::result::Result<semver::Version, &'static str>;
+
 async fn check(client: ClientId, places: Places, deadline: Instant) -> AgentVersion {
-    let mut view = AgentVersion::new(client);
     if client == ClientId::Dsh {
-        check_dsh(&mut view, places, deadline).await;
-        return view;
+        return check_dsh(places, deadline).await;
     }
-    let looked = {
-        let places = places.clone();
-        tokio::task::spawn_blocking(move || {
-            locate::find(client, &places).map(|found| {
-                let settings = settings(client, &places, &found.source);
-                (found, settings)
-            })
-        })
-        .await
+    let (found, settings) = match look(client, places).await {
+        Ok(looked) => looked,
+        Err(absent) => return missing(client, absent),
     };
-    let Ok(Some((found, settings))) = looked else {
-        view.status = Status::Missing;
-        return view;
-    };
-    view.source = Some(found.source.origin());
     let probing = async {
         match found.refused {
             Some(_) => None,
             None => Some(probe(client, &found.entry, deadline).await),
         }
     };
-    let (installed, latest) =
+    let (installed, told) =
         tokio::join!(probing, latest::fetch(client, settings.channel, deadline));
+    let view = described(client, &found, settings, installed, told);
+    if client == ClientId::Pi {
+        if let Some(version) = view.installed.clone() {
+            forget_pi(Some(version)).await;
+        }
+    }
+    view
+}
+
+/// The CLI of `client` and what its platform's settings say, looked for
+/// off the runtime.
+async fn look(
+    client: ClientId,
+    places: Places,
+) -> std::result::Result<(locate::Found, Settings), locate::Absent> {
+    tokio::task::spawn_blocking(move || {
+        let found = locate::find(client, &places)?;
+        let settings = settings(client, &places, &found.source);
+        Ok((found, settings))
+    })
+    .await
+    .unwrap_or(Err(locate::Absent::Nowhere))
+}
+
+fn missing(client: ClientId, absent: locate::Absent) -> AgentVersion {
+    let mut view = AgentVersion::new(client);
+    view.status = Status::Missing;
+    if absent == locate::Absent::Chosen {
+        view.error = Some(absent.message(client));
+    }
+    view
+}
+
+/// What is said of the CLI found: the version it was read at, unless it was
+/// left alone, what the latest is, and what Vela does about its update.
+fn described(
+    client: ClientId,
+    found: &locate::Found,
+    settings: Settings,
+    installed: Option<Probed>,
+    told: latest::Told,
+) -> AgentVersion {
+    let mut view = AgentVersion::new(client);
+    view.source = Some(found.source.origin());
     let mut errors = Vec::new();
     let installed = match installed {
         Some(Ok(version)) => Some(version),
@@ -267,29 +326,20 @@ async fn check(client: ClientId, places: Places, deadline: Instant) -> AgentVers
         }
         None => None,
     };
-    let latest = match latest {
-        Ok(latest) => Some(latest),
-        Err(error) => {
-            errors.push(error);
-            None
-        }
-    };
+    errors.extend(told.error);
+    let latest = told.latest;
     view.installed = installed.as_ref().map(ToString::to_string);
     view.latest = latest.as_ref().map(|latest| latest.version.to_string());
-    if client == ClientId::Pi {
-        if let Some(version) = view.installed.clone() {
-            forget_pi(Some(version)).await;
-        }
-    }
     view.status = match found.refused {
         Some(_) => Status::Unchecked,
         None => verdict(
             installed.as_ref(),
             latest.as_ref().map(|latest| &latest.version),
+            told.error.is_none(),
         ),
     };
     let wanted = latest.as_ref().and_then(|latest| latest.package.as_deref());
-    match locate::action(client, &found, locate::as_root(), settings.disabled, wanted) {
+    match locate::action(client, found, locate::as_root(), settings.disabled, wanted) {
         Action::Run(_) => view.updatable = found.refused.is_none(),
         Action::Manual { command, note } => {
             view.command = command;
@@ -306,40 +356,54 @@ async fn check(client: ClientId, places: Places, deadline: Instant) -> AgentVers
 }
 
 /// DSH is told from its files, never run: it has no update of its own.
-async fn check_dsh(view: &mut AgentVersion, places: Places, deadline: Instant) {
+/// Where the gateway's search finds none, it is looked for where the other
+/// CLIs are, off the PATH an app opened from the desktop has.
+async fn check_dsh(places: Places, deadline: Instant) -> AgentVersion {
+    let mut view = AgentVersion::new(ClientId::Dsh);
     let home = places.dsh;
-    let found =
-        tokio::task::spawn_blocking(move || crate::gateway::dsh::official::installed(&home))
-            .await
-            .ok()
-            .flatten();
+    let found = tokio::task::spawn_blocking(move || {
+        crate::gateway::dsh::official::installed(&home).or_else(|| {
+            crate::login::find_cli(spec(ClientId::Dsh).names)
+                .and_then(|entry| crate::gateway::dsh::official::installed_from(&entry))
+        })
+    })
+    .await
+    .ok()
+    .flatten();
     let Some((installed, file)) = found else {
         view.status = Status::Missing;
-        return;
+        return view;
     };
     let source = locate::dsh_source(&file);
-    let latest = latest::fetch(ClientId::Dsh, Channel::Latest, deadline).await;
+    let told = latest::fetch(ClientId::Dsh, Channel::Latest, deadline).await;
     view.installed = Some(installed.to_string());
     view.source = Some(source.origin());
-    match latest {
-        Ok(latest) => {
-            view.status = verdict(Some(&installed), Some(&latest.version));
-            view.latest = Some(latest.version.to_string());
-        }
-        Err(error) => view.error = Some(error.to_owned()),
-    }
+    view.status = verdict(
+        Some(&installed),
+        told.latest.as_ref().map(|latest| &latest.version),
+        told.error.is_none(),
+    );
+    view.latest = told.latest.map(|latest| latest.version.to_string());
+    view.error = told.error.map(str::to_owned);
     if let Action::Manual { command, note } = locate::dsh_action(&source) {
         view.command = command;
         view.note = note;
     }
+    view
 }
 
 /// Whether there is a newer version than the one installed. Prereleases
-/// count, so DSH's `-rc` releases compare as npm orders them.
-fn verdict(installed: Option<&semver::Version>, latest: Option<&semver::Version>) -> Status {
+/// count, so DSH's `-rc` releases compare as npm orders them. Unless every
+/// address told, `latest` may not be the latest: only a higher one says
+/// anything then.
+fn verdict(
+    installed: Option<&semver::Version>,
+    latest: Option<&semver::Version>,
+    told_all: bool,
+) -> Status {
     match (installed, latest) {
         (Some(installed), Some(latest)) if latest > installed => Status::Available,
-        (Some(_), Some(_)) => Status::UpToDate,
+        (Some(_), Some(_)) if told_all => Status::UpToDate,
         _ => Status::Unknown,
     }
 }
@@ -363,19 +427,9 @@ pub(crate) async fn update_agent(r: &Runtime, client: ClientId) -> Result<Update
             "DSH 没有自身的更新命令，请按提示手动更新",
         ));
     }
-    let places = Places::of(r)?;
-    let looked = tokio::task::spawn_blocking(move || {
-        locate::find(client, &places).map(|found| {
-            let settings = settings(client, &places, &found.source);
-            (found, settings)
-        })
-    })
-    .await
-    .ok()
-    .flatten();
-    let (found, settings) = looked.ok_or_else(|| {
-        AppError::new(code::CLI, &format!("未找到 {} 的命令行程序", client.name()))
-    })?;
+    let (found, settings) = look(client, Places::of(r)?)
+        .await
+        .map_err(|absent| AppError::new(code::CLI, &absent.message(client)))?;
     if let Some(refused) = found.refused {
         return Err(AppError::new(code::UNSUPPORTED, refused));
     }
@@ -389,59 +443,82 @@ pub(crate) async fn update_agent(r: &Runtime, client: ClientId) -> Result<Update
             return Err(AppError::new(code::UNSUPPORTED, &message));
         }
     };
-    let outcome = perform(client, &found.entry, &argv, UPDATE).await;
+    // The latest is asked for while the update runs: the platform is told
+    // again from both once it is done, the window's row with it.
+    let ((mut outcome, after), told) = tokio::join!(
+        perform(client, &found.entry, &argv, UPDATE),
+        latest::fetch(client, settings.channel, Instant::now() + PROBE),
+    );
+    outcome.version = Some(described(client, &found, settings, Some(after), told));
     if client == ClientId::Pi {
         forget_pi(outcome.after.clone()).await;
     }
     Ok(outcome)
 }
 
-/// Runs `argv`, an update, between two reads of the version `entry` reports.
+/// Runs `argv`, an update, between two reads of the version `entry` reports;
+/// the second read comes back with it.
 async fn perform(
     client: ClientId,
     entry: &Path,
     argv: &[OsString],
     limit: Duration,
-) -> UpdateOutcome {
-    let before = probe(client, entry, Instant::now() + PROBE).await.ok();
+) -> (UpdateOutcome, Probed) {
+    let before = probe(client, entry, Instant::now() + PROBE).await;
     let program = PathBuf::from(&argv[0]);
     let command = process::command(argv, &[program.as_path(), entry], &[]);
     let ran = process::run(command, Instant::now() + limit).await;
-    let after = probe(client, entry, Instant::now() + PROBE).await.ok();
-    outcome(client, before, after, ran)
+    let after = probe(client, entry, Instant::now() + PROBE).await;
+    (outcome(client, &before, &after, ran), after)
 }
 
+/// An update that ran through is `Updated` only where both versions were
+/// read and the one after is higher.
 fn outcome(
     client: ClientId,
-    before: Option<semver::Version>,
-    after: Option<semver::Version>,
+    before: &Probed,
+    after: &Probed,
     ran: std::io::Result<process::Ran>,
 ) -> UpdateOutcome {
     let mut outcome = UpdateOutcome {
         client,
         status: UpdateStatus::Failed,
-        before: before.as_ref().map(ToString::to_string),
-        after: after.as_ref().map(ToString::to_string),
+        before: before.as_ref().ok().map(ToString::to_string),
+        after: after.as_ref().ok().map(ToString::to_string),
         code: None,
         output: None,
+        error: None,
+        version: None,
     };
-    match ran {
-        Err(_) => outcome.output = Some("无法启动更新命令".into()),
-        Ok(ran) => {
-            outcome.code = ran.code;
-            outcome.status = if ran.timed_out {
-                UpdateStatus::TimedOut
-            } else if !ran.success {
-                UpdateStatus::Failed
-            } else if after > before {
-                UpdateStatus::Updated
-            } else {
-                UpdateStatus::Unchanged
-            };
-            if outcome.status != UpdateStatus::Updated {
-                outcome.output = output::report(&ran.out, &ran.err);
+    let ran = match ran {
+        Ok(ran) => ran,
+        Err(_) => {
+            outcome.output = Some("无法启动更新命令".into());
+            return outcome;
+        }
+    };
+    outcome.code = ran.code;
+    outcome.status = if ran.timed_out {
+        UpdateStatus::TimedOut
+    } else if !ran.success {
+        UpdateStatus::Failed
+    } else {
+        match (before, after) {
+            (Ok(before), Ok(after)) if after > before => UpdateStatus::Updated,
+            (Ok(before), Ok(after)) if after == before => UpdateStatus::Unchanged,
+            (Ok(_), Ok(_)) => UpdateStatus::Downgraded,
+            (Err(error), _) => {
+                outcome.error = Some(format!("更新前{error}"));
+                UpdateStatus::Unverified
+            }
+            (_, Err(error)) => {
+                outcome.error = Some(format!("更新后{error}"));
+                UpdateStatus::Unverified
             }
         }
+    };
+    if outcome.status != UpdateStatus::Updated {
+        outcome.output = output::report(&ran.out, &ran.err, &output::homes());
     }
     outcome
 }

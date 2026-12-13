@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -88,22 +89,26 @@ const result = (
   after: "1.0.112",
   code: 0,
   output: null,
+  error: null,
+  version: null,
   ...over,
 });
 const calls = (name: string) =>
   mock.command.mock.calls.filter(([called]) => called === name);
 let hidden: Record<string, ClientId[]> = {};
+let quick: () => Promise<unknown>;
 let update: (client: ClientId) => Promise<AgentUpdateResult>;
 
 beforeEach(() => {
   hidden = {};
+  quick = async () => ({ pinned: false, hiddenClientsByInstance: hidden });
   update = async (client) => result(client, {});
   mock.command.mockReset();
   mock.command.mockImplementation(
     async (name: string, args?: { clients?: ClientId[]; client?: ClientId }) => {
       switch (name) {
         case "get_quick":
-          return { pinned: false, hiddenClientsByInstance: hidden };
+          return quick();
         case "check_agent_versions":
           return rows.filter((r) => args!.clients!.includes(r.client));
         case "update_agent":
@@ -115,11 +120,23 @@ beforeEach(() => {
   setInstanceState(instances("local"));
 });
 
-const open = async () => {
-  render(<AgentUpdates />);
-  await userEvent.click(screen.getByRole("button", { name: "Agent 更新" }));
-  return screen.findByRole("region", { name: "Agent 更新" });
+/** Checks once the platforms the instance has on are read. */
+const open = async (ui = <AgentUpdates />) => {
+  const view = render(ui);
+  const button = screen.getByRole("button", { name: "Agent 更新" });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  return { view, panel: await screen.findByRole("region", { name: "Agent 更新" }) };
 };
+
+/** The platforms of `instance` turned off, as every window hears it. */
+const turnOff = (instance: string, clients: ClientId[]) =>
+  act(() =>
+    mock.listeners.get("quick-state")?.({
+      pinned: false,
+      hiddenClientsByInstance: { ...hidden, [instance]: clients },
+    }),
+  );
 
 it("checks the enabled platforms and shows each one's state", async () => {
   hidden = { local: ["claude"] };
@@ -159,7 +176,7 @@ it("checks the enabled platforms and shows each one's state", async () => {
 });
 
 it("tells the platforms that cannot be told apart", async () => {
-  const panel = await open();
+  const { panel } = await open();
   const claude = within(panel).getByRole("group", { name: "Claude Code" });
   expect(claude).toHaveTextContent("无法获取");
   expect(claude).toHaveTextContent("无法获取最新版本");
@@ -168,14 +185,22 @@ it("tells the platforms that cannot be told apart", async () => {
 it("reports an update that worked, one that changed nothing and one that failed", async () => {
   update = async (client) =>
     client === "codex"
-      ? result(client, { before: "0.175.0", after: "0.177.4" })
+      ? result(client, {
+          before: "0.175.0",
+          after: "0.177.4",
+          version: row("codex", {
+            installed: "0.177.4",
+            latest: "0.177.4",
+            source: "npm",
+          }),
+        })
       : result(client, {
           status: "failed",
           after: "1.0.106",
           code: 3,
           output: "fetch https://***@example.invalid/x?*** failed",
         });
-  const panel = await open();
+  const { panel } = await open();
   const codex = within(panel).getByRole("group", { name: "Codex" });
   await userEvent.click(within(codex).getByRole("button", { name: "更新 Codex" }));
   expect(await within(codex).findByRole("status")).toHaveTextContent(
@@ -210,15 +235,160 @@ it("reports an update that worked, one that changed nothing and one that failed"
   ]);
 });
 
+it("an update whose versions say nothing more is told apart", async () => {
+  update = async (client) =>
+    client === "codex"
+      ? result(client, {
+          status: "unverified",
+          before: null,
+          after: "0.177.4",
+          error: "更新前读取已装版本失败",
+        })
+      : result(client, { status: "downgraded", before: "1.0.112", after: "1.0.106" });
+  const { panel } = await open();
+  const codex = within(panel).getByRole("group", { name: "Codex" });
+  await userEvent.click(within(codex).getByRole("button", { name: "更新 Codex" }));
+  expect(await within(codex).findByRole("status")).toHaveTextContent(
+    "更新命令已完成，但无法核对版本：更新前读取已装版本失败",
+  );
+  const grok = within(panel).getByRole("group", { name: "Grok Build" });
+  await userEvent.click(within(grok).getByRole("button", { name: "更新 Grok Build" }));
+  expect(await within(grok).findByRole("status")).toHaveTextContent(
+    "更新后版本降低（v1.0.112 → v1.0.106）",
+  );
+});
+
+it("the row after an update is the platform as checked again", async () => {
+  // Past the latest: up to date, whatever the strings say.
+  update = async (client) =>
+    result(client, {
+      before: "1.0.106",
+      after: "1.0.113",
+      version: row(client, { installed: "1.0.113", latest: "1.0.112" }),
+    });
+  const { panel } = await open();
+  const grok = within(panel).getByRole("group", { name: "Grok Build" });
+  await userEvent.click(within(grok).getByRole("button", { name: "更新 Grok Build" }));
+  expect(await within(grok).findByRole("status")).toHaveTextContent(
+    "已更新到 v1.0.113",
+  );
+  expect(grok).toHaveTextContent(/^Grok Buildv1\.0\.113已是最新/);
+  expect(grok).not.toHaveTextContent("可更新");
+  expect(within(grok).queryByRole("button", { name: "更新 Grok Build" })).not.toBeInTheDocument();
+});
+
 it("an update refused by the instance shows why", async () => {
   update = async () => {
     throw { code: "BUSY", message: "另一个 Agent 正在更新，请稍候" };
   };
-  const panel = await open();
-  await userEvent.click(within(panel).getByRole("button", { name: "更新 Codex" }));
-  expect(await within(panel).findByRole("alert")).toHaveTextContent(
-    "Codex：另一个 Agent 正在更新，请稍候",
+  const { panel } = await open();
+  const codex = within(panel).getByRole("group", { name: "Codex" });
+  await userEvent.click(within(codex).getByRole("button", { name: "更新 Codex" }));
+  expect(await within(codex).findByRole("alert")).toHaveTextContent(
+    "另一个 Agent 正在更新，请稍候",
   );
+});
+
+it("each platform keeps what went wrong with it until it is tried again", async () => {
+  let refuse = true;
+  update = async (client) => {
+    if (client === "codex" && refuse)
+      throw { code: "CLI", message: "未找到 Codex 的命令行程序" };
+    return result(client, {});
+  };
+  const { panel } = await open();
+  await userEvent.click(within(panel).getByRole("button", { name: "全部更新" }));
+  const grok = within(panel).getByRole("group", { name: "Grok Build" });
+  expect(await within(grok).findByRole("status")).toHaveTextContent(
+    "已更新到 v1.0.112",
+  );
+  // Grok went on after Codex failed: Codex still says so.
+  const codex = within(panel).getByRole("group", { name: "Codex" });
+  expect(within(codex).getByRole("alert")).toHaveTextContent(
+    "未找到 Codex 的命令行程序",
+  );
+  expect(calls("update_agent")).toEqual([
+    ["update_agent", { client: "codex" }],
+    ["update_agent", { client: "grok" }],
+  ]);
+  // Tried again: what it says now.
+  refuse = false;
+  await userEvent.click(within(codex).getByRole("button", { name: "更新 Codex" }));
+  expect(await within(codex).findByRole("status")).toHaveTextContent(
+    "已更新到 v1.0.112",
+  );
+  expect(within(codex).queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("checks nothing before the platforms the instance has on are read", async () => {
+  let read!: (value: unknown) => void;
+  quick = () =>
+    new Promise((done) => {
+      read = done;
+    });
+  render(<AgentUpdates />);
+  const button = screen.getByRole("button", { name: "Agent 更新" });
+  expect(button).toBeDisabled();
+  await userEvent.click(button);
+  expect(calls("check_agent_versions")).toHaveLength(0);
+  hidden = { local: ["claude", "agy", "grok", "dsh", "pi"] };
+  await act(async () =>
+    read({ pinned: false, hiddenClientsByInstance: hidden }),
+  );
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  const panel = await screen.findByRole("region", { name: "Agent 更新" });
+  expect(calls("check_agent_versions")).toEqual([
+    ["check_agent_versions", { clients: ["codex"] }],
+  ]);
+  // One to update: no update of all.
+  expect(within(panel).queryByRole("button", { name: "全部更新" })).not.toBeInTheDocument();
+});
+
+it("a platform turned off clears the check and stops updating all", async () => {
+  let finish!: (value: AgentUpdateResult) => void;
+  update = () =>
+    new Promise((done) => {
+      finish = done;
+    });
+  const { panel } = await open();
+  await userEvent.click(within(panel).getByRole("button", { name: "全部更新" }));
+  await waitFor(() => expect(calls("update_agent")).toHaveLength(1));
+  // Only Codex is left on while its update runs.
+  turnOff("local", ["claude", "agy", "grok", "dsh", "pi"]);
+  await act(async () => finish(result("codex", {})));
+  await act(async () => {});
+  // Grok was next, and is off: not sent.
+  expect(calls("update_agent")).toEqual([["update_agent", { client: "codex" }]]);
+  expect(screen.queryByRole("region", { name: "Agent 更新" })).not.toBeInTheDocument();
+  // Checked again: Codex alone.
+  await userEvent.click(screen.getByRole("button", { name: "Agent 更新" }));
+  await screen.findByRole("region", { name: "Agent 更新" });
+  expect(calls("check_agent_versions").at(-1)).toEqual([
+    "check_agent_versions",
+    { clients: ["codex"] },
+  ]);
+});
+
+it("checks again and again under React's strict mode", async () => {
+  const { panel } = await open(
+    <StrictMode>
+      <AgentUpdates />
+    </StrictMode>,
+  );
+  const button = screen.getByRole("button", { name: "Agent 更新" });
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(within(panel).getAllByRole("group").length).toBeGreaterThan(0);
+  await userEvent.click(within(panel).getByRole("button", { name: "更新 Codex" }));
+  expect(
+    await within(within(panel).getByRole("group", { name: "Codex" })).findByRole(
+      "status",
+    ),
+  ).toHaveTextContent("已更新到 v1.0.112");
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  await waitFor(() => expect(calls("check_agent_versions")).toHaveLength(2));
+  await waitFor(() => expect(button).toBeEnabled());
 });
 
 it("updating all stops at a switch of instance", async () => {
@@ -228,7 +398,7 @@ it("updating all stops at a switch of instance", async () => {
     new Promise((done) => {
       finish = done;
     });
-  const panel = await open();
+  const { panel } = await open();
   expect(panel).toHaveTextContent("实例：东京");
   await userEvent.click(within(panel).getByRole("button", { name: "全部更新" }));
   await waitFor(() => expect(calls("update_agent")).toHaveLength(1));
@@ -248,12 +418,10 @@ it("updating all stops when the settings close", async () => {
     new Promise((done) => {
       finish = done;
     });
-  const { unmount } = render(<AgentUpdates />);
-  await userEvent.click(screen.getByRole("button", { name: "Agent 更新" }));
-  const panel = await screen.findByRole("region", { name: "Agent 更新" });
+  const { view, panel } = await open();
   await userEvent.click(within(panel).getByRole("button", { name: "全部更新" }));
   await waitFor(() => expect(calls("update_agent")).toHaveLength(1));
-  unmount();
+  view.unmount();
   await act(async () => finish(result("codex", {})));
   await act(async () => {});
   expect(calls("update_agent")).toHaveLength(1);

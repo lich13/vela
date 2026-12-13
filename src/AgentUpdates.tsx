@@ -34,6 +34,12 @@ function resultLabel(result: AgentUpdateResult): string {
       return `已更新到 v${result.after}`;
     case "unchanged":
       return "更新命令已完成但版本未变";
+    case "downgraded":
+      return `更新后版本降低（v${result.before} → v${result.after}）`;
+    case "unverified":
+      return result.error
+        ? `更新命令已完成，但无法核对版本：${result.error}`
+        : "更新命令已完成，但无法核对版本";
     case "timedOut":
       return "更新超时，已停止";
     case "failed":
@@ -54,93 +60,112 @@ function versions(row: AgentVersion): string {
 const ready = (row: AgentVersion) =>
   row.status === "available" && row.updatable;
 
+/** `record` without `client`'s entry. */
+function without<T>(
+  record: Partial<Record<ClientId, T>>,
+  client: ClientId,
+): Partial<Record<ClientId, T>> {
+  const { [client]: _, ...rest } = record;
+  return rest;
+}
+
 /**
  * The CLIs of the platforms the instance shown has on: their versions, the
- * latest ones, and their own updates. Everything belongs to that instance: a
- * switch or a reconnect clears it, and an update not yet sent is not sent.
+ * latest ones, and their own updates. Everything belongs to that instance and
+ * those platforms: a switch, a reconnect or a platform turned on or off
+ * clears it, and an update not yet sent is not sent.
  */
 export default function AgentUpdates() {
   const { state, remote, key, supports } = useInstance();
-  const prefs = useQuickPreferences();
   const [rows, setRows] = useState<AgentVersion[] | null>(null),
     [checking, setChecking] = useState(false),
     [updating, setUpdating] = useState<ClientId | null>(null),
     [results, setResults] = useState<Partial<Record<ClientId, AgentUpdateResult>>>({}),
+    [failures, setFailures] = useState<Partial<Record<ClientId, string>>>({}),
     [copied, setCopied] = useState<string | null>(null),
     [error, setError] = useTransientError();
-  // What is under way belongs to the instance it started on.
-  const current = useRef(key);
-  current.current = key;
+  const prefs = useQuickPreferences((e) => setError(errorOf(e).message));
+  // None until the preferences say which: all of them would be wrong.
+  const enabled = prefs ? enabledClients(prefs, state.active) : null;
+  // What is under way belongs to the instance and the platforms it started on.
+  const at = `${key}|${enabled?.join(",") ?? ""}`;
+  const current = useRef(at);
+  current.current = at;
+  const on = useRef(enabled);
+  on.current = enabled;
   const mounted = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   useEffect(() => {
     setRows(null);
     setResults({});
+    setFailures({});
     setUpdating(null);
     setChecking(false);
-  }, [key]);
+  }, [at]);
   if (!supports("check_agent_versions") || !supports("update_agent"))
     return null;
-  const live = (at: string) => mounted.current && current.current === at;
+  const live = (started: string) =>
+    mounted.current && current.current === started;
   const check = () => {
-    const at = key;
+    if (!enabled) return;
+    const started = at;
     setChecking(true);
     setError("");
     setResults({});
-    void command("check_agent_versions", {
-      clients: enabledClients(prefs, state.active),
-    })
+    setFailures({});
+    void command("check_agent_versions", { clients: enabled })
       .then((next) => {
-        if (live(at)) setRows(next);
+        if (live(started)) setRows(next);
       })
       .catch((e) => {
-        if (live(at)) setError(errorOf(e).message);
+        if (live(started)) setError(errorOf(e).message);
       })
       .finally(() => {
-        if (live(at)) setChecking(false);
+        if (live(started)) setChecking(false);
       });
   };
-  /** Runs one update on the instance of `at`; false once that is gone. */
-  const update = async (client: ClientId, at: string): Promise<boolean> => {
-    if (!live(at)) return false;
+  /**
+   * Runs one update where `started` still holds and `client` is still on;
+   * false once not. Its row becomes the platform as checked again after it.
+   */
+  const update = async (
+    client: ClientId,
+    started: string,
+  ): Promise<boolean> => {
+    if (!live(started) || !on.current?.includes(client)) return false;
     setUpdating(client);
-    setError("");
+    setResults((before) => without(before, client));
+    setFailures((before) => without(before, client));
     try {
       const result = await command("update_agent", { client });
-      if (!live(at)) return false;
+      if (!live(started)) return false;
       setResults((before) => ({ ...before, [client]: result }));
-      if (result.status === "updated")
+      const version = result.version;
+      if (version)
         setRows(
           (before) =>
-            before?.map((row) =>
-              row.client === client
-                ? {
-                    ...row,
-                    installed: result.after,
-                    status:
-                      result.after === row.latest ? "upToDate" : row.status,
-                  }
-                : row,
-            ) ?? null,
+            before?.map((row) => (row.client === client ? version : row)) ??
+            null,
         );
       return true;
     } catch (e) {
-      if (!live(at)) return false;
-      setError(`${clientName(client)}：${errorOf(e).message}`);
+      if (!live(started)) return false;
+      const message = errorOf(e).message;
+      setFailures((before) => ({ ...before, [client]: message }));
       return true;
     } finally {
-      if (live(at)) setUpdating(null);
+      if (live(started)) setUpdating(null);
     }
   };
   const updateAll = async () => {
-    const at = key;
+    const started = at;
     for (const row of (rows ?? []).filter(ready))
-      if (!(await update(row.client, at))) return;
+      if (!(await update(row.client, started))) return;
   };
   const copy = (text: string) => {
     void navigator.clipboard
@@ -166,7 +191,7 @@ export default function AgentUpdates() {
       <button
         type="button"
         className="secondary"
-        disabled={busy}
+        disabled={busy || !enabled}
         onClick={check}
       >
         <PackageCheck
@@ -199,6 +224,7 @@ export default function AgentUpdates() {
           )}
           {rows?.map((row) => {
             const result = results[row.client];
+            const failure = failures[row.client];
             const name = clientName(row.client);
             return (
               <div
@@ -226,7 +252,7 @@ export default function AgentUpdates() {
                       className="secondary"
                       disabled={busy}
                       aria-label={`更新 ${name}`}
-                      onClick={() => void update(row.client, key)}
+                      onClick={() => void update(row.client, at)}
                     >
                       {updating === row.client ? "更新中…" : "更新"}
                     </button>
@@ -263,6 +289,11 @@ export default function AgentUpdates() {
                 )}
                 {result?.output && (
                   <pre className="agent-update-output">{result.output}</pre>
+                )}
+                {failure && (
+                  <span className="agent-update-result failed" role="alert">
+                    {failure}
+                  </span>
                 )}
               </div>
             );

@@ -71,9 +71,35 @@ pub(super) enum Action {
     },
 }
 
-/// The CLI of `client` the user would run, as `find_cli` finds it.
-pub(super) fn find(client: ClientId, places: &Places) -> Option<Found> {
-    let entry = crate::login::find_cli(spec(client).names)?;
+/// Why no CLI was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Absent {
+    /// None where CLIs are looked for.
+    Nowhere,
+    /// The Codex CLI chosen in the settings is not there.
+    Chosen,
+}
+
+impl Absent {
+    pub(super) fn message(self, client: ClientId) -> String {
+        match self {
+            Self::Nowhere => format!("未找到 {} 的命令行程序", client.name()),
+            Self::Chosen => "设置中选择的 Codex CLI 不存在，请重新选择".into(),
+        }
+    }
+}
+
+/// The CLI of `client` the user would run: for Codex the one chosen in the
+/// settings, where one is, as Vela's login runs it; otherwise the one
+/// `find_cli` finds. A chosen one that is not there is not stood in for.
+pub(super) fn find(client: ClientId, places: &Places) -> Result<Found, Absent> {
+    let entry = match (client, &places.codex_cli) {
+        (ClientId::Codex, Some(chosen)) if chosen.is_absolute() && chosen.is_file() => {
+            chosen.clone()
+        }
+        (ClientId::Codex, Some(_)) => return Err(Absent::Chosen),
+        _ => crate::login::find_cli(spec(client).names).ok_or(Absent::Nowhere)?,
+    };
     let real = std::fs::canonicalize(&entry).unwrap_or_else(|_| entry.clone());
     let source = match by_path(client, &entry, &real, places, |package| {
         entry
@@ -91,7 +117,7 @@ pub(super) fn find(client: ClientId, places: &Places) -> Option<Found> {
         }
         _ => None,
     };
-    Some(Found {
+    Ok(Found {
         entry,
         source,
         refused,
@@ -408,7 +434,8 @@ pub(super) fn as_root() -> bool {
     euid() == 0
 }
 
-/// Whether this user may write in `dir`. Windows is left to the update.
+/// Whether this user may write in `dir`. Windows has no answer to ask for:
+/// a file is made there and taken away again.
 fn writable(dir: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -421,7 +448,15 @@ fn writable(dir: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = dir;
-        true
+        written(dir)
     }
+}
+
+/// Whether a file could be made in `dir`; it is gone again at once.
+#[cfg(any(not(unix), test))]
+pub(super) fn written(dir: &Path) -> bool {
+    tempfile::Builder::new()
+        .prefix(".vela-write-check-")
+        .tempfile_in(dir)
+        .is_ok()
 }

@@ -86,6 +86,8 @@ export async function agentPreview(
     code: 1,
     output:
       "error: could not reach the release server\nfetch https://***@example.invalid/cli?***",
+    error: null,
+    version: { client, ...row },
   };
   if (client === "codex") {
     versions.codex = { ...row, status: "upToDate", installed: row.latest };
@@ -95,6 +97,7 @@ export async function agentPreview(
       after: row.latest,
       code: 0,
       output: null,
+      version: { client, ...versions.codex },
     };
   }
   if (client === "agy")
