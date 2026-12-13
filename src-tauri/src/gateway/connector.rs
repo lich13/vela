@@ -81,6 +81,25 @@ pub fn classify(error: &(dyn std::error::Error + 'static)) -> Option<ConnectErro
     }
     None
 }
+/// Whether a request that failed never left for the upstream: the
+/// connection to it failed, or the HTTP client gave the request back unsent
+/// from a connection that closed first. Any other failure may have come
+/// after some or all of the request arrived.
+pub fn unsent(error: &(dyn std::error::Error + 'static)) -> bool {
+    if classify(error).is_some() {
+        return true;
+    }
+    let mut current = Some(error);
+    while let Some(e) = current {
+        if e.downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_canceled)
+        {
+            return true;
+        }
+        current = e.source();
+    }
+    false
+}
 pub fn diagnostic_code(error: &(dyn std::error::Error + 'static)) -> &'static str {
     match classify(error) {
         Some(ConnectError::TargetTimeout) => code::CONNECT_TIMEOUT,

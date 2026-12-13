@@ -1739,7 +1739,8 @@ enum End {
     Reply(Box<Response<WireBody>>),
     /// The client is answered with this, wherever the request is: the
     /// provider found fault with the request itself, which the next provider
-    /// of a queue that took it over would find as well.
+    /// of a queue that took it over would find as well, or may have it under
+    /// way already where it must not arrive twice.
     Final(Box<Response<WireBody>>),
 }
 impl End {
@@ -3317,7 +3318,12 @@ impl Exchange<'_> {
             _ => code::NETWORK,
         };
         let connection = !matches!(category, Some(connector::ConnectError::Loop));
-        if self.endless(&attempt.route) && connection {
+        // What may be under way at the provider already is sent again, here
+        // or elsewhere, only where it may arrive twice: otherwise only a
+        // request that never left is, its connection having failed or the
+        // request given back unsent.
+        let replayable = self.repeatable() || connector::unsent(e);
+        if self.endless(&attempt.route) && connection && replayable {
             attempt.protocol.finish(None, finished);
             let details = attempt.protocol.observation.error.clone();
             return self
@@ -3337,6 +3343,7 @@ impl Exchange<'_> {
         // including a peer closing before response headers arrive.
         // Header timeouts still use the separate no-replay boundary.
         let retry_same = connection
+            && replayable
             && !self.plan.unknown_affinity
             && self.ordinary_attempts <= self.settings.max_retries
             && ((route.client_id == super::ClientId::Codex
@@ -3348,39 +3355,50 @@ impl Exchange<'_> {
                         .is_some_and(|lease| lease.owns(&route.provider.id))))
                 || self.plan.fixed_dsh.as_deref() == Some(&route.provider.id));
         protocol.finish(None, finished);
+        // Endless mode counts no failure against its provider, also for a
+        // request it does not ask for again.
+        let counted = replayable || !self.endless(&route);
         let mut event = admission.permits.prepare_report(
             self.gateway,
             &route,
             self.plan.model.as_deref(),
             Reason::Network,
-            self.after(super::attempt::retained_fallback(
-                self.gateway,
-                &route.provider.id,
-                &self.ids,
-                &self.routes,
-                &self.plan.requirement,
-                self.plan.needs,
-                self.parts.uri.path(),
-                self.plan.ownership.as_deref(),
-                self.plan.threads && !self.plan.auxiliary,
-                super::attempt::may_fail_over(
-                    self.mode == "manual",
-                    self.plan.pinned.as_deref(),
-                    self.plan.unknown_affinity,
-                    self.ordinary_attempts,
-                    self.settings.max_retries,
-                ),
-            )),
+            if replayable {
+                self.after(super::attempt::retained_fallback(
+                    self.gateway,
+                    &route.provider.id,
+                    &self.ids,
+                    &self.routes,
+                    &self.plan.requirement,
+                    self.plan.needs,
+                    self.parts.uri.path(),
+                    self.plan.ownership.as_deref(),
+                    self.plan.threads && !self.plan.auxiliary,
+                    super::attempt::may_fail_over(
+                        self.mode == "manual",
+                        self.plan.pinned.as_deref(),
+                        self.plan.unknown_affinity,
+                        self.ordinary_attempts,
+                        self.settings.max_retries,
+                    ),
+                ))
+            } else {
+                Action::Returned
+            },
             None,
             self.attempted,
             crate::events::Details {
                 phase: Some(crate::events::Phase::Connect),
                 local_code: Some(connector::diagnostic_code(e).into()),
-                counted_failure: Some(true),
+                counted_failure: Some(counted),
                 ..Default::default()
             },
         );
-        admission.permits.failure(self.settings, None);
+        if counted {
+            admission.permits.failure(self.settings, None);
+        } else {
+            admission.permits.observed(self.settings);
+        }
         let retry_delay = super::attempt::same_provider_delay(
             retry_same,
             &route.health_for(&self.plan.requirement),
@@ -3399,6 +3417,16 @@ impl Exchange<'_> {
         }));
         let mut retry_delay = retry_delay;
         drop(admission);
+        if !replayable {
+            // The provider may be reading the pages, or making the file,
+            // already: the client has the failure, wherever the request is.
+            self.failover.finish(super::failover::Exit::ReplayUnsafe);
+            return End::Final(Box::new(error(
+                StatusCode::BAD_GATEWAY,
+                code::NETWORK,
+                "上游连接中断，请求可能已开始处理，未自动重放",
+            )));
+        }
         if connection && (retry_delay.is_some() || stranded) {
             match super::connectivity::settle(
                 self.gateway,
