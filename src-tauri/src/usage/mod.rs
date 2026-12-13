@@ -687,10 +687,11 @@ impl Service {
             let mut progressed = false;
             let mut archived = false;
             loop {
-                let (step, cold) = self.query(|store| store.archive_details_step(at))?;
-                progressed |= step;
-                archived |= cold;
-                if !step {
+                let step = self.query(|store| store.archive_details_step(at))?;
+                // A record looked at and left as it is frees nothing.
+                progressed |= step.updated || step.packed;
+                archived |= step.updated;
+                if !step.more {
                     break;
                 }
                 std::thread::yield_now();

@@ -1938,6 +1938,73 @@ fn maintenance_compacts_history_when_session_auto_sync_is_disabled() {
 }
 
 #[test]
+fn maintenance_changes_nothing_for_an_old_record_it_cannot_slim() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    // Without a price its details stay, however old it gets.
+    let kept = record("fixture-kept-detail", "codex", "proxy", now() - 8 * DAY);
+    service
+        .query(|store| store.write_batch(std::slice::from_ref(&kept), None))
+        .unwrap();
+    // Packs what was just written and settles what that marked.
+    service.maintain().unwrap();
+    let count = |sql: &str| -> i64 {
+        service
+            .query(|store| {
+                Ok(store
+                    .connection
+                    .query_row(sql, [], |row| row.get(0))
+                    .unwrap())
+            })
+            .unwrap()
+    };
+    service
+        .query(|store| {
+            store
+                .connection
+                .execute(
+                    "INSERT INTO price_bases(hash,body) VALUES('fixture-orphan','{}')",
+                    [],
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    service.maintain().unwrap();
+    assert!(
+        !service
+            .query(|store| store.detail(&kept.id))
+            .unwrap()
+            .detail_archived
+    );
+    // Only a round that changed a record goes on to look for prices none uses.
+    assert_eq!(
+        count("SELECT count(*) FROM price_bases WHERE hash='fixture-orphan'"),
+        1
+    );
+}
+
+#[test]
+fn detail_since_is_written_only_when_it_moves_on() {
+    let (_dir, mut store, _) = fixture();
+    let written = |store: &Store| -> i64 {
+        store
+            .connection
+            .query_row("SELECT total_changes()", [], |row| row.get(0))
+            .unwrap()
+    };
+    store.finish_compact(1_000, false).unwrap();
+    let before = written(&store);
+    store.finish_compact(1_000, false).unwrap();
+    store.finish_compact(500, false).unwrap();
+    assert_eq!(written(&store), before);
+    assert_eq!(store.detail_since().unwrap(), 1_000);
+    store.finish_compact(2_000, false).unwrap();
+    assert_eq!(written(&store), before + 1);
+    assert_eq!(store.detail_since().unwrap(), 2_000);
+}
+
+#[test]
 fn unavailable_source_root_does_not_block_other_sources() {
     let dir = tempfile::tempdir().unwrap();
     let service = Service::new(&dir.path().join("db"));

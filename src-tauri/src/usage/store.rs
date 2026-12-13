@@ -1305,7 +1305,7 @@ impl Store {
             .optional())?;
         Ok(value.and_then(|s| s.parse().ok()).unwrap_or(0))
     }
-    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<(bool, bool)> {
+    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<storage_v12::ColdStep> {
         let links = self.links().json();
         storage_v12::cold_batch(&mut self.connection, at, &links)
     }
@@ -1335,7 +1335,8 @@ impl Store {
             || storage_v12::packing_pending(&self.connection)?
             || storage_v12::reshape_pending(&self.connection)?;
         let tx = db(self.connection.transaction())?;
-        db(tx.execute("INSERT INTO metadata(key,value) VALUES('detail_since',?1) ON CONFLICT(key) DO UPDATE SET value=max(cast(value AS INTEGER),cast(excluded.value AS INTEGER))",[cutoff.to_string()]))?;
+        // It only moves on, and one that stays where it is is not written.
+        db(tx.execute("INSERT INTO metadata(key,value) VALUES('detail_since',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE cast(excluded.value AS INTEGER)>cast(metadata.value AS INTEGER)",[cutoff.to_string()]))?;
         let dirty: bool = db(tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='price_bases_dirty')",
             [],
@@ -1353,9 +1354,9 @@ impl Store {
     pub fn compact(&mut self, at: i64) -> Result<()> {
         let mut archived = false;
         loop {
-            let (progressed, cold) = self.archive_details_step(at)?;
-            archived |= cold;
-            if !progressed {
+            let step = self.archive_details_step(at)?;
+            archived |= step.updated;
+            if !step.more {
                 break;
             }
         }

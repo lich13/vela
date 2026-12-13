@@ -2415,9 +2415,18 @@ pub(super) fn remove_source(c: &Connection, source: &str) -> Result<()> {
     }
     Ok(())
 }
+/// What one step of taking the details off old records did.
+pub(super) struct ColdStep {
+    /// Whether another step may find more to do.
+    pub more: bool,
+    /// Whether a record was written again without its details.
+    pub updated: bool,
+    /// Whether diagnostics were packed.
+    pub packed: bool,
+}
 /// `links` is the list of the keys pi was issued to reach other clients'
 /// providers with, as JSON: what came in with one stays, as pi's own do.
-pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<(bool, bool)> {
+pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<ColdStep> {
     let tx = db(c.transaction())?;
     let after: i64 = db(tx.query_row(
         "SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='cold_after'),0)",
@@ -2516,6 +2525,10 @@ pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<(bo
         query::changed(&tx)?;
     }
     db(tx.commit())?;
-    let packed = diagnostics::compact(c)?;
-    Ok((!ids.is_empty() || packed > 0, !ids.is_empty()))
+    let packed = diagnostics::compact(c)? > 0;
+    Ok(ColdStep {
+        more: !ids.is_empty() || packed,
+        updated,
+        packed,
+    })
 }
