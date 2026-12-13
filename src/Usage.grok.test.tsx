@@ -9,7 +9,7 @@ import type {
   UsagePage,
   UsageRecord,
 } from "./usage-types";
-import { detailValue, usageState } from "./test-fixtures";
+import { detailValue, usageState, showDocument } from "./test-fixtures";
 
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -120,10 +120,7 @@ const dashboard: Dashboard = {
 
 beforeEach(() => {
   mock.command.mockReset();
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {

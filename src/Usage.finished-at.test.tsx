@@ -15,6 +15,7 @@ import {
   usageDashboard,
   usageRecord,
   usageState,
+  showDocument,
 } from "./test-fixtures";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -86,10 +87,7 @@ beforeEach(() => {
   mock.listeners.clear();
   records = [record()];
   usageLogsPending = null;
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {

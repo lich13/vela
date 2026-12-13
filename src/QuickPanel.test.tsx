@@ -41,13 +41,6 @@ beforeEach(() => {
   localStorage.clear();
   mock.command.mockReset();
   mock.listeners.clear();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown>) => {
       if (name === "get_gateway_freeze")

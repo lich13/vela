@@ -22,7 +22,12 @@ import type {
 } from "./usage-types";
 
 import { answer, calls, deferred, mock } from "./test-bridge";
-import { usageAttempt, usageRecord, viewState } from "./test-fixtures";
+import {
+  usageAttempt,
+  usageRecord,
+  viewState,
+  showDocument,
+} from "./test-fixtures";
 import {
   cycleBrief,
   cycleDays,
@@ -170,10 +175,7 @@ beforeEach(() => {
     syncing: false,
     revision: "fixture-revision-1",
   };
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {
@@ -1109,18 +1111,12 @@ describe("usage records", () => {
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(calls("get_usage_logs")).toHaveLength(initial + 1);
 
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "hidden",
-    });
+    showDocument(false);
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     const documentHidden = calls("get_usage_logs").length;
     await act(async () => vi.advanceTimersByTime(15_000));
     expect(calls("get_usage_logs")).toHaveLength(documentHidden);
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
+    showDocument();
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     await flush();
     expect(calls("get_usage_logs")).toHaveLength(documentHidden + 1);

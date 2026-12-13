@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventRecord } from "./EventLog";
 
 import { answer, calls, deferred, mock } from "./test-bridge";
-import { eventRecord } from "./test-fixtures";
+import { eventRecord, showDocument } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 vi.mock("./confirmation", () => ({
@@ -63,10 +63,7 @@ beforeEach(() => {
       return undefined;
     },
   );
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
 });
 
 function eventCalls() {

@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { EventRecord } from "./EventLog";
 
 import { mock } from "./test-bridge";
+import { showDocument } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
@@ -73,10 +74,7 @@ beforeEach(() => {
       return undefined;
     },
   );
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
 });
 
 it("shows reset evidence as an ordinary interruption without claiming cancellation", async () => {

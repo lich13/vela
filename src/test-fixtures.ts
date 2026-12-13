@@ -486,6 +486,14 @@ export const piGatewayDemo: GatewayState = {
   },
 };
 
+/** Has the document say it is shown, or with `false` hidden. */
+export function showDocument(shown = true) {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: shown ? "visible" : "hidden",
+  });
+}
+
 /** 东京, the server the instance lists of the tests hold. */
 export const tokyo: Machine = {
   id: "m1",

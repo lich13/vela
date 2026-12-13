@@ -53,7 +53,7 @@ vi.mock("./bridge", () => ({
   }),
 }));
 import { QuotaInfo, useProviderQuota } from "./Quota";
-import { gatewayDemo } from "./test-fixtures";
+import { gatewayDemo, showDocument } from "./test-fixtures";
 let provider: Provider;
 function result(p = provider): ProviderQuota {
   return {
@@ -186,10 +186,7 @@ beforeEach(() => {
   mock.freeze.mockResolvedValue({ clients: ["codex", "claude", "grok", "dsh"].map((clientId) => ({ clientId, frozen: false })) });
   mock.listeners.clear();
   mock.command.mockImplementation(async () => result());
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -240,10 +237,7 @@ describe("quota display and refresh", () => {
       providerId: provider.id,
       force: false,
     });
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "hidden",
-    });
+    showDocument(false);
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     const count = mock.command.mock.calls.length;
     await act(async () => vi.advanceTimersByTime(120_000));

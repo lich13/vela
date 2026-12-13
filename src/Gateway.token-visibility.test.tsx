@@ -44,6 +44,7 @@ import {
   gatewayDemo,
   grokGatewayDemo,
   piGatewayDemo,
+  showDocument,
 } from "./test-fixtures";
 
 type CommandArgs = {
@@ -89,10 +90,7 @@ function selectInitialClient(clientId: ClientId) {
 
 beforeEach(() => {
   localStorage.clear();
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   gateways = {
     codex: structuredClone(gatewayDemo),
     claude: structuredClone(claudeGatewayDemo),
@@ -125,10 +123,7 @@ beforeEach(() => {
 
 afterEach(() => {
   localStorage.clear();
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
 });
 
 describe("gateway provider token visibility", () => {
@@ -345,10 +340,7 @@ describe("gateway provider token visibility", () => {
       await user.type(token, "fixture-user-draft-token");
 
       if (visibilitySource === "document visibilitychange") {
-        Object.defineProperty(document, "visibilityState", {
-          configurable: true,
-          value: "hidden",
-        });
+        showDocument(false);
         act(() => document.dispatchEvent(new Event("visibilitychange")));
       } else {
         emit("app-visibility", false);

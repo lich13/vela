@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageCurves, UsageFilter } from "./usage-types";
 
 import { calls, mock } from "./test-bridge";
+import { showDocument } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -628,10 +629,7 @@ describe("the curves tab of the usage page", () => {
     mock.command.mockReset();
     mock.confirm.mockReset();
     mock.listeners.clear();
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
+    showDocument();
     mock.command.mockImplementation(
       async (command: string, args: Record<string, unknown> = {}) => {
         switch (command) {

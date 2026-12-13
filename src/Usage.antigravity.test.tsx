@@ -11,7 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { instanceState, tokyo } from "./test-fixtures";
+import { instanceState, tokyo, showDocument } from "./test-fixtures";
 import type {
   AntigravityUsageStats,
   ClaudeUsageQuota,
@@ -421,10 +421,7 @@ describe("Usage Antigravity statistics tab", () => {
     statsPayload = buildStats();
     speedPayload = speeding([]);
     quotaAnswers = [];
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
+    showDocument();
 
     const dashboard: Dashboard = {
       totals: {

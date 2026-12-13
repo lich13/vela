@@ -17,7 +17,12 @@ import {
   type UsageRecord,
 } from "./usage-types";
 import { answer, mock } from "./test-bridge";
-import { usageAttempt, usageRecord, usageState } from "./test-fixtures";
+import {
+  usageAttempt,
+  usageRecord,
+  usageState,
+  showDocument,
+} from "./test-fixtures";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
@@ -95,10 +100,7 @@ function page(filter: UsageFilter = {}): UsagePage {
 beforeEach(() => {
   mock.command.mockReset();
   mock.listeners.clear();
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       const filter = args.filter as UsageFilter | undefined;

@@ -22,7 +22,12 @@ import type {
 } from "./usage-types";
 
 import { calls, mock } from "./test-bridge";
-import { detailValue, usageAttempt, usageRecord } from "./test-fixtures";
+import {
+  detailValue,
+  usageAttempt,
+  usageRecord,
+  showDocument,
+} from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -152,10 +157,7 @@ beforeEach(() => {
     syncing: false,
     revision: "fixture-pricing-1",
   };
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {

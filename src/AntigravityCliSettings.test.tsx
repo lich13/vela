@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import AntigravityCliSettings from "./AntigravityCliSettings";
 
 const source = `{
@@ -20,7 +20,6 @@ function Form({ initial = source }: { initial?: string }) {
 const tab = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
 
-afterEach(cleanup);
 
 describe("Antigravity CLI 配置表单", () => {
   it("开关与下拉只改动所选字段，保留未知字段和原有排版", () => {
