@@ -864,6 +864,80 @@ async fn a_first_turn_waiting_for_a_slot_leaves_a_provider_taken_out_of_the_queu
 }
 
 #[tokio::test]
+async fn a_later_turn_cancelled_while_it_waits_for_a_slot_has_its_routing_recorded_then() {
+    let (port, state) = answering().await;
+    let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}")]).await;
+    native_retry_settings(&g, &t, 1, 600);
+    let id = g.view().providers[0].id.clone();
+    update(
+        &g,
+        &t,
+        Edit::ConcurrencyProvider {
+            id: id.clone(),
+            max_concurrency: 1,
+        },
+    );
+    let (_usage, events) = crate::gateway::test_support::downstream::attach_observers(&t, &g);
+    start(&g, &t).await;
+    let routed = || {
+        events
+            .query(crate::events::Filter {
+                reason: Some(crate::events::Reason::ThreadRouting),
+                ..Default::default()
+            })
+            .items
+    };
+    let mut client = concurrency::responses_client(&g).await;
+    turn(&mut client).await;
+    answered(&mut client).await;
+    // The provider's one slot is taken before the connection's next turn
+    // comes for it.
+    let slot =
+        g.0.admission
+            .acquire(
+                &[g.route(&id).unwrap()],
+                false,
+                100,
+                &mut crate::gateway::admission::Budget::new(1),
+            )
+            .await
+            .unwrap();
+    turn(&mut client).await;
+    until(|| g.view().waiting_requests == 1).await;
+    client
+        .send(yawc::Frame::text(
+            r#"{"type":"response.cancel"}"#.to_owned(),
+        ))
+        .await
+        .unwrap();
+    let cancelled = native_next("client waiting for the cancellation", &mut client)
+        .await
+        .unwrap();
+    assert!(cancelled.as_str().contains("response.cancelled"));
+    // The turn is over, and what became of it is said now, as of a turn
+    // cancelled while it waited to reconnect: not when the connection's next
+    // turn comes, or its end.
+    until(|| !routed().is_empty()).await;
+    let rows = routed();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].record.details.routing.as_ref().unwrap().outcome,
+        crate::events::RoutingOutcome::Failed
+    );
+    assert_eq!(state.requests.lock().len(), 1);
+    // The connection takes the turn that follows.
+    drop(slot);
+    turn(&mut client).await;
+    answered(&mut client).await;
+    client
+        .send(yawc::Frame::close(1000.into(), "fixture done"))
+        .await
+        .unwrap();
+    drop(client);
+    g.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_turn_leaving_the_queue_goes_back_to_a_provider_that_failed_it_in_passing() {
     // The first provider fails the turn once with a service error and
     // answers from then on.

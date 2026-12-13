@@ -3410,6 +3410,11 @@ impl<'a> Session<'a> {
                 self.turn = Some(admission)
             }
             Err(TURN_CANCELLED) => {
+                // The turn's own routing record and lease are settled here,
+                // as `reconnect` settles them, and not left for the next
+                // turn or the connection's end to drop.
+                self.failover.finish(super::failover::Exit::Cancelled);
+                self.release();
                 turn_cancelled(client, &self.traffic, self.request_budget).await?;
                 return Ok(Flow::Again);
             }
