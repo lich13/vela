@@ -864,6 +864,80 @@ async fn a_first_turn_waiting_for_a_slot_leaves_a_provider_taken_out_of_the_queu
 }
 
 #[tokio::test]
+async fn a_later_turn_cancelled_while_it_waits_for_a_slot_has_its_routing_recorded_then() {
+    let (port, state) = answering().await;
+    let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}")]).await;
+    native_retry_settings(&g, &t, 1, 600);
+    let id = g.view().providers[0].id.clone();
+    update(
+        &g,
+        &t,
+        Edit::ConcurrencyProvider {
+            id: id.clone(),
+            max_concurrency: 1,
+        },
+    );
+    let (_usage, events) = crate::gateway::test_support::downstream::attach_observers(&t, &g);
+    start(&g, &t).await;
+    let routed = || {
+        events
+            .query(crate::events::Filter {
+                reason: Some(crate::events::Reason::ThreadRouting),
+                ..Default::default()
+            })
+            .items
+    };
+    let mut client = concurrency::responses_client(&g).await;
+    turn(&mut client).await;
+    answered(&mut client).await;
+    // The provider's one slot is taken before the connection's next turn
+    // comes for it.
+    let slot =
+        g.0.admission
+            .acquire(
+                &[g.route(&id).unwrap()],
+                false,
+                100,
+                &mut crate::gateway::admission::Budget::new(1),
+            )
+            .await
+            .unwrap();
+    turn(&mut client).await;
+    until(|| g.view().waiting_requests == 1).await;
+    client
+        .send(yawc::Frame::text(
+            r#"{"type":"response.cancel"}"#.to_owned(),
+        ))
+        .await
+        .unwrap();
+    let cancelled = native_next("client waiting for the cancellation", &mut client)
+        .await
+        .unwrap();
+    assert!(cancelled.as_str().contains("response.cancelled"));
+    // The turn is over, and what became of it is said now, as of a turn
+    // cancelled while it waited to reconnect: not when the connection's next
+    // turn comes, or its end.
+    until(|| !routed().is_empty()).await;
+    let rows = routed();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].record.details.routing.as_ref().unwrap().outcome,
+        crate::events::RoutingOutcome::Failed
+    );
+    assert_eq!(state.requests.lock().len(), 1);
+    // The connection takes the turn that follows.
+    drop(slot);
+    turn(&mut client).await;
+    answered(&mut client).await;
+    client
+        .send(yawc::Frame::close(1000.into(), "fixture done"))
+        .await
+        .unwrap();
+    drop(client);
+    g.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_turn_leaving_the_queue_goes_back_to_a_provider_that_failed_it_in_passing() {
     // The first provider fails the turn once with a service error and
     // answers from then on.
@@ -930,6 +1004,76 @@ async fn a_turn_leaving_the_queue_goes_back_to_a_provider_that_failed_it_in_pass
     answered(&mut client).await;
     assert_eq!(state.requests.lock().len(), 2);
     assert_eq!(other_state.requests.lock().len(), 1);
+    client
+        .send(yawc::Frame::close(1000.into(), "fixture done"))
+        .await
+        .unwrap();
+    drop(client);
+    g.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_bare_429_refusing_a_turn_on_its_way_to_another_provider_rests_it_as_a_rate_limit() {
+    // The first provider fails every turn with a service error.
+    let (port, state) = native_server(|_connection, mut ws, state| async move {
+        while let Some(frame) = ws.next().await {
+            if frame.opcode() == yawc::OpCode::Close {
+                break;
+            }
+            if frame.opcode().is_control() {
+                continue;
+            }
+            record_native_request(&state, &frame);
+            let _ = ws
+                .send(yawc::Frame::text(
+                    json!({"type": "response.failed", "response": {
+                        "id": "fixture-native-response", "status": "failed",
+                        "error": {"code": "server_error", "message": "fixture failure"},
+                    }})
+                    .to_string(),
+                ))
+                .await;
+        }
+    })
+    .await;
+    // The second refuses the connection with a 429 whose body says nothing
+    // that can be read, so the status is all there is to go by.
+    let refused = server(|_| async {
+        Response::builder()
+            .status(429)
+            .body(full(vec![0xff, 0xfe]))
+            .unwrap()
+    })
+    .await;
+    let (third, third_state) = answering().await;
+    let (t, g) = fixture(vec![
+        format!("http://127.0.0.1:{port}"),
+        format!("http://127.0.0.1:{refused}"),
+        format!("http://127.0.0.1:{third}"),
+    ])
+    .await;
+    native_retry_settings(&g, &t, 4, 600);
+    let mut settings = g.view().settings;
+    settings.rate_limit_seconds = 60;
+    update(&g, &t, Edit::Settings { settings });
+    start(&g, &t).await;
+    let mut client = concurrency::responses_client(&g).await;
+    turn(&mut client).await;
+    answered(&mut client).await;
+    assert_eq!(state.requests.lock().len(), 1);
+    assert_eq!(third_state.requests.lock().len(), 1);
+    // As a 429 is settled wherever else a connection is refused with one:
+    // the provider rests, and no fault is counted towards opening its
+    // circuit.
+    let view = g.view();
+    let health = &view.providers[1]
+        .model_health
+        .iter()
+        .find(|m| m.model == "fixture-model")
+        .expect("the model's health at the provider that refused")
+        .health;
+    assert_eq!(health.failures, 0);
+    assert_eq!(health.cooldown_reason.as_deref(), Some("rate_limit"));
     client
         .send(yawc::Frame::close(1000.into(), "fixture done"))
         .await
