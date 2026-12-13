@@ -567,11 +567,14 @@ pub(super) fn scan_client_attempts_with(
     operation: Option<&str>,
     mut visit: impl FnMut(AntigravityAttemptRow) -> Result<()>,
 ) -> Result<()> {
+    // A request's attempts come together and in turn. What the order is by
+    // is also selected, the ordinal last: SQLite reads the view of both
+    // attempt tables by the requests of the range only when it is.
     let mut stmt = db(c.prepare_cached(
         "SELECT r.rid,r.session,r.time,CASE WHEN a.ordinal=r.last THEN 1 ELSE 0 END,
          usage_value(m.value),a.shape,shape_value.value,a.body,
          a.inclusive_input,a.input,a.output,a.cache_read,a.cache_write,a.cost,a.unpriced,
-         usage_value(p.value),a.operation,r.compaction
+         usage_value(p.value),a.operation,r.compaction,a.ordinal
          FROM v12_records r
          JOIN v12_all_attempts a ON a.owner=r.rid
          LEFT JOIN v12_dictionary m ON m.id=a.model
@@ -1785,9 +1788,22 @@ fn record_views() -> String {
 /// rows the daily rollups project. A new database is given this text, and so
 /// is one that judged a request's outcome as an earlier version did.
 fn create_metrics_view(c: &Connection) -> Result<()> {
-    let original = metric_select("v12_raw_attempts", 2)
-        + " WHERE EXISTS(SELECT 1 FROM v12_original o WHERE o.owner=r.rid AND o.metrics_changed)";
-    db(c.execute_batch(&format!("CREATE VIEW usage_metrics AS {} UNION ALL {} UNION ALL {original} UNION ALL SELECT * FROM usage_daily_metrics;",metric_select("v12_attempts",0),metric_select("v12_sessions",0))))
+    db(c.execute_batch(&format!(
+        "CREATE VIEW usage_metrics AS {};",
+        metric_parts().join(" UNION ALL ")
+    )))
+}
+/// The parts of `usage_metrics`, as it joins them. Its owners are numbers in
+/// the first three and text in the last, and SQLite makes such a view whole
+/// before it looks a few owners up in it: a reader of a few reads each part.
+pub(super) fn metric_parts() -> [String; 4] {
+    [
+        metric_select("v12_attempts", 0),
+        metric_select("v12_sessions", 0),
+        metric_select("v12_raw_attempts", 2)
+            + " WHERE EXISTS(SELECT 1 FROM v12_original o WHERE o.owner=r.rid AND o.metrics_changed)",
+        "SELECT * FROM usage_daily_metrics".into(),
+    ]
 }
 /// Puts the `records` view back as a version that knew the operations of
 /// codes below `known` made it, for a test that takes such a database over.

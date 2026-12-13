@@ -2,7 +2,7 @@
 //! The trace records only SQL text needed for EXPLAIN; output is restricted to
 //! plan nodes, index names, row counts, and synthetic storage size.
 
-use super::super::model::{Attempt, Filter, Operation, Record, Tokens};
+use super::super::model::{Attempt, Filter, Operation, Record, Tokens, Totals, OWN_ENTRY_KEY};
 use super::*;
 use rusqlite::{ffi, Connection};
 use std::{
@@ -224,15 +224,41 @@ fn trace_store<T>(store: &mut Store, action: impl FnOnce(&mut Store) -> T) -> (T
 }
 
 struct PlanObservation {
+    case: String,
     kind: &'static str,
     indexes: Vec<String>,
+    details: Vec<String>,
+}
+
+/// Whether a step of a plan reads every attempt kept, or every rollup: as a
+/// whole view made first, or as a table scanned through.
+fn reads_everything(detail: &str) -> bool {
+    let names = |tables: &[&str]| tables.iter().any(|table| detail.contains(table));
+    let made = (detail.starts_with("MATERIALIZE ") || detail.starts_with("CO-ROUTINE "))
+        && names(&[
+            "usage_metrics",
+            "v12_all_attempts",
+            "v12_attempts",
+            "v12_sessions",
+            "v12_raw_attempts",
+        ]);
+    let scanned = detail.starts_with("SCAN ")
+        && (detail == "SCAN a"
+            || detail.starts_with("SCAN a ")
+            || names(&[
+                "v12_attempt_rows",
+                "v12_session_rows",
+                "v12_original",
+                "usage_daily_metrics",
+            ]));
+    made || scanned
 }
 
 fn query_kind(sql: &str) -> &'static str {
     let sql = sql.trim_start().to_ascii_lowercase();
     if sql.contains("order by time desc,local_sequence desc,id desc") {
         "logs-page-sort"
-    } else if sql.contains("union all select 'provider'") {
+    } else if sql.contains("panels(panel)") {
         "dashboard-aggregates"
     } else if sql.starts_with("insert or ignore into receipts(")
         || sql.starts_with("insert or ignore into receipts ")
@@ -302,7 +328,15 @@ fn explain_captured(
         for index in &indexes {
             println!("usage_query_plan_index case={label} plan={index}");
         }
-        observations.push(PlanObservation { kind, indexes });
+        for detail in &details {
+            println!("usage_query_plan_detail case={label} kind={kind} {detail}");
+        }
+        observations.push(PlanObservation {
+            case: label.into(),
+            kind,
+            indexes,
+            details,
+        });
     }
     assert!(
         !observations.is_empty(),
@@ -363,7 +397,6 @@ fn sqlite_query_plans_cover_usage_reads_dedup_and_prune() {
             .collect::<Vec<_>>();
         store.write_batch(&rows, None).unwrap();
     }
-    store.connection.execute_batch("ANALYZE;").unwrap();
     println!(
         "usage_query_fixture records={PLAN_ROWS} body_bytes={}",
         store
@@ -416,6 +449,10 @@ fn sqlite_query_plans_cover_usage_reads_dedup_and_prune() {
         ));
     }
     observations.extend(inspect_dashboard(&mut store, "dashboard-all", &range(None)));
+    let (_, capture) = trace_store(&mut store, |store| {
+        store.claude_stats(&range(None), recent_end).unwrap()
+    });
+    observations.extend(explain_captured(&store.connection, "client-stats", capture));
 
     for (label, filter) in [
         (
@@ -553,6 +590,24 @@ fn sqlite_query_plans_cover_usage_reads_dedup_and_prune() {
     assert!(observations
         .iter()
         .any(|plan| plan.indexes.iter().any(|node| node.contains("v12_time"))));
+    // The overview and a client's stats read the attempts of the requests of
+    // their range, and no more. A gateway model filter still looks each
+    // request's attempts up in the whole view.
+    let by_range = |case: &str| {
+        case == "client-stats"
+            || (case.starts_with("dashboard-") && case != "dashboard-filter-combined")
+    };
+    assert!(observations.iter().any(|plan| plan.case == "dashboard-all"));
+    for plan in observations.iter().filter(|plan| by_range(&plan.case)) {
+        for detail in &plan.details {
+            assert!(
+                !reads_everything(detail),
+                "{} {} reads more than its range: {detail}",
+                plan.case,
+                plan.kind
+            );
+        }
+    }
 }
 
 #[test]
@@ -898,4 +953,286 @@ fn backfill_handles_nul_digest_deepseek_models_and_incremental_pack_skips_repack
         Some("models.dev"),
         "0x00 digest prefix must not truncate deepseek model lookup during backfill"
     );
+}
+
+/// What each row of `m` carried before it was read by part: whether any
+/// attempt of its request had no price, looked up in the whole view.
+const UNPRICED_IN_VIEW: &str = ",CASE WHEN x.requests>0 AND (x.unpriced>0 OR EXISTS(SELECT 1 FROM usage_metrics a WHERE a.kind=x.kind AND a.owner=x.owner AND a.unpriced>0)) THEN x.requests ELSE 0 END unpriced_requests";
+
+fn grok_model(f: &Filter) -> bool {
+    f.source.as_deref() == Some("grok_sessions")
+        && f.model.as_deref().is_some_and(|model| !model.is_empty())
+}
+
+/// `m` as `query::selection` words it now, and as it was worded before: the
+/// owners selected joined to the whole view, and a grok model's rounds
+/// looked up in it.
+fn selections(f: &Filter, unpriced: bool) -> ([String; 2], Vec<rusqlite::types::Value>) {
+    let extra = if unpriced {
+        query::UNPRICED_REQUESTS
+    } else {
+        ""
+    };
+    let (now, args) = query::selection(f, extra);
+    let now = query::native_sql(now);
+    let selected = &now[..now.find(", joined AS (").expect("selection reads by part")];
+    let (rounds, subset) = if grok_model(f) {
+        (",(SELECT max(turn.requests) FROM usage_metrics turn WHERE turn.kind=x.kind AND turn.owner=x.owner) matched_rounds", " WHERE x.model=?")
+    } else {
+        ("", "")
+    };
+    let extra = if unpriced { UNPRICED_IN_VIEW } else { "" };
+    let before = format!("{selected}, m AS (SELECT s.time,s.source,s.entry_key,x.*{rounds}{extra} FROM selected s JOIN usage_metrics x ON x.kind=s.kind AND x.owner=s.owner{subset}) ");
+    ([now, before], args)
+}
+
+/// The overview as it was read before: `m` from the whole view, and each
+/// panel from the whole of `m`.
+fn dashboard_before(c: &Connection, f: &Filter) -> String {
+    let grok = grok_model(f);
+    let all = Filter {
+        entry_key: None,
+        ..f.clone()
+    };
+    let ([_, cte], mut args) = selections(&all, !grok);
+    let chosen = match f.entry_key.as_deref() {
+        Some(OWN_ENTRY_KEY) => " WHERE entry_key IS NULL".to_owned(),
+        Some(id) => {
+            args.push(rusqlite::types::Value::Text(id.into()));
+            format!(" WHERE entry_key=?{}", args.len())
+        }
+        None => String::new(),
+    };
+    let cte = cte.replace("m AS (", "m AS MATERIALIZED (");
+    let sum = if grok {
+        query::SUM
+            .replace("sum(requests)", "sum(matched_rounds)")
+            .replace("sum(sessions)", "sum(matched_rounds)")
+    } else {
+        query::SUM.to_owned()
+    };
+    let sum = sum.replace("sum(measured_outputs)", "sum(CASE WHEN kind=1 THEN measured_outputs WHEN requests>0 AND output>0 AND generation_ms>0 THEN output ELSE 0 END)");
+    let total_sum = if grok {
+        sum.clone()
+    } else {
+        sum.replace(
+            "coalesce(sum(unpriced),0)",
+            "coalesce(sum(unpriced_requests),0)",
+        )
+    };
+    let count = if grok { "matched_rounds" } else { "requests" };
+    let source_sum=format!("coalesce(sum({count}),0),0,0,0,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'0',0,0,0,0,0,0,0,0");
+    let own = OWN_ENTRY_KEY;
+    let sql = format!("{cte}
+      SELECT 'totals','',{total_sum} FROM m{chosen}
+      UNION ALL SELECT 'provider',coalesce(provider,'session'),{sum} FROM m{chosen} GROUP BY coalesce(provider,'session')
+      UNION ALL SELECT 'model',coalesce(model,'unknown'),{sum} FROM m{chosen} GROUP BY coalesce(model,'unknown')
+      UNION ALL SELECT 'source',source,{source_sum} FROM m{chosen} GROUP BY source
+      UNION ALL SELECT 'key',coalesce(entry_key,'{own}'),{total_sum} FROM m GROUP BY coalesce(entry_key,'{own}')");
+    let mut statement = c.prepare(&sql).unwrap();
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                query::totals(r, 2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let mut dashboard = Dashboard {
+        totals: Totals::default(),
+        providers: Vec::new(),
+        models: Vec::new(),
+        entry_keys: Vec::new(),
+        detail_since: 0,
+        sources: BTreeMap::new(),
+    };
+    for (panel, id, totals) in rows {
+        match panel.as_str() {
+            "totals" => dashboard.totals = totals,
+            "provider" => dashboard.providers.push(Group { id, totals }),
+            "model" => dashboard.models.push(Group { id, totals }),
+            "key" => dashboard.entry_keys.push(Group { id, totals }),
+            _ => {
+                dashboard.sources.insert(id, totals.requests);
+            }
+        }
+    }
+    for groups in [
+        &mut dashboard.providers,
+        &mut dashboard.models,
+        &mut dashboard.entry_keys,
+    ] {
+        groups.sort_by(|a, b| {
+            b.totals
+                .requests
+                .cmp(&a.totals.requests)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    }
+    serde_json::to_string(&dashboard).unwrap()
+}
+
+/// The rows of `m`, as `query::selection` reads them now and as it read them
+/// before.
+fn metric_rows(c: &Connection, f: &Filter, unpriced: bool) -> [Vec<String>; 2] {
+    let (ctes, args) = selections(f, unpriced);
+    ctes.map(|cte| {
+        let mut statement = c.prepare(&format!("{cte} SELECT * FROM m")).unwrap();
+        let width = statement.column_count();
+        let mut rows = statement
+            .query_map(rusqlite::params_from_iter(args.iter()), |row| {
+                (0..width)
+                    .map(|i| {
+                        row.get::<_, rusqlite::types::Value>(i)
+                            .map(|value| format!("{value:?}"))
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map(|values| values.join("|"))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        rows.sort();
+        rows
+    })
+}
+
+#[test]
+fn metrics_read_by_part_are_the_metrics_read_from_the_whole_view() {
+    use super::super::model::PriceSnapshot;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let priced = |mut attempt: Attempt| {
+        attempt.price = Some(PriceSnapshot {
+            version: "fixture".into(),
+            source: "fixture".into(),
+            model: "fixture-model".into(),
+            multiplier: "1".into(),
+            rates: BTreeMap::from([("input".into(), "0.0001".into())]),
+            cost: "0.01".into(),
+            basis: None,
+        });
+        attempt
+    };
+    let recent = BASE + 39 * DAY_MS;
+    for (at, prefix) in [(BASE, "old"), (recent, "new")] {
+        let mut records = Vec::new();
+        for index in 0..20u64 {
+            let source = match index % 5 {
+                0 | 1 => "proxy",
+                2 => "grok",
+                _ => "codex",
+            };
+            let mut record = fixture_record(index, source, at + index as i64 * 1_000);
+            record.id = format!("fixture-{prefix}-{index:03}");
+            record.attempts[0].response_id = Some(format!("{}-response", record.id));
+            if index % 2 == 0 {
+                record.attempts[0] = priced(record.attempts[0].clone());
+            }
+            if source != "codex" && index % 4 < 2 {
+                // A retry before it, of a model of its own and with no price.
+                let mut retry = record.attempts[0].clone();
+                retry.id = format!("{}-retry", record.id);
+                retry.response_id = Some(format!("{}-retry-response", record.id));
+                retry.requested_model = Some("fixture-model-retry".into());
+                retry.response_model = retry.requested_model.clone();
+                retry.pricing_model = retry.requested_model.clone();
+                retry.price = None;
+                record.attempts.insert(0, retry);
+            }
+            if source == "proxy" && index % 3 == 0 {
+                // The session's own line of the request, which tells what the
+                // gateway did not: what the gateway said is kept as it was.
+                let mut twin = fixture_record(index, "codex", at + index as i64 * 1_000);
+                twin.id = format!("{}-session", record.id);
+                twin.attempts[0].response_id = record.attempts.last().unwrap().response_id.clone();
+                twin.attempts[0].tokens.cache_read = Some(3);
+                records.push(twin);
+            }
+            records.push(record);
+        }
+        store.write_batch(&records, None).unwrap();
+        if prefix == "old" {
+            // The old ones are kept as daily totals only.
+            store.compact(BASE + 40 * DAY_MS).unwrap();
+        }
+    }
+    let (originals, changed): (u64, u64) = store
+        .connection
+        .query_row(
+            "SELECT count(*),coalesce(sum(metrics_changed),0) FROM v12_original",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(changed > 0, "{originals} gateway originals, none changed");
+
+    let filters = [
+        Filter::default(),
+        Filter {
+            source: Some("proxy".into()),
+            ..Filter::default()
+        },
+        Filter {
+            source: Some("sessions".into()),
+            ..Filter::default()
+        },
+        Filter {
+            source: Some("grok_sessions".into()),
+            ..Filter::default()
+        },
+        Filter {
+            source: Some("grok_sessions".into()),
+            model: Some("fixture-model-retry".into()),
+            ..Filter::default()
+        },
+        Filter {
+            source: Some("proxy".into()),
+            model: Some("fixture-model-0".into()),
+            ..Filter::default()
+        },
+        Filter {
+            source: Some("proxy".into()),
+            provider: Some("fixture-provider-0".into()),
+            ..Filter::default()
+        },
+        Filter {
+            client: Some("fixture-client-3".into()),
+            ..Filter::default()
+        },
+        Filter {
+            operation: Some("web_search".into()),
+            start: Some(recent),
+            ..Filter::default()
+        },
+    ];
+    let mut kinds = BTreeSet::new();
+    for filter in &filters {
+        let label = serde_json::to_string(filter).unwrap();
+        for unpriced in [false, true] {
+            let [now, before] = metric_rows(&store.connection, filter, unpriced);
+            assert!(!before.is_empty(), "{label} selects some metrics");
+            assert_eq!(now, before, "{label}, unpriced {unpriced}");
+            kinds.extend(
+                before
+                    .iter()
+                    .map(|row| row.split('|').nth(3).unwrap().to_owned()),
+            );
+        }
+        // And the overview made of them, to the last digit.
+        for entry_key in [None, Some(OWN_ENTRY_KEY), Some("fixture-unknown-key")] {
+            let filter = Filter {
+                entry_key: entry_key.map(str::to_owned),
+                ..filter.clone()
+            };
+            let now = query::dashboard(&store.connection, &filter, 0).unwrap();
+            let before = dashboard_before(&store.connection, &filter);
+            assert_eq!(serde_json::to_string(&now).unwrap(), before, "{label}");
+        }
+    }
+    // Requests, gateway reports and daily totals are all compared.
+    assert_eq!(kinds.len(), 3, "{kinds:?}");
 }

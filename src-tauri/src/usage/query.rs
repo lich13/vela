@@ -374,8 +374,8 @@ pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>)
     }
     (terms.join(" AND "), args)
 }
-const SUM:&str="coalesce(sum(requests),0),coalesce(sum(attempts),0),coalesce(sum(success),0),coalesce(sum(status_known),0),coalesce(sum(sessions),0),sum(input),sum(output),sum(cache_read),sum(cache_write),sum(cache_write_5m),sum(cache_write_1h),sum(image_input),sum(image_output),sum(audio_input),sum(audio_output),decimal_sum(cost),coalesce(sum(unpriced),0),coalesce(sum(duration_ms),0),coalesce(sum(measured_outputs),0),coalesce(sum(generation_ms),0),coalesce(sum(first_token_sum_ms),0),coalesce(sum(first_token_samples),0),coalesce(sum(cache_read_eligible),0),coalesce(sum(cache_input_eligible),0)";
-fn totals(row: &Row<'_>, i: usize) -> rusqlite::Result<Totals> {
+pub(super) const SUM:&str="coalesce(sum(requests),0),coalesce(sum(attempts),0),coalesce(sum(success),0),coalesce(sum(status_known),0),coalesce(sum(sessions),0),sum(input),sum(output),sum(cache_read),sum(cache_write),sum(cache_write_5m),sum(cache_write_1h),sum(image_input),sum(image_output),sum(audio_input),sum(audio_output),decimal_sum(cost),coalesce(sum(unpriced),0),coalesce(sum(duration_ms),0),coalesce(sum(measured_outputs),0),coalesce(sum(generation_ms),0),coalesce(sum(first_token_sum_ms),0),coalesce(sum(first_token_samples),0),coalesce(sum(cache_read_eligible),0),coalesce(sum(cache_input_eligible),0)";
+pub(super) fn totals(row: &Row<'_>, i: usize) -> rusqlite::Result<Totals> {
     Ok(Totals {
         requests: row.get(i)?,
         attempts: row.get(i + 1)?,
@@ -472,15 +472,30 @@ pub(super) fn selection(f: &Filter, extra: &str) -> (String, Vec<Value>) {
     // count comes from the prompt, independently of the final model's ordinal.
     let (round_count, subset) = if let Some(model) = grok_model_filter(f) {
         args.push(Value::Text(model.into()));
-        (",(SELECT max(turn.requests) FROM usage_metrics turn WHERE turn.kind=x.kind AND turn.owner=x.owner) matched_rounds", " WHERE x.model=?")
+        (
+            ",max(x.requests) OVER (PARTITION BY x.kind,x.owner) matched_rounds",
+            " WHERE model=?",
+        )
     } else {
         ("", "")
     };
+    // Each part of the metrics is read by the owners selected, which is what
+    // joining the view did; the view itself would be made whole first. A
+    // CROSS JOIN keeps the owners outside, as SQLite would otherwise read a
+    // part through and look each of its rows up among them.
+    let joined = super::storage_v12::metric_parts()
+        .iter()
+        .map(|part| format!("SELECT s.time,s.source,s.entry_key,x.* FROM selected s CROSS JOIN ({part}) x ON x.kind=s.kind AND x.owner=s.owner"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
     // The key goes along as text, so that one key's records and rollups make
     // one group.
-    let cte=format!("WITH selected AS (SELECT {kind} kind,usage_text(r.entry) entry_key,r.rid owner,r.time,r.source FROM {RECORD_ROWS} r WHERE {eligible} AND {condition} UNION ALL SELECT 1,json_extract(d.body,'$.entryKey'),d.id,d.day,json_extract(d.body,'$.source') FROM daily d WHERE {}), m AS (SELECT s.time,s.source,s.entry_key,x.*{round_count}{extra} FROM selected s JOIN usage_metrics x ON x.kind=s.kind AND x.owner=s.owner{subset}) ",daily.join(" AND "));
+    let cte=format!("WITH selected AS (SELECT {kind} kind,usage_text(r.entry) entry_key,r.rid owner,r.time,r.source FROM {RECORD_ROWS} r WHERE {eligible} AND {condition} UNION ALL SELECT 1,json_extract(d.body,'$.entryKey'),d.id,d.day,json_extract(d.body,'$.source') FROM daily d WHERE {}), joined AS ({joined}), m AS (SELECT * FROM (SELECT x.*{round_count}{extra} FROM joined x){subset}) ",daily.join(" AND "));
     (cte, args)
 }
+/// Whether any attempt of a row's request has no price, for each row of `m`:
+/// all of its attempts are there, as `selection` reads every one of an owner.
+pub(super) const UNPRICED_REQUESTS: &str = ",CASE WHEN x.requests>0 AND (x.unpriced>0 OR max(x.unpriced>0) OVER (PARTITION BY x.kind,x.owner)) THEN x.requests ELSE 0 END unpriced_requests";
 fn grok_model_filter(f: &Filter) -> Option<&str> {
     (f.source.as_deref() == Some("grok_sessions"))
         .then(|| f.model.as_deref().filter(|model| !model.is_empty()))
@@ -489,13 +504,13 @@ fn grok_model_filter(f: &Filter) -> Option<&str> {
 pub fn dashboard(c: &Connection, f: &Filter, detail_since: i64) -> Result<Dashboard> {
     // Only the final attempt has a request count. Attribute a missing price to
     // that row once, consulting earlier attempts only if its own price exists.
-    // This avoids sorting every request ID for a second logical aggregation. It
-    // is worked out as the row is made: the totals and every key's group count
-    // it, and looked up under a GROUP BY it reads every attempt for every row.
+    // It is worked out as the row is made, from the attempts selected with it:
+    // the totals and every key's group count it, and looked up under a GROUP
+    // BY it would read every attempt for every row.
     let unpriced_requests = if grok_model_filter(f).is_some() {
         ""
     } else {
-        ",CASE WHEN x.requests>0 AND (x.unpriced>0 OR EXISTS(SELECT 1 FROM usage_metrics a WHERE a.kind=x.kind AND a.owner=x.owner AND a.unpriced>0)) THEN x.requests ELSE 0 END unpriced_requests"
+        UNPRICED_REQUESTS
     };
     // Every key is listed whichever one is chosen, so that the choice does not
     // remove the others. The selection is therefore of all of them, and each
@@ -508,16 +523,16 @@ pub fn dashboard(c: &Connection, f: &Filter, detail_since: i64) -> Result<Dashbo
         unpriced_requests,
     );
     let chosen = match f.entry_key.as_deref().filter(|v| !v.is_empty()) {
-        Some(OWN_ENTRY_KEY) => " WHERE entry_key IS NULL".to_owned(),
+        Some(OWN_ENTRY_KEY) => "entry_key IS NULL".to_owned(),
         Some(id) => {
             // Numbered after the selection's own, and so bound once for all.
             args.push(Value::Text(id.into()));
-            format!(" WHERE entry_key=?{}", args.len())
+            format!("entry_key=?{}", args.len())
         }
-        None => String::new(),
+        None => "1".to_owned(),
     };
     let cte = native_sql(cte);
-    // Each aggregate reads the same narrow materialized projection, rather than
+    // Each panel reads the same narrow materialized projection, rather than
     // repeating the indexed record/attempt join for every panel.
     let cte = cte.replace("m AS (", "m AS MATERIALIZED (");
     let sum = if grok_model_filter(f).is_some() {
@@ -527,36 +542,32 @@ pub fn dashboard(c: &Connection, f: &Filter, detail_since: i64) -> Result<Dashbo
         SUM.to_owned()
     };
     let sum = sum.replace("sum(measured_outputs)", "sum(CASE WHEN kind=1 THEN measured_outputs WHEN requests>0 AND output>0 AND generation_ms>0 THEN output ELSE 0 END)");
-    let total_sum = if grok_model_filter(f).is_some() {
-        sum.clone()
+    // The totals and every key count a request unpriced where any of its
+    // attempts is, the providers and models each attempt that is.
+    let unpriced = if grok_model_filter(f).is_some() {
+        "coalesce(sum(unpriced),0)"
     } else {
-        sum.replace(
-            "coalesce(sum(unpriced),0)",
-            "coalesce(sum(unpriced_requests),0)",
-        )
+        "coalesce(sum(unpriced_requests),0)"
     };
-    // Source badges only use request counts, not a full cost/token aggregate.
-    let count = if grok_model_filter(f).is_some() {
-        "matched_rounds"
-    } else {
-        "requests"
-    };
-    let source_sum=format!("coalesce(sum({count}),0),0,0,0,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'0',0,0,0,0,0,0,0,0");
-    // A key's group counts what the totals count, so the groups add up to them.
-    let sql=format!("{cte}
-      SELECT 'totals','',{total_sum} FROM m{chosen}
-      UNION ALL SELECT 'provider',coalesce(provider,'session'),{sum} FROM m{chosen} GROUP BY coalesce(provider,'session')
-      UNION ALL SELECT 'model',coalesce(model,'unknown'),{sum} FROM m{chosen} GROUP BY coalesce(model,'unknown')
-      UNION ALL SELECT 'source',source,{source_sum} FROM m{chosen} GROUP BY source
-      UNION ALL SELECT 'key',coalesce(entry_key,'{OWN_ENTRY_KEY}'),{total_sum} FROM m GROUP BY coalesce(entry_key,'{OWN_ENTRY_KEY}')");
+    // `m` is named once, and each of its rows is counted in every panel it
+    // belongs to: SQLite copies a common table into each place that names it,
+    // and five copies of all `m` is made of are more than it takes. The
+    // totals are there even where nothing is, as a sum of nothing; a group
+    // is there only where something is. A key's group counts what the
+    // totals count, so the groups add up to them.
+    let sql=format!("{cte}, panels(panel) AS (VALUES('totals'),('provider'),('model'),('source'),('key'))
+      SELECT panel,CASE panel WHEN 'provider' THEN coalesce(provider,'session') WHEN 'model' THEN coalesce(model,'unknown') WHEN 'source' THEN source WHEN 'key' THEN coalesce(entry_key,'{OWN_ENTRY_KEY}') ELSE '' END panel_group,{sum},{unpriced}
+      FROM panels LEFT JOIN m ON panel='key' OR {chosen}
+      GROUP BY panel,panel_group HAVING panel='totals' OR count(m.kind)>0");
     let mut stmt = db(c.prepare(&sql))?;
     let rows = db(
         stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                totals(r, 2)?,
-            ))
+            let panel = r.get::<_, String>(0)?;
+            let mut value = totals(r, 2)?;
+            if matches!(panel.as_str(), "totals" | "key") {
+                value.unpriced = r.get(26)?;
+            }
+            Ok((panel, r.get::<_, String>(1)?, value))
         }),
     )?;
     let mut total = Totals::default();
