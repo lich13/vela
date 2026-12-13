@@ -138,6 +138,54 @@ fn successful_initial_pin_matches_the_persisted_entries() {
 }
 
 #[test]
+fn a_pin_used_again_within_the_hour_of_a_write_is_refreshed_without_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("endpoint-owners.json");
+    let service = Service::new(path.clone());
+    let provider = provider_at("https://primary.example.invalid/v1");
+    let urls = vec![provider.base_url.clone()];
+    let thread = "fixture-thread";
+    let key = pin_key(&provider, "thread", thread);
+    service
+        .select(&provider, &urls, Some(thread), None, false)
+        .unwrap();
+    let written = fs::read(&path).unwrap();
+    let unused_for_a_minute = || {
+        service.pins.lock().get_mut(&key).unwrap().updated = now().saturating_sub(60_001);
+    };
+
+    // The file was written over a minute ago, and less than an hour.
+    *service.last_refresh_flush.lock() = Some(
+        std::time::Instant::now()
+            .checked_sub(Duration::from_secs(61))
+            .expect("the machine has been up for a minute"),
+    );
+    unused_for_a_minute();
+    let before = now();
+    assert_eq!(
+        service
+            .select_fast(&provider, &urls, Some(thread), None)
+            .expect("the refresh stays in memory")
+            .unwrap(),
+        provider.base_url
+    );
+    assert!(service.pins.lock()[&key].updated >= before);
+    assert_eq!(fs::read(&path).unwrap(), written);
+
+    // With no write to count the hour from, the refresh is written.
+    *service.last_refresh_flush.lock() = None;
+    unused_for_a_minute();
+    assert!(service
+        .select_fast(&provider, &urls, Some(thread), None)
+        .is_none());
+    service
+        .select(&provider, &urls, Some(thread), None, false)
+        .unwrap();
+    assert!(service.pins.lock()[&key].updated >= before);
+    assert_eq!(read_snapshot(&path), pin_snapshot(&service.pins.lock()));
+}
+
+#[test]
 fn first_pins_made_at_once_are_all_saved_and_one_to_a_thread() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("endpoint-owners.json");

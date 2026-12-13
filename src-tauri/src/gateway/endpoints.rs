@@ -19,6 +19,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_PINS: usize = 8192;
 const PIN_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const PIN_REFRESH: Duration = Duration::from_secs(60);
+/// How long the times refreshed in memory may wait for a write of their own.
+/// A process that ends before it loses at most this much of a pin's week.
+const PIN_FLUSH: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -240,7 +243,7 @@ impl Service {
     }
     fn should_flush_refresh(&self) -> bool {
         let mut last = self.last_refresh_flush.lock();
-        if last.is_none_or(|at| at.elapsed() >= PIN_REFRESH) {
+        if last.is_none_or(|at| at.elapsed() >= PIN_FLUSH) {
             *last = Some(Instant::now());
             true
         } else {
@@ -248,8 +251,8 @@ impl Service {
         }
     }
     /// Pure in-memory fast path when no on-disk initial pin write is needed.
-    /// Existing-pin timestamp refreshes are coalesced to at most one write per
-    /// `PIN_REFRESH` interval across all threads.
+    /// Existing-pin timestamps are refreshed in memory once per `PIN_REFRESH`
+    /// and written at most once per `PIN_FLUSH` across all threads.
     fn select_fast(
         &self,
         provider: &Provider,
