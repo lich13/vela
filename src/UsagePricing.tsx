@@ -1,5 +1,5 @@
 import { subscriptions } from "./subscriptions";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Download,
   FolderOpen,
@@ -735,7 +735,7 @@ function PriceEditor({
     </Drawer>
   );
 }
-const SyncPrices = memo(function SyncPrices({
+function SyncPrices({
   view,
   busy,
   save,
@@ -877,7 +877,7 @@ const SyncPrices = memo(function SyncPrices({
       </div>
     </Drawer>
   );
-});
+}
 
 function BillingSettings({
   onClose,

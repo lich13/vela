@@ -887,17 +887,6 @@ export default function Usage({
     }
   }, [knowsPi, client]);
   useEffect(() => {
-    keysAsOf.current = {};
-    providersAsOf.current = {};
-    providersBySource.current = {};
-    setProviders({});
-    setClaudeProviders({});
-    setAgProviders({});
-    setHandedOut({});
-    setClaudeQuota(null);
-    setClaudeAccount("");
-  }, [instanceKey]);
-  useEffect(() => {
     if (!visible) return;
     let gone = false;
     const instance = currentInstance();
@@ -1469,12 +1458,10 @@ function Metric({
   label,
   value,
   title,
-  extra,
 }: {
   label: string;
   value: string;
   title?: string;
-  extra?: string;
 }) {
   const [focused, setFocused] = useState(false);
   return (
@@ -1497,7 +1484,6 @@ function Metric({
           {title}
         </span>
       )}
-      {extra && <em>{extra}</em>}
     </div>
   );
 }
