@@ -2896,27 +2896,11 @@ impl Exchange<'_> {
             })
         {
             if self.attempted > 0 {
-                if self.capacity_pending {
-                    self.ids.clear();
-                    return Err(End::Again);
-                }
-                return Err(End::Stop);
+                return Err(self.unadmitted());
             }
             self.failover
                 .finish(super::failover::Exit::NoEligibleProvider);
-            self.gateway.record_policy_rejection(
-                self.plan.model.as_deref(),
-                false,
-                super::compaction::rejection_reason(
-                    self.plan.thread.as_deref(),
-                    self.plan.hints.as_ref().ok(),
-                ),
-            );
-            return Err(End::reply(error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                code::NO_ELIGIBLE_PROVIDER,
-                "没有符合线程接管策略的供应商",
-            )));
+            return Err(self.policy_rejection());
         }
         if self.plan.threads
             && self.mode == "auto"
@@ -2990,11 +2974,7 @@ impl Exchange<'_> {
             Ok(value) => value,
             Err(Rejected::Full | Rejected::Timeout) => {
                 if self.attempted > 0 {
-                    if self.capacity_pending {
-                        self.ids.clear();
-                        return Err(End::Again);
-                    }
-                    return Err(End::Stop);
+                    return Err(self.unadmitted());
                 }
                 let mut response = error(
                     StatusCode::TOO_MANY_REQUESTS,
@@ -3008,11 +2988,7 @@ impl Exchange<'_> {
             }
             Err(Rejected::Cooling(seconds)) => {
                 if self.attempted > 0 {
-                    if self.capacity_pending {
-                        self.ids.clear();
-                        return Err(End::Again);
-                    }
-                    return Err(End::Stop);
+                    return Err(self.unadmitted());
                 }
                 let mut response = error(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -3045,11 +3021,7 @@ impl Exchange<'_> {
             }
             Err(Rejected::Model) => {
                 if self.attempted > 0 {
-                    if self.capacity_pending {
-                        self.ids.clear();
-                        return Err(End::Again);
-                    }
-                    return Err(End::Stop);
+                    return Err(self.unadmitted());
                 }
                 return Err(End::reply(error(
                     StatusCode::BAD_REQUEST,
@@ -3063,39 +3035,46 @@ impl Exchange<'_> {
             }
             Err(Rejected::Policy) => {
                 if self.attempted > 0 {
-                    if self.capacity_pending {
-                        self.ids.clear();
-                        return Err(End::Again);
-                    }
-                    return Err(End::Stop);
+                    return Err(self.unadmitted());
                 }
-                self.gateway.record_policy_rejection(
-                    self.plan.model.as_deref(),
-                    false,
-                    super::compaction::rejection_reason(
-                        self.plan.thread.as_deref(),
-                        self.plan.hints.as_ref().ok(),
-                    ),
-                );
-                return Err(End::reply(error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    code::NO_ELIGIBLE_PROVIDER,
-                    "没有符合线程接管策略的供应商",
-                )));
+                return Err(self.policy_rejection());
             }
             Err(reason @ (Rejected::Unavailable | Rejected::Reconnect)) => {
                 if reason == Rejected::Unavailable && self.unbounded && self.reroute(candidates) {
                     self.retry_owner = self.claude_owner.clone();
                     return Err(End::Again);
                 }
-                if self.capacity_pending {
-                    self.ids.clear();
-                    return Err(End::Again);
-                }
-                return Err(End::Stop);
+                return Err(self.unadmitted());
             }
         };
         Ok(admission)
+    }
+    /// How a round ends that found the request no provider: with a capacity
+    /// cooldown pending the queue is emptied, for the request to wait it out;
+    /// otherwise the request is over, answered from what the attempts left.
+    fn unadmitted(&mut self) -> End {
+        if self.capacity_pending {
+            self.ids.clear();
+            End::Again
+        } else {
+            End::Stop
+        }
+    }
+    /// Records and answers a request the thread policy leaves no provider for.
+    fn policy_rejection(&self) -> End {
+        self.gateway.record_policy_rejection(
+            self.plan.model.as_deref(),
+            false,
+            super::compaction::rejection_reason(
+                self.plan.thread.as_deref(),
+                self.plan.hints.as_ref().ok(),
+            ),
+        );
+        End::reply(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            code::NO_ELIGIBLE_PROVIDER,
+            "没有符合线程接管策略的供应商",
+        ))
     }
     /// A provider edited while an endless request waited for it is picked up
     /// in its new version, as long as it still runs endless mode and serves
