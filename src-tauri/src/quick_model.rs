@@ -1179,7 +1179,6 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
         rt.gateway(client).observe_home(&home);
     }
     let freeze = derive_freeze_card(Some(&rt.gateway.freeze_gate().view()), None, false);
-    let accounts = || rt.state().ok().and_then(|state| state.error);
     match rt.gateway(client).try_view() {
         Ok(view) => Snapshot {
             freeze,
@@ -1190,7 +1189,7 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
                 0,
                 cancelling,
             )),
-            error: view.error.clone().or_else(accounts),
+            error: view.error.clone(),
             config_revision: view.config_revision,
             recovery_pending: view.recovery_pending,
         },
