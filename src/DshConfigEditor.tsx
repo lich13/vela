@@ -2,6 +2,7 @@ import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Save, RotateCcw, History } from "lucide-react";
 import { command, local } from "./bridge";
+import { withLineEnds } from "./config-draft";
 import { useDirtyReport } from "./draft-report";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
 import ClientSelection from "./ClientSelection";
@@ -79,10 +80,7 @@ export default function DshConfigEditor({
     else setFailure(found.message);
   };
   const edit = (next: string) => {
-    // The source editor hands back LF; the file keeps the line ends it had.
-    setText(
-      doc?.text.includes("\r\n") ? next.replace(/\r?\n/g, "\r\n") : next,
-    );
+    setText(withLineEnds(doc?.text, next));
     setProblem("");
   };
   const [busy, setBusy] = useState(false);

@@ -1,14 +1,6 @@
 import { subscriptions } from "./subscriptions";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import {
-  Save,
-  RotateCcw,
-  Eye,
-  EyeOff,
-  Braces,
-  History,
-  ListChecks,
-} from "lucide-react";
+import { Save, RotateCcw, Eye, EyeOff, Braces, History } from "lucide-react";
 import { command, local } from "./bridge";
 import {
   errorOf,
@@ -17,14 +9,20 @@ import {
   type ClientId,
   type ConfigClientId,
 } from "./types";
-import { useTransientError } from "./transient-error";
+import {
+  useChangesPreview,
+  useDraftErrors,
+  useSaveShortcut,
+  withLineEnds,
+} from "./config-draft";
+import { useDirtyReport } from "./draft-report";
 import ClientSelection, {
   clientName,
   useClientSelection,
 } from "./ClientSelection";
 import type { ConfigTreeControl } from "./ConfigTreeSettings";
 import type { ConfigTreeNode } from "./config-tree";
-import { changes, formatJson, get, type Json } from "./claude-settings";
+import { formatJson, get, type Json } from "./claude-settings";
 import {
   codexFields,
   codexTables,
@@ -32,7 +30,6 @@ import {
   grokFields,
 } from "./config-fields";
 import { describeCodexPath, describeGrokPath } from "./config-descriptions";
-import Modal from "./Modal";
 import { confirmAction } from "./confirmation";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
 import "./styles/modals-config.css";
@@ -181,33 +178,15 @@ function EditorContent({
       text: string;
       tree: ConfigTreeNode;
     } | null>(null),
-    // What is wrong with the file or the draft (unreadable, syntax, type)
-    // stays until the text changes or reads cleanly; a failed action goes
-    // after a while.
-    [problem, setProblem] = useState<AppError | null>(null),
-    [failure, setFailure] = useTransientError<AppError | null>(null),
     [busy, setBusy] = useState(false),
     [conflict, setConflict] = useState(false),
     [visual, setVisual] = useState(true),
-    [revealed, setRevealed] = useState(false),
-    [diff, setDiff] = useState(false);
-  const error = failure ?? problem;
-  const fail = useCallback(
-    (e: unknown) => {
-      const found = errorOf(e);
-      if (found.line != null || draftCodes.includes(found.code))
-        setProblem(found);
-      else setFailure(found);
-    },
-    [setFailure],
-  );
-  const clearErrors = useCallback(() => {
-    setProblem(null);
-    setFailure(null);
-  }, [setFailure]);
+    [revealed, setRevealed] = useState(false);
+  const { error, setProblem, setFailure, fail, clearErrors } =
+    useDraftErrors(draftCodes);
   const handleEditorLoadError = useCallback(
     (e: unknown) => setProblem(errorOf(e)),
-    [],
+    [setProblem],
   );
   const Surface = useCodeMirrorSurface(!visual, handleEditorLoadError);
   const docRef = useRef(doc),
@@ -215,7 +194,6 @@ function EditorContent({
     treeControlRef = useRef<ConfigTreeControl | null>(null),
     [treePending, setTreePending] = useState(false),
     treePendingRef = useRef(false),
-    saveRef = useRef(() => {}),
     loadSeq = useRef(0),
     checkSeq = useRef(0),
     // The newest revision heard while a save was running, judged once it ends.
@@ -225,10 +203,7 @@ function EditorContent({
   textRef.current = text;
   treePendingRef.current = treePending;
   const dirty = !!doc && (treePending || text !== doc.text);
-  useEffect(() => {
-    onDirty(dirty);
-    return () => onDirty(false);
-  }, [dirty, onDirty]);
+  useDirtyReport(dirty, onDirty);
   const read = useCallback(
     () =>
       cli
@@ -272,7 +247,7 @@ function EditorContent({
       // Without a document there is nothing else to show, so this stays.
       if (seq === loadSeq.current) setProblem(errorOf(e));
     }
-  }, [read, jsonDualMode, setFailure]);
+  }, [read, jsonDualMode, setFailure, setProblem]);
   useEffect(() => {
     void load();
     return () => {
@@ -338,10 +313,10 @@ function EditorContent({
     try {
       if (treeControlRef.current) {
         try {
-          const flushed = await treeControlRef.current.flush();
-          textRef.current = current.text.includes("\r\n")
-            ? flushed.replace(/\r?\n/g, "\r\n")
-            : flushed;
+          textRef.current = withLineEnds(
+            current.text,
+            await treeControlRef.current.flush(),
+          );
         } catch {
           return;
         }
@@ -398,23 +373,7 @@ function EditorContent({
       if (next !== null) observe(next);
     }
   }, [clientId, cli, onMessage, observe, clearErrors, fail]);
-  saveRef.current = () => {
-    void save();
-  };
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (
-        !e.defaultPrevented &&
-        (e.metaKey || e.ctrlKey) &&
-        e.key.toLowerCase() === "s"
-      ) {
-        e.preventDefault();
-        if (dirty && !busy) saveRef.current();
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [dirty, busy]);
+  useSaveShortcut(dirty && !busy, () => void save());
   const validateText = useCallback(
     async (candidate: string) => {
       if (cli)
@@ -455,18 +414,10 @@ function EditorContent({
     setVisual(next);
   };
   const update = (value: string) => {
-    setText(
-      doc?.text.includes("\r\n") ? value.replace(/\r?\n/g, "\r\n") : value,
-    );
+    setText(withLineEnds(doc?.text, value));
     clearErrors();
   };
-  let delta: ReturnType<typeof changes> = [];
-  if (diff && doc)
-    try {
-      delta = changes(doc.text, text);
-    } catch {
-      /* Invalid drafts remain in the source editor. */
-    }
+  const preview = useChangesPreview(doc?.text, text, setProblem);
   const source = (
     <div className="editor-body">
       {Surface ? (
@@ -476,7 +427,7 @@ function EditorContent({
           onChange={update}
           theme={theme}
           maskSecrets={jsonDualMode && !revealed}
-          onSave={() => saveRef.current()}
+          onSave={() => void save()}
           validateText={validateText}
           ariaLabel={jsonDualMode ? "JSON 编辑器" : "TOML 编辑器"}
         />
@@ -552,24 +503,7 @@ function EditorContent({
         )}
         <div className="inline">
           {dirty && <span className="status amber">未保存</span>}
-          {jsonDualMode && dirty && (
-            <button
-              className="icon-button"
-              aria-label="查看改动"
-              title="查看改动"
-              onClick={() => {
-                try {
-                  changes(doc!.text, text);
-                  setDiff(true);
-                } catch (e) {
-                  // Only a draft that does not parse fails here.
-                  setProblem(errorOf(e));
-                }
-              }}
-            >
-              <ListChecks size={16} />
-            </button>
-          )}
+          {jsonDualMode && dirty && preview.button}
           {jsonDualMode && !visual && (
             <>
               <button
@@ -689,19 +623,7 @@ function EditorContent({
           )}
         </Suspense>
       )}
-      {diff && (
-        <Modal title="配置改动" close={() => setDiff(false)}>
-          <div className="config-diff">
-            {delta.map((d) => (
-              <div key={d.path}>
-                <strong>{d.path}</strong>
-                <del>{d.before}</del>
-                <ins>{d.after}</ins>
-              </div>
-            ))}
-          </div>
-        </Modal>
-      )}
+      {preview.modal}
     </section>
   );
 }
