@@ -723,9 +723,7 @@ async fn codex_template(
     // An account's backend serves OpenAI's own catalog, kept beside the store.
     if provider.is_some_and(|id| gateway.account_kind(id).is_some()) {
         return Ok(Arc::new(
-            super::codex_official::cached(&gateway.0.data)
-                .and_then(|bytes| codex_models(&bytes))
-                .unwrap_or_default(),
+            super::codex_official::models(&gateway.0.data).unwrap_or_default(),
         ));
     }
     let Some((input, _)) = provider.and_then(|id| gateway.query_snapshot(id, false).ok()) else {
