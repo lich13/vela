@@ -27,7 +27,6 @@ import {
   Check,
   KeyRound,
   UserRound,
-  MoreHorizontal,
   X,
   FileInput,
   FileOutput,
@@ -43,6 +42,7 @@ import { enabledClients, useQuickPreferences } from "./enabled-clients";
 import { useInstance } from "./instance";
 import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
+import { AccountMenu, AccountMenuItem } from "./AccountLibrary";
 import AntigravityAccounts from "./AntigravityAccounts";
 import ClaudeAccounts from "./ClaudeAccounts";
 import PiAccounts from "./PiAccounts";
@@ -951,36 +951,25 @@ function Shell() {
                           设备码刷新
                         </button>
                       )}
-                      <details className="account-menu">
-                        <summary aria-label={"管理 " + a.name}>
-                          <MoreHorizontal size={18} />
-                        </summary>
-                        <div className="menu-popover">
-                          <button
-                            onClick={(e) => {
-                              e.currentTarget
-                                .closest("details")
-                                ?.removeAttribute("open");
-                              setDialog({ action: "rename", account: a });
-                            }}
-                          >
-                            <Pencil size={14} />
-                            重命名
-                          </button>
-                          <button
-                            className="danger"
-                            onClick={(e) => {
-                              e.currentTarget
-                                .closest("details")
-                                ?.removeAttribute("open");
-                              setDialog({ action: "delete", account: a });
-                            }}
-                          >
-                            <Trash2 size={14} />
-                            删除
-                          </button>
-                        </div>
-                      </details>
+                      <AccountMenu name={a.name}>
+                        <AccountMenuItem
+                          icon={Pencil}
+                          onPick={() =>
+                            setDialog({ action: "rename", account: a })
+                          }
+                        >
+                          重命名
+                        </AccountMenuItem>
+                        <AccountMenuItem
+                          icon={Trash2}
+                          danger
+                          onPick={() =>
+                            setDialog({ action: "delete", account: a })
+                          }
+                        >
+                          删除
+                        </AccountMenuItem>
+                      </AccountMenu>
                     </div>
                   </div>
                 ))

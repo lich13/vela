@@ -1,0 +1,275 @@
+import type { ReactNode } from "react";
+import {
+  ArrowLeftRight,
+  Check,
+  FileInput,
+  FileOutput,
+  LoaderCircle,
+  MoreHorizontal,
+  RefreshCw,
+  Search,
+  UserRound,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+
+// What the Claude Code, Antigravity and pi account pages share. Each page
+// still decides what a row tells of its account and what its menu offers.
+
+/**
+ * The heading row of an account page, with import and export as a pair and a
+ * refresh, then the count of saved accounts beside the search.
+ */
+export function AccountsHeading({
+  heading,
+  client,
+  refreshLabel = `刷新 ${client} 账号`,
+  exchanges,
+  busy,
+  count,
+  search,
+  onSearch,
+  onImport,
+  onExport,
+  onRefresh,
+}: {
+  /** The page title and client switch, which open the heading row. */
+  heading?: ReactNode;
+  /** The client as the labels name it. */
+  client: string;
+  refreshLabel?: string;
+  /** Whether the instance shown takes in and hands out an account file. */
+  exchanges: boolean;
+  busy: boolean;
+  /** How many accounts are saved, or null before they are read. */
+  count: number | null;
+  search: string;
+  onSearch: (value: string) => void;
+  onImport: () => void;
+  onExport: () => void;
+  onRefresh: () => void;
+}) {
+  return (
+    <>
+      <div className="page-heading">
+        {heading}
+        <div className="account-actions">
+          {exchanges && (
+            <div
+              className="exchange-button-group"
+              role="group"
+              aria-label="账号导入导出"
+            >
+              <button
+                type="button"
+                className="exchange-button"
+                aria-label={`导入 ${client} 账号`}
+                title="从 Vela 导出的文件导入账号"
+                disabled={busy || count == null}
+                onClick={onImport}
+              >
+                <FileInput size={16} />
+                导入
+              </button>
+              <button
+                type="button"
+                className="exchange-button"
+                aria-label={`导出 ${client} 账号`}
+                title="选择账号并导出为一个文件"
+                disabled={busy || !count}
+                onClick={onExport}
+              >
+                <FileOutput size={16} />
+                导出
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className="exchange-button"
+            aria-label={refreshLabel}
+            disabled={busy}
+            onClick={onRefresh}
+          >
+            <RefreshCw size={16} />
+            刷新
+          </button>
+        </div>
+      </div>
+      <div className="list-tools">
+        <h2>
+          已保存账号 <span>{count ?? 0}</span>
+        </h2>
+        <label className="search">
+          <Search size={15} />
+          <input
+            aria-label="搜索账号"
+            placeholder="搜索账号"
+            value={search}
+            onChange={(e) => onSearch(e.target.value)}
+          />
+        </label>
+      </div>
+    </>
+  );
+}
+
+/** What stands in the list's place while it has no row to show. */
+export function AccountsEmpty({
+  client,
+  loading,
+  loadError,
+  search,
+  searchHint = "尝试其他名称或邮箱",
+  hint,
+}: {
+  client: string;
+  /** No state has been read yet. */
+  loading: boolean;
+  /** Why the first read failed, when it did. */
+  loadError: string;
+  search: string;
+  searchHint?: string;
+  /** How an account comes to be listed. */
+  hint: string;
+}) {
+  if (loading)
+    return loadError ? (
+      <div className="empty" role="alert">
+        {loadError}
+      </div>
+    ) : (
+      <div className="empty">
+        <LoaderCircle className="spin" />
+        正在读取 {client} 账号…
+      </div>
+    );
+  return (
+    <div className="empty">
+      <Users size={30} />
+      <h3>{search ? "没有找到匹配账号" : `尚无已保存的 ${client} 账号`}</h3>
+      <p>{search ? searchHint : hint}</p>
+    </div>
+  );
+}
+
+/** The plan an account is on, in the colour of its tier. */
+export function PlanBadge({ plan }: { plan: string | null }) {
+  if (!plan) return null;
+  return (
+    <span className="account-plan" data-plan={plan.split(" ")[0].toLowerCase()}>
+      {plan}
+    </span>
+  );
+}
+
+/**
+ * One saved account: its name with `badges` beside it and `meta` below, the
+ * switch or the mark of being in use, and a menu of the items given as
+ * children.
+ */
+export function AccountRow({
+  name,
+  current,
+  currentLabel,
+  badges,
+  meta,
+  switchDisabled,
+  onSwitch,
+  children,
+}: {
+  name: string;
+  current: boolean;
+  currentLabel: string;
+  badges?: ReactNode;
+  meta?: ReactNode;
+  switchDisabled: boolean;
+  onSwitch: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className={"account-row" + (current ? " selected" : "")}>
+      <div className="avatar">
+        <UserRound size={20} />
+      </div>
+      <div className="account-copy">
+        <div className="account-title">
+          <strong title={name}>{name}</strong>
+          {badges}
+        </div>
+        {meta}
+      </div>
+      <div className="account-actions">
+        {current ? (
+          <span className="current-badge">
+            <Check size={13} />
+            {currentLabel}
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="switch-button"
+            disabled={switchDisabled}
+            aria-label={"切换到 " + name}
+            onClick={onSwitch}
+          >
+            切换
+            <ArrowLeftRight size={13} />
+          </button>
+        )}
+        <AccountMenu name={name}>{children}</AccountMenu>
+      </div>
+    </div>
+  );
+}
+
+/** The menu at the end of an account's row; its children are its items. */
+export function AccountMenu({
+  name,
+  children,
+}: {
+  name: string;
+  children: ReactNode;
+}) {
+  return (
+    <details className="account-menu">
+      <summary aria-label={"管理 " + name}>
+        <MoreHorizontal size={18} />
+      </summary>
+      <div className="menu-popover">{children}</div>
+    </details>
+  );
+}
+
+/** One item of an account's menu, which closes the menu when picked. */
+export function AccountMenuItem({
+  icon: Icon,
+  danger = false,
+  disabled,
+  title,
+  onPick,
+  children,
+}: {
+  icon: LucideIcon;
+  danger?: boolean;
+  disabled?: boolean;
+  title?: string;
+  onPick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className={danger ? "danger" : undefined}
+      disabled={disabled}
+      title={title}
+      onClick={(e) => {
+        e.currentTarget.closest("details")?.removeAttribute("open");
+        onPick();
+      }}
+    >
+      <Icon size={14} />
+      {children}
+    </button>
+  );
+}

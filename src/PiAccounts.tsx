@@ -1,20 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, Pencil, Split, Trash2 } from "lucide-react";
 import {
-  AlertTriangle,
-  ArrowLeftRight,
-  Check,
-  FileInput,
-  FileOutput,
-  LoaderCircle,
-  MoreHorizontal,
-  Pencil,
-  RefreshCw,
-  Search,
-  Split,
-  Trash2,
-  UserRound,
-  Users,
-} from "lucide-react";
+  AccountMenuItem,
+  AccountRow,
+  AccountsEmpty,
+  AccountsHeading,
+  PlanBadge,
+} from "./AccountLibrary";
 import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { currentInstance, useInstance } from "./instance";
@@ -267,177 +259,88 @@ export default function PiAccounts({
   const row = (item: PiAccountItem) => {
     const relogin = reloginOf(item, now);
     return (
-    <div
-      key={item.id}
-      className={"account-row" + (item.current ? " selected" : "")}
-    >
-      <div className="avatar">
-        <UserRound size={20} />
-      </div>
-      <div className="account-copy">
-        <div className="account-title">
-          <strong title={item.name}>{item.name}</strong>
-          {item.plan && (
-            <span
-              className="account-plan"
-              data-plan={item.plan.split(" ")[0].toLowerCase()}
-            >
-              {item.plan}
+      <AccountRow
+        key={item.id}
+        name={item.name}
+        current={item.current}
+        currentLabel="当前登录"
+        badges={
+          <>
+            <PlanBadge plan={item.plan} />
+            <span className="account-plan">
+              {item.kind === "oauth" ? "OAuth" : "API Key"}
             </span>
-          )}
-          <span className="account-plan">
-            {item.kind === "oauth" ? "OAuth" : "API Key"}
-          </span>
-        </div>
-        {(item.email || item.stale || relogin) && (
-          <div className="claude-account-meta">
-            {item.email && <span title={item.email}>{item.email}</span>}
-            {/* pi renews an access token only when it uses the login. */}
-            {item.stale && <span>待 pi 使用时续期</span>}
-            {relogin && <span>{relogin}</span>}
-          </div>
-        )}
-      </div>
-      <div className="account-actions">
-        {item.current ? (
-          <span className="current-badge">
-            <Check size={13} />
-            当前登录
-          </span>
-        ) : (
-          <button
-            type="button"
-            className="switch-button"
-            disabled={busy || !!state?.unreadable}
-            aria-label={"切换到 " + item.name}
-            onClick={() =>
-              void runAction(
-                () =>
-                  command("switch_pi_account", {
-                    id: item.id,
-                    expectedRevision: state!.revision,
-                  }),
-                `已切换到 ${item.name}；pi 的下一个请求即使用此账号，当前对话的提示缓存会失效`,
-              )
-            }
+          </>
+        }
+        meta={
+          (item.email || item.stale || relogin) && (
+            <div className="claude-account-meta">
+              {item.email && <span title={item.email}>{item.email}</span>}
+              {/* pi renews an access token only when it uses the login. */}
+              {item.stale && <span>待 pi 使用时续期</span>}
+              {relogin && <span>{relogin}</span>}
+            </div>
+          )
+        }
+        switchDisabled={busy || !!state?.unreadable}
+        onSwitch={() =>
+          void runAction(
+            () =>
+              command("switch_pi_account", {
+                id: item.id,
+                expectedRevision: state!.revision,
+              }),
+            `已切换到 ${item.name}；pi 的下一个请求即使用此账号，当前对话的提示缓存会失效`,
+          )
+        }
+      >
+        <AccountMenuItem
+          icon={Pencil}
+          onPick={() => {
+            setName(item.name);
+            setDialog({ type: "rename", item });
+          }}
+        >
+          重命名
+        </AccountMenuItem>
+        {item.splittable && (
+          <AccountMenuItem
+            icon={Split}
+            onPick={() => setDialog({ type: "split", item })}
           >
-            切换
-            <ArrowLeftRight size={13} />
-          </button>
+            不是同一个账号
+          </AccountMenuItem>
         )}
-        <details className="account-menu">
-          <summary aria-label={"管理 " + item.name}>
-            <MoreHorizontal size={18} />
-          </summary>
-          <div className="menu-popover">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.currentTarget.closest("details")?.removeAttribute("open");
-                setName(item.name);
-                setDialog({ type: "rename", item });
-              }}
-            >
-              <Pencil size={14} />
-              重命名
-            </button>
-            {item.splittable && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.currentTarget.closest("details")?.removeAttribute("open");
-                  setDialog({ type: "split", item });
-                }}
-              >
-                <Split size={14} />
-                不是同一个账号
-              </button>
-            )}
-            <button
-              type="button"
-              className="danger"
-              disabled={item.current}
-              title={item.current ? "正在使用中的账号无法直接删除" : undefined}
-              onClick={(e) => {
-                e.currentTarget.closest("details")?.removeAttribute("open");
-                setDialog({ type: "delete", item });
-              }}
-            >
-              <Trash2 size={14} />
-              删除
-            </button>
-          </div>
-        </details>
-      </div>
-    </div>
+        <AccountMenuItem
+          icon={Trash2}
+          danger
+          disabled={item.current}
+          title={item.current ? "正在使用中的账号无法直接删除" : undefined}
+          onPick={() => setDialog({ type: "delete", item })}
+        >
+          删除
+        </AccountMenuItem>
+      </AccountRow>
     );
   };
 
   return (
     <>
-      <div className="page-heading">
-        {heading}
-        <div className="account-actions">
-          {exchanges && (
-            <div
-              className="exchange-button-group"
-              role="group"
-              aria-label="账号导入导出"
-            >
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label="导入 pi 账号"
-                title="从 Vela 导出的文件导入账号"
-                disabled={busy || !state}
-                onClick={() => void importAccounts()}
-              >
-                <FileInput size={16} />
-                导入
-              </button>
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label="导出 pi 账号"
-                title="选择账号并导出为一个文件"
-                disabled={busy || !all.length}
-                onClick={() => {
-                  setError("");
-                  setExportIds(all.map((a) => a.id));
-                }}
-              >
-                <FileOutput size={16} />
-                导出
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            className="exchange-button"
-            aria-label="刷新 pi 账号"
-            disabled={busy}
-            onClick={() => void load()}
-          >
-            <RefreshCw size={16} />
-            刷新
-          </button>
-        </div>
-      </div>
-
-      <div className="list-tools">
-        <h2>
-          已保存账号 <span>{all.length}</span>
-        </h2>
-        <label className="search">
-          <Search size={15} />
-          <input
-            aria-label="搜索账号"
-            placeholder="搜索账号"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </label>
-      </div>
+      <AccountsHeading
+        heading={heading}
+        client="pi"
+        exchanges={exchanges}
+        busy={busy}
+        count={state ? all.length : null}
+        search={search}
+        onSearch={setSearch}
+        onImport={() => void importAccounts()}
+        onExport={() => {
+          setError("");
+          setExportIds(all.map((a) => a.id));
+        }}
+        onRefresh={() => void load()}
+      />
 
       {state?.unreadable && (
         <div className="banner warning" role="note">
@@ -448,28 +351,14 @@ export default function PiAccounts({
 
       {!state || groups.length === 0 ? (
         <div className="account-list" aria-label="pi 账号列表">
-          {!state ? (
-            loadError ? (
-              <div className="empty" role="alert">
-                {loadError}
-              </div>
-            ) : (
-              <div className="empty">
-                <LoaderCircle className="spin" />
-                正在读取 pi 账号…
-              </div>
-            )
-          ) : (
-            <div className="empty">
-              <Users size={30} />
-              <h3>{search ? "没有找到匹配账号" : "尚无已保存的 pi 账号"}</h3>
-              <p>
-                {search
-                  ? "尝试其他名称、邮箱或服务商"
-                  : "在终端运行 pi 并用 /login 登录后，Vela 会自动识别并加入列表。"}
-              </p>
-            </div>
-          )}
+          <AccountsEmpty
+            client="pi"
+            loading={!state}
+            loadError={loadError}
+            search={search}
+            searchHint="尝试其他名称、邮箱或服务商"
+            hint="在终端运行 pi 并用 /login 登录后，Vela 会自动识别并加入列表。"
+          />
         </div>
       ) : (
         groups.map((group) => {

@@ -1,20 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, Info, Pencil, Trash2 } from "lucide-react";
 import {
-  AlertTriangle,
-  ArrowLeftRight,
-  Check,
-  FileInput,
-  FileOutput,
-  Info,
-  LoaderCircle,
-  MoreHorizontal,
-  Pencil,
-  RefreshCw,
-  Search,
-  Trash2,
-  UserRound,
-  Users,
-} from "lucide-react";
+  AccountMenuItem,
+  AccountRow,
+  AccountsEmpty,
+  AccountsHeading,
+  PlanBadge,
+} from "./AccountLibrary";
 import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { currentInstance, useInstance } from "./instance";
@@ -201,85 +193,37 @@ export default function ClaudeAccounts({
 
   return (
     <>
-      <div className="page-heading">
-        {heading}
-        <div className="account-actions">
-          {exchanges && (
-            <div
-              className="exchange-button-group"
-              role="group"
-              aria-label="账号导入导出"
-            >
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label="导入 Claude 账号"
-                title="从 Vela 导出的文件导入账号"
-                disabled={busy || !state}
-                onClick={() =>
-                  void transfer(async () => {
-                    const result = await command("import_claude_accounts", {
-                      instance: currentInstance(),
-                      expectedRevision: state!.revision,
-                    });
-                    if (!result) return null;
-                    setState(result.state);
-                    const skipped = result.skipped
-                      ? `${result.skipped} 个账号本机的登录相同或更新`
-                      : "";
-                    return result.added || result.updated
-                      ? `已导入 ${result.added} 个账号，更新 ${result.updated} 个` +
-                          (skipped && `；${skipped}，未改动`)
-                      : `没有可导入的账号${skipped && `，${skipped}`}`;
-                  })
-                }
-              >
-                <FileInput size={16} />
-                导入
-              </button>
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label="导出 Claude 账号"
-                title="选择账号并导出为一个文件"
-                disabled={busy || !state?.accounts.length}
-                onClick={() => {
-                  setError("");
-                  setExportIds(state!.accounts.map((a) => a.id));
-                }}
-              >
-                <FileOutput size={16} />
-                导出
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            className="exchange-button"
-            aria-label="刷新 Claude 账号"
-            disabled={busy}
-            onClick={() => void load()}
-          >
-            <RefreshCw size={16} />
-            刷新
-          </button>
-        </div>
-      </div>
-
-      <div className="list-tools">
-        <h2>
-          已保存账号 <span>{state?.accounts.length ?? 0}</span>
-        </h2>
-        <label className="search">
-          <Search size={15} />
-          <input
-            aria-label="搜索账号"
-            placeholder="搜索账号"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </label>
-      </div>
+      <AccountsHeading
+        heading={heading}
+        client="Claude"
+        exchanges={exchanges}
+        busy={busy}
+        count={state ? state.accounts.length : null}
+        search={search}
+        onSearch={setSearch}
+        onImport={() =>
+          void transfer(async () => {
+            const result = await command("import_claude_accounts", {
+              instance: currentInstance(),
+              expectedRevision: state!.revision,
+            });
+            if (!result) return null;
+            setState(result.state);
+            const skipped = result.skipped
+              ? `${result.skipped} 个账号本机的登录相同或更新`
+              : "";
+            return result.added || result.updated
+              ? `已导入 ${result.added} 个账号，更新 ${result.updated} 个` +
+                  (skipped && `；${skipped}，未改动`)
+              : `没有可导入的账号${skipped && `，${skipped}`}`;
+          })
+        }
+        onExport={() => {
+          setError("");
+          setExportIds(state!.accounts.map((a) => a.id));
+        }}
+        onRefresh={() => void load()}
+      />
 
       {gatewayRunning && (
         <div className="banner" role="note">
@@ -303,134 +247,76 @@ export default function ClaudeAccounts({
       )}
 
       <div className="account-list" aria-label="Claude 账号列表">
-        {!state ? (
-          loadError ? (
-            <div className="empty" role="alert">
-              {loadError}
-            </div>
-          ) : (
-            <div className="empty">
-              <LoaderCircle className="spin" />
-              正在读取 Claude 账号…
-            </div>
-          )
-        ) : shown.length === 0 ? (
-          <div className="empty">
-            <Users size={30} />
-            <h3>{search ? "没有找到匹配账号" : "尚无已保存的 Claude 账号"}</h3>
-            <p>
-              {search
-                ? "尝试其他名称或邮箱"
-                : "在终端运行 claude 并用 /login 登录后，Vela 会自动识别并加入切换列表。"}
-            </p>
-          </div>
+        {!state || shown.length === 0 ? (
+          <AccountsEmpty
+            client="Claude"
+            loading={!state}
+            loadError={loadError}
+            search={search}
+            hint="在终端运行 claude 并用 /login 登录后，Vela 会自动识别并加入切换列表。"
+          />
         ) : (
           shown.map((item) => (
-            <div
+            <AccountRow
               key={item.id}
-              className={"account-row" + (item.current ? " selected" : "")}
-            >
-              <div className="avatar">
-                <UserRound size={20} />
-              </div>
-              <div className="account-copy">
-                <div className="account-title">
-                  <strong title={item.name}>{item.name}</strong>
-                  {item.plan && (
-                    <span
-                      className="account-plan"
-                      data-plan={item.plan.split(" ")[0].toLowerCase()}
-                    >
-                      {item.plan}
-                    </span>
-                  )}
+              name={item.name}
+              current={item.current}
+              currentLabel="当前登录"
+              badges={
+                <>
+                  <PlanBadge plan={item.plan} />
                   {item.expired && (
                     <span className="account-plan warning">登录已过期</span>
                   )}
-                </div>
-                {(item.email || item.organization) && (
+                </>
+              }
+              meta={
+                (item.email || item.organization) && (
                   <div className="claude-account-meta">
                     {item.email && <span title={item.email}>{item.email}</span>}
                     {item.organization && (
                       <span title={item.organization}>{item.organization}</span>
                     )}
                   </div>
-                )}
-              </div>
-              <div className="account-actions">
-                {item.current ? (
-                  <span className="current-badge">
-                    <Check size={13} />
-                    当前登录
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="switch-button"
-                    // A login that has run out cannot be used, and one nobody
-                    // can name would be lost by putting another in its place.
-                    disabled={busy || item.expired || state.loginUnidentified}
-                    aria-label={"切换到 " + item.name}
-                    onClick={() =>
-                      void runAction(
-                        () =>
-                          command("switch_claude_account", {
-                            id: item.id,
-                            expectedRevision: state.revision,
-                          }),
-                        (next) =>
-                          `已切换到 ${item.name}；运行中的 Claude Code 需重新打开后生效` +
-                          (next.profilePending
-                            ? "；账号资料会在稍后或 Claude Code 下次启动时更新"
-                            : ""),
-                      )
-                    }
-                  >
-                    切换
-                    <ArrowLeftRight size={13} />
-                  </button>
-                )}
-                <details className="account-menu">
-                  <summary aria-label={"管理 " + item.name}>
-                    <MoreHorizontal size={18} />
-                  </summary>
-                  <div className="menu-popover">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.currentTarget
-                          .closest("details")
-                          ?.removeAttribute("open");
-                        setName(item.name);
-                        setDialog({ type: "rename", item });
-                      }}
-                    >
-                      <Pencil size={14} />
-                      重命名
-                    </button>
-                    <button
-                      type="button"
-                      className="danger"
-                      disabled={item.current}
-                      title={
-                        item.current
-                          ? "正在使用中的账号无法直接删除"
-                          : undefined
-                      }
-                      onClick={(e) => {
-                        e.currentTarget
-                          .closest("details")
-                          ?.removeAttribute("open");
-                        setDialog({ type: "delete", item });
-                      }}
-                    >
-                      <Trash2 size={14} />
-                      删除
-                    </button>
-                  </div>
-                </details>
-              </div>
-            </div>
+                )
+              }
+              // A login that has run out cannot be used, and one nobody can
+              // name would be lost by putting another in its place.
+              switchDisabled={busy || item.expired || state.loginUnidentified}
+              onSwitch={() =>
+                void runAction(
+                  () =>
+                    command("switch_claude_account", {
+                      id: item.id,
+                      expectedRevision: state.revision,
+                    }),
+                  (next) =>
+                    `已切换到 ${item.name}；运行中的 Claude Code 需重新打开后生效` +
+                    (next.profilePending
+                      ? "；账号资料会在稍后或 Claude Code 下次启动时更新"
+                      : ""),
+                )
+              }
+            >
+              <AccountMenuItem
+                icon={Pencil}
+                onPick={() => {
+                  setName(item.name);
+                  setDialog({ type: "rename", item });
+                }}
+              >
+                重命名
+              </AccountMenuItem>
+              <AccountMenuItem
+                icon={Trash2}
+                danger
+                disabled={item.current}
+                title={item.current ? "正在使用中的账号无法直接删除" : undefined}
+                onPick={() => setDialog({ type: "delete", item })}
+              >
+                删除
+              </AccountMenuItem>
+            </AccountRow>
           ))
         )}
       </div>

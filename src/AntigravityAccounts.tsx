@@ -1,19 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Info, Pencil, Trash2 } from "lucide-react";
 import {
-  ArrowLeftRight,
-  Check,
-  FileInput,
-  FileOutput,
-  Info,
-  LoaderCircle,
-  MoreHorizontal,
-  Pencil,
-  RefreshCw,
-  Search,
-  Trash2,
-  UserRound,
-  Users,
-} from "lucide-react";
+  AccountMenuItem,
+  AccountRow,
+  AccountsEmpty,
+  AccountsHeading,
+} from "./AccountLibrary";
 import { command } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { currentInstance, useInstance } from "./instance";
@@ -185,88 +177,38 @@ export default function AntigravityAccounts({
 
   return (
     <>
-      <div className="page-heading">
-        {heading}
-        <div className="account-actions">
-          {exchanges && (
-            <div
-              className="exchange-button-group"
-              role="group"
-              aria-label="账号导入导出"
-            >
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label="导入 Antigravity 账号"
-                title="从 Vela 导出的文件导入账号"
-                disabled={busy || !state}
-                onClick={() =>
-                  void transfer(async () => {
-                    const result = await command(
-                      "import_antigravity_accounts",
-                      {
-                        instance: currentInstance(),
-                        expectedRevision: state!.revision,
-                      },
-                    );
-                    if (!result) return null;
-                    setState(result.state);
-                    const skipped = result.skipped
-                      ? `${result.skipped} 个账号已存在`
-                      : "";
-                    return result.added
-                      ? `已导入 ${result.added} 个账号` +
-                          (skipped && `，${skipped}，未改动`)
-                      : `没有新账号可导入${skipped && `，${skipped}`}`;
-                  })
-                }
-              >
-                <FileInput size={16} />
-                导入
-              </button>
-              <button
-                type="button"
-                className="exchange-button"
-                aria-label="导出 Antigravity 账号"
-                title="选择账号并导出为一个文件"
-                disabled={busy || !state?.accounts.length}
-                onClick={() => {
-                  setError("");
-                  setExportIds(state!.accounts.map((a) => a.id));
-                }}
-              >
-                <FileOutput size={16} />
-                导出
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            className="exchange-button"
-            aria-label="刷新 Antigravity 认证状态"
-            disabled={busy}
-            onClick={() => void load()}
-          >
-            <RefreshCw size={16} />
-            刷新
-          </button>
-        </div>
-      </div>
-
-      <div className="list-tools">
-        <h2>
-          已保存账号 <span>{state?.accounts.length ?? 0}</span>
-        </h2>
-        <label className="search">
-          <Search size={15} />
-          <input
-            aria-label="搜索账号"
-            placeholder="搜索账号"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </label>
-      </div>
+      <AccountsHeading
+        heading={heading}
+        client="Antigravity"
+        refreshLabel="刷新 Antigravity 认证状态"
+        exchanges={exchanges}
+        busy={busy}
+        count={state ? state.accounts.length : null}
+        search={search}
+        onSearch={setSearch}
+        onImport={() =>
+          void transfer(async () => {
+            const result = await command("import_antigravity_accounts", {
+              instance: currentInstance(),
+              expectedRevision: state!.revision,
+            });
+            if (!result) return null;
+            setState(result.state);
+            const skipped = result.skipped
+              ? `${result.skipped} 个账号已存在`
+              : "";
+            return result.added
+              ? `已导入 ${result.added} 个账号` +
+                  (skipped && `，${skipped}，未改动`)
+              : `没有新账号可导入${skipped && `，${skipped}`}`;
+          })
+        }
+        onExport={() => {
+          setError("");
+          setExportIds(state!.accounts.map((a) => a.id));
+        }}
+        onRefresh={() => void load()}
+      />
 
       {!!state?.cliSessions && (
         <div className="banner" role="note">
@@ -281,124 +223,68 @@ export default function AntigravityAccounts({
       )}
 
       <div className="account-list" aria-label="Antigravity 账号列表">
-        {!state ? (
-          loadError ? (
-            <div className="empty" role="alert">
-              {loadError}
-            </div>
-          ) : (
-            <div className="empty">
-              <LoaderCircle className="spin" />
-              正在读取 Antigravity 账号…
-            </div>
-          )
-        ) : shown.length === 0 ? (
-          <div className="empty">
-            <Users size={30} />
-            <h3>
-              {search ? "没有找到匹配账号" : "尚无已保存的 Antigravity 账号"}
-            </h3>
-            <p>
-              {search
-                ? "尝试其他名称或邮箱"
-                : "在 Antigravity app 内登录后，Vela 会自动识别并加入切换列表。"}
-            </p>
-          </div>
+        {!state || shown.length === 0 ? (
+          <AccountsEmpty
+            client="Antigravity"
+            loading={!state}
+            loadError={loadError}
+            search={search}
+            hint="在 Antigravity app 内登录后，Vela 会自动识别并加入切换列表。"
+          />
         ) : (
-          shown.map((item) => {
-            const isEffective = item.current && state.oauthPresent;
-            return (
-              <div
-                key={item.id}
-                className={"account-row" + (isEffective ? " selected" : "")}
-              >
-                <div className="avatar">
-                  <UserRound size={20} />
-                </div>
-                <div className="account-copy">
-                  <div className="account-title">
-                    <strong title={item.name}>{item.name}</strong>
-                  </div>
-                  <div className="ag-account-meta">
-                    {item.email ? (
-                      <span title={item.email}>{item.email}</span>
-                    ) : (
-                      <span>{item.sourceType}</span>
-                    )}
-                  </div>
-                </div>
-                <div className="account-actions">
-                  {isEffective ? (
-                    <span className="current-badge">
-                      <Check size={13} />
-                      当前生效
-                    </span>
+          shown.map((item) => (
+            <AccountRow
+              key={item.id}
+              name={item.name}
+              current={item.current && state.oauthPresent}
+              currentLabel="当前生效"
+              meta={
+                <div className="ag-account-meta">
+                  {item.email ? (
+                    <span title={item.email}>{item.email}</span>
                   ) : (
-                    <button
-                      type="button"
-                      className="switch-button"
-                      disabled={busy}
-                      aria-label={"切换到 " + item.name}
-                      onClick={() =>
-                        void runAction(
-                          () =>
-                            command("switch_antigravity_account", {
-                              id: item.id,
-                              expectedRevision: state.revision,
-                            }),
-                          (next) =>
-                            (next.appRestarted
-                              ? `已切换到 ${item.name} 并自动重启 Antigravity`
-                              : `已切换到 ${item.name}`) +
-                            (next.cliClosed
-                              ? `；已关闭 ${next.cliClosed} 个 agy 会话`
-                              : remote
-                                ? "；运行中的 agy 需重新启动后生效"
-                                : ""),
-                        )
-                      }
-                    >
-                      切换
-                      <ArrowLeftRight size={13} />
-                    </button>
+                    <span>{item.sourceType}</span>
                   )}
-                  <details className="account-menu">
-                    <summary aria-label={"管理 " + item.name}>
-                      <MoreHorizontal size={18} />
-                    </summary>
-                    <div className="menu-popover">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.currentTarget
-                            .closest("details")
-                            ?.removeAttribute("open");
-                          setName(item.name);
-                          setDialog({ type: "rename", item });
-                        }}
-                      >
-                        <Pencil size={14} />
-                        重命名
-                      </button>
-                      <button
-                        type="button"
-                        className="danger"
-                        onClick={(e) => {
-                          e.currentTarget
-                            .closest("details")
-                            ?.removeAttribute("open");
-                          setDialog({ type: "delete", item });
-                        }}
-                      >
-                        <Trash2 size={14} />
-                        删除
-                      </button>
-                    </div>
-                  </details>
                 </div>
-              </div>
-            );
-          })
+              }
+              switchDisabled={busy}
+              onSwitch={() =>
+                void runAction(
+                  () =>
+                    command("switch_antigravity_account", {
+                      id: item.id,
+                      expectedRevision: state.revision,
+                    }),
+                  (next) =>
+                    (next.appRestarted
+                      ? `已切换到 ${item.name} 并自动重启 Antigravity`
+                      : `已切换到 ${item.name}`) +
+                    (next.cliClosed
+                      ? `；已关闭 ${next.cliClosed} 个 agy 会话`
+                      : remote
+                        ? "；运行中的 agy 需重新启动后生效"
+                        : ""),
+                )
+              }
+            >
+              <AccountMenuItem
+                icon={Pencil}
+                onPick={() => {
+                  setName(item.name);
+                  setDialog({ type: "rename", item });
+                }}
+              >
+                重命名
+              </AccountMenuItem>
+              <AccountMenuItem
+                icon={Trash2}
+                danger
+                onPick={() => setDialog({ type: "delete", item })}
+              >
+                删除
+              </AccountMenuItem>
+            </AccountRow>
+          ))
         )}
       </div>
 
