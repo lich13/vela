@@ -911,21 +911,16 @@ fn policy_rejection_value(v: &serde_json::Value) -> bool {
 fn first_event_failure_value(
     v: &serde_json::Value,
     payload: &[u8],
-    rules: &[super::failure_rules::Rule],
+    rules: &std::sync::Arc<[super::failure_rules::Rule]>,
     headers: &HeaderMap,
 ) -> Option<AttemptFailure> {
     if policy_rejection_value(v) {
         return None;
     }
     let mut observation = super::protocol::Observation::default();
-    observation.failure_rules = rules.into();
+    observation.failure_rules = rules.clone();
     observation.value(v);
     let (mut details, retry) = super::failure_policy::details_with_headers(v, headers, rules);
-    details.raw = Some(std::sync::Arc::new(crate::event_raw::Raw::bytes(
-        payload,
-        crate::event_raw::headers(headers),
-        None,
-    )));
     let temporary = super::failure_policy::temporary(&details);
     if !observation.compaction_incompatible
         && !temporary
@@ -937,6 +932,12 @@ fn first_event_failure_value(
     {
         return None;
     }
+    // Only a failure keeps what the provider sent: most events are none.
+    details.raw = Some(std::sync::Arc::new(crate::event_raw::Raw::bytes(
+        payload,
+        crate::event_raw::headers(headers),
+        None,
+    )));
     let capacity = temporary;
     Some(AttemptFailure {
         status: Some(101),
@@ -2080,7 +2081,7 @@ struct Session<'a> {
     /// Receives the frame that must reopen the session on another provider.
     next_turn: &'a mut Option<Frame>,
     traffic: super::freeze::Ticket,
-    turn_rules: Vec<super::failure_rules::Rule>,
+    turn_rules: std::sync::Arc<[super::failure_rules::Rule]>,
     turn_received_at: i64,
     pinned: Option<String>,
     unknown_affinity: bool,
@@ -2158,12 +2159,13 @@ impl<'a> Session<'a> {
                 .request(super::freeze::Scope::Client(g.client_id()));
         traffic.waiting();
         request_budget.attach_traffic(&traffic);
-        let turn_rules = g
+        let turn_rules: std::sync::Arc<[super::failure_rules::Rule]> = g
             .request_state()
             .store
             .settings
             .custom_failure_rules
-            .clone();
+            .as_slice()
+            .into();
         let turn_received_at = crate::usage::model::now();
         let mut pinned = manual.then(|| ids.first().cloned()).flatten();
         let mut cursor_pinned = false;
@@ -3038,7 +3040,8 @@ impl<'a> Session<'a> {
             .store
             .settings
             .custom_failure_rules
-            .clone();
+            .as_slice()
+            .into();
         self.turn_received_at = self.pending_received_at;
         if let Some(previous) = self.protocol.take().filter(|p| p.succeeded()) {
             self.previous_usage = Some((previous, tokio::time::Instant::now() + USAGE_TAIL));
