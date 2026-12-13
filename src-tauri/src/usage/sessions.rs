@@ -280,6 +280,9 @@ pub trait Repository {
         cursor: Option<(&str, &str)>,
     ) -> Result<()>;
     fn finish_rebuild(&mut self, source: &str) -> Result<()>;
+    /// Drops the cursors of `source`'s files that are gone: those of its not
+    /// among `found`, the files of this round.
+    fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()>;
     fn progress(&mut self, _report: &Report) {}
 }
 pub fn sync(
@@ -387,7 +390,7 @@ pub fn sync(
     }
     // What pi's providers said of their allowances, the latest of each.
     let mut exhausted = Vec::new();
-    for (path, key) in paths.into_iter().zip(keys) {
+    for (path, key) in paths.into_iter().zip(keys.iter().cloned()) {
         let (key, saved_raw, saved, scanned_meta) = match scans.pop_front() {
             Some(None) => {
                 report.files += 1;
@@ -606,12 +609,21 @@ pub fn sync(
         report.phase = "rebuilding".into();
         store.progress(&report);
         store.finish_rebuild(client)?;
-    } else if client == "claude" {
-        // Every file that is left has been read by now, and tells of its
-        // errors itself; what is left of those whose files are gone is
-        // mended from the rest of their sessions.
-        if let Err(error) = store.repair_claude_errors(pricing) {
-            report.failed(&error);
+    } else {
+        // Nothing reads the cursor of a file that is gone again. A source
+        // whose folder is not there just now lists no file, and loses none.
+        if !keys.is_empty() {
+            if let Err(error) = store.forget_cursors(client, &keys) {
+                report.failed(&error);
+            }
+        }
+        if client == "claude" {
+            // Every file that is left has been read by now, and tells of its
+            // errors itself; what is left of those whose files are gone is
+            // mended from the rest of their sessions.
+            if let Err(error) = store.repair_claude_errors(pricing) {
+                report.failed(&error);
+            }
         }
     }
     let mut latest = BTreeMap::<&str, &super::pi_sessions::Exhausted>::new();
@@ -1138,6 +1150,9 @@ mod test_support {
         }
         fn finish_rebuild(&mut self, source: &str) -> Result<()> {
             Store::finish_rebuild(self, source)
+        }
+        fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()> {
+            Store::forget_cursors(self, source, found)
         }
     }
 }

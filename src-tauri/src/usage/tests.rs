@@ -580,6 +580,66 @@ fn claude_truncation_and_same_length_replacement_reset_only_the_file_cursor() {
 }
 
 #[test]
+fn cursors_of_session_files_gone_are_dropped_but_not_when_none_is_found() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    let kept = root.join("projects/fixture/kept.jsonl");
+    let gone = root.join("projects/fixture/gone.jsonl");
+    let key = |path: &Path| safe_id(&format!("claude:{}", path.to_string_lossy()));
+    let gone_rows = [claude_message(
+        "fixture-gone",
+        "fixture-gone-row",
+        None,
+        BASE + 200,
+        6,
+        true,
+    )];
+    write_jsonl(
+        &kept,
+        &[claude_message(
+            "fixture-kept",
+            "fixture-kept-row",
+            None,
+            BASE + 100,
+            5,
+            true,
+        )],
+    );
+    write_jsonl(&gone, &gone_rows);
+    // Another source's cursor, and one of Antigravity's, which names none.
+    let other = safe_id("codex:fixture-elsewhere");
+    let antigravity = safe_id("antigravity:rpc:fixture");
+    store
+        .write_batch(&[], Some((&other, r#"{"source":"codex","offset":1}"#)))
+        .unwrap();
+    store
+        .write_batch(&[], Some((&antigravity, r#"{"title":"fixture"}"#)))
+        .unwrap();
+    assert_eq!(import(&mut store, &prices, "claude", &root).imported, 2);
+    assert!(store.cursor(&key(&gone)).unwrap().is_some());
+
+    fs::remove_file(&gone).unwrap();
+    import(&mut store, &prices, "claude", &root);
+    assert!(store.cursor(&key(&gone)).unwrap().is_none());
+    assert!(store.cursor(&key(&kept)).unwrap().is_some());
+    assert!(store.cursor(&other).unwrap().is_some());
+    assert!(store.cursor(&antigravity).unwrap().is_some());
+
+    // The file back where it was is read from its start, and counted once.
+    write_jsonl(&gone, &gone_rows);
+    assert_eq!(import(&mut store, &prices, "claude", &root).imported, 1);
+    assert!(store.cursor(&key(&gone)).unwrap().is_some());
+    let totals = store.dashboard(&all_time()).unwrap().totals;
+    assert_eq!((totals.requests, totals.tokens.output), (2, Some(11)));
+
+    // No file found, as while the folder is away, drops none.
+    fs::remove_dir_all(root.join("projects")).unwrap();
+    import(&mut store, &prices, "claude", &root);
+    assert!(store.cursor(&key(&kept)).unwrap().is_some());
+    assert!(store.cursor(&key(&gone)).unwrap().is_some());
+}
+
+#[test]
 fn failed_session_rebuild_preserves_previous_records_and_cursor() {
     let (dir, mut store, prices) = fixture();
     let root = dir.path().join("home");

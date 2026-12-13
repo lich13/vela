@@ -753,6 +753,57 @@ impl Store {
         }
         Ok(out)
     }
+    /// Drops the cursors of `source`'s files that are gone: its own that are
+    /// not among `found`, the files of this round. Antigravity's say of no
+    /// source, and stay. Whose a cursor is is told only by opening it, so the
+    /// files are listed in `metadata`, and the cursors are gone through only
+    /// when the files are not those of the last time.
+    pub fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Owner {
+            #[serde(default)]
+            source: String,
+        }
+        let mark = format!("cursor_files_{source}");
+        let files = storage::digest(found.concat().as_bytes());
+        let tx = db(self.connection.transaction())?;
+        if db(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?1 AND value=?2)",
+            params![mark, files],
+            |r| r.get::<_, bool>(0),
+        ))? {
+            return Ok(());
+        }
+        let found = serde_json::to_string(found).map_err(|_| failure("同步游标保存失败"))?;
+        let gone = {
+            let mut s = db(tx.prepare(
+                "SELECT id,body FROM cursors WHERE id NOT IN (SELECT value FROM json_each(?1))",
+            ))?;
+            let mut rows = db(s.query([&found]))?;
+            let mut gone = Vec::new();
+            while let Some(row) = db(rows.next())? {
+                let body = db(row.get_ref(1))?
+                    .as_blob()
+                    .map_err(|_| failure("用量查询失败"))?;
+                // One that cannot be read is not known to be the source's.
+                if storage_v12::expand(body)
+                    .and_then(|text| serde_json::from_str::<Owner>(&text).ok())
+                    .is_some_and(|owner| owner.source == source)
+                {
+                    gone.push(db(row.get::<_, String>(0))?);
+                }
+            }
+            gone
+        };
+        for id in &gone {
+            db(tx.execute("DELETE FROM cursors WHERE id=?1", [id]))?;
+        }
+        db(tx.execute(
+            "INSERT OR REPLACE INTO metadata VALUES(?1,?2)",
+            params![mark, files],
+        ))?;
+        db(tx.commit())
+    }
     pub fn source_generation(&self, source: &str) -> Result<u64> {
         db(self.connection.query_row(
             "SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key=?1),0)",

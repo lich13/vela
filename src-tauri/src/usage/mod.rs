@@ -957,6 +957,9 @@ impl sessions::Repository for SessionStore {
     fn finish_rebuild(&mut self, source: &str) -> Result<()> {
         self.service.query(|db| db.finish_rebuild(source))
     }
+    fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()> {
+        self.service.query(|db| db.forget_cursors(source, found))
+    }
     fn progress(&mut self, report: &sessions::Report) {
         self.service
             .0
