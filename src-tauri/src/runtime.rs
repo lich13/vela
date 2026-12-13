@@ -1189,6 +1189,9 @@ fn poll_account_state_step(
 ) -> PollStateUpdate {
     let result = {
         let mut c = core.lock();
+        // An import preview holds the logins it read until it is committed;
+        // one left past its time is let go here, not at the next export.
+        c.exchange_prune();
         c.state().map(|s| (s, c.home()))
     };
     match result {
