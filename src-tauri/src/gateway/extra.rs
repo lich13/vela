@@ -449,7 +449,9 @@ pub(super) fn answered(
     let kind = match &keeping.answer {
         Answer::Nothing => return body,
         Answer::Forget(kind, name) => {
-            let _ = gateway.0.resources.forget(*kind, name);
+            if let Err(error) = gateway.0.resources.forget(*kind, name) {
+                unsaved(gateway, error);
+            }
             return body;
         }
         Answer::Upload if answer.headers.contains_key("x-goog-upload-url") => {
@@ -494,6 +496,13 @@ pub(super) fn answered(
         frame
     })
     .boxed_unsync()
+}
+
+/// Says on the gateway's page that the record of what providers keep could
+/// not be written: what changed holds for this run, and is lost with it.
+fn unsaved(gateway: &Gateway, error: AppError) {
+    gateway.0.inner.lock().error = Some(format!("资源归属记录保存失败：{}", error.message));
+    gateway.changed();
 }
 
 /// Gives the client an address of Vela's for an upload's bytes, in place of
@@ -649,11 +658,14 @@ impl Reading {
             .unwrap_or_else(|| {
                 crate::storage::now_ms().max(0) as u64 + self.kind.life().as_millis() as u64
             });
-        let _ = self
-            .gateway
-            .0
-            .resources
-            .bind(self.kind, &name, self.owner.clone(), expires);
+        if let Err(error) =
+            self.gateway
+                .0
+                .resources
+                .bind(self.kind, &name, self.owner.clone(), expires)
+        {
+            unsaved(&self.gateway, error);
+        }
         if let Some(token) = self.upload.take() {
             self.gateway.0.resources.close_upload(&token);
         }

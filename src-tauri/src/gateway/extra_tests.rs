@@ -1138,6 +1138,41 @@ async fn a_cached_content_stays_with_its_provider_until_it_expires_and_one_reque
 }
 
 #[tokio::test]
+async fn what_is_kept_but_could_not_be_written_down_is_said_on_the_gateway_s_page() {
+    let a = Upstream::new(keeping_answer("a", Arc::new(Mutex::new(3600)))).await;
+    let f = Agy::new().await;
+    f.save(&a.url(""), json!({}));
+    f.start().await;
+    // Nothing can be written where the record of what is kept goes.
+    std::fs::create_dir_all(f.gateway.0.data.join("resources.json")).unwrap();
+    let made = f
+        .post(
+            "/v1beta/cachedContents",
+            json!({"model": "models/gemini-chat-fixture"}),
+        )
+        .await;
+    assert_eq!(made.status(), 200);
+    let _ = made.bytes().await;
+    // It is kept for this run all the same.
+    let response = f
+        .post(
+            "/v1beta/models/gemini-chat-fixture:generateContent",
+            naming(json!([{"text": "fixture"}]), Some("cachedContents/a-cache")),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    let error = f.gateway.view().error;
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("资源归属记录保存失败")),
+        "{error:?}"
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
 async fn a_cache_endpoint_missing_is_learned_without_the_files_the_cache_names() {
     let keeping = keeping_answer("a", Arc::new(Mutex::new(3600)));
     // A router's own page for cached contents; files are kept as any.
