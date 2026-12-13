@@ -35,7 +35,7 @@ CC Switch 的 `app` 仅用于预选目标，`apiFormat` 用于预选兼容协议
 
 网关工具栏的 DSH 接入面板默认打开 `desktop` profile，并记住用户最后主动选择的 profile。DSH 固定使用 `openai-completions`；发现其他协议时会明确提示先修改供应商协议。点击“导入并接入”会读取全部有效 profile、供应商和对应凭据，优先 desktop、补充其他 profile，重复连接复用已有供应商并保留名称、顺序和手动映射。路由使用共享监听和本地 token，业务请求和响应字节保持原样。
 
-DSH 修改有效 profile 的 YAML 时保留注释、未知字段、其他 provider 和标签，不执行动态脚本。客户端固定展示 `deepseek-flash`（DeepSeek-V4.1-Flash）和 `deepseek-v4-pro`（DeepSeek-V4-Pro），每家供应商分别编辑 Flash／Pro 的实际模型 ID，支持下拉和手填；空映射表示该供应商不承接对应入口。供应商 token 不写入客户端；本地 token 只写入 DSH 的私有 `.env` 和版本正确的 `.credentials.yaml` 引用。外部修改会保留现场并提示。
+DSH 修改有效 profile 的 YAML 时保留注释、未知字段、其他 provider 和标签，不执行动态脚本；本次要改动的映射若是跨行的 flow 写法，会改为多行 YAML 映射，条目之间的注释随条目保留（最后一个条目之后单独成行的注释除外），本次不改动的映射保持原文。客户端固定展示 `deepseek-flash`（DeepSeek-V4.1-Flash）和 `deepseek-v4-pro`（DeepSeek-V4-Pro），每家供应商分别编辑 Flash／Pro 的实际模型 ID，支持下拉和手填；空映射表示该供应商不承接对应入口。供应商 token 不写入客户端；本地 token 只写入 DSH 的私有 `.env` 和版本正确的 `.credentials.yaml` 引用。外部修改会保留现场并提示。
 
 DSH 网关除对话外还转发 DeepSeek 的搜索、抓取、文字识别（OCR）、语音识别、语音合成与文件接口，见“DSH 的搜索与抓取”和“DSH 的文字识别、语音与文件”。
 
