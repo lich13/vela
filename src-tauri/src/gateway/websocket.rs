@@ -509,8 +509,10 @@ fn value(frame: &Frame) -> Option<serde_json::Value> {
         None
     }
 }
-fn creates(frame: &Frame) -> bool {
-    value(frame).is_some_and(|v| v["type"] == "response.create")
+/// The frame's value, when it is a `response.create`: whoever takes the frame
+/// for a turn has it read already.
+fn created(frame: &Frame) -> Option<serde_json::Value> {
+    value(frame).filter(|v| v["type"] == "response.create")
 }
 fn rejected(reason: Rejected) -> Failure {
     match reason {
@@ -952,40 +954,56 @@ fn first_event_failure_value(
         details: Box::new(details),
     })
 }
-fn turn_model(
-    g: &Gateway,
-    frame: &Frame,
-    last: Option<&str>,
-    pinned: Option<&str>,
-) -> Result<Option<String>, Failure> {
-    let v = value(frame).ok_or((1008, "invalid response.create"))?;
-    turn_model_value(g, &v, last, pinned)
+/// What a `response.create` says of the model that answers its turn. It is
+/// read from the frame once, and kept for the times the turn is sent again.
+struct TurnModel {
+    previous: Option<String>,
+    /// The frame's `model` member, when it has one: `None` in it is a member
+    /// that names no model.
+    named: Option<Option<String>>,
 }
-fn turn_model_value(
-    g: &Gateway,
-    v: &serde_json::Value,
-    last: Option<&str>,
-    pinned: Option<&str>,
-) -> Result<Option<String>, Failure> {
-    let previous = v.get("previous_response_id").and_then(|v| v.as_str());
-    let remembered = previous.and_then(|id| g.remembered_affinity(id));
-    if let Some((owner, _, _)) = &remembered {
-        if !g.is_mode_eligible(owner) {
-            return Err((1008, code::CONFLICT));
-        }
-        if pinned.is_some_and(|p| p != owner) {
-            return Err((1008, "response context belongs to another provider"));
+impl TurnModel {
+    fn of(v: &serde_json::Value) -> Self {
+        Self {
+            previous: v
+                .get("previous_response_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+            named: v.get("model").map(|model| {
+                model
+                    .as_str()
+                    .filter(|m| !m.is_empty() && m.len() <= 256 && !m.chars().any(char::is_control))
+                    .map(str::to_owned)
+            }),
         }
     }
-    if let Some(model) = v.get("model") {
-        return Ok(model
-            .as_str()
-            .filter(|m| !m.is_empty() && m.len() <= 256 && !m.chars().any(char::is_control))
-            .map(str::to_owned));
+    /// The model the turn is for, as the response it follows is remembered
+    /// now.
+    fn resolve(
+        &self,
+        g: &Gateway,
+        last: Option<&str>,
+        pinned: Option<&str>,
+    ) -> Result<Option<String>, Failure> {
+        let remembered = self
+            .previous
+            .as_deref()
+            .and_then(|id| g.remembered_affinity(id));
+        if let Some((owner, _, _)) = &remembered {
+            if !g.is_mode_eligible(owner) {
+                return Err((1008, code::CONFLICT));
+            }
+            if pinned.is_some_and(|p| p != owner) {
+                return Err((1008, "response context belongs to another provider"));
+            }
+        }
+        if let Some(model) = &self.named {
+            return Ok(model.clone());
+        }
+        Ok(remembered
+            .and_then(|(_, model, _)| model)
+            .or_else(|| last.map(str::to_owned)))
     }
-    Ok(remembered
-        .and_then(|(_, model, _)| model)
-        .or_else(|| last.map(str::to_owned)))
 }
 #[allow(clippy::too_many_arguments)]
 async fn session(
@@ -1217,7 +1235,7 @@ struct Connecting<'a> {
     uri: &'a Uri,
     entry_key: Option<&'a str>,
     request_budget: &'a super::wait_budget::WaitBudget,
-    first: &'a Frame,
+    first_speed: &'a Option<String>,
     turn_rules: &'a [super::failure_rules::Rule],
     turn_received_at: i64,
     pinned: &'a mut Option<String>,
@@ -1254,7 +1272,7 @@ async fn connect(
         uri,
         entry_key,
         request_budget,
-        first,
+        first_speed,
         turn_rules,
         turn_received_at,
         pinned,
@@ -1632,7 +1650,7 @@ async fn connect(
             headers,
             entry_key,
             turn_received_at,
-            value(first).and_then(|v| crate::usage::model::speed(&v["speed"])),
+            first_speed.clone(),
             first_hints.as_ref().and_then(|h| h.effort.clone()),
             usage_trace.as_ref(),
         );
@@ -2011,11 +2029,11 @@ async fn first_create(
     cfg: &Settings,
     next_turn: &mut Option<Frame>,
     request_budget: &super::wait_budget::WaitBudget,
-) -> Result<Option<Frame>, Failure> {
+) -> Result<Option<(Frame, Option<serde_json::Value>)>, Failure> {
     let first_started = tokio::time::Instant::now();
     let mut first_deadline = first_started + Duration::from_secs(cfg.first_byte_seconds);
     let first = if let Some(frame) = next_turn.take() {
-        frame
+        (frame, None)
     } else {
         loop {
             let frame = match tokio::time::timeout_at(first_deadline, client.incoming.recv()).await
@@ -2042,11 +2060,11 @@ async fn first_create(
             if frame.opcode() == OpCode::Pong {
                 continue;
             }
-            if !creates(&frame) {
+            let Some(read) = created(&frame) else {
                 return Err((1008, "expected response.create"));
-            }
+            };
             request_budget.begin();
-            break frame;
+            break (frame, Some(read));
         }
     };
     Ok(Some(first))
@@ -2103,6 +2121,7 @@ struct Session<'a> {
     /// The slot of the turn in flight; `None` between turns.
     turn: Option<Admission>,
     replay_frame: Frame,
+    replay_model: TurnModel,
     replay_hints: Option<super::replay::RequestHints>,
     replay_speed: Option<String>,
     remembered_response_id: Option<String>,
@@ -2116,8 +2135,9 @@ struct Session<'a> {
     tail_deadline: Option<tokio::time::Instant>,
     previous_usage: Option<(super::protocol::Protocol, tokio::time::Instant)>,
     protocol: Option<super::protocol::Protocol>,
-    /// The next `response.create`, received while a turn was still in flight.
-    pending: Option<Frame>,
+    /// The next `response.create`, received while a turn was still in flight:
+    /// with its value, when no turn was and it starts at once.
+    pending: Option<(Frame, Option<serde_json::Value>)>,
     pending_traffic: Option<super::freeze::Ticket>,
     freeze_changes: watch::Receiver<()>,
     pending_received_at: i64,
@@ -2148,6 +2168,7 @@ impl<'a> Session<'a> {
         next_turn: &'a mut Option<Frame>,
         request_budget: &'a super::wait_budget::WaitBudget,
         first: Frame,
+        first_value: Option<serde_json::Value>,
     ) -> Result<Option<Session<'a>>, Failure> {
         key_held(g, entry_key)?;
         let manual = g.request_state().store.mode == "manual";
@@ -2170,7 +2191,7 @@ impl<'a> Session<'a> {
         let mut pinned = manual.then(|| ids.first().cloned()).flatten();
         let mut cursor_pinned = false;
         let mut unknown_affinity = false;
-        let first_value = value(&first);
+        let first_value = first_value.or_else(|| value(&first));
         if let Some(previous) = first_value.as_ref().and_then(|v| {
             v.get("previous_response_id")
                 .and_then(|v| v.as_str())
@@ -2195,7 +2216,8 @@ impl<'a> Session<'a> {
         let first_v = first_value
             .as_ref()
             .ok_or((1008, "invalid response.create"))?;
-        let current_model = turn_model_value(g, first_v, None, None)?;
+        let replay_model = TurnModel::of(first_v);
+        let current_model = replay_model.resolve(g, None, None)?;
         request_budget.describe(pinned.as_deref(), current_model.as_deref(), "admission");
         let requirement = Requirement::model(current_model.as_deref());
         let first_speed = crate::usage::model::speed(&first_v["speed"]);
@@ -2294,7 +2316,7 @@ impl<'a> Session<'a> {
             uri: &uri,
             entry_key,
             request_budget,
-            first: &first,
+            first_speed: &first_speed,
             turn_rules: &turn_rules,
             turn_received_at,
             pinned: &mut pinned,
@@ -2336,7 +2358,7 @@ impl<'a> Session<'a> {
         let tail_deadline = None;
         let previous_usage: Option<(super::protocol::Protocol, tokio::time::Instant)> = None;
         let mut protocol = Some(initial_protocol);
-        let pending: Option<Frame> = None;
+        let pending = None;
         let pending_traffic: Option<super::freeze::Ticket> = None;
         let freeze_changes = g.0.registry.freeze.subscribe();
         let pending_received_at = turn_received_at;
@@ -2427,6 +2449,7 @@ impl<'a> Session<'a> {
             connection_request_only,
             turn,
             replay_frame,
+            replay_model,
             replay_hints: first_hints,
             replay_speed: first_speed,
             remembered_response_id: None,
@@ -2674,9 +2697,8 @@ impl<'a> Session<'a> {
                 return Err((1013, "thread owner is no longer available"));
             }
         }
-        self.current_model = turn_model(
+        self.current_model = self.replay_model.resolve(
             self.g,
-            &self.replay_frame,
             self.confirmed_model.as_deref(),
             (!movable).then_some(self.route.provider.id.as_str()),
         )?;
@@ -3024,7 +3046,12 @@ impl<'a> Session<'a> {
     }
     /// Starts the queued turn on this connection, or returns the handoff
     /// signal when the turn belongs on another provider.
-    async fn start(&mut self, client: &mut Peer, frame: Frame) -> Result<Flow, Failure> {
+    async fn start(
+        &mut self,
+        client: &mut Peer,
+        frame: Frame,
+        frame_value: Option<serde_json::Value>,
+    ) -> Result<Flow, Failure> {
         key_held(self.g, self.entry_key)?;
         self.traffic.finish();
         self.traffic = self
@@ -3046,10 +3073,12 @@ impl<'a> Session<'a> {
         if let Some(previous) = self.protocol.take().filter(|p| p.succeeded()) {
             self.previous_usage = Some((previous, tokio::time::Instant::now() + USAGE_TAIL));
         }
-        let frame_value = value(&frame).ok_or((1008, "invalid response.create"))?;
-        let model = turn_model_value(
+        let frame_value = frame_value
+            .or_else(|| value(&frame))
+            .ok_or((1008, "invalid response.create"))?;
+        let replay_model = TurnModel::of(&frame_value);
+        let model = replay_model.resolve(
             self.g,
-            &frame_value,
             self.confirmed_model.as_deref(),
             Some(&self.route.provider.id),
         )?;
@@ -3362,6 +3391,7 @@ impl<'a> Session<'a> {
             self.rejected_frame = None;
             self.terminal_error = false;
             self.replay_frame = frame.clone();
+            self.replay_model = replay_model;
             self.replay_hints = hints;
             self.replay_speed = speed;
             self.remembered_response_id = None;
@@ -3447,6 +3477,7 @@ impl<'a> Session<'a> {
         self.rejected_frame = None;
         self.terminal_error = false;
         self.replay_frame = frame.clone();
+        self.replay_model = replay_model;
         self.replay_hints = hints.clone();
         self.replay_speed = speed.clone();
         self.remembered_response_id = None;
@@ -4043,13 +4074,13 @@ impl<'a> Session<'a> {
         } else if closing {
             self.abandon(&client.activity, false).await;
             return Ok(Flow::Closed);
-        } else if creates(&frame) {
+        } else if let Some(read) = created(&frame) {
             if self.pending.is_some() {
                 return Err((1013, "too many pending turns"));
             }
             self.pending_received_at = crate::usage::model::now();
             self.pending_started = tokio::time::Instant::now();
-            self.pending = Some(frame);
+            self.pending = Some((frame, self.turn.is_none().then_some(read)));
             let ticket = self
                 .g
                 .0
@@ -4337,7 +4368,8 @@ async fn session_once(
     next_turn: &mut Option<Frame>,
     request_budget: &super::wait_budget::WaitBudget,
 ) -> Result<(), Failure> {
-    let Some(first) = first_create(client, cfg, next_turn, request_budget).await? else {
+    let Some((first, first_value)) = first_create(client, cfg, next_turn, request_budget).await?
+    else {
         return Ok(());
     };
     let Some(mut session) = Session::open(
@@ -4353,6 +4385,7 @@ async fn session_once(
         next_turn,
         request_budget,
         first,
+        first_value,
     )
     .await?
     else {
@@ -4369,8 +4402,8 @@ async fn session_once(
             flow!(session.reconnect(client).await);
         }
         if session.turn.is_none() {
-            if let Some(frame) = session.pending.take() {
-                flow!(session.start(client, frame).await);
+            if let Some((frame, read)) = session.pending.take() {
+                flow!(session.start(client, frame, read).await);
             }
         }
         tokio::select! {
