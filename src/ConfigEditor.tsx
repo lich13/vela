@@ -9,7 +9,7 @@ import {
   History,
   ListChecks,
 } from "lucide-react";
-import { command } from "./bridge";
+import { command, local } from "./bridge";
 import {
   errorOf,
   type ConfigDocument,
@@ -241,7 +241,7 @@ function EditorContent({
       try {
         if (jsonDualMode) get(d.text, []);
         else {
-          const tree = await command("read_config_tree", {
+          const tree = await local.command("read_config_tree", {
             format: "toml",
             text: d.text,
           });
@@ -436,7 +436,7 @@ function EditorContent({
           get(text, []);
           await validateText(text);
         } else {
-          const tree = await command("read_config_tree", {
+          const tree = await local.command("read_config_tree", {
             format: "toml",
             text,
           });

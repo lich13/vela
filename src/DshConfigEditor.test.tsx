@@ -47,6 +47,7 @@ beforeEach(() => {
     canRestore: true,
   };
   mock.confirm.mockReset().mockResolvedValue(false);
+  mock.local.mockReset();
   mock.command.mockReset().mockImplementation(async (name, args) => {
     if (name === "read_dsh_file")
       return {
@@ -281,6 +282,37 @@ it("YAML 文件有可视化模式，并与原文共用草稿", async () => {
   expect(
     mock.command.mock.calls.some(([name]) => name === "save_dsh_file"),
   ).toBe(false);
+});
+
+it("YAML 结构树在本机读取和修改，所选实例只读写文件", async () => {
+  doc.text = "enabled: false\n";
+  // The instance shown answers the file commands only.
+  mock.local.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree")
+      return {
+        kind: "table",
+        entries: [
+          ["enabled", { kind: "boolean", value: args.text.includes("true") }],
+        ],
+      };
+    if (name === "patch_config_tree") return `${args.path[0]}: ${args.value}\n`;
+    throw Error("unexpected local command");
+  });
+  mount();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("switch", { name: "enabled" }));
+  await user.click(screen.getByRole("button", { name: "原文" }));
+  expect(
+    await screen.findByRole("textbox", { name: "DSH 配置内容" }),
+  ).toHaveValue("enabled: true\n");
+  await user.click(screen.getByRole("button", { name: "可视化" }));
+  expect(await screen.findByRole("switch", { name: "enabled" })).toBeChecked();
+  expect(new Set(mock.command.mock.calls.map(([name]) => name))).toEqual(
+    new Set(["read_dsh_file"]),
+  );
+  expect(new Set(mock.local.mock.calls.map(([name]) => name))).toEqual(
+    new Set(["read_config_tree", "patch_config_tree"]),
+  );
 });
 
 it("does not enable CodeMirror and reads config tree once when opening valid visual YAML", async () => {

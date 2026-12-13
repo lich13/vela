@@ -41,13 +41,13 @@ const fields: Record<string, Field[]> = {
 };
 const changed = vi.fn();
 const patches = () =>
-  mock.command.mock.calls
+  mock.local.mock.calls
     .filter(([name]) => name === "patch_config_tree")
     .map(([, args]) => [args.path, args.value]);
 beforeEach(() => {
   changed.mockReset();
   trees = { base };
-  mock.command.mockReset().mockImplementation(async (name, args) => {
+  mock.local.mockReset().mockImplementation(async (name, args) => {
     if (name === "read_config_tree") {
       if (!trees[args.text]) throw { code: "TOML", message: "第 1 行格式错误" };
       return trees[args.text];
@@ -97,6 +97,20 @@ it("布尔开关写回布尔值，0/1 开关沿用原来的写法", async () => 
   expect(patches()).toEqual([[["enabled"], true]]);
 });
 
+it("结构树只在本机读取和打补丁，不跟随所选实例", async () => {
+  const user = await everything();
+  await user.click(screen.getByRole("switch", { name: "enabled" }));
+  // The draft is read, patched, and read again as patched.
+  await waitFor(() =>
+    expect(mock.local.mock.calls.map(([name]) => name)).toEqual([
+      "read_config_tree",
+      "patch_config_tree",
+      "read_config_tree",
+    ]),
+  );
+  expect(mock.command).not.toHaveBeenCalled();
+});
+
 it("数字 0/1 写回数字，字符串 0/1 写回字符串", async () => {
   const user = await everything();
   expect(screen.getByRole("switch", { name: "legacy" })).toBeChecked();
@@ -111,7 +125,7 @@ it("数字 0/1 写回数字，字符串 0/1 写回字符串", async () => {
     [["quoted"], "1"],
   ]);
   // The second patch is made on the text the first one returned.
-  expect(mock.command).toHaveBeenCalledWith(
+  expect(mock.local).toHaveBeenCalledWith(
     "patch_config_tree",
     expect.objectContaining({ text: "base+", path: ["quoted"] }),
   );
@@ -172,7 +186,7 @@ it("凭据只显示已设置，特殊值和列表里的表留给原文", async (
 
 it("补丁失败时草稿不变并显示错误", async () => {
   const user = await everything();
-  mock.command.mockImplementation(async (name) => {
+  mock.local.mockImplementation(async (name) => {
     if (name === "read_config_tree") return base;
     throw { code: "CONFIG", message: "不能在这里修改凭据" };
   });
@@ -185,7 +199,7 @@ it("补丁失败时草稿不变并显示错误", async () => {
 });
 
 it("结构树命令报 CONFIG 时显示消息并提示改用原文", async () => {
-  mock.command.mockRejectedValue({
+  mock.local.mockRejectedValue({
     code: "CONFIG",
     message: "浏览器预览不解析 TOML／YAML",
   });
@@ -498,7 +512,7 @@ it("controlRef 丢弃或组件卸载不会补发待刷写草稿，显式 flush �
   await new Promise((r) => setTimeout(r, 220));
   expect(patches()).toEqual([]);
 
-  mock.command.mockImplementation(async (name) => {
+  mock.local.mockImplementation(async (name) => {
     if (name === "read_config_tree") return base;
     throw { code: "CONFIG", message: "写入冲突" };
   });
@@ -520,7 +534,7 @@ it("字段 A 补丁失败后编辑字段 B 不会掩盖或丢弃字段 A，修�
     current: { flush: async () => "", discard: () => {} },
   };
   let rejectBadA = true;
-  mock.command.mockImplementation(async (name, args) => {
+  mock.local.mockImplementation(async (name, args) => {
     if (name === "read_config_tree") return trees[args.text] ?? base;
     if (name === "patch_config_tree") {
       if (
@@ -604,7 +618,7 @@ it("不可视化修改的字段报错后还原回已提交原值可解除阻塞�
       ["hosts", { kind: "array", items: [] }],
     ]),
   };
-  mock.command.mockImplementation(async (name, args) => {
+  mock.local.mockImplementation(async (name, args) => {
     if (name === "read_config_tree") return trees[args.text] ?? base;
     if (name === "patch_config_tree") {
       // Simulate an inline-table / alias path that `patch_config_tree` always rejects.
@@ -800,7 +814,7 @@ function PendingHost({
 
 it("一次 flush 会处理刷写期间新加入的修改", async () => {
   let release: (() => void) | null = null;
-  mock.command.mockImplementation(async (name, args) => {
+  mock.local.mockImplementation(async (name, args) => {
     if (name === "read_config_tree") return base;
     if (name === "patch_config_tree") {
       if (args.value === "slow")

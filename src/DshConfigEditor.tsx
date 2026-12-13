@@ -1,7 +1,7 @@
 import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Save, RotateCcw, History } from "lucide-react";
-import { command } from "./bridge";
+import { command, local } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
 import ClientSelection from "./ClientSelection";
@@ -110,7 +110,10 @@ export default function DshConfigEditor({
     }
     if (next)
       try {
-        const tree = await command("read_config_tree", { format: "yaml", text });
+        const tree = await local.command("read_config_tree", {
+          format: "yaml",
+          text,
+        });
         setInitialTree({ text, tree });
         clearErrors();
       } catch (e) {
@@ -137,7 +140,7 @@ export default function DshConfigEditor({
         let unreadable = "";
         if (isYaml) {
           try {
-            const tree = await command("read_config_tree", {
+            const tree = await local.command("read_config_tree", {
               format: "yaml",
               text: value.text,
             });

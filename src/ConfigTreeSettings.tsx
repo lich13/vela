@@ -6,7 +6,7 @@ import {
   type MutableRefObject,
 } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import { command } from "./bridge";
+import { local } from "./bridge";
 import { errorOf } from "./types";
 import type { Field, Path } from "./claude-settings";
 import {
@@ -631,7 +631,10 @@ function coalescePatches(items: PendingPatch[]): PendingPatch[] {
   return merged;
 }
 
-/** The visual form over a TOML or YAML draft; Rust reads and patches the text. */
+/**
+ * The visual form over a TOML or YAML draft. Rust reads and patches the text,
+ * on this machine whichever instance the file is on: both only take the text.
+ */
 export default function ConfigTreeSettings({
   format,
   text,
@@ -757,7 +760,7 @@ export default function ConfigTreeSettings({
           for (const item of snapshot) {
             if (epoch !== epochRef.current) return latest.current;
             failedItem = item;
-            cur = await command("patch_config_tree", {
+            cur = await local.command("patch_config_tree", {
               format,
               text: cur,
               path: item.path,
@@ -858,7 +861,7 @@ export default function ConfigTreeSettings({
       return;
     }
     let stale = false;
-    command("read_config_tree", { format, text }).then(
+    local.command("read_config_tree", { format, text }).then(
       (next) => {
         if (stale) return;
         treeTextRef.current = text;
