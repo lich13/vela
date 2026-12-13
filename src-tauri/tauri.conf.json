@@ -44,7 +44,7 @@
     "targets": "all",
     "createUpdaterArtifacts": true,
     "category": "DeveloperTool",
-    "shortDescription": "Codex、Claude Code、Antigravity、Grok Build 与 DSH 供应商及网关管理",
+    "shortDescription": "Codex、Claude Code、Antigravity、Grok Build、DSH 与 pi 供应商及网关管理",
     "resources": {
       "../LICENSE": "LICENSE",
       "../licenses/": "licenses/",
