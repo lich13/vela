@@ -912,9 +912,12 @@ fn scan_new_lines(
         },
     );
 }
+/// What marks a line of a Claude Code session file as an API error written
+/// down in place of an answer: only such lines are parsed.
+pub(crate) const CLAUDE_API_ERROR: &[u8] = br#""isApiErrorMessage":true"#;
 /// Session files under `dir` modified since `cutoff`, retaining enumeration metadata.
 /// Claude Code nests subagent sessions a few directories deep.
-fn session_files(dir: &Path, depth: usize, cutoff: u64, out: &mut Vec<SourceFile>) {
+pub(crate) fn session_files(dir: &Path, depth: usize, cutoff: u64, out: &mut Vec<SourceFile>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -942,7 +945,7 @@ fn session_files(dir: &Path, depth: usize, cutoff: u64, out: &mut Vec<SourceFile
         }
     }
 }
-type SourceFile = (u64, std::fs::Metadata, std::path::PathBuf);
+pub(crate) type SourceFile = (u64, std::fs::Metadata, std::path::PathBuf);
 /// pi's session files in `pi_home` written to since `cutoff`.
 fn pi_files(pi_home: &Path, cutoff: u64) -> Vec<SourceFile> {
     crate::usage::pi_sessions::session_files(pi_home)
@@ -2258,7 +2261,7 @@ impl Service {
     /// Reads the API errors Claude Code wrote to its session files in the
     /// last week. Only lines marked as an API error are parsed.
     pub fn sync_claude_logs(&self, claude_home: &Path) {
-        const MARK: &[u8] = br#""isApiErrorMessage":true"#;
+        const MARK: &[u8] = CLAUDE_API_ERROR;
         let cutoff = now().saturating_sub(RETENTION);
         let mut cursors = self.file_cursors.lock();
         let cleared = self.journal.lock().cleared.clone();

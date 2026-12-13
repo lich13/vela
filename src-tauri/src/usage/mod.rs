@@ -527,6 +527,7 @@ impl Service {
         claude_local::answer(
             self,
             account,
+            home.clone(),
             self.0.claude_quota.signed_in(home.clone(), refresh),
             self.0.claude_quota.get(home, refresh),
         )

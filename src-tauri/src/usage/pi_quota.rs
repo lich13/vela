@@ -487,11 +487,13 @@ async fn fetch(
                     let at = now();
                     let mut windows = answer.windows;
                     // A period reset ahead of its time since the read before
-                    // is told so, and counts from then.
+                    // is told so, and counts from then: pi's session files
+                    // are not read for the request turned away before it.
                     claude_quota::resets_since(
                         kept.as_ref().map(|(told, then)| (told.as_slice(), *then)),
                         &mut windows,
                         at,
+                        &[],
                     );
                     if let Some(Err(error)) = saved.then(|| keep(usage, key, &windows, at)) {
                         account.note = Some(error.message);

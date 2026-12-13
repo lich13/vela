@@ -1865,16 +1865,35 @@ impl Store {
 fn claude_failure(r: &Record) -> bool {
     r.source == "claude" && r.final_attempt().is_some_and(|a| a.outcome == "failed")
 }
+/// Whether the request went through the gateway that Claude Code wrote the
+/// API error `id` of, at `at`, in a session file of `client`. The way it went
+/// is that of the request before it: the last one its session made in the
+/// six hours before, which went through the gateway where its row is one of
+/// a gateway record's; and with no such request, through the gateway where
+/// the gateway recorded a failure of the client in the minute before. What
+/// came after says nothing, a failure being what routes are changed for.
+pub(super) fn claude_failure_through_gateway(
+    c: &rusqlite::Connection,
+    id: &str,
+    session: Option<&str>,
+    client: &str,
+    at: i64,
+) -> Result<bool> {
+    let before = match session {
+        Some(session) => storage_v12::claude_route(c, id, session, at)?,
+        None => None,
+    };
+    match before {
+        Some(through_gateway) => Ok(through_gateway),
+        None => storage_v12::gateway_failed_before(c, client, at),
+    }
+}
 /// Claude Code writes an API error down whichever way the request went, and
-/// of one that went through the gateway the gateway keeps its own record. The
-/// way it went is that of the request before it: the last one its session
-/// made in the six hours before, which went through the gateway where its row
-/// is one of a gateway record's; and with no such request, through the
-/// gateway where the gateway recorded a failure of the client in the minute
-/// before. What came after says nothing, a failure being what routes are
-/// changed for. So these are written once everything else of the same write
-/// is, each after those that happened before it, and one that went through
-/// the gateway is not written, nor left where an earlier reading wrote it.
+/// of one that went through the gateway the gateway keeps its own record:
+/// see `claude_failure_through_gateway` for how the way it went is told. So
+/// these are written once everything else of the same write is, each after
+/// those that happened before it, and one that went through the gateway is
+/// not written, nor left where an earlier reading wrote it.
 fn insert_claude_failures(
     tx: &rusqlite::Transaction<'_>,
     links: &Links,
@@ -1884,14 +1903,8 @@ fn insert_claude_failures(
     let mut changed = false;
     for r in failures {
         let at = r.event_time();
-        let before = match r.session_id.as_deref() {
-            Some(session) => storage_v12::claude_route(tx, &r.id, session, at)?,
-            None => None,
-        };
-        let through_gateway = match before {
-            Some(through_gateway) => through_gateway,
-            None => storage_v12::gateway_failed_before(tx, &r.client, at)?,
-        };
+        let through_gateway =
+            claude_failure_through_gateway(tx, &r.id, r.session_id.as_deref(), &r.client, at)?;
         if !through_gateway {
             changed |= insert(tx, links, r)?;
         } else if storage_v12::owner(tx, &r.id)?.is_some() {

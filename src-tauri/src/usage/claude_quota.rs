@@ -323,7 +323,11 @@ fn reset(value: &Value) -> Option<i64> {
     value
         .as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| (d.timestamp_millis() + MINUTE_MS / 2).div_euclid(MINUTE_MS) * MINUTE_MS)
+        .and_then(|d| nearest_minute(d.timestamp_millis()))
+}
+/// A time in milliseconds to the nearest minute.
+fn nearest_minute(ms: i64) -> Option<i64> {
+    Some(ms.checked_add(MINUTE_MS / 2)?.div_euclid(MINUTE_MS) * MINUTE_MS)
 }
 /// A used share as the exact decimal the tray reads and the float the page
 /// shows.
@@ -472,33 +476,120 @@ fn parse(value: &Value) -> Result<Vec<Window>> {
 /// The least the used share of a period falls by where it was reset: less
 /// is Claude rounding or correcting what it told.
 const RESET_FALL: Decimal = Decimal::ONE;
+/// A request Claude turned away because a limit was used up, as Claude Code
+/// wrote it down in a session file. Whoever reads those files tells of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    /// When the request was turned away.
+    pub at: i64,
+    /// The limit as Claude names it there: `five_hour`, `seven_day`, or
+    /// `seven_day_` and what a week of its own is of.
+    pub limit: String,
+    /// When Claude said the limit resets, to the minute as a period's end.
+    pub resets_at: i64,
+}
+impl Refusal {
+    /// A request turned away at `at` for the limit `limit`, which Claude said
+    /// resets `resets_at` seconds into the epoch.
+    pub(crate) fn told(at: i64, limit: &str, resets_at: i64) -> Option<Self> {
+        Some(Self {
+            at,
+            limit: limit.to_owned(),
+            resets_at: nearest_minute(resets_at.checked_mul(1000)?)?,
+        })
+    }
+    /// Whether it was the period `window` tells of that was used up: the one
+    /// that ends when the limit resets and is of that limit. A limit under
+    /// any other name is no window's.
+    fn of(&self, window: &Window) -> bool {
+        window.resets_at == Some(self.resets_at)
+            && match window.id.strip_prefix("weekly_scoped:") {
+                Some(scope) => self.limit.strip_prefix("seven_day_") == Some(scope),
+                None => self.limit == window.id,
+            }
+    }
+}
+/// Whether the window `id` is of a week: the whole account's, or the one of
+/// a model or a surface.
+fn weekly(id: &str) -> bool {
+    id == "seven_day" || id.starts_with("seven_day_") || id.starts_with("weekly_scoped:")
+}
+/// The window among `told`, those of the read before, that `window` is set
+/// against: the one of the same period, which ends when it does. With it,
+/// whether less of the period is used now by what a reset takes.
+fn set_against<'a>(told: &'a [Window], window: &Window) -> Option<(&'a Window, bool)> {
+    let end = window.resets_at.filter(|_| !window.idle)?;
+    let before = told
+        .iter()
+        .find(|before| before.id == window.id && before.resets_at == Some(end))?;
+    let fell = before
+        .used_decimal
+        .checked_sub(window.used_decimal)
+        .is_some_and(|fall| fall >= RESET_FALL);
+    Some((before, fell))
+}
+/// Whether less is used of any of `windows`, read at `at`, than `last` told
+/// of the same period. `resets_since` takes such a period to have been reset,
+/// and tells when better from the requests Claude turned away in between:
+/// those are worth reading the session files for then, and at no other time.
+pub(crate) fn fell_since(last: Option<(&[Window], i64)>, windows: &[Window], at: i64) -> bool {
+    last.is_some_and(|(told, then)| {
+        then < at
+            && windows
+                .iter()
+                .any(|window| set_against(told, window).is_some_and(|(_, fell)| fell))
+    })
+}
 /// Tells which of `windows`, read at `at`, were reset ahead of their time
 /// since `last`: the windows the read before told, as this left them, and
 /// when that read was. A reset leaves a period to end when it was to end, so
 /// a window is set against the one before that ends at the same time. It was
 /// reset where it is told to have begun later than that one, or where less
 /// of it is used, as within one period the use only grows. The reset was
-/// when it is told to have begun, or else after the read before: that read's
-/// time is taken, which counts the whole of what was used since the reset,
-/// and little is used ahead of one, which is mostly asked for once a limit
-/// is reached. A reset seen before stays with its period, the later of two
-/// is the one that counts, and the period's use counts from it.
+/// when it is told to have begun, or else after the read before. A reset is
+/// mostly asked for once a limit is reached, so where `refusals` tell of a
+/// request Claude turned away since that read for the period being used up,
+/// the reset came after the last such request: a moment after it, so that
+/// the request itself is none the period counts. Weeks that end together and
+/// fell together were given back together, and what tells when one was tells
+/// when they all were. With no such request that read's time is taken, which
+/// counts the whole of what was used since the reset. A reset seen before
+/// stays with its period, the later of two is the one that counts, and the
+/// period's use counts from it.
 ///
 /// What `windows` come to, with `at`, is the read the next one is set
-/// against. Nothing here reads whose quota it is: whoever keeps the reads
-/// keeps them under the account they are of.
-pub(crate) fn resets_since(last: Option<(&[Window], i64)>, windows: &mut [Window], at: i64) {
+/// against. Nothing here reads whose quota it is or any file: whoever keeps
+/// the reads keeps them under the account they are of, and tells the
+/// requests that account was refused.
+pub(crate) fn resets_since(
+    last: Option<(&[Window], i64)>,
+    windows: &mut [Window],
+    at: i64,
+    refusals: &[Refusal],
+) {
     let Some((told, then)) = last else {
         return;
     };
-    for window in windows.iter_mut().filter(|window| !window.idle) {
-        let Some(end) = window.resets_at else {
+    // When a request was last turned away for a window between the reads.
+    let turned = |window: &Window| {
+        refusals
+            .iter()
+            .filter(|refusal| then < refusal.at && refusal.at <= at && refusal.of(window))
+            .map(|refusal| refusal.at)
+            .max()
+    };
+    // The weeks that fell and tell so, by when they end.
+    let weeks: Vec<(i64, i64)> = windows
+        .iter()
+        .filter(|window| weekly(&window.id))
+        .filter(|window| set_against(told, window).is_some_and(|(_, fell)| fell))
+        .filter_map(|window| Some((window.resets_at?, turned(window)?)))
+        .collect();
+    for window in windows.iter_mut() {
+        let Some((before, fell)) = set_against(told, window) else {
             continue;
         };
-        let Some(before) = told
-            .iter()
-            .find(|before| before.id == window.id && before.resets_at == Some(end))
-        else {
+        let Some(end) = window.resets_at else {
             continue;
         };
         let mut restarted = before.restarted_at;
@@ -507,11 +598,19 @@ pub(crate) fn resets_since(last: Option<(&[Window], i64)>, windows: &mut [Window
             let begun = window
                 .starts_at
                 .filter(|start| *start < end && before.starts_at.is_some_and(|was| was < *start));
-            let fell = before
-                .used_decimal
-                .checked_sub(window.used_decimal)
-                .is_some_and(|fall| fall >= RESET_FALL);
-            restarted = restarted.max(begun).max(fell.then_some(then));
+            let reset = fell.then(|| {
+                let refused = if weekly(&window.id) {
+                    weeks
+                        .iter()
+                        .filter(|(ends, _)| *ends == end)
+                        .map(|(_, refused)| *refused)
+                        .max()
+                } else {
+                    turned(window)
+                };
+                refused.map_or(then, |refused| refused + 1)
+            });
+            restarted = restarted.max(begun).max(reset);
         }
         if let Some(restarted) = restarted {
             window.restarted_at = Some(restarted);
@@ -1900,9 +1999,28 @@ mod tests {
     }
     /// The windows of `answer` read at `now`, set against the read `last`.
     fn reread(last: Option<(&[Window], i64)>, answer: Value, now: i64) -> Vec<Window> {
+        reread_after(last, answer, now, &[])
+    }
+    /// The same, where Claude turned `refusals` away.
+    fn reread_after(
+        last: Option<(&[Window], i64)>,
+        answer: Value,
+        now: i64,
+        refusals: &[Refusal],
+    ) -> Vec<Window> {
         let mut windows = parse(&answer).unwrap();
-        resets_since(last, &mut windows, now);
+        resets_since(last, &mut windows, now, refusals);
         windows
+    }
+    /// A time to the millisecond.
+    fn ms(time: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(time)
+            .unwrap()
+            .timestamp_millis()
+    }
+    /// A request turned away at `at` for `limit`, said to reset at `resets`.
+    fn refusal(at: &str, limit: &str, resets: &str) -> Refusal {
+        Refusal::told(ms(at), limit, ms(resets) / 1000).unwrap()
     }
     /// What `windows` tell of when each began and was reset.
     fn begun(windows: &[Window]) -> Vec<(&str, Option<i64>, Option<i64>)> {
@@ -1988,6 +2106,144 @@ mod tests {
         assert_eq!(begun(&windows), untouched);
     }
     #[test]
+    fn a_period_that_fell_was_reset_after_the_last_request_turned_away_for_it() {
+        const FIVE_END: &str = "2026-12-09T10:00:00Z";
+        let first = at("2026-12-09T08:00:00Z");
+        let second = at("2026-12-09T09:00:00Z");
+        let before = reread(None, answer(40.0, 80.0, WEEK_END, 30.0), first);
+        let last = Some((before.as_slice(), first));
+        let untouched = begun(&before);
+        let week = |used: f64, refusals: &[Refusal]| {
+            let windows = reread_after(last, answer(40.0, used, WEEK_END, 30.0), second, refusals);
+            assert_eq!(
+                [begun(&windows)[0], begun(&windows)[2]],
+                [untouched[0], untouched[2]]
+            );
+            (windows[1].starts_at, windows[1].restarted_at)
+        };
+        let reset_at = |time: i64| (Some(time), Some(time));
+        let turned = ms("2026-12-09T08:48:56.755Z");
+        let refused = refusal("2026-12-09T08:48:56.755Z", "seven_day", WEEK_END);
+        // The week was used up, a request was turned away, and then the week
+        // was given back: a moment after that request, which leaves it out.
+        assert_eq!(week(0.0, &[refused.clone()]), reset_at(turned + 1));
+        // The last of them, in whatever order they are told.
+        let earlier = refusal("2026-12-09T08:10:00Z", "seven_day", WEEK_END);
+        for refusals in [
+            [earlier.clone(), refused.clone()],
+            [refused.clone(), earlier.clone()],
+        ] {
+            assert_eq!(week(0.0, &refusals), reset_at(turned + 1));
+        }
+        // Claude tells the same end up to a second apart.
+        let off = Refusal::told(turned, "seven_day", ms(WEEK_END) / 1000 + 1).unwrap();
+        assert_eq!(week(0.0, &[off]), reset_at(turned + 1));
+        // Only between the two reads: up to this one, and after the one
+        // before.
+        let as_read = refusal("2026-12-09T09:00:00Z", "seven_day", WEEK_END);
+        assert_eq!(week(0.0, &[as_read]), reset_at(second + 1));
+        for outside in [
+            "2026-12-09T07:59:59.999Z",
+            "2026-12-09T08:00:00Z",
+            "2026-12-09T09:00:00.001Z",
+        ] {
+            let refusals = [refusal(outside, "seven_day", WEEK_END)];
+            assert_eq!(week(0.0, &refusals), reset_at(first), "{outside}");
+        }
+        // A limit that resets at another time is another period's.
+        let another = refusal(
+            "2026-12-09T08:48:56.755Z",
+            "seven_day",
+            "2026-12-12T07:00:00Z",
+        );
+        assert_eq!(week(0.0, &[another]), reset_at(first));
+        // So is one under another name, or under none that is known.
+        for limit in ["five_hour", "seven_day_opus", "overage", "unknown", ""] {
+            let refusals = [refusal("2026-12-09T08:48:56.755Z", limit, WEEK_END)];
+            assert_eq!(week(0.0, &refusals), reset_at(first), "{limit}");
+        }
+        // A request turned away resets nothing: only less use tells a reset.
+        assert_eq!(week(80.0, &[refused.clone()]), (untouched[1].1, None));
+        assert!(fell_since(
+            last,
+            &parse(&answer(40.0, 0.0, WEEK_END, 30.0)).unwrap(),
+            second
+        ));
+        for (used, now) in [(80.0, second), (0.0, first)] {
+            let windows = parse(&answer(40.0, used, WEEK_END, 30.0)).unwrap();
+            assert!(!fell_since(last, &windows, now), "{used} {now}");
+            assert!(!fell_since(None, &windows, now));
+        }
+
+        // The five hours are told of under their own name, and say nothing
+        // of the week.
+        let burst = refusal("2026-12-09T08:30:00Z", "five_hour", FIVE_END);
+        let windows = reread_after(
+            last,
+            answer(0.0, 0.0, WEEK_END, 30.0),
+            second,
+            &[
+                burst,
+                refusal("2026-12-09T08:20:00Z", "seven_day", FIVE_END),
+            ],
+        );
+        let five = ms("2026-12-09T08:30:00Z") + 1;
+        assert_eq!(
+            begun(&windows),
+            [
+                ("five_hour", Some(five), Some(five)),
+                ("seven_day", Some(first), Some(first)),
+                untouched[2],
+            ]
+        );
+    }
+    #[test]
+    fn weeks_that_end_together_and_fell_together_were_reset_together() {
+        let answer = |week: f64, fable: f64, opus: f64| {
+            json!({
+                "five_hour": {"utilization": 40.0, "resets_at": "2026-12-09T10:00:00Z"},
+                "seven_day": {"utilization": week, "resets_at": WEEK_END},
+                "limits": [
+                    {"kind": "weekly_scoped", "group": "weekly", "percent": fable, "resets_at": WEEK_END, "scope": {"model": {"display_name": "Fable"}}},
+                    {"kind": "weekly_scoped", "group": "weekly", "percent": opus, "resets_at": "2026-12-14T00:00:00Z", "scope": {"model": {"display_name": "Opus"}}}
+                ]
+            })
+        };
+        let first = at("2026-12-09T08:00:00Z");
+        let second = at("2026-12-09T09:00:00Z");
+        let before = reread(None, answer(100.0, 60.0, 50.0), first);
+        let last = Some((before.as_slice(), first));
+        let resets = |windows: &[Window]| -> Vec<Option<i64>> {
+            windows[1..].iter().map(|w| w.restarted_at).collect()
+        };
+        let turned = ms("2026-12-09T08:48:56.755Z") + 1;
+        let whole = [refusal("2026-12-09T08:48:56.755Z", "seven_day", WEEK_END)];
+        // The whole week was what ran out. Fable's week ends with it and
+        // fell with it: one reset gave both back. Opus's week ends another
+        // day, and nothing tells when that was given back.
+        let windows = reread_after(last, answer(0.0, 0.0, 0.0), second, &whole);
+        assert_eq!(resets(&windows), [Some(turned), Some(turned), Some(first)]);
+        assert_eq!(windows[2].starts_at, Some(turned));
+        // A week that did not fall was not reset, whatever ends with it.
+        let windows = reread_after(last, answer(0.0, 60.0, 50.0), second, &whole);
+        assert_eq!(resets(&windows), [Some(turned), None, None]);
+        // And one that did, beside a week that did not, has only what was
+        // turned away for itself to go by.
+        let windows = reread_after(last, answer(100.0, 0.0, 50.0), second, &whole);
+        assert_eq!(resets(&windows), [None, Some(first), None]);
+        // A model's week that ran out tells when the whole week was reset
+        // with it, and the later of two requests is the one before the reset.
+        let both = [
+            whole[0].clone(),
+            refusal("2026-12-09T08:50:00Z", "seven_day_fable", WEEK_END),
+        ];
+        let later = ms("2026-12-09T08:50:00Z") + 1;
+        let windows = reread_after(last, answer(0.0, 0.0, 50.0), second, &both);
+        assert_eq!(resets(&windows), [Some(later), Some(later), None]);
+        let windows = reread_after(last, answer(100.0, 0.0, 50.0), second, &both);
+        assert_eq!(resets(&windows), [None, Some(later), None]);
+    }
+    #[test]
     fn a_week_claude_says_began_later_was_reset_then() {
         let answer = |used: f64, began: &str| {
             json!({
@@ -2015,6 +2271,15 @@ mod tests {
             let windows = reread(last, answer(85.0, began), second);
             assert_eq!(windows[0].restarted_at, None, "{began}");
         }
+        // A request turned away before then leaves it as Claude says; one
+        // turned away after it is the later of the two, and counts.
+        let refused = [refusal("2026-12-09T08:20:00Z", "seven_day", WEEK_END)];
+        let windows = reread_after(last, answer(3.0, "2026-12-09T08:30:00Z"), second, &refused);
+        assert_eq!(begun(&windows), [("seven_day", Some(moved), Some(moved))]);
+        let refused = [refusal("2026-12-09T08:40:00Z", "seven_day", WEEK_END)];
+        let windows = reread_after(last, answer(3.0, "2026-12-09T08:30:00Z"), second, &refused);
+        let after = ms("2026-12-09T08:40:00Z") + 1;
+        assert_eq!(begun(&windows), [("seven_day", Some(after), Some(after))]);
     }
     #[test]
     fn a_reset_stays_with_its_period_and_the_later_of_two_counts() {

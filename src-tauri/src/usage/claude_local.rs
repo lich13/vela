@@ -1,22 +1,27 @@
 //! What Vela itself adds to Claude's answer about an account's quota: the
 //! periods last read, kept so that they outlast a read that fails and a
 //! restart, and so that the next read tells which were reset ahead of their
-//! time; what this machine's own sessions used within each period; the
-//! months of the subscription; and the saved accounts the answer can be
-//! asked for. Claude is only ever asked about the account that is signed
-//! in: any other is answered with what was kept of it while it was.
+//! time; the requests Claude Code wrote down as turned away before such a
+//! reset, which tell when it was; what this machine's own sessions used
+//! within each period; the months of the subscription; and the saved
+//! accounts the answer can be asked for. Claude is only ever asked about the
+//! account that is signed in: any other is answered with what was kept of it
+//! while it was.
 use super::{
     antigravity::{fmt_usd, WindowAcc},
     claude_cycles,
-    claude_quota::{self, AccountOption, Extra, Share, View, Window, WindowUsage, SIGNED_OUT},
-    model::{decimal, failure, now},
+    claude_quota::{
+        self, AccountOption, Extra, Refusal, Share, View, Window, WindowUsage, SIGNED_OUT,
+    },
+    model::{decimal, failure, now, safe_id},
     query, storage_v12,
-    store::Store,
+    store::{self, Store},
 };
 use crate::storage::Result;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// The name of the signed-in account where nothing tells a better one.
 const UNNAMED: &str = "当前账号";
@@ -228,6 +233,164 @@ fn answered(live: &View, asked: Option<&str>) -> Option<String> {
         .map(str::to_owned)
         .or_else(|| live.identity.as_ref().map(|who| who.key.clone()))
 }
+/// The read kept as a later one is set against it: the windows it told, and
+/// when it was.
+fn last(kept: Option<&(Snapshot, i64)>) -> Option<(Vec<Window>, i64)> {
+    let (snapshot, at) = kept?;
+    let told = snapshot
+        .windows
+        .iter()
+        .cloned()
+        .filter_map(KeptWindow::window)
+        .collect();
+    Some((told, *at))
+}
+/// The read kept and the read `live`, by when each was, where the second is
+/// a later read of the signed-in account, the answer is of that account, and
+/// less of some period is used than the first told: `compose` takes that
+/// period to have been reset between the two. None where nothing fell.
+fn fell(live: &View, asked: Option<&str>, kept: &Kept) -> Option<(i64, i64)> {
+    let who = live.identity.as_ref()?;
+    if asked.is_some_and(|key| key != who.key) {
+        return None;
+    }
+    let at = live.updated_at?;
+    let (told, then) = last(kept.snapshot.as_ref())?;
+    claude_quota::fell_since(Some((&told, then)), &live.windows, at).then_some((then, at))
+}
+
+/// The longest line of a session file read for an API error. Claude Code
+/// writes one in a few thousand bytes, and a line of a conversation may be
+/// many million.
+const ERROR_LINE: u64 = 64 * 1024;
+/// A request Claude turned away for a limit that was used up, as a line of a
+/// session file tells of it, with what tells which way the request went.
+struct Turned {
+    refusal: Refusal,
+    /// The record a sync makes of the line (`sessions::claude_error`), and
+    /// its session.
+    id: String,
+    session: String,
+}
+/// What a line of a session file tells of such a request. None for the line
+/// of any other error, and for one that leaves out when it was written,
+/// which limit it was or when that resets.
+fn turned(line: &[u8]) -> Option<Turned> {
+    let line: Value = serde_json::from_slice(line).ok()?;
+    if line["isApiErrorMessage"] != true || line["apiError"] != "usage_limit_reached" {
+        return None;
+    }
+    let at = match &line["timestamp"] {
+        Value::String(time) => chrono::DateTime::parse_from_rfc3339(time)
+            .ok()?
+            .timestamp_millis(),
+        time => time.as_i64()?,
+    };
+    // Claude Code tells the limit twice over: the second stands in for
+    // what the first leaves out.
+    let told = |name: &str| {
+        [
+            &line["quotaLimits"],
+            &line["apiErrorParams"]["rate_limit_info"],
+        ]
+        .into_iter()
+        .map(|limits| &limits[name])
+        .find(|value| !value.is_null())
+    };
+    let session = line["sessionId"].as_str()?;
+    Some(Turned {
+        refusal: Refusal::told(
+            at,
+            told("rateLimitType")?.as_str()?,
+            told("resetsAt")?.as_i64()?,
+        )?,
+        id: safe_id(&format!(
+            "claude:error:{session}:{}",
+            line["uuid"].as_str()?
+        )),
+        session: safe_id(session),
+    })
+}
+/// The requests Claude turned away for a used-up limit after `then` and no
+/// later than `at`, as the session files under `home` tell that were written
+/// to since `then`: a session's own file and those of its subagents.
+fn turned_away(home: &Path, then: i64, at: i64) -> Vec<Turned> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut files = Vec::new();
+    // A file tells when it was written to by the second.
+    let since = u64::try_from(then.div_euclid(1000)).unwrap_or(0);
+    crate::events::session_files(&home.join("projects"), 0, since, &mut files);
+    let mut found = Vec::new();
+    let mut line = Vec::new();
+    for (_, _, path) in files {
+        let Ok(file) = std::fs::File::open(path) else {
+            continue;
+        };
+        let mut reader = BufReader::new(file);
+        loop {
+            line.clear();
+            match (&mut reader).take(ERROR_LINE).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) if line.ends_with(b"\n") => {
+                    if memchr::memmem::find(&line, crate::events::CLAUDE_API_ERROR).is_some() {
+                        found.extend(
+                            turned(&line)
+                                .filter(|turned| then < turned.refusal.at)
+                                .filter(|turned| turned.refusal.at <= at),
+                        );
+                    }
+                }
+                // Longer than any such line, or not written to its end yet.
+                Ok(_) => {
+                    if reader.skip_until(b'\n').is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+/// The requests of the account `key` that Claude itself turned away for a
+/// used-up limit after `then` and no later than `at`: those written down
+/// while the account was the one signed in, where the timeline tells who was
+/// when, as a session's use is counted; and not those a gateway sent on,
+/// which another provider turned away. Whatever cannot be read tells of
+/// none.
+fn refusals(
+    service: &super::Service,
+    home: &Path,
+    key: &str,
+    timeline: &impl Timeline,
+    then: i64,
+    at: i64,
+) -> Vec<Refusal> {
+    let found: Vec<_> = turned_away(home, then, at)
+        .into_iter()
+        .filter(|turned| timeline.is_empty() || timeline.account_at(turned.refusal.at) == Some(key))
+        .collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    service
+        .read(|db| {
+            let mut direct = Vec::new();
+            for turned in found {
+                let through_gateway = store::claude_failure_through_gateway(
+                    &db.connection,
+                    &turned.id,
+                    Some(&turned.session),
+                    "claude",
+                    turned.refusal.at,
+                )?;
+                if !through_gateway {
+                    direct.push(turned.refusal);
+                }
+            }
+            Ok(direct)
+        })
+        .unwrap_or_default()
+}
 /// Puts what was kept in place of what could not be read. A period that has
 /// ended is left out and none is made up to follow it; the breakdown goes
 /// with the seven days it is of.
@@ -286,14 +449,17 @@ pub(super) struct Composed {
 /// Makes the answer about the account `asked` for, or about the signed-in
 /// one where none is, out of `live`, which is what reading the signed-in
 /// account's quota came to, `kept`, which is what was kept of the account
-/// the answer is of, and the saved `accounts`. Nothing is read or written
-/// here, and `now` decides only which kept period has ended and which month
-/// of the subscription is the current one.
+/// the answer is of, the saved `accounts`, and `refusals`, the requests of
+/// the signed-in account that Claude turned away since the read kept, as far
+/// as anybody looked for them. Nothing is read or written here, and `now`
+/// decides only which kept period has ended and which month of the
+/// subscription is the current one.
 pub(super) fn compose(
     live: View,
     asked: Option<&str>,
     kept: Kept,
     accounts: &[VaultAccount],
+    refusals: &[Refusal],
     now: i64,
 ) -> Composed {
     let signed_in = live.identity.clone();
@@ -353,19 +519,12 @@ pub(super) fn compose(
         // What was read is set against the read kept before it, which tells
         // the periods reset since and those reset before.
         if let (Some(_), Some(at)) = (&signed_in, view.updated_at) {
-            let last = kept.snapshot.as_ref().map(|(snapshot, at)| {
-                let told: Vec<_> = snapshot
-                    .windows
-                    .iter()
-                    .cloned()
-                    .filter_map(KeptWindow::window)
-                    .collect();
-                (told, *at)
-            });
+            let last = last(kept.snapshot.as_ref());
             claude_quota::resets_since(
                 last.as_ref().map(|(told, at)| (told.as_slice(), *at)),
                 &mut view.windows,
                 at,
+                refusals,
             );
         }
         let failed = view.error.as_deref().is_some_and(|said| said != SIGNED_OUT);
@@ -563,13 +722,29 @@ fn fill_usage(
 }
 
 /// The answer about the account `asked` for, with `live` what the signed-in
-/// account's quota came to. Whatever cannot be read of the vault or the
-/// database is left out of it: the quota itself is told all the same.
-fn assemble(service: &super::Service, live: View, asked: Option<&str>, now: i64) -> View {
+/// account's quota came to and `home` the settings directory Claude Code
+/// keeps its session files in. Whatever cannot be read of the vault, the
+/// database or those files is left out of it: the quota itself is told all
+/// the same.
+fn assemble(
+    service: &super::Service,
+    live: View,
+    asked: Option<&str>,
+    home: &Path,
+    now: i64,
+) -> View {
     let data = &service.0.data_dir;
     let accounts = vault_accounts(data).unwrap_or_default();
     let timeline = vault_timeline(data).ok();
-    assemble_with(service, live, asked, &accounts, timeline.as_ref(), now)
+    assemble_with(
+        service,
+        live,
+        asked,
+        &accounts,
+        timeline.as_ref(),
+        home,
+        now,
+    )
 }
 fn assemble_with(
     service: &super::Service,
@@ -577,16 +752,27 @@ fn assemble_with(
     asked: Option<&str>,
     accounts: &[VaultAccount],
     timeline: Option<&impl Timeline>,
+    home: &Path,
     now: i64,
 ) -> View {
-    let kept = answered(&live, asked)
-        .and_then(|key| service.read(|db| kept(db, &key)).ok())
+    let key = answered(&live, asked);
+    let kept = key
+        .as_deref()
+        .and_then(|key| service.read(|db| kept(db, key)).ok())
         .unwrap_or_default();
+    // The session files are read only once a period is seen to have fallen,
+    // for the requests turned away before it was given back.
+    let refused = match (fell(&live, asked, &kept), key.as_deref(), timeline) {
+        (Some((then, at)), Some(key), Some(timeline)) => {
+            refusals(service, home, key, timeline, then, at)
+        }
+        _ => Vec::new(),
+    };
     let Composed {
         mut view,
         snapshot,
         anchors,
-    } = compose(live, asked, kept, accounts, now);
+    } = compose(live, asked, kept, accounts, &refused, now);
     if let Some(key) = view
         .account_key
         .as_deref()
@@ -619,10 +805,12 @@ pub(super) fn for_tray(mut view: View) -> View {
 /// Answers a window about the account it asked for. `read` asks Claude
 /// about the signed-in account and `signed_in` only tells who that is;
 /// neither is begun unless it is needed, so that asking about any other
-/// account reaches nobody.
+/// account reaches nobody. `home` is the settings directory of the Claude
+/// Code both are of.
 pub(super) async fn answer(
     service: &super::Service,
     asked: Option<String>,
+    home: PathBuf,
     signed_in: impl std::future::Future<Output = View>,
     read: impl std::future::Future<Output = View>,
 ) -> View {
@@ -641,7 +829,7 @@ pub(super) async fn answer(
     let service = service.clone();
     // Told as it was read, should putting the rest together fall through.
     let plain = live.clone();
-    tokio::task::spawn_blocking(move || assemble(&service, live, asked.as_deref(), now()))
+    tokio::task::spawn_blocking(move || assemble(&service, live, asked.as_deref(), &home, now()))
         .await
         .unwrap_or(plain)
 }
