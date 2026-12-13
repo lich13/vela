@@ -98,7 +98,7 @@
 .usage-filters input:focus,
 .usage-filters select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: var(--focus-ring);
 }
 .usage-time-button {
   display: flex;
@@ -1057,10 +1057,7 @@
 .usage-json {
   width: 100%;
   height: 250px;
-  font:
-    13px/1.7 ui-monospace,
-    Consolas,
-    monospace;
+  font: 13px/1.7 var(--font-mono);
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -1100,7 +1097,7 @@
 .usage-field input:not([type="checkbox"]):focus,
 .usage-field select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: var(--focus-ring);
 }
 .usage-form-actions {
   justify-content: flex-end;

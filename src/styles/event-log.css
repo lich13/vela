@@ -58,7 +58,7 @@
 .event-filters input:focus,
 .event-filters select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: var(--focus-ring);
 }
 
 .event-table-wrap {
@@ -251,12 +251,7 @@
 }
 
 .event-primary-code {
-  font:
-    500 13px/16px ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    Consolas,
-    monospace;
+  font: 500 13px/16px var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
 }

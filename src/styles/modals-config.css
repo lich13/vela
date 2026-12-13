@@ -106,7 +106,7 @@
   overflow-wrap: anywhere;
   padding: 7px 11px;
   border-radius: var(--radius-xs);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   text-decoration: none;
 }
@@ -230,7 +230,7 @@
 .settings-content input:not([type="checkbox"]):focus,
 .settings-content select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: var(--focus-ring);
 }
 
 .settings-content input:disabled {
@@ -433,7 +433,7 @@
 }
 
 .ag-plugin-item code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px;
   color: var(--accent-violet);
   overflow: hidden;

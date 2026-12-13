@@ -55,6 +55,8 @@
     --accent-teal-soft: rgba(45, 212, 191, 0.13);
     --accent-slate-soft: rgba(148, 163, 184, 0.13);
     --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+    --focus-ring: 0 0 0 3px var(--accent-soft);
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --primary-gradient: linear-gradient(
       135deg,
       #38bdf8 0%,
