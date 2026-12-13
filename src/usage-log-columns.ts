@@ -1,4 +1,9 @@
 import type { Attempt, Tokens, UsageSettings } from "./usage-types";
+import {
+  OPERATION_UNITS,
+  type ToolUnit,
+  type UsageOperation,
+} from "./usage-operations";
 
 export const logColumns = [
   { id: "time", label: "结束时间", visible: true },
@@ -180,7 +185,19 @@ export function logTiming(a: Attempt, source: string): LogTiming {
   };
 }
 
-export const unpricedReason = (a: Attempt) =>
-  (a.responseSpeed ?? a.requestedSpeed) === "fast"
+// What a metered tool's answer lacked, when it succeeded unpriced.
+const uncounted: Record<ToolUnit, string> = {
+  page: "上游响应未给出页数，未定价",
+  second: "上游响应未给出音频时长，未定价",
+  character: "未能读出计费字数，未定价",
+};
+export const unpricedReason = (a: Attempt) => {
+  const unit =
+    a.outcome === "success" && a.operation
+      ? OPERATION_UNITS[a.operation as UsageOperation]
+      : undefined;
+  if (unit) return uncounted[unit];
+  return (a.responseSpeed ?? a.requestedSpeed) === "fast"
     ? "当前价源缺少 fast 对应价格"
     : "当前价源缺少模型或收费字段，未定价";
+};

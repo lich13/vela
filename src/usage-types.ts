@@ -13,8 +13,11 @@ export type ToolUse = {
   groundingQueries?: number;
   toolPromptTokens?: number;
   upstreamCostUsd?: string;
+  // What DeepSeek's OCR and document parsing read, its ASR heard and its
+  // TTS was asked to speak (a Chinese character counted twice).
   pages?: number;
   audioMs?: number;
+  characters?: number;
   evidence?: "complete" | "partial";
 };
 
@@ -52,6 +55,9 @@ type PriceSnapshot = {
     unit?: string;
     quantity?: number;
     cost_per_request?: string;
+    // A metered tool's rate is for this many of its unit.
+    per?: number;
+    duration_ms?: number;
     // What the tools a model's provider ran added on top of its tokens,
     // multiplier included; a null rate is counted and not priced.
     tool_fees?: {
