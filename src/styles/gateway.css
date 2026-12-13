@@ -162,7 +162,7 @@
     var(--surface);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    var(--surface-highlight),
     0 6px 20px color-mix(in srgb, var(--accent) 12%, transparent),
     var(--shadow-sm);
 }
