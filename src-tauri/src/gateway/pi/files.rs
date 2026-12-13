@@ -942,23 +942,23 @@ impl Gateway {
             }
             if let Some(confirmed) = &confirmed {
                 let unconfirmed = modified.keys().any(|name| !confirmed.nodes.contains(name));
-                let models = !modified.is_empty()
+                let models_moved = !modified.is_empty()
                     && confirmed
                         .models
                         .as_ref()
                         .is_some_and(|seen| *seen != revision(raw.as_deref()));
-                let web = web.as_ref().is_some_and(|web| {
+                // Held back and not confirmed, or confirmed as another file.
+                let web_moved = web.as_ref().is_some_and(|web| {
                     confirmed.web.as_deref() != Some(revision(web.raw.as_deref()).as_str())
                 });
-                if unconfirmed || models || web {
+                if unconfirmed || models_moved || web_moved {
                     return Err(AppError::new(
                         code::CONFLICT,
                         "pi 的配置文件在确认期间又被外部修改，请重新确认",
                     ));
                 }
             }
-            // `web-search.json` is written over only where it was held back,
-            // and, asked for what was confirmed, only where that was.
+            // `web-search.json` is written over only where it is held back.
             let web = match web {
                 Some(_) => Mode::Rewrite,
                 None => Mode::Sync,
