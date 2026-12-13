@@ -4,9 +4,9 @@
 //! This file is registered by the v0.20 fixture module so it can reuse its
 //! loopback server, gateway, and request helpers.
 use super::*;
-use crate::gateway::test_support::form;
 use crate::gateway::test_support::policy_provider;
 use crate::gateway::test_support::settled;
+use crate::gateway::test_support::{form, free_port};
 use crate::gateway::{
     admission::{Budget, Rejected},
     compaction::{Intake, Registry},
@@ -18,12 +18,7 @@ use http_body_util::BodyExt;
 use hyper::Response;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::{fs, net::TcpListener, sync::Arc, time::Duration};
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.local_addr().unwrap().port()
-}
+use std::{fs, sync::Arc, time::Duration};
 
 #[test]
 fn intake_flags_are_strict_with_neutral_provider_as_the_only_ordinary_fallback() {

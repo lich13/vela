@@ -10,11 +10,10 @@ use super::{
     takeover::{self, Pair},
     ClientId, Edit, Gateway,
 };
-use crate::gateway::test_support::form;
+use crate::gateway::test_support::{form, free_port, policy_provider};
 use serde_json::{json, Value};
 use std::{
     fs,
-    net::TcpListener,
     path::{Path, PathBuf},
 };
 
@@ -45,36 +44,10 @@ fn home_with(config: &str, auth: &[u8]) -> (tempfile::TempDir, PathBuf) {
 
 fn provider(id: &str, base: &str, token: &str) -> Provider {
     Provider {
-        id: id.into(),
-        name: id.into(),
         base_url: base.into(),
         token: token.into(),
-        queued: true,
-        version: format!("{id}-version"),
-        max_concurrency: 0,
-        max_rpm: 0,
-        allowed_models: None,
-        handoff_after_compaction: true,
-        take_new_threads: false,
-        end_on_message_stop: false,
-        filter_count_tokens: false,
-        buffer_complete_response: false,
-        endless_mode: false,
-        upstream_retry_seconds: 5,
-        normal_retry_seconds: 3,
-        risk_codes: None,
-        retry_intensity: None,
-        limit_retry_seconds: None,
-        limit_rest_seconds: None,
-        abilities: Default::default(),
-        kind: None,
-        account: None,
+        ..policy_provider(id, true, false)
     }
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 fn edit(gateway: &Gateway, home: &Path, edit: Edit) -> super::View {

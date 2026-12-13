@@ -6,9 +6,9 @@
 //! user configuration, database, or credential outside the fixture is read.
 
 use super::*;
-use crate::gateway::{Edit, Gateway, Settings};
+use crate::gateway::{free_port, Edit, Gateway, Settings};
 use serde_json::json;
-use std::{fs, net::TcpListener, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 struct Fixture {
     home: PathBuf,
@@ -51,11 +51,6 @@ fn chatgpt(subject: &str) -> String {
         "future": {"keep": "fixture"}
     })
     .to_string()
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 async fn gateway_fixture() -> Fixture {

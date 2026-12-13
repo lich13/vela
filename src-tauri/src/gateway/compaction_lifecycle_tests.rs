@@ -7,6 +7,7 @@
 use super::*;
 use crate::gateway::test_support::digest;
 use crate::gateway::test_support::ids;
+use crate::gateway::test_support::policy_provider;
 use crate::gateway::{
     model::Provider,
     protocol::{Protocol, Terminal},
@@ -22,30 +23,9 @@ const NEW: &str = "fixture-new";
 
 fn provider(id: &str, allowed_models: Option<&str>, handoff: bool) -> Provider {
     Provider {
-        id: id.into(),
-        name: id.into(),
-        base_url: format!("https://{id}.example.invalid/v1"),
-        token: "fixture-token".into(),
-        queued: true,
         version: format!("{id}-fixture-version"),
-        max_concurrency: 0,
-        max_rpm: 0,
         allowed_models: allowed_models.map(|model| vec![model.into()]),
-        handoff_after_compaction: handoff,
-        take_new_threads: handoff,
-        end_on_message_stop: false,
-        filter_count_tokens: false,
-        buffer_complete_response: false,
-        endless_mode: false,
-        upstream_retry_seconds: 5,
-        normal_retry_seconds: 3,
-        risk_codes: None,
-        retry_intensity: None,
-        limit_retry_seconds: None,
-        limit_rest_seconds: None,
-        abilities: Default::default(),
-        kind: None,
-        account: None,
+        ..policy_provider(id, handoff, handoff)
     }
 }
 

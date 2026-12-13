@@ -1,7 +1,7 @@
 // 覆盖共享监听的客户端生命周期和认证隔离。
 use super::{grok_config::Protocol, listener, ClientId, Edit, Gateway};
 use crate::gateway::test_support::{
-    form, hand_out_key,
+    form, free_port, hand_out_key,
     loopback::{COMPLETED, CREATE, CREATED},
 };
 use bytes::Bytes;
@@ -21,14 +21,6 @@ use tokio::{
 
 const MODEL: &str = "fixture-model";
 const UPSTREAM_TOKEN: &str = "fixture-codex-upstream-token";
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 fn different_free_port(other: u16) -> u16 {
     loop {

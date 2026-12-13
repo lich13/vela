@@ -1,33 +1,14 @@
 use super::*;
+use crate::gateway::test_support::policy_provider;
 use crate::gateway::{model::Provider, replay::RequestHints, routing::Requirement};
 use serde_json::json;
 
 fn provider(id: &str, model: Option<&str>, special: bool) -> Provider {
     Provider {
-        id: id.into(),
-        name: id.into(),
         base_url: "https://example.invalid/v1".into(),
-        token: "fixture-token".into(),
-        queued: true,
         version: "fixture-version".into(),
-        max_concurrency: 0,
-        max_rpm: 0,
         allowed_models: model.map(|m| vec![m.into()]),
-        handoff_after_compaction: special,
-        take_new_threads: special,
-        end_on_message_stop: false,
-        filter_count_tokens: false,
-        buffer_complete_response: false,
-        endless_mode: false,
-        upstream_retry_seconds: 5,
-        normal_retry_seconds: 3,
-        risk_codes: None,
-        retry_intensity: None,
-        limit_retry_seconds: None,
-        limit_rest_seconds: None,
-        abilities: Default::default(),
-        kind: None,
-        account: None,
+        ..policy_provider(id, special, special)
     }
 }
 fn hints(model: &str, compacted: bool) -> RequestHints {

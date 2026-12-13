@@ -4,17 +4,11 @@ use super::{Circuit, CircuitState, Outcome};
 use crate::{
     events::{Action, Reason, Record},
     gateway::ClientId,
+    storage::now_secs as unix_seconds,
 };
-use std::{time::Duration, time::SystemTime, time::UNIX_EPOCH};
+use std::time::Duration;
 
 const PROVIDER: &str = "00000000-0000-0000-0000-000000000001";
-
-fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
 
 fn settings(cooldown_seconds: u64) -> Settings {
     Settings {

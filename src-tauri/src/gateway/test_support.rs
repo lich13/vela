@@ -105,6 +105,12 @@ pub(crate) fn ids(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).into()).collect()
 }
 
+/// A loopback port that was free a moment ago.
+pub(crate) fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.local_addr().unwrap().port()
+}
+
 /// Tells a test that the value holding it was released.
 pub(crate) struct NotifyOnDrop(pub std::sync::Arc<tokio::sync::Notify>);
 

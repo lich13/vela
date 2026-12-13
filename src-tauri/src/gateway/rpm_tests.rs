@@ -1,8 +1,8 @@
 //! RPM send-window ledger and scheduler boundaries.
 use super::*;
-use crate::gateway::test_support::form;
 use crate::gateway::test_support::route;
 use crate::gateway::test_support::until;
+use crate::gateway::test_support::{form, free_port, policy_provider};
 use crate::gateway::{
     admission::{Budget, Rejected, Scheduler},
     connector::Connector,
@@ -41,30 +41,11 @@ const NATIVE_COMPLETED: &str = r#"{"type":"response.completed","response":{"id":
 
 fn provider(version: &str, queued: bool, max_rpm: u32) -> Provider {
     Provider {
-        id: PROVIDER.into(),
-        name: PROVIDER.into(),
         base_url: "https://fixture.example.invalid/v1".into(),
-        token: "fixture-token".into(),
         queued,
         version: version.into(),
-        max_concurrency: 0,
         max_rpm,
-        allowed_models: None,
-        handoff_after_compaction: false,
-        take_new_threads: false,
-        end_on_message_stop: false,
-        filter_count_tokens: false,
-        buffer_complete_response: false,
-        endless_mode: false,
-        upstream_retry_seconds: 5,
-        normal_retry_seconds: 3,
-        risk_codes: None,
-        retry_intensity: None,
-        limit_retry_seconds: None,
-        limit_rest_seconds: None,
-        abilities: Default::default(),
-        kind: None,
-        account: None,
+        ..policy_provider(PROVIDER, false, false)
     }
 }
 
@@ -328,11 +309,6 @@ async fn native_ws_loopback() -> NativeWsLoopback {
     }
 }
 
-fn unused_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 async fn started_http_gateway(
     upstream_port: u16,
     max_rpm: u32,
@@ -350,7 +326,7 @@ async fn started_http_gateway(
     .unwrap();
     let gateway = Gateway::new(dir.path().to_path_buf()).unwrap();
     let mut settings = gateway.view().settings;
-    settings.port = unused_port();
+    settings.port = free_port();
     settings.max_retries = max_retries;
     settings.queue_seconds = 5;
     settings.capacity_retry_seconds = 1;
@@ -406,7 +382,7 @@ async fn started_native_gateway(upstream_port: u16, max_rpm: u32) -> (tempfile::
     .unwrap();
     let gateway = Gateway::new(dir.path().to_path_buf()).unwrap();
     let mut settings = gateway.view().settings;
-    settings.port = unused_port();
+    settings.port = free_port();
     settings.max_retries = 0;
     settings.queue_seconds = 5;
     settings.websocket_retry_seconds = 1;

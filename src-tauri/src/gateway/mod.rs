@@ -145,7 +145,7 @@ pub(crate) fn recover_transactions(data: &Path) -> Result<()> {
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
-pub(crate) use test_support::form;
+pub(crate) use test_support::{form, free_port};
 #[cfg(test)]
 mod tests;
 use crate::storage::{self, AppError, Result};
