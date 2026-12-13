@@ -379,8 +379,10 @@ impl Ticket {
             .get(&self.0.id)
             .map_or(Duration::ZERO, Request::paused_for)
     }
-    pub fn subscribe(&self) -> watch::Receiver<()> {
-        self.0.gate.subscribe()
+    /// Changes of what is frozen, the only ones of other requests that bear
+    /// on how long this one may wait.
+    pub fn subscribe_control(&self) -> watch::Receiver<()> {
+        self.0.gate.subscribe_control()
     }
     /// Admission and freeze edits share the same lock; only already granted work drains.
     pub fn dispatch(&self) -> bool {

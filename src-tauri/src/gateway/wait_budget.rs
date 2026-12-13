@@ -672,7 +672,7 @@ impl WaitBudget {
         let mut changes = self.shared.changes.subscribe();
         loop {
             changes.borrow_and_update();
-            let mut traffic_changes = self.traffic().map(|t| t.subscribe());
+            let mut traffic_changes = self.traffic().map(|t| t.subscribe_control());
             let deadline = self
                 .shared
                 .state

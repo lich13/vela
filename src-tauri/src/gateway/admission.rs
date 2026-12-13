@@ -1071,7 +1071,9 @@ impl Scheduler {
             .as_ref()
             .map_or(Duration::ZERO, |t| t.paused_for());
         let mut paused = Duration::ZERO;
-        let mut freeze_changes = budget.traffic.as_ref().map(|t| t.subscribe());
+        // Only a freeze or a thaw: other requests moving along change none of
+        // the gates, and the circuits wake whoever they hold out themselves.
+        let mut freeze_changes = budget.traffic.as_ref().map(|t| t.subscribe_control());
         let epoch = self.0.state.lock().epoch;
         let waiter_wake = Arc::new(Notify::new());
         let mut waiting: Option<Waiting> = None;
