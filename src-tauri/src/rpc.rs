@@ -26,7 +26,7 @@ use crate::{
         delete_pi_account, export_pi_account_document, get_pi_auth_state,
         import_pi_account_document, rename_pi_account, split_pi_account, switch_pi_account,
     },
-    pi_config::{read_pi_file, read_previous_pi_file, restore_pi_file, save_pi_file},
+    pi_config::{read_pi_file, read_previous_pi_file, save_pi_file},
     runtime::Runtime,
     storage::{AppError, Result},
     tray_quota_rpc::get_tray_quota,
@@ -164,7 +164,6 @@ commands! {
     blocking read_pi_file(key);
     blocking read_previous_pi_file(key);
     async save_pi_file(key, text, expected_revision);
-    async restore_pi_file(key, expected_revision);
     blocking read_config(client_id);
     blocking read_previous_config(client_id);
     plain validate_config(client_id, text);

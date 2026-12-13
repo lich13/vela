@@ -600,13 +600,14 @@ async fn worker_closes_raw_store_after_startup_append_prune_and_clear() {
         .save(&raw_path, "prune-orphan")
         .unwrap();
     assert_eq!(crate::event_raw::stored(&raw_path), 3);
-    service.journal.lock().error = None;
     service.sender.send(super::Job::Prune).unwrap();
     let pruned = changes.recv().await.unwrap();
     #[cfg(unix)]
     assert!(!has_open_fd(&raw_path));
     assert!(pruned.record.is_none());
+    // The cleanup that failed has now gone through, and its notice with it.
     assert!(pruned.error.is_none());
+    assert!(service.query(Filter::default()).error.is_none());
     assert_eq!(crate::event_raw::stored(&raw_path), 1);
     assert_eq!(
         service.raw(&seed_prune_id).unwrap().unwrap().body,
@@ -752,9 +753,9 @@ async fn batch_raw_rollback_marks_uncommitted_rows_incomplete_and_clean_eviction
         conn.execute_batch("DROP TRIGGER abort_second_raw").unwrap();
     }
     // Clear raw_dirty via Prune so the next eviction takes the clean `!raw_dirty` path.
+    // The store matching the rows again also ends the notice of the failed save.
     service.sender.send(super::Job::Prune).unwrap();
-    let _ = changes.recv().await.unwrap();
-    service.journal.lock().error = None;
+    assert!(changes.recv().await.unwrap().error.is_none());
 
     // 3. Appending new raw errors keeps `!raw_dirty`, so 7-day eviction runs `delete_ids` instead of full-table `retain`.
     let fresh_raw = make("fixture-fresh-raw", b"fixture fresh raw");
@@ -808,7 +809,7 @@ async fn batch_raw_rollback_marks_uncommitted_rows_incomplete_and_clean_eviction
     std::fs::remove_dir(&journal_path).unwrap();
     std::fs::rename(&saved_journal, &journal_path).unwrap();
     service.sender.send(super::Job::Prune).unwrap();
-    let _ = changes.recv().await.unwrap();
+    assert!(changes.recv().await.unwrap().error.is_none());
     assert!(crate::event_raw::read(&raw_path, "sentinel-delete-ids").is_err());
     assert_eq!(
         service.raw(&failed_journal_raw_id).unwrap().unwrap().body,

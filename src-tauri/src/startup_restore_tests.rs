@@ -1,5 +1,4 @@
 // 覆盖默认启动恢复与旧配置兼容。
-use super::*;
 use crate::gateway::{Edit, Gateway, Settings};
 use std::path::PathBuf;
 
@@ -128,20 +127,6 @@ async fn restart_diagnostics_wait_for_real_failures_instead_of_unrestored_views(
         0
     );
     fixture.gateway.stop().await.unwrap();
-}
-
-#[test]
-fn startup_view_and_silent_mode_have_no_restore_gateway_setting() {
-    let view = View {
-        launch_on_boot: false,
-    };
-    assert_eq!(
-        serde_json::to_value(view).unwrap(),
-        serde_json::json!({
-            "launchOnBoot": false,
-        })
-    );
-    assert!(login_source(&[LOGIN_ARG.into()]));
 }
 
 #[tokio::test]

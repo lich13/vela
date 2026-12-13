@@ -414,7 +414,6 @@ export const piCommands = [
   "read_pi_file",
   "read_previous_pi_file",
   "save_pi_file",
-  "restore_pi_file",
   "get_pi_usage_stats",
   "get_pi_usage_quota",
 ];
@@ -493,13 +492,7 @@ export function piPreview(
   if (file.readOnly) throw new Error("该文件只读");
   if (args.expectedRevision !== file.revision)
     throw { code: "CONFLICT", message: "配置已被外部修改，草稿已保留" };
-  let text: string;
-  if (name === "save_pi_file") text = String(args.text);
-  else {
-    const kept = previous.get(key);
-    if (!kept) throw new Error("没有可恢复的配置");
-    text = kept.text;
-  }
+  const text = String(args.text);
   const wrong = piSyntax(text, key);
   if (wrong) throw wrong;
   // The gateway's nodes, pi's own and its links', each as it stands.

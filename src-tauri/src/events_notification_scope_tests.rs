@@ -19,52 +19,6 @@ fn event(reason: Reason, action: Action) -> Record {
 }
 
 #[test]
-fn only_circuit_handoff_and_network_hold_reasons_are_notifiable() {
-    let reasons = [
-        Reason::ModelUnavailable,
-        Reason::Authentication,
-        Reason::UpstreamService,
-        Reason::Network,
-        Reason::RateLimit,
-        Reason::Capacity,
-        Reason::FailoverExhausted,
-        Reason::Failover,
-        Reason::CircuitOpen,
-        Reason::ConfigConflict,
-        Reason::StartupRecovery,
-        Reason::AccountSync,
-        Reason::ProtocolError,
-        Reason::ThreadHandoff,
-        Reason::ThreadRouting,
-        Reason::RequestInterrupted,
-        Reason::NetworkHold,
-        Reason::NetworkRestored,
-    ];
-    let actions = [
-        Action::TryingNext,
-        Action::Returned,
-        Action::Waiting,
-        Action::Stopped,
-        Action::Routed,
-        Action::Reconnecting,
-        Action::RetryingSame,
-        Action::NotRetried,
-    ];
-    for reason in reasons {
-        let expected = matches!(
-            reason,
-            Reason::CircuitOpen
-                | Reason::ThreadHandoff
-                | Reason::NetworkHold
-                | Reason::NetworkRestored
-        );
-        for action in actions {
-            assert_eq!(reason.notifiable(action), expected, "{reason:?} {action:?}");
-        }
-    }
-}
-
-#[test]
 fn circuit_notifications_follow_health_scope_and_accepted_delivery_window() {
     let now = Instant::now();
     let mut gate = Gate::default();

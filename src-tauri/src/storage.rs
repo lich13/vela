@@ -138,7 +138,9 @@ pub fn managed_user_uid(path: &Path) -> Result<Option<u32>> {
 #[cfg(unix)]
 fn map_managed_io(e: std::io::Error) -> AppError {
     match e.kind() {
-        std::io::ErrorKind::InvalidInput => {
+        // `private` words its refusals. A path it cannot walk at all, one
+        // that is not absolute or holds a NUL, is not a symlink.
+        std::io::ErrorKind::InvalidInput if e.to_string().contains("symlink") => {
             AppError::new(code::SYMLINK, "受管用户路径包含符号链接，已拒绝访问")
         }
         std::io::ErrorKind::PermissionDenied if e.to_string().contains("owner mismatch") => {

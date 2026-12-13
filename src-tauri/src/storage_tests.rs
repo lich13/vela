@@ -382,6 +382,29 @@ fn root_managed_user_path_rejects_ancestor_symlinks_to_root_owned_directories() 
 
 #[cfg(unix)]
 #[test]
+fn root_managed_user_path_that_cannot_be_walked_is_not_called_a_symlink() {
+    with_simulated_euid(0, &[], || {
+        // Not absolute, and one no file name can hold.
+        for path in ["relative/config.toml", "/tmp/fixture\0/config.toml"] {
+            let path = Path::new(path);
+            assert_eq!(read_user_optional(path).unwrap_err().code, code::IO);
+            assert_eq!(
+                atomic_write_user(path, b"blocked", None).unwrap_err().code,
+                code::IO
+            );
+        }
+        // What does step out of the tree is still refused as before.
+        assert_eq!(
+            read_user_optional(Path::new("/tmp/../etc/fixture"))
+                .unwrap_err()
+                .code,
+            code::SYMLINK
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn remove_user_file_nofollow_rejects_symlinks_on_both_desktop_and_root_managed_paths() {
     use std::os::unix::fs::symlink;
 

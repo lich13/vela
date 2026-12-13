@@ -98,12 +98,14 @@ it("reads pi's three files by pi's own command, and refuses pi the other clients
     expectedRevision: settings.revision,
   })) as PiFileView;
   expect(next).toMatchObject({ text: '{"theme":"light"}', canRestore: true });
-  expect(
-    ((await run("read_previous_pi_file", { key: "settings" })) as PiFileView)
-      .text,
-  ).toBe(settings.text);
-  const restored = (await run("restore_pi_file", {
+  // Put back as the page does: the kept file goes into the draft and is saved.
+  const kept = (await run("read_previous_pi_file", {
     key: "settings",
+  })) as PiFileView;
+  expect(kept.text).toBe(settings.text);
+  const restored = (await run("save_pi_file", {
+    key: "settings",
+    text: kept.text,
     expectedRevision: next.revision,
   })) as PiFileView;
   expect(restored.text).toBe(settings.text);

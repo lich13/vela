@@ -257,14 +257,17 @@ impl Hub {
         if listeners.is_empty() {
             return;
         }
-        let Ok(payload) = serde_json::to_value(event) else {
-            return;
+        // What `Reply::Event` reads, written from the event as it stands.
+        #[derive(serde::Serialize)]
+        struct Told<'a, 'e> {
+            event: &'static str,
+            payload: &'a Event<'e>,
+        }
+        let told = Told {
+            event: event.name(),
+            payload: event,
         };
-        let reply = Reply::Event {
-            event: event.name().into(),
-            payload,
-        };
-        let Ok(encoded) = wire::encode_frame(&reply) else {
+        let Ok(encoded) = wire::encode_frame(&told) else {
             return;
         };
         // A connection that reads too slowly is closed rather than told less:
@@ -525,9 +528,11 @@ impl Server {
         }
         // `agy` is taken over through the shell startup files of whoever
         // sits at the machine, which a server has no business rewriting; nor
-        // is pi linked to it there.
-        if matches!(command, "start_gateway" | "stop_gateway" | "set_pi_link")
-            && args.get("clientId").and_then(Value::as_str) == Some("agy")
+        // is pi linked to it there, alone or with its gateway run for pi.
+        if matches!(
+            command,
+            "start_gateway" | "stop_gateway" | "set_pi_link" | "set_gateway_pi_only"
+        ) && args.get("clientId").and_then(Value::as_str) == Some("agy")
         {
             return Err(rpc::unsupported());
         }

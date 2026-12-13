@@ -236,6 +236,14 @@ async fn an_unknown_command_and_the_agy_gateway_are_unsupported() {
             json!({"clientId": "agy", "expectedRevision": ""}),
         ),
         ("stop_gateway", json!({"clientId": "agy"})),
+        (
+            "set_pi_link",
+            json!({"clientId": "agy", "enabled": true, "expectedRevision": ""}),
+        ),
+        (
+            "set_gateway_pi_only",
+            json!({"clientId": "agy", "enabled": true, "expectedRevision": ""}),
+        ),
     ] {
         let error = client.call(command, args).await.unwrap_err();
         assert_eq!(error.code, code::UNSUPPORTED, "{command}");

@@ -324,6 +324,37 @@ async fn write_failures_are_visible_through_subscription_and_query() {
         .is_some_and(|message| message.contains("写入失败")));
 }
 
+#[tokio::test]
+async fn a_write_failure_is_no_longer_reported_once_the_file_is_written_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("diagnostics.jsonl");
+    let aside = temp.path().join("diagnostics-aside.jsonl");
+    let service = Service::new(temp.path());
+    let mut rx = service.subscribe();
+    service.emit(record("fixture-before", Reason::Network));
+    assert!(next(&mut rx).await.error.is_none());
+
+    // A folder standing where the file was refuses the next row.
+    fs::rename(&path, &aside).unwrap();
+    fs::create_dir(&path).unwrap();
+    service.emit(record("fixture-refused", Reason::Network));
+    assert!(next(&mut rx)
+        .await
+        .error
+        .as_deref()
+        .is_some_and(|message| message.contains("写入失败")));
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&aside, &path).unwrap();
+
+    service.emit(record("fixture-after", Reason::Network));
+    assert!(next(&mut rx).await.error.is_none());
+    assert!(service.query(Filter::default()).error.is_none());
+    let written = fs::read_to_string(&path).unwrap();
+    for model in ["fixture-before", "fixture-refused", "fixture-after"] {
+        assert!(written.contains(model), "{model} is missing from the file");
+    }
+}
+
 #[test]
 fn serialization_uses_the_public_camel_case_contract() {
     let value = serde_json::to_value(record("fixture-model", Reason::Network)).unwrap();

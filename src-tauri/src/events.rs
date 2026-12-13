@@ -1675,17 +1675,18 @@ impl Service {
                     let mut current = j.lock();
                     if !current.needs_write(&path) {
                         let had_error = current.error.is_some();
-                        let mut changed = false;
                         if raw_dirty || had_error {
                             if raw_writer.retain(&current.retained_raw_ids()).is_err() {
                                 current.error = Some("日志原文清理失败，请重试".into());
-                                changed = true;
                             } else {
                                 raw_dirty = false;
+                                // The file needs no write and the raw errors
+                                // match it, so the failure is over.
+                                current.error = None;
                             }
                         }
                         raw_writer.close();
-                        if !idle || changed || current.error.is_some() {
+                        if !idle || had_error || current.error.is_some() {
                             let _ = events_copy.send(Change {
                                 record: None,
                                 error: current.error.clone(),
@@ -1997,9 +1998,20 @@ impl Service {
                     Ok(())
                 };
                 raw_writer.close();
+                // The whole file written and the raw errors kept being those of
+                // its rows leaves nothing an earlier failure described. A raw
+                // error this batch could not save is news, not settled.
+                let settled = snapshot.is_some()
+                    && result.is_ok()
+                    && raw_pruned.is_ok()
+                    && !raw_dirty
+                    && !batch_raw_failed;
                 let error = {
                     let mut journal = j.lock();
                     journal.finish_write(result, raw_pruned);
+                    if settled {
+                        journal.error = None;
+                    }
                     journal.error.clone()
                 };
                 for (record, notify) in changes {
