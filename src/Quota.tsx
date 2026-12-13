@@ -478,7 +478,7 @@ export function QuotaInfo({
           onClick={refresh}
           aria-label={`刷新 ${provider.name} 额度`}
         >
-          <RefreshCw size={13} className={loading ? "quota-spin" : ""} />
+          <RefreshCw size={13} className={loading ? "spin" : ""} />
         </button>
       </div>
       {showDetails && (
@@ -511,7 +511,7 @@ export function QuotaInfo({
           aria-label={`刷新 ${provider.name} 额度`}
           title="刷新额度"
         >
-          <RefreshCw size={14} className={loading ? "quota-spin" : ""} />
+          <RefreshCw size={14} className={loading ? "spin" : ""} />
         </button>
         </div>
       </div>

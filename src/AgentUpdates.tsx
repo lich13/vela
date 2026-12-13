@@ -219,7 +219,7 @@ export default function AgentUpdates() {
       >
         <PackageCheck
           size={15}
-          className={checking ? "quota-spin" : undefined}
+          className={checking ? "spin" : undefined}
         />
         Agent 更新
       </button>

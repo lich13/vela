@@ -1148,8 +1148,7 @@ p {
   font-size: 12px;
 }
 
-.spin,
-.quota-spin {
+.spin {
   animation: spin 1.1s linear infinite;
 }
 

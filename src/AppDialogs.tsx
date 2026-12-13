@@ -495,7 +495,7 @@ export function SettingsForm({
         >
           <RefreshCw
             size={15}
-            className={checking ? "quota-spin" : undefined}
+            className={checking ? "spin" : undefined}
           />
           检查更新
         </button>
