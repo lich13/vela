@@ -81,32 +81,30 @@ pub(in crate::gateway) fn watched_status(
             let dir = home.join("profiles").join(&profile);
             paths.push(dir.join("package.json"));
             paths.push(dir.join(PATCH));
-            match effective(home, &profile) {
-                Ok((input, _, _)) => {
-                    for (layer_path, _) in &input.layers {
-                        if !paths.contains(layer_path) {
-                            paths.push(layer_path.clone());
-                        }
+            let selection = effective(home, &profile).and_then(|effective| {
+                let input = &effective.0;
+                for (layer_path, _) in &input.layers {
+                    if !paths.contains(layer_path) {
+                        paths.push(layer_path.clone());
                     }
-                    if let Some(pi) = input
-                        .configs
-                        .get(PI)
-                        .and_then(|c| c.get_mapping("providers"))
-                    {
-                        for (_, node) in pi.iter() {
-                            if let Some(env_key) =
-                                node.as_mapping().and_then(|m| string(m.get("apiKeyEnv")))
-                            {
-                                if !envs.iter().any(|(k, _)| k == &env_key) {
-                                    envs.push((env_key.clone(), resolve(&env_key)));
-                                }
+                }
+                if let Some(pi) = input
+                    .configs
+                    .get(PI)
+                    .and_then(|c| c.get_mapping("providers"))
+                {
+                    for (_, node) in pi.iter() {
+                        if let Some(env_key) =
+                            node.as_mapping().and_then(|m| string(m.get("apiKeyEnv")))
+                        {
+                            if !envs.iter().any(|(k, _)| k == &env_key) {
+                                envs.push((env_key.clone(), resolve(&env_key)));
                             }
                         }
                     }
                 }
-                Err(_) => cacheable = false,
-            }
-            let selection = read_current(home, &profile, store, ports, resolve);
+                choose(effective, store, ports, resolve, None)
+            });
             if selection.is_err() {
                 cacheable = false;
             }
@@ -214,7 +212,18 @@ pub(super) fn read_provider(
     resolve: &impl Fn(&str) -> Option<String>,
     selected: Option<&str>,
 ) -> Result<Selection> {
-    let (input, source, overridden) = effective(home, profile)?;
+    choose(effective(home, profile)?, store, ports, resolve, selected)
+}
+
+/// The provider `selected`, or else the default one, of a profile as
+/// `effective` reads it.
+fn choose(
+    (input, source, overridden): (Input, String, bool),
+    store: &Store,
+    ports: &[u16],
+    resolve: &impl Fn(&str) -> Option<String>,
+    selected: Option<&str>,
+) -> Result<Selection> {
     let default = input.configs.get(DEFAULT);
     let provider = selected
         .map(str::to_owned)

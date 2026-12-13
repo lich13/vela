@@ -651,12 +651,16 @@ impl Input {
         if bundles.len() > 128 {
             return Err(error("DSH bundle 数量超限"));
         }
+        // Where the `dsh` on PATH keeps its packages: looked for once, and
+        // only for a bundle that is not in one of the places nearer.
+        let mut installed = None;
         for bundle in bundles {
             input.bundle(
                 home,
                 bundle
                     .as_str()
                     .ok_or_else(|| error("DSH bundle 名称无效"))?,
+                &mut installed,
             )?;
         }
         for file in [PATCH, "settings.yaml"] {
@@ -666,7 +670,12 @@ impl Input {
         }
         Ok(input)
     }
-    fn bundle(&mut self, home: &Path, name: &str) -> Result<bool> {
+    fn bundle(
+        &mut self,
+        home: &Path,
+        name: &str,
+        installed: &mut Option<Vec<PathBuf>>,
+    ) -> Result<bool> {
         if name.contains("..")
             || name.starts_with('/')
             || name.contains('\\')
@@ -674,31 +683,21 @@ impl Input {
         {
             return Err(error("DSH bundle 名称不支持"));
         }
-        let mut roots = vec![
+        let near = [
             self.dir.join("node_modules"),
             home.join("profiles/node_modules"),
             home.join("node_modules"),
             home.join("runtime/node_modules"),
             home.join("lib/node_modules"),
         ];
-        if let Some(paths) = std::env::var_os("PATH") {
-            for path in std::env::split_paths(&paths) {
-                for file in ["dsh", "dsh.cmd"] {
-                    if let Ok(binary) = std::fs::canonicalize(path.join(file)) {
-                        for ancestor in binary.ancestors().take(6) {
-                            roots.push(ancestor.join("node_modules"));
-                            if ancestor.file_name().is_some_and(|v| v == "node_modules") {
-                                roots.push(ancestor.to_owned());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let Some(package) = roots
-            .iter()
-            .map(|r| r.join(name))
-            .find(|p| p.join("package.json").is_file())
+        let find = |roots: &[PathBuf]| {
+            roots
+                .iter()
+                .map(|r| r.join(name))
+                .find(|p| p.join("package.json").is_file())
+        };
+        let Some(package) =
+            find(&near).or_else(|| find(installed.get_or_insert_with(installed_roots)))
         else {
             return Ok(false);
         };
@@ -809,6 +808,25 @@ impl Input {
         }
         Ok(())
     }
+}
+/// The `node_modules` at and above each `dsh` on PATH.
+fn installed_roots() -> Vec<PathBuf> {
+    let mut roots = vec![];
+    if let Some(paths) = std::env::var_os("PATH") {
+        for path in std::env::split_paths(&paths) {
+            for file in ["dsh", "dsh.cmd"] {
+                if let Ok(binary) = std::fs::canonicalize(path.join(file)) {
+                    for ancestor in binary.ancestors().take(6) {
+                        roots.push(ancestor.join("node_modules"));
+                        if ancestor.file_name().is_some_and(|v| v == "node_modules") {
+                            roots.push(ancestor.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    roots
 }
 fn api(protocol: Protocol) -> &'static str {
     match protocol {
