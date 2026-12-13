@@ -687,6 +687,10 @@ impl Route {
     ) -> std::result::Result<hyper::Uri, Box<dyn std::error::Error + Send + Sync>> {
         let uri = if self.gemini() {
             gemini::target(&self.provider.base_url, incoming)?
+        } else if self.client_id == ClientId::Dsh
+            && delegation::dsh_tool_path(incoming.path()).is_some()
+        {
+            special::tool_target(&self.provider.base_url, incoming)?
         } else {
             forward::target(&self.provider.base_url, incoming)?
         };

@@ -122,8 +122,7 @@ pub(super) fn search(
             path == "/v1/messages" && caller != ClientId::Pi && tools.has(HostedTool::WebSearch)
         }
         ClientId::Grok => {
-            responses
-                && (forced || tools.only(&[HostedTool::WebSearch, HostedTool::XSearch]))
+            responses && (forced || tools.only(&[HostedTool::WebSearch, HostedTool::XSearch]))
         }
         ClientId::Agy => {
             super::gemini::model(path).is_some()
@@ -644,17 +643,31 @@ mod tests {
         let request = parts("/v1/responses", &[("x-openai-subagent", "guardian")]);
         for client in [ClientId::Codex, ClientId::Claude] {
             assert_eq!(
-                class(client,client, &request, Operation::Compaction, None, |_| true),
+                class(
+                    client,
+                    client,
+                    &request,
+                    Operation::Compaction,
+                    None,
+                    |_| true
+                ),
                 Some(Delegated::Compaction)
             );
         }
         for client in [ClientId::Grok, ClientId::Dsh] {
             assert_eq!(
-                class(client,client, &request, Operation::Compaction, None, |_| true),
+                class(
+                    client,
+                    client,
+                    &request,
+                    Operation::Compaction,
+                    None,
+                    |_| true
+                ),
                 None
             );
             assert_eq!(
-                class(client,client, &request, Operation::Model, None, |_| true),
+                class(client, client, &request, Operation::Model, None, |_| true),
                 None
             );
         }
@@ -685,7 +698,7 @@ mod tests {
             // It is taken over only while a provider takes that very tool:
             // with none it is a request of the ordinary queue.
             let class = |taken: &dyn Fn(Delegated) -> bool| {
-                class(ClientId::Dsh,ClientId::Dsh, &post, operation, None, taken)
+                class(ClientId::Dsh, ClientId::Dsh, &post, operation, None, taken)
             };
             assert_eq!(class(&|kind| kind == tool), Some(tool));
             assert_eq!(class(&|kind| kind != tool), None);
@@ -694,7 +707,14 @@ mod tests {
                 let other = request(method, path);
                 assert_eq!(dsh_tool(ClientId::Dsh, &other.method, path), None);
                 assert_eq!(
-                    super::class(ClientId::Dsh,ClientId::Dsh, &other, Operation::Model, None, |_| true),
+                    super::class(
+                        ClientId::Dsh,
+                        ClientId::Dsh,
+                        &other,
+                        Operation::Model,
+                        None,
+                        |_| true
+                    ),
                     None,
                     "{method}"
                 );
@@ -708,7 +728,14 @@ mod tests {
             ] {
                 assert_eq!(dsh_tool(client, &post.method, path), None);
                 assert_eq!(
-                    super::class(client,client, &post, Operation::for_path(path), None, |_| true),
+                    super::class(
+                        client,
+                        client,
+                        &post,
+                        Operation::for_path(path),
+                        None,
+                        |_| true
+                    ),
                     None,
                     "{client:?}"
                 );
@@ -1109,7 +1136,9 @@ mod tests {
         assert_eq!(
             class(
                 "/v1beta/models/gemini-fixture:generateContent",
-                &request(json!([{"googleSearch": {}}, {"functionDeclarations": [{"name": "fixture"}]}]))
+                &request(
+                    json!([{"googleSearch": {}}, {"functionDeclarations": [{"name": "fixture"}]}])
+                )
             ),
             None
         );

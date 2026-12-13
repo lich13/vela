@@ -17,6 +17,9 @@ const WEB: [HostedTool; 3] = [
     HostedTool::GoogleSearch,
     HostedTool::DeepseekWebSearch,
 ];
+/// The searches of the web whose use a response counts (`ToolUse`):
+/// DeepSeek's own is not among them, and is never judged by it.
+const COUNTED: [HostedTool; 2] = [HostedTool::WebSearch, HostedTool::GoogleSearch];
 /// Every hosted search, of the web or of X.
 const SEARCHES: [HostedTool; 4] = [
     HostedTool::WebSearch,
@@ -100,25 +103,21 @@ impl Expected {
 }
 
 /// What a response must show of a request that cannot be served without a
-/// search: a call of Codex's search endpoint, a request that names a search
-/// to be called, or one that declares nothing but searches. A request a
-/// model may answer without searching is judged by nothing.
-pub(super) fn expected(
-    tool: Option<Delegated>,
-    operation: Operation,
-    hints: Option<&RequestHints>,
-) -> Option<Expected> {
-    if alpha(tool, operation) {
+/// search: a call of Codex's search endpoint (one that `needs` it), a
+/// request that names a search to be called, or one that declares nothing
+/// but searches. A request a model may answer without searching is judged
+/// by nothing, and neither is one whose search no response counts.
+pub(super) fn expected(needs: Needs, hints: Option<&RequestHints>) -> Option<Expected> {
+    if needs.contains(Ability::AlphaSearch) {
         return Some(Expected::Alpha);
     }
     let tools = &hints?.tools;
     let x_named = tools.forces(HostedTool::XSearch);
-    let web_named = WEB.iter().any(|tool| tools.forces(*tool));
-    let (web, x) = if web_named || x_named {
-        (web_named, x_named)
-    } else if searches_alone(tools) {
+    let (web, x) = if x_named || WEB.iter().any(|tool| tools.forces(*tool)) {
+        (COUNTED.iter().any(|tool| tools.forces(*tool)), x_named)
+    } else if searches_alone(tools) && !tools.has(HostedTool::DeepseekWebSearch) {
         (
-            WEB.iter().any(|tool| tools.has(*tool)),
+            COUNTED.iter().any(|tool| tools.has(*tool)),
             tools.has(HostedTool::XSearch),
         )
     } else {
@@ -164,6 +163,57 @@ pub(super) fn verdict(expected: Expected, protocol: &super::protocol::Protocol) 
     }
 }
 
+/// `route`'s provider answered a request that had to search without
+/// searching: it is taken not to run that search, where it is set to tell,
+/// for as long as it would be had it said so.
+pub(super) fn learn_skipped(g: &super::Gateway, route: &super::Route, expected: Expected) {
+    let now = std::time::SystemTime::now();
+    for ability in expected.abilities().iter() {
+        g.abilities()
+            .learn_unsupported(&route.provider, ability, now);
+    }
+}
+
+/// What the event of a request `route`'s provider did not serve as asked
+/// says, by `basis`: none of it is held against the provider's health.
+pub(super) fn details(basis: crate::events::ErrorBasis) -> crate::events::Details {
+    crate::events::Details {
+        error_basis: Some(basis),
+        phase: Some(crate::events::Phase::Response),
+        health_scope: Some(crate::events::HealthScope::Request),
+        counted_failure: Some(false),
+        ..Default::default()
+    }
+}
+
+/// The event of a search `route`'s provider did not run, told apart from
+/// the attempt's own outcome.
+pub(super) fn skipped_event(
+    g: &super::Gateway,
+    route: &super::Route,
+    model: Option<&str>,
+    action: crate::events::Action,
+    status: u16,
+    attempt: usize,
+) -> crate::events::Record {
+    let reason = crate::events::Reason::ProtocolError;
+    let mut details = details(crate::events::ErrorBasis::SearchSkipped);
+    details.local_code = serde_json::to_value(reason.code())
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned));
+    let mut event = crate::events::Record::new(
+        Some(g.0.client),
+        Some(&route.provider.id),
+        model,
+        reason,
+        action,
+        Some(status),
+        Some(attempt.min(u32::MAX as usize) as u32),
+    );
+    event.details = details.sanitized();
+    event
+}
+
 /// The tool models of DeepSeek's applications, which a relay that has no
 /// channel for them names as models it lacks.
 const TOOL_MODELS: [&str; 5] = [
@@ -199,6 +249,39 @@ pub(super) fn unsupported(status: u16, body: &[u8]) -> bool {
         || (text("type") == "not_found_error" && message.contains("tools api"))
 }
 
+/// Where a call of one of DeepSeek Harness's tools goes at a provider whose
+/// API is at `base`: `/v1/tools/<tool>` under the provider's address, less
+/// the version and Anthropic-compatible path its conversations go to. Any
+/// other path, a relay's own prefix, is kept.
+pub(super) fn tool_target(
+    base: &str,
+    incoming: &hyper::Uri,
+) -> Result<hyper::Uri, Box<dyn std::error::Error + Send + Sync>> {
+    let mut url = url::Url::parse(base)?;
+    super::model::normalize_api_path(&mut url);
+    let mut path = url.path().trim_end_matches('/').to_owned();
+    while let Some((rest, last)) = path.rsplit_once('/') {
+        let version = last
+            .strip_prefix('v')
+            .is_some_and(|v| v.as_bytes().first().is_some_and(u8::is_ascii_digit));
+        if !version && last != "anthropic" {
+            break;
+        }
+        path = rest.to_owned();
+    }
+    let tool = incoming
+        .path()
+        .strip_prefix("/v1")
+        .unwrap_or(incoming.path());
+    url.set_path(&format!("{path}/v1{tool}"));
+    url.set_query(incoming.query());
+    Ok(url.as_str().parse()?)
+}
+
+#[cfg(test)]
+#[path = "special_tests.rs"]
+mod http_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,10 +294,8 @@ mod tests {
     }
     fn of(body: Value) -> (Needs, Option<Expected>) {
         let hints = hints(body);
-        (
-            needs(None, Operation::Model, Some(&hints)),
-            expected(None, Operation::Model, Some(&hints)),
-        )
+        let needs = needs(None, Operation::Model, Some(&hints));
+        (needs, expected(needs, Some(&hints)))
     }
     const WEB_ONLY: Expected = Expected::Hosted {
         web: true,
@@ -259,14 +340,15 @@ mod tests {
             })),
             (hosted, Some(WEB_ONLY))
         );
+        // DeepSeek's search must run as well; no response counts it, so
+        // nothing judges whether it did.
         assert_eq!(
             of(json!({
                 "model": "deepseek-fixture",
                 "tool_choice": {"type": "function", "function": {"name": "deepseek_web_search"}},
                 "tools": [{"type": "deepseek_web_search"}, {"type": "function", "function": {"name": "fixture"}}]
-            }))
-            .0,
-            hosted
+            })),
+            (hosted, None)
         );
     }
 
@@ -286,19 +368,31 @@ mod tests {
         // expected to run only where it is named or alone with searches.
         let x = Needs::of(&[Ability::XSearch]);
         assert_eq!(
-            of(json!({"model": "grok-fixture", "tools": [{"type": "function", "name": "f"}, {"type": "web_search"}, {"type": "x_search"}]})),
+            of(
+                json!({"model": "grok-fixture", "tools": [{"type": "function", "name": "f"}, {"type": "web_search"}, {"type": "x_search"}]})
+            ),
             (x, None)
         );
         assert_eq!(
-            of(json!({"model": "grok-fixture", "tools": [{"type": "web_search"}, {"type": "x_search"}]})),
+            of(
+                json!({"model": "grok-fixture", "tools": [{"type": "web_search"}, {"type": "x_search"}]})
+            ),
             (
                 x.with(Ability::HostedSearch),
                 Some(Expected::Hosted { web: true, x: true })
             )
         );
         assert_eq!(
-            of(json!({"model": "grok-fixture", "tool_choice": {"type": "x_search"}, "tools": [{"type": "function", "name": "f"}, {"type": "x_search"}]})),
-            (x, Some(Expected::Hosted { web: false, x: true }))
+            of(
+                json!({"model": "grok-fixture", "tool_choice": {"type": "x_search"}, "tools": [{"type": "function", "name": "f"}, {"type": "x_search"}]})
+            ),
+            (
+                x,
+                Some(Expected::Hosted {
+                    web: false,
+                    x: true
+                })
+            )
         );
         assert_eq!(
             Expected::Hosted { web: true, x: true }.abilities(),
@@ -313,7 +407,7 @@ mod tests {
             Needs::of(&[Ability::AlphaSearch])
         );
         assert_eq!(
-            expected(None, Operation::WebSearch, None),
+            expected(needs(None, Operation::WebSearch, None), None),
             Some(Expected::Alpha)
         );
         assert_eq!(
@@ -325,11 +419,169 @@ mod tests {
             Needs::of(&[Ability::ToolFetch])
         );
         assert_eq!(
-            expected(Some(Delegated::WebSearch), Operation::WebSearch, None),
+            expected(
+                needs(Some(Delegated::WebSearch), Operation::WebSearch, None),
+                None
+            ),
             None
         );
         assert_eq!(needs(None, Operation::Model, None), Needs::NONE);
         assert_eq!(needs(None, Operation::Compaction, None), Needs::NONE);
+    }
+
+    /// What a whole response of `stream` read through the gateway's eyes
+    /// shows of what was `expected`; `cut` ends it before its last bytes.
+    fn judged(expected: Expected, stream: bool, body: &str, cut: usize) -> Verdict {
+        let mut protocol = super::super::protocol::Protocol::new(stream);
+        protocol.response(200, stream, "identity");
+        for part in body.as_bytes()[..body.len() - cut].chunks(5) {
+            protocol.feed(part);
+        }
+        protocol.finish(Some(200), "OK");
+        verdict(expected, &protocol)
+    }
+
+    #[test]
+    fn a_response_shows_the_search_it_ran_web_and_x_apart() {
+        let answer = |items: Value| {
+            json!({"id": "resp_fixture", "object": "response", "status": "completed",
+                "model": "fixture", "output": items,
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}})
+            .to_string()
+        };
+        let message = json!({"type": "message", "id": "msg_1", "role": "assistant",
+            "content": [{"type": "output_text", "text": "fixture"}]});
+        let web = json!({"type": "web_search_call", "id": "ws_1", "status": "completed",
+            "action": {"type": "search", "query": "fixture"}});
+        let x = json!({"type": "x_search_call", "id": "xs_1", "status": "completed"});
+        let both = Expected::Hosted { web: true, x: true };
+        let x_only = Expected::Hosted {
+            web: false,
+            x: true,
+        };
+        for (expected, items, verdict) in [
+            (WEB_ONLY, json!([message]), Verdict::Skipped),
+            (WEB_ONLY, json!([web, message]), Verdict::Served),
+            (WEB_ONLY, json!([x, message]), Verdict::Skipped),
+            (x_only, json!([web, message]), Verdict::Skipped),
+            (x_only, json!([x, message]), Verdict::Served),
+            (both, json!([x, message]), Verdict::Served),
+            (both, json!([message]), Verdict::Skipped),
+        ] {
+            assert_eq!(
+                judged(expected, false, &answer(items.clone()), 0),
+                verdict,
+                "{expected:?} {items}"
+            );
+        }
+        // One not read whole tells nothing.
+        assert_eq!(
+            judged(WEB_ONLY, false, &answer(json!([message])), 8),
+            Verdict::Unknown
+        );
+        // Anthropic and Gemini count theirs.
+        let claude = json!({"id": "msg_fixture", "type": "message", "role": "assistant",
+            "content": [{"type": "text", "text": "fixture"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1,
+                "server_tool_use": {"web_search_requests": 1}}});
+        assert_eq!(
+            judged(WEB_ONLY, false, &claude.to_string(), 0),
+            Verdict::Served
+        );
+        let gemini = json!({"candidates": [{"content": {"parts": [{"text": "fixture"}]},
+            "finishReason": "STOP",
+            "groundingMetadata": {"webSearchQueries": ["fixture"]}}],
+            "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1}});
+        assert_eq!(
+            judged(WEB_ONLY, false, &gemini.to_string(), 0),
+            Verdict::Served
+        );
+    }
+
+    #[test]
+    fn codex_search_answers_with_output_or_results_empty_or_not() {
+        for (body, verdict) in [
+            (json!({"results": []}), Verdict::Served),
+            (
+                json!({"results": [{"url": "https://example.invalid"}]}),
+                Verdict::Served,
+            ),
+            (json!({"output": "fixture"}), Verdict::Served),
+            (json!({"output": "x".repeat(8192)}), Verdict::Served),
+            (json!({"output": []}), Verdict::Served),
+            (json!({"provider": "ordinary"}), Verdict::Skipped),
+            (json!({}), Verdict::Skipped),
+        ] {
+            assert_eq!(
+                judged(Expected::Alpha, false, &body.to_string(), 0),
+                verdict,
+                "{body}"
+            );
+        }
+        assert_eq!(
+            judged(Expected::Alpha, false, r#"{"provider":"ordinary"}"#, 3),
+            Verdict::Unknown
+        );
+    }
+
+    #[test]
+    fn deepseek_tools_go_under_the_address_less_its_version_and_anthropic_path() {
+        let search: hyper::Uri = "/v1/tools/search".parse().unwrap();
+        for (base, target) in [
+            (
+                "https://api.deepseek.com",
+                "https://api.deepseek.com/v1/tools/search",
+            ),
+            (
+                "https://api.deepseek.com/",
+                "https://api.deepseek.com/v1/tools/search",
+            ),
+            (
+                "https://api.deepseek.com/v1",
+                "https://api.deepseek.com/v1/tools/search",
+            ),
+            (
+                "https://api.deepseek.com/anthropic",
+                "https://api.deepseek.com/v1/tools/search",
+            ),
+            (
+                "https://api.deepseek.com/anthropic/v1/messages",
+                "https://api.deepseek.com/v1/tools/search",
+            ),
+            (
+                "https://relay.example.invalid/tenant/v1",
+                "https://relay.example.invalid/tenant/v1/tools/search",
+            ),
+            (
+                "https://relay.example.invalid/tenant/anthropic/v1",
+                "https://relay.example.invalid/tenant/v1/tools/search",
+            ),
+            (
+                "https://relay.example.invalid/tenant/anthropic",
+                "https://relay.example.invalid/tenant/v1/tools/search",
+            ),
+            (
+                "https://relay.example.invalid/api/v1/",
+                "https://relay.example.invalid/api/v1/tools/search",
+            ),
+            (
+                "http://127.0.0.1:8080/v1",
+                "http://127.0.0.1:8080/v1/tools/search",
+            ),
+        ] {
+            assert_eq!(
+                tool_target(base, &search).unwrap().to_string(),
+                target,
+                "{base}"
+            );
+        }
+        let fetch: hyper::Uri = "/v1/tools/fetch?fixture=1".parse().unwrap();
+        assert_eq!(
+            tool_target("https://relay.example.invalid/tenant/anthropic", &fetch)
+                .unwrap()
+                .to_string(),
+            "https://relay.example.invalid/tenant/v1/tools/fetch?fixture=1"
+        );
     }
 
     #[test]

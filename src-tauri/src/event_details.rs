@@ -49,6 +49,11 @@ pub enum ErrorBasis {
     RiskControl,
     /// Endless mode is retrying a rate limit that says nothing more specific.
     LimitRetry,
+    /// The provider has no such endpoint or hosted tool as the request asked
+    /// for; the request went on to another.
+    Unsupported,
+    /// The provider answered a request that had to search without searching.
+    SearchSkipped,
     #[serde(other)]
     Unknown,
 }

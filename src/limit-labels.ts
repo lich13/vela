@@ -53,6 +53,8 @@ export function limitLabel(e?: LimitEvidence | null): string {
         usage_limit: "用量限制，额度状态待核验",
         risk_control: "风控重试",
         limit_retry: "限流重试",
+        unsupported: "接口不受支持",
+        search_skipped: "上游未执行搜索",
       } as Record<string, string>
     )[e?.errorBasis ?? ""] ?? ""
   );

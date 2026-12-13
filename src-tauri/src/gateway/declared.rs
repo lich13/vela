@@ -1,8 +1,5 @@
 //! The tools a request declares and how it asks for them to be used, read
 //! from its metadata: what kind each tool is, never what it is told.
-// Routing by the hosted tools a request needs reads these; until it does
-// only the tests do.
-#![cfg_attr(not(test), allow(dead_code))]
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -129,6 +126,8 @@ impl DeclaredTools {
         !self.other && !self.hosted.is_empty() && self.hosted.iter().all(|t| tools.contains(t))
     }
     /// The request asks that a tool be called: some tool, or one it names.
+    // Routing asks `forces`; only the tests ask whether any tool must run.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn forced(&self) -> bool {
         matches!(self.choice, ToolChoice::Required | ToolChoice::Named(_))
     }

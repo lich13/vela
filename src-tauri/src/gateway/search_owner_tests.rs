@@ -28,7 +28,9 @@ use tokio::sync::{mpsc, Semaphore};
 
 const SEARCH_REQUEST: &[u8] = br#"{"model":"fixture-search-model","query":"fixture search"}"#;
 const SEARCH_RESPONSE: &[u8] = br#"{"model":"fixture-search-model","results":[]}"#;
-const ORDINARY_RESPONSE: &[u8] = br#"{"provider":"ordinary"}"#;
+// A search's answer, however few its results: one without them is a provider
+// that took the search and did not run it.
+const ORDINARY_RESPONSE: &[u8] = br#"{"provider":"ordinary","results":[]}"#;
 const METADATA_SEARCH_REQUEST: &[u8] = br#"{"id":"fixture-session-body-id","model":"gpt-5-codex","input":[{"role":"user","content":"fixture metadata search"}],"commands":[{"type":"web_search","query":"fixture"}]}"#;
 const BODY_ID_SEARCH_REQUEST: &[u8] = br#"{"id":"fixture-v02513-metadata-thread","model":"gpt-5-codex","input":[{"role":"user","content":"fixture body id only"}],"commands":[{"type":"web_search","query":"fixture"}]}"#;
 const METADATA_THREAD: &str = "fixture-v02513-metadata-thread";

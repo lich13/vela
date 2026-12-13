@@ -70,10 +70,16 @@ pub(super) fn decision(status: Option<u16>, d: &Details) -> Decision {
     let hard = hard_rejection(d);
     let temporary = temporary(d);
     let model = d.error_basis == Some(ErrorBasis::ModelUnavailable);
+    // What the provider does not serve, or did not run, says nothing of its
+    // health: the gateway sends the request on itself where it can.
     let rejected = matches!(
         d.error_basis,
         Some(
-            ErrorBasis::InvalidRequest | ErrorBasis::RequestTooLarge | ErrorBasis::SafetyRejection
+            ErrorBasis::InvalidRequest
+                | ErrorBasis::RequestTooLarge
+                | ErrorBasis::SafetyRejection
+                | ErrorBasis::Unsupported
+                | ErrorBasis::SearchSkipped
         )
     );
     let service = d.error_basis == Some(ErrorBasis::ServiceError);
