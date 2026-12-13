@@ -20,6 +20,8 @@ DSH 的 `web_search`、`web_fetch` 工具默认直连 DeepSeek 的搜索与抓�
 
 当前供应商依据可确定的 profile、bundle、profile patch、home patch 和旧版 settings 读取，不以“已接入”代替实际选择。home 覆盖单独提示；启动参数、其他进程环境和项目覆盖无法确认时降低判断置信度。凭据优先读取已存文件，再参考当前可见环境和 home `.env`，不执行 shell 或动态 YAML。bundle 查找支持 DSH home 下的 `runtime/node_modules`、`lib/node_modules` 及 PATH 中实际可执行文件的祖先目录；bundle 只补充默认配置；桌面安装缺少 npm bundle 时，完整的用户 patch 仍可识别、编辑和接入。
 
+DSH 自己的 DeepSeek 账号登录（`.credentials.yaml` 的 `deepseek-account-platform` 记录）可作为 DSH 网关的“DeepSeek 账号”供应商，只承接搜索、抓取、语音识别与语音合成：每个请求重读登录，不续期、不写回，被 DeepSeek 拒绝后提示在 DSH 中重新登录。见[网关文档](gateway.md)的“账号型供应商”。
+
 存在多个 profile 时，仅在其静态供应商与模型选择一致时展示共同结果；选择不同时显示“配置不一致”，网关页和接入面板逐项显示实际选择。最后同步的 profile 不代表原生启动器的实际选择，参见 [DSH 启动参数](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/src/args.ts)。
 
 ## Claude 模型发现
@@ -43,6 +45,8 @@ Grok 导入预览按系统 managed、用户 managed、用户配置、用户 requ
 选择账号后仅替换认证文件，配置保持不变。现有 Codex 进程可能缓存凭据，需要自行重新打开。
 
 ChatGPT 登录需要本机已安装 [官方 Codex CLI](https://developers.openai.com/codex/cli)。应用自动查找 PATH、常见安装目录和 macOS nvm；旧安装中的 CLI 路径偏好继续兼容。Windows npm 安装使用同目录 Codex JavaScript 入口和 Node.js。登录使用独立临时目录；成功后若与当前账号相同，更新账号库和当前 `auth.json`，其他账号仅加入列表；10 分钟未完成会取消。浏览器授权需本人完成，也支持设备码登录。浏览器回调无法到达本机 CLI 时（例如浏览器在另一台设备上），请改用设备码登录。
+
+账号页的 ChatGPT 账号也可被 Codex 网关的“ChatGPT 账号”供应商绑定（见[网关文档](gateway.md)的“账号型供应商”）：网关只读取账号库里该账号已保存的访问令牌与工作区 ID，不续期、不写回；令牌过期后该供应商暂停承接，Codex 续期并同步进账号库后自动恢复；删除被绑定的账号后，该供应商提示重新选择。
 
 账号页的 ChatGPT 账号可启用“官方账号”。启用会先正常停用 Codex 网关，再注释现有 custom 的 `base_url`、`experimental_bearer_token` 和 `supports_websockets` 三个独立字段，并切换该账号；关闭时按事务记录精确恢复原行文本。官方连接期间不能启动 Codex 网关或编辑这三个字段，其他配置仍可编辑；外部修改受管行会显示冲突。关闭后不会自动启动网关。
 
