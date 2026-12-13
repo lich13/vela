@@ -220,59 +220,37 @@ pub(super) fn status(data: &mut Data) -> Value {
     value
 }
 fn load_with(raw: &[u8], updated: bool, need_tokenizer: bool) -> Result<Resource> {
-    let bytes = decompress_bounded(raw)?;
-    if need_tokenizer {
-        #[derive(serde::Deserialize)]
-        struct RawBundle<'a> {
-            revision: String,
-            #[serde(borrow)]
-            bank: &'a serde_json::value::RawValue,
-            detector: String,
-            #[serde(borrow)]
-            tokenizer: &'a serde_json::value::RawValue,
-            algorithm: Value,
-        }
-        let bundle: RawBundle<'_> =
-            serde_json::from_slice(&bytes).map_err(|_| failure("指纹资源包格式无效"))?;
-        validate(&bundle.revision, &bundle.algorithm)?;
-        let metadata = metadata_from_bank_raw(&bundle.revision, bundle.bank.get(), updated)?;
-        let tokenizer = Some(tokenizer::Bank::from_json_str(bundle.tokenizer.get())?);
-        let detector = STANDARD
-            .decode(&bundle.detector)
-            .map_err(|_| failure("评分参数格式无效"))?;
-        let detector = lmfpd::Detector::load_bytes(bundle.bank.get().as_bytes(), &detector)
-            .map_err(|_| failure("指纹库与评分参数不匹配"))?;
-        Ok(Resource {
-            detector,
-            tokenizer,
-            metadata,
-        })
-    } else {
-        #[derive(serde::Deserialize)]
-        struct RawBundleNoTok<'a> {
-            revision: String,
-            #[serde(borrow)]
-            bank: &'a serde_json::value::RawValue,
-            detector: String,
-            #[serde(rename = "tokenizer")]
-            _tokenizer: serde::de::IgnoredAny,
-            algorithm: Value,
-        }
-        let bundle: RawBundleNoTok<'_> =
-            serde_json::from_slice(&bytes).map_err(|_| failure("指纹资源包格式无效"))?;
-        validate(&bundle.revision, &bundle.algorithm)?;
-        let metadata = metadata_from_bank_raw(&bundle.revision, bundle.bank.get(), updated)?;
-        let detector = STANDARD
-            .decode(&bundle.detector)
-            .map_err(|_| failure("评分参数格式无效"))?;
-        let detector = lmfpd::Detector::load_bytes(bundle.bank.get().as_bytes(), &detector)
-            .map_err(|_| failure("指纹库与评分参数不匹配"))?;
-        Ok(Resource {
-            detector,
-            tokenizer: None,
-            metadata,
-        })
+    #[derive(serde::Deserialize)]
+    struct RawBundle<'a> {
+        revision: String,
+        #[serde(borrow)]
+        bank: &'a serde_json::value::RawValue,
+        // Read where it lies: base64 has nothing to unescape, and a copy of
+        // it would be another 9 MB.
+        #[serde(borrow)]
+        detector: std::borrow::Cow<'a, str>,
+        #[serde(borrow)]
+        tokenizer: &'a serde_json::value::RawValue,
+        algorithm: Value,
     }
+    let bytes = decompress_bounded(raw)?;
+    let bundle: RawBundle<'_> =
+        serde_json::from_slice(&bytes).map_err(|_| failure("指纹资源包格式无效"))?;
+    validate(&bundle.revision, &bundle.algorithm)?;
+    let metadata = metadata_from_bank_raw(&bundle.revision, bundle.bank.get(), updated)?;
+    let tokenizer = need_tokenizer
+        .then(|| tokenizer::Bank::from_json_str(bundle.tokenizer.get()))
+        .transpose()?;
+    let detector = STANDARD
+        .decode(bundle.detector.as_bytes())
+        .map_err(|_| failure("评分参数格式无效"))?;
+    let detector = lmfpd::Detector::load_bytes(bundle.bank.get().as_bytes(), &detector)
+        .map_err(|_| failure("指纹库与评分参数不匹配"))?;
+    Ok(Resource {
+        detector,
+        tokenizer,
+        metadata,
+    })
 }
 #[cfg(test)]
 fn load(raw: &[u8], updated: bool) -> Result<Resource> {
