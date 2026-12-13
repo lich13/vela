@@ -1708,6 +1708,8 @@ impl Store {
                     "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
                      INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
                 ))?;
+                // An old record kept its details for want of a price.
+                storage_v12::cold_restart(&tx)?;
             }
             query::changed(&tx)?;
         }
@@ -1814,6 +1816,9 @@ impl Store {
         let cutoff:i64=db(tx.query_row("SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='detail_since'),0)",[],|r|r.get(0)))?;
         dedup::reset_source_supplements(&tx, &links, source)?;
         storage_v12::remove_source(&tx, source)?;
+        // What stood for a request of the source's does so again, and what
+        // is read again is old from the start.
+        storage_v12::cold_restart(&tx)?;
         let mut after = String::new();
         let mut failures = Vec::new();
         loop {

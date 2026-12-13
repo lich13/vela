@@ -1985,6 +1985,43 @@ fn maintenance_changes_nothing_for_an_old_record_it_cannot_slim() {
 }
 
 #[test]
+fn an_old_record_is_looked_at_once_and_again_when_it_gets_its_price() {
+    let (_dir, mut store, prices) = fixture();
+    let at = BASE + 40 * DAY;
+    // Old enough to lose its details, which stay for want of a price.
+    let mut kept = record("fixture-late-price", "codex", "proxy", at - 8 * DAY);
+    kept.attempts[0].thread_hash = Some("fixture-thread".into());
+    store
+        .write_batch(std::slice::from_ref(&kept), None)
+        .unwrap();
+    store.compact(at).unwrap();
+    assert!(!store.detail(&kept.id).unwrap().detail_archived);
+    // A later round has nothing to look at: none has grown old enough since.
+    let step = store.archive_details_step(at + 60_000).unwrap();
+    assert!(!step.more && !step.updated);
+
+    install_fixed(
+        &prices,
+        &[(
+            "gpt-fixture",
+            json!({
+                "input_cost_per_token": "0.01", "output_cost_per_token": "0.02",
+                "cache_read_input_token_cost": "0.001"
+            }),
+        )],
+    );
+    store.backfill(&prices).unwrap();
+    let priced = store.detail(&kept.id).unwrap();
+    assert!(priced.attempts[0].price.is_some() && !priced.detail_archived);
+    store.compact(at + 120_000).unwrap();
+    let slim = store.detail(&kept.id).unwrap();
+    assert!(slim.detail_archived);
+    assert!(slim.attempts[0].thread_hash.is_none());
+    assert_eq!(slim.cost(), priced.cost());
+    assert_eq!(slim.tokens(), priced.tokens());
+}
+
+#[test]
 fn detail_since_is_written_only_when_it_moves_on() {
     let (_dir, mut store, _) = fixture();
     let written = |store: &Store| -> i64 {

@@ -2424,26 +2424,44 @@ pub(super) struct ColdStep {
     /// Whether diagnostics were packed.
     pub packed: bool,
 }
+/// Has every record old enough looked at again, where one that kept its
+/// details may no longer need to: it has a price now, or stands for a request
+/// again.
+pub(super) fn cold_restart(c: &Connection) -> Result<()> {
+    db(c.execute("DELETE FROM metadata WHERE key='cold_after'", [])).map(|_| ())
+}
 /// `links` is the list of the keys pi was issued to reach other clients'
 /// providers with, as JSON: what came in with one stays, as pi's own do.
+///
+/// A record is looked at once, when it has grown old enough: `cold_after`
+/// keeps the time and the row of the last one looked at, and those after it
+/// are the ones that have grown old enough since.
 pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<ColdStep> {
     let tx = db(c.transaction())?;
-    let after: i64 = db(tx.query_row(
-        "SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='cold_after'),0)",
-        [],
-        |r| r.get(0),
-    ))?;
-    let ids = {
-        let mut s=db(tx.prepare("SELECT rid FROM v12_records WHERE rid>?1 AND time<?2 AND archived=0 AND effective=1 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) AND (entry IS NULL OR entry NOT IN (SELECT usage_key(value) FROM json_each(?3))) ORDER BY rid LIMIT 2000"))?;
-        let it = db(
-            s.query_map(params![after, at - 7 * 86_400_000, links], |r| {
-                r.get::<_, i64>(0)
-            }),
-        )?;
+    let kept: Option<String> = db(tx
+        .query_row(
+            "SELECT value FROM metadata WHERE key='cold_after'",
+            [],
+            |r| r.get(0),
+        )
+        .optional())?;
+    // What an earlier version kept there was a row alone, and of a round it
+    // had not finished: this one starts over.
+    let after = kept
+        .as_deref()
+        .and_then(|kept| kept.split_once(':'))
+        .and_then(|(time, rid)| Some((time.parse::<i64>().ok()?, rid.parse::<i64>().ok()?)))
+        .unwrap_or((i64::MIN, 0));
+    let cutoff = at - 7 * 86_400_000;
+    let rows = {
+        let mut s=db(tx.prepare("SELECT rid,time FROM v12_records WHERE effective=1 AND time>=?1 AND time<?2 AND (time>?1 OR rid>?4) AND archived=0 AND client NOT IN (usage_label('claude'),usage_label('antigravity'),usage_label('pi')) AND (entry IS NULL OR entry NOT IN (SELECT usage_key(value) FROM json_each(?3))) ORDER BY time,rid LIMIT 2000"))?;
+        let it = db(s.query_map(params![after.0, cutoff, links, after.1], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        }))?;
         db(it.collect::<rusqlite::Result<Vec<_>>>())?
     };
     let mut updated = false;
-    for id in &ids {
+    for (id, _) in &rows {
         let mut r: Record = serde_json::from_value(load(&tx, *id)?).map_err(json_error)?;
         let clean = |a: &Attempt| {
             a.tokens.input.is_some()
@@ -2513,13 +2531,24 @@ pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<Col
             updated = true;
         }
     }
-    if let Some(last) = ids.last() {
+    let reached = match rows.last() {
+        Some((rid, time)) => Some((*time, *rid)),
+        // None is left of those old enough, the ones left out among them: the
+        // next round starts after the last of them all.
+        None => db(tx
+            .query_row(
+                "SELECT time FROM v12_rows WHERE effective=1 AND time<?1 ORDER BY time DESC LIMIT 1",
+                [cutoff],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional())?
+        .map(|time| (time, i64::MAX)),
+    };
+    if let Some((time, rid)) = reached.filter(|reached| *reached > after) {
         db(tx.execute(
             "INSERT OR REPLACE INTO metadata VALUES('cold_after',?1)",
-            [last.to_string()],
+            [format!("{time}:{rid}")],
         ))?;
-    } else {
-        db(tx.execute("DELETE FROM metadata WHERE key='cold_after'", []))?;
     }
     if updated {
         query::changed(&tx)?;
@@ -2527,7 +2556,7 @@ pub(super) fn cold_batch(c: &mut Connection, at: i64, links: &str) -> Result<Col
     db(tx.commit())?;
     let packed = diagnostics::compact(c)? > 0;
     Ok(ColdStep {
-        more: !ids.is_empty() || packed,
+        more: !rows.is_empty() || packed,
         updated,
         packed,
     })
