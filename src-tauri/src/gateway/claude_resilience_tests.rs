@@ -651,6 +651,57 @@ async fn endless_wait_releases_slots_resends_on_cancel_and_stops_on_disconnect_o
 }
 
 #[tokio::test]
+async fn a_client_gone_from_a_stream_opened_early_frees_its_provider_while_the_upstream_is_silent()
+{
+    const STARTED: &[u8] = b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\",\"type\":\"message\",\"model\":\"claude-fixture\",\"usage\":{\"input_tokens\":5}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"started\"}}\n\n";
+    let upstream = server(|_, _| async {
+        // The model starts writing and then says nothing more.
+        let frames = async_stream::stream! {
+            yield Ok::<_, BoxError>(Frame::data(Bytes::from_static(STARTED)));
+            std::future::pending::<()>().await;
+        };
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(StreamBody::new(frames).boxed_unsync())
+            .unwrap()
+    })
+    .await;
+    let f = Fixture::new(ClientId::Claude, &[upstream.url("/v1")]).await;
+    options(&f, false, true, false);
+    // No limit on the upstream's silence ends the response within the test.
+    silence_limits(&f, 30, 30);
+    let mut settings = f.gateway.view().settings;
+    settings.retry_budget_seconds = 30;
+    f.edit(Edit::Settings { settings });
+    f.start().await;
+    let (mut response, sender, task) = crate::gateway::tests::request_with_reset(
+        &f.gateway,
+        "/v1/messages",
+        STREAM_REQUEST.to_vec(),
+        vec![("content-type", "application/json")],
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let mut body = Vec::new();
+    while !String::from_utf8_lossy(&body).contains("started") {
+        let frame = tokio::time::timeout(WAIT, response.body_mut().frame())
+            .await
+            .expect("the opened stream carried no output")
+            .unwrap()
+            .unwrap();
+        if let Some(data) = frame.data_ref() {
+            body.extend_from_slice(data);
+        }
+    }
+    assert_eq!(f.gateway.view().providers[0].active_requests, 1);
+    crate::gateway::tests::reset_and_drop(task, sender, response).await;
+    // Nothing more comes from the upstream to be written and fail: the
+    // provider is free because the client left.
+    settled(&f).await;
+    f.stop().await;
+}
+
+#[tokio::test]
 async fn endless_retries_a_failed_tls_handshake_instead_of_answering_the_client() {
     // A peer that answers every TLS hello with plain HTTP.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

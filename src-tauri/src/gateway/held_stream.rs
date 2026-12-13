@@ -361,7 +361,17 @@ pub(super) async fn waiting(
             return;
         }
         let mut body = response.into_body();
-        while let Some(frame) = body.frame().await {
+        loop {
+            // A client that left gives the response back at once, not at the
+            // upstream's next frame: the relay behind it frees its provider.
+            let frame = tokio::select! {
+                biased;
+                _ = tx.closed() => return,
+                frame = body.frame() => frame,
+            };
+            let Some(frame) = frame else {
+                break;
+            };
             match frame {
                 Ok(frame) => {
                     if let Some(bytes) = frame.data_ref() {
