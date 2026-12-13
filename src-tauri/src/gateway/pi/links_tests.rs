@@ -562,8 +562,8 @@ async fn a_link_counts_as_written_from_when_its_node_was_until_it_goes() {
 }
 
 #[test]
-fn links_kept_before_spans_count_each_key_from_its_handing_out_until_tracked() {
-    let links: Links = serde_json::from_value(json!({
+fn a_span_runs_from_its_node_s_writing_until_its_link_goes_or_has_another_key() {
+    let mut tracked: Links = serde_json::from_value(json!({
         "on": [
             {"client": "codex", "keyId": "k-codex"},
             {"client": "claude", "keyId": "k-claude"},
@@ -573,36 +573,30 @@ fn links_kept_before_spans_count_each_key_from_its_handing_out_until_tracked() {
             {"client": "claude", "keyId": "k-claude", "at": 20},
             {"client": "grok", "keyId": "k-grok", "at": 30},
         ],
+        "written": [
+            {"client": "claude", "keyId": "k-claude", "from": 40},
+            {"client": "grok", "keyId": "k-grok", "from": 50},
+        ],
     }))
     .unwrap();
-    assert_eq!(links.written, None);
     let of = |links: &Links| {
         links
-            .spans()
-            .into_iter()
+            .written
+            .iter()
             .map(|span| (span.client, span.from, span.until))
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        of(&links),
-        [
-            (ClientId::Codex, 10, None),
-            (ClientId::Claude, 20, None),
-            (ClientId::Grok, 30, None)
-        ]
-    );
-    // Tracked once: a link whose node is written now goes on; one whose
-    // node is not, or that went, ends.
+    // Tracked once: a link whose node is written now begins; one whose node
+    // pi may still hold goes on; one that went ends.
     let nodes = BTreeMap::from([(
         ClientId::Codex.pi_node().to_owned(),
         Node::new(18_000, "gs_fixture", vec![]),
     )]);
-    let mut tracked = links.clone();
     tracked.track(&nodes, 100);
     let once = [
-        (ClientId::Codex, 10, None),
-        (ClientId::Claude, 20, Some(100)),
-        (ClientId::Grok, 30, Some(100)),
+        (ClientId::Claude, 40, None),
+        (ClientId::Grok, 50, Some(100)),
+        (ClientId::Codex, 100, None),
     ];
     assert_eq!(of(&tracked), once);
     let again: Links = serde_json::from_value(serde_json::to_value(&tracked).unwrap()).unwrap();
@@ -617,9 +611,9 @@ fn links_kept_before_spans_count_each_key_from_its_handing_out_until_tracked() {
     assert_eq!(
         of(&tracked),
         [
-            (ClientId::Codex, 10, Some(300)),
-            (ClientId::Claude, 20, Some(100)),
-            (ClientId::Grok, 30, Some(100)),
+            (ClientId::Claude, 40, None),
+            (ClientId::Grok, 50, Some(100)),
+            (ClientId::Codex, 100, Some(300)),
             (ClientId::Codex, 300, None),
         ]
     );

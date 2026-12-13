@@ -363,17 +363,15 @@ fn a_node_of_a_link_s_name_goes_through_vela_while_the_gateway_had_written_it() 
     let own =
         json!({"providers": {"vela-claude": {"baseUrl": "https://relay.example.invalid/v1"}}});
     fs::write(home.join("models.json"), own.to_string()).unwrap();
-    let kept = |written: Option<Value>| {
-        let mut links = json!({
+    let kept = |written: Value| {
+        let links = json!({
             "on": [],
             "issued": [
                 {"client": "claude", "keyId": CLAUDE_KEY, "at": AT - 5000},
                 {"client": "codex", "keyId": CODEX_KEY, "at": AT - 5000},
             ],
+            "written": written,
         });
-        if let Some(written) = written {
-            links["written"] = written;
-        }
         fs::write(
             data.join("pi").join("gateway.json"),
             json!({"piLinks": links}).to_string(),
@@ -383,20 +381,15 @@ fn a_node_of_a_link_s_name_goes_through_vela_while_the_gateway_had_written_it() 
     };
     // Codex's node was written from AT to AT + 1000, and is gone from the
     // file since.
-    let routes = kept(Some(json!([
+    let routes = kept(json!([
         {"client": "codex", "keyId": CODEX_KEY, "from": AT, "until": AT + 1000},
-    ])));
+    ]));
     let through = |provider: &str, at: i64| routes.through(provider, "fixture-model", at);
     assert!(!through("vela-claude", AT + 10));
     assert!(through("vela-codex", AT + 10));
     assert!(!through("vela-codex", AT - 10));
     assert!(!through("vela-codex", AT + 1000));
     assert!(!through("vela-grok", AT + 10));
-    // What was kept before that was told counts each key from when it was
-    // handed out on, as it did.
-    let routes = kept(None);
-    assert!(routes.through("vela-claude", "fixture-model", AT + 10));
-    assert!(!routes.through("vela-claude", "fixture-model", AT - 6000));
     // pi's records of the user's own node are its own: a failure is kept,
     // and a summary counted; through the link's node, neither is.
     let routes = pi_sessions::Routes::of(&json!({}), PORT).with_links(

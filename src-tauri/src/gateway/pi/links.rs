@@ -60,59 +60,37 @@ pub struct Links {
     /// gone, so that what was asked with it stays pi's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(in crate::gateway) issued: Vec<Issued>,
-    /// When each link's node was written; none in what was kept before
-    /// this was, where each key counts from when it was handed out.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(in crate::gateway) written: Option<Vec<Span>>,
+    /// When each link's node was written.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::gateway) written: Vec<Span>,
 }
 impl Links {
     pub(in crate::gateway) fn is_empty(&self) -> bool {
-        self.on.is_empty()
-            && self.issued.is_empty()
-            && self.written.as_ref().is_none_or(Vec::is_empty)
+        self.on.is_empty() && self.issued.is_empty() && self.written.is_empty()
     }
     pub(in crate::gateway) fn get(&self, client: ClientId) -> Option<&Link> {
         self.on.iter().find(|link| link.client == client)
     }
-    /// When each link's node was written: in what was kept before that was,
-    /// each key from when it was handed out on.
-    fn spans(&self) -> Vec<Span> {
-        self.written.clone().unwrap_or_else(|| {
-            self.issued
-                .iter()
-                .map(|issued| Span {
-                    client: issued.client,
-                    key_id: issued.key_id.clone(),
-                    from: issued.at,
-                    until: None,
-                })
-                .collect()
-        })
-    }
     /// Brings when each link's node was written up to `nodes`, pi's nodes
     /// as now written, at `now`: a link whose node is written is from now
     /// on, where it was not already, and one that went or was handed
-    /// another key ends now. Of what was kept before this was, a link
-    /// whose node is not written now ends too.
+    /// another key ends now.
     pub(in crate::gateway) fn track(&mut self, nodes: &BTreeMap<String, Node>, now: i64) {
-        let before = self.written.is_none();
-        let mut spans = self.spans();
-        let on = |span: &Span| {
-            self.on
+        let on = &self.on;
+        for span in self.written.iter_mut().filter(|span| span.until.is_none()) {
+            if !on
                 .iter()
                 .any(|link| link.client == span.client && link.key_id == span.key_id)
-        };
-        for span in spans.iter_mut().filter(|span| span.until.is_none()) {
-            if !on(span) || (before && !nodes.contains_key(span.client.pi_node())) {
+            {
                 span.until = Some(now);
             }
         }
         for link in &self.on {
-            let open = spans.iter().any(|span| {
+            let open = self.written.iter().any(|span| {
                 span.until.is_none() && span.client == link.client && span.key_id == link.key_id
             });
             if !open && nodes.contains_key(link.client.pi_node()) {
-                spans.push(Span {
+                self.written.push(Span {
                     client: link.client,
                     key_id: link.key_id.clone(),
                     from: now,
@@ -120,7 +98,6 @@ impl Links {
                 });
             }
         }
-        self.written = Some(spans);
     }
 }
 
@@ -153,7 +130,7 @@ pub fn issued_link_keys(data_dir: &Path) -> Vec<(ClientId, String)> {
 /// linked to, from when, and until when where it is over.
 pub fn link_spans(data_dir: &Path) -> Vec<(ClientId, i64, Option<i64>)> {
     kept_links(data_dir)
-        .spans()
+        .written
         .into_iter()
         .map(|span| (span.client, span.from, span.until))
         .collect()
