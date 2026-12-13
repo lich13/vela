@@ -693,9 +693,10 @@ impl Registry {
                 usage: Mutex::new(None),
             }));
         }
+        let at = now();
         state
             .entries
-            .retain(|_, e| now().saturating_sub(e.updated) < RETENTION_MS || e.claim.is_some());
+            .retain(|_, e| at.saturating_sub(e.updated) < RETENTION_MS || e.claim.is_some());
         if !state.entries.contains_key(&session) && state.entries.len() >= MAX_THREADS {
             let oldest = state
                 .entries
@@ -863,10 +864,11 @@ impl Registry {
         let state = self.state.lock();
         let (active, _) = capacity.counts();
         let mut result = std::collections::BTreeMap::new();
+        let at = now();
         for entry in state
             .entries
             .values()
-            .filter(|e| !e.establishing && now().saturating_sub(e.updated) < RETENTION_MS)
+            .filter(|e| !e.establishing && at.saturating_sub(e.updated) < RETENTION_MS)
         {
             let position = queued
                 .iter()
