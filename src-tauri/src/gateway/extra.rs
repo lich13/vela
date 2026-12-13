@@ -97,7 +97,7 @@ fn keeps(kind: Kind) -> Ability {
         Kind::GeminiCache => Ability::CachedContents,
     }
 }
-/// What `name` is when it names something a Gemini provider keeps.
+/// Whether `name` is the name of a resource of `kind`.
 fn named(kind: Kind, name: &str) -> bool {
     let kept = match kind {
         Kind::GeminiFile => gemini::Kept::Files,
@@ -134,17 +134,16 @@ pub(super) fn resume(gateway: &Gateway, parts: &mut request::Parts) -> Option<Re
         .extensions
         .get::<EntryKeyId>()
         .map(|key| key.0.clone());
-    let upload = gateway.0.resources.upload(&token, entry_key.as_deref());
-    let Some((upload, uri)) =
-        upload.and_then(|upload| Some((upload.clone(), upload.target.parse().ok()?)))
+    let Some((uri, owner)) = gateway
+        .0
+        .resources
+        .upload(&token, entry_key.as_deref())
+        .and_then(|upload| Some((upload.target.parse::<hyper::Uri>().ok()?, upload.owner)))
     else {
         return Some(refused(resources::unavailable()));
     };
     parts.uri = uri;
-    parts.extensions.insert(Resumed {
-        token,
-        owner: upload.owner,
-    });
+    parts.extensions.insert(Resumed { token, owner });
     None
 }
 fn refused(e: AppError) -> Response<WireBody> {

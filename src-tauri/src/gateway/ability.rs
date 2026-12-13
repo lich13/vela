@@ -50,7 +50,6 @@ impl Availability {
 /// The abilities a request needs, all of them: a set of `Ability`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Needs(u16);
-#[cfg_attr(not(test), allow(dead_code))]
 impl Needs {
     /// What an ordinary request needs: nothing, and every provider has it.
     pub(crate) const NONE: Self = Self(0);
