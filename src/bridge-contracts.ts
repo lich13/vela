@@ -654,8 +654,19 @@ export type GatewayEdit =
     }
   /** Writes the managed default model into pi's settings.json, or with null removes it. */
   | { op: "setPiDefault"; model: string | null; provider?: string | null }
-  /** Writes pi's nodes, and web-search.json, again after they were changed outside. */
-  | { op: "rewritePiNode" }
+  /**
+   * Writes pi's nodes, and web-search.json, again after they were changed outside:
+   * `nodes` those the user confirmed, `models` models.json's revision as the view
+   * read it, and `web` web-search.json's where the user confirmed it too. Another
+   * changed outside meanwhile, or a file changed since, is refused as a conflict.
+   * Left out, as by a page before them, every one changed outside is written again.
+   */
+  | {
+      op: "rewritePiNode";
+      nodes?: string[];
+      models?: string | null;
+      web?: string | null;
+    }
   /** Sends pi's web search through the linked gateways with these models, or with enabled off puts back what was there. */
   | {
       op: "setPiWeb";

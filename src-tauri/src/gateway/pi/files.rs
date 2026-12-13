@@ -438,6 +438,15 @@ pub(in crate::gateway) enum Mode {
     Rewrite,
 }
 
+/// What the user confirmed writing again: the nodes, the revision of
+/// `models.json` as the view read it, and that of `web-search.json` where
+/// it was confirmed too.
+pub(in crate::gateway) struct Confirmed {
+    pub(in crate::gateway) nodes: Vec<String>,
+    pub(in crate::gateway) models: Option<String>,
+    pub(in crate::gateway) web: Option<String>,
+}
+
 /// Why a node was left as it was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::gateway) enum Held {
@@ -631,14 +640,15 @@ impl Gateway {
     /// Puts each node of `wanted` into `models.json`, or with none takes it
     /// out, each where it stands as written; nodes not named stay as they
     /// are. The default model goes with its node; as the gateway starts it
-    /// is written with the nodes. Answers the nodes left as they were found,
-    /// and why.
+    /// is written with the nodes. `web-search.json` follows them as `web`
+    /// has it. Answers the nodes left as they were found, and why.
     pub(in crate::gateway) fn align_pi(
         &self,
         s: &mut Inner,
         home: &Path,
         wanted: BTreeMap<String, Option<Node>>,
         mode: Mode,
+        web: Mode,
     ) -> Result<Vec<(String, Held)>> {
         let logins = logins(storage::read_user_optional(&home.join(AUTH_FILE))?.as_deref());
         let raw = read(&home.join(MODELS_FILE))?;
@@ -724,7 +734,7 @@ impl Gateway {
         // `web-search.json` follows the nodes. What keeps it as it is, a file
         // that cannot be read or keys changed outside, is its own alone, and
         // the view tells of it.
-        let web = self.web_change(s, home, &next, mode, true).ok().flatten();
+        let web = self.web_change(s, home, &next, web, true).ok().flatten();
         if let Some(web) = &web {
             next.web = web.plan.record.clone();
             if let Some(edit) = &web.plan.edit {
@@ -755,7 +765,7 @@ impl Gateway {
             .map(|name| (name, None))
             .collect();
         wanted.extend(nodes.into_iter().map(|(name, node)| (name, Some(node))));
-        self.align_pi(s, home, wanted, Mode::Start)
+        self.align_pi(s, home, wanted, Mode::Start, Mode::Start)
     }
     /// Takes the gateway's nodes and default model back out of pi's files,
     /// each only where it is still as written.
@@ -871,12 +881,18 @@ impl Gateway {
             .filter(|(name, node)| before.nodes.get(name) != Some(node))
             .map(|(name, node)| (name, Some(node)))
             .collect();
-        self.align_pi(&mut s, &home, wanted, Mode::Sync)?;
+        self.align_pi(&mut s, &home, wanted, Mode::Sync, Mode::Sync)?;
         Ok(s.store.pi != before)
     }
     /// Writes the nodes again over what was changed outside, once the user
-    /// says so.
-    pub(in crate::gateway) fn rewrite_pi_node(&self, expected: &str) -> Result<View> {
+    /// says so. With what was `confirmed`, only that: another node or
+    /// `web-search.json` changed outside since, or a file no longer as the
+    /// view read it, is refused and nothing is written.
+    pub(in crate::gateway) fn rewrite_pi_node(
+        &self,
+        expected: &str,
+        confirmed: Option<Confirmed>,
+    ) -> Result<View> {
         if !self.0.inner.lock().running {
             return Err(AppError::new(code::GATEWAY_STOPPED, "请先启用 pi 网关"));
         }
@@ -912,15 +928,38 @@ impl Gateway {
                 })
                 .map(|(name, node)| (name, Some(node)))
                 .collect();
-            let web_held = self
+            let web = self
                 .web_change(&s, &home, &s.store.pi.of(&home), Mode::Sync, true)
                 .ok()
                 .flatten()
-                .is_some_and(|web| web.plan.held);
-            if modified.is_empty() && !web_held {
+                .filter(|web| web.plan.held);
+            if modified.is_empty() && web.is_none() {
                 return Err(AppError::new(code::STATE, "节点未被外部修改，无需重新写入"));
             }
-            self.align_pi(&mut s, &home, modified, Mode::Rewrite)?;
+            if let Some(confirmed) = &confirmed {
+                let unconfirmed = modified.keys().any(|name| !confirmed.nodes.contains(name));
+                let models = !modified.is_empty()
+                    && confirmed
+                        .models
+                        .as_ref()
+                        .is_some_and(|seen| *seen != revision(raw.as_deref()));
+                let web = web.as_ref().is_some_and(|web| {
+                    confirmed.web.as_deref() != Some(revision(web.raw.as_deref()).as_str())
+                });
+                if unconfirmed || models || web {
+                    return Err(AppError::new(
+                        code::CONFLICT,
+                        "pi 的配置文件在确认期间又被外部修改，请重新确认",
+                    ));
+                }
+            }
+            // `web-search.json` is written over only where it was held back,
+            // and, asked for what was confirmed, only where that was.
+            let web = match web {
+                Some(_) => Mode::Rewrite,
+                None => Mode::Sync,
+            };
+            self.align_pi(&mut s, &home, modified, Mode::Rewrite, web)?;
         }
         self.0.registry.changed();
         self.try_view()
@@ -985,11 +1024,12 @@ impl Gateway {
     }
 }
 
-/// The gateway's nodes found in `models.json`, by name, and whether the
-/// file holds a block comment.
-fn models_found(raw: Option<Vec<u8>>) -> Result<(BTreeMap<String, Value>, bool)> {
+/// The gateway's nodes found in `models.json`, by name, whether the file
+/// holds a block comment, and its revision.
+pub(in crate::gateway) type ModelsFound = Result<(BTreeMap<String, Value>, bool, String)>;
+fn models_found(raw: Option<Vec<u8>>) -> ModelsFound {
     let Some(raw) = raw else {
-        return Ok((BTreeMap::new(), false));
+        return Ok((BTreeMap::new(), false, revision(None)));
     };
     let text = String::from_utf8(raw)
         .map_err(|_| AppError::new(code::CONFIG, "pi 的 models.json 不是 UTF-8 文本"))?;
@@ -998,7 +1038,7 @@ fn models_found(raw: Option<Vec<u8>>) -> Result<(BTreeMap<String, Value>, bool)>
         .iter()
         .filter_map(|name| Some(((*name).to_owned(), doc.node(name)?.clone())))
         .collect();
-    Ok((found, doc.block_comments))
+    Ok((found, doc.block_comments, revision(Some(&text))))
 }
 /// `defaultProvider` and `defaultModel`, where `settings.json` can be read,
 /// and whether it names pi-web-access among pi's packages.
@@ -1061,9 +1101,9 @@ impl Gateway {
             )
         };
         let written = written.of(home);
-        let (found, block_comments, warning) = match &models {
-            Ok((found, blocks)) => (Some(found), *blocks, None),
-            Err(error) => (None, false, Some(error.message.clone())),
+        let (found, block_comments, models_revision, warning) = match &models {
+            Ok((found, blocks, revision)) => (Some(found), *blocks, Some(revision.clone()), None),
+            Err(error) => (None, false, None, Some(error.message.clone())),
         };
         let state = |name: &str| {
             node_state(
@@ -1103,6 +1143,7 @@ impl Gateway {
                 }
             }),
             web: self.web_view(home, &written, wish, links, running, packaged),
+            models_revision,
         };
         (info, warning)
     }

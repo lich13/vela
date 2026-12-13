@@ -362,6 +362,8 @@ export type PiGatewayInfo = {
   links?: PiLinkInfo[];
   /** pi's web search through the gateway; null where pi-web-access is not installed, absent from an instance before it. */
   web?: PiWebInfo | null;
+  /** models.json's revision as read for this view, which writing the nodes again holds to; null where it cannot be read, absent from an instance before it. */
+  modelsRevision?: string | null;
 };
 /** A provider of pi-web-access's that a linked platform's gateway serves natively. */
 export type PiWebProvider = "deepseek" | "openai" | "xai" | "gemini";
@@ -390,6 +392,8 @@ export type PiWebInfo = {
   file: PiNodeState;
   /** Why the file cannot be read. */
   error: string | null;
+  /** The file's revision as read for this view, which writing it again holds to; null where it cannot be read, absent from an instance before it. */
+  revision?: string | null;
   /** Variables the shell exports that may point pi-web-access at another file. */
   pathOverrides: string[];
   backends: PiWebBackend[];

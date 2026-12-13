@@ -366,7 +366,10 @@ impl Gateway {
             let home = s.store.pi.home.clone().ok_or_else(stopped)?;
             let name = client.pi_node();
             let wanted = BTreeMap::from([(name.to_owned(), Some(node))]);
-            match self.align_pi(&mut s, &home, wanted, Mode::Sync)?.first() {
+            match self
+                .align_pi(&mut s, &home, wanted, Mode::Sync, Mode::Sync)?
+                .first()
+            {
                 Some((_, why)) => Err(why.error(name)),
                 None => Ok(()),
             }
@@ -400,7 +403,7 @@ impl Gateway {
                 self.settle_pi(&mut s)?;
                 if let Some(home) = s.store.pi.home.clone().filter(|_| s.running) {
                     let wanted = BTreeMap::from([(name.to_owned(), None)]);
-                    self.align_pi(&mut s, &home, wanted, Mode::Sync)?;
+                    self.align_pi(&mut s, &home, wanted, Mode::Sync, Mode::Sync)?;
                 }
             }
             let mut links = s.store.pi_links.clone();

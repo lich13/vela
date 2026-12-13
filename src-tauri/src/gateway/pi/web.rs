@@ -657,6 +657,9 @@ pub struct PiWebInfo {
     pub file: PiNodeState,
     /// Why the file cannot be read.
     pub error: Option<String>,
+    /// The file's revision as read, which writing it again holds to; none
+    /// where it cannot be read.
+    pub revision: Option<String>,
     /// Variables the user's shell exports that may point pi-web-access at
     /// another file.
     pub path_overrides: Vec<String>,
@@ -877,14 +880,17 @@ impl Gateway {
                 let file = cache
                     .pi_web
                     .read_user(&path, |raw| {
+                        let revision = storage::revision(raw.as_deref());
                         let text = raw.map(String::from_utf8).transpose().map_err(|_| {
                             AppError::new(
                                 code::CONFIG,
                                 "pi-web-access 的 web-search.json 不是 UTF-8 文本",
                             )
                         })?;
-                        text.map(|text| parse(Some(&text)).map(|doc| doc.value().clone()))
-                            .transpose()
+                        let doc = text
+                            .map(|text| parse(Some(&text)).map(|doc| doc.value().clone()))
+                            .transpose()?;
+                        Ok((doc, revision))
                     })
                     .and_then(|file| (*file).clone());
                 let mut exports = BTreeSet::new();
@@ -904,9 +910,9 @@ impl Gateway {
                 }
                 (file, exports)
             };
-        let (doc, error) = match file {
-            Ok(doc) => (doc, None),
-            Err(error) => (None, Some(error.message)),
+        let (doc, revision, error) = match file {
+            Ok((doc, revision)) => (doc, Some(revision), None),
+            Err(error) => (None, None, Some(error.message)),
         };
         let get = |key: &str| doc.as_ref().and_then(|doc| doc.get(key));
         let state = match record {
@@ -989,6 +995,7 @@ impl Gateway {
             path: shown(&path, &seen),
             file: state,
             error,
+            revision,
             path_overrides,
             backends,
         })

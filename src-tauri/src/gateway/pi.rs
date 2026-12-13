@@ -68,6 +68,9 @@ pub struct PiGatewayInfo {
     pub links: Vec<PiLinkInfo>,
     /// pi's web search through the gateway, where pi-web-access is installed.
     pub web: Option<PiWebInfo>,
+    /// The revision of `models.json` as read, which writing the nodes again
+    /// holds to; none where it cannot be read.
+    pub models_revision: Option<String>,
 }
 
 pub(super) fn current(running: bool) -> current::Current {
