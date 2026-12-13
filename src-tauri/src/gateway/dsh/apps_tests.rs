@@ -513,6 +513,12 @@ async fn a_page_cut_off_once_it_may_have_arrived_is_never_sent_again() {
     for (first, path, body) in [(cut.clone(), ASR, &audio), (refused, OCR, &form)] {
         let fixture = Fixture::new(&[first, next.clone()], false).await;
         fixture.forgiving();
+        // Windows takes about two seconds to refuse a connection to a closed
+        // loopback port, longer than the fixture's one second for headers:
+        // the refusal, not the wait, is what is told here.
+        let mut settings = fixture.gateway.view().settings;
+        settings.first_byte_seconds = 30;
+        fixture.alter(Edit::Settings { settings });
         let (status, answer) = fixture
             .answered(reqwest::Method::POST, path, MULTIPART, body)
             .await;
