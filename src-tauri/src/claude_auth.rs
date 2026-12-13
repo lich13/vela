@@ -669,27 +669,39 @@ const LOCK_LOST: &str = "Claude Code 的登录锁已被其他进程接管，已�
 /// Does `work`, which may wait as long as the keychain takes to answer, and
 /// has `renew` mark the locks every `beat` meanwhile, as their holder does
 /// while it works: left unmarked that long they are taken for abandoned.
-/// Answers what `work` gave and whether the locks were this holder's to the
-/// end. Once one is someone else's nothing is marked again. pi's switch
-/// holds its lock the same way.
+/// `work` is handed the same marking, for a step it must not take once the
+/// locks are someone else's: it marks them then and answers whether they
+/// are still this holder's. Answers what `work` gave and whether the locks
+/// were this holder's to the end. Once one is someone else's nothing is
+/// marked again. pi's switch holds its lock the same way.
 pub(crate) fn kept_while<T>(
     beat: Duration,
     renew: &mut (dyn FnMut() -> bool + Send),
-    work: impl FnOnce() -> T,
+    work: impl FnOnce(&dyn Fn() -> bool) -> T,
 ) -> (T, bool) {
     use std::sync::mpsc::{channel, RecvTimeoutError};
+    // Emptied once a lock is someone else's.
+    let marker = Mutex::new(Some(renew));
+    let mark = || {
+        let mut renew = marker.lock();
+        let kept = renew.as_mut().is_some_and(|renew| renew());
+        if !kept {
+            *renew = None;
+        }
+        kept
+    };
     std::thread::scope(|scope| {
         // Dropped when `work` is over, which is what ends the marking.
         let (over, wait) = channel::<()>();
         let marking = scope.spawn(move || {
             while matches!(wait.recv_timeout(beat), Err(RecvTimeoutError::Timeout)) {
-                if !renew() {
+                if !mark() {
                     return false;
                 }
             }
-            renew()
+            mark()
         });
-        let done = work();
+        let done = work(&mark);
         drop(over);
         (done, marking.join().unwrap_or(false))
     })
@@ -771,7 +783,7 @@ fn commit(
         return Err(lost());
     }
     let read = storage::revision(original.map(str::as_bytes));
-    let (now, held) = kept_while(waits.beat, &mut renew, || store.read(true));
+    let (now, held) = kept_while(waits.beat, &mut renew, |_| store.read(true));
     let now = now.map_err(Halt::Before)?;
     if storage::revision(now.as_deref().map(str::as_bytes)) != read {
         return Err(Halt::Changed);
@@ -779,11 +791,15 @@ fn commit(
     if !held {
         return Err(lost());
     }
-    let (written, _) = kept_while(waits.beat, &mut renew, || store.write(planned, &read));
+    let (written, _) = kept_while(waits.beat, &mut renew, |held| {
+        store.write(planned, &read, held)
+    });
     match written {
         Ok(()) => Ok(()),
         // Changed between the read above and the write.
         Err(error) if error.code == code::CONFLICT => Err(Halt::Changed),
+        // The locks were someone else's when the store came to write.
+        Err(error) if error.code == code::BUSY => Err(Halt::Before(error)),
         Err(error) => {
             if put_back(store, (original, planned), waits.beat, &mut renew) {
                 return Err(Halt::Failed(error));
@@ -805,7 +821,7 @@ fn put_back(
     beat: Duration,
     renew: &mut (dyn FnMut() -> bool + Send),
 ) -> bool {
-    let (now, held) = kept_while(beat, renew, || store.read(true));
+    let (now, held) = kept_while(beat, renew, |_| store.read(true));
     let Ok(now) = now else {
         return false;
     };
@@ -822,7 +838,7 @@ fn put_back(
         return false;
     }
     let found = storage::revision(Some(now.as_bytes()));
-    kept_while(beat, renew, || store.write(original, &found))
+    kept_while(beat, renew, |held| store.write(original, &found, held))
         .0
         .is_ok()
 }
@@ -864,7 +880,7 @@ fn switch_account_with(
     // when its user lets the read through, and the locks are marked until
     // then.
     let read = || Live::read(paths, store, true);
-    let live = kept_while(waits.beat, &mut || locks.renew(), read).0?;
+    let live = kept_while(waits.beat, &mut || locks.renew(), |_| read()).0?;
     let seen = state_with_live(paths, &live, BRIEF_WAIT)?.state;
     if seen.revision != expected_revision {
         return Err(changed_since());

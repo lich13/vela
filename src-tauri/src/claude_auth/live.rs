@@ -314,8 +314,11 @@ pub(crate) trait LoginStore: Send + Sync {
     /// through.
     fn read(&self, interactive: bool) -> Result<Option<String>>;
     /// Puts `document` in place of the stored one if that still has the
-    /// revision `expected`, and reads it back.
-    fn write(&self, document: &str, expected: &str) -> Result<()>;
+    /// revision `expected`, and reads it back. Right before it writes, once
+    /// it has looked at the stored one again, it asks `held` whether the
+    /// locks it writes under are still the writer's, and writes nothing
+    /// where they are not.
+    fn write(&self, document: &str, expected: &str, held: &dyn Fn() -> bool) -> Result<()>;
     /// What changes whenever the stored document may have: looked at each
     /// round of the poll, which reads only then.
     fn stamp(&self) -> Result<String>;
@@ -360,9 +363,12 @@ impl LoginStore for FileStore {
             None => Ok(None),
         }
     }
-    fn write(&self, document: &str, expected: &str) -> Result<()> {
+    fn write(&self, document: &str, expected: &str, held: &dyn Fn() -> bool) -> Result<()> {
         if expected == storage::revision(None) && self.sealed() {
             return Err(Self::unsupported());
+        }
+        if !held() {
+            return Err(super::busy(super::LOCK_LOST));
         }
         storage::atomic_write_user(&self.file, document.as_bytes(), Some(expected))?;
         let kept = self.read(true)?;
@@ -516,7 +522,7 @@ impl LoginStore for KeychainStore {
     fn read(&self, interactive: bool) -> Result<Option<String>> {
         self.kept(interactive).map(|(_, document)| document)
     }
-    fn write(&self, document: &str, expected: &str) -> Result<()> {
+    fn write(&self, document: &str, expected: &str, held: &dyn Fn() -> bool) -> Result<()> {
         let (kept, current) = self.kept(true)?;
         if storage::revision(current.as_deref().map(str::as_bytes)) != expected {
             return Err(err(
@@ -525,7 +531,7 @@ impl LoginStore for KeychainStore {
             ));
         }
         let (service, account) = match kept {
-            Kept::File => return self.file.write(document, expected),
+            Kept::File => return self.file.write(document, expected, held),
             Kept::Item(service, account) => (service, account.ok_or_else(unnamed_item)?),
             // Nobody is signed in: the login goes where Claude Code itself
             // would put it.
@@ -535,6 +541,10 @@ impl LoginStore for KeychainStore {
             ),
         };
         let command = keychain_write_command(&account, &service, document)?;
+        // The look above may have waited for its user as long as a minute.
+        if !held() {
+            return Err(super::busy(super::LOCK_LOST));
+        }
         let timeout = Duration::from_secs(60);
         Self::security(&["-i"], Some(&command), timeout)?;
         // What `security -i` answers says little of the command it was
@@ -1176,11 +1186,12 @@ mod tests {
         let (one, two) = (r#"{"fixture": 1}"#, r#"{"fixture": 2}"#);
         assert_eq!(store.read(true).unwrap(), None);
         let absent = store.stamp().unwrap();
+        let held = || true;
         // Written where nothing was, for the user alone.
-        let refused = store.write(one, "fixture-stale").unwrap_err();
+        let refused = store.write(one, "fixture-stale", &held).unwrap_err();
         assert_eq!(refused.code, code::CONFLICT);
         assert!(!file.exists());
-        store.write(one, &storage::revision(None)).unwrap();
+        store.write(one, &storage::revision(None), &held).unwrap();
         assert_eq!(store.read(false).unwrap().as_deref(), Some(one));
         #[cfg(unix)]
         {
@@ -1192,12 +1203,18 @@ mod tests {
         assert_ne!(first, absent);
         assert_eq!(store.stamp().unwrap(), first);
         // Somebody wrote since: what they wrote stays.
-        let refused = store.write(two, &storage::revision(None)).unwrap_err();
+        let refused = store
+            .write(two, &storage::revision(None), &held)
+            .unwrap_err();
         assert_eq!(refused.code, code::CONFLICT);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), one);
-        store
-            .write(two, &storage::revision(Some(one.as_bytes())))
-            .unwrap();
+        // So does the login where the locks of the write are someone
+        // else's by the time it would be written.
+        let after = storage::revision(Some(one.as_bytes()));
+        let lost = store.write(two, &after, &|| false).unwrap_err();
+        assert_eq!(lost.code, code::BUSY);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), one);
+        store.write(two, &after, &held).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), two);
         assert_ne!(store.stamp().unwrap(), first);
         // A file costs nothing to read: the poll is not paced.
@@ -1227,7 +1244,7 @@ mod tests {
         unsupported(store.read(true).unwrap_err());
         unsupported(
             store
-                .write(r#"{"fixture": 1}"#, &storage::revision(None))
+                .write(r#"{"fixture": 1}"#, &storage::revision(None), &|| true)
                 .unwrap_err(),
         );
         assert!(!paths.credentials_file().exists());

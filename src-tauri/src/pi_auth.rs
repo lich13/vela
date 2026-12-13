@@ -971,7 +971,7 @@ fn put_back(
     beat: Duration,
     renew: &mut (dyn FnMut() -> bool + Send),
 ) -> bool {
-    let (now, held) = crate::claude_auth::kept_while(beat, renew, || file.read());
+    let (now, held) = crate::claude_auth::kept_while(beat, renew, |_| file.read());
     let Ok(now) = now else {
         return false;
     };
@@ -986,7 +986,7 @@ fn put_back(
         return false;
     }
     let found = storage::revision(Some(&now));
-    crate::claude_auth::kept_while(beat, renew, || file.write(original, &found))
+    crate::claude_auth::kept_while(beat, renew, |_| file.write(original, &found))
         .0
         .is_ok()
 }
@@ -1030,7 +1030,7 @@ fn switch_account_with(
         // Under pi's lock the login read is the one to save and to replace:
         // reading it saves it, so that what is switched away from is in the
         // vault as it is now before anything is written.
-        let (read, held) = crate::claude_auth::kept_while(waits.beat, &mut renew, || {
+        let (read, held) = crate::claude_auth::kept_while(waits.beat, &mut renew, |_| {
             let raw = file.read()?;
             let seen = state_with(paths, raw.as_deref(), profiles)?;
             Ok::<_, AppError>((raw, seen))
@@ -1060,7 +1060,7 @@ fn switch_account_with(
         if !renew() {
             return Err(busy(LOCK_LOST));
         }
-        let (written, _) = crate::claude_auth::kept_while(waits.beat, &mut renew, || {
+        let (written, _) = crate::claude_auth::kept_while(waits.beat, &mut renew, |_| {
             file.write(planned.as_bytes(), &read)
                 .and_then(|()| verify(file, &target))
         });
