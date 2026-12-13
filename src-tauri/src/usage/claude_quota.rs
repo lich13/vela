@@ -502,11 +502,15 @@ impl Refusal {
     /// that ends when the limit resets and is of that limit. A limit under
     /// any other name is no window's.
     fn of(&self, window: &Window) -> bool {
-        window.resets_at == Some(self.resets_at)
-            && match window.id.strip_prefix("weekly_scoped:") {
-                Some(scope) => self.limit.strip_prefix("seven_day_") == Some(scope),
-                None => self.limit == window.id,
-            }
+        window.resets_at == Some(self.resets_at) && self.names(window)
+    }
+    /// Whether the limit goes by the name of the period `window` tells of,
+    /// whenever that ends.
+    fn names(&self, window: &Window) -> bool {
+        match window.id.strip_prefix("weekly_scoped:") {
+            Some(scope) => self.limit.strip_prefix("seven_day_") == Some(scope),
+            None => self.limit == window.id,
+        }
     }
 }
 /// Whether the window `id` is of a week: the whole account's, or the one of
@@ -578,13 +582,34 @@ pub(crate) fn resets_since(
             .map(|refusal| refusal.at)
             .max()
     };
+    let fell = |window: &Window| set_against(told, window).is_some_and(|(_, fell)| fell);
     // The weeks that fell and tell so, by when they end.
-    let weeks: Vec<(i64, i64)> = windows
+    let mut weeks: Vec<(i64, i64)> = windows
         .iter()
-        .filter(|window| weekly(&window.id))
-        .filter(|window| set_against(told, window).is_some_and(|(_, fell)| fell))
+        .filter(|window| weekly(&window.id) && fell(window))
         .filter_map(|window| Some((window.resets_at?, turned(window)?)))
         .collect();
+    // A week turned away under a name none of `windows` goes by, as Claude
+    // Code names the week of a model whose limit takes in extra usage
+    // (`seven_day_overage_included`), was one of the weeks that end when it
+    // resets. Where every one of those fell, whichever it was was given back
+    // after it; where one did not, nothing tells which it was.
+    weeks.extend(
+        refusals
+            .iter()
+            .filter(|refusal| then < refusal.at && refusal.at <= at && weekly(&refusal.limit))
+            .filter(|refusal| !windows.iter().any(|window| refusal.names(window)))
+            .filter(|refusal| {
+                let mut ending = windows
+                    .iter()
+                    .filter(|window| {
+                        weekly(&window.id) && window.resets_at == Some(refusal.resets_at)
+                    })
+                    .peekable();
+                ending.peek().is_some() && ending.all(&fell)
+            })
+            .map(|refusal| (refusal.resets_at, refusal.at)),
+    );
     for window in windows.iter_mut() {
         let Some((before, fell)) = set_against(told, window) else {
             continue;
@@ -2161,10 +2186,25 @@ mod tests {
         );
         assert_eq!(week(0.0, &[another]), reset_at(first));
         // So is one under another name, or under none that is known.
-        for limit in ["five_hour", "seven_day_opus", "overage", "unknown", ""] {
+        for limit in ["five_hour", "overage", "unknown", ""] {
             let refusals = [refusal("2026-12-09T08:48:56.755Z", limit, WEEK_END)];
             assert_eq!(week(0.0, &refusals), reset_at(first), "{limit}");
         }
+        // A week under a name no window here goes by, as Claude Code names
+        // the week of a model whose limit takes in extra usage, was one of
+        // the weeks that end then: the only one fell, so it was given back
+        // after that request.
+        for limit in ["seven_day_overage_included", "seven_day_opus"] {
+            let refusals = [refusal("2026-12-09T08:48:56.755Z", limit, WEEK_END)];
+            assert_eq!(week(0.0, &refusals), reset_at(turned + 1), "{limit}");
+        }
+        // Fable's week goes by its own name, and ends another day.
+        let fable = [refusal(
+            "2026-12-09T08:48:56.755Z",
+            "seven_day_fable",
+            WEEK_END,
+        )];
+        assert_eq!(week(0.0, &fable), reset_at(first));
         // A request turned away resets nothing: only less use tells a reset.
         assert_eq!(
             week(80.0, std::slice::from_ref(&refused)),
@@ -2248,6 +2288,18 @@ mod tests {
         assert_eq!(resets(&windows), [Some(later), Some(later), None]);
         let windows = reread_after(last, answer(100.0, 0.0, 50.0), second, &both);
         assert_eq!(resets(&windows), [None, Some(later), None]);
+        // A week turned away under a name none of them goes by was one of
+        // those that end then. Both fell, so it was given back after; where
+        // one did not fall, nothing tells which week it was.
+        let unnamed = [refusal(
+            "2026-12-09T08:48:56.755Z",
+            "seven_day_overage_included",
+            WEEK_END,
+        )];
+        let windows = reread_after(last, answer(0.0, 0.0, 0.0), second, &unnamed);
+        assert_eq!(resets(&windows), [Some(turned), Some(turned), Some(first)]);
+        let windows = reread_after(last, answer(100.0, 0.0, 50.0), second, &unnamed);
+        assert_eq!(resets(&windows), [None, Some(first), None]);
     }
     #[test]
     fn a_week_claude_says_began_later_was_reset_then() {
