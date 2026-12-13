@@ -261,14 +261,6 @@ function buildStats(
       {
         id: "ag-oauth-1",
         name: "Fixture OAuth",
-        total: {
-          period: null,
-          requests: 15,
-          tokens: 260000,
-          reasoningTokens: 16200,
-          costUsd: "1.2450",
-          unpricedRequests: 0,
-        },
         tracks: [
           {
             id: "gemini",

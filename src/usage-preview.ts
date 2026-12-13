@@ -1075,12 +1075,10 @@ export function usagePreview(
         cacheInputEligible: 374600,
         cacheSavingsUsd: "0.8057",
       },
-      quotaError: null,
       accounts: [
         {
           id: "ag-oauth-1",
           name: "Antigravity OAuth",
-          total: unobserved,
           tracks: [
             {
               id: "gemini",
@@ -1147,7 +1145,6 @@ export function usagePreview(
         {
           id: "ag-oauth-2",
           name: "Antigravity Backup",
-          total: unobserved,
           tracks: [
             {
               id: "gemini",

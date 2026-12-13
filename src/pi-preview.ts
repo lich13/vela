@@ -289,7 +289,6 @@ const stats: PiUsageStats = {
     cacheSavingsUsd: "1.6535",
   },
   accounts: [],
-  quotaError: null,
   providers: [
     {
       id: "anthropic/pi-anthropic-work",

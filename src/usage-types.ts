@@ -353,9 +353,9 @@ export type AntigravityUsageStats = {
     id: string;
     name: string;
     tracks: AntigravityQuotaTrack[];
-    total: AntigravityTrackWindow;
   }[];
-  quotaError: string | null;
+  /** Sent by servers before v0.63.0; the quota now comes on its own. */
+  quotaError?: string | null;
   providers?: AntigravityProviderGroup[];
   families: AntigravityFamilyGroup[];
 };
