@@ -13,22 +13,10 @@ import { subscribe } from "./bridge";
 import type { AntigravityAuthState, InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
 import { instanceState, tokyo } from "./test-fixtures";
-import { deferred } from "./test-bridge";
+import { calls, deferred, mock } from "./test-bridge";
+vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 const baseInstance = instanceState();
-
-const mockCommand = vi.fn();
-const listeners = new Map<string, (payload: unknown) => void>();
-
-vi.mock("./bridge", () => ({
-  command: (...args: unknown[]) => mockCommand(...args),
-  subscribe: vi.fn(async (event: string, cb: (payload: unknown) => void) => {
-    listeners.set(event, cb);
-    return () => {
-      listeners.delete(event);
-    };
-  }),
-}));
 
 const initialState: AntigravityAuthState = {
   revision: "rev-1",
@@ -64,17 +52,17 @@ const row = (name: string) =>
 describe("AntigravityAccounts", () => {
   afterEach(() => {
     cleanup();
-    mockCommand.mockReset();
-    listeners.clear();
+    mock.command.mockReset();
+    mock.listeners.clear();
     setInstanceState(baseInstance);
   });
 
   it("keeps account state on credential read failure and retries manually", async () => {
     const setError = vi.fn();
-    mockCommand.mockResolvedValue(initialState);
+    mock.command.mockResolvedValue(initialState);
     render(<AntigravityAccounts notify={() => {}} setError={setError} />);
     await screen.findByText("OAuth 主号");
-    mockCommand.mockRejectedValueOnce({
+    mock.command.mockRejectedValueOnce({
       code: "AUTH",
       message: "无法读取 macOS 钥匙串中的 Antigravity 登录凭据",
     });
@@ -88,7 +76,7 @@ describe("AntigravityAccounts", () => {
     );
     expect(screen.getByText("OAuth 主号")).toBeInTheDocument();
     expect(screen.getByText("OAuth 备号")).toBeInTheDocument();
-    mockCommand.mockResolvedValue({
+    mock.command.mockResolvedValue({
       ...initialState,
       accounts: initialState.accounts.map((a) => ({
         ...a,
@@ -102,7 +90,7 @@ describe("AntigravityAccounts", () => {
   });
 
   it("lists only OAuth accounts, each with switch, rename and delete", async () => {
-    mockCommand.mockResolvedValue(initialState);
+    mock.command.mockResolvedValue(initialState);
     render(<AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />);
     await screen.findByText("OAuth 主号");
 
@@ -147,14 +135,14 @@ describe("AntigravityAccounts", () => {
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryAllByText(/模式|ADC|Vertex|OAuth ·/)).toHaveLength(0);
     expect(
-      mockCommand.mock.calls.every(
+      mock.command.mock.calls.every(
         ([name]) => name === "get_antigravity_auth_state",
       ),
     ).toBe(true);
   });
 
   it("opens with the heading it is given, then import and export as a pair and a refresh button", async () => {
-    mockCommand.mockResolvedValue(initialState);
+    mock.command.mockResolvedValue(initialState);
     const view = render(
       <AntigravityAccounts
         heading={<h1>账号</h1>}
@@ -185,7 +173,7 @@ describe("AntigravityAccounts", () => {
   });
 
   it("搜索按名称和邮箱过滤，不区分大小写；没有匹配时沿用 Codex 列表的说法", async () => {
-    mockCommand.mockResolvedValue(initialState);
+    mock.command.mockResolvedValue(initialState);
     render(<AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />);
     await screen.findByText("OAuth 主号");
     const search = screen.getByRole("textbox", { name: "搜索账号" });
@@ -221,7 +209,7 @@ describe("AntigravityAccounts", () => {
 
   it("说明切换会关闭运行中的 agy 会话，并报告关闭了几个", async () => {
     const notify = vi.fn();
-    mockCommand.mockImplementation(async (name: string) =>
+    mock.command.mockImplementation(async (name: string) =>
       name === "switch_antigravity_account"
         ? { ...initialState, revision: "rev-2", cliClosed: 2 }
         : { ...initialState, cliSessions: 2 },
@@ -261,7 +249,7 @@ describe("AntigravityAccounts", () => {
         { state: imported, added: 0, skipped: 3 },
       ],
     };
-    mockCommand.mockImplementation(async (name: string) =>
+    mock.command.mockImplementation(async (name: string) =>
       name in results ? results[name].shift() : initialState,
     );
     render(<AntigravityAccounts notify={notify} setError={vi.fn()} />);
@@ -289,7 +277,7 @@ describe("AntigravityAccounts", () => {
     fireEvent.click(submit());
     await waitFor(() => expect(submit()).toBeEnabled());
     expect(notify).not.toHaveBeenCalled();
-    expect(mockCommand).toHaveBeenLastCalledWith(
+    expect(mock.command).toHaveBeenLastCalledWith(
       "export_antigravity_accounts",
       {
         instance: "local",
@@ -319,7 +307,7 @@ describe("AntigravityAccounts", () => {
         "已导出 2 个账号；文件包含登录凭据，请妥善保管",
       ),
     );
-    expect(mockCommand).toHaveBeenLastCalledWith(
+    expect(mock.command).toHaveBeenLastCalledWith(
       "export_antigravity_accounts",
       {
         instance: "local",
@@ -345,7 +333,7 @@ describe("AntigravityAccounts", () => {
         "没有新账号可导入，3 个账号已存在",
       ),
     );
-    expect(mockCommand).toHaveBeenLastCalledWith(
+    expect(mock.command).toHaveBeenLastCalledWith(
       "import_antigravity_accounts",
       { instance: "local", expectedRevision: "rev-2" },
     );
@@ -353,7 +341,7 @@ describe("AntigravityAccounts", () => {
 
   it("names the instance that is shown to what picks, reads and writes the file here", async () => {
     setInstanceState({ ...baseInstance, active: "fixture-machine" });
-    mockCommand.mockImplementation(async (name: string) =>
+    mock.command.mockImplementation(async (name: string) =>
       name === "get_antigravity_auth_state" ? initialState : null,
     );
     render(<AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />);
@@ -363,7 +351,7 @@ describe("AntigravityAccounts", () => {
     await waitFor(() => expect(importing).toBeEnabled());
     fireEvent.click(importing);
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenLastCalledWith(
+      expect(mock.command).toHaveBeenLastCalledWith(
         "import_antigravity_accounts",
         {
           instance: "fixture-machine",
@@ -378,7 +366,7 @@ describe("AntigravityAccounts", () => {
     const picker = screen.getByRole("dialog", { name: "导出账号" });
     fireEvent.click(within(picker).getByRole("button", { name: "导出所选" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenLastCalledWith(
+      expect(mock.command).toHaveBeenLastCalledWith(
         "export_antigravity_accounts",
         {
           instance: "fixture-machine",
@@ -391,7 +379,7 @@ describe("AntigravityAccounts", () => {
 
   it("导出失败时错误留在勾选窗口内，并重新读取账号状态", async () => {
     const setError = vi.fn();
-    mockCommand.mockImplementation(async (name: string) => {
+    mock.command.mockImplementation(async (name: string) => {
       if (name === "export_antigravity_accounts")
         throw { code: "CONFLICT", message: "Antigravity 凭据状态已变更" };
       return initialState;
@@ -407,14 +395,14 @@ describe("AntigravityAccounts", () => {
       "Antigravity 凭据状态已变更",
     );
     expect(setError).not.toHaveBeenCalledWith("Antigravity 凭据状态已变更");
-    expect(mockCommand).toHaveBeenLastCalledWith("get_antigravity_auth_state");
+    expect(mock.command).toHaveBeenLastCalledWith("get_antigravity_auth_state");
     fireEvent.click(within(picker).getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("switches, renames and deletes against the latest revision", async () => {
     const notify = vi.fn();
-    mockCommand.mockImplementation(async (name: string) => {
+    mock.command.mockImplementation(async (name: string) => {
       if (name === "switch_antigravity_account")
         return {
           ...initialState,
@@ -448,7 +436,7 @@ describe("AntigravityAccounts", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "切换到 OAuth 备号" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenCalledWith("switch_antigravity_account", {
+      expect(mock.command).toHaveBeenCalledWith("switch_antigravity_account", {
         id: "oauth-2",
         expectedRevision: "rev-1",
       }),
@@ -466,7 +454,7 @@ describe("AntigravityAccounts", () => {
     });
     fireEvent.click(within(rename).getByRole("button", { name: "保存" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenCalledWith("rename_antigravity_account", {
+      expect(mock.command).toHaveBeenCalledWith("rename_antigravity_account", {
         id: "oauth-1",
         name: "改名后的主号",
         expectedRevision: "rev-2",
@@ -481,7 +469,7 @@ describe("AntigravityAccounts", () => {
     const remove = screen.getByRole("dialog", { name: "删除账号" });
     fireEvent.click(within(remove).getByRole("button", { name: "删除" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenCalledWith("delete_antigravity_account", {
+      expect(mock.command).toHaveBeenCalledWith("delete_antigravity_account", {
         id: "oauth-1",
         expectedRevision: "rev-3",
       }),
@@ -494,7 +482,7 @@ describe("AntigravityAccounts", () => {
 
   it("keeps a failed rename in the dialog with its error", async () => {
     const setError = vi.fn();
-    mockCommand.mockImplementation(async (name: string) => {
+    mock.command.mockImplementation(async (name: string) => {
       if (name === "rename_antigravity_account")
         throw { code: "CONFLICT", message: "Antigravity 凭据状态已变更" };
       return initialState;
@@ -516,7 +504,7 @@ describe("AntigravityAccounts", () => {
   it("holds the delete confirmation open while the request is out, so its failure shows there", async () => {
     const setError = vi.fn();
     let fail!: (error: unknown) => void;
-    mockCommand.mockImplementation(async (name: string) =>
+    mock.command.mockImplementation(async (name: string) =>
       name === "delete_antigravity_account"
         ? new Promise((_, reject) => {
             fail = reject;
@@ -554,7 +542,7 @@ describe("AntigravityAccounts", () => {
       [...row("OAuth 备号").querySelectorAll(".menu-popover button")].map(
         (button) => button.textContent,
       );
-    mockCommand.mockImplementation(async (name: string) =>
+    mock.command.mockImplementation(async (name: string) =>
       name === "copy_account"
         ? "skipped"
         : name === "get_gateway"
@@ -578,7 +566,7 @@ describe("AntigravityAccounts", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "东京" }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith("「东京」已有此账号，未改动"));
     expect(
-      mockCommand.mock.calls.filter(([name]) => name === "copy_account"),
+      calls("copy_account"),
     ).toEqual([
       [
         "copy_account",
@@ -594,7 +582,7 @@ describe("AntigravityAccounts", () => {
   });
 
   it("explains how an account appears when none is saved", async () => {
-    mockCommand.mockResolvedValue({
+    mock.command.mockResolvedValue({
       ...initialState,
       oauthPresent: false,
       oauthEmail: null,
@@ -628,12 +616,12 @@ describe("AntigravityAccounts", () => {
 
   it("auto-updates accounts from antigravity-auth-state events", async () => {
     const notify = vi.fn();
-    mockCommand.mockResolvedValue(initialState);
+    mock.command.mockResolvedValue(initialState);
     render(<AntigravityAccounts notify={notify} setError={vi.fn()} />);
     await screen.findByText("OAuth 主号");
 
     act(() => {
-      listeners.get("antigravity-auth-state")?.({
+      mock.listeners.get("antigravity-auth-state")?.({
         ...initialState,
         revision: "rev-auto",
         oauthEmail: "user3@example.invalid",
@@ -661,7 +649,7 @@ describe("AntigravityAccounts", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "切换到 OAuth 主号" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenCalledWith("switch_antigravity_account", {
+      expect(mock.command).toHaveBeenCalledWith("switch_antigravity_account", {
         id: "oauth-1",
         expectedRevision: "rev-auto",
       }),
@@ -670,10 +658,10 @@ describe("AntigravityAccounts", () => {
 
   it("keeps newer events when the initial state read finishes late", async () => {
     const { promise, resolve: finish } = deferred<AntigravityAuthState>();
-    mockCommand.mockReturnValue(promise);
+    mock.command.mockReturnValue(promise);
     render(<AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />);
     act(() =>
-      listeners.get("antigravity-auth-state")?.({
+      mock.listeners.get("antigravity-auth-state")?.({
         ...initialState,
         accounts: [{ ...initialState.accounts[0], name: "最新账号" }],
       }),
@@ -688,7 +676,7 @@ describe("AntigravityAccounts", () => {
   it("disposes event registration that finishes after unmount", async () => {
     const { promise, resolve: registered } = deferred<() => void>();
     vi.mocked(subscribe).mockImplementationOnce(() => promise);
-    mockCommand.mockResolvedValue(initialState);
+    mock.command.mockResolvedValue(initialState);
     const view = render(
       <AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />,
     );
@@ -702,7 +690,7 @@ describe("AntigravityAccounts", () => {
   });
 
   it("confirms before discarding a dirty Antigravity account rename dialog", async () => {
-    mockCommand.mockResolvedValue(initialState);
+    mock.command.mockResolvedValue(initialState);
     render(<AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />);
     await screen.findByText("OAuth 主号");
 
