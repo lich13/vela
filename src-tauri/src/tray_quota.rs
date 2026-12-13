@@ -15,7 +15,7 @@ use crate::{
     },
     usage::model::now as now_ms,
 };
-use chrono::{Datelike, Local, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Local, TimeZone};
 use parking_lot::Mutex;
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -292,39 +292,24 @@ fn filled_decimal(percent: Decimal, cells: usize) -> usize {
             .clamp(1, cells.saturating_sub(1))
     }
 }
+/// How a time is written beside `other`: its time of day alone on the same
+/// day, with the day as well within the same year, and with the year too.
+fn pattern(at: &DateTime<Local>, other: &DateTime<Local>) -> &'static str {
+    if at.year() != other.year() {
+        "%Y/%m/%d %H:%M:%S"
+    } else if at.ordinal() != other.ordinal() {
+        "%m/%d %H:%M:%S"
+    } else {
+        "%H:%M:%S"
+    }
+}
 fn format_refreshed_at(at_ms: i64, current_ms: i64) -> Option<String> {
     if at_ms <= 0 {
         return None;
     }
     let at = Local.timestamp_millis_opt(at_ms).single()?;
     let cur = Local.timestamp_millis_opt(current_ms).single()?;
-    if at.year() == cur.year() && at.ordinal() == cur.ordinal() {
-        Some(format!(
-            "刷新 {:02}:{:02}:{:02}",
-            at.hour(),
-            at.minute(),
-            at.second()
-        ))
-    } else if at.year() == cur.year() {
-        Some(format!(
-            "刷新 {:02}/{:02} {:02}:{:02}:{:02}",
-            at.month(),
-            at.day(),
-            at.hour(),
-            at.minute(),
-            at.second()
-        ))
-    } else {
-        Some(format!(
-            "刷新 {:04}/{:02}/{:02} {:02}:{:02}:{:02}",
-            at.year(),
-            at.month(),
-            at.day(),
-            at.hour(),
-            at.minute(),
-            at.second()
-        ))
-    }
+    Some(format!("刷新 {}", at.format(pattern(&at, &cur))))
 }
 fn format_bounds(bounds: TrayQuotaBounds, current_ms: i64) -> Option<String> {
     match bounds {
@@ -334,33 +319,7 @@ fn format_bounds(bounds: TrayQuotaBounds, current_ms: i64) -> Option<String> {
             }
             let end = Local.timestamp_millis_opt(end_ms).single()?;
             let cur = Local.timestamp_millis_opt(current_ms).single()?;
-            if end.year() == cur.year() && end.ordinal() == cur.ordinal() {
-                Some(format!(
-                    "至 {:02}:{:02}:{:02}",
-                    end.hour(),
-                    end.minute(),
-                    end.second()
-                ))
-            } else if end.year() == cur.year() {
-                Some(format!(
-                    "至 {:02}/{:02} {:02}:{:02}:{:02}",
-                    end.month(),
-                    end.day(),
-                    end.hour(),
-                    end.minute(),
-                    end.second()
-                ))
-            } else {
-                Some(format!(
-                    "至 {:04}/{:02}/{:02} {:02}:{:02}:{:02}",
-                    end.year(),
-                    end.month(),
-                    end.day(),
-                    end.hour(),
-                    end.minute(),
-                    end.second()
-                ))
-            }
+            Some(format!("至 {}", end.format(pattern(&end, &cur))))
         }
         TrayQuotaBounds::Range {
             start: start_ms,
@@ -371,47 +330,14 @@ fn format_bounds(bounds: TrayQuotaBounds, current_ms: i64) -> Option<String> {
             }
             let start = Local.timestamp_millis_opt(start_ms).single()?;
             let end = Local.timestamp_millis_opt(end_ms).single()?;
-            if start.year() != end.year() {
-                Some(format!(
-                    "{:04}/{:02}/{:02} {:02}:{:02}:{:02}–{:04}/{:02}/{:02} {:02}:{:02}:{:02}",
-                    start.year(),
-                    start.month(),
-                    start.day(),
-                    start.hour(),
-                    start.minute(),
-                    start.second(),
-                    end.year(),
-                    end.month(),
-                    end.day(),
-                    end.hour(),
-                    end.minute(),
-                    end.second()
-                ))
-            } else if end_ms - start_ms < 86_400_000 || start.ordinal() == end.ordinal() {
-                Some(format!(
-                    "{:02}:{:02}:{:02}–{:02}:{:02}:{:02}",
-                    start.hour(),
-                    start.minute(),
-                    start.second(),
-                    end.hour(),
-                    end.minute(),
-                    end.second()
-                ))
+            // A period shorter than a day is told by its times of day alone,
+            // unless it crosses into another year.
+            let pattern = if start.year() == end.year() && end_ms - start_ms < 86_400_000 {
+                "%H:%M:%S"
             } else {
-                Some(format!(
-                    "{:02}/{:02} {:02}:{:02}:{:02}–{:02}/{:02} {:02}:{:02}:{:02}",
-                    start.month(),
-                    start.day(),
-                    start.hour(),
-                    start.minute(),
-                    start.second(),
-                    end.month(),
-                    end.day(),
-                    end.hour(),
-                    end.minute(),
-                    end.second()
-                ))
-            }
+                pattern(&start, &end)
+            };
+            Some(format!("{}–{}", start.format(pattern), end.format(pattern)))
         }
     }
 }
