@@ -1452,9 +1452,6 @@ impl Transaction {
             if current != change.before && current.as_deref() != Some(&change.after) {
                 return Err(conflict());
             }
-            if change.after.len() as u64 > LIMIT {
-                return Err(error("DSH 配置超过大小限制"));
-            }
         }
         for (path, change) in files {
             let current = read_entry(&path)?;
@@ -1619,19 +1616,7 @@ pub(super) fn commit_mapping(
 
 impl Gateway {
     pub fn preview_dsh(&self, home: &Path, profile: Option<&str>) -> Result<Preview> {
-        let mut profiles = vec![];
-        if home.join("profiles").is_dir() {
-            for entry in std::fs::read_dir(home.join("profiles"))
-                .map_err(storage::io_error)?
-                .take(512)
-            {
-                let e = entry.map_err(storage::io_error)?;
-                let name = e.file_name().to_string_lossy().into_owned();
-                if profile_dir(home, &name).is_ok() {
-                    profiles.push(name);
-                }
-            }
-        }
+        let mut profiles = selection::profiles(home)?;
         profiles.sort_by_key(|p| (p != "desktop", p.clone()));
         let profile = profile
             .filter(|p| profiles.iter().any(|item| item == p))
@@ -1715,7 +1700,6 @@ impl Gateway {
         if preview.is_some_and(|v| v != input.revision()) {
             return Err(conflict());
         }
-        models::require_chat(options.protocol)?;
         let mut models = models::for_store(&self.0.inner.lock().store);
         if let Some(prices) = self.0.usage.lock().as_ref().and_then(|u| u.prices().ok()) {
             let (choices, _) = self.0.model_list.snapshot();
