@@ -1128,8 +1128,7 @@ export default function ProviderTesting({
                       <div>
                         <dt>来源</dt>
                         <dd>
-                          {bank.source === "builtin" ||
-                          bank.source === "bundled"
+                          {bank.source === "builtin"
                             ? "内置"
                             : bank.source === "cache"
                               ? "已更新"

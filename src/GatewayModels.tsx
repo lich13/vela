@@ -41,13 +41,6 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
   const pi = clientId === "pi";
   useEffect(() => {
     let gone = false;
-    setCustom(null);
-    setPicker(null);
-    setAdding(false);
-    setSearch("");
-    setManual("");
-    setError("");
-    setReadError("");
     void command("get_gateway_models", { clientId })
       .then((value) => {
         if (!gone) setView(value);

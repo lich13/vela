@@ -40,7 +40,7 @@ const LISTED: Record<Exclude<ClientId, "pi">, Listed> = {
   ],
 };
 
-export const listedAbilities = (
+const listedAbilities = (
   clientId: ClientId,
   protocol: GrokProtocol | null | undefined,
 ): Listed =>
