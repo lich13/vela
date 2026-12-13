@@ -171,32 +171,14 @@ impl RoutingLog {
             && state.failure_generation == state.reported_generation
             && !state.unreported
     }
+    #[cfg(test)]
     pub fn outcome(&self, outcome: events::RoutingOutcome) {
-        let mut state = self.state.lock();
-        // Explicit outcomes describe work or an unsettled/unknown result;
-        // they must not be mistaken for the final protocol's quiet close.
-        state.keep = true;
-        if let Some(routing) = state
-            .record
-            .as_mut()
-            .and_then(|r| r.details.routing.as_mut())
-        {
-            routing.outcome = outcome;
-        }
+        self.state.lock().outcome(outcome, true);
     }
     pub fn window_consumed(&self, no_receiver: bool) {
-        if !no_receiver {
-            self.outcome(events::RoutingOutcome::WindowConsumed);
-        } else {
-            let mut state = self.state.lock();
-            if let Some(routing) = state
-                .record
-                .as_mut()
-                .and_then(|r| r.details.routing.as_mut())
-            {
-                routing.outcome = events::RoutingOutcome::WindowConsumed;
-            }
-        }
+        self.state
+            .lock()
+            .outcome(events::RoutingOutcome::WindowConsumed, !no_receiver);
     }
     pub fn begin_save(&self) -> u64 {
         let mut state = self.state.lock();
@@ -245,46 +227,48 @@ impl RoutingLog {
             }
         }
     }
+    /// Settles the request with `status` in place of any recorded before.
     pub fn finish(&self, status: Option<u16>, success: bool) {
+        use super::protocol::RoutingSettlement;
         let mut state = self.state.lock();
         // Non-protocol callers use false for admission, cancellation or an
         // unknown failure. A later downstream close cannot erase that fact.
-        state.unreported |= !success;
-        state.settled = Some(if success {
-            super::protocol::RoutingSettlement::Delivered
-        } else {
-            super::protocol::RoutingSettlement::Failed
-        });
+        state.settle(
+            status,
+            if success {
+                RoutingSettlement::Delivered
+            } else {
+                RoutingSettlement::Failed
+            },
+        );
         if let Some(record) = &mut state.record {
             record.status = status;
-            if !success {
-                record.level = events::Level::Warning;
-                record
-                    .details
-                    .message
-                    .get_or_insert_with(|| "请求未正常完成".into());
-            }
-            if let Some(routing) = &mut record.details.routing {
-                if routing.outcome == events::RoutingOutcome::Attempted
-                    || (success
-                        && routing.outcome == events::RoutingOutcome::Failed
-                        && routing.failure.is_none())
-                {
-                    routing.outcome = if success {
-                        events::RoutingOutcome::OwnerPreserved
-                    } else {
-                        events::RoutingOutcome::Failed
-                    };
-                }
-            }
         }
     }
+    /// Settles the request, keeping the recorded status where `status` is none.
     pub fn settle(&self, status: Option<u16>, result: super::protocol::RoutingSettlement) {
+        self.state.lock().settle(status, result);
+    }
+}
+impl State {
+    /// `keep` is for an explicit outcome, which describes work or an
+    /// unsettled/unknown result: it must not be mistaken for the final
+    /// protocol's quiet close.
+    fn outcome(&mut self, outcome: events::RoutingOutcome, keep: bool) {
+        self.keep |= keep;
+        if let Some(routing) = self
+            .record
+            .as_mut()
+            .and_then(|r| r.details.routing.as_mut())
+        {
+            routing.outcome = outcome;
+        }
+    }
+    fn settle(&mut self, status: Option<u16>, result: super::protocol::RoutingSettlement) {
         use super::protocol::RoutingSettlement;
-        let mut state = self.state.lock();
-        state.unreported |= result == RoutingSettlement::Failed;
-        state.settled = Some(result);
-        if let Some(record) = &mut state.record {
+        self.unreported |= result == RoutingSettlement::Failed;
+        self.settled = Some(result);
+        if let Some(record) = &mut self.record {
             record.status = status.or(record.status);
             if result == RoutingSettlement::Failed {
                 record.level = events::Level::Warning;
