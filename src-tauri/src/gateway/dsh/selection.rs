@@ -54,7 +54,6 @@ pub(in crate::gateway) fn watched_status(
     ports: &[u16],
     resolve: &impl Fn(&str) -> Option<String>,
 ) -> WatchedStatus {
-    let names = profile_names(home);
     let mut cacheable = true;
     let mut paths = vec![
         home.join(".env"),
@@ -63,6 +62,18 @@ pub(in crate::gateway) fn watched_status(
         home.join("settings.yaml"),
     ];
     let mut envs = Vec::new();
+    let names = match profiles(home) {
+        Ok(names) => names,
+        Err(e) => {
+            return WatchedStatus {
+                current: Current::unknown(&e.message),
+                cacheable: false,
+                profiles: vec![],
+                paths,
+                envs,
+            }
+        }
+    };
     let selections: Vec<_> = names
         .iter()
         .cloned()
@@ -117,8 +128,11 @@ pub fn status(
     ports: &[u16],
     resolve: &impl Fn(&str) -> Option<String>,
 ) -> (Current, Vec<ProfileCurrent>) {
-    let selections: Vec<_> = profiles(home)
-        .unwrap_or_default()
+    let profiles = match profiles(home) {
+        Ok(profiles) => profiles,
+        Err(e) => return (Current::unknown(&e.message), vec![]),
+    };
+    let selections: Vec<_> = profiles
         .into_iter()
         .map(|profile| {
             let selection = read_current(home, &profile, store, ports, resolve);
