@@ -5418,11 +5418,7 @@ async fn forward_inner(
     let mut routes = gateway.routes_snapshot(None);
     routes.retain(|_, route| route.accepts_protocol(request.uri().path()));
     let downstream_upgrade = websocket.then(|| hyper::upgrade::on(&mut request));
-    let traffic = gateway
-        .0
-        .registry
-        .freeze
-        .request(super::freeze::Scope::Client(gateway.client_id()));
+    let traffic = gateway.0.registry.freeze.request(gateway.client_id());
     let (mut parts, body) = request.into_parts();
     if let Some(refused) = super::extra::resume(&gateway, &mut parts) {
         return refused;

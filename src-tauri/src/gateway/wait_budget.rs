@@ -744,9 +744,7 @@ mod tests {
         let registry = Registry::new(broadcast::channel(16).0);
         let budget = WaitBudget::tracked(10, &registry);
         let gate = crate::gateway::freeze::Gate::default();
-        let traffic = gate.request(crate::gateway::freeze::Scope::Client(
-            crate::gateway::ClientId::Codex,
-        ));
+        let traffic = gate.request(crate::gateway::ClientId::Codex);
         traffic.waiting();
         budget.begin();
         budget.attach_traffic(&traffic);
@@ -785,9 +783,7 @@ mod tests {
         let registry = Registry::new(broadcast::channel(16).0);
         let budget = WaitBudget::tracked(600, &registry);
         let gate = crate::gateway::freeze::Gate::default();
-        let traffic = gate.request(crate::gateway::freeze::Scope::Client(
-            crate::gateway::ClientId::Codex,
-        ));
+        let traffic = gate.request(crate::gateway::ClientId::Codex);
         traffic.waiting();
         budget.begin();
         budget.attach_traffic(&traffic);
@@ -833,9 +829,7 @@ mod tests {
         let registry = Registry::new(broadcast::channel(16).0);
         let budget = WaitBudget::tracked(300, &registry);
         let gate = crate::gateway::freeze::Gate::default();
-        let traffic = gate.request(crate::gateway::freeze::Scope::Client(
-            crate::gateway::ClientId::Codex,
-        ));
+        let traffic = gate.request(crate::gateway::ClientId::Codex);
         traffic.waiting();
         budget.begin();
         budget.attach_traffic(&traffic);

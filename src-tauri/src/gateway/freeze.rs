@@ -4,8 +4,8 @@ use parking_lot::Mutex;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{sync::watch, time::Instant};
 
-/// Every client, in the order of `Scope::index`. The scopes kept are as many
-/// as are listed here.
+/// Every client, each in the place its scope is kept at. The scopes kept are
+/// as many as are listed here.
 const CLIENTS: &[ClientId] = &[
     ClientId::Codex,
     ClientId::Claude,
@@ -15,21 +15,12 @@ const CLIENTS: &[ClientId] = &[
     ClientId::Pi,
 ];
 const N: usize = CLIENTS.len();
-#[derive(Clone, Copy, Debug)]
-pub enum Scope {
-    Client(ClientId),
-}
-impl Scope {
-    fn index(self) -> usize {
-        match self {
-            Self::Client(ClientId::Codex) => 0,
-            Self::Client(ClientId::Claude) => 1,
-            Self::Client(ClientId::Agy) => 2,
-            Self::Client(ClientId::Grok) => 3,
-            Self::Client(ClientId::Dsh) => 4,
-            Self::Client(ClientId::Pi) => 5,
-        }
-    }
+/// Where the scope of `client` is kept.
+fn index(client: ClientId) -> usize {
+    CLIENTS
+        .iter()
+        .position(|listed| *listed == client)
+        .expect("every client has a scope")
 }
 #[derive(Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,7 +182,7 @@ impl Gate {
         Self::view_locked(&self.0.state.lock())
     }
     pub fn is_frozen(&self, client: ClientId) -> bool {
-        self.0.state.lock().scopes[Scope::Client(client).index()].frozen
+        self.0.state.lock().scopes[index(client)].frozen
     }
     pub fn has_frozen(&self) -> bool {
         self.0
@@ -216,7 +207,7 @@ impl Gate {
         frozen: bool,
     ) -> crate::storage::Result<View> {
         let mut s = self.0.state.lock();
-        let selected = |i: usize| client.is_none_or(|c| Scope::Client(c).index() == i);
+        let selected = |i: usize| client.is_none_or(|c| index(c) == i);
         if !frozen
             && s.statuses()
                 .iter()
@@ -244,7 +235,7 @@ impl Gate {
         now: i64,
     ) -> crate::storage::Result<View> {
         let mut s = self.0.state.lock();
-        let i = Scope::Client(client).index();
+        let i = index(client);
         if let Some(at) = resume_at {
             let status = &s.statuses()[i];
             if !status.frozen || status.draining != 0 {
@@ -294,14 +285,14 @@ impl Gate {
             self.0.changes.send_replace(());
         }
     }
-    pub fn request(&self, scope: Scope) -> Ticket {
+    pub fn request(&self, client: ClientId) -> Ticket {
         let mut s = self.0.state.lock();
         s.next += 1;
         let id = s.next;
         s.requests.insert(
             id,
             Request {
-                scope: scope.index(),
+                scope: index(client),
                 phase: Phase::Receiving,
                 paused: Duration::ZERO,
                 paused_since: None,
@@ -409,7 +400,7 @@ mod tests {
         let gate = Gate::default();
         let mut tickets = Vec::new();
         for &client in CLIENTS {
-            let ticket = gate.request(Scope::Client(client));
+            let ticket = gate.request(client);
             ticket.waiting();
             tickets.push(ticket);
         }
@@ -450,7 +441,7 @@ mod tests {
     fn schedule_requires_finished_freeze_and_a_future_time() {
         let gate = Gate::default();
         assert!(gate.schedule(ClientId::Codex, Some(2000), 1000).is_err());
-        let active = gate.request(Scope::Client(ClientId::Codex));
+        let active = gate.request(ClientId::Codex);
         assert!(active.dispatch());
         gate.set_selected(Some(ClientId::Codex), true).unwrap();
         assert!(gate.schedule(ClientId::Codex, Some(2000), 1000).is_err());
@@ -465,11 +456,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn drain_blocks_thaw_and_waiting_time_is_excluded() {
         let gate = Gate::default();
-        let current = gate.request(Scope::Client(ClientId::Codex));
+        let current = gate.request(ClientId::Codex);
         current.waiting();
         assert!(current.dispatch());
         current.streaming();
-        let queued = gate.request(Scope::Client(ClientId::Codex));
+        let queued = gate.request(ClientId::Codex);
         queued.waiting();
         let view = gate.set(true).unwrap();
         assert_eq!((view.draining, view.streaming, view.queued), (1, 1, 1));
@@ -491,7 +482,7 @@ mod tests {
     fn cancelled_waiter_is_removed_and_idle_connections_are_not_requests() {
         let gate = Gate::default();
         gate.set(true).unwrap();
-        let request = gate.request(Scope::Client(ClientId::Codex));
+        let request = gate.request(ClientId::Codex);
         assert_eq!(gate.view().draining, 1);
         request.waiting();
         assert_eq!(gate.view().queued, 1);
@@ -507,7 +498,7 @@ fn control_subscribers_only_wake_on_freeze_and_thaw() {
     let gate = Gate::default();
     let mut control = gate.subscribe_control();
     let mut traffic = gate.subscribe();
-    let ticket = gate.request(Scope::Client(ClientId::Codex));
+    let ticket = gate.request(ClientId::Codex);
     ticket.waiting();
     ticket.dispatch();
     ticket.streaming();

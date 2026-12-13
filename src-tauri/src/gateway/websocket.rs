@@ -2119,10 +2119,7 @@ impl<'a> Session<'a> {
         let manual = g.request_state().store.mode == "manual";
         let mut ids = g.routing_ids(None);
         let routes = g.routes_snapshot(Some(&ids));
-        let traffic =
-            g.0.registry
-                .freeze
-                .request(super::freeze::Scope::Client(g.client_id()));
+        let traffic = g.0.registry.freeze.request(g.client_id());
         traffic.waiting();
         request_budget.attach_traffic(&traffic);
         let turn_rules: std::sync::Arc<[super::failure_rules::Rule]> = g
@@ -3970,12 +3967,7 @@ impl<'a> Session<'a> {
             self.pending_received_at = crate::usage::model::now();
             self.pending_started = tokio::time::Instant::now();
             self.pending = Some((frame, self.turn.is_none().then_some(read)));
-            let ticket = self
-                .g
-                .0
-                .registry
-                .freeze
-                .request(super::freeze::Scope::Client(self.g.client_id()));
+            let ticket = self.g.0.registry.freeze.request(self.g.client_id());
             ticket.waiting();
             self.pending_traffic = Some(ticket);
         } else if let Err(e) = send_to_upstream(&mut self.upstream, frame).await {

@@ -808,7 +808,7 @@ async fn held_for_a_probe(traffic: bool, settled: bool) {
     let budget = || {
         let mut budget = Budget::new(300);
         if traffic {
-            budget.traffic = Some(gate.request(freeze::Scope::Client(ClientId::Codex)));
+            budget.traffic = Some(gate.request(ClientId::Codex));
         }
         budget
     };
