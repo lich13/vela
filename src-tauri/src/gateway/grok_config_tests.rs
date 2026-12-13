@@ -379,6 +379,40 @@ fn missing_config_does_not_guess_a_native_model_or_credentials() {
 }
 
 #[test]
+fn a_provider_written_as_an_inline_table_is_the_models_provider() {
+    let model = "[models]\ndefault = \"selected-model\"\n\n[model.selected-model]\nmodel_provider = \"shared\"\nmodel = \"grok-4.1\"\n";
+    let fields = r#"base_url = "https://shared.example.invalid/v1", api_key = "fixture-provider-key", api_backend = "messages", extra_headers = { "x-tenant" = "fixture-tenant" }"#;
+    for text in [
+        format!("{model}\n[model_providers]\nshared = {{ {fields} }}\n"),
+        format!("model_providers = {{ shared = {{ {fields} }} }}\n\n{model}"),
+    ] {
+        let profile = grok_config::profile_with_env(&text, &|_| None).unwrap();
+        assert_eq!(profile.connection.protocol, Protocol::Messages);
+        assert_eq!(
+            profile.pair.base_url.as_deref(),
+            Some("https://shared.example.invalid/v1")
+        );
+        assert_eq!(profile.pair.token.as_deref(), Some("fixture-provider-key"));
+        assert_eq!(
+            profile
+                .connection
+                .headers
+                .get("x-tenant")
+                .map(String::as_str),
+            Some("fixture-tenant")
+        );
+    }
+    let scalar = format!("model_providers = {{ shared = 1 }}\n\n{model}");
+    assert_eq!(
+        grok_config::profile_with_env(&scalar, &|_| None)
+            .err()
+            .unwrap()
+            .message,
+        "Grok 当前模型引用的供应商不存在"
+    );
+}
+
+#[test]
 fn rejects_mtls_and_transport_owned_headers() {
     let mtls = config_with_model_fields("mtls_cert_dir = \"/fixtures/client-cert\"");
     let error = grok_config::test_support::profile(&mtls)

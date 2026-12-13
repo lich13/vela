@@ -150,8 +150,7 @@ pub(super) fn profile_doc_with_env(
         table = doc
             .get("model_providers")
             .and_then(|v| v.get(provider))
-            .and_then(Item::as_table)
-            .cloned()
+            .and_then(|item| item.clone().into_table().ok())
             .ok_or_else(|| error("Grok 当前模型引用的供应商不存在"))?;
     }
     if let Some(selected_table) = selected_table {
