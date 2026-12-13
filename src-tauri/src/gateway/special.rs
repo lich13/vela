@@ -79,16 +79,27 @@ pub(super) enum Expected {
     /// Codex's search endpoint: an `output` or `results`, empty or not.
     Alpha,
     /// A hosted search of the web, of X, or of either where both are
-    /// declared and neither is named.
-    Hosted { web: bool, x: bool },
+    /// declared and neither is named; `forced` where the request names a
+    /// tool to be called or requires one.
+    Hosted { web: bool, x: bool, forced: bool },
 }
 impl Expected {
+    /// The request cannot be served without the search: a call of Codex's
+    /// search endpoint, or a search the request names or requires. A model
+    /// may answer one that declares searches alone without them, so that a
+    /// response shows none says nothing of what its provider serves.
+    pub(super) fn forced(self) -> bool {
+        match self {
+            Self::Alpha => true,
+            Self::Hosted { forced, .. } => forced,
+        }
+    }
     /// The abilities a provider is taken not to have when its answer shows
     /// none of what was expected.
     pub(super) fn abilities(self) -> Needs {
         match self {
             Self::Alpha => Needs::of(&[Ability::AlphaSearch]),
-            Self::Hosted { web, x } => {
+            Self::Hosted { web, x, .. } => {
                 let mut needs = Needs::NONE;
                 if web {
                     needs = needs.with(Ability::HostedSearch);
@@ -123,7 +134,11 @@ pub(super) fn expected(needs: Needs, hints: Option<&RequestHints>) -> Option<Exp
     } else {
         (false, false)
     };
-    (web || x).then_some(Expected::Hosted { web, x })
+    (web || x).then_some(Expected::Hosted {
+        web,
+        x,
+        forced: tools.forced(),
+    })
 }
 
 /// What a successful response shows of the search it was expected to run.
@@ -150,7 +165,7 @@ pub(super) fn verdict(expected: Expected, protocol: &super::protocol::Protocol) 
                 Verdict::Skipped
             }
         }
-        Expected::Hosted { web, x } => {
+        Expected::Hosted { web, x, .. } => {
             let used = protocol.tool_use();
             if used.evidence == Evidence::Partial {
                 Verdict::Unknown
@@ -165,8 +180,12 @@ pub(super) fn verdict(expected: Expected, protocol: &super::protocol::Protocol) 
 
 /// `route`'s provider answered a request that had to search without
 /// searching: it is taken not to run that search, where it is set to tell,
-/// for as long as it would be had it said so.
+/// for as long as it would be had it said so. Where the request only left
+/// the search to the model, nothing is learned.
 pub(super) fn learn_skipped(g: &super::Gateway, route: &super::Route, expected: Expected) {
+    if !expected.forced() {
+        return;
+    }
     let now = std::time::SystemTime::now();
     for ability in expected.abilities().iter() {
         g.abilities()
@@ -186,11 +205,16 @@ pub(super) fn details(basis: crate::events::ErrorBasis) -> crate::events::Detail
     }
 }
 
+/// What the event of a search that was not run says where the request left
+/// it to the model.
+pub(super) const UNFORCED: &str = "未强制搜索，未标记为不支持";
+
 /// The event of a search `route`'s provider did not run, told apart from
 /// the attempt's own outcome.
 pub(super) fn skipped_event(
     g: &super::Gateway,
     route: &super::Route,
+    expected: Expected,
     model: Option<&str>,
     action: crate::events::Action,
     status: u16,
@@ -198,6 +222,9 @@ pub(super) fn skipped_event(
 ) -> crate::events::Record {
     let reason = crate::events::Reason::ProtocolError;
     let mut details = details(crate::events::ErrorBasis::SearchSkipped);
+    if !expected.forced() {
+        details.message = Some(UNFORCED.to_owned());
+    }
     details.local_code = serde_json::to_value(reason.code())
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned));
@@ -297,10 +324,11 @@ mod tests {
         let needs = needs(None, Operation::Model, Some(&hints));
         (needs, expected(needs, Some(&hints)))
     }
-    const WEB_ONLY: Expected = Expected::Hosted {
-        web: true,
-        x: false,
-    };
+    const fn hosted(web: bool, x: bool, forced: bool) -> Expected {
+        Expected::Hosted { web, x, forced }
+    }
+    const WEB_ONLY: Expected = hosted(true, false, true);
+    const WEB_ALONE: Expected = hosted(true, false, false);
 
     #[test]
     fn a_search_that_must_run_needs_a_provider_that_runs_it() {
@@ -315,11 +343,21 @@ mod tests {
             })),
             (hosted, Some(WEB_ONLY))
         );
-        // Claude Code's search: the dated tool alone.
+        // Claude Code's search: the dated tool alone, left to the model.
         assert_eq!(
             of(json!({
                 "model": "claude-fixture", "max_tokens": 32,
                 "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 8}],
+                "messages": [{"role": "user", "content": "fixture"}]
+            })),
+            (hosted, Some(WEB_ALONE))
+        );
+        // Claude Code's search as it names the tool.
+        assert_eq!(
+            of(json!({
+                "model": "claude-fixture", "max_tokens": 32,
+                "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 8}],
+                "tool_choice": {"type": "tool", "name": "web_search"},
                 "messages": [{"role": "user", "content": "fixture"}]
             })),
             (hosted, Some(WEB_ONLY))
@@ -330,7 +368,7 @@ mod tests {
                 "contents": [{"role": "user", "parts": [{"text": "fixture"}]}],
                 "tools": [{"google_search": {}}]
             })),
-            (hosted, Some(WEB_ONLY))
+            (hosted, Some(WEB_ALONE))
         );
         // A search named among functions must run all the same.
         assert_eq!(
@@ -373,31 +411,36 @@ mod tests {
             ),
             (x, None)
         );
+        // pi-web-access's xAI search: both, left to the model.
         assert_eq!(
             of(
                 json!({"model": "grok-fixture", "tools": [{"type": "web_search"}, {"type": "x_search"}]})
             ),
             (
                 x.with(Ability::HostedSearch),
-                Some(Expected::Hosted { web: true, x: true })
+                Some(hosted(true, true, false))
+            )
+        );
+        assert_eq!(
+            of(
+                json!({"model": "grok-fixture", "tool_choice": "required", "tools": [{"type": "web_search"}, {"type": "x_search"}]})
+            ),
+            (
+                x.with(Ability::HostedSearch),
+                Some(hosted(true, true, true))
             )
         );
         assert_eq!(
             of(
                 json!({"model": "grok-fixture", "tool_choice": {"type": "x_search"}, "tools": [{"type": "function", "name": "f"}, {"type": "x_search"}]})
             ),
-            (
-                x,
-                Some(Expected::Hosted {
-                    web: false,
-                    x: true
-                })
-            )
+            (x, Some(hosted(false, true, true)))
         );
         assert_eq!(
-            Expected::Hosted { web: true, x: true }.abilities(),
+            hosted(true, true, false).abilities(),
             x.with(Ability::HostedSearch)
         );
+        assert!(Expected::Alpha.forced());
     }
 
     #[test]
@@ -454,11 +497,8 @@ mod tests {
         let web = json!({"type": "web_search_call", "id": "ws_1", "status": "completed",
             "action": {"type": "search", "query": "fixture"}});
         let x = json!({"type": "x_search_call", "id": "xs_1", "status": "completed"});
-        let both = Expected::Hosted { web: true, x: true };
-        let x_only = Expected::Hosted {
-            web: false,
-            x: true,
-        };
+        let both = hosted(true, true, false);
+        let x_only = hosted(false, true, true);
         for (expected, items, verdict) in [
             (WEB_ONLY, json!([message]), Verdict::Skipped),
             (WEB_ONLY, json!([web, message]), Verdict::Served),

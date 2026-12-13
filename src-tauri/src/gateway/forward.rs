@@ -897,7 +897,7 @@ async fn relay(relay: Relay) {
         attempted,
     );
     // The client has the answer already: what it shows of the search is
-    // only learned from.
+    // only learned from, where the search was the request's to have.
     if let Some(expected) = search.filter(|_| protocol.succeeded()) {
         if super::special::verdict(expected, &protocol) == super::special::Verdict::Skipped {
             super::special::learn_skipped(&g, &route, expected);
@@ -906,6 +906,7 @@ async fn relay(relay: Relay) {
                 super::special::skipped_event(
                     &g,
                     &route,
+                    expected,
                     model.as_deref(),
                     Action::Returned,
                     status.as_u16(),
@@ -1717,7 +1718,8 @@ struct Exchange<'a> {
     /// Those of them that had no room for it when asked.
     busy: Vec<String>,
     /// The providers that answered that they have no endpoint or hosted
-    /// tool this request needs: none of them has it again, set as each may be.
+    /// tool this request needs, or answered without the search it asked
+    /// for: none of them has it again, set as each may be.
     unsupported: std::collections::HashSet<String>,
     /// The first answer that showed none of the search the request needed,
     /// which the client has if no provider serves it better.
@@ -3568,10 +3570,10 @@ impl Exchange<'_> {
         super::special::expected(self.plan.needs, self.plan.hints.as_ref().ok())
     }
     /// A response that had to search, read whole before the client has any
-    /// of it, shows no search: its provider is taken not to run it, and the
-    /// request goes on to the next provider that may, keeping the answer in
-    /// case none serves it better. With no such provider the client has the
-    /// answer it got.
+    /// of it, shows no search: its provider is taken not to run it where the
+    /// request named or required the search, and the request goes on to the
+    /// next provider that may, keeping the answer in case none serves it
+    /// better. With no such provider the client has the answer it got.
     fn unsearched(
         &mut self,
         mut attempt: Attempt,
@@ -3612,6 +3614,7 @@ impl Exchange<'_> {
         let event = super::special::skipped_event(
             self.gateway,
             &attempt.route,
+            expected,
             self.plan.model.as_deref(),
             self.after(if next {
                 Action::TryingNext

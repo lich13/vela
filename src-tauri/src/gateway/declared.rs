@@ -126,8 +126,6 @@ impl DeclaredTools {
         !self.other && !self.hosted.is_empty() && self.hosted.iter().all(|t| tools.contains(t))
     }
     /// The request asks that a tool be called: some tool, or one it names.
-    // Routing asks `forces`; only the tests ask whether any tool must run.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn forced(&self) -> bool {
         matches!(self.choice, ToolChoice::Required | ToolChoice::Named(_))
     }

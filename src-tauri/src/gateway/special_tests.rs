@@ -508,7 +508,7 @@ async fn web_and_x_searches_are_told_apart() {
     };
     let (dir, gateway, ids, one, two) = two(searched, x_searched).await;
     start(&gateway, &dir).await;
-    let x = r#"{"model":"fixture-model","input":"fixture","tools":[{"type":"x_search"}]}"#;
+    let x = r#"{"model":"fixture-model","input":"fixture","tools":[{"type":"x_search"}],"tool_choice":"required"}"#;
     let (status, body) = post(&gateway, "/v1/responses", x).await;
     assert_eq!(status, 200);
     assert_eq!(body["output"][0]["type"], "x_search_call");
@@ -518,6 +518,86 @@ async fn web_and_x_searches_are_told_apart() {
     );
     assert!(learned(&gateway, &ids[0], Ability::XSearch).is_some());
     assert_eq!(learned(&gateway, &ids[0], Ability::HostedSearch), None);
+    gateway.stop().await.unwrap();
+}
+
+/// pi-web-access's xAI search: both searches, left to the model.
+const LEFT_TO_THE_MODEL: &str = r#"{"model":"fixture-model","input":"fixture","tools":[{"type":"web_search"},{"type":"x_search"}]}"#;
+
+/// The messages of the events of searches a provider did not run.
+fn skipped_messages(events: &crate::events::Service) -> Vec<Option<String>> {
+    events
+        .query(crate::events::Filter::default())
+        .items
+        .into_iter()
+        .filter(|item| {
+            item.record.details.error_basis == Some(crate::events::ErrorBasis::SearchSkipped)
+        })
+        .map(|item| item.record.details.message.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_search_left_to_the_model_is_not_held_against_its_only_provider() {
+    let (port, hits) = upstream(unsearched).await;
+    let (dir, gateway) = fixture(vec![format!("http://127.0.0.1:{port}/v1")]).await;
+    let ids = provider_ids(&gateway);
+    let (_, events) = crate::gateway::test_support::downstream::attach_observers(&dir, &gateway);
+    start(&gateway, &dir).await;
+    for n in 1..=2 {
+        let (status, body) = post(&gateway, "/v1/responses", LEFT_TO_THE_MODEL).await;
+        assert_eq!(
+            (status, &body["output"][0]["type"]),
+            (200, &json!("message"))
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), n);
+    }
+    for ability in [Ability::HostedSearch, Ability::XSearch] {
+        assert_eq!(learned(&gateway, &ids[0], ability), None);
+    }
+    // Events alike within a while are one, counted.
+    let told = (ids[0].clone(), crate::events::Action::Returned);
+    crate::gateway::test_support::until(|| {
+        let skipped = skipped(&events);
+        !skipped.is_empty() && skipped.iter().all(|event| *event == told)
+    })
+    .await;
+    assert!(skipped_messages(&events)
+        .iter()
+        .all(|message| message.as_deref() == Some(super::UNFORCED)));
+    gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_search_left_to_the_model_goes_on_and_teaches_nothing() {
+    let (dir, gateway, ids, one, two) = two(unsearched, searched).await;
+    let (_, events) = crate::gateway::test_support::downstream::attach_observers(&dir, &gateway);
+    start(&gateway, &dir).await;
+    for n in 1..=2 {
+        let (status, body) = post(&gateway, "/v1/responses", LEFT_TO_THE_MODEL).await;
+        assert_eq!(
+            (status, &body["output"][0]["type"]),
+            (200, &json!("web_search_call"))
+        );
+        // The first is asked each time, as nothing was learned of it.
+        assert_eq!(
+            (one.load(Ordering::SeqCst), two.load(Ordering::SeqCst)),
+            (n, n)
+        );
+    }
+    for ability in [Ability::HostedSearch, Ability::XSearch] {
+        assert_eq!(learned(&gateway, &ids[0], ability), None);
+    }
+    let told = (ids[0].clone(), crate::events::Action::TryingNext);
+    crate::gateway::test_support::until(|| {
+        let skipped = skipped(&events);
+        !skipped.is_empty() && skipped.iter().all(|event| *event == told)
+    })
+    .await;
+    assert!(skipped_messages(&events)
+        .iter()
+        .all(|message| message.as_deref() == Some(super::UNFORCED)));
+    assert_eq!(gateway.view().providers[0].health.failures, 0);
     gateway.stop().await.unwrap();
 }
 
