@@ -1553,24 +1553,6 @@ export const sharedEvents = names<SharedEvents>()([
   "pi-quota",
   "app-event",
 ]);
-const desktopEvents = names<DesktopEvents>()([
-  "instance-state",
-  "login-state",
-  "clamshell-state",
-  "clamshell-error",
-  "notification-state",
-  "quick-state",
-  "app-visibility",
-  "panel-visibility",
-  "provider-imports",
-  "event-log",
-  "provider-settings",
-  "main-close-requested",
-  "navigate",
-  "app-update",
-  "app-update-install",
-]);
-void desktopEvents;
 export type EventMap = SharedEvents & DesktopEvents;
 /** How the desktop app forwards a shared event of a remote instance. */
 export type RemoteEvent = { instance: string; event: string; payload: unknown };

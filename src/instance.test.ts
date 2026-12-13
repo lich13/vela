@@ -1,0 +1,61 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
+import type { InstanceState } from "./bridge-contracts";
+import { setInstanceState, useInstance } from "./instance";
+
+type Status = InstanceState["connection"]["status"];
+const shown = (active: string, status: Status): InstanceState => ({
+  revision: "r",
+  active,
+  machines: [],
+  connection: { status, version: null, error: null, unsupported: [] },
+});
+/** The store as a page reads it, and how far its counts moved since. */
+function follow() {
+  const { result } = renderHook(() => useInstance());
+  const start = result.current;
+  return {
+    set: (active: string, status: Status) =>
+      act(() => setInstanceState(shown(active, status))),
+    moved: () => ({
+      switches: result.current.switches - start.switches,
+      returns: result.current.returns - start.returns,
+      key: result.current.key !== start.key,
+    }),
+  };
+}
+afterEach(() => setInstanceState(shown("local", "local")));
+
+it("takes a server's first connection for no return", () => {
+  setInstanceState(shown("m1", "connecting"));
+  const store = follow();
+  store.set("m1", "connected");
+  expect(store.moved()).toEqual({ switches: 0, returns: 0, key: false });
+});
+
+it("counts a return once the server it lost answers, whether or not it showed connecting first", () => {
+  setInstanceState(shown("m1", "connected"));
+  const store = follow();
+  store.set("m1", "offline");
+  expect(store.moved()).toEqual({ switches: 0, returns: 0, key: false });
+  store.set("m1", "connected");
+  expect(store.moved()).toEqual({ switches: 0, returns: 1, key: true });
+
+  store.set("m1", "offline");
+  store.set("m1", "connecting");
+  expect(store.moved().returns).toBe(1);
+  store.set("m1", "connected");
+  expect(store.moved().returns).toBe(2);
+  // Connected all along since: nothing to come back from.
+  store.set("m1", "connected");
+  expect(store.moved().returns).toBe(2);
+});
+
+it("counts another instance shown apart, and leaves the loss with the one that had it", () => {
+  setInstanceState(shown("m1", "offline"));
+  const store = follow();
+  store.set("local", "local");
+  expect(store.moved()).toEqual({ switches: 1, returns: 0, key: true });
+  store.set("m1", "connected");
+  expect(store.moved()).toEqual({ switches: 2, returns: 0, key: true });
+});

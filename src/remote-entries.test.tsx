@@ -147,6 +147,65 @@ it("a server that comes back is read again, one that drops keeps the page", asyn
   await waitFor(() => expect(calls("get_state")).toHaveLength(2));
 });
 
+/** The server shown, not connected. */
+const away = (status: "connecting" | "offline"): InstanceState => ({
+  ...instances("m1"),
+  connection: {
+    status,
+    version: null,
+    error: status === "offline" ? "连接已断开" : null,
+    unsupported: [],
+  },
+});
+
+it("a server that answers for the first time is not read a second time", async () => {
+  setInstanceState(away("connecting"));
+  render(<App />);
+  await screen.findAllByRole("button", { name: /^切换到 / });
+  act(() => setInstanceState(instances("m1")));
+  expect(calls("get_state")).toHaveLength(1);
+  expect(calls("get_login")).toHaveLength(1);
+});
+
+it("a lost server connected to again by choosing it once more is read again", async () => {
+  render(<App />);
+  await screen.findAllByRole("button", { name: /^切换到 / });
+  act(() => setInstanceState(away("offline")));
+  act(() => setInstanceState(away("connecting")));
+  expect(calls("get_state")).toHaveLength(1);
+  act(() => setInstanceState(instances("m1")));
+  await waitFor(() => expect(calls("get_state")).toHaveLength(2));
+});
+
+it("a server that comes back leaves the window with an unsaved edit as it is, and the quick panel reads again", async () => {
+  render(<App />);
+  await screen.findAllByRole("button", { name: /^切换到 / });
+  await userEvent.click(screen.getByRole("button", { name: /^设置/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "浅色" }));
+  render(<QuickPanel />);
+  // Only the window reads the login; both read the accounts.
+  await waitFor(() => expect(calls("get_state")).toHaveLength(2));
+
+  act(() => setInstanceState(away("offline")));
+  act(() => setInstanceState(instances("m1")));
+  await waitFor(() => expect(calls("get_state")).toHaveLength(3));
+  expect(calls("get_login")).toHaveLength(1);
+  expect(
+    within(screen.getByRole("dialog", { name: "设置" })).getByRole("button", {
+      name: "浅色",
+    }),
+  ).toHaveClass("active");
+
+  // With the edit gone, the next return starts the window over as well.
+  await userEvent.click(screen.getByRole("button", { name: "保存设置" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "设置" })).not.toBeInTheDocument(),
+  );
+  act(() => setInstanceState(away("offline")));
+  act(() => setInstanceState(instances("m1")));
+  await waitFor(() => expect(calls("get_login")).toHaveLength(2));
+});
+
 it("Antigravity accounts of a server are imported and exported unless it cannot be handed their file", async () => {
   const { unmount } = render(
     <AntigravityAccounts notify={() => {}} setError={() => {}} />,
