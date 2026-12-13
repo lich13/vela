@@ -141,9 +141,17 @@ fn shared_tls() -> TlsConnector {
         .get_or_init(|| {
             let roots =
                 rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let tls = rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            // ring, the one provider built in, which `builder()` used to pick.
+            // rustls 0.23.48 deprecates it for want of post-quantum key
+            // exchange; aws-lc-rs, which has it, would bring a C toolchain.
+            #[allow(deprecated)]
+            let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("ring supports rustls' default protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
             TlsConnector::from(Arc::new(tls))
         })
         .clone()
