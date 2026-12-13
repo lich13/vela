@@ -10,7 +10,7 @@ import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
 import { subscriptions } from "./subscriptions";
 import type { GatewayEdit, ProviderAction } from "./bridge-contracts";
 import QuotaRefreshSettings from "./QuotaRefreshSettings";
-import { useInstance } from "./instance";
+import { otherInstances, useInstance } from "./instance";
 import ClientSelection, {
   useClientSelection,
   clientName,
@@ -172,12 +172,7 @@ function GatewayContent({
   // Where else a copy of a provider can go. A server never takes over agy,
   // so its providers stay on the machine they are on.
   const elsewhere =
-    clientId === "agy"
-      ? []
-      : [
-          ...(remote ? [{ id: "local", name: "本机" }] : []),
-          ...instance.machines.filter((m) => m.id !== instance.active),
-        ];
+    clientId === "agy" ? [] : otherInstances(instance, instance.active);
   const [modelsOpen, setModelsOpen] = useState(false);
   const dirtyParts = useRef({ quota: false, advanced: false, dialog: false });
   // Each part of the page that holds a draft reports its own.
