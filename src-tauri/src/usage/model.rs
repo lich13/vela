@@ -898,15 +898,41 @@ impl Operation {
             .collect::<Vec<_>>()
             .join(",")
     }
-    /// What one request of this operation costs in US dollars where `client`'s
-    /// providers charge by the request: DeepSeek lists its search and its
-    /// fetch at 0.75 dollars a thousand, a Codex search is taken at a cent.
-    pub fn request_rate(self, client: &str) -> Option<&'static str> {
+    /// What a request of this operation of `client`'s is charged by, where
+    /// it is a tool's: DeepSeek lists its search and its fetch at 0.75
+    /// dollars a thousand, and a Codex search is taken at a cent. DeepSeek
+    /// charges a page it read (OCR) or parsed at 0.225 dollars a thousand,
+    /// an hour of speech written down at 0.058 and ten thousand characters
+    /// spoken at 0.225, the last two at their prices for a limited time.
+    pub fn rate(self, client: &str) -> Option<ToolRate> {
+        let rate = |version, unit, price, per| {
+            Some(ToolRate {
+                version,
+                unit,
+                price,
+                per,
+            })
+        };
         match (client, self) {
-            ("dsh", Self::WebSearch | Self::WebFetch) => Some("0.00075"),
-            (_, Self::WebSearch) => Some("0.01"),
+            ("dsh", Self::WebSearch) => rate("web-search-v1", ToolUnit::Request, "0.00075", 1),
+            ("dsh", Self::WebFetch) => rate("web-fetch-v1", ToolUnit::Request, "0.00075", 1),
+            (_, Self::WebSearch) => rate("web-search-v1", ToolUnit::Request, "0.01", 1),
+            ("dsh", Self::Ocr) => rate("ocr-v1", ToolUnit::Page, "0.225", 1000),
+            ("dsh", Self::DocumentParse) => {
+                rate("document-parse-v1", ToolUnit::Page, "0.225", 1000)
+            }
+            ("dsh", Self::Asr) => rate("asr-v1", ToolUnit::Second, "0.058", 3600),
+            ("dsh", Self::Tts) => rate("tts-v1", ToolUnit::Character, "0.225", 10_000),
             _ => None,
         }
+    }
+    /// What one request of this operation costs in US dollars where `client`'s
+    /// providers charge by the request.
+    #[cfg(test)]
+    pub fn request_rate(self, client: &str) -> Option<&'static str> {
+        self.rate(client)
+            .filter(|rate| rate.unit == ToolUnit::Request)
+            .map(|rate| rate.price)
     }
     pub fn for_path(path: &str) -> Self {
         if matches!(
@@ -923,6 +949,45 @@ impl Operation {
             Self::Model
         }
     }
+}
+/// What a tool's request is counted in for its price.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolUnit {
+    /// The request itself, where it was served.
+    Request,
+    /// A page read, as the answer counts them (`page_count`).
+    Page,
+    /// A second of audio heard, any part of one a whole one (`duration_ms`).
+    Second,
+    /// A character asked to be spoken, a Chinese one twice.
+    Character,
+}
+impl ToolUnit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Page => "page",
+            Self::Second => "second",
+            Self::Character => "character",
+        }
+    }
+    /// The rate's name in a price snapshot: its price for `per` units.
+    fn key(self, per: u32) -> String {
+        match (self, per) {
+            (Self::Request, _) => "cost_per_request".into(),
+            (Self::Second, 3600) => "cost_per_hour".into(),
+            (unit, per) => format!("cost_per_{per}_{}s", unit.as_str()),
+        }
+    }
+}
+/// How a tool's request is charged: `price` US dollars for every `per` of
+/// its `unit`, under the price snapshot's `version`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolRate {
+    pub version: &'static str,
+    pub unit: ToolUnit,
+    pub price: &'static str,
+    pub per: u32,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1432,37 +1497,58 @@ impl Attempt {
             self.pricing_model.as_deref()
         }
     }
-    /// The price of a tool request of `client`'s, which is charged by the
-    /// request and only where it was served. One whose response is known to
-    /// hold nothing was served and costs nothing; a request that failed has
-    /// no price.
+    /// The price of a tool request of `client`'s, which is charged by what
+    /// it served (`Operation::rate`) and only where it was served. A search
+    /// or fetch whose response is known to hold nothing was served and
+    /// costs nothing; a request that failed has no price, and neither has
+    /// one whose answer did not count what it is charged by: the pages
+    /// read, the length of the speech heard, the characters spoken. Its
+    /// snapshot keeps what was counted, in what, and at what rate.
     pub fn request_price(&self, client: &str) -> Option<PriceSnapshot> {
-        let rate = self.operation.request_rate(client)?;
+        let rate = self.operation.rate(client)?;
         if !matches!(self.outcome.as_str(), "success" | "limited")
             || !self.status.is_some_and(|s| (200..300).contains(&s))
         {
             return None;
         }
         let multiplier = decimal(&self.cost_multiplier)?;
-        let quantity = u8::from(self.billable != Some(false));
+        let counted = self.tool_use.as_ref();
+        let quantity = match rate.unit {
+            ToolUnit::Request => u64::from(self.billable != Some(false)),
+            ToolUnit::Page => u64::from(counted?.pages?),
+            ToolUnit::Second => counted?.audio_ms?.div_ceil(1000),
+            ToolUnit::Character => counted?.characters?,
+        };
         let operation = self.operation.as_str();
+        let key = rate.unit.key(rate.per);
+        let price = decimal(rate.price)?;
+        let mut cost = price * Decimal::from(quantity) * multiplier;
+        if rate.per != 1 {
+            // A rate for many units is a fraction of a cent for one: kept to
+            // a millionth of a millionth of a dollar.
+            cost = (cost / Decimal::from(rate.per)).round_dp(12);
+        }
+        let cost = cost.normalize().to_string();
+        let mut basis = serde_json::json!({
+            "operation": operation,
+            "unit": rate.unit.as_str(),
+            "quantity": quantity,
+            key.clone(): rate.price,
+        });
+        if rate.unit != ToolUnit::Request {
+            basis["per"] = rate.per.into();
+        }
+        if let (ToolUnit::Second, Some(ms)) = (rate.unit, counted.and_then(|t| t.audio_ms)) {
+            basis["duration_ms"] = ms.into();
+        }
         Some(PriceSnapshot {
-            version: if self.operation == Operation::WebFetch {
-                "web-fetch-v1"
-            } else {
-                "web-search-v1"
-            }
-            .into(),
+            version: rate.version.into(),
             source: "endpoint".into(),
             model: operation.into(),
             multiplier: self.cost_multiplier.clone(),
-            rates: std::collections::BTreeMap::from([("cost_per_request".into(), rate.into())]),
-            cost: (decimal(rate)? * Decimal::from(quantity) * multiplier)
-                .normalize()
-                .to_string(),
-            basis: Some(
-                serde_json::json!({"operation":operation,"unit":"request","quantity":quantity,"cost_per_request":rate}),
-            ),
+            rates: std::collections::BTreeMap::from([(key, rate.price.into())]),
+            cost,
+            basis: Some(basis),
         })
     }
     /// The price of an attempt of a request of `client`'s as it is worked

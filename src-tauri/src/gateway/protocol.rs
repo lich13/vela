@@ -1053,6 +1053,13 @@ pub struct Protocol {
     /// The request is one for a page, not a search: its operation is
     /// `WebFetch`.
     page_operation: bool,
+    /// The endpoint of DeepSeek's beside its models the request calls, which
+    /// says what its answer must be to have served it (`settle_app`).
+    app: Option<super::deepseek::App>,
+    /// The characters a request for speech is charged by.
+    characters: Option<u64>,
+    /// The answer is speech: audio relayed as it comes, read for nothing.
+    audio: bool,
     /// The compaction leaves a window its response does not name.
     unnamed_window: bool,
     buffering: bool,
@@ -1103,6 +1110,9 @@ impl Protocol {
             compaction_operation: false,
             tool: false,
             page_operation: false,
+            app: None,
+            characters: None,
+            audio: false,
             unnamed_window: false,
             buffering: false,
             routing_log: None,
@@ -1321,7 +1331,34 @@ impl Protocol {
             usage.context(thread, decision);
         }
     }
+    /// What the answer was counted as, with what the request was: the
+    /// characters of a request for speech.
+    fn metered(&self) -> crate::usage::model::Meter {
+        let mut meter = self.observation.meter.clone();
+        if let Some(characters) = self.characters {
+            meter.tools.spoke(characters);
+        }
+        meter
+    }
     pub fn response_headers(&mut self, headers: &hyper::HeaderMap) {
+        // Speech that came is audio to relay, not JSON or events to read: an
+        // answer that says it is JSON is DeepSeek's report of an error, as
+        // DSH reads it.
+        if self.app == Some(super::deepseek::App::Tts)
+            && self.status.is_some_and(|s| (200..300).contains(&s))
+        {
+            self.audio = !headers
+                .get(hyper::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| {
+                    v.trim_start()
+                        .to_ascii_lowercase()
+                        .starts_with("application/json")
+                });
+            if self.audio {
+                self.observer = None;
+            }
+        }
         self.observation.limit_headers =
             std::sync::Arc::new(super::failure_policy::limit_headers(headers));
         self.observation.raw_headers = crate::event_raw::headers(headers).into();
@@ -1413,7 +1450,7 @@ impl Protocol {
     /// What the response counted of the tools its provider ran itself, as
     /// far as it was read: partial where it ended early or was not read whole.
     pub fn tool_use(&self) -> crate::usage::model::ToolUse {
-        let mut meter = self.observation.meter.clone();
+        let mut meter = self.metered();
         meter.parse_incomplete |= self.observation.incomplete;
         meter.ended_early = self.ended_early
             || self.transport_failure
@@ -1455,6 +1492,12 @@ impl Protocol {
     /// into for what the provider charges a call for.
     pub fn set_tool(&mut self, tool: bool) {
         self.tool = tool;
+    }
+    /// The request calls one of DeepSeek's endpoints beside its models; a
+    /// request for speech is charged by `characters`.
+    pub fn set_app(&mut self, app: Option<super::deepseek::App>, characters: Option<u64>) {
+        self.app = app;
+        self.characters = characters;
     }
     /// A compaction in a protocol that marks nothing in its response: the
     /// conversation's next request is taken to be the one after it.
@@ -1614,7 +1657,7 @@ impl Protocol {
         if self.observation.meter.first_token_ms.is_some() && self.first_usage_ms.is_none() {
             self.first_usage_ms = Some(self.started.elapsed().as_millis() as u64);
         }
-        let mut meter = self.observation.meter.clone();
+        let mut meter = self.metered();
         meter.parse_incomplete |= self.observation.incomplete;
         meter.ended_early = self.ended_early
             || self.transport_failure
@@ -1879,8 +1922,28 @@ impl Protocol {
                 _ => Terminal::Failure,
             });
         }
+        self.settle_app();
         self.record_usage();
         self.record_end(reason);
+    }
+    /// What a call of DeepSeek's speech must have answered to have served
+    /// it: audio, read to its end, of at least a byte. A success that says
+    /// it is JSON is a report of an error, and one with no audio in it is no
+    /// speech; either is a failure. What ended early already is one.
+    fn settle_app(&mut self) {
+        if self.app != Some(super::deepseek::App::Tts)
+            || self.observation.terminal != Some(Terminal::Success)
+            || !self.status.is_some_and(|s| (200..300).contains(&s))
+            || (self.audio && self.transfer.upstream_bytes > 0)
+        {
+            return;
+        }
+        self.observation.terminal = Some(Terminal::Failure);
+        self.observation
+            .error
+            .local_code
+            .get_or_insert_with(|| code::UPSTREAM_BODY.into());
+        self.routing_fault = true;
     }
     fn record_end(&mut self, reason: &str) {
         use crate::usage::model::{EndCause, EndMetadata};
