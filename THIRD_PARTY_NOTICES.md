@@ -60,9 +60,9 @@ Additional behavioral regression references: Sub2API PRs #5469 (large first fram
 https://github.com/Wei-Shaw/sub2api/pull/6417
 https://github.com/Wei-Shaw/sub2api/pull/3172
 
-## yawc 0.4.2
+## yawc 0.4.4
 
-Unmodified WebSocket/deflate dependency, MPL-2.0. The full license is bundled in licenses/yawc-MPL-2.0.txt. Source is available at https://crates.io/api/v1/crates/yawc/0.4.2/download and https://github.com/infinitefield/yawc .
+Unmodified WebSocket/deflate dependency, MPL-2.0. The full license is bundled in licenses/yawc-MPL-2.0.txt. Source is available at https://crates.io/api/v1/crates/yawc/0.4.4/download and https://github.com/infinitefield/yawc .
 
 ## Tray interaction reference
 
