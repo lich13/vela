@@ -2,23 +2,18 @@
 //! signed in, and Quit. Each time the menu opens the accounts' own services
 //! are asked, and the rows change as the answers come, also while the menu is
 //! open. Nothing is asked while it is closed; what someone else saves of an
-//! Antigravity account meanwhile is listed.
+//! Antigravity account meanwhile is listed. This machine's accounts are read
+//! as another instance reads its own for the menu, in process.
 use crate::{
-    core,
     errors::code,
     gateway::ClientId,
     instances,
     runtime::Runtime,
     tray_quota_rpc::{
-        TrayQuotaAccount, TrayQuotaBounds, TrayQuotaClient, TrayQuotaPeriod, TrayQuotaResponse,
+        self, TrayQuotaAccount, TrayQuotaBounds, TrayQuotaClient as Client, TrayQuotaResponse,
         TrayQuotaTrack,
     },
-    usage::{
-        antigravity::quota::{Periods, Without},
-        claude_quota, codex_quota, commands, grok_quota,
-        model::{decimal_from_f64, failure, now as now_ms},
-        QuotaRound, Remaining,
-    },
+    usage::model::now as now_ms,
 };
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use parking_lot::Mutex;
@@ -61,14 +56,6 @@ const TRACK_INDENT: &str = "  ";
 const INDENT: &str = "    ";
 
 /// The clients, in the order the menu lists them.
-#[derive(Clone, Copy)]
-enum Client {
-    Codex,
-    Claude,
-    Antigravity,
-    Grok,
-    Pi,
-}
 const CLIENTS: [Client; 5] = [
     Client::Codex,
     Client::Claude,
@@ -121,7 +108,7 @@ struct Account {
     /// When its quota was last successfully fetched (Unix ms).
     refreshed_at: Option<i64>,
     /// The tracks under the title; each period in a track gets its own row.
-    tracks: Vec<Track>,
+    tracks: Vec<TrayQuotaTrack>,
     /// What is said under them: that the account is being read, or why it
     /// could not be.
     note: Option<String>,
@@ -158,39 +145,6 @@ impl Title {
             text.push_str(refreshed);
         }
         text
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Bounds {
-    Range(i64, i64),
-    Until(i64),
-}
-#[derive(Clone, Debug, PartialEq)]
-struct PeriodItem {
-    label: String,
-    bounds: Option<Bounds>,
-    remaining: Option<Decimal>,
-}
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Track {
-    /// Named track heading (e.g. Antigravity's "Gemini", "Claude / GPT"); `None` for single-track clients.
-    name: Option<&'static str>,
-    /// What each period is called, its local bounds, and the percentage left.
-    periods: Vec<PeriodItem>,
-}
-impl Track {
-    fn of(periods: Vec<Remaining>) -> Self {
-        Self {
-            name: None,
-            periods: periods
-                .into_iter()
-                .map(|period| PeriodItem {
-                    label: period.label,
-                    bounds: period.window.map(|(start, end)| Bounds::Range(start, end)),
-                    remaining: Some(period.remaining),
-                })
-                .collect(),
-        }
     }
 }
 impl Account {
@@ -231,8 +185,9 @@ enum Style {
     #[cfg(any(target_os = "macos", test))]
     Separator,
     Title(Title),
+    /// The heading of a named track, such as Antigravity's "Gemini".
     Track {
-        name: &'static str,
+        name: String,
     },
     /// One period of an account: its label, percentage, bar, and optional window.
     Detail(Gauge),
@@ -299,7 +254,7 @@ impl Left {
     }
     #[cfg(test)]
     fn of(percent: f64) -> Self {
-        Self::from_decimal(decimal_from_f64(percent).unwrap_or(Decimal::ZERO))
+        Self::from_decimal(crate::usage::model::decimal_from_f64(percent).unwrap_or(Decimal::ZERO))
     }
     fn text_with_width(&self, min_width: usize) -> String {
         let dec = self
@@ -371,9 +326,9 @@ fn format_refreshed_at(at_ms: i64, current_ms: i64) -> Option<String> {
         ))
     }
 }
-fn format_bounds(bounds: Bounds, current_ms: i64) -> Option<String> {
+fn format_bounds(bounds: TrayQuotaBounds, current_ms: i64) -> Option<String> {
     match bounds {
-        Bounds::Until(end_ms) => {
+        TrayQuotaBounds::Until { end: end_ms } => {
             if end_ms <= 0 {
                 return None;
             }
@@ -407,7 +362,10 @@ fn format_bounds(bounds: Bounds, current_ms: i64) -> Option<String> {
                 ))
             }
         }
-        Bounds::Range(start_ms, end_ms) => {
+        TrayQuotaBounds::Range {
+            start: start_ms,
+            end: end_ms,
+        } => {
             if end_ms <= 0 || start_ms >= end_ms {
                 return None;
             }
@@ -457,7 +415,7 @@ fn format_bounds(bounds: Bounds, current_ms: i64) -> Option<String> {
         }
     }
 }
-fn build_gauges(track: &Track, current_ms: i64) -> Vec<Gauge> {
+fn build_gauges(track: &TrayQuotaTrack, current_ms: i64) -> Vec<Gauge> {
     track
         .periods
         .iter()
@@ -496,14 +454,14 @@ fn entries_at(accounts: &[Account], current_ms: i64) -> Vec<Entry> {
             style: Style::Plain,
         })];
     }
-    let prepared: Vec<Vec<(Option<&'static str>, Vec<Gauge>)>> = accounts
+    let prepared: Vec<Vec<(Option<&str>, Vec<Gauge>)>> = accounts
         .iter()
         .map(|account| {
             account
                 .tracks
                 .iter()
                 .filter(|track| !track.periods.is_empty())
-                .map(|track| (track.name, build_gauges(track, current_ms)))
+                .map(|track| (track.name.as_deref(), build_gauges(track, current_ms)))
                 .collect()
         })
         .collect();
@@ -541,7 +499,9 @@ fn entries_at(accounts: &[Account], current_ms: i64) -> Vec<Entry> {
                 entries.push(Entry::Row(Row {
                     text: format!("{TRACK_INDENT}{name}"),
                     enabled: false,
-                    style: Style::Track { name },
+                    style: Style::Track {
+                        name: name.to_owned(),
+                    },
                 }));
             }
             for gauge in gauges {
@@ -586,110 +546,6 @@ fn title(client: ClientId, name: Option<&str>, plan: Option<&str>, current: bool
         current,
         refreshed_at: None,
     }
-}
-/// A plan as Claude Code's login names it, the way the other plans are written.
-fn capitalized(plan: &str) -> String {
-    let mut letters = plan.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
-}
-/// The tracks of an Antigravity account. A quota the account does not have is
-/// left out.
-fn antigravity_tracks(periods: &Periods) -> Vec<Track> {
-    [
-        ("Gemini", "gemini-5h", "gemini-weekly"),
-        ("Claude / GPT", "3p-5h", "3p-weekly"),
-    ]
-    .into_iter()
-    .map(|(name, burst, weekly)| Track {
-        name: Some(name),
-        periods: [("5H", burst), ("7D", weekly)]
-            .into_iter()
-            .filter_map(|(label, key)| {
-                let period = periods
-                    .get(key)
-                    .filter(|period| period.without != Some(Without::Disabled))?;
-                let remaining = period.remaining_decimal();
-                let bounds = (period.without.is_none()
-                    && remaining.is_some()
-                    && period.start < period.end
-                    && period.end >= 60_000)
-                    .then_some(Bounds::Range(period.start, period.end));
-                Some(PeriodItem {
-                    label: label.to_owned(),
-                    bounds,
-                    remaining,
-                })
-            })
-            .collect(),
-    })
-    .collect()
-}
-/// The account Grok Build is signed in to after its service was asked, none
-/// where Grok holds no official login.
-fn grok_account(
-    earlier: Option<Account>,
-    quota: Option<grok_quota::Quota>,
-    fetched_at: Option<i64>,
-) -> Option<Account> {
-    let quota = quota?;
-    let mut account = earlier
-        .filter(|earlier| earlier.id == quota.login)
-        .unwrap_or_else(|| Account {
-            id: quota.login.clone(),
-            title: title(ClientId::Grok, None, None, false),
-            ..Account::default()
-        });
-    let week_rem = quota
-        .week_remaining
-        .or_else(|| quota.week.and_then(decimal_from_f64));
-    let month_rem = quota
-        .month_remaining
-        .or_else(|| quota.month.and_then(decimal_from_f64));
-    if week_rem.is_none() && month_rem.is_none() {
-        if let Some(why) = quota.failed {
-            let over = why == grok_quota::OVER;
-            account.failed(why, over);
-            return Some(account);
-        }
-    }
-    if fetched_at.is_some() && (week_rem.is_some() || month_rem.is_some() || quota.failed.is_none())
-    {
-        account.refreshed_at = fetched_at;
-    }
-    let read = account
-        .tracks
-        .pop()
-        .map(|track| track.periods)
-        .unwrap_or_default();
-    let week_bounds = quota.week_period.map(|(s, e)| Bounds::Range(s, e));
-    let month_bounds = quota.month_end.map(Bounds::Until);
-    let periods = [
-        ("周", week_rem, week_bounds),
-        ("月", month_rem, month_bounds),
-    ]
-    .into_iter()
-    .filter_map(|(label, remaining, bounds)| match remaining {
-        Some(remaining) => Some(PeriodItem {
-            label: label.to_owned(),
-            bounds,
-            remaining: Some(remaining),
-        }),
-        // A question was not answered, and this may be what it would
-        // have told.
-        None if quota.failed.is_some() => read.iter().find(|was| was.label == label).cloned(),
-        // Both were answered: the account has no such period.
-        None => None,
-    })
-    .collect();
-    account.tracks = vec![Track {
-        name: None,
-        periods,
-    }];
-    account.note = quota.failed;
-    Some(account)
 }
 /// The account with `id` as it was listed before, its title apart: what was
 /// read of it stays until it is read again, so that a menu opened again does
@@ -756,8 +612,6 @@ enum ActiveTarget {
 #[derive(Clone, Debug, Default)]
 struct InstanceCache {
     accounts: [Vec<Account>; CLIENTS.len()],
-    /// What the last asking of local Antigravity accounts came to.
-    antigravity: Option<Result<QuotaRound, String>>,
     /// Why each client's accounts on this instance could not be read the
     /// last time they were.
     errors: [Option<String>; CLIENTS.len()],
@@ -969,9 +823,9 @@ impl TrayState {
         }
     }
 
-    fn begin_reading(&mut self, client: Client, ask: bool) -> Option<(String, u64, bool)> {
-        let (instance, is_local) = match &self.target {
-            ActiveTarget::Local => (instances::LOCAL.to_owned(), true),
+    fn begin_reading(&mut self, client: Client, ask: bool) -> Option<(String, u64)> {
+        let instance = match &self.target {
+            ActiveTarget::Local => instances::LOCAL.to_owned(),
             ActiveTarget::Remote {
                 id,
                 status,
@@ -984,13 +838,13 @@ impl TrayState {
                 if !ask && *status != instances::Status::Connected {
                     return None;
                 }
-                (id.clone(), false)
+                id.clone()
             }
             ActiveTarget::Loading | ActiveTarget::Invalid(_) => return None,
         };
         let (next, go) = self.reading[client as usize].begin(ask);
         self.reading[client as usize] = next;
-        go.then_some((instance, self.generation, is_local))
+        go.then_some((instance, self.generation))
     }
 
     fn end_reading(&mut self, instance: &str, generation: u64, client: Client) -> bool {
@@ -1155,42 +1009,10 @@ impl TrayState {
     }
 }
 
-fn track_name(name: Option<&str>) -> Option<&'static str> {
-    match name {
-        Some("Gemini") => Some("Gemini"),
-        Some("Claude / GPT") => Some("Claude / GPT"),
-        _ => None,
-    }
-}
-
-fn convert_remote_period(period: TrayQuotaPeriod) -> PeriodItem {
-    PeriodItem {
-        label: period.label,
-        bounds: period.bounds.map(|b| match b {
-            TrayQuotaBounds::Range { start, end } => Bounds::Range(start, end),
-            TrayQuotaBounds::Until { end } => Bounds::Until(end),
-        }),
-        remaining: period.remaining,
-    }
-}
-
-fn convert_remote_tracks(tracks: Vec<TrayQuotaTrack>) -> Vec<Track> {
-    tracks
-        .into_iter()
-        .map(|track| Track {
-            name: track_name(track.name.as_deref()),
-            periods: track
-                .periods
-                .into_iter()
-                .map(convert_remote_period)
-                .collect(),
-        })
-        .collect()
-}
-
-fn apply_remote_codex_list(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount>) {
-    let several = remote.len() > 1;
-    let next = remote
+/// The Codex accounts as they are listed, each before it is asked for.
+fn apply_codex_list(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>) {
+    let several = told.len() > 1;
+    let next = told
         .into_iter()
         .map(|item| {
             let t = title(
@@ -1205,7 +1027,8 @@ fn apply_remote_codex_list(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAcc
     *accounts = next;
 }
 
-fn apply_remote_codex_account(accounts: &mut [Account], item: TrayQuotaAccount) {
+/// What one Codex account was answered, among the others as they stand.
+fn apply_codex_account(accounts: &mut [Account], item: TrayQuotaAccount) {
     let several = accounts.len() > 1;
     let Some(account) = accounts.iter_mut().find(|account| account.id == item.id) else {
         return;
@@ -1220,14 +1043,14 @@ fn apply_remote_codex_account(accounts: &mut [Account], item: TrayQuotaAccount) 
             item.current && several,
         );
         account.refreshed_at = item.refreshed_at;
-        account.tracks = convert_remote_tracks(item.tracks);
+        account.tracks = item.tracks;
         account.note = None;
     }
 }
 
-fn apply_remote_claude(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount>) {
+fn apply_claude(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>) {
     accounts.clear();
-    for item in remote {
+    for item in told {
         accounts.push(Account {
             id: item.id,
             title: title(
@@ -1237,23 +1060,22 @@ fn apply_remote_claude(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount
                 false,
             ),
             refreshed_at: item.refreshed_at,
-            tracks: convert_remote_tracks(item.tracks),
+            tracks: item.tracks,
             note: item.note,
         });
     }
 }
 
-fn apply_remote_antigravity(
-    accounts: &mut Vec<Account>,
-    remote: Vec<TrayQuotaAccount>,
-    asked: bool,
-) {
-    let several = remote.len() > 1;
-    let next = remote
+/// The saved Antigravity accounts with the periods last saved for each. Where
+/// they were only listed, the account marked and what was said under each
+/// stay as the last asking left them.
+fn apply_antigravity(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>, asked: bool) {
+    let several = told.len() > 1;
+    let next = told
         .into_iter()
         .map(|item| {
             let earlier = accounts.iter().find(|account| account.id == item.id);
-            let tracks = convert_remote_tracks(item.tracks);
+            let tracks = item.tracks;
             let current = if asked {
                 item.current
             } else {
@@ -1287,9 +1109,12 @@ fn apply_remote_antigravity(
     *accounts = next;
 }
 
-fn apply_remote_grok(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount>) {
+/// The account Grok Build is signed in to after its service was asked, none
+/// where Grok holds no official login. A period that could not be asked for
+/// stays as it was read before with the same login.
+fn apply_grok(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>) {
     let earlier = accounts.pop();
-    let Some(item) = remote.into_iter().next() else {
+    let Some(item) = told.into_iter().next() else {
         return;
     };
     let mut account = earlier
@@ -1299,11 +1124,10 @@ fn apply_remote_grok(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount>)
             title: title(ClientId::Grok, None, None, false),
             ..Account::default()
         });
-    let incoming: Vec<PeriodItem> = item
+    let incoming: Vec<_> = item
         .tracks
         .into_iter()
         .flat_map(|track| track.periods)
-        .map(convert_remote_period)
         .collect();
     if incoming.is_empty() {
         if let Some(why) = item.note {
@@ -1330,7 +1154,7 @@ fn apply_remote_grok(accounts: &mut Vec<Account>, remote: Vec<TrayQuotaAccount>)
             }
         }
     }
-    account.tracks = vec![Track {
+    account.tracks = vec![TrayQuotaTrack {
         name: None,
         periods,
     }];
@@ -1354,10 +1178,40 @@ fn apply_pi(accounts: &mut Vec<Account>, told: Vec<TrayQuotaAccount>) {
                 false,
             ),
             refreshed_at: item.refreshed_at,
-            tracks: convert_remote_tracks(item.tracks),
+            tracks: item.tracks,
             note: item.note,
         })
         .collect();
+}
+
+/// A change to the accounts of one client.
+type Change = Box<dyn FnOnce(&mut Vec<Account>) + Send>;
+
+/// Lists this machine's Codex accounts and, with `ask`, asks for the quota
+/// of each, handing `put` every change as it comes. The logins are read once,
+/// for the listing and every question: asked for one by one the way another
+/// instance's accounts are, each question would read them all again.
+async fn codex_here(
+    runtime: &Arc<Runtime>,
+    ask: bool,
+    put: impl Fn(Change),
+) -> crate::storage::Result<()> {
+    let logins = tray_quota_rpc::codex_logins(runtime).await?;
+    let listed = logins.iter().map(tray_quota_rpc::codex_listed).collect();
+    put(Box::new(|accounts: &mut Vec<Account>| {
+        apply_codex_list(accounts, listed)
+    }));
+    if ask {
+        let put = &put;
+        futures_util::future::join_all(logins.iter().map(|login| async move {
+            let told = tray_quota_rpc::ask_codex_login(login).await;
+            put(Box::new(|accounts: &mut Vec<Account>| {
+                apply_codex_account(accounts, told)
+            }));
+        }))
+        .await;
+    }
+    Ok(())
 }
 
 enum ShownItem {
@@ -1387,13 +1241,6 @@ pub(crate) struct Tray {
     /// One listing of the Antigravity accounts at a time, so that what an
     /// earlier one read does not replace what a later one did.
     listing: tokio::sync::Mutex<()>,
-}
-
-fn claude_periods(windows: &[claude_quota::Window]) -> Vec<PeriodItem> {
-    crate::tray_quota_rpc::claude_periods(windows)
-        .into_iter()
-        .map(convert_remote_period)
-        .collect()
 }
 
 impl Tray {
@@ -1436,7 +1283,9 @@ impl Tray {
                     state.is_local().then_some(state.generation)
                 };
                 if let Some(generation) = target {
-                    listener.antigravity_saved_local(generation).await;
+                    listener
+                        .antigravity_saved(instances::LOCAL, generation)
+                        .await;
                 }
             }
         });
@@ -1491,7 +1340,7 @@ impl Tray {
         if let Some((instance, generation)) = target {
             let tray = self.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = tray.antigravity_remote_saved(&instance, generation).await;
+                let _ = tray.antigravity_saved(&instance, generation).await;
             });
         }
     }
@@ -1523,37 +1372,24 @@ impl Tray {
     /// one that is only being listed is asked once it has been.
     fn read(self: &Arc<Self>, ask: bool) {
         for client in CLIENTS {
-            let Some((instance, generation, is_local)) =
-                self.state.lock().begin_reading(client, ask)
-            else {
+            let Some((instance, generation)) = self.state.lock().begin_reading(client, ask) else {
                 continue;
             };
             let tray = self.clone();
             tauri::async_runtime::spawn(async move {
                 let mut ask = ask;
                 loop {
-                    if is_local {
-                        match client {
-                            Client::Codex => tray.codex_local(generation, ask).await,
-                            Client::Antigravity => tray.antigravity_local(generation, ask).await,
-                            Client::Claude if ask => tray.claude_local(generation).await,
-                            Client::Grok if ask => tray.grok_local(generation).await,
-                            Client::Pi if ask => tray.pi_local(generation).await,
-                            Client::Claude | Client::Grok | Client::Pi => {}
+                    match client {
+                        Client::Codex => tray.codex(&instance, generation, ask).await,
+                        Client::Antigravity => tray.antigravity(&instance, generation, ask).await,
+                        Client::Claude if ask => {
+                            tray.ask(&instance, generation, client, apply_claude).await
                         }
-                    } else {
-                        match client {
-                            Client::Codex => tray.codex_remote(&instance, generation, ask).await,
-                            Client::Antigravity => {
-                                tray.antigravity_remote(&instance, generation, ask).await
-                            }
-                            Client::Claude if ask => {
-                                tray.claude_remote(&instance, generation).await
-                            }
-                            Client::Grok if ask => tray.grok_remote(&instance, generation).await,
-                            Client::Pi if ask => tray.pi_remote(&instance, generation).await,
-                            Client::Claude | Client::Grok | Client::Pi => {}
+                        Client::Grok if ask => {
+                            tray.ask(&instance, generation, client, apply_grok).await
                         }
+                        Client::Pi if ask => tray.pi(&instance, generation).await,
+                        Client::Claude | Client::Grok | Client::Pi => {}
                     }
                     if !tray.state.lock().end_reading(&instance, generation, client) {
                         break;
@@ -1615,7 +1451,7 @@ impl Tray {
         &self,
         instance: &str,
         expected_channel: Option<u64>,
-        client: TrayQuotaClient,
+        client: Client,
         ask: bool,
         account_key: Option<&str>,
     ) -> crate::storage::Result<(u64, TrayQuotaResponse)> {
@@ -1715,62 +1551,36 @@ impl Tray {
         Ok(())
     }
 
-    async fn codex_local(self: &Arc<Self>, generation: u64, ask: bool) {
-        let runtime = self.runtime.clone();
-        let Ok(logins) =
-            tauri::async_runtime::spawn_blocking(move || runtime.core.lock().quota_logins()).await
-        else {
-            let error = failure("Codex 账号列表读取中断");
-            return self.record_error(instances::LOCAL, generation, Client::Codex, error);
-        };
-        let named = |login: &core::QuotaLogin, plan: Option<&str>| {
-            title(
-                ClientId::Codex,
-                Some(&login.name),
-                plan,
-                login.current && logins.len() > 1,
-            )
-        };
-        self.set(instances::LOCAL, generation, Client::Codex, |accounts| {
-            *accounts = logins
-                .iter()
-                .map(|login| {
-                    let title = named(login, login.plan.as_deref());
-                    listed(accounts, login.key.clone(), title)
-                })
-                .collect();
-        });
-        if !ask {
-            return;
+    /// `client`'s accounts on `instance` as they are told for the menu: read
+    /// in process for this machine, asked over `channel` of another, and what
+    /// channel that was.
+    async fn quota(
+        &self,
+        instance: &str,
+        channel: Option<u64>,
+        client: Client,
+        ask: bool,
+    ) -> crate::storage::Result<(Option<u64>, TrayQuotaResponse)> {
+        if instance == instances::LOCAL {
+            let told = tray_quota_rpc::read(&self.runtime, client, ask, None).await?;
+            return Ok((None, told));
         }
-        futures_util::future::join_all(logins.iter().map(|login| async {
-            let answer = codex_quota::quota(login).await;
-            let fetched_at = now_ms();
-            self.set(instances::LOCAL, generation, Client::Codex, |accounts| {
-                let Some(account) = accounts.iter_mut().find(|account| account.id == login.key)
-                else {
-                    return;
-                };
-                match answer {
-                    Ok(quota) => {
-                        account.title = named(login, quota.plan.as_deref());
-                        account.refreshed_at = Some(fetched_at);
-                        account.tracks = vec![Track::of(quota.periods)];
-                        account.note = None;
-                    }
-                    Err(error) => {
-                        let over = error.message == codex_quota::OVER;
-                        account.failed(error.message, over);
-                    }
-                }
-            });
-        }))
-        .await;
+        let (channel, told) = self
+            .call_remote_quota(instance, channel, client, ask, None)
+            .await?;
+        Ok((Some(channel), told))
     }
 
-    async fn codex_remote(self: &Arc<Self>, instance: &str, generation: u64, ask: bool) {
+    async fn codex(self: &Arc<Self>, instance: &str, generation: u64, ask: bool) {
+        if instance == instances::LOCAL {
+            let put = |change: Change| self.set(instance, generation, Client::Codex, change);
+            if let Err(error) = codex_here(&self.runtime, ask, put).await {
+                self.record_error(instance, generation, Client::Codex, error);
+            }
+            return;
+        }
         let (channel, listed_resp) = match self
-            .call_remote_quota(instance, None, TrayQuotaClient::Codex, false, None)
+            .call_remote_quota(instance, None, Client::Codex, false, None)
             .await
         {
             Ok(resp) => resp,
@@ -1785,26 +1595,20 @@ impl Tray {
             .map(|account| account.id.clone())
             .collect();
         self.set(instance, generation, Client::Codex, |accounts| {
-            apply_remote_codex_list(accounts, listed_resp.accounts);
+            apply_codex_list(accounts, listed_resp.accounts);
         });
         if !ask || keys.is_empty() {
             return;
         }
         futures_util::future::join_all(keys.into_iter().map(|key| async move {
             match self
-                .call_remote_quota(
-                    instance,
-                    Some(channel),
-                    TrayQuotaClient::Codex,
-                    true,
-                    Some(&key),
-                )
+                .call_remote_quota(instance, Some(channel), Client::Codex, true, Some(&key))
                 .await
             {
                 Ok((_, resp)) => {
                     if let Some(item) = resp.accounts.into_iter().next() {
                         self.set(instance, generation, Client::Codex, |accounts| {
-                            apply_remote_codex_account(accounts, item);
+                            apply_codex_account(accounts, item);
                         });
                     }
                 }
@@ -1821,155 +1625,37 @@ impl Tray {
         .await;
     }
 
-    async fn claude_local(self: &Arc<Self>, generation: u64) {
-        let view = match commands::claude_quota_for_tray(&self.runtime).await {
-            Ok(view) => view,
-            Err(error) => {
-                return self.record_error(instances::LOCAL, generation, Client::Claude, error)
-            }
-        };
-        self.set(instances::LOCAL, generation, Client::Claude, |accounts| {
-            accounts.clear();
-            if view.error.as_deref() == Some(claude_quota::SIGNED_OUT) {
-                return;
-            }
-            let periods = claude_periods(&view.windows);
-            accounts.push(Account {
-                id: String::new(),
-                title: title(
-                    ClientId::Claude,
-                    view.account.as_deref(),
-                    view.plan.as_deref().map(capitalized).as_deref(),
-                    false,
-                ),
-                refreshed_at: view.updated_at,
-                tracks: vec![Track {
-                    name: None,
-                    periods,
-                }],
-                note: view.error,
-            });
-        });
-    }
-
-    async fn claude_remote(self: &Arc<Self>, instance: &str, generation: u64) {
-        match self
-            .call_remote_quota(instance, None, TrayQuotaClient::Claude, true, None)
-            .await
-        {
-            Ok((_, resp)) => {
-                self.set(instance, generation, Client::Claude, |accounts| {
-                    apply_remote_claude(accounts, resp.accounts);
-                });
-            }
-            Err(error) => self.record_error(instance, generation, Client::Claude, error),
+    /// Asks for `client`'s accounts on `instance` and puts what is told with
+    /// `apply`.
+    async fn ask(
+        self: &Arc<Self>,
+        instance: &str,
+        generation: u64,
+        client: Client,
+        apply: fn(&mut Vec<Account>, Vec<TrayQuotaAccount>),
+    ) {
+        match self.quota(instance, None, client, true).await {
+            Ok((_, told)) => self.set(instance, generation, client, |accounts| {
+                apply(accounts, told.accounts);
+            }),
+            Err(error) => self.record_error(instance, generation, client, error),
         }
     }
 
-    async fn antigravity_local(self: &Arc<Self>, generation: u64, ask: bool) {
-        self.antigravity_saved_local(generation).await;
-        if !ask {
-            return;
-        }
-        let round = self.runtime.usage.refresh_antigravity_quota().await;
-        {
-            let mut state = self.state.lock();
-            if !state.matches(instances::LOCAL, generation) {
-                return;
-            }
-            state
-                .caches
-                .entry(instances::LOCAL.to_owned())
-                .or_default()
-                .antigravity = Some(round.map_err(|error| error.message));
-        }
-        self.antigravity_saved_local(generation).await;
-    }
-
-    /// Lists the local saved Antigravity accounts with the periods last saved
-    /// for each, which the usage page and the session reading save as well.
-    async fn antigravity_saved_local(self: &Arc<Self>, generation: u64) {
-        let _one = self.listing.lock().await;
-        let usage = self.runtime.usage.clone();
-        let saved = tauri::async_runtime::spawn_blocking(move || usage.antigravity_quotas())
-            .await
-            .unwrap_or_else(|_| Err(failure("Antigravity 额度读取中断")));
-        let saved = match saved {
-            Ok(saved) => saved,
-            Err(error) => {
-                return self.record_error(instances::LOCAL, generation, Client::Antigravity, error)
-            }
-        };
-        let round = {
-            let state = self.state.lock();
-            if !state.matches(instances::LOCAL, generation) {
-                return;
-            }
-            state
-                .caches
-                .get(instances::LOCAL)
-                .and_then(|cache| cache.antigravity.clone())
-        };
-        let several = saved.len() > 1;
-        self.set(
-            instances::LOCAL,
-            generation,
-            Client::Antigravity,
-            |accounts| {
-                *accounts = saved
-                    .into_iter()
-                    .map(|(account, periods, refreshed_at)| {
-                        let tracks = antigravity_tracks(&periods);
-                        let current = matches!(
-                            &round,
-                            Some(Ok(round)) if round.current.as_deref() == Some(account.id.as_str())
-                        );
-                        let note = match &round {
-                            None if tracks.iter().all(|track| track.periods.is_empty()) => {
-                                Some(READING.to_owned())
-                            }
-                            None => None,
-                            Some(Ok(round)) => round.failed.get(&account.id).cloned(),
-                            Some(Err(error)) => Some(error.clone()),
-                        };
-                        Account {
-                            title: title(
-                                ClientId::Agy,
-                                Some(&account.name),
-                                None,
-                                current && several,
-                            ),
-                            id: account.id,
-                            refreshed_at,
-                            tracks,
-                            note,
-                        }
-                    })
-                    .collect();
-            },
-        );
-    }
-
-    async fn antigravity_remote(self: &Arc<Self>, instance: &str, generation: u64, ask: bool) {
-        let Some(channel) = self.antigravity_remote_saved(instance, generation).await else {
+    async fn antigravity(self: &Arc<Self>, instance: &str, generation: u64, ask: bool) {
+        let Some(channel) = self.antigravity_saved(instance, generation).await else {
             return;
         };
         if !ask {
             return;
         }
         match self
-            .call_remote_quota(
-                instance,
-                Some(channel),
-                TrayQuotaClient::Antigravity,
-                true,
-                None,
-            )
+            .quota(instance, channel, Client::Antigravity, true)
             .await
         {
-            Ok((_, resp)) => {
+            Ok((_, told)) => {
                 self.set(instance, generation, Client::Antigravity, |accounts| {
-                    apply_remote_antigravity(accounts, resp.accounts, true);
+                    apply_antigravity(accounts, told.accounts, true);
                 });
             }
             Err(error) => {
@@ -1978,19 +1664,20 @@ impl Tray {
         }
     }
 
-    async fn antigravity_remote_saved(
+    /// Lists the saved Antigravity accounts on `instance` with the periods
+    /// last saved for each, which the usage page and the session reading save
+    /// as well, and tells the channel they came over, if any; nothing where
+    /// they could not be listed.
+    async fn antigravity_saved(
         self: &Arc<Self>,
         instance: &str,
         generation: u64,
-    ) -> Option<u64> {
+    ) -> Option<Option<u64>> {
         let _one = self.listing.lock().await;
-        match self
-            .call_remote_quota(instance, None, TrayQuotaClient::Antigravity, false, None)
-            .await
-        {
-            Ok((channel, resp)) => {
+        match self.quota(instance, None, Client::Antigravity, false).await {
+            Ok((channel, told)) => {
                 self.set(instance, generation, Client::Antigravity, |accounts| {
-                    apply_remote_antigravity(accounts, resp.accounts, false);
+                    apply_antigravity(accounts, told.accounts, false);
                 });
                 Some(channel)
             }
@@ -2001,49 +1688,9 @@ impl Tray {
         }
     }
 
-    async fn grok_local(self: &Arc<Self>, generation: u64) {
-        let home = match self.runtime.home(ClientId::Grok) {
-            Ok(home) => home,
-            Err(error) => {
-                return self.record_error(instances::LOCAL, generation, Client::Grok, error)
-            }
-        };
-        let quota = grok_quota::quota(&home).await;
-        let fetched_at = now_ms();
-        self.set(instances::LOCAL, generation, Client::Grok, |accounts| {
-            let account = grok_account(accounts.pop(), quota, Some(fetched_at));
-            accounts.extend(account);
-        });
-    }
-
-    async fn grok_remote(self: &Arc<Self>, instance: &str, generation: u64) {
-        match self
-            .call_remote_quota(instance, None, TrayQuotaClient::Grok, true, None)
-            .await
-        {
-            Ok((_, resp)) => {
-                self.set(instance, generation, Client::Grok, |accounts| {
-                    apply_remote_grok(accounts, resp.accounts);
-                });
-            }
-            Err(error) => self.record_error(instance, generation, Client::Grok, error),
-        }
-    }
-
-    async fn pi_local(self: &Arc<Self>, generation: u64) {
-        match crate::tray_quota_rpc::get_tray_quota(&self.runtime, TrayQuotaClient::Pi, true, None)
-            .await
-        {
-            Ok(told) => self.set(instances::LOCAL, generation, Client::Pi, |accounts| {
-                apply_pi(accounts, told.accounts);
-            }),
-            Err(error) => self.record_error(instances::LOCAL, generation, Client::Pi, error),
-        }
-    }
-
     /// A server from before pi is not asked, and its failing to answer for
     /// pi is no failure: it has none of pi's logins to tell.
-    async fn pi_remote(self: &Arc<Self>, instance: &str, generation: u64) {
+    async fn pi(self: &Arc<Self>, instance: &str, generation: u64) {
         let before_pi = || {
             self.instances
                 .is_command_unsupported_live(instance, instances::PI_COMMAND)
@@ -2051,10 +1698,7 @@ impl Tray {
         let told = if before_pi() {
             Ok(Vec::new())
         } else {
-            match self
-                .call_remote_quota(instance, None, TrayQuotaClient::Pi, true, None)
-                .await
-            {
+            match self.quota(instance, None, Client::Pi, true).await {
                 Ok((_, told)) => Ok(told.accounts),
                 Err(_) if before_pi() => Ok(Vec::new()),
                 Err(error) => Err(error),
