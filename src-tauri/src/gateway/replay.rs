@@ -37,6 +37,19 @@ pub(super) fn decode_prefix(
     }
     Ok(text)
 }
+/// The body is sent as it is, under no content encoding.
+fn plain(encoding: &str) -> bool {
+    let encoding = encoding.trim();
+    encoding.is_empty() || encoding.eq_ignore_ascii_case("identity")
+}
+/// `decode_prefix` of bytes held already: a plain body comes back as it is,
+/// uncopied.
+fn decode(bytes: Bytes, encoding: &str, limit: usize) -> Result<Bytes, BoxError> {
+    if plain(encoding) {
+        return Ok(bytes.slice(..bytes.len().min(limit)));
+    }
+    decode_prefix(&bytes, encoding, limit).map(Bytes::from)
+}
 pub fn empty() -> WireBody {
     Full::new(Bytes::new())
         .map_err(|e| match e {})
@@ -376,7 +389,8 @@ impl Replay {
         B: Body<Data = Bytes> + Unpin,
         B::Error: std::error::Error + Send + Sync + 'static,
     {
-        let mut memory = BytesMut::new();
+        let mut memory =
+            BytesMut::with_capacity(body.size_hint().lower().min(MEMORY_LIMIT as u64) as usize);
         let mut disk = None;
         let mut writer = None;
         let mut length = 0;
@@ -672,7 +686,7 @@ impl Replay {
         let effort = effort.map(|(holder, level)| (holder, level.to_owned()));
         let vertex = vertex.map(|(base, path)| (base.to_owned(), path.to_owned()));
         tokio::task::spawn_blocking(move || {
-            let decoded = decode_prefix(&bytes, &encoding, MAX_BODY as usize + 1)?;
+            let decoded = decode(bytes, &encoding, MAX_BODY as usize + 1)?;
             if decoded.len() as u64 > MAX_BODY {
                 return Err(io::Error::other("request too large").into());
             }
@@ -742,8 +756,6 @@ impl Replay {
         .await
         .map_err(|_| io::Error::other("request rewriting interrupted"))?
     }
-    /// The request without one top-level member, or `None` to send it as it
-    /// came: when it has no such member, or is not a JSON object at all.
     /// The body read as `T` as it streams, when it holds one of `needles`:
     /// what `T` leaves out is passed over unkept, however long. `None` where
     /// it holds none of them, or is no `T`.
@@ -849,33 +861,18 @@ impl Replay {
         .ok()
         .flatten()
     }
+    /// The request without one top-level member, or `None` to send it as it
+    /// came: when it has no such member, or is not a JSON object at all.
     pub async fn without(&self, encoding: &str, member: &'static str) -> Option<Bytes> {
-        let trimmed_enc = encoding.trim();
-        let is_identity = trimmed_enc.is_empty() || trimmed_enc.eq_ignore_ascii_case("identity");
         let needle = format!("\"{member}\"");
-        if is_identity {
-            if let Payload::Memory(bytes) = &self.payload {
-                if bytes.len() as u64 > MAX_BODY
-                    || memchr::memmem::find(bytes, needle.as_bytes()).is_none()
-                {
-                    return None;
-                }
-                let bytes = bytes.clone();
-                return tokio::task::spawn_blocking(move || {
-                    let mut map: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
-                        serde_json::from_slice(&bytes).ok()?;
-                    map.remove(member)?;
-                    serde_json::to_vec(&map).ok().map(Bytes::from)
-                })
-                .await
-                .ok()
-                .flatten();
-            }
+        if let (true, Payload::Memory(bytes)) = (plain(encoding), &self.payload) {
+            // Most requests hold no such member, which is seen right here.
+            memchr::memmem::find(bytes, needle.as_bytes())?;
         }
         let bytes = self.prefix(MAX_BODY as usize).await.ok()?;
         let encoding = encoding.to_owned();
         tokio::task::spawn_blocking(move || {
-            let decoded = decode_prefix(&bytes, &encoding, MAX_BODY as usize + 1).ok()?;
+            let decoded = decode(bytes, &encoding, MAX_BODY as usize + 1).ok()?;
             if decoded.len() as u64 > MAX_BODY
                 || memchr::memmem::find(&decoded, needle.as_bytes()).is_none()
             {
@@ -893,14 +890,14 @@ impl Replay {
     pub fn has_trailers(&self) -> bool {
         self.trailers.is_some()
     }
-    pub async fn prefix(&self, limit: usize) -> Result<Vec<u8>, BoxError> {
+    pub async fn prefix(&self, limit: usize) -> Result<Bytes, BoxError> {
         match &self.payload {
-            Payload::Memory(bytes) => Ok(bytes[..bytes.len().min(limit)].to_vec()),
+            Payload::Memory(bytes) => Ok(bytes.slice(..bytes.len().min(limit))),
             Payload::Disk(file) => {
                 let reader = tokio::fs::File::open(file.path()).await?;
                 let mut bytes = Vec::new();
                 reader.take(limit as u64).read_to_end(&mut bytes).await?;
-                Ok(bytes)
+                Ok(bytes.into())
             }
         }
     }

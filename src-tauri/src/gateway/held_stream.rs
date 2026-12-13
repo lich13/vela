@@ -374,17 +374,21 @@ pub(super) async fn waiting(
             };
             match frame {
                 Ok(frame) => {
-                    if let Some(bytes) = frame.data_ref() {
-                        if decoder.feed(bytes).is_err() {
+                    let Ok(data) = frame.into_data() else {
+                        continue;
+                    };
+                    let bytes = if matches!(decoder, Decoder::Plain(_)) {
+                        // Nothing to decode: the frame goes on as it came.
+                        data
+                    } else {
+                        if decoder.feed(&data).is_err() {
                             let _ = tx.send(Ok(fallback_failure(call, 502))).await;
                             return;
                         }
-                        let bytes = std::mem::take(decoder.sink());
-                        if !bytes.is_empty()
-                            && tx.send(Ok(Frame::data(Bytes::from(bytes)))).await.is_err()
-                        {
-                            return;
-                        }
+                        Bytes::from(std::mem::take(decoder.sink()))
+                    };
+                    if !bytes.is_empty() && tx.send(Ok(Frame::data(bytes))).await.is_err() {
+                        return;
                     }
                 }
                 Err(_) => {
