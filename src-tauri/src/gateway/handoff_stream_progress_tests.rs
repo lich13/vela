@@ -14,7 +14,6 @@ use super::{
 };
 use crate::gateway::test_support::compacted_hints;
 use crate::gateway::test_support::policy_provider;
-use crate::gateway::test_support::settle;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, StreamBody};
@@ -1060,7 +1059,13 @@ async fn ws_reconnect_allows_slow_handshake_before_first_event_deadline() {
 
     assert_eq!(handshakes.load(Ordering::SeqCst), 2);
     assert_eq!(frames.load(Ordering::SeqCst), 2);
-    settle(&gateway).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while gateway.view().providers[0].active_requests != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("websocket request slot did not settle");
     let view = gateway.view();
     assert_eq!(view.providers[0].active_requests, 0);
     assert_eq!(view.providers[0].health.failures, 0);
