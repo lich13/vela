@@ -127,14 +127,14 @@
     --line-strong: rgba(15, 23, 42, 0.18);
     --backdrop: rgba(15, 23, 42, 0.36);
 
-    --accent: #0284c7;
+    --accent: #0369a1;
     --accent-blue: #2563eb;
     --accent-violet: #6d28d9;
     --accent-amber: #b45309;
-    --accent-emerald: #059669;
+    --accent-emerald: #047857;
     --accent-fuchsia: #c026d3;
     --accent-rose: #e11d48;
-    --accent-teal: #0d9488;
+    --accent-teal: #0f766e;
     --accent-slate: #475569;
     --accent-soft: rgba(2, 132, 199, 0.11);
     --accent-blue-soft: rgba(37, 99, 235, 0.1);
@@ -157,7 +157,7 @@
     --active-line: rgba(15, 23, 42, 0.04);
     --selection: rgba(2, 132, 199, 0.1);
 
-    --success: #059669;
+    --success: #047857;
     --success-soft: rgba(5, 150, 105, 0.12);
     --warning: #b45309;
     --warning-soft: rgba(217, 119, 6, 0.12);
@@ -165,10 +165,10 @@
     --error-soft: rgba(225, 29, 72, 0.11);
 
     --latency-fast: #0891b2;
-    --latency-good: #059669;
+    --latency-good: #047857;
     --latency-ok: #65a30d;
-    --latency-warn: #d97706;
-    --latency-slow: #ea580c;
+    --latency-warn: #b45309;
+    --latency-slow: #c2410c;
     --latency-critical: #dc2626;
     --tps: #334155;
 
