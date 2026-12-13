@@ -25,6 +25,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
+import AgentUpdates from "./AgentUpdates";
 import { command, local } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { useInstance } from "./instance";
@@ -473,6 +474,7 @@ export function SettingsForm({
           <Github size={15} />
           GitHub
         </button>
+        <AgentUpdates />
         {update?.hasUpdate && (
           <button type="button" className="text-button" onClick={openUpdate}>
             更新 v{update.latestVersion}
