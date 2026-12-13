@@ -1438,3 +1438,226 @@ async fn a_turn_held_whole_that_fails_hands_on_its_failure_alone() {
     drop(client);
     g.stop().await.unwrap();
 }
+
+/// A turn that must have the web searched by its provider.
+const SEARCHING: &str = r#"{"type":"response.create","model":"fixture-model","input":"fixture","tools":[{"type":"web_search"}],"tool_choice":"required"}"#;
+/// The same, following the response the fixture providers answer with.
+const SEARCHING_ON: &str = r#"{"type":"response.create","model":"fixture-model","previous_response_id":"fixture-native-response","input":"fixture","tools":[{"type":"web_search"}],"tool_choice":"required"}"#;
+
+/// The fixture's provider at `index` no longer searches: set not to, or
+/// seen not to, as `learned` says. Either leaves its version as it was.
+fn without_search(g: &Gateway, t: &tempfile::TempDir, index: usize, learned: bool) {
+    use crate::gateway::model::Ability;
+    let provider = g.view().providers[index].clone();
+    let route = g.route(&provider.id).unwrap();
+    if learned {
+        g.abilities().learn_unsupported(
+            &route.provider,
+            Ability::HostedSearch,
+            std::time::SystemTime::now(),
+        );
+    } else {
+        update(
+            g,
+            t,
+            form(json!({
+                "id": provider.id,
+                "baseUrl": provider.base_url,
+                "token": "",
+                "abilities": {"hosted_search": "off"},
+            })),
+        );
+    }
+    let now = g.route(&provider.id).unwrap();
+    assert_eq!(now.provider.version, route.provider.version);
+    assert!(!g.admits(
+        &now,
+        crate::gateway::ability::Needs::of(&[Ability::HostedSearch])
+    ));
+}
+
+/// Takes the one slot of the provider `id` before a turn comes for it.
+async fn take_the_slot(g: &Gateway, id: &str) -> crate::gateway::admission::Admission {
+    g.0.admission
+        .acquire(
+            &[g.route(id).unwrap()],
+            false,
+            100,
+            &mut crate::gateway::admission::Budget::new(5),
+        )
+        .await
+        .unwrap()
+}
+
+/// The client is closed as having no provider to take the turn.
+async fn closed_unserved(client: &mut yawc::TcpWebSocket, phase: &str) {
+    let closed = native_next("client waiting for close", client)
+        .await
+        .unwrap();
+    assert_eq!(
+        closed.opcode(),
+        yawc::OpCode::Close,
+        "{phase}: {}",
+        closed.as_str()
+    );
+    assert_eq!(closed.close_code().map(u16::from), Some(1013), "{phase}");
+    assert_eq!(
+        closed.close_reason().unwrap(),
+        Some("no available provider"),
+        "{phase}"
+    );
+}
+
+#[tokio::test]
+async fn a_first_turn_waiting_for_a_slot_is_admitted_only_where_what_it_needs_still_is() {
+    // Set not to search, or seen not to, while the turn waits.
+    for learned in [false, true] {
+        let (port, state) = answering().await;
+        let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}")]).await;
+        native_retry_settings(&g, &t, 1, 600);
+        let id = g.view().providers[0].id.clone();
+        update(
+            &g,
+            &t,
+            Edit::ConcurrencyProvider {
+                id: id.clone(),
+                max_concurrency: 1,
+            },
+        );
+        start(&g, &t).await;
+        let slot = take_the_slot(&g, &id).await;
+        let mut client = concurrency::responses_client(&g).await;
+        client
+            .send(yawc::Frame::text(SEARCHING.to_owned()))
+            .await
+            .unwrap();
+        until(|| g.view().waiting_requests == 1).await;
+        without_search(&g, &t, 0, learned);
+        drop(slot);
+        closed_unserved(&mut client, if learned { "learned" } else { "off" }).await;
+        assert_eq!(state.connections.load(Ordering::SeqCst), 0, "{learned}");
+        drop(client);
+        g.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_turn_waiting_to_reconnect_is_admitted_only_where_what_it_needs_still_is() {
+    for learned in [false, true] {
+        let (port, state) = dropping().await;
+        let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}")]).await;
+        native_retry_settings(&g, &t, 1, 600);
+        start(&g, &t).await;
+        let mut client = concurrency::responses_client(&g).await;
+        client
+            .send(yawc::Frame::text(SEARCHING.to_owned()))
+            .await
+            .unwrap();
+        wait_native_request(&state).await;
+        wait_for_websocket_retry(&g, "the turn did not wait to reconnect").await;
+        without_search(&g, &t, 0, learned);
+        closed_unserved(&mut client, if learned { "learned" } else { "off" }).await;
+        assert_eq!(state.connections.load(Ordering::SeqCst), 1, "{learned}");
+        assert_eq!(state.requests.lock().len(), 1, "{learned}");
+        drop(client);
+        g.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_turn_following_a_response_waiting_for_a_slot_stays_held_to_what_it_needs() {
+    for learned in [false, true] {
+        let (port, state) = answering().await;
+        let (t, g) = fixture(vec![format!("http://127.0.0.1:{port}")]).await;
+        native_retry_settings(&g, &t, 1, 600);
+        let id = g.view().providers[0].id.clone();
+        update(
+            &g,
+            &t,
+            Edit::ConcurrencyProvider {
+                id: id.clone(),
+                max_concurrency: 1,
+            },
+        );
+        start(&g, &t).await;
+        let mut client = concurrency::responses_client(&g).await;
+        turn(&mut client).await;
+        answered(&mut client).await;
+        // The provider's one slot is taken before the next turn comes for it.
+        let slot = take_the_slot(&g, &id).await;
+        client
+            .send(yawc::Frame::text(SEARCHING_ON.to_owned()))
+            .await
+            .unwrap();
+        until(|| g.view().waiting_requests == 1).await;
+        without_search(&g, &t, 0, learned);
+        drop(slot);
+        closed_unserved(&mut client, if learned { "learned" } else { "off" }).await;
+        assert_eq!(
+            state.requests.lock().as_slice(),
+            &[NATIVE_CREATE.as_bytes()],
+            "{learned}"
+        );
+        drop(client);
+        g.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_turn_following_a_response_is_not_sent_where_what_it_needs_is_not() {
+    // On a connection of no thread, and on one of a thread the provider owns.
+    const THREAD: &str = "fixture-ws-search-thread";
+    for thread in [None, Some(THREAD)] {
+        let (port, state) = answering().await;
+        let (backup, backup_state) = answering().await;
+        let (t, g) = fixture(vec![
+            format!("http://127.0.0.1:{port}"),
+            format!("http://127.0.0.1:{backup}"),
+        ])
+        .await;
+        native_retry_settings(&g, &t, 1, 600);
+        start(&g, &t).await;
+        let first = g.view().providers[0].id.clone();
+        let mut client = connected(&g, thread).await;
+        // An ordinary first turn, then one that must search, following it,
+        // after its provider was set not to search.
+        turn(&mut client).await;
+        answered(&mut client).await;
+        without_search(&g, &t, 0, false);
+        client
+            .send(yawc::Frame::text(SEARCHING_ON.to_owned()))
+            .await
+            .unwrap();
+        closed_unserved(&mut client, &format!("{thread:?}")).await;
+        drop(client);
+        // Nor is it sent there, or anywhere else, on a connection of its own.
+        let mut client = connected(&g, thread).await;
+        client
+            .send(yawc::Frame::text(SEARCHING_ON.to_owned()))
+            .await
+            .unwrap();
+        closed_unserved(&mut client, &format!("{thread:?}, reconnected")).await;
+        drop(client);
+        assert_eq!(
+            state.requests.lock().as_slice(),
+            &[NATIVE_CREATE.as_bytes()],
+            "{thread:?}"
+        );
+        assert!(backup_state.requests.lock().is_empty(), "{thread:?}");
+        // The response, and the thread, stay the first provider's.
+        assert_eq!(
+            g.remembered_affinity("fixture-native-response")
+                .map(|(owner, _, _)| owner),
+            Some(first.clone()),
+            "{thread:?}"
+        );
+        if thread.is_some() {
+            let session = crate::gateway::test_support::digest(THREAD);
+            assert_eq!(
+                g.0.compaction.owner(&session).as_deref(),
+                Some(first.as_str())
+            );
+        }
+        g.stop().await.unwrap();
+    }
+}
