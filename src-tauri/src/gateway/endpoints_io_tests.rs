@@ -131,6 +131,181 @@ fn successful_initial_pin_matches_the_persisted_entries() {
     assert_eq!(read_snapshot(&path), entries);
 }
 
+#[test]
+fn first_pins_made_at_once_are_all_saved_and_one_to_a_thread() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("endpoint-owners.json");
+    let service = Service::new(path.clone());
+    let provider = provider_at("https://primary.example.invalid/v1");
+    let urls = vec![
+        provider.base_url.clone(),
+        "https://second.example.invalid/v1".to_owned(),
+    ];
+    let workers = 16;
+    let start = std::sync::Barrier::new(workers);
+    std::thread::scope(|scope| {
+        for worker in 0..workers {
+            let (service, provider, urls, start) = (&service, &provider, &urls, &start);
+            scope.spawn(move || {
+                // Half of them open one thread together, the rest one each.
+                let thread = if worker % 2 == 0 {
+                    "fixture-shared".to_owned()
+                } else {
+                    format!("fixture-own-{worker}")
+                };
+                start.wait();
+                // As a route is chosen: the writer only where the pins have no answer.
+                let selected = service
+                    .select_fast(provider, urls, Some(&thread), None)
+                    .unwrap_or_else(|| service.select(provider, urls, Some(&thread), None, false))
+                    .unwrap();
+                assert_eq!(selected, provider.base_url);
+            });
+        }
+    });
+    let entries = pin_snapshot(&service.pins.lock());
+    assert_eq!(entries.len(), workers / 2 + 1);
+    assert!(entries.contains_key(&pin_key(&provider, "thread", "fixture-shared")));
+    // No write replaced a later one: the file holds every pin that was handed out.
+    assert_eq!(read_snapshot(&path), entries);
+    assert_eq!(pin_snapshot(&Service::new(path).pins.lock()), entries);
+}
+
+#[test]
+fn a_first_pin_that_cannot_be_saved_is_not_handed_out_and_takes_nothing_with_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("state/endpoint-owners.json");
+    let service = Service::new(path.clone());
+    let provider = provider_at("https://primary.example.invalid/v1");
+    let urls = vec![provider.base_url.clone()];
+    let lapsed = pin_key(&provider, "thread", "fixture-lapsed-thread");
+    // Saving a first pin also drops the pins past their week.
+    service.pins.lock().insert(
+        lapsed,
+        Pin {
+            endpoint: digest(&provider.base_url),
+            updated: now().saturating_sub(super::PIN_RETENTION_MS + 1),
+        },
+    );
+    let before = pin_snapshot(&service.pins.lock());
+    fs::create_dir_all(&path).unwrap();
+    let thread = "fixture-new-thread";
+
+    let error = service
+        .select(&provider, &urls, Some(thread), None, false)
+        .unwrap_err();
+
+    assert_eq!(error.code, code::ENDPOINT_AFFINITY);
+    assert_eq!(pin_snapshot(&service.pins.lock()), before);
+    assert!(service
+        .select_fast(&provider, &urls, Some(thread), None)
+        .is_none());
+
+    // Once the file can be written the same request is pinned and saved.
+    fs::remove_dir(&path).unwrap();
+    assert_eq!(
+        service
+            .select(&provider, &urls, Some(thread), None, false)
+            .unwrap(),
+        provider.base_url
+    );
+    let entries = pin_snapshot(&service.pins.lock());
+    assert_eq!(entries.len(), 1);
+    assert!(entries.contains_key(&pin_key(&provider, "thread", thread)));
+    assert_eq!(read_snapshot(&path), entries);
+    assert_eq!(
+        service
+            .select_fast(&provider, &urls, Some(thread), None)
+            .unwrap()
+            .unwrap(),
+        provider.base_url
+    );
+}
+
+#[test]
+fn a_write_under_way_keeps_its_pin_back_and_the_other_threads_served() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("endpoint-owners.json");
+    let provider = provider_at("https://primary.example.invalid/v1");
+    let urls = vec![provider.base_url.clone()];
+    let known = "fixture-known-thread";
+    write_entries(
+        &path,
+        &HashMap::from([(
+            pin_key(&provider, "thread", known),
+            Pin {
+                endpoint: digest(&provider.base_url),
+                updated: now(),
+            },
+        )]),
+    );
+    let service = Service::new(path.clone());
+    let opened = "fixture-opened-thread";
+    // As long as another write holds the file.
+    let writing = service.writing.lock();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| service.select(&provider, &urls, Some(opened), None, false));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!pending.is_finished());
+        assert!(service
+            .select_fast(&provider, &urls, Some(opened), None)
+            .is_none());
+        assert_eq!(service.pins.lock().len(), 1);
+        assert_eq!(
+            service
+                .select_fast(&provider, &urls, Some(known), None)
+                .unwrap()
+                .unwrap(),
+            provider.base_url
+        );
+        drop(writing);
+        assert_eq!(pending.join().unwrap().unwrap(), provider.base_url);
+    });
+    assert_eq!(read_snapshot(&path), pin_snapshot(&service.pins.lock()));
+    assert_eq!(service.pins.lock().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_route_waiting_for_the_pins_leaves_the_gateway_state_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let gateway = Gateway::new(dir.path().to_path_buf()).unwrap();
+    gateway
+        .edit(
+            form(serde_json::json!({
+                "baseUrl": "https://primary.example.invalid/v1",
+                "token": "fixture-token",
+            })),
+            &gateway.view().revision,
+            dir.path(),
+        )
+        .unwrap();
+    let id = gateway.view().providers[0].id.clone();
+    let route = gateway.route(&id).unwrap();
+    let pins = gateway.0.endpoints.pins.lock();
+    let waiting = tokio::spawn({
+        let gateway = gateway.clone();
+        async move {
+            gateway
+                .endpoint_route(route, Some("fixture-thread"), None, false)
+                .await
+                .map(|route| route.provider.base_url)
+        }
+    });
+    // Long enough for the route to come to the pins, which are held here.
+    std::thread::sleep(Duration::from_millis(200));
+    let state = gateway.0.inner.try_lock_for(Duration::from_secs(2));
+    assert!(
+        state.is_some(),
+        "a route waiting for the pins must not hold the gateway's state"
+    );
+    drop(state);
+    drop(pins);
+    assert_eq!(
+        waiting.await.unwrap().unwrap(),
+        "https://primary.example.invalid/v1"
+    );
+}
+
 async fn counter_upstream(hits: Arc<AtomicUsize>) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
