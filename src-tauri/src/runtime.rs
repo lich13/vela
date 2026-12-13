@@ -51,9 +51,7 @@ pub(crate) enum Event<'a> {
     AntigravityQuota {
         changed: bool,
     },
-    /// pi's logins or the accounts saved from them changed; sent once pi's
-    /// accounts are kept (B2).
-    #[allow(dead_code)]
+    /// pi's logins or the accounts saved from them changed.
     PiAuth(&'a crate::pi_auth::PiAuthState),
     /// The quotas read for pi's logins changed (`changed = true`) or were
     /// read again unchanged.
