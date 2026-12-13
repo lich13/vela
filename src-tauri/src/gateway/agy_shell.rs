@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 pub const OPEN: &str = "# >>> vela agy >>>";
 pub const CLOSE: &str = "# <<< vela agy <<<";
 const BOM: &[u8] = b"\xef\xbb\xbf";
+/// The startup files of a Mac's login bash, in the order it looks for them.
+const MAC_BASH: [&str; 3] = [".bash_profile", ".bash_login", ".profile"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -90,11 +92,11 @@ impl Shells {
             .join(".zshrc");
         let bash = if cfg!(target_os = "macos") {
             // A Mac terminal opens a login bash, which reads the first of these.
-            [".bash_profile", ".bash_login", ".profile"]
+            MAC_BASH
                 .into_iter()
                 .map(|name| self.home.join(name))
                 .find(|path| path.symlink_metadata().is_ok())
-                .unwrap_or_else(|| self.home.join(".bash_profile"))
+                .unwrap_or_else(|| self.home.join(MAC_BASH[0]))
         } else {
             self.home.join(".bashrc")
         };
@@ -381,8 +383,21 @@ pub fn install(shells: &Shells, environment: &Path) -> Installed {
 /// Takes the function out of every startup file it is in, and says which
 /// files could not be handled.
 pub fn remove(shells: &Shells) -> Vec<String> {
-    shells
-        .profiles()
+    let mut profiles = shells.profiles();
+    if cfg!(target_os = "macos") {
+        // The file a login bash reads first may be a newer one than the
+        // function went into.
+        for path in MAC_BASH.map(|name| shells.home.join(name)) {
+            if !profiles.iter().any(|profile| profile.path == path) {
+                profiles.push(Profile {
+                    kind: Kind::Posix,
+                    path,
+                    create: false,
+                });
+            }
+        }
+    }
+    profiles
         .iter()
         .filter_map(|profile| {
             apply(profile, None)
