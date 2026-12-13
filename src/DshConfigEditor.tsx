@@ -79,7 +79,10 @@ export default function DshConfigEditor({
     else setFailure(found.message);
   };
   const edit = (next: string) => {
-    setText(next);
+    // The source editor hands back LF; the file keeps the line ends it had.
+    setText(
+      doc?.text.includes("\r\n") ? next.replace(/\r?\n/g, "\r\n") : next,
+    );
     setProblem("");
   };
   const [busy, setBusy] = useState(false);

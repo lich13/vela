@@ -134,6 +134,31 @@ it("keeps a YAML error of a failed save until the draft changes", async () => {
     vi.useRealTimers();
   }
 });
+it("原文编辑保留文件原有的 CRLF 换行", async () => {
+  doc.text = "a: 1\r\nb: 2\r\n";
+  const fixture = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(async (name, args) => {
+    if (name === "save_dsh_file") {
+      doc = { ...doc, text: args.text, revision: "r2" };
+      return doc;
+    }
+    return fixture(name, args);
+  });
+  mount();
+  const user = userEvent.setup();
+  const source = await screen.findByRole("textbox", { name: "DSH 配置内容" });
+  // The editor hands its text back with LF line ends.
+  fireEvent.change(source, { target: { value: "a: 1\nb: 3\n" } });
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(mock.command).toHaveBeenCalledWith("save_dsh_file", {
+      profile: "desktop",
+      key: "profilePatch",
+      expectedRevision: "r1",
+      text: "a: 1\r\nb: 3\r\n",
+    }),
+  );
+});
 it("restores through the revision-checked command and makes credentials readonly", async () => {
   mount();
   const user = userEvent.setup();
