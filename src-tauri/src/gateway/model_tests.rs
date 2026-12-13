@@ -994,6 +994,7 @@ fn a_copy_takes_everything_but_the_identity_and_sits_below_its_original() {
         limit_retry_seconds: Some(11),
         limit_rest_seconds: None,
         abilities: None,
+        kind: None,
     };
     store.edit(save("Original"), false).unwrap();
     store.edit(save("Last"), false).unwrap();

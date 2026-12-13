@@ -205,6 +205,59 @@ fn quota_login(id: Option<&str>, name: &str, current: bool, raw: &str) -> Option
         expires_at: claims(access_token).and_then(|claims| claims["exp"].as_u64()),
     })
 }
+/// A ChatGPT login saved in the account list, as a gateway's ChatGPT account
+/// provider sends with it. It never leaves Rust.
+pub(crate) struct SavedLogin {
+    /// The saved account's ID, which a provider is bound to.
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub access_token: String,
+    /// The workspace the login is of; empty where it names none.
+    pub account_id: String,
+    /// When the access token ends, in Unix seconds.
+    pub expires_at: Option<u64>,
+}
+/// Where the account list is kept under Vela's data directory.
+pub(crate) fn vault_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("accounts.json")
+}
+/// The ChatGPT logins the account list at `path` holds as saved, read
+/// without writing anything or asking anyone. A list that cannot be read
+/// holds none.
+pub(crate) fn saved_chatgpt_logins(path: &Path) -> Vec<SavedLogin> {
+    #[derive(Deserialize)]
+    struct Saved {
+        profiles: Vec<SavedProfile>,
+    }
+    #[derive(Deserialize)]
+    struct SavedProfile {
+        id: String,
+        name: String,
+        email: Option<String>,
+        auth: String,
+    }
+    let saved = storage::read_bounded(path, exchange::VAULT_LIMIT)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok());
+    saved
+        .map(|saved| saved.profiles)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|profile| {
+            let login = quota_login(Some(&profile.id), &profile.name, false, &profile.auth)?;
+            Some(SavedLogin {
+                id: profile.id,
+                name: profile.name,
+                email: profile.email,
+                access_token: login.access_token,
+                account_id: login.workspace,
+                expires_at: login.expires_at,
+            })
+        })
+        .collect()
+}
 #[cfg(any(feature = "desktop", test))]
 /// A login may only replace the account and disk version explicitly selected
 /// when it started. This guard never crosses IPC or contains credentials.

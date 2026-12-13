@@ -2928,6 +2928,8 @@ mod tests {
                 token: "sk-test-token".into(),
                 quota_access_token: None,
                 name: Some(name.into()),
+                kind: None,
+                account: None,
             },
             &gw.try_view().unwrap().revision,
             &home,

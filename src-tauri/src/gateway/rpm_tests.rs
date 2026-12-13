@@ -63,6 +63,8 @@ fn provider(version: &str, queued: bool, max_rpm: u32) -> Provider {
         limit_retry_seconds: None,
         limit_rest_seconds: None,
         abilities: Default::default(),
+        kind: None,
+        account: None,
     }
 }
 

@@ -1064,6 +1064,25 @@ async fn upstream_request(
     upstream.headers_mut().remove(header::AUTHORIZATION);
     upstream.headers_mut().remove("x-api-key");
     upstream.headers_mut().remove("x-goog-api-key");
+    // An account sends the login it stands signed in as now, and nothing
+    // else of a provider's.
+    if let Some(login) = route.login() {
+        let refused = |message: &str| {
+            Unbuilt::Reject(Box::new(error(
+                StatusCode::UNAUTHORIZED,
+                code::ACCOUNT,
+                message,
+            )))
+        };
+        let login = login.map_err(refused)?;
+        login
+            .authenticate(upstream.headers_mut())
+            .map_err(|()| refused("账号凭据格式无效"))?;
+        return Ok((
+            finish_length(upstream, mapped_length, replay),
+            upstream_model,
+        ));
+    }
     let Ok(auth) = header::HeaderValue::from_str(&format!("Bearer {}", route.provider.token))
     else {
         return Err(Unbuilt::Skip);
@@ -1085,6 +1104,17 @@ async fn upstream_request(
     if vertex && super::vertex::headers(upstream.headers_mut(), &route.provider.token).is_none() {
         return Err(Unbuilt::Skip);
     }
+    Ok((
+        finish_length(upstream, mapped_length, replay),
+        upstream_model,
+    ))
+}
+/// Says how long the body sent upstream is, as it was rewritten or replayed.
+fn finish_length(
+    mut upstream: Request<WireBody>,
+    mapped_length: Option<usize>,
+    replay: &Replay,
+) -> Request<WireBody> {
     if let Some(length) = mapped_length {
         upstream.headers_mut().remove(header::CONTENT_ENCODING);
         upstream.headers_mut().remove(header::TRAILER);
@@ -1099,7 +1129,7 @@ async fn upstream_request(
     } else {
         upstream.headers_mut().remove(header::CONTENT_LENGTH);
     }
-    Ok((upstream, upstream_model))
+    upstream
 }
 /// What is known about a request before the first attempt: what it asks for,
 /// which conversation it belongs to and which providers may serve it.
@@ -3083,6 +3113,7 @@ impl Exchange<'_> {
             if self.endless(&route) {
                 attempt.omit_unbilled_rejections();
             }
+            attempt.subscription(route.subscription());
             attempt.upstream_model(upstream_model.clone());
             protocol.attach_usage(attempt);
         }
@@ -3493,6 +3524,13 @@ impl Exchange<'_> {
                 Vec::new()
             }
         };
+        if let Some(account) = &route.account {
+            // DeepSeek says so where DSH's login no longer stands.
+            let code = serde_json::from_slice::<serde_json::Value>(&decoded)
+                .ok()
+                .and_then(|value| super::failure_policy::details_value(&value, true).upstream_code);
+            account.answered(status.as_u16(), code.as_deref());
+        }
         let (classified, server_retry) = super::failure_policy::http_with_rules(
             status.as_u16(),
             &response_parts.headers,
@@ -4369,6 +4407,13 @@ impl Exchange<'_> {
             started,
         } = attempt;
         let (status, failed) = (opening.status, opening.failed);
+        if let Some(account) = &route.account {
+            // DeepSeek may say so in a body it sends as a success.
+            account.answered(
+                status.as_u16(),
+                protocol.observation.error.upstream_code.as_deref(),
+            );
+        }
         opening.ended |= failed;
         if opening.ended {
             protocol.finish(

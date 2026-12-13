@@ -1,3 +1,4 @@
+mod account;
 mod agy;
 mod agy_shell;
 pub mod gemini;
@@ -217,6 +218,12 @@ pub struct ProviderView {
     pub limit_rest_seconds: u64,
     /// How it stands toward each special endpoint or hosted tool.
     pub abilities: BTreeMap<model::Ability, ability::AbilityView>,
+    /// What it is, where it is an account rather than an address and a key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<model::ProviderKind>,
+    /// How the login an account provider sends as stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<account::AccountStatus>,
 }
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -267,6 +274,9 @@ pub struct View {
     pub model_catalog_error: Option<String>,
     /// The keys handed out besides the client's own, never the keys themselves.
     pub entry_keys: Vec<EntryKeyView>,
+    /// What may be added as an account provider; only Codex and DSH have one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<account::AccountsView>,
 }
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -627,6 +637,8 @@ struct Shared {
     links: connectivity::Links,
     /// Startup files that took the `agy` function at the last start.
     agy_profiles: Mutex<Vec<String>>,
+    /// The logins the account providers send as.
+    accounts: Arc<account::Logins>,
 }
 impl Drop for Shared {
     fn drop(&mut self) {
@@ -643,6 +655,8 @@ struct Route {
     /// The kinds of request this provider takes over from the others.
     delegate: model::Delegate,
     grok: Option<Arc<grok_config::Connection>>,
+    /// Where an account provider finds the login it sends.
+    account: Option<account::Source>,
     client_id: ClientId,
     provider: Provider,
     client: HttpClient,
@@ -667,6 +681,11 @@ impl Route {
         vertex::anthropic_provider(self.client_id, self.protocol(), &self.provider.base_url)
     }
     fn accepts_protocol(&self, path: &str) -> bool {
+        // An account serves what its vendor was seen to serve with it, and
+        // nothing else.
+        if let Some(account) = &self.account {
+            return account.accepts(path);
+        }
         if self.vertex() {
             return vertex::accepts(path);
         }
@@ -684,6 +703,9 @@ impl Route {
         &self,
         incoming: &hyper::Uri,
     ) -> std::result::Result<hyper::Uri, Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(account) = &self.account {
+            return account.target(incoming).map_err(Into::into);
+        }
         let uri = if self.gemini() {
             gemini::target(&self.provider.base_url, incoming)?
         } else {
@@ -708,6 +730,18 @@ impl Route {
         let circuit = self.model_circuits.circuit(model);
         circuit.set_single_provider_protection(self.provider_circuit.protection());
         Some(circuit)
+    }
+    /// The login an account provider sends as now, or why it has none;
+    /// `None` for any other provider.
+    fn login(&self) -> Option<std::result::Result<account::Login, &'static str>> {
+        self.account.as_ref().map(account::Source::login)
+    }
+    /// Whether what is sent here is paid for by a subscription: a ChatGPT
+    /// login's. DeepSeek's account pays by the call.
+    fn subscription(&self) -> bool {
+        self.account
+            .as_ref()
+            .is_some_and(|a| a.kind() == model::ProviderKind::ChatgptAccount)
     }
     fn endless(&self) -> bool {
         self.provider.endless_mode
@@ -979,6 +1013,7 @@ impl Gateway {
             compaction: compaction::Registry::new(data.join("conversation-owners.json")),
             links: connectivity::Links::default(),
             agy_profiles: Mutex::new(Vec::new()),
+            accounts: Arc::default(),
             endpoints: endpoints::Service::new(data.join("endpoint-owners.json")),
             catalog: catalog::Service::new(data.join("provider-models.json")),
             model_list: model_list::Service::new(data.join("model-list.json")),
@@ -1100,6 +1135,8 @@ impl Gateway {
                     base_url,
                     token,
                     name: None,
+                    kind: None,
+                    account: None,
                 },
                 false,
             )?;
@@ -1389,6 +1426,13 @@ impl Gateway {
                             p,
                             std::time::SystemTime::now(),
                         ),
+                        kind: p.kind,
+                        account: account::status(
+                            p,
+                            &self.0.accounts,
+                            &self.0.data,
+                            s.home.as_deref(),
+                        ),
                     }
                 })
                 .collect(),
@@ -1421,6 +1465,12 @@ impl Gateway {
             model_catalog_official_error: official.1,
             model_catalog_error: self.0.catalog_error.lock().clone(),
             entry_keys: s.store.entry_keys.iter().map(EntryKeyView::from).collect(),
+            accounts: account::view(
+                self.0.client,
+                &self.0.accounts,
+                &self.0.data,
+                s.home.as_deref(),
+            ),
         };
         // Selection readers need only connection identity and provider matching data.
         let mut config = Store::view_skeleton(
@@ -1849,15 +1899,25 @@ impl Gateway {
     /// The provider stopping writes back to the client: the selected one, or
     /// in auto mode the last to answer and otherwise the head of the queue.
     /// There may be none; stopping then puts back what the takeover replaced.
+    /// An account provider is never one: it has no address and key the
+    /// client could be pointed at.
     fn exit_provider<'a>(store: &'a Store, last: Option<&str>) -> Option<&'a Provider> {
+        let direct = |p: &&Provider| p.kind.is_none();
         if store.mode == "manual" {
             store
                 .providers
                 .iter()
                 .find(|p| Some(&p.id) == store.selected.as_ref())
+                .filter(direct)
         } else {
-            last.and_then(|id| store.providers.iter().find(|p| p.id == id && p.queued))
-                .or_else(|| store.providers.iter().find(|p| p.queued))
+            last.and_then(|id| {
+                store
+                    .providers
+                    .iter()
+                    .find(|p| p.id == id && p.queued)
+                    .filter(direct)
+            })
+            .or_else(|| store.providers.iter().filter(direct).find(|p| p.queued))
         }
     }
     pub fn directory_view(&self) -> DirectoryClientView {
@@ -1902,6 +1962,8 @@ impl Gateway {
                 token,
                 quota_access_token,
                 name,
+                kind,
+                account,
             } => Edit::SaveProvider {
                 delegate: delegate.or_everything(self.0.client),
                 id: None,
@@ -1919,6 +1981,8 @@ impl Gateway {
                 token,
                 quota_access_token,
                 name,
+                kind,
+                account,
             },
             Edit::SaveGrokProvider {
                 buffer_complete_response,
@@ -2108,6 +2172,32 @@ impl Gateway {
         if self.0.client != ClientId::Claude && matches!(&edit, Edit::ModelMapProvider { .. }) {
             return Err(AppError::new(code::CLIENT, "此操作仅适用于 Claude Code"));
         }
+        // An account provider is only of the client its account is for, and
+        // is bound only to a login the account list holds.
+        let (kinds, bound): (Vec<_>, _) = match &edit {
+            Edit::SaveProvider { kind, account, .. } => (vec![*kind], account.as_deref()),
+            Edit::SaveDshProvider { kind, .. } => (vec![*kind], None),
+            Edit::ImportCopy { copy } => (vec![copy.provider.kind], None),
+            Edit::ImportCopies { copies } => {
+                (copies.iter().map(|c| c.provider.kind).collect(), None)
+            }
+            _ => (vec![], None),
+        };
+        if kinds
+            .into_iter()
+            .flatten()
+            .any(|kind| kind.client() != self.0.client)
+        {
+            return Err(AppError::new(code::CLIENT, "所选账号类型不适用于此客户端"));
+        }
+        if let Some(id) = bound.filter(|id| !id.is_empty()) {
+            if !account::saved(&self.0.accounts, &self.0.data, id) {
+                return Err(AppError::new(
+                    code::ACCOUNT,
+                    "所选 ChatGPT 账号不在账号列表中，请刷新后重试",
+                ));
+            }
+        }
         {
             use model::Delegated;
             // What the form asks the provider to take over: its conversations'
@@ -2289,6 +2379,8 @@ impl Gateway {
                         base_url,
                         token,
                         name: None,
+                        kind: None,
+                        account: None,
                     },
                     s.running,
                 )?;
@@ -2321,10 +2413,18 @@ impl Gateway {
         }
         // A Codex config without a `custom` connection is only written by a
         // start: choosing a provider while stopped leaves the file alone.
+        // Nor is an account provider written there: it has no address and
+        // key the client could be pointed at.
+        let selected_account = next.selected.as_ref().is_some_and(|id| {
+            next.providers
+                .iter()
+                .any(|p| &p.id == id && p.kind.is_some())
+        });
         let select_only = direct_select
-            && self.0.client == ClientId::Codex
-            && next.connection == codex_api::Connection::Bearer
-            && takeover::codex_lacks_custom(home)?;
+            && (selected_account
+                || (self.0.client == ClientId::Codex
+                    && next.connection == codex_api::Connection::Bearer
+                    && takeover::codex_lacks_custom(home)?));
         // DSH, Antigravity and pi keep no connection in a client file to follow the choice,
         // and a gateway run for pi alone has taken no client file over.
         // Nor does any client's file say anything of a handed-out key, so what
@@ -2860,9 +2960,11 @@ impl Gateway {
             if !s.running || !eligible {
                 return;
             }
-            // A gateway run for pi alone has no client file to follow the answer.
+            // A gateway run for pi alone has no client file to follow the
+            // answer, nor has an account provider an address to write there.
             let needs_disk = s.store.mode == "auto"
                 && !s.store.pi_only
+                && canonical.kind.is_none()
                 && !matches!(
                     self.0.client,
                     ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
@@ -2909,6 +3011,7 @@ impl Gateway {
         let mut changed = false;
         if s.store.mode == "auto"
             && !s.store.pi_only
+            && canonical.kind.is_none()
             && !matches!(
                 self.0.client,
                 ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
@@ -2981,6 +3084,9 @@ impl Gateway {
         self.0.quota.subscribe()
     }
     pub async fn query_quota(&self, id: &str, force: bool) -> Result<QuotaView> {
+        if let Some(view) = self.account_quota(id) {
+            return Ok(view);
+        }
         let input = self.query_input(id)?;
         let version = input.version.clone();
         if !force && self.freeze_gate().is_frozen(self.client_id()) {
@@ -3008,6 +3114,66 @@ impl Gateway {
     fn query_input(&self, id: &str) -> Result<quota::Query> {
         self.query_snapshot(id, true).map(|(query, _)| query)
     }
+    /// The kind and version of the provider `id`, where it is an account.
+    fn account_kind(&self, id: &str) -> Option<(model::ProviderKind, String)> {
+        let s = self.0.inner.lock();
+        let p = s.store.providers.iter().find(|p| p.id == id)?;
+        p.kind.map(|kind| (kind, p.version.clone()))
+    }
+    /// What an account provider's quota is asked for: nothing. Its login is
+    /// no key a provider's balance is asked with; the account's own limits
+    /// are the account list's to show.
+    fn account_quota(&self, id: &str) -> Option<QuotaView> {
+        let s = self.0.inner.lock();
+        let p = s
+            .store
+            .providers
+            .iter()
+            .find(|p| p.id == id && p.kind.is_some())?;
+        Some(QuotaView {
+            state: "unsupported".into(),
+            checked_at: Some(quota::now()),
+            ..QuotaView::empty(id, &s.cached_quota_version(p))
+        })
+    }
+    /// An account provider's models: for a ChatGPT login OpenAI's own
+    /// catalog, which is what its backend serves, fetched only when asked
+    /// to; none for DeepSeek's, which takes tools alone.
+    async fn account_models(
+        &self,
+        id: &str,
+        kind: model::ProviderKind,
+        version: &str,
+        force: bool,
+    ) -> Result<catalog::View> {
+        let mut view = self.0.catalog.cached(id, version);
+        view.version = version.into();
+        view.retry_at = None;
+        view.stale = false;
+        view.error = None;
+        match kind {
+            model::ProviderKind::ChatgptAccount => {
+                let catalog = match codex_official::cached(&self.0.data) {
+                    Some(bytes) => Ok(bytes),
+                    None if force => self.official_catalog().await,
+                    None => return Ok(view),
+                };
+                match catalog {
+                    Ok(bytes) => {
+                        view.models = catalog::codex_models(&bytes)
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(|m| m["slug"].as_str().map(str::to_owned))
+                            .collect();
+                        view.checked_at = Some(quota::now());
+                    }
+                    Err(e) => view.error = Some(e.message),
+                }
+            }
+            model::ProviderKind::DeepseekAccount => view.models = vec![],
+        }
+        Ok(view)
+    }
     fn query_snapshot(
         &self,
         id: &str,
@@ -3021,6 +3187,13 @@ impl Gateway {
                 .iter()
                 .find(|p| p.id == id)
                 .ok_or_else(|| AppError::new(code::PROVIDER, "供应商不存在"))?;
+            // An account has no address and key to ask anything with.
+            if p.kind.is_some() {
+                return Err(AppError::new(
+                    code::PROVIDER,
+                    "账号型供应商不按地址和 Key 查询",
+                ));
+            }
             let connection = (matches!(
                 self.client_id(),
                 ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
@@ -3103,13 +3276,22 @@ impl Gateway {
             .collect()
     }
     pub async fn list_models(&self, id: &str, force: bool) -> Result<catalog::View> {
-        let (input, connection) = self.query_snapshot(id, false)?;
-        let version = input.version.clone();
-        let mut result = self
-            .0
-            .catalog
-            .query_with_connection(input, force, connection.as_ref())
-            .await?;
+        let (version, mut result) = match self.account_kind(id) {
+            Some((kind, version)) => {
+                let result = self.account_models(id, kind, &version, force).await?;
+                (version, result)
+            }
+            None => {
+                let (input, connection) = self.query_snapshot(id, false)?;
+                let version = input.version.clone();
+                let result = self
+                    .0
+                    .catalog
+                    .query_with_connection(input, force, connection.as_ref())
+                    .await?;
+                (version, result)
+            }
+        };
         let s = self.0.inner.lock();
         if !s
             .store
@@ -3425,11 +3607,13 @@ impl Gateway {
     }
     /// Whether `route`'s provider may have a request that needs `needs`:
     /// the one rule of `ability`, as of now.
+    /// An account provider without a login to send has none.
     fn admits(&self, route: &Route, needs: ability::Needs) -> bool {
-        needs.is_empty()
-            || self
-                .abilities()
-                .admits(&route.provider, needs, std::time::SystemTime::now())
+        route.login().is_none_or(|login| login.is_ok())
+            && (needs.is_empty()
+                || self
+                    .abilities()
+                    .admits(&route.provider, needs, std::time::SystemTime::now()))
     }
     pub(super) fn is_mode_eligible(&self, id: &str) -> bool {
         let s = self.0.inner.lock();
@@ -3580,6 +3764,8 @@ impl Gateway {
                         }),
                 )
             });
+            let account =
+                account::Source::of(&provider, &self.0.data, s.home.as_deref(), &self.0.accounts);
             out.insert(
                 id,
                 Route {
@@ -3587,6 +3773,7 @@ impl Gateway {
                     model_map,
                     delegate,
                     grok,
+                    account,
                     client_id: self.0.client,
                     provider,
                     client,

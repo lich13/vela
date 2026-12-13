@@ -1721,6 +1721,8 @@ mod tests {
                     limit_retry_seconds: None,
                     limit_rest_seconds: None,
                     abilities: Default::default(),
+                    kind: None,
+                    account: None,
                 })
                 .collect();
             self.prepare_inner(

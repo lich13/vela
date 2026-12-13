@@ -542,3 +542,86 @@ async fn only_a_platform_pi_links_to_runs_for_pi_alone_and_a_stale_page_is_refus
         assert_eq!(agy.err().unwrap().code, code::CLIENT);
     }
 }
+
+/// A ChatGPT account of Codex's serves pi's link while Codex runs in
+/// official mode, whichever of the two came first and after a quit; the
+/// client's own run stays refused as official mode refuses it.
+#[tokio::test]
+async fn a_chatgpt_account_serves_pi_beside_official_mode_whichever_came_first() {
+    for official_first in [true, false] {
+        let f = fixture().await;
+        let data = f.temp.path().join("data");
+        let home = f.home(ClientId::Codex);
+        let (port, seen) = upstream(Duration::ZERO).await;
+        let base = format!("http://127.0.0.1:{port}/backend-api/codex");
+        *f.codex.0.accounts.base.lock() = Some(base.clone());
+        crate::gateway::account::tests::save_vault(
+            &data,
+            &[("first", "alpha", crate::storage::now_secs() + 3600)],
+        );
+        f.edit(
+            ClientId::Codex,
+            form(json!({"kind": "chatgpt_account", "account": "first"})),
+        );
+        let official = || {
+            let config = std::fs::read(home.join("config.toml")).unwrap();
+            crate::official::enable_with_switch(
+                &data,
+                &home,
+                "first",
+                &crate::storage::revision(Some(&config)),
+                || Ok(()),
+            )
+            .unwrap();
+        };
+        if official_first {
+            official();
+            let refused = f.start(ClientId::Codex).await.err().unwrap();
+            assert_eq!(refused.code, code::OFFICIAL_MODE);
+        }
+        f.pi_only(ClientId::Codex, true).await.unwrap();
+        if !official_first {
+            official();
+        }
+        assert!(crate::official::blocks_gateway(&data));
+        let key = f.linked_keys(&f.codex)[0].clone();
+        let response = f.send(&key.token).await;
+        assert_eq!(response.status(), 200, "{official_first}");
+        let _ = response.bytes().await;
+        assert_eq!(*seen.lock(), 1);
+        let response = f.send(&f.own_token(&f.codex)).await;
+        assert_eq!(response.status(), 503);
+        assert_eq!(*seen.lock(), 1);
+
+        // After a quit the app resumes the run for pi alone beside official
+        // mode, and the account serves pi again.
+        f.codex.stop_for_exit().await.unwrap();
+        let codex = Gateway::new(data.clone()).unwrap();
+        let _pi = codex.pi_companion(data.join("pi")).unwrap();
+        *codex.0.accounts.base.lock() = Some(base);
+        assert!(codex.wants_pi_only());
+        codex.resume(&home).await.unwrap();
+        assert!(codex.view().pi_only);
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap()
+            .post(format!(
+                "http://127.0.0.1:{}/v1/responses",
+                codex.view().listener.port
+            ))
+            .bearer_auth(&key.token)
+            .json(&json!({"model": "c-one", "input": "fixture"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{official_first}");
+        let _ = response.bytes().await;
+        assert_eq!(*seen.lock(), 2);
+        codex
+            .set_pi_only(false, &codex.view().revision, &home)
+            .await
+            .unwrap();
+    }
+}

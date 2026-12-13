@@ -693,6 +693,14 @@ async fn codex_template(
     query: &str,
     headers: &hyper::HeaderMap,
 ) -> std::result::Result<Arc<Vec<serde_json::Value>>, Unavailable> {
+    // An account's backend serves OpenAI's own catalog, kept beside the store.
+    if provider.is_some_and(|id| gateway.account_kind(id).is_some()) {
+        return Ok(Arc::new(
+            super::codex_official::cached(&gateway.0.data)
+                .and_then(|bytes| codex_models(&bytes))
+                .unwrap_or_default(),
+        ));
+    }
     let Some((input, _)) = provider.and_then(|id| gateway.query_snapshot(id, false).ok()) else {
         return Ok(Arc::default());
     };
