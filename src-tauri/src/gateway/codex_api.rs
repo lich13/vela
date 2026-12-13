@@ -263,6 +263,22 @@ fn patch_base(config: &str, id: &str, value: &str) -> Result<String> {
     Ok(output)
 }
 
+/// What the two files hold when a write from one pair of `order` to a later
+/// one is cut between them: `write` replaces config.toml before auth.json, so
+/// the later pair's address stands beside the earlier pair's key.
+pub(super) fn cut_writes(order: &[&Pair]) -> Vec<Pair> {
+    order
+        .iter()
+        .enumerate()
+        .flat_map(|(at, later)| {
+            order[..at].iter().map(|earlier| Pair {
+                base_url: later.base_url.clone(),
+                token: earlier.token.clone(),
+            })
+        })
+        .collect()
+}
+
 pub fn write(
     home: &Path,
     id: &str,
@@ -280,13 +296,7 @@ pub fn write(
     let config_rev = storage::digest(config_before.as_bytes());
     let auth_rev = storage::revision(auth_before.as_deref());
     let revision = pair_revision(&config_rev, &auth_rev);
-    // The two files are replaced one after the other, so a write cut short
-    // leaves the address of one known pair beside the key of another.
-    let known = |allowed: &[&Pair]| {
-        allowed.iter().any(|p| p.base_url == current.base_url)
-            && allowed.iter().any(|p| p.token == current.token)
-    };
-    if expected.is_some_and(|e| e != revision) || allowed.is_some_and(|a| !known(a)) {
+    if expected.is_some_and(|e| e != revision) || allowed.is_some_and(|a| !a.contains(&&current)) {
         return Err(AppError::new(
             code::CONFLICT,
             "base_url 或 auth.json 已变化，请刷新后重试",
