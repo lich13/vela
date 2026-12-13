@@ -567,6 +567,42 @@ async fn with_no_provider_that_searches_the_client_has_the_answer_it_got() {
 }
 
 #[tokio::test]
+async fn an_unsearched_answer_the_client_gets_after_all_is_followed_where_it_came_from() {
+    // The ordinary queue's first provider, and two that take searches over:
+    // the first of them answers without searching, the other fails.
+    let (first, first_hits) = upstream(searched).await;
+    let (taker, taker_hits) = upstream(unsearched).await;
+    let (failing, failing_hits) =
+        upstream(|| json_response(StatusCode::BAD_GATEWAY, "{}", None)).await;
+    let (dir, gateway) = fixture(vec![
+        format!("http://127.0.0.1:{first}/v1"),
+        format!("http://127.0.0.1:{taker}/v1"),
+        format!("http://127.0.0.1:{failing}/v1"),
+    ])
+    .await;
+    let ids = provider_ids(&gateway);
+    for id in &ids[1..] {
+        set(&gateway, &dir, id, json!({"takeWebSearch": true}));
+    }
+    start(&gateway, &dir).await;
+    let (status, body) = post(&gateway, "/v1/responses", FORCED).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["output"][0]["type"], "message");
+    assert_eq!(first_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(taker_hits.load(Ordering::SeqCst), 1);
+    assert!(failing_hits.load(Ordering::SeqCst) >= 1);
+    // The next turn follows the answer to the provider that gave it, not to
+    // the head of the ordinary queue.
+    let next = json!({"model": "fixture-model", "input": "fixture",
+                      "previous_response_id": body["id"]});
+    let (status, _) = post(&gateway, "/v1/responses", &next.to_string()).await;
+    assert_eq!(status, 200);
+    assert_eq!(first_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(taker_hits.load(Ordering::SeqCst), 2);
+    gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn web_and_x_searches_are_told_apart() {
     let x_searched = || {
         answer(json!([

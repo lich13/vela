@@ -1846,11 +1846,37 @@ struct Exchange<'a> {
     unsupported: std::collections::HashSet<String>,
     /// The first answer that showed none of the search the request needed,
     /// which the client has if no provider serves it better.
-    unsearched: Option<Response<WireBody>>,
+    unsearched: Option<Unsearched>,
+}
+/// An answer that showed none of the search its request needed, and whose
+/// it is: a request that follows it, once the client has it, goes to the
+/// provider it came from.
+struct Unsearched {
+    response: Response<WireBody>,
+    provider: super::model::Provider,
+    model: Option<String>,
+    response_id: Option<String>,
+}
+impl Unsearched {
+    /// The answer, now the client's: its response is remembered as its
+    /// provider's, as the relay of any other answer remembers it.
+    fn deliver(self, gateway: &Gateway) -> Response<WireBody> {
+        if let Some(id) = &self.response_id {
+            remember_response(gateway, &self.provider, id, self.model.as_deref());
+        }
+        self.response
+    }
 }
 impl Exchange<'_> {
     fn live_eligible_ids(&self) -> Vec<String> {
         self.gateway.routing_ids(None)
+    }
+    /// The answer that showed none of the search, where one was kept: the
+    /// client has it now.
+    fn unsearched_answer(&mut self) -> Option<Response<WireBody>> {
+        self.unsearched
+            .take()
+            .map(|kept| kept.deliver(self.gateway))
     }
     fn ensure_routes(&mut self, ids: &[String]) {
         let target = match &mut self.ordinary {
@@ -3828,8 +3854,19 @@ impl Exchange<'_> {
         };
         let mut parts = parts;
         parts.headers.remove(header::CONTENT_LENGTH);
-        self.unsearched
-            .get_or_insert(Response::from_parts(parts, body));
+        if self.unsearched.is_none() {
+            let observation = &attempt.protocol.observation;
+            self.unsearched = Some(Unsearched {
+                response: Response::from_parts(parts, body),
+                provider: attempt.route.provider.clone(),
+                model: self
+                    .plan
+                    .model
+                    .clone()
+                    .or_else(|| observation.model.clone()),
+                response_id: observation.response_id.clone(),
+            });
+        }
         Err(if self.ordinary.is_some() {
             End::Stop
         } else {
@@ -5387,7 +5424,7 @@ impl Exchange<'_> {
             self.last.as_ref().map(|r| r.status().as_u16()),
             self.total_attempted,
         );
-        if let Some(last) = self.unsearched.take().or_else(|| self.last.take()) {
+        if let Some(last) = self.unsearched_answer().or_else(|| self.last.take()) {
             return last;
         }
         {
@@ -5764,14 +5801,14 @@ async fn forward_inner(
                     }
                 }
                 Some(Err(End::Final(response))) => {
-                    return cx.unsearched.take().unwrap_or(*response)
+                    return cx.unsearched_answer().unwrap_or(*response)
                 }
                 Some(Err(End::Reply(response))) => {
                     if cx.ordinary.is_none() {
-                        return cx.unsearched.take().unwrap_or(*response);
+                        return cx.unsearched_answer().unwrap_or(*response);
                     }
                     if !cx.hand_back(Some(*response)) {
-                        match cx.unsearched.take().or_else(|| cx.last.take()) {
+                        match cx.unsearched_answer().or_else(|| cx.last.take()) {
                             Some(last) => return last,
                             None => break,
                         }
@@ -5810,11 +5847,22 @@ pub(super) async fn stopping(stop: &mut Option<watch::Receiver<bool>>) {
 }
 fn remember(protocol: &super::protocol::Protocol, g: &Gateway, route: &Route, model: Option<&str>) {
     if let Some(id) = &protocol.observation.response_id {
-        g.0.endpoints.remember(&route.provider, id);
-        g.remember_model(
+        remember_response(
+            g,
+            &route.provider,
             id,
-            &route.provider.id,
             model.or(protocol.observation.model.as_deref()),
         );
     }
+}
+/// The response `id` is `provider`'s, made on `model`: a request that
+/// follows it goes there, to the endpoint that made it.
+fn remember_response(
+    g: &Gateway,
+    provider: &super::model::Provider,
+    id: &str,
+    model: Option<&str>,
+) {
+    g.0.endpoints.remember(provider, id);
+    g.remember_model(id, &provider.id, model);
 }
