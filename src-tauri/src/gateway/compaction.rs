@@ -44,15 +44,15 @@ pub fn unidentified_candidates(routes: Vec<super::Route>) -> Vec<super::Route> {
         .collect()
 }
 
-pub fn queued(gateway: &super::Gateway) -> storage::Result<Vec<super::model::Provider>> {
-    Ok(gateway
+pub fn queued(gateway: &super::Gateway) -> Vec<super::model::Provider> {
+    gateway
         .request_state()
         .store
         .providers
         .iter()
         .filter(|provider| provider.queued)
         .cloned()
-        .collect())
+        .collect()
 }
 
 fn now() -> u64 {

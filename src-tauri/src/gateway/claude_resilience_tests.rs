@@ -117,7 +117,6 @@ async fn count_filter_is_provider_scoped_and_leaves_no_usage_or_health_failure()
         .admission
         .acquire(
             &[f.gateway.route(&id).unwrap()],
-            false,
             100,
             &mut super::super::admission::Budget::new(1),
         )
@@ -220,7 +219,6 @@ async fn first_token_timing_and_timeout_exclude_local_admission_wait() {
             .admission
             .acquire(
                 &[f.gateway.route(&id).unwrap()],
-                false,
                 100,
                 &mut super::super::admission::Budget::new(1),
             )
@@ -271,7 +269,6 @@ async fn queued_request_keeps_a_full_upstream_first_byte_timeout() {
             .admission
             .acquire(
                 &[f.gateway.route(&id).unwrap()],
-                false,
                 100,
                 &mut super::super::admission::Budget::new(1),
             )

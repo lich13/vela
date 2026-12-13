@@ -1627,7 +1627,7 @@ impl Gateway {
             .dsh
             .as_ref()
             .and_then(|s| profile.and_then(|p| s.for_profile(p)));
-        let port = self.0.registry.listener.view()?.port;
+        let port = self.0.registry.listener.view().port;
         let current = profile.map(|profile| {
             selection::profile_current(home, profile, &store, &[port], &|name| {
                 std::env::var(name).ok()
@@ -1683,7 +1683,7 @@ impl Gateway {
         models::require_chat(options.protocol)?;
         let (old, token) = {
             let s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected {
+            if self.view_revision(&s) != expected {
                 return Err(conflict());
             }
             (s.store.dsh.clone(), s.store.local_token.clone())
@@ -1695,7 +1695,7 @@ impl Gateway {
             return Err(error("请先停用全部 DSH profile，再切换协议"));
         }
         let listener = self.0.registry.listener.prepare().await?;
-        self.0.registry.update_ports()?;
+        self.0.registry.update_ports();
         let mut input = Input::read(home, &options.profile)?;
         if preview.is_some_and(|v| v != input.revision()) {
             return Err(conflict());
@@ -2357,7 +2357,7 @@ mod tests {
         let dir = fixture();
         let primary = Gateway::new(dir.path().join("data")).unwrap();
         let gateway = primary.dsh_companion(dir.path().join("data/dsh")).unwrap();
-        let listener = gateway.try_listener_view().unwrap();
+        let listener = gateway.listener_view();
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = socket.local_addr().unwrap().port();
         drop(socket);

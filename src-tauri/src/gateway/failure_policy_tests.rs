@@ -515,7 +515,8 @@ fn custom_conflicts_keep_original_and_streams_share_the_snapshot() {
     let result = policy::details_with_rules(&value, &conflict);
     assert_eq!(result.rule_conflict, Some(true));
     assert_eq!(result.custom_rule_id, None);
-    let rules = [custom(Code, "fixture_throttled", B::Concurrency)];
+    let rules: std::sync::Arc<[_]> =
+        std::sync::Arc::new([custom(Code, "fixture_throttled", B::Concurrency)]);
     let mut stream = super::protocol::Protocol::new(true);
     stream.attach_failure_rules(&rules);
     stream.response(200, true, "identity");

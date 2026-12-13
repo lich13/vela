@@ -554,9 +554,6 @@ pub(super) fn accept(
     gateway: Gateway,
     mut request: Request<Incoming>,
     settings: Settings,
-    manual: bool,
-    ids: Vec<String>,
-    routes: HashMap<String, Route>,
     active: Active,
 ) -> Response<replay::WireBody> {
     if request.method() != hyper::Method::GET {
@@ -605,7 +602,7 @@ pub(super) fn accept(
             return;
         };
         let result = tokio::select! {
-            result = session(&gateway, &mut client, &settings, manual, ids, routes, headers, uri, entry_key) => result,
+            result = session(&gateway, &mut client, &settings, headers, uri, entry_key) => result,
             _ = stop.changed() => Err((1012, "gateway stopped")),
         };
         if let Err((code, reason)) = result {
@@ -718,7 +715,7 @@ async fn upstream_native(
     uri: &Uri,
     original: &HeaderMap,
     settings: &Settings,
-    rules: &[super::failure_rules::Rule],
+    rules: &std::sync::Arc<[super::failure_rules::Rule]>,
 ) -> Result<Peer, AttemptFailure> {
     let mut request = Request::new(replay::empty());
     *request.method_mut() = hyper::Method::GET;
@@ -897,7 +894,7 @@ async fn response_error(
     headers: &HeaderMap,
     encoding: &str,
     settings: &Settings,
-    rules: &[super::failure_rules::Rule],
+    rules: &std::sync::Arc<[super::failure_rules::Rule]>,
 ) -> (crate::events::Details, Option<Duration>) {
     let mut protocol = super::protocol::Protocol::new(false);
     protocol.attach_failure_rules(rules);
@@ -1029,14 +1026,10 @@ impl TurnModel {
             .or_else(|| last.map(str::to_owned)))
     }
 }
-#[allow(clippy::too_many_arguments)]
 async fn session(
     g: &Gateway,
     client: &mut Peer,
     cfg: &Settings,
-    manual: bool,
-    ids: Vec<String>,
-    routes: HashMap<String, Route>,
     headers: HeaderMap,
     uri: Uri,
     entry_key: Option<String>,
@@ -1045,9 +1038,6 @@ async fn session(
         super::wait_budget::WaitBudget::tracked(cfg.retry_budget_seconds, &g.0.pending_requests);
     let forwarding = async {
         let mut next_turn = None;
-        let mut current_manual = manual;
-        let mut current_ids = ids;
-        let mut current_routes = routes;
         let mut current_cfg = cfg.clone();
         loop {
             let outcome = tokio::select! {
@@ -1057,9 +1047,6 @@ async fn session(
                 g,
                 client,
                 &current_cfg,
-                current_manual,
-                current_ids.clone(),
-                current_routes.clone(),
                 headers.clone(),
                 uri.clone(),
                 entry_key.as_deref(),
@@ -1069,13 +1056,7 @@ async fn session(
             };
             match outcome {
                 Err(HANDOFF) => {
-                    {
-                        let s = g.request_state();
-                        current_cfg = s.store.settings.clone();
-                        current_manual = s.store.mode == "manual";
-                    }
-                    current_ids = g.routing_ids(None);
-                    current_routes = g.routes_snapshot(Some(&current_ids));
+                    current_cfg = g.request_state().store.settings.clone();
                 }
                 Err(TURN_CANCELLED) => {
                     request_budget.acknowledge_cancel();
@@ -1203,7 +1184,7 @@ fn close_code(frame: &Frame) -> Option<u16> {
 fn attempt_protocol(
     g: &Gateway,
     request_budget: &super::wait_budget::WaitBudget,
-    rules: &[super::failure_rules::Rule],
+    rules: &std::sync::Arc<[super::failure_rules::Rule]>,
     provider: &str,
     model: Option<&str>,
     ownership: &Option<std::sync::Arc<super::compaction::Lease>>,
@@ -1260,7 +1241,7 @@ struct Connecting<'a> {
     entry_key: Option<&'a str>,
     request_budget: &'a super::wait_budget::WaitBudget,
     first_speed: &'a Option<String>,
-    turn_rules: &'a [super::failure_rules::Rule],
+    turn_rules: &'a std::sync::Arc<[super::failure_rules::Rule]>,
     turn_received_at: i64,
     pinned: &'a mut Option<String>,
     cursor_pinned: bool,
@@ -1403,7 +1384,7 @@ async fn connect(
                 } else {
                     super::failover::WaitKind::CapacityRetry
                 },
-                forward::capacity_delay(cfg, capacity_retry_after).as_secs(),
+                Some(forward::capacity_delay(cfg, capacity_retry_after).as_secs()),
             );
             let owner_route = capacity_wait_owner
                 .as_deref()
@@ -1490,7 +1471,10 @@ async fn connect(
                 && super::routing::capacity_cooling(&health)
             {
                 budget.protect_capacity();
-                failover.wait(super::failover::WaitKind::CapacityRetry, health.retry_in);
+                failover.wait(
+                    super::failover::WaitKind::CapacityRetry,
+                    health.retry_seconds(),
+                );
                 let cause = g.capacity_cause(&owner.provider.id, current_model.as_deref(), &health);
                 let exhausted = while_connecting(
                     client,
@@ -1921,7 +1905,10 @@ async fn connect(
                     }
                 }
                 if let Some(delay) = retry_delay {
-                    failover.wait(super::failover::WaitKind::TransientRetry, delay.as_secs());
+                    failover.wait(
+                        super::failover::WaitKind::TransientRetry,
+                        Some(delay.as_secs()),
+                    );
                     let source = CapacitySource {
                         provider_id: admission.route.provider.id.clone(),
                         reset_generation: admission.reset_generation,
@@ -2120,9 +2107,6 @@ impl<'a> Session<'a> {
         g: &'a Gateway,
         client: &mut Peer,
         cfg: &'a Settings,
-        _manual: bool,
-        _ids: Vec<String>,
-        _routes: HashMap<String, Route>,
         headers: HeaderMap,
         uri: Uri,
         entry_key: Option<&'a str>,
@@ -2135,10 +2119,7 @@ impl<'a> Session<'a> {
         let manual = g.request_state().store.mode == "manual";
         let mut ids = g.routing_ids(None);
         let routes = g.routes_snapshot(Some(&ids));
-        let traffic =
-            g.0.registry
-                .freeze
-                .request(super::freeze::Scope::Client(g.client_id()));
+        let traffic = g.0.registry.freeze.request(g.client_id());
         traffic.waiting();
         request_budget.attach_traffic(&traffic);
         let turn_rules: std::sync::Arc<[super::failure_rules::Rule]> = g
@@ -2200,7 +2181,7 @@ impl<'a> Session<'a> {
             && !unknown_affinity
             && !auxiliary
         {
-            let queued = super::compaction::queued(g).map_err(|_| (1011, code::STORE))?;
+            let queued = super::compaction::queued(g);
             if let Some(session) = conversation.clone().filter(|_| {
                 queued
                     .iter()
@@ -2234,9 +2215,7 @@ impl<'a> Session<'a> {
         // they are then set and were seen to answer.
         budget.set_needs(turn_needs(first_hints.as_ref()));
         budget.follow(ownership.as_deref());
-        if cursor_pinned && !manual {
-            budget.hold_provider();
-        } else if cursor_pinned || unknown_affinity {
+        if cursor_pinned || unknown_affinity {
             budget.pin_provider();
         }
         let mut attempts = 0usize;
@@ -2321,7 +2300,9 @@ impl<'a> Session<'a> {
         let mut protocol = Some(initial_protocol);
         let pending = None;
         let pending_traffic: Option<super::freeze::Ticket> = None;
-        let freeze_changes = g.0.registry.freeze.subscribe();
+        // Only a freeze or a thaw moves the session's own deadline: another
+        // request moving along does not, and its own steps it takes itself.
+        let freeze_changes = g.0.registry.freeze.subscribe_control();
         let pending_received_at = turn_received_at;
         let pending_started = tokio::time::Instant::now();
         let confirmed_model: Option<String> = None;
@@ -2537,16 +2518,15 @@ impl<'a> Session<'a> {
             }
             return Err((1013, "all eligible providers failed"));
         }
-        let delay = if self.retry_immediately || self.retry_capacity {
+        let least = if self.retry_immediately || self.retry_capacity {
             0
         } else {
             self.cfg.websocket_retry_seconds
-        }
-        .max(
-            self.route
-                .health_for(&Requirement::model(self.current_model.as_deref()))
-                .retry_in,
-        );
+        };
+        let health = self
+            .route
+            .health_for(&Requirement::model(self.current_model.as_deref()));
+        let delay = least.max(health.retry_in);
         self.retry_immediately = false;
         if !alternative {
             self.failover.wait(
@@ -2555,7 +2535,7 @@ impl<'a> Session<'a> {
                 } else {
                     super::failover::WaitKind::TransientRetry
                 },
-                delay,
+                health.retry_seconds().map(|seconds| least.max(seconds)),
             );
         }
         self.request_budget.describe(
@@ -2679,8 +2659,6 @@ impl<'a> Session<'a> {
                     budget.set_intake(intake, owner);
                 }
             }
-        } else if !self.manual && reselectable {
-            budget.hold_provider();
         } else {
             budget.pin_provider();
         }
@@ -3060,7 +3038,7 @@ impl<'a> Session<'a> {
             && enabled
             && !hints.as_ref().is_some_and(|h| h.auxiliary)
         {
-            let queued = super::compaction::queued(self.g).map_err(|_| (1011, code::STORE))?;
+            let queued = super::compaction::queued(self.g);
             let latest_ids = self.g.routing_ids(None);
             let latest_routes = self.g.routes_snapshot(Some(&latest_ids));
             let latest: Vec<_> = latest_ids
@@ -3989,12 +3967,7 @@ impl<'a> Session<'a> {
             self.pending_received_at = crate::usage::model::now();
             self.pending_started = tokio::time::Instant::now();
             self.pending = Some((frame, self.turn.is_none().then_some(read)));
-            let ticket = self
-                .g
-                .0
-                .registry
-                .freeze
-                .request(super::freeze::Scope::Client(self.g.client_id()));
+            let ticket = self.g.0.registry.freeze.request(self.g.client_id());
             ticket.waiting();
             self.pending_traffic = Some(ticket);
         } else if let Err(e) = send_to_upstream(&mut self.upstream, frame).await {
@@ -4285,9 +4258,6 @@ async fn session_once(
     g: &Gateway,
     client: &mut Peer,
     cfg: &Settings,
-    manual: bool,
-    ids: Vec<String>,
-    routes: HashMap<String, Route>,
     headers: HeaderMap,
     uri: Uri,
     entry_key: Option<&str>,
@@ -4302,9 +4272,6 @@ async fn session_once(
         g,
         client,
         cfg,
-        manual,
-        ids,
-        routes,
         headers,
         uri,
         entry_key,
@@ -4410,7 +4377,7 @@ mod tests {
             let mut protocol = attempt_protocol(
                 &g,
                 &budget,
-                &[],
+                &Default::default(),
                 "fixture-provider",
                 Some("fixture-model"),
                 &None,

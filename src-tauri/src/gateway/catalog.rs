@@ -258,17 +258,10 @@ pub(super) fn local_list(
     } else {
         None
     };
-    let models = match gateway.model_union(selected_protocol) {
-        Ok(models) if models.is_empty() => return None,
-        Ok(models) => models,
-        Err(e) => {
-            return Some(super::forward::error(
-                hyper::StatusCode::SERVICE_UNAVAILABLE,
-                e.code.as_str(),
-                &e.message,
-            ))
-        }
-    };
+    let models = gateway.model_union(selected_protocol);
+    if models.is_empty() {
+        return None;
+    }
     let mut value = if anthropic {
         match anthropic_list(&models, &pairs) {
             Ok(value) => value,
@@ -372,8 +365,8 @@ fn agy_effort_tiers(
 /// The entries of the list Antigravity is given: the queue's models in the
 /// order the user set, each it has effort tiers for followed by them, so that
 /// a tier can be chosen as it is without the gateway.
-pub(super) fn agy_models(gateway: &super::Gateway) -> Result<Vec<serde_json::Value>> {
-    let ids = gateway.model_union(None)?;
+pub(super) fn agy_models(gateway: &super::Gateway) -> Vec<serde_json::Value> {
+    let ids = gateway.model_union(None);
     let usage = gateway.0.usage.lock().clone();
     let prices = usage.as_ref().and_then(|u| u.prices().ok());
     let (choices, _) = gateway.0.model_list.snapshot();
@@ -393,8 +386,7 @@ pub(super) fn agy_models(gateway: &super::Gateway) -> Result<Vec<serde_json::Val
             })
         })
         .collect();
-    Ok(ids
-        .iter()
+    ids.iter()
         // A model is named in the address of every request for it.
         .filter(|id| super::gemini::valid_model(id))
         .flat_map(|id| {
@@ -422,7 +414,7 @@ pub(super) fn agy_models(gateway: &super::Gateway) -> Result<Vec<serde_json::Val
             std::iter::once(model).chain(tiers)
         })
         .chain(embedding)
-        .collect())
+        .collect()
 }
 /// How long Antigravity's list request waits on the providers' own lists. A
 /// query gives up after ten seconds, and `agy` after about fifteen.
@@ -489,19 +481,13 @@ pub(super) async fn gemini_list(
             message,
         ))
     };
-    let mut models = match agy_models(gateway) {
-        Ok(models) => models,
-        Err(e) => return unavailable(e.code.as_str(), &e.message),
-    };
+    let mut models = agy_models(gateway);
     if models.is_empty() {
         // With no provider queued none has a list the queue's would take,
         // and the request goes the way of any other, as it always has.
         let providers = providers_unlisted(gateway)?;
         let failed = list_providers(gateway, &providers).await;
-        models = match agy_models(gateway) {
-            Ok(models) => models,
-            Err(e) => return unavailable(e.code.as_str(), &e.message),
-        };
+        models = agy_models(gateway);
         if models.is_empty() {
             let message = match failed {
                 Some((name, reason)) => {
@@ -633,7 +619,10 @@ pub(super) async fn codex_catalog(
         return None;
     }
     let query = normalized_codex_query(uri.query().unwrap_or(""))?;
-    let models = gateway.model_union(None).ok().filter(|m| !m.is_empty())?;
+    let models = gateway.model_union(None);
+    if models.is_empty() {
+        return None;
+    }
     let live = gateway.routing_ids(None);
     let template_id = providers
         .iter()
@@ -661,7 +650,10 @@ pub(super) async fn codex_file(
     gateway: &super::Gateway,
     previous: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
-    let models = gateway.model_union(None).ok().filter(|m| !m.is_empty())?;
+    let models = gateway.model_union(None);
+    if models.is_empty() {
+        return None;
+    }
     // Ask as Codex would: providers answer a catalog request by client.
     let agent = gateway
         .request_state()
@@ -1691,10 +1683,7 @@ mod tests {
             .persist(&data.join("gateway.json"), "missing")
             .unwrap();
         let gateway = Gateway::new_client(data, ClientId::Claude, None).unwrap();
-        assert_eq!(
-            gateway.model_union(None).unwrap(),
-            ["Model-A", "shared", "model-a"]
-        );
+        assert_eq!(gateway.model_union(None), ["Model-A", "shared", "model-a"]);
         let response = local_list(
             &gateway,
             &"/v1/models?limit=1&after_id=Model-A".parse().unwrap(),
@@ -1712,7 +1701,7 @@ mod tests {
             );
         }
         let codex = Gateway::new(dir.path().join("codex")).unwrap();
-        assert!(codex.model_union(None).unwrap().is_empty());
+        assert!(codex.model_union(None).is_empty());
         // Without queued models the catalog request is forwarded unchanged.
         for uri in ["/v1/models?client_version=1", "/v1/models"] {
             assert!(codex_catalog(

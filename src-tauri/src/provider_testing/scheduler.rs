@@ -649,22 +649,20 @@ impl Service {
             }
         }
         for (provider_id, config) in launch {
-            let started = gateway.try_view().and_then(|view| {
-                self.start_job(
-                    Request {
-                        client_id: client,
-                        provider_id: provider_id.clone(),
-                        expected_revision: view.revision,
-                        model: config.model,
-                        endpoint: config.endpoint,
-                        kind: Kind::Fingerprint,
-                        concurrency: 1,
-                        prompt: None,
-                        tokenizer: false,
-                    },
-                    true,
-                )
-            });
+            let started = self.start_job(
+                Request {
+                    client_id: client,
+                    provider_id: provider_id.clone(),
+                    expected_revision: gateway.revision(),
+                    model: config.model,
+                    endpoint: config.endpoint,
+                    kind: Kind::Fingerprint,
+                    concurrency: 1,
+                    prompt: None,
+                    tokenizer: false,
+                },
+                true,
+            );
             if let Err(error) = started {
                 if let Some(status) = self
                     .0

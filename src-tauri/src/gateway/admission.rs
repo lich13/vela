@@ -323,10 +323,6 @@ impl Budget {
         self.reconnect_from = None;
         self.intake = None;
     }
-    /// Fixes the request to its provider while requiring live mode eligibility.
-    pub fn hold_provider(&mut self) {
-        self.pin_provider();
-    }
     pub fn new(seconds: u64) -> Self {
         Self {
             traffic: None,
@@ -990,52 +986,11 @@ impl Scheduler {
     pub(super) fn signalled(&self) -> tokio::sync::futures::Notified<'_> {
         self.0.wake.notified()
     }
+    /// A slot on one of `routes` that the gateway's mode, as it is while the
+    /// request waits, lets it use.
     pub async fn acquire_live(
         &self,
         routes: &[Route],
-        max_waiting: usize,
-        budget: &mut Budget,
-        requirement: &Requirement,
-        immediate: bool,
-    ) -> Result<Admission, Rejected> {
-        self.acquire_inner(
-            routes,
-            false,
-            true,
-            max_waiting,
-            budget,
-            requirement,
-            immediate,
-        )
-        .await
-    }
-    #[cfg(test)]
-    pub async fn acquire_for_immediate(
-        &self,
-        routes: &[Route],
-        manual: bool,
-        max_waiting: usize,
-        budget: &mut Budget,
-        requirement: &Requirement,
-        immediate: bool,
-    ) -> Result<Admission, Rejected> {
-        self.acquire_inner(
-            routes,
-            manual,
-            false,
-            max_waiting,
-            budget,
-            requirement,
-            immediate,
-        )
-        .await
-    }
-    #[allow(clippy::too_many_arguments)]
-    async fn acquire_inner(
-        &self,
-        routes: &[Route],
-        manual: bool,
-        live_mode: bool,
         max_waiting: usize,
         budget: &mut Budget,
         requirement: &Requirement,
@@ -1112,19 +1067,12 @@ impl Scheduler {
                 if !s.running || s.epoch != epoch {
                     break Err(Rejected::Stopped);
                 }
-                let is_manual = if live_mode { s.manual } else { manual };
                 let matching: Vec<_> = routes
                     .iter()
                     .filter(|r| {
                         s.limits.contains_key(&r.provider.id)
                             && s.versions.get(&r.provider.id) == Some(&r.provider.version)
-                            && if live_mode {
-                                s.mode_eligible(&r.provider.id)
-                            } else if is_manual {
-                                s.selected.as_deref().is_none_or(|sel| sel == r.provider.id)
-                            } else {
-                                s.queued.contains(&r.provider.id)
-                            }
+                            && s.mode_eligible(&r.provider.id)
                     })
                     .collect();
                 if matching.is_empty() {
@@ -1186,7 +1134,7 @@ impl Scheduler {
                 }
                 if (budget.protected_capacity || budget.handoff_owner.is_some())
                     && !budget.fixed_provider
-                    && !is_manual
+                    && !s.manual
                 {
                     eligible.sort_by_key(|r| {
                         let preferred =
@@ -1608,22 +1556,20 @@ mod test_support {
         pub async fn acquire(
             &self,
             routes: &[Route],
-            manual: bool,
             max_waiting: usize,
             budget: &mut Budget,
         ) -> Result<Admission, Rejected> {
-            self.acquire_for(routes, manual, max_waiting, budget, &Requirement::Resource)
+            self.acquire_for(routes, max_waiting, budget, &Requirement::Resource)
                 .await
         }
         pub async fn acquire_for(
             &self,
             routes: &[Route],
-            manual: bool,
             max_waiting: usize,
             budget: &mut Budget,
             requirement: &Requirement,
         ) -> Result<Admission, Rejected> {
-            self.acquire_for_immediate(routes, manual, max_waiting, budget, requirement, false)
+            self.acquire_live(routes, max_waiting, budget, requirement, false)
                 .await
         }
     }

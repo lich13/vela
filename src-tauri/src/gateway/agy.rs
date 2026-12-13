@@ -97,9 +97,7 @@ impl Gateway {
         let Some(saved) = crate::antigravity::cli::saved_model(&home.join(".gemini")) else {
             return;
         };
-        let Ok(models) = catalog::agy_models(self) else {
-            return;
-        };
+        let models = catalog::agy_models(self);
         if let Some((unlisted, fallback)) = unlisted(&saved, &models) {
             shell.unlisted_model = Some(unlisted);
             shell.fallback_model = Some(fallback);
@@ -111,7 +109,7 @@ impl Gateway {
         let _lifecycle = self.0.lifecycle.lock().await;
         let token = {
             let s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected {
+            if self.view_revision(&s) != expected {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
             // A run for pi alone is taken over where it runs.
@@ -125,7 +123,7 @@ impl Gateway {
             s.store.local_token.clone()
         };
         let listener = self.0.registry.listener.prepare().await?;
-        self.0.registry.update_ports()?;
+        self.0.registry.update_ports();
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(ClientId::Agy, &token);
         let file = environment_file(&self.0.data);

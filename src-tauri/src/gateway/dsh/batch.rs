@@ -77,12 +77,12 @@ impl Gateway {
             let mut s = self.0.inner.lock();
             let mut next = s.store.clone();
             if settle_detached(home, &mut next)? {
-                if self.view_revision(&s)? != expected {
+                if self.view_revision(&s) != expected {
                     return Err(conflict());
                 }
                 s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
                 self.replace_store(&mut s, next);
-                revision = self.view_revision(&s)?;
+                revision = self.view_revision(&s);
             }
             s.store
                 .dsh
@@ -131,7 +131,7 @@ impl Gateway {
             );
         }
         // Validate every existing profile before changing the first participant.
-        let port = self.0.registry.listener.view()?.port;
+        let port = self.0.registry.listener.view().port;
         let mut store = self.0.inner.lock().store.clone();
         import_selection(home, &options, &mut store, port)?;
         store.settings.port = port;

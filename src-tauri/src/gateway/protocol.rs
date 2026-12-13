@@ -1130,11 +1130,13 @@ impl Protocol {
             failover_generation: std::sync::atomic::AtomicU64::new(0),
         }
     }
-    pub(super) fn attach_failure_rules(&mut self, rules: &[super::failure_rules::Rule]) {
-        let shared: std::sync::Arc<[super::failure_rules::Rule]> = rules.into();
-        self.observation.failure_rules = shared.clone();
+    pub(super) fn attach_failure_rules(
+        &mut self,
+        rules: &std::sync::Arc<[super::failure_rules::Rule]>,
+    ) {
+        self.observation.failure_rules = rules.clone();
         if let Some(observer) = &mut self.observer {
-            observer.sink().observation.failure_rules = shared;
+            observer.sink().observation.failure_rules = rules.clone();
         }
     }
     pub(super) fn attach_wait_budget(&mut self, budget: &super::wait_budget::WaitBudget) {

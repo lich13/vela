@@ -189,8 +189,10 @@ impl Tracker {
             && self.failure_generation == self.reported_generation.get()
             && !self.unreported
     }
-    pub fn wait(&mut self, kind: WaitKind, seconds: u64) {
-        self.evidence.wait = Some(Wait { kind, seconds });
+    /// The wait the request is in. `None` seconds: one without end, as for a
+    /// circuit shut until it is reset by hand, which records no wait.
+    pub fn wait(&mut self, kind: WaitKind, seconds: Option<u64>) {
+        self.evidence.wait = seconds.map(|seconds| Wait { kind, seconds });
         self.publish();
     }
     pub fn finish(&mut self, exit: Exit) {
@@ -260,5 +262,36 @@ impl Drop for Tracker {
         {
             self.finish(Exit::Cancelled);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::circuit::{CircuitState, Health};
+
+    fn health(retry_in: u64) -> Health {
+        Health {
+            state: CircuitState::Closed,
+            failures: 0,
+            retry_in,
+            cooldown_reason: Some("rate_limit".into()),
+            probe_in_flight: false,
+            available: false,
+            revision: 0,
+            cause: None,
+        }
+    }
+
+    #[test]
+    fn a_circuit_shut_until_reset_records_no_seconds_to_wait() {
+        let mut tracker = Tracker::new(None);
+        tracker.wait(WaitKind::CapacityRetry, health(7).retry_seconds());
+        assert_eq!(tracker.evidence.wait.as_ref().map(|w| w.seconds), Some(7));
+        tracker.wait(
+            WaitKind::CapacityRetry,
+            health(Health::UNBOUNDED).retry_seconds(),
+        );
+        assert!(tracker.evidence.wait.is_none());
     }
 }

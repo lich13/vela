@@ -297,13 +297,7 @@ async fn queued_ordinary_request_is_rejected_when_policy_changes_to_compact_only
     let held_first = gateway
         .0
         .admission
-        .acquire_for(
-            &routes[0..1],
-            false,
-            10,
-            &mut first_budget,
-            &Requirement::Resource,
-        )
+        .acquire_for(&routes[0..1], 10, &mut first_budget, &Requirement::Resource)
         .await
         .unwrap();
     let mut second_budget = Budget::new(3);
@@ -313,7 +307,6 @@ async fn queued_ordinary_request_is_rejected_when_policy_changes_to_compact_only
         .admission
         .acquire_for(
             &routes[1..2],
-            false,
             10,
             &mut second_budget,
             &Requirement::Resource,
@@ -327,13 +320,7 @@ async fn queued_ordinary_request_is_rejected_when_policy_changes_to_compact_only
         let mut budget = Budget::new(10);
         budget.set_intake(Intake::Ordinary, None);
         scheduler
-            .acquire_for(
-                &waiting_routes,
-                false,
-                10,
-                &mut budget,
-                &Requirement::Resource,
-            )
+            .acquire_for(&waiting_routes, 10, &mut budget, &Requirement::Resource)
             .await
     });
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -408,7 +395,7 @@ async fn protected_new_thread_capacity_prefers_new_only_and_does_not_bypass_its_
     let mut admission = gateway
         .0
         .admission
-        .acquire_for_immediate(&routes, false, 10, &mut first, &Requirement::Resource, true)
+        .acquire_live(&routes, 10, &mut first, &Requirement::Resource, true)
         .await
         .unwrap();
     assert_eq!(admission.route.provider.id, ids[1]);
@@ -421,14 +408,7 @@ async fn protected_new_thread_capacity_prefers_new_only_and_does_not_bypass_its_
     let result = gateway
         .0
         .admission
-        .acquire_for_immediate(
-            &routes,
-            false,
-            10,
-            &mut second,
-            &Requirement::Resource,
-            true,
-        )
+        .acquire_live(&routes, 10, &mut second, &Requirement::Resource, true)
         .await;
     assert!(matches!(result, Err(Rejected::RateLimited(_))));
     assert_eq!(gateway.view().providers[0].rpm_used, 0);
@@ -479,14 +459,7 @@ async fn pinning_a_previous_response_clears_takeover_filter_and_keeps_owner_rout
     let admission = gateway
         .0
         .admission
-        .acquire_for_immediate(
-            &routes[0..1],
-            false,
-            10,
-            &mut budget,
-            &Requirement::Resource,
-            true,
-        )
+        .acquire_live(&routes[0..1], 10, &mut budget, &Requirement::Resource, true)
         .await
         .unwrap();
     assert_eq!(admission.route.provider.id, ids[0]);

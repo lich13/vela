@@ -1067,7 +1067,7 @@ impl Gateway {
             quota: quota::Service::new(),
             admission,
         }));
-        registry.register(&gateway.0, &local_token, &entry_keys)?;
+        registry.register(&gateway.0, &local_token, &entry_keys);
         Ok(gateway)
     }
     fn replace_store(&self, state: &mut Inner, store: Store) {
@@ -1240,7 +1240,7 @@ impl Gateway {
             return Err(AppError::new(code::FORBIDDEN, "仅主窗口可查看供应商凭据"));
         }
         let state = self.0.inner.lock();
-        if expected_revision != self.view_revision(&state)?
+        if expected_revision != self.view_revision(&state)
             || storage::revision(
                 storage::read_optional(&self.0.data.join("gateway.json"))?.as_deref(),
             ) != state.revision
@@ -1253,12 +1253,11 @@ impl Gateway {
         read(&state.store)
     }
     /// The revision a view carries, without the view.
-    pub fn revision(&self) -> Result<String> {
+    pub fn revision(&self) -> String {
         self.view_revision(&self.request_state())
     }
     /// Whether a request is receiving its response, without the view that
-    /// shows how much of it. Nothing outside the tests asks yet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// shows how much of it.
     pub fn receiving_response(&self) -> bool {
         self.0
             .pending_requests
@@ -1266,8 +1265,8 @@ impl Gateway {
             .iter()
             .any(|request| request.received_bytes.is_some())
     }
-    fn view_revision(&self, s: &Inner) -> Result<String> {
-        Ok(self.view_revision_with_listener(s, &self.try_listener_view()?.revision))
+    fn view_revision(&self, s: &Inner) -> String {
+        self.view_revision_with_listener(s, &self.listener_view().revision)
     }
     fn view_revision_with_listener(&self, s: &Inner, listener_revision: &str) -> String {
         // File revisions also include resume checkpoints, which change after successful
@@ -1294,11 +1293,11 @@ impl Gateway {
     fn changed(&self) {
         let _ = self.0.events.send(());
     }
-    pub fn try_listener_view(&self) -> Result<ListenerView> {
+    pub fn listener_view(&self) -> ListenerView {
         self.0.registry.listener.view()
     }
-    fn view_snapshot(&self) -> Result<(View, Option<PathBuf>, Store)> {
-        let listener = self.0.registry.listener.view()?;
+    fn view_snapshot(&self) -> (View, Option<PathBuf>, Store) {
+        let listener = self.0.registry.listener.view();
         let s = self.request_state();
         let admission::ViewData {
             active: occupied,
@@ -1520,7 +1519,7 @@ impl Gateway {
             row.account =
                 account::status(provider, &self.0.accounts, &self.0.data, home.as_deref());
         }
-        Ok((view, home, config))
+        (view, home, config)
     }
     fn collect_path_stamps(
         paths: &[PathBuf],
@@ -1815,9 +1814,9 @@ impl Gateway {
         read: impl Fn(&Self, &mut View, Option<&Path>, &Store),
     ) -> Result<View> {
         for _ in 0..2 {
-            let (mut view, home, store) = self.view_snapshot()?;
+            let (mut view, home, store) = self.view_snapshot();
             read(self, &mut view, home.as_deref(), &store);
-            if self.revision()? == view.revision {
+            if self.revision() == view.revision {
                 return Ok(view);
             }
         }
@@ -1851,12 +1850,12 @@ impl Gateway {
         }
     }
     pub fn read_config(&self, home: &Path) -> Result<crate::configuration::Document> {
-        self.client_file()?;
+        Self::client_file(self.0.client)?;
         crate::configuration::read(self.0.client, home, &self.0.data, self.config_guarded())
     }
     /// Whether the client has one file that the gateway page edits as text.
-    fn client_file(&self) -> Result<()> {
-        match self.0.client {
+    pub(crate) fn client_file(client: ClientId) -> Result<()> {
+        match client {
             ClientId::Dsh => Err(AppError::new(code::CONFIG, "请在 DSH 接入面板选择 profile")),
             ClientId::Agy => Err(AppError::new(
                 code::CONFIG,
@@ -1879,7 +1878,7 @@ impl Gateway {
         home: &Path,
         cache: &mut crate::auth_cache::Cache<Result<String>>,
     ) -> Result<(String, String, bool)> {
-        self.client_file()?;
+        Self::client_file(self.0.client)?;
         let path = self.0.client.config(home);
         let revision = cache.read_user(&path, |raw| {
             if let Some(bytes) = &raw {
@@ -1904,7 +1903,7 @@ impl Gateway {
         expected: &str,
     ) -> Result<crate::configuration::Document> {
         let s = self.0.inner.lock();
-        self.client_file()?;
+        Self::client_file(self.0.client)?;
         crate::configuration::validate(self.0.client, text)?;
         let guarded = s.taken_over() || self.0.data.join("gateway-recovery.json").exists();
         if guarded {
@@ -1973,9 +1972,7 @@ impl Gateway {
         }
     }
     pub fn guarded_home(&self) -> bool {
-        self.revision().is_err()
-            || self.request_state().running
-            || self.0.data.join("gateway-recovery.json").exists()
+        self.request_state().running || self.0.data.join("gateway-recovery.json").exists()
     }
     /// The edit a client's provider form sends, with a new provider that
     /// names nothing to take over set to take every kind the client has.
@@ -2051,7 +2048,7 @@ impl Gateway {
         // Edit::Settings updates the shared listener file first; it remains
         // authoritative even if the later client state save fails.
         let port_change = match &edit {
-            Edit::Settings { settings } if settings.port != self.try_listener_view()?.port => {
+            Edit::Settings { settings } if settings.port != self.listener_view().port => {
                 Some(settings.port)
             }
             _ => None,
@@ -2068,7 +2065,7 @@ impl Gateway {
             };
         let _network_guard = self.0.registry.mutation.lock();
         let mut s = self.0.inner.lock();
-        if expected != self.view_revision(&s)? {
+        if expected != self.view_revision(&s) {
             return Err(AppError::new(
                 code::CONFLICT,
                 "网关设置已变化，请使用最新状态重试",
@@ -2327,7 +2324,7 @@ impl Gateway {
         if direct_select && self.0.client == ClientId::Grok {
             next.grok_api_model = Some(grok_config::MANAGED.into());
         }
-        next.settings.port = self.try_listener_view()?.port;
+        next.settings.port = self.listener_view().port;
         match edit {
             Edit::Connection { mode } => {
                 if self.0.client != ClientId::Codex || s.taken_over() {
@@ -2383,7 +2380,7 @@ impl Gateway {
             self.0
                 .registry
                 .listener
-                .set_port(port, &self.try_listener_view()?.revision)?;
+                .set_port(port, &self.listener_view().revision)?;
         }
         // A Codex config without a `custom` connection is only written by a
         // start: choosing a provider while stopped leaves the file alone.
@@ -2489,20 +2486,18 @@ impl Gateway {
         let connect_seconds = s.store.settings.connect_seconds;
         let has_providers = !keys.is_empty();
         drop(s);
-        self.0.registry.update_ports()?;
+        self.0.registry.update_ports();
         if !key_edit {
             if port_change.is_some() {
                 self.0.clients.lock().clear();
             } else {
                 let mut valid_client_keys = std::collections::HashSet::with_capacity(4);
-                if let Ok(listener) = self.try_listener_view() {
-                    if has_providers {
-                        valid_client_keys
-                            .insert(format!("route:{connect_seconds}:{}", listener.port));
-                    }
-                    valid_client_keys.insert(format!("query:{}", listener.port));
-                    valid_client_keys.insert(format!("probe:{}", listener.port));
+                let port = self.listener_view().port;
+                if has_providers {
+                    valid_client_keys.insert(format!("route:{connect_seconds}:{port}"));
                 }
+                valid_client_keys.insert(format!("query:{port}"));
+                valid_client_keys.insert(format!("probe:{port}"));
                 self.0
                     .clients
                     .lock()
@@ -2546,7 +2541,7 @@ impl Gateway {
         let _guard = self.0.lifecycle.lock().await;
         let token = {
             let s = self.0.inner.lock();
-            if expected != self.view_revision(&s)? {
+            if expected != self.view_revision(&s) {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
             // A run for pi alone is taken over where it runs.
@@ -2560,7 +2555,7 @@ impl Gateway {
             s.store.local_token.clone()
         };
         let listener = self.0.registry.listener.prepare().await?;
-        self.0.registry.update_ports()?;
+        self.0.registry.update_ports();
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(self.0.client, &token);
         let (tx, _rx) = watch::channel(false);
@@ -2680,7 +2675,7 @@ impl Gateway {
                 return Err(error.clone());
             }
             (
-                self.view_revision(&s)?,
+                self.view_revision(&s),
                 s.store.resume.clone(),
                 s.store.connection.clone(),
                 s.store.pi_only,
@@ -2733,7 +2728,7 @@ impl Gateway {
                     && pair.is_gateway(
                         self.0.client,
                         &state.store.local_token,
-                        &[self.try_listener_view()?.port, state.store.settings.port],
+                        &[self.listener_view().port, state.store.settings.port],
                     )
                     && state.store.providers.iter().any(|provider| {
                         takeover::Pair::new(&provider.base_url, &provider.token).fingerprint()
@@ -3120,15 +3115,17 @@ impl Gateway {
         view.error = None;
         match kind {
             model::ProviderKind::ChatgptAccount => {
-                let catalog = match codex_official::cached(&self.0.data) {
-                    Some(bytes) => Ok(bytes),
-                    None if force => self.official_catalog().await,
+                let models = match codex_official::models(&self.0.data) {
+                    Some(models) => Ok(models),
+                    None if force => self
+                        .official_catalog()
+                        .await
+                        .map(|bytes| catalog::codex_models(&bytes).unwrap_or_default()),
                     None => return Ok(view),
                 };
-                match catalog {
-                    Ok(bytes) => {
-                        view.models = catalog::codex_models(&bytes)
-                            .unwrap_or_default()
+                match models {
+                    Ok(models) => {
+                        view.models = models
                             .iter()
                             .filter_map(|m| m["slug"].as_str().map(str::to_owned))
                             .collect();
@@ -3191,7 +3188,7 @@ impl Gateway {
                     None
                 },
                 client: {
-                    let port = self.try_listener_view()?.port;
+                    let port = self.listener_view().port;
                     let key = format!("query:{port}");
                     self.0
                         .clients
@@ -3473,7 +3470,7 @@ impl Gateway {
                     let prices = usage.as_ref().and_then(|u| u.prices().ok());
                     let (choices, _) = self.0.model_list.snapshot();
                     Some(
-                        self.union_models(Some(protocol), Store::queue)?
+                        self.union_models(Some(protocol), Store::queue)
                             .into_iter()
                             .map(|model| {
                                 let meta = prices.as_ref().and_then(|p| {
@@ -3502,22 +3499,18 @@ impl Gateway {
             _ => Ok(false),
         }
     }
-    pub(crate) fn model_union(
-        &self,
-        protocol: Option<grok_config::Protocol>,
-    ) -> Result<Vec<String>> {
+    pub(crate) fn model_union(&self, protocol: Option<grok_config::Protocol>) -> Vec<String> {
         if self.client_id() == ClientId::Dsh {
-            return Ok(dsh::models::for_store(&self.0.inner.lock().store)
+            return dsh::models::for_store(&self.0.inner.lock().store)
                 .iter()
                 .filter_map(|m| m["id"].as_str().map(str::to_owned))
-                .collect());
+                .collect();
         }
 
-        Ok(self
-            .union_models(protocol, Store::queue)?
+        self.union_models(protocol, Store::queue)
             .into_iter()
             .map(|m| m.id)
-            .collect())
+            .collect()
     }
 
     fn sync_single_protection(&self, state: &Inner) {
@@ -3686,12 +3679,12 @@ impl Gateway {
             }
         }
     }
-    fn all_routes_arc(&self) -> Option<Arc<HashMap<String, Route>>> {
+    fn all_routes_arc(&self) -> Arc<HashMap<String, Route>> {
         let mut s = self.request_state();
-        let port = self.0.registry.listener.request_port().ok()?;
+        let port = self.0.registry.listener.request_port();
         if let Some((cached_port, cached)) = &s.routes_cache {
             if *cached_port == port {
-                return Some(cached.clone());
+                return cached.clone();
             }
         }
         let connect_seconds = s.store.settings.connect_seconds;
@@ -3770,12 +3763,10 @@ impl Gateway {
         }
         let shared = Arc::new(out);
         s.routes_cache = Some((port, shared.clone()));
-        Some(shared)
+        shared
     }
     fn routes_snapshot(&self, only: Option<&[String]>) -> HashMap<String, Route> {
-        let Some(all) = self.all_routes_arc() else {
-            return HashMap::new();
-        };
+        let all = self.all_routes_arc();
         match only {
             None => (*all).clone(),
             Some(ids) => {
@@ -3790,7 +3781,7 @@ impl Gateway {
         }
     }
     fn route(&self, id: &str) -> Option<Route> {
-        self.all_routes_arc()?.get(id).cloned()
+        self.all_routes_arc().get(id).cloned()
     }
     pub(super) fn remembered_affinity(
         &self,

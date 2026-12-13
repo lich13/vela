@@ -340,26 +340,26 @@ async fn shared_listener_keeps_selection_queues_and_concurrency_independent_in_b
         .codex
         .0
         .admission
-        .acquire(&codex_routes, false, 1, &mut Budget::new(3))
+        .acquire(&codex_routes, 1, &mut Budget::new(3))
         .await
         .unwrap();
     let held_claude = f
         .claude
         .0
         .admission
-        .acquire(&claude_routes, false, 1, &mut Budget::new(3))
+        .acquire(&claude_routes, 1, &mut Budget::new(3))
         .await
         .unwrap();
     let codex_scheduler = f.codex.0.admission.clone();
     let codex_waiter = tokio::spawn(async move {
         codex_scheduler
-            .acquire(&codex_routes, false, 1, &mut Budget::new(3))
+            .acquire(&codex_routes, 1, &mut Budget::new(3))
             .await
     });
     let claude_scheduler = f.claude.0.admission.clone();
     let claude_waiter = tokio::spawn(async move {
         claude_scheduler
-            .acquire(&claude_routes, false, 1, &mut Budget::new(3))
+            .acquire(&claude_routes, 1, &mut Budget::new(3))
             .await
     });
     wait_until(|| f.codex.view().waiting_requests == 1 && f.claude.view().waiting_requests == 1)

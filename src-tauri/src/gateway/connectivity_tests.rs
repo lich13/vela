@@ -91,7 +91,9 @@ async fn fixture(
 fn send(f: &Fixture) -> tokio::task::JoinHandle<String> {
     let gateway = f.gateway.clone();
     tokio::spawn(async move {
-        let response = request(&gateway, "/v1/messages", REQUEST).await;
+        // Two refused connections come first, about two seconds each on
+        // Windows: more than the five seconds `request` waits.
+        let response = request_within(&gateway, "/v1/messages", REQUEST, LONG).await;
         String::from_utf8_lossy(&response.into_body().collect().await.unwrap().to_bytes())
             .into_owned()
     })
@@ -574,7 +576,11 @@ async fn network_hold_releases_manual_deselected_and_cursor_bound_requests_witho
     let second_id = f.gateway.view().providers[1].id.clone();
     let held_manual = tokio::spawn({
         let gateway = f.gateway.clone();
-        async move { request(&gateway, "/v1/messages", REQUEST).await.status() }
+        async move {
+            request_within(&gateway, "/v1/messages", REQUEST, LONG)
+                .await
+                .status()
+        }
     });
     held(&f, 1).await;
     f.edit(Edit::Select { id: second_id });
@@ -608,7 +614,9 @@ async fn network_hold_releases_manual_deselected_and_cursor_bound_requests_witho
         let gateway = cf.gateway.clone();
         async move {
             let body = br#"{"model":"gpt-fixture","stream":false,"previous_response_id":"resp_held_cursor","input":[{"role":"user","content":"hi"}]}"#;
-            request(&gateway, "/v1/responses", body).await.status()
+            request_within(&gateway, "/v1/responses", body, LONG)
+                .await
+                .status()
         }
     });
     held(&cf, 1).await;

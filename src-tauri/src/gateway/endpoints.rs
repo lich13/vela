@@ -566,7 +566,7 @@ impl Gateway {
                 p,
                 urls,
                 s.store.settings.endpoint_probe_seconds,
-                self.try_listener_view()?.port,
+                self.listener_view().port,
                 s.shutdown.as_ref().map(|s| s.subscribe()),
             )
         };

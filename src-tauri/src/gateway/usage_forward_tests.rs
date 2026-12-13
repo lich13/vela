@@ -111,6 +111,16 @@ fn dequeue(f: &Fixture) {
 }
 
 async fn request(gateway: &Gateway, path: &str, body: &[u8]) -> Response<Incoming> {
+    request_within(gateway, path, body, WAIT).await
+}
+
+/// As `request`, waiting up to `wait` for the response head.
+async fn request_within(
+    gateway: &Gateway,
+    path: &str,
+    body: &[u8],
+    wait: Duration,
+) -> Response<Incoming> {
     let client: HttpClient =
         Client::builder(TokioExecutor::new()).build(Connector::new(Duration::from_secs(2), 0));
     let token = gateway.0.inner.lock().store.local_token.clone();
@@ -124,7 +134,7 @@ async fn request(gateway: &Gateway, path: &str, body: &[u8]) -> Response<Incomin
         .header("content-type", "application/json")
         .body(full(body.to_vec()))
         .unwrap();
-    tokio::time::timeout(WAIT, client.request(request))
+    tokio::time::timeout(wait, client.request(request))
         .await
         .unwrap()
         .unwrap()

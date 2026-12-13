@@ -84,7 +84,7 @@ async fn fill_failed_rpm_requests(scheduler: &Scheduler, route: &Route, limit: u
     for attempt in 0..limit {
         let mut budget = Budget::new(30);
         let mut admission = scheduler
-            .acquire(std::slice::from_ref(route), false, 8, &mut budget)
+            .acquire(std::slice::from_ref(route), 8, &mut budget)
             .await
             .unwrap_or_else(|error| panic!("RPM request {attempt} should fit: {error:?}"));
         admission.commit_rpm();
@@ -103,7 +103,7 @@ async fn capacity_wait_sleeps_after_its_rpm_window_expires() {
     let r = route(p);
     let mut budget = Budget::new(30);
     let mut held = scheduler
-        .acquire(std::slice::from_ref(&r), false, 8, &mut budget)
+        .acquire(std::slice::from_ref(&r), 8, &mut budget)
         .await
         .unwrap();
     held.commit_rpm();
@@ -113,7 +113,7 @@ async fn capacity_wait_sleeps_after_its_rpm_window_expires() {
     let queued = tokio::spawn(async move {
         let mut budget = Budget::new(30);
         let routes = [r];
-        let mut waiting = std::pin::pin!(scheduler.acquire(&routes, false, 8, &mut budget));
+        let mut waiting = std::pin::pin!(scheduler.acquire(&routes, 8, &mut budget));
         std::future::poll_fn(|cx| {
             count.fetch_add(1, Ordering::Relaxed);
             waiting.as_mut().poll(cx)
@@ -557,9 +557,8 @@ async fn canceled_pending_rpm_reservations_release_capacity_without_serializing_
     for attempt in 0..10 {
         let mut budget = Budget::new(1);
         let admission = scheduler
-            .acquire_for_immediate(
+            .acquire_live(
                 std::slice::from_ref(&r),
-                false,
                 8,
                 &mut budget,
                 &Requirement::Resource,
@@ -574,9 +573,8 @@ async fn canceled_pending_rpm_reservations_release_capacity_without_serializing_
     assert!(scheduler.rpm_status(PROVIDER, 10).2);
     let mut blocked_budget = Budget::new(1);
     let blocked = scheduler
-        .acquire_for_immediate(
+        .acquire_live(
             std::slice::from_ref(&r),
-            false,
             8,
             &mut blocked_budget,
             &Requirement::Resource,
@@ -589,9 +587,8 @@ async fn canceled_pending_rpm_reservations_release_capacity_without_serializing_
     assert!(!scheduler.rpm_status(PROVIDER, 10).2);
     let mut replacement_budget = Budget::new(1);
     let replacement = scheduler
-        .acquire_for_immediate(
+        .acquire_live(
             std::slice::from_ref(&r),
-            false,
             8,
             &mut replacement_budget,
             &Requirement::Resource,
@@ -624,7 +621,7 @@ async fn rpm_waiters_resume_fifo_when_the_window_clears() {
         waiters.push(tokio::spawn(async move {
             let mut budget = Budget::new(90);
             let result = scheduler_copy
-                .acquire(std::slice::from_ref(&route_copy), false, 8, &mut budget)
+                .acquire(std::slice::from_ref(&route_copy), 8, &mut budget)
                 .await;
             if result.is_ok() {
                 order.lock().push(index);
@@ -669,7 +666,7 @@ async fn rpm_wait_ends_with_the_waiting_budget() {
     let wait_scheduler = scheduler.clone();
     let waiting = tokio::spawn(async move {
         wait_scheduler
-            .acquire(std::slice::from_ref(&r), false, 8, &mut Budget::new(30))
+            .acquire(std::slice::from_ref(&r), 8, &mut Budget::new(30))
             .await
     });
     wait_for_waiter_count(&scheduler, 1).await;
@@ -706,12 +703,7 @@ async fn rpm_waiters_can_be_canceled_or_stopped_without_consuming_another_start(
     let cancel_route = r.clone();
     let canceled = tokio::spawn(async move {
         cancel_scheduler
-            .acquire(
-                std::slice::from_ref(&cancel_route),
-                false,
-                8,
-                &mut Budget::new(30),
-            )
+            .acquire(std::slice::from_ref(&cancel_route), 8, &mut Budget::new(30))
             .await
     });
     wait_for_waiter_count(&scheduler, 1).await;
@@ -723,12 +715,7 @@ async fn rpm_waiters_can_be_canceled_or_stopped_without_consuming_another_start(
     let stop_route = r.clone();
     let stopped = tokio::spawn(async move {
         stop_scheduler
-            .acquire(
-                std::slice::from_ref(&stop_route),
-                false,
-                8,
-                &mut Budget::new(30),
-            )
+            .acquire(std::slice::from_ref(&stop_route), 8, &mut Budget::new(30))
             .await
     });
     wait_for_waiter_count(&scheduler, 1).await;
@@ -749,7 +736,7 @@ async fn ordinary_concurrency_wait_still_times_out_after_thirty_seconds() {
 
     let mut held_budget = Budget::new(30);
     let held = scheduler
-        .acquire(std::slice::from_ref(&r), false, 8, &mut held_budget)
+        .acquire(std::slice::from_ref(&r), 8, &mut held_budget)
         .await
         .expect("first request occupies the only concurrency slot");
 
@@ -757,12 +744,7 @@ async fn ordinary_concurrency_wait_still_times_out_after_thirty_seconds() {
     let wait_route = r.clone();
     let waiting = tokio::spawn(async move {
         wait_scheduler
-            .acquire(
-                std::slice::from_ref(&wait_route),
-                false,
-                8,
-                &mut Budget::new(30),
-            )
+            .acquire(std::slice::from_ref(&wait_route), 8, &mut Budget::new(30))
             .await
     });
     wait_for_waiter_count(&scheduler, 1).await;
@@ -850,7 +832,6 @@ async fn rpm_is_shared_across_models_of_one_provider() {
     let mut first = scheduler
         .acquire_for(
             &[route(p.clone())],
-            false,
             8,
             &mut first_budget,
             &Requirement::Model("fixture-model-a".into()),
@@ -862,9 +843,8 @@ async fn rpm_is_shared_across_models_of_one_provider() {
 
     let mut second_budget = Budget::new(1);
     let result = scheduler
-        .acquire_for_immediate(
+        .acquire_live(
             &[route(p)],
-            false,
             8,
             &mut second_budget,
             &Requirement::Model("fixture-model-b".into()),
@@ -884,7 +864,7 @@ async fn queued_waiter_cancellation_releases_fifo_slot() {
     let r = route(p);
     let mut first_budget = Budget::new(1);
     let mut first = scheduler
-        .acquire(std::slice::from_ref(&r), false, 8, &mut first_budget)
+        .acquire(std::slice::from_ref(&r), 8, &mut first_budget)
         .await
         .expect("first admission");
     first.commit_rpm();
@@ -894,9 +874,7 @@ async fn queued_waiter_cancellation_releases_fifo_slot() {
     let wait_route = r.clone();
     let waiter = tokio::spawn(async move {
         let mut budget = Budget::new(30);
-        wait_scheduler
-            .acquire(&[wait_route], false, 8, &mut budget)
-            .await
+        wait_scheduler.acquire(&[wait_route], 8, &mut budget).await
     });
     tokio::task::yield_now().await;
     assert_eq!(scheduler.counts().1, 1);

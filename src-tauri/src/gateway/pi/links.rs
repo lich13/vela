@@ -365,7 +365,7 @@ impl Gateway {
         let _lifecycle = self.0.lifecycle.lock().await;
         {
             let s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected {
+            if self.view_revision(&s) != expected {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
             if let Some(error) = &s.recovery_error {
@@ -417,7 +417,7 @@ impl Gateway {
             return Ok(());
         }
         let written = (|| {
-            let port = self.try_listener_view()?.port;
+            let port = self.listener_view().port;
             let node = Node::link(client, port, &key.token, target.pi_models(port)?);
             let _settings = self.pi_guard(None, false)?;
             let mut s = self.0.inner.lock();

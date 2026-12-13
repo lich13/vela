@@ -44,7 +44,7 @@ fn gateway(home: &Path) -> Gateway {
     let port = socket.local_addr().unwrap().port();
     drop(socket);
     gateway
-        .set_listener_port(port, &gateway.try_listener_view().unwrap().revision)
+        .set_listener_port(port, &gateway.listener_view().revision)
         .unwrap();
     let mut state = gateway.0.inner.lock();
     state
@@ -458,7 +458,7 @@ async fn batch_preflights_all_profiles_and_restores_shared_credentials_last() {
     assert!(owned_route(&sequence(&legacy_input.patch.after).unwrap())
         .unwrap()
         .is_none());
-    let listener_port = gateway.try_listener_view().unwrap().port;
+    let listener_port = gateway.listener_view().port;
     let store = gateway.0.inner.lock().store.clone();
     assert_eq!(
         super::tests::current(home.path(), &store, &[listener_port], &|_| None).state,

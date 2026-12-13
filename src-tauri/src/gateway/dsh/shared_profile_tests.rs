@@ -33,7 +33,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Gateway, Gateway) {
     let port = socket.local_addr().unwrap().port();
     drop(socket);
     gateway
-        .set_listener_port(port, &gateway.try_listener_view().unwrap().revision)
+        .set_listener_port(port, &gateway.listener_view().revision)
         .unwrap();
     (home, parent, gateway)
 }

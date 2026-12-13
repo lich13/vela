@@ -328,7 +328,16 @@ fn health_status_for(
     active_requests: usize,
 ) -> String {
     let reason = cause_text(h);
-    let seconds = h.retry_in;
+    // None while only a reset by hand opens the circuit: there are no
+    // seconds to wait, and the text names none.
+    let seconds = h.retry_seconds();
+    let wait = |seconds: u64| {
+        if seconds > 0 {
+            format!("等待{seconds}秒")
+        } else {
+            "待请求探测".into()
+        }
+    };
     if h.probe_in_flight {
         return if reason.is_empty() {
             "恢复探测中".into()
@@ -337,16 +346,12 @@ fn health_status_for(
         };
     }
     if h.state == CircuitState::Open {
-        let tail = if seconds > 0 {
-            format!("等待{seconds}秒")
-        } else {
-            "待请求探测".into()
-        };
-        return if reason.is_empty() {
-            format!("熔断 · {tail}")
-        } else {
-            format!("熔断 · {reason} · {tail}")
-        };
+        return ["熔断".to_owned(), reason]
+            .into_iter()
+            .chain(seconds.map(wait))
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
     }
     if matches!(
         h.cooldown_reason.as_deref(),
@@ -364,12 +369,10 @@ fn health_status_for(
                 "容量不足"
             }
         };
-        let tail = if seconds > 0 {
-            format!("等待{seconds}秒")
-        } else {
-            "待请求探测".into()
+        return match seconds {
+            Some(seconds) => format!("{head} · {}", wait(seconds)),
+            None => head.into(),
         };
-        return format!("{head} · {tail}");
     }
     if matches!(
         h.cooldown_reason.as_deref(),
@@ -380,7 +383,10 @@ fn health_status_for(
         } else {
             reason.as_str()
         };
-        return format!("{head} · 冷却{seconds}秒");
+        return match seconds {
+            Some(seconds) => format!("{head} · 冷却{seconds}秒"),
+            None => head.into(),
+        };
     }
     if h.state == CircuitState::HalfOpen {
         return if reason.is_empty() {
@@ -1190,5 +1196,47 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
             config_revision: None,
             recovery_pending: false,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn health(state: CircuitState, retry_in: u64, cooldown_reason: Option<&str>) -> Health {
+        Health {
+            state,
+            failures: 0,
+            retry_in,
+            cooldown_reason: cooldown_reason.map(Into::into),
+            probe_in_flight: false,
+            available: false,
+            revision: 0,
+            cause: None,
+        }
+    }
+
+    #[test]
+    fn a_circuit_shut_until_reset_shows_no_seconds_to_wait() {
+        let status = |h: &Health| health_status_for(h, false, None, 0, 0, 0);
+        let open = health(CircuitState::Open, Health::UNBOUNDED, None);
+        assert_eq!(status(&open), "熔断");
+        let limited = health(CircuitState::Closed, Health::UNBOUNDED, Some("rate_limit"));
+        assert_eq!(status(&limited), "限流 429");
+        let cooling = health(CircuitState::Closed, Health::UNBOUNDED, Some("retry_after"));
+        assert_eq!(status(&cooling), "单供应商保护");
+        // A wait with an end still names its seconds.
+        assert_eq!(
+            status(&health(CircuitState::Open, 12, None)),
+            "熔断 · 等待12秒"
+        );
+        assert_eq!(
+            status(&health(CircuitState::Closed, 3, Some("rate_limit"))),
+            "限流 429 · 等待3秒"
+        );
+        assert_eq!(
+            status(&health(CircuitState::Closed, 4, Some("retry_after"))),
+            "单供应商保护 · 冷却4秒"
+        );
     }
 }

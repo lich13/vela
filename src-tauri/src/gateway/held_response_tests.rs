@@ -347,7 +347,6 @@ async fn a_provider_taken_out_while_its_retry_waits_for_a_slot_leaves_it_to_the_
         .admission
         .acquire(
             &[f.gateway.route(&id).unwrap()],
-            false,
             100,
             &mut super::super::admission::Budget::new(1),
         )

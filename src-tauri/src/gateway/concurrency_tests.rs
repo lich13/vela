@@ -33,7 +33,7 @@ fn routes(g: &Gateway) -> Vec<Route> {
 }
 async fn slot(g: &Gateway, routes: &[Route]) -> admission::Admission {
     g.0.admission
-        .acquire(routes, false, 100, &mut Budget::new(3))
+        .acquire(routes, 100, &mut Budget::new(3))
         .await
         .unwrap()
 }
@@ -49,7 +49,7 @@ async fn freeze_keeps_fifo_limits_and_budget_without_reserving_rpm_or_capacity()
     let mut tasks = Vec::new();
     let mut tickets = Vec::new();
     for count in 1..=2 {
-        let traffic = gate.request(crate::gateway::freeze::Scope::Client(ClientId::Codex));
+        let traffic = gate.request(ClientId::Codex);
         traffic.waiting();
         tickets.push(traffic.clone());
         let scheduler = g.0.admission.clone();
@@ -57,21 +57,16 @@ async fn freeze_keeps_fifo_limits_and_budget_without_reserving_rpm_or_capacity()
         tasks.push(tokio::spawn(async move {
             let mut budget = Budget::new(1);
             budget.traffic = Some(traffic);
-            scheduler
-                .acquire(&routes, false, 2, &mut budget)
-                .await
-                .unwrap()
+            scheduler.acquire(&routes, 2, &mut budget).await.unwrap()
         }));
         until(|| g.view().waiting_requests == count).await;
     }
-    let excess = gate.request(crate::gateway::freeze::Scope::Client(ClientId::Codex));
+    let excess = gate.request(ClientId::Codex);
     excess.waiting();
     let mut budget = Budget::new(1);
     budget.traffic = Some(excess);
     assert!(matches!(
-        g.0.admission
-            .acquire(&routes(&g), false, 2, &mut budget)
-            .await,
+        g.0.admission.acquire(&routes(&g), 2, &mut budget).await,
         Err(Rejected::Full)
     ));
     drop(budget);
@@ -257,14 +252,7 @@ async fn rpm_window_counts_upstream_attempts_without_touching_circuit_health() {
     let mut budget = Budget::new(0);
     let result =
         g.0.admission
-            .acquire_for_immediate(
-                &routes,
-                false,
-                100,
-                &mut budget,
-                &Requirement::Resource,
-                true,
-            )
+            .acquire_live(&routes, 100, &mut budget, &Requirement::Resource, true)
             .await;
     assert!(matches!(result, Err(Rejected::RateLimited(seconds)) if seconds > 0));
     let provider = &g.view().providers[0];
@@ -397,6 +385,14 @@ async fn rpm_windows_are_isolated_between_codex_and_claude() {
 #[tokio::test]
 async fn queue_is_fifo_bounded_cancelable_and_does_not_consume_retry_budget() {
     let (t, g) = fixture(vec!["https://a.invalid".into(), "https://b.invalid".into()]).await;
+    // Both providers are in the queue, where the second takes a request.
+    update(
+        &g,
+        &t,
+        Edit::Mode {
+            mode: "auto".into(),
+        },
+    );
     limit(&g, &t, 0, 1);
     limit(&g, &t, 1, 1);
     start(&g, &t).await;
@@ -406,14 +402,12 @@ async fn queue_is_fifo_bounded_cancelable_and_does_not_consume_retry_budget() {
     let first_routes = r[..1].to_vec();
     let first = tokio::spawn(async move {
         scheduler
-            .acquire(&first_routes, false, 1, &mut Budget::new(10))
+            .acquire(&first_routes, 1, &mut Budget::new(10))
             .await
     });
     until(|| g.view().waiting_requests == 1).await;
     assert!(matches!(
-        g.0.admission
-            .acquire(&r[..1], false, 1, &mut Budget::new(3))
-            .await,
+        g.0.admission.acquire(&r[..1], 1, &mut Budget::new(3)).await,
         Err(Rejected::Full)
     ));
     let independent = slot(&g, &r[1..]).await;
@@ -426,7 +420,7 @@ async fn queue_is_fifo_bounded_cancelable_and_does_not_consume_retry_budget() {
         let scheduler = g.0.admission.clone();
         let rs = r[..1].to_vec();
         waiters.push(tokio::spawn(async move {
-            scheduler.acquire(&rs, false, 3, &mut Budget::new(10)).await
+            scheduler.acquire(&rs, 3, &mut Budget::new(10)).await
         }));
         until(|| g.view().waiting_requests == waiters.len()).await;
     }
@@ -461,11 +455,8 @@ async fn dynamic_limits_keep_slots_across_route_edits_and_do_not_oversubscribe()
     assert_eq!(g.view().providers[0].active_requests, 2);
     let scheduler = g.0.admission.clone();
     let newer = routes(&g);
-    let wait = tokio::spawn(async move {
-        scheduler
-            .acquire(&newer, false, 100, &mut Budget::new(10))
-            .await
-    });
+    let wait =
+        tokio::spawn(async move { scheduler.acquire(&newer, 100, &mut Budget::new(10)).await });
     until(|| g.view().waiting_requests == 1).await;
     drop(held1);
     assert!(!wait.is_finished());
@@ -620,17 +611,12 @@ async fn capacity_timeout_and_stop_release_waiters_and_never_poison_health() {
     let rs = routes(&g);
     let held = slot(&g, &rs).await;
     assert!(matches!(
-        g.0.admission
-            .acquire(&rs, true, 1, &mut Budget::new(0))
-            .await,
+        g.0.admission.acquire(&rs, 1, &mut Budget::new(0)).await,
         Err(Rejected::Timeout)
     ));
     let g2 = g.clone();
-    let waiting = tokio::spawn(async move {
-        g2.0.admission
-            .acquire(&rs, true, 1, &mut Budget::new(10))
-            .await
-    });
+    let waiting =
+        tokio::spawn(async move { g2.0.admission.acquire(&rs, 1, &mut Budget::new(10)).await });
     until(|| g.view().waiting_requests == 1).await;
     g.stop().await.unwrap();
     assert!(matches!(waiting.await.unwrap(), Err(Rejected::Stopped)));
@@ -1190,7 +1176,7 @@ async fn capacity_fallback_rechecks_owner_recovery_and_does_not_bypass_its_rpm()
             let mut budget = Budget::new(3);
             budget.capacity_owner = Some(candidates[0].provider.id.clone());
             g.0.admission
-                .acquire(&candidates, false, 100, &mut budget)
+                .acquire(&candidates, 100, &mut budget)
                 .await
                 .unwrap()
         })
@@ -1211,7 +1197,7 @@ async fn capacity_fallback_rechecks_owner_recovery_and_does_not_bypass_its_rpm()
     budget.capacity_owner = Some(candidates[0].provider.id.clone());
     assert!(tokio::time::timeout(
         Duration::from_millis(100),
-        g.0.admission.acquire(&routes(&g), false, 100, &mut budget)
+        g.0.admission.acquire(&routes(&g), 100, &mut budget)
     )
     .await
     .is_err());

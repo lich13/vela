@@ -1528,16 +1528,7 @@ async fn plan(
         && !unknown_affinity
         && !auxiliary
     {
-        let mut queued = match super::compaction::queued(gateway) {
-            Ok(queued) => queued,
-            Err(e) => {
-                return Err(Box::new(error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &e.code,
-                    &e.message,
-                )))
-            }
-        };
+        let mut queued = super::compaction::queued(gateway);
         if pi_threads {
             // A pi conversation is kept among the providers of its protocol.
             queued.retain(|provider| routes.contains_key(&provider.id));
@@ -1664,19 +1655,12 @@ impl Plan {
     }
 }
 /// A fresh queue wait for the request as it is planned.
-fn admission_budget(
-    settings: &Settings,
-    mode: &str,
-    traffic: &super::freeze::Ticket,
-    plan: &Plan,
-) -> Budget {
+fn admission_budget(settings: &Settings, traffic: &super::freeze::Ticket, plan: &Plan) -> Budget {
     let mut budget = Budget::new(settings.queue_seconds);
     budget.traffic = Some(traffic.clone());
     budget.set_needs(plan.needs);
     budget.follow(plan.ownership.as_deref());
-    if mode == "auto" && plan.pinned.is_some() && !plan.unknown_affinity {
-        budget.hold_provider();
-    } else if plan.pinned.is_some() || plan.unknown_affinity {
+    if plan.pinned.is_some() || plan.unknown_affinity {
         budget.pin_provider();
     }
     budget
@@ -1768,6 +1752,8 @@ struct Opening {
 struct Exchange<'a> {
     gateway: &'a Gateway,
     settings: &'a Settings,
+    /// `settings`' own failure rules, shared by every attempt.
+    failure_rules: std::sync::Arc<[super::failure_rules::Rule]>,
     mode: String,
     parts: &'a hyper::http::request::Parts,
     replay: &'a Replay,
@@ -1994,7 +1980,7 @@ impl Exchange<'_> {
             ids: std::mem::replace(&mut self.ids, vec![id.clone()]),
             routes: std::mem::replace(&mut self.routes, [(id.clone(), route)].into()),
         });
-        self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
+        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
         if waits {
             // A queue wait, which ends before the request's own waiting
             // budget does.
@@ -2203,7 +2189,7 @@ impl Exchange<'_> {
             return false;
         }
         self.unfix();
-        self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
+        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
         self.ids = ids;
         self.ordinary_attempts = attempts;
         true
@@ -2290,7 +2276,7 @@ impl Exchange<'_> {
             .flatten();
         self.unfix();
         self.end_capacity_wait();
-        self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
+        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
         (self.ids, self.routes) = super::attempt::queue(
             self.gateway,
             self.plan.pinned.as_deref(),
@@ -2373,8 +2359,8 @@ impl Exchange<'_> {
         // The resend does not skip a cooldown: with every provider still
         // cooling, the queue wait also covers the first one to recover, so
         // the request is not answered with the failure it was waiting out.
-        // A cooldown without end (`u64::MAX`) is over when it is reset by
-        // hand, and no wait covers it.
+        // A cooldown without end is over when it is reset by hand, and no
+        // wait covers it.
         let cooling = self
             .ids
             .iter()
@@ -2384,13 +2370,13 @@ impl Exchange<'_> {
                 if health.available {
                     Some(0)
                 } else {
-                    (health.retry_in != u64::MAX).then_some(health.retry_in.max(1))
+                    health.retry_seconds().map(|seconds| seconds.max(1))
                 }
             })
             .min()
             .unwrap_or(0);
         self.wait_budget
-            .restart(self.settings.queue_seconds + cooling);
+            .restart(self.settings.queue_seconds.saturating_add(cooling));
         self.request_budget.describe(
             self.claude_owner.as_deref().or(self.plan.pinned.as_deref()),
             self.plan.model.as_deref(),
@@ -2578,7 +2564,7 @@ impl Exchange<'_> {
         let restored = verdict == super::connectivity::Verdict::Restored;
         self.failover.wait(
             super::failover::WaitKind::TransientRetry,
-            if restored { 0 } else { wait_seconds },
+            Some(if restored { 0 } else { wait_seconds }),
         );
         self.request_budget.describe(
             Some(&route.provider.id),
@@ -2633,7 +2619,7 @@ impl Exchange<'_> {
                 } else {
                     super::failover::WaitKind::CapacityRetry
                 },
-                delay.as_secs(),
+                Some(delay.as_secs()),
             );
             let owner_route = self
                 .capacity_wait_owner
@@ -2697,8 +2683,7 @@ impl Exchange<'_> {
                 if self.mode != next_mode || self.plan.pinned != next_pinned {
                     self.mode = next_mode;
                     self.plan.pinned = next_pinned;
-                    self.wait_budget =
-                        admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
+                    self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
                     if self.capacity_protected {
                         self.wait_budget.protect_capacity();
                     }
@@ -2798,8 +2783,10 @@ impl Exchange<'_> {
                 && routing::capacity_cooling(&health)
             {
                 self.wait_budget.protect_capacity();
-                self.failover
-                    .wait(super::failover::WaitKind::CapacityRetry, health.retry_in);
+                self.failover.wait(
+                    super::failover::WaitKind::CapacityRetry,
+                    health.retry_seconds(),
+                );
                 let cause = self.gateway.capacity_cause(
                     &owner.provider.id,
                     self.plan.model.as_deref(),
@@ -3174,7 +3161,7 @@ impl Exchange<'_> {
         let mut protocol = super::protocol::Protocol::new(self.plan.stream_hint);
         protocol.attach_wait_budget(self.request_budget);
         protocol.buffer_output(self.holds(&route));
-        protocol.attach_failure_rules(&self.settings.custom_failure_rules);
+        protocol.attach_failure_rules(&self.failure_rules);
         self.request_budget.describe(
             Some(&route.provider.id),
             self.plan.model.as_deref(),
@@ -3438,8 +3425,10 @@ impl Exchange<'_> {
         reset_generation: u64,
         delay: Duration,
     ) -> Result<(), End> {
-        self.failover
-            .wait(super::failover::WaitKind::TransientRetry, delay.as_secs());
+        self.failover.wait(
+            super::failover::WaitKind::TransientRetry,
+            Some(delay.as_secs()),
+        );
         self.request_budget
             .describe(None, self.plan.model.as_deref(), "retry");
         let id = &route.provider.id;
@@ -4977,12 +4966,7 @@ impl Exchange<'_> {
             }
             self.claude_owner = Some(route.provider.id.clone());
             self.set_unbounded(true);
-            if self.reselects() {
-                // Fixed for as long as the provider is in the queue.
-                self.wait_budget.hold_provider();
-            } else {
-                self.wait_budget.pin_provider();
-            }
+            self.wait_budget.pin_provider();
         }
         let (upstream, upstream_model) = match upstream_request(
             &route,
@@ -5426,28 +5410,17 @@ async fn forward_inner(
             "没有可用供应商，请检查队列和熔断状态",
         );
     }
+    let active = Active::new(gateway.clone());
+    if responses_socket {
+        // Each turn plans itself as the gateway then stands.
+        return super::websocket::accept(gateway, request, settings, active);
+    }
     // Capture all route versions before receiving the request body: edits only affect new requests.
     let eligible_ids = ids.clone();
     let mut routes = gateway.routes_snapshot(None);
     routes.retain(|_, route| route.accepts_protocol(request.uri().path()));
-    let active = Active::new(gateway.clone());
-    if responses_socket {
-        return super::websocket::accept(
-            gateway,
-            request,
-            settings,
-            mode == "manual",
-            ids,
-            routes,
-            active,
-        );
-    }
     let downstream_upgrade = websocket.then(|| hyper::upgrade::on(&mut request));
-    let traffic = gateway
-        .0
-        .registry
-        .freeze
-        .request(super::freeze::Scope::Client(gateway.client_id()));
+    let traffic = gateway.0.registry.freeze.request(gateway.client_id());
     let (mut parts, body) = request.into_parts();
     if let Some(refused) = super::extra::resume(&gateway, &mut parts) {
         return refused;
@@ -5508,10 +5481,11 @@ async fn forward_inner(
             }
         }
         request_budget.describe(plan.pinned.as_deref(), plan.model.as_deref(), "admission");
-        let wait_budget = admission_budget(&settings, &mode, &traffic, &plan);
+        let wait_budget = admission_budget(&settings, &traffic, &plan);
         let mut cx = Exchange {
             gateway: &gateway,
             settings: &settings,
+            failure_rules: settings.custom_failure_rules.as_slice().into(),
             mode,
             parts: &parts,
             replay: &replay,

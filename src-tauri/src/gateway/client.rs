@@ -185,27 +185,22 @@ pub fn loopback_address(base: &str) -> bool {
         })
 }
 
-pub fn claude_home() -> String {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
+/// The directory `variable` names, or `name` in the user's home.
+fn home_or(variable: &str, name: &str) -> String {
+    std::env::var_os(variable)
         .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"))
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(name))
         .to_string_lossy()
         .into_owned()
 }
-
+pub fn claude_home() -> String {
+    home_or("CLAUDE_CONFIG_DIR", ".claude")
+}
 pub fn grok_home() -> String {
-    std::env::var_os("GROK_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".grok"))
-        .to_string_lossy()
-        .into_owned()
+    home_or("GROK_HOME", ".grok")
 }
 pub fn dsh_home() -> String {
-    std::env::var_os("DSH_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".dsh"))
-        .to_string_lossy()
-        .into_owned()
+    home_or("DSH_HOME", ".dsh")
 }
 /// pi's agent directory, where it keeps `models.json`, `auth.json` and
 /// `settings.json`: `PI_CODING_AGENT_DIR`, or `~/.pi/agent`.

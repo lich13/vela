@@ -141,7 +141,6 @@ async fn mapping_save_updates_every_active_catalog_and_retains_model_choices() {
     }
     assert!(gateway
         .model_union(None)
-        .unwrap()
         .contains(&"deepseek-future".into()));
     gateway.stop_dsh(false).await.unwrap();
 }

@@ -114,7 +114,7 @@ impl Gateway {
         let _lifecycle = self.0.lifecycle.lock().await;
         let token = {
             let s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected {
+            if self.view_revision(&s) != expected {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
             if s.running {
@@ -127,10 +127,10 @@ impl Gateway {
             s.store.local_token.clone()
         };
         let listener = self.0.registry.listener.prepare().await?;
-        self.0.registry.update_ports()?;
+        self.0.registry.update_ports();
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(ClientId::Pi, &token);
-        let port = self.try_listener_view()?.port;
+        let port = self.listener_view().port;
         // The links' keys first, so that each node is made with its own; a
         // gateway whose keys cannot be brought to the links is told of after.
         let reconciled = self.reconcile_links();

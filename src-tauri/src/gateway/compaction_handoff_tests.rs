@@ -490,12 +490,7 @@ fn history() -> Vec<u8> {
 }
 async fn hold(g: &Gateway, id: &str) -> admission::Admission {
     g.0.admission
-        .acquire(
-            &[g.route(id).unwrap()],
-            false,
-            100,
-            &mut admission::Budget::new(3),
-        )
+        .acquire(&[g.route(id).unwrap()], 100, &mut admission::Budget::new(3))
         .await
         .unwrap()
 }
