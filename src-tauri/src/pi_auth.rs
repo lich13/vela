@@ -1012,6 +1012,11 @@ fn switch_account_with(
     waits: Waits,
 ) -> Result<PiAuthState> {
     let _held = AUTH_LOCK.lock();
+    // What pi holds is taken in before its lock is: whose a new login is
+    // may be asked of Anthropic or Google, and pi is not kept from its lock
+    // that long. Under the lock the same login is found saved and nothing
+    // is asked. Whatever stops this look stops the one under the lock too.
+    let _ = state_at(paths, file, profiles);
     let vault = load_vault(&paths.vault_file())?;
     let target = vault.entries[vault.index_of(id)?].clone();
     if !storage::is_existing_user_dir(paths.home())? {

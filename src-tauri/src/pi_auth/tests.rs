@@ -476,7 +476,10 @@ fn a_switch_asks_whose_a_new_login_is_before_it_holds_pis_lock() {
     };
     let login = |token: &str| json!({"anthropic": oauth(token, &format!("r-{token}"), now + HOUR)});
     f.write(login("t1"));
-    let a1 = current(&f.state_by(&watched), "anthropic").unwrap().id.clone();
+    let a1 = current(&f.state_by(&watched), "anthropic")
+        .unwrap()
+        .id
+        .clone();
     f.write(login("t2"));
     let seen = f.state_by(&watched);
     // pi renewed a2's login since the window last looked: whose it is is
@@ -764,8 +767,9 @@ fn a_lock_taken_over_while_the_switch_holds_it_is_not_written_under() {
     let lock = f.lock();
     let taken = lock.clone();
     let meddling = Meddling {
+        // The read under the lock, after the one before it is taken.
         on_read: Some((
-            0,
+            1,
             Box::new(move || {
                 fs::remove_dir(&taken).unwrap();
                 fs::create_dir(&taken).unwrap();
