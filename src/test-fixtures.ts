@@ -1,4 +1,5 @@
 import { within } from "@testing-library/react";
+import type { InstanceState, Machine } from "./bridge-contracts";
 import type { EventRecord } from "./EventLog";
 import { mock } from "./test-bridge";
 import {
@@ -11,6 +12,7 @@ import {
   type EntryKey,
   type GatewayState,
   type Provider,
+  type ViewState,
 } from "./types";
 import {
   ownEntryKey,
@@ -483,3 +485,60 @@ export const piGatewayDemo: GatewayState = {
     ),
   },
 };
+
+/** 东京, the server the instance lists of the tests hold. */
+export const tokyo: Machine = {
+  id: "m1",
+  name: "东京",
+  kind: "linux",
+  sshHost: "tokyo",
+  fallbackHost: null,
+  useSudo: false,
+};
+
+/**
+ * The instance shown: this machine, or with `active` a server that answers
+ * every command but `unsupported`. The list holds no server.
+ */
+export const instanceState = (
+  active = "local",
+  unsupported: string[] = [],
+): InstanceState => ({
+  revision: "",
+  active,
+  machines: [],
+  connection:
+    active === "local"
+      ? { status: "local", version: null, error: null, unsupported: [] }
+      : { status: "connected", version: null, error: null, unsupported },
+});
+
+/** What `get_state` answers with no account saved, with `overrides` over it. */
+export const viewState = (overrides: Partial<ViewState> = {}): ViewState => ({
+  accounts: [],
+  authRevision: "fixture-auth-revision",
+  configRevision: "fixture-config-revision",
+  currentState: "missing",
+  preferences: {
+    codexHome: "/fixture/codex",
+    claudeHome: "/fixture/claude",
+    grokHome: "/fixture/grok",
+    dshHome: "/fixture/dsh",
+    piHome: "/fixture/pi",
+    cliPath: "",
+    theme: "dark",
+    quotaRefreshSeconds: 60,
+    systemNotifications: true,
+    remoteControl: false,
+    autoCheckUpdates: true,
+  },
+  authSync: null,
+  error: null,
+  officialMode: {
+    enabled: false,
+    state: "disabled",
+    accountId: null,
+    error: null,
+  },
+  ...overrides,
+});

@@ -6,6 +6,7 @@ import { setInstanceState } from "./instance";
 import { answer, calls, mock } from "./test-bridge";
 import {
   detailValue,
+  instanceState,
   serveUsage,
   usageAttempt,
   usageDashboard,
@@ -154,16 +155,10 @@ const quota: PiUsageQuota = {
     }),
   ],
 };
-const local: InstanceState = {
-  revision: "",
-  active: "local",
-  machines: [],
-  connection: { status: "local", version: null, error: null, unsupported: [] },
-};
+const local = instanceState();
 /** A server that answers every command but those named. */
 const server = (unsupported: string[]): InstanceState => ({
-  revision: "fixture-server",
-  active: "m1",
+  ...instanceState("m1", unsupported),
   machines: [
     {
       id: "m1",
@@ -174,7 +169,6 @@ const server = (unsupported: string[]): InstanceState => ({
       useSudo: false,
     },
   ],
-  connection: { status: "connected", version: null, error: null, unsupported },
 });
 const clients = () => screen.getByLabelText("用量客户端");
 

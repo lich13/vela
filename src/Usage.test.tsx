@@ -20,10 +20,9 @@ import type {
   UsageSettings,
   UsageState,
 } from "./usage-types";
-import type { ViewState } from "./types";
 
 import { answer, calls, deferred, mock } from "./test-bridge";
-import { usageAttempt, usageRecord } from "./test-fixtures";
+import { usageAttempt, usageRecord, viewState } from "./test-fixtures";
 import {
   cycleBrief,
   cycleDays,
@@ -179,33 +178,7 @@ beforeEach(() => {
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {
         case "get_state":
-          return {
-            accounts: [],
-            authRevision: "fixture-auth-revision",
-            configRevision: "fixture-config-revision",
-            currentState: "missing",
-            preferences: {
-              codexHome: "/fixture/codex",
-              claudeHome: "/fixture/claude",
-              grokHome: "/fixture/grok",
-              dshHome: "/fixture/dsh",
-              piHome: "/fixture/pi",
-              cliPath: "",
-              theme: "dark",
-              quotaRefreshSeconds: 60,
-              systemNotifications: true,
-              remoteControl: false,
-              autoCheckUpdates: true,
-            },
-            authSync: null,
-            error: null,
-            officialMode: {
-              enabled: false,
-              state: "disabled",
-              accountId: null,
-              error: null,
-            },
-          } satisfies ViewState;
+          return viewState();
         case "get_login":
           return {
             phase: "idle",

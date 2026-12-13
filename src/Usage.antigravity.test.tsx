@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { instanceState, tokyo } from "./test-fixtures";
 import type {
   AntigravityUsageStats,
   ClaudeUsageQuota,
@@ -392,22 +393,8 @@ const instances = (
   active: "local" | "m1",
   unsupported: string[] = [],
 ): InstanceState => ({
-  revision: `r-${active}`,
-  active,
-  machines: [
-    {
-      id: "m1",
-      name: "东京",
-      kind: "linux",
-      sshHost: "tokyo",
-      fallbackHost: null,
-      useSudo: false,
-    },
-  ],
-  connection:
-    active === "local"
-      ? { status: "local", version: null, error: null, unsupported: [] }
-      : { status: "connected", version: "0.42.0", error: null, unsupported },
+  ...instanceState(active, unsupported),
+  machines: [tokyo],
 });
 
 describe("Usage Antigravity statistics tab", () => {

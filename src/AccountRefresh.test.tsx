@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, LoginState, ViewState } from "./types";
 
 import { answer, calls, deferred, mock as mocks } from "./test-bridge";
+import { viewState } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import App from "./App";
@@ -22,7 +23,7 @@ beforeEach(() => {
     message: "",
     targetAccountId: null,
   };
-  state = {
+  state = viewState({
     accounts: [
       {
         id: "fixture-current",
@@ -53,30 +54,8 @@ beforeEach(() => {
       },
     ],
     authRevision: "fixture-current-file-revision",
-    configRevision: "fixture-config-revision",
     currentState: "saved",
-    preferences: {
-      codexHome: "/fixture/codex",
-      claudeHome: "/fixture/claude",
-      grokHome: "/fixture/grok",
-      dshHome: "/fixture/dsh",
-      piHome: "/fixture/pi",
-      cliPath: "",
-      theme: "dark",
-      quotaRefreshSeconds: 60,
-      systemNotifications: true,
-      remoteControl: false,
-      autoCheckUpdates: true,
-    },
-    authSync: null,
-    error: null,
-    officialMode: {
-      enabled: false,
-      state: "disabled",
-      accountId: null,
-      error: null,
-    },
-  };
+  });
   mocks.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {

@@ -29,7 +29,13 @@ vi.mock("./CodeMirrorSurface", () => ({
   ),
 }));
 import App from "./App";
-import { gatewayDemo, claudeGatewayDemo } from "./test-fixtures";
+import {
+  gatewayDemo,
+  claudeGatewayDemo,
+  instanceState,
+  tokyo,
+  viewState,
+} from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
 import { clients } from "./ClientSelection";
 import { setInstanceState } from "./instance";
@@ -84,7 +90,7 @@ beforeEach(() => {
   mocks.listeners.clear();
   mocks.command.mockReset();
   pendingImports = [];
-  state = {
+  state = viewState({
     accounts: [
       {
         id: "a",
@@ -106,28 +112,14 @@ beforeEach(() => {
     authRevision: "auth-1",
     configRevision: "cfg-1",
     currentState: "saved",
-    preferences: {
-      codexHome: "/test/.codex",
-      claudeHome: "/test/.claude",
-      grokHome: "/test/.grok",
-      dshHome: "/test/.dsh",
-      piHome: "/test/.pi/agent",
-      cliPath: "",
-      theme: "dark",
-      quotaRefreshSeconds: 60,
-      systemNotifications: true,
-      remoteControl: false,
-      autoCheckUpdates: true,
-    },
-    authSync: null,
-    error: null,
-    officialMode: {
-      enabled: false,
-      state: "disabled",
-      accountId: null,
-      error: null,
-    },
-  };
+  });
+  Object.assign(state.preferences, {
+    codexHome: "/test/.codex",
+    claudeHome: "/test/.claude",
+    grokHome: "/test/.grok",
+    dshHome: "/test/.dsh",
+    piHome: "/test/.pi/agent",
+  });
   doc = {
     clientId: "codex",
     guarded: false,
@@ -596,16 +588,7 @@ describe("settings presentation", () => {
       ): InstanceState => ({
         revision: "server",
         active: "m1",
-        machines: [
-          {
-            id: "m1",
-            name: "东京",
-            kind: "linux",
-            sshHost: "tokyo",
-            fallbackHost: null,
-            useSudo: false,
-          },
-        ],
+        machines: [tokyo],
         connection: {
           status,
           version: status === "connected" ? "0.61.0" : null,
@@ -614,17 +597,7 @@ describe("settings presentation", () => {
         },
       });
       const leave = () => {
-        setInstanceState({
-          revision: "",
-          active: "local",
-          machines: [],
-          connection: {
-            status: "local",
-            version: null,
-            error: null,
-            unsupported: [],
-          },
-        });
+        setInstanceState(instanceState());
         mocks.local.mockReset();
       };
 
@@ -814,24 +787,8 @@ describe("user workflows", () => {
     mocks.local.mockImplementation(async () => structuredClone(state));
     answer("copy_account", () => "updated");
     const shown = (active: string, unsupported: string[] = []): InstanceState => ({
-      revision: "fixture",
-      active,
-      machines: [
-        {
-          id: "m1",
-          name: "东京",
-          kind: "linux",
-          sshHost: "tokyo.example.invalid",
-          fallbackHost: null,
-          useSudo: false,
-        },
-      ],
-      connection: {
-        status: active === "local" ? "local" : "connected",
-        version: null,
-        error: null,
-        unsupported,
-      },
+      ...instanceState(active, unsupported),
+      machines: [tokyo],
     });
     const items = async (name: string) =>
       [
@@ -874,17 +831,7 @@ describe("user workflows", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     } finally {
       view.unmount();
-      setInstanceState({
-        revision: "",
-        active: "local",
-        machines: [],
-        connection: {
-          status: "local",
-          version: null,
-          error: null,
-          unsupported: [],
-        },
-      });
+      setInstanceState(instanceState());
       mocks.local.mockReset();
     }
   });
@@ -956,24 +903,8 @@ describe("user workflows", () => {
     withClientAccounts();
     mocks.local.mockImplementation(async () => structuredClone(state));
     const server = (unsupported: string[]): InstanceState => ({
-      revision: "server",
-      active: "m1",
-      machines: [
-        {
-          id: "m1",
-          name: "东京",
-          kind: "linux",
-          sshHost: "tokyo",
-          fallbackHost: null,
-          useSudo: false,
-        },
-      ],
-      connection: {
-        status: "connected",
-        version: "0.58.0",
-        error: null,
-        unsupported,
-      },
+      ...instanceState("m1", unsupported),
+      machines: [tokyo],
     });
     setInstanceState(server([]));
     const view = render(<App />);
@@ -1029,17 +960,7 @@ describe("user workflows", () => {
       expect(await screen.findByText("Claude 工作账号")).toBeInTheDocument();
     } finally {
       view.unmount();
-      setInstanceState({
-        revision: "",
-        active: "local",
-        machines: [],
-        connection: {
-          status: "local",
-          version: null,
-          error: null,
-          unsupported: [],
-        },
-      });
+      setInstanceState(instanceState());
       mocks.local.mockReset();
     }
   });
@@ -1469,21 +1390,7 @@ describe("user workflows", () => {
         },
       },
     ];
-    const local: InstanceState = {
-      revision: "r1",
-      active: "local",
-      machines: [
-        {
-          id: "m1",
-          name: "东京",
-          kind: "linux",
-          sshHost: "tokyo",
-          fallbackHost: null,
-          useSudo: false,
-        },
-      ],
-      connection: { status: "local", version: null, error: null, unsupported: [] },
-    };
+    const local = { ...instanceState(), machines: [tokyo] };
     setInstanceState(local);
     const view = render(<App />);
     try {

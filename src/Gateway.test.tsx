@@ -5,7 +5,12 @@ import type { ClientId, GatewayState, ProviderQuota } from "./types";
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
-import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
+import {
+  claudeGatewayDemo,
+  gatewayDemo,
+  instanceState,
+  tokyo,
+} from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
 let state: GatewayState;
 let claudeState: GatewayState;
@@ -1140,30 +1145,8 @@ it("opens the model mapping tab for DSH model rules on request", async () => {
 
 it("asks where a copy goes once there is another instance, and names only the provider", async () => {
   const { setInstanceState } = await import("./instance");
-  const local = {
-    revision: "",
-    active: "local",
-    machines: [],
-    connection: {
-      status: "local" as const,
-      version: null,
-      error: null,
-      unsupported: [],
-    },
-  };
-  setInstanceState({
-    ...local,
-    machines: [
-      {
-        id: "m1",
-        name: "东京",
-        kind: "linux",
-        sshHost: "tokyo",
-        fallbackHost: null,
-        useSudo: false,
-      },
-    ],
-  });
+  const local = instanceState();
+  setInstanceState({ ...local, machines: [tokyo] });
   try {
     const user = userEvent.setup();
     const notify = vi.fn();

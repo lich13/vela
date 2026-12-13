@@ -32,7 +32,9 @@ import { demo } from "./preview";
 import {
   claudeGatewayDemo,
   gatewayDemo,
+  instanceState,
   piGatewayDemo,
+  tokyo,
 } from "./test-fixtures";
 import type { GatewayState, ProviderQuota } from "./types";
 beforeEach(() => {
@@ -643,22 +645,8 @@ it("synchronizes hidden platforms, falls back, and never stops a gateway", async
 
 it("hides by the shown instance's own list, and by the earlier shared one where it has none", async () => {
   const shown = (active: string): InstanceState => ({
-    revision: `r-${active}`,
-    active,
-    machines: [
-      {
-        id: "m1",
-        name: "东京",
-        kind: "linux",
-        sshHost: "tokyo",
-        fallbackHost: null,
-        useSudo: false,
-      },
-    ],
-    connection:
-      active === "local"
-        ? { status: "local", version: null, error: null, unsupported: [] }
-        : { status: "connected", version: null, error: null, unsupported: [] },
+    ...instanceState(active),
+    machines: [tokyo],
   });
   const original = mock.command.getMockImplementation()!;
   mock.command.mockImplementation(
@@ -710,19 +698,8 @@ it("shows pi where the instance knows it, and a platform the instance has where 
         : original(name, args),
   );
   const server = (unsupported: string[]): InstanceState => ({
-    revision: `r-${unsupported.length}`,
-    active: "m1",
-    machines: [
-      {
-        id: "m1",
-        name: "东京",
-        kind: "linux",
-        sshHost: "tokyo",
-        fallbackHost: null,
-        useSudo: false,
-      },
-    ],
-    connection: { status: "connected", version: null, error: null, unsupported },
+    ...instanceState("m1", unsupported),
+    machines: [tokyo],
   });
   const tabs = () =>
     within(screen.getByRole("navigation", { name: "客户端" }))
@@ -759,19 +736,7 @@ it("shows pi where the instance knows it, and a platform the instance has where 
     act(() => setInstanceState(server([])));
     await waitFor(() => expect(tabs().at(-1)).toEqual(["pi", "true"]));
   } finally {
-    act(() =>
-      setInstanceState({
-        revision: "",
-        active: "local",
-        machines: [],
-        connection: {
-          status: "local",
-          version: null,
-          error: null,
-          unsupported: [],
-        },
-      }),
-    );
+    act(() => setInstanceState(instanceState()));
   }
 });
 

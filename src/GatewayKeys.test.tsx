@@ -6,31 +6,12 @@ import type { GatewayState } from "./types";
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
-import { gatewayDemo } from "./test-fixtures";
+import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
 import { setInstanceState } from "./instance";
 
 const instances = (active: "local" | "m1"): InstanceState => ({
-  revision: `r-${active}`,
-  active,
-  machines: [
-    {
-      id: "m1",
-      name: "东京",
-      kind: "linux",
-      sshHost: "tokyo",
-      fallbackHost: null,
-      useSudo: false,
-    },
-  ],
-  connection:
-    active === "local"
-      ? { status: "local", version: null, error: null, unsupported: [] }
-      : {
-          status: "connected",
-          version: "0.44.0",
-          error: null,
-          unsupported: [],
-        },
+  ...instanceState(active),
+  machines: [tokyo],
 });
 let state: GatewayState;
 const notify = vi.fn();

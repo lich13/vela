@@ -9,7 +9,7 @@ vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
 import Gateway from "./Gateway";
 import { setInstanceState } from "./instance";
-import { gatewayDemo } from "./test-fixtures";
+import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
 
 let codex: GatewayState;
 const withPi = (state: GatewayState, piRunning: boolean): GatewayState => ({
@@ -57,12 +57,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   localStorage.clear();
-  setInstanceState({
-    revision: "r-local",
-    active: "local",
-    machines: [],
-    connection: { status: "local", version: null, error: null, unsupported: [] },
-  });
+  setInstanceState(instanceState());
 });
 
 const piOnlyButton = () => screen.findByRole("button", { name: "仅为 pi 开启" });
@@ -136,25 +131,10 @@ it("says the node waits for pi's gateway, and gives a taken-over client back", a
 });
 
 it("offers no such run on pi's own page, with pi off, or to an instance that cannot", async () => {
-  const machine = {
-    id: "m1",
-    name: "东京",
-    kind: "linux" as const,
-    sshHost: "tokyo",
-    fallbackHost: null,
-    useSudo: false,
-  };
   const remote = (unsupported: string[]) =>
     setInstanceState({
-      revision: `r-${unsupported.length}`,
-      active: "m1",
-      machines: [machine],
-      connection: {
-        status: "connected",
-        version: "0.60.0",
-        error: null,
-        unsupported,
-      },
+      ...instanceState("m1", unsupported),
+      machines: [tokyo],
     });
   // pi is not among the platforms the instance has on.
   const { unmount } = render(

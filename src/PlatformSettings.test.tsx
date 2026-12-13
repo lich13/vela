@@ -5,21 +5,14 @@ import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import type { InstanceState, QuickPreferences } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { instanceState, tokyo } from "./test-fixtures";
 import PlatformSettings from "./PlatformSettings";
 import type { ClientId } from "./types";
 
 const shown = (active: string): InstanceState => ({
-  revision: `r-${active}`,
-  active,
+  ...instanceState(active),
   machines: [
-    {
-      id: "m1",
-      name: "东京",
-      kind: "linux",
-      sshHost: "tokyo",
-      fallbackHost: null,
-      useSudo: false,
-    },
+    tokyo,
     {
       id: "m2",
       name: "书房",
@@ -29,10 +22,6 @@ const shown = (active: string): InstanceState => ({
       useSudo: false,
     },
   ],
-  connection:
-    active === "local"
-      ? { status: "local", version: null, error: null, unsupported: [] }
-      : { status: "connected", version: null, error: null, unsupported: [] },
 });
 let quick: QuickPreferences;
 const box = (name: string) => screen.getByRole("checkbox", { name });

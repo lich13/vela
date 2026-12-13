@@ -5,13 +5,13 @@ import UsageCostCalculator from "./UsageCostCalculator";
 import { command } from "./bridge";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { instanceState } from "./test-fixtures";
 import { answer, calls, deferred } from "./test-bridge";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 /** The pages show this machine, or a server reached over SSH. */
 const instance = (active: "local" | "fixture-server"): InstanceState => ({
-  revision: `fixture-${active}`,
-  active,
+  ...instanceState(active),
   machines: [
     {
       id: "fixture-server",
@@ -22,10 +22,6 @@ const instance = (active: "local" | "fixture-server"): InstanceState => ({
       useSudo: false,
     },
   ],
-  connection:
-    active === "local"
-      ? { status: "local", version: null, error: null, unsupported: [] }
-      : { status: "connected", version: null, error: null, unsupported: [] },
 });
 const result = {
   rates: ["8", "40", "0.2", "10", "16"],

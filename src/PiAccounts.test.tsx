@@ -6,6 +6,7 @@ import type { PiUsageQuota } from "./usage-types";
 import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import { setInstanceState } from "./instance";
+import { instanceState, tokyo } from "./test-fixtures";
 import PiAccounts from "./PiAccounts";
 
 type Item = PiAuthState["groups"][number]["accounts"][number];
@@ -330,24 +331,9 @@ it("holds the split and the delete confirmations open while the request is out, 
 
 it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
   const user = userEvent.setup();
-  const tokyo: InstanceState["machines"][number] = {
-    id: "m1",
-    name: "东京",
-    kind: "linux",
-    sshHost: "tokyo.example.invalid",
-    fallbackHost: null,
-    useSudo: false,
-  };
   const shown = (active: string, unsupported: string[] = []): InstanceState => ({
-    revision: "",
-    active,
+    ...instanceState(active, unsupported),
     machines: [tokyo],
-    connection: {
-      status: active === "local" ? "local" : "connected",
-      version: null,
-      error: null,
-      unsupported,
-    },
   });
   const items = (name: string) =>
     [

@@ -11,20 +11,13 @@ import AntigravityAccounts from "./AntigravityAccounts";
 import Gateway from "./Gateway";
 import QuickPanel from "./QuickPanel";
 import type { InstanceState } from "./bridge-contracts";
-import { gatewayDemo } from "./test-fixtures";
+import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
 import { setInstanceState } from "./instance";
 import { demo } from "./preview";
 
 const instances = (active: "local" | "m1"): InstanceState => ({
-  revision: `r-${active}`,
-  active,
-  machines: [
-    { id: "m1", name: "东京", kind: "linux", sshHost: "tokyo", fallbackHost: null, useSudo: false },
-  ],
-  connection:
-    active === "local"
-      ? { status: "local", version: null, error: null, unsupported: [] }
-      : { status: "connected", version: "0.41.0", error: null, unsupported: [] },
+  ...instanceState(active),
+  machines: [tokyo],
 });
 /** A server from before account files could be handed to another instance. */
 const older = (): InstanceState => {

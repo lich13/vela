@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import type { InstanceState } from "./bridge-contracts";
+import { instanceState, tokyo } from "./test-fixtures";
 import { setInstanceState } from "./instance";
 import { speedLabel, useUsageSpeed } from "./usage-speed";
 import type { UsageSpeed } from "./usage-types";
@@ -43,24 +44,11 @@ const reading = (costPerHour: string, level: number): UsageSpeed => ({
 const instances = (
   active: "local" | "m1",
   status: "connected" | "offline" = "connected",
-): InstanceState => ({
-  revision: `r-${active}`,
-  active,
-  machines: [
-    {
-      id: "m1",
-      name: "东京",
-      kind: "linux",
-      sshHost: "tokyo",
-      fallbackHost: null,
-      useSudo: false,
-    },
-  ],
-  connection:
-    active === "local"
-      ? { status: "local", version: null, error: null, unsupported: [] }
-      : { status, version: "0.49.0", error: null, unsupported: [] },
-});
+): InstanceState => {
+  const state = { ...instanceState(active), machines: [tokyo] };
+  if (active !== "local") state.connection.status = status;
+  return state;
+};
 
 describe("useUsageSpeed", () => {
   const asked = () => mock.command.mock.calls.length;

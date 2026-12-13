@@ -12,13 +12,9 @@ import ClaudeAccounts from "./ClaudeAccounts";
 import { subscribe } from "./bridge";
 import type { ClaudeAuthState, InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { instanceState, tokyo } from "./test-fixtures";
 
-const baseInstance: InstanceState = {
-  revision: "",
-  active: "local",
-  machines: [],
-  connection: { status: "local", version: null, error: null, unsupported: [] },
-};
+const baseInstance = instanceState();
 
 const mockCommand = vi.fn();
 const listeners = new Map<string, (payload: unknown) => void>();
@@ -493,19 +489,9 @@ describe("ClaudeAccounts", () => {
 
   it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
     const notify = vi.fn();
-    const tokyo: InstanceState["machines"][number] = {
-      id: "m1",
-      name: "东京",
-      kind: "linux",
-      sshHost: "tokyo.example.invalid",
-      fallbackHost: null,
-      useSudo: false,
-    };
     const server = (unsupported: string[]): InstanceState => ({
-      revision: "",
-      active: "m1",
+      ...instanceState("m1", unsupported),
       machines: [tokyo],
-      connection: { status: "connected", version: null, error: null, unsupported },
     });
     const items = () =>
       [...row("工作账号").querySelectorAll(".menu-popover button")].map(
