@@ -146,7 +146,7 @@
       "Segoe UI", sans-serif;
     font-size: 11px;
     line-height: 14px;
-    font-weight: 620;
+    font-weight: 640;
     font-variant-numeric: tabular-nums;
     color: var(--muted);
     white-space: nowrap;
@@ -168,7 +168,7 @@
   .speedometer.is-large .speedometer-reading {
     font-size: 13px;
     line-height: 15px;
-    font-weight: 680;
+    font-weight: 640;
   }
 
   /* A dial that has just come on sweeps up from nothing to what it reads. */

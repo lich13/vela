@@ -92,7 +92,7 @@ h2 {
 
 h3 {
   font-size: 16px;
-  font-weight: 560;
+  font-weight: 600;
   margin: 14px 0 7px;
 }
 
@@ -121,7 +121,7 @@ p {
 
 .status {
   font-size: 11px;
-  font-weight: 550;
+  font-weight: 600;
   color: var(--muted);
 }
 
@@ -193,7 +193,7 @@ p {
   gap: 5px;
   align-items: center;
   font-size: 11.5px;
-  font-weight: 520;
+  font-weight: 600;
   color: var(--muted);
   padding: 6px 2px;
   white-space: nowrap;
@@ -234,7 +234,7 @@ p {
   padding: 6px 12px;
   border-radius: var(--radius-pill);
   font-size: 12px;
-  font-weight: 540;
+  font-weight: 600;
   color: var(--muted);
 }
 
@@ -256,7 +256,7 @@ p {
   padding: 4px 10px;
   border-radius: var(--radius-pill);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 600;
   color: var(--muted);
   background: var(--surface-subtle);
   border: 1px solid var(--line);
@@ -374,7 +374,7 @@ p {
 
 .modal-heading h2 {
   font-size: 15px;
-  font-weight: 620;
+  font-weight: 640;
 }
 
 .modal-content {
@@ -540,7 +540,7 @@ p {
   background: var(--surface-subtle);
   color: var(--ink);
   font-size: 12.5px;
-  font-weight: 560;
+  font-weight: 600;
 }
 
 .instance-menu summary span,
@@ -643,7 +643,7 @@ p {
   background: var(--accent-violet-soft);
   color: var(--accent-violet);
   font-size: 11px;
-  font-weight: 550;
+  font-weight: 600;
   line-height: 16px;
 }
 
@@ -908,7 +908,7 @@ p {
 
 .quota-plan-table td:nth-child(2) {
   color: var(--ink);
-  font-weight: 560;
+  font-weight: 600;
 }
 
 .quota-plan-table tbody th {
@@ -993,7 +993,7 @@ p {
     var(--accent-soft) 100%
   );
   border: 1px solid color-mix(in srgb, var(--accent-blue) 28%, var(--line));
-  font-weight: 560;
+  font-weight: 600;
 }
 
 .sortable-providers {

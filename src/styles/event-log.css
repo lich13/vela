@@ -87,7 +87,7 @@
   backdrop-filter: blur(8px);
   color: var(--muted);
   text-align: left;
-  font-weight: 560;
+  font-weight: 600;
   padding: 10px 8px;
   border-bottom: 1px solid var(--line-strong);
   overflow-wrap: anywhere;
@@ -155,7 +155,7 @@
 
 .event-table td:nth-child(2) strong {
   display: block;
-  font-weight: 540;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

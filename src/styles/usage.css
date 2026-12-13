@@ -166,7 +166,7 @@
 .usage-metric strong {
   font-size: 18px;
   line-height: 1.2;
-  font-weight: 620;
+  font-weight: 640;
   letter-spacing: 0;
   overflow-wrap: anywhere;
 }
@@ -233,7 +233,7 @@
   white-space: nowrap;
   flex-shrink: 0;
   border-bottom: 2px solid transparent;
-  font-weight: 540;
+  font-weight: 600;
   box-sizing: border-box;
 }
 .usage-tabs > button[data-tab="providers"] {
@@ -312,7 +312,7 @@
 .usage-table th {
   text-align: left;
   font-size: 12px;
-  font-weight: 560;
+  font-weight: 600;
   color: var(--muted);
   background: color-mix(in srgb, var(--surface-subtle) 82%, var(--surface));
 }
@@ -524,7 +524,7 @@
   padding: 0 6px;
   line-height: 15px;
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 600;
   flex-shrink: 0;
   white-space: nowrap;
 }
@@ -968,7 +968,7 @@
   align-items: center;
   gap: 7px;
   font-size: 13px;
-  font-weight: 560;
+  font-weight: 600;
 }
 .price-mapping-heading input[type="checkbox"] {
   width: 15px;
@@ -1552,7 +1552,7 @@
 .usage-ag-section-title {
   margin: 0 0 12px;
   font-size: 13px;
-  font-weight: 620;
+  font-weight: 640;
   line-height: 1.3;
   color: var(--ink);
 }
@@ -1610,7 +1610,7 @@
 .usage-ag-kpis > div > strong {
   font-size: clamp(14.5px, 2.4cqi, 18px);
   line-height: 1.15;
-  font-weight: 650;
+  font-weight: 640;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
   white-space: nowrap;
@@ -1684,7 +1684,7 @@
 }
 .usage-ag-legend-item b {
   color: var(--ink);
-  font-weight: 620;
+  font-weight: 640;
   font-variant-numeric: tabular-nums;
 }
 .usage-ag-dot {
@@ -1711,7 +1711,7 @@
   background: var(--surface);
   box-shadow: var(--surface-highlight), var(--shadow-sm);
   font-size: 13px;
-  font-weight: 620;
+  font-weight: 640;
   color: var(--ink);
   min-width: 0;
 }
@@ -1826,7 +1826,7 @@
 }
 .usage-ag-window-head > span:first-child {
   font-size: 13px;
-  font-weight: 620;
+  font-weight: 640;
   line-height: 1.2;
   color: var(--ink);
   white-space: nowrap;
@@ -1883,7 +1883,7 @@
   text-overflow: ellipsis;
   font-size: 12px;
   line-height: 1.25;
-  font-weight: 620;
+  font-weight: 640;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
@@ -1932,7 +1932,7 @@
 .usage-ag-family-top strong {
   color: var(--ink);
   font-size: 13px;
-  font-weight: 620;
+  font-weight: 640;
   line-height: 1.25;
   min-width: 0;
   overflow: hidden;
@@ -1966,7 +1966,7 @@
   color: var(--ink);
   font: inherit;
   font-size: 12px;
-  font-weight: 560;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -1978,7 +1978,7 @@
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
   color: var(--accent);
-  font-weight: 620;
+  font-weight: 640;
 }
 .usage-ag-family-bar {
   height: 6px;
@@ -2010,7 +2010,7 @@
 .usage-ag-family-meta b {
   margin-left: auto;
   color: var(--ink);
-  font-weight: 620;
+  font-weight: 640;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   min-width: 0;
@@ -2204,7 +2204,7 @@
 }
 .usage-claude-shares b {
   color: var(--ink);
-  font-weight: 620;
+  font-weight: 640;
 }
 .usage-claude-extra {
   display: flex;
@@ -2219,7 +2219,7 @@
   min-width: 0;
 }
 .usage-claude-extra > span {
-  font-weight: 620;
+  font-weight: 640;
   line-height: 1.2;
   white-space: nowrap;
   flex-shrink: 0;

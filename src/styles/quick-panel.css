@@ -213,7 +213,7 @@ body:has(.quick-panel),
   background: var(--warning-soft);
   border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--line));
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--warning);
 }
@@ -264,7 +264,7 @@ body:has(.quick-panel),
 }
 
 .quick-wait-identity strong {
-  font-weight: 560;
+  font-weight: 600;
 }
 
 .quick-wait-identity span {
@@ -338,7 +338,7 @@ body:has(.quick-panel),
   background: var(--surface-subtle);
   color: var(--accent-blue);
   font-size: 11px;
-  font-weight: 620;
+  font-weight: 640;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
@@ -401,7 +401,7 @@ body:has(.quick-panel),
   border: 1px solid var(--line);
   background: var(--surface-subtle);
   font-size: 11.5px;
-  font-weight: 560;
+  font-weight: 600;
   color: var(--ink);
   white-space: nowrap;
 }
@@ -524,7 +524,7 @@ body:has(.quick-panel),
   border-radius: var(--radius-pill);
   text-align: center;
   font-size: 12px;
-  font-weight: 540;
+  font-weight: 600;
 }
 
 .quick-controls button:hover:not(:disabled) {

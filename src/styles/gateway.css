@@ -198,7 +198,7 @@
   background: var(--surface-subtle);
   color: var(--accent-blue);
   font-size: 11.5px;
-  font-weight: 620;
+  font-weight: 640;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
@@ -579,7 +579,7 @@
 .model-table th {
   background: var(--surface-subtle);
   color: var(--muted);
-  font-weight: 550;
+  font-weight: 600;
 }
 
 .model-table th:nth-child(1) {
@@ -623,7 +623,7 @@
 }
 
 .model-table td > strong {
-  font-weight: 560;
+  font-weight: 600;
 }
 
 .model-sources {

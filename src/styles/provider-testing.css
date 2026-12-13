@@ -44,7 +44,7 @@
   color: var(--muted);
   font: inherit;
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   transition:
@@ -114,7 +114,7 @@
 }
 .provider-test-field > span {
   font-size: 12px;
-  font-weight: 520;
+  font-weight: 600;
   line-height: 16px;
   color: var(--muted);
 }
@@ -242,7 +242,7 @@
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: 12px;
-  font-weight: 540;
+  font-weight: 600;
 }
 .provider-test-result-head > :nth-child(4) {
   text-align: right;
@@ -405,7 +405,7 @@
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: 12px;
-  font-weight: 540;
+  font-weight: 600;
 }
 .provider-test-group-head > :nth-last-child(-n + 2),
 .provider-test-groups summary > :nth-last-child(-n + 2) {
@@ -487,7 +487,7 @@
 }
 .provider-test-diagnostics > summary {
   cursor: pointer;
-  font-weight: 550;
+  font-weight: 600;
 }
 .provider-test-bank {
   margin-top: 16px;
@@ -515,7 +515,7 @@
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: 12px;
-  font-weight: 540;
+  font-weight: 600;
 }
 .provider-test-footer {
   flex: 0 0 auto;
@@ -647,7 +647,7 @@
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: 12px;
-  font-weight: 540;
+  font-weight: 600;
 }
 .provider-test-ranking > div > span {
   min-width: 0;
