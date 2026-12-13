@@ -918,6 +918,21 @@ type DesktopCommands = {
    */
   copy_provider: Call<Provider & { instance: string; target: string }, null>;
   /**
+   * Saves an account of `instance` on another instance, login included, as an
+   * import there does: nobody is signed in by it. Both are "local" or a
+   * machine id; the login never reaches a window. Of Codex's accounts only a
+   * ChatGPT one is copied.
+   */
+  copy_account: Call<
+    {
+      client: "codex" | "claude" | "antigravity" | "pi";
+      accountId: string;
+      instance: string;
+      target: string;
+    },
+    "added" | "updated" | "skipped"
+  >;
+  /**
    * Puts one of the keys `instance` handed out on this machine's clipboard.
    * The instance is "local" or a machine id; the key never reaches a window.
    */
@@ -1314,6 +1329,7 @@ export const desktopCommands = names<DesktopCommands>()([
   "test_instance",
   "list_ssh_hosts",
   "copy_provider",
+  "copy_account",
   "copy_gateway_key",
 ]);
 export const sharedCommands = names<SharedCommands>()([

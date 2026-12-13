@@ -22,16 +22,22 @@ struct Line {
 
 /// The servers behind the aliases, in place of `ssh`. Every connection
 /// answers the handshake, refuses `refuse` and echoes anything else, with
-/// `internal` in the echo of a request that said so.
+/// `internal` in the echo of a request that said so; a command given an
+/// answer of its own gets that one.
 struct Fleet {
     /// Aliases that cannot be reached.
     down: Mutex<Vec<&'static str>>,
     protocol: Mutex<u32>,
     /// What the servers say they answer.
     commands: Mutex<Vec<&'static str>>,
+    /// The answers given in place of the echo, by command.
+    given: Mutex<HashMap<&'static str, Result<Value>>>,
     dialed: Mutex<Vec<(String, Program)>>,
     /// Every request after the handshake, as `alias command`.
     asked: Mutex<Vec<String>>,
+    /// The command and the arguments of each of them, and whether it said it
+    /// is internal.
+    requests: Mutex<Vec<(String, Value, bool)>>,
     lines: Mutex<Vec<Line>>,
 }
 
@@ -41,10 +47,38 @@ impl Fleet {
             down: Mutex::new(Vec::new()),
             protocol: Mutex::new(wire::PROTOCOL),
             commands: Mutex::new(vec!["get_state", "refuse"]),
+            given: Mutex::new(HashMap::new()),
             dialed: Mutex::new(Vec::new()),
             asked: Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
             lines: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Has the servers list `command` and answer it with `answer` from now on.
+    fn answers(&self, command: &'static str, answer: Result<Value>) {
+        let mut commands = self.commands.lock();
+        if !commands.contains(&command) {
+            commands.push(command);
+        }
+        self.given.lock().insert(command, answer);
+    }
+
+    /// The arguments of the one request for `command`, which has to have said
+    /// it is internal.
+    fn own(&self, command: &str) -> Value {
+        let requests = self.requests.lock();
+        let mut asked = requests.iter().filter(|(name, ..)| name == command);
+        let (_, args, internal) = asked.next().expect(command);
+        assert!(*internal, "{command} says it is internal");
+        assert!(asked.next().is_none(), "{command} is asked once");
+        args.clone()
+    }
+
+    /// Forgets the requests so far.
+    fn forget(&self) {
+        self.asked.lock().clear();
+        self.requests.lock().clear();
     }
 
     fn dialer(self: &Arc<Self>) -> Dialer {
@@ -148,7 +182,15 @@ async fn serve(
             }
             command => {
                 fleet.asked.lock().push(format!("{alias} {command}"));
-                if command == "refuse" {
+                let heard = (command.to_string(), request.args.clone(), request.internal);
+                fleet.requests.lock().push(heard);
+                let given = fleet.given.lock().get(command).cloned();
+                if let Some(given) = given {
+                    match given {
+                        Ok(answer) => (Some(answer), None),
+                        Err(error) => (None, Some(error)),
+                    }
+                } else if command == "refuse" {
                     let refused = AppError {
                         line: Some(3),
                         ..AppError::new(code::CONFLICT, "fixture: refused")
@@ -951,6 +993,624 @@ async fn a_server_from_before_the_account_documents_is_asked_for_none_of_them() 
         }
     }
     assert!(bench.fleet.asked().is_empty());
+}
+
+/// This machine for a copy: a home of its own with every client under it.
+fn this_machine() -> (TempDir, Arc<crate::runtime::Runtime>) {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let client = |name: &str| root.join(name).to_string_lossy().into_owned();
+    fs::create_dir_all(root.join(".vela")).unwrap();
+    let saved = json!({
+        "schema": 1,
+        "profiles": [],
+        "preferences": {
+            "codexHome": client(".codex"),
+            "claudeHome": client(".claude"),
+            "grokHome": client(".grok"),
+            "dshHome": client(".dsh"),
+            "piHome": client(".pi"),
+            "cliPath": "",
+            "theme": "system",
+        },
+    });
+    fs::write(root.join(".vela/accounts.json"), saved.to_string()).unwrap();
+    let silent = Arc::new(crate::runtime::Silent);
+    let runtime = crate::runtime::Runtime::at(silent, root.to_path_buf(), root.join(".codex"));
+    (home, runtime.unwrap())
+}
+
+/// What this machine's own table answers.
+async fn here(runtime: &Arc<crate::runtime::Runtime>, name: &str, args: Value) -> Value {
+    crate::rpc::call(runtime, name, args).await.expect(name)
+}
+
+async fn copy(
+    bench: &Bench,
+    runtime: &Arc<crate::runtime::Runtime>,
+    client: AccountClient,
+    from: &str,
+    id: &str,
+    to: &str,
+) -> Result<Copied> {
+    copy_account_between(&bench.service, runtime, from, client, id, to).await
+}
+
+/// In the login of every made-up account but Codex's.
+const LOGIN: &str = "fixture-login-token";
+/// In the login of Codex's.
+const REFRESH: &str = "fixture-refresh-token";
+
+/// A client that hands an account over as one document, by the commands it
+/// has for it.
+struct Kept {
+    client: AccountClient,
+    state: &'static str,
+    export: &'static str,
+    import: &'static str,
+    /// The export of an account named `Fixture`, with `LOGIN` in its login.
+    document: Value,
+    /// Where the state lists that account.
+    listed: &'static str,
+}
+
+fn kept() -> [Kept; 3] {
+    let claude = json!({"claudeAiOauth": {
+        "accessToken": LOGIN,
+        "refreshToken": "fixture-claude-refresh",
+        "expiresAt": 1_900_000_000_000_i64,
+        "accountUuid": "fixture-account",
+        "organizationUuid": "fixture-org",
+    }});
+    let profile = json!({
+        "accountUuid": "fixture-account",
+        "organizationUuid": "fixture-org",
+        "emailAddress": "fixture@example.invalid",
+    });
+    let antigravity = json!({"email": "fixture@example.invalid", "access_token": LOGIN});
+    [
+        Kept {
+            client: AccountClient::Claude,
+            state: "get_claude_auth_state",
+            export: "export_claude_account_document",
+            import: "import_claude_account_document",
+            document: json!({
+                "schema": "vela-claude-accounts",
+                "version": 1,
+                "accounts": [{"name": "Fixture", "payload": claude.to_string(), "profile": profile}],
+            }),
+            listed: "/accounts/0",
+        },
+        Kept {
+            client: AccountClient::Antigravity,
+            state: "get_antigravity_auth_state",
+            export: "export_antigravity_account_document",
+            import: "import_antigravity_account_document",
+            document: json!({
+                "schema": "vela-antigravity-accounts",
+                "version": 1,
+                "accounts": [{"name": "Fixture", "payload": antigravity.to_string()}],
+            }),
+            listed: "/accounts/0",
+        },
+        Kept {
+            client: AccountClient::Pi,
+            state: "get_pi_auth_state",
+            export: "export_pi_account_document",
+            import: "import_pi_account_document",
+            document: json!({
+                "schema": "vela-pi-accounts",
+                "version": 1,
+                "accounts": [{
+                    "provider": "openrouter",
+                    "name": "Fixture",
+                    "credential": {"type": "api_key", "key": LOGIN},
+                }],
+            }),
+            listed: "/groups/0/accounts/0",
+        },
+    ]
+}
+
+/// The tokens of a made-up ChatGPT account, unsigned.
+fn chatgpt_tokens() -> Value {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let token = |claims: Value| {
+        let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
+        format!("e30.{claims}.fixture-signature")
+    };
+    let auth = "https://api.openai.com/auth";
+    let account =
+        json!({"chatgpt_account_id": "fixture-workspace", "chatgpt_user_id": "fixture-user"});
+    json!({
+        "id_token": token(json!({"sub": "fixture-subject", "email": "fixture@example.invalid", auth: account})),
+        "access_token": token(json!({"sub": "fixture-subject", "exp": 1_900_000_000, auth: account})),
+        "refresh_token": REFRESH,
+        "account_id": "fixture-workspace",
+    })
+}
+
+/// What a target answers to the document of one Codex account.
+fn listed(duplicate: bool, error: Value) -> Result<Value> {
+    Ok(json!({
+        "token": "fixture-token",
+        "revision": "fixture-target",
+        "rows": [{
+            "id": 0,
+            "name": "Work",
+            "format": "cliproxyapi",
+            "identityHint": null,
+            "duplicate": duplicate,
+            "error": error,
+        }],
+    }))
+}
+
+#[tokio::test]
+async fn an_account_comes_to_this_machine_and_leaves_it_as_the_document_of_an_export() {
+    for kept in kept() {
+        let bench = Bench::new();
+        let (_home, runtime) = this_machine();
+        let fleet = &bench.fleet;
+        fleet.answers(kept.state, Ok(json!({"revision": "fixture-revision"})));
+        fleet.answers(kept.export, Ok(kept.document.clone()));
+        let taken = json!({"state": {"revision": "fixture-next"}, "added": 1, "skipped": 0});
+        fleet.answers(kept.import, Ok(taken));
+        let tokyo = bench.add("Tokyo", HOST).await;
+        let osaka = bench.add("Osaka", OTHER).await;
+        bench.select(&tokyo).await.unwrap();
+
+        // From the selected machine, over the connection it has: the account
+        // is asked for against the revision that machine gave.
+        let copied = copy(&bench, &runtime, kept.client, &tokyo, "fixture-id", LOCAL).await;
+        assert_eq!(copied.unwrap(), Copied::Added, "{}", kept.import);
+        assert_eq!(
+            fleet.asked(),
+            [
+                format!("{HOST} {}", kept.state),
+                format!("{HOST} {}", kept.export)
+            ]
+        );
+        assert_eq!(
+            fleet.own(kept.export),
+            json!({"ids": ["fixture-id"], "expectedRevision": "fixture-revision"})
+        );
+        assert_eq!(fleet.dialed(), [HOST]);
+        // Saved once, the same login changes nothing.
+        let again = copy(&bench, &runtime, kept.client, &tokyo, "fixture-id", LOCAL).await;
+        assert_eq!(again.unwrap(), Copied::Skipped, "{}", kept.import);
+        // It was taken in as from a file: under its name, signing nobody in.
+        let state = here(&runtime, kept.state, json!({})).await;
+        let account = state.pointer(kept.listed).expect(kept.listed);
+        assert_eq!(account["name"], "Fixture", "{}", kept.import);
+        assert_eq!(account["current"], false, "{}", kept.import);
+
+        // To a machine that is not selected: its revision is read first, and
+        // the document goes to it as this machine exports it.
+        fleet.forget();
+        let id = account["id"].as_str().unwrap();
+        let named = json!({"ids": [id], "expectedRevision": state["revision"]});
+        let exported = here(&runtime, kept.export, named).await;
+        assert!(exported.to_string().contains(LOGIN), "{}", kept.export);
+        let copied = copy(&bench, &runtime, kept.client, LOCAL, id, &osaka).await;
+        // The window hears what became of the account and nothing of it.
+        assert_eq!(
+            serde_json::to_value(copied.unwrap()).unwrap(),
+            json!("added")
+        );
+        assert_eq!(
+            fleet.asked(),
+            [
+                format!("{OTHER} {}", kept.state),
+                format!("{OTHER} {}", kept.import)
+            ]
+        );
+        assert_eq!(fleet.own(kept.state), json!({}));
+        assert_eq!(
+            fleet.own(kept.import),
+            json!({"document": exported, "expectedRevision": "fixture-revision"})
+        );
+        // One connection for both requests, ended with the copy.
+        assert_eq!(fleet.dialed(), [HOST, OTHER]);
+        assert_eq!(fleet.connected().await, [HOST]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_clients_account_goes_between_two_machines_in_the_fewest_requests() {
+    let bench = Bench::new();
+    let (_home, runtime) = this_machine();
+    let fleet = &bench.fleet;
+    for kept in kept() {
+        fleet.answers(kept.state, Ok(json!({"revision": "fixture-revision"})));
+        fleet.answers(kept.export, Ok(json!({"fixture": kept.export})));
+        fleet.answers(kept.import, Ok(Value::Null));
+    }
+    let rows = json!([{"id": "fixture-id", "name": "Work", "error": null}]);
+    let exports = json!({"revision": "fixture-revision", "rows": rows});
+    fleet.answers("preview_account_export", Ok(exports));
+    fleet.answers("export_account_documents", Ok(json!([{"type": "codex"}])));
+    fleet.answers("preview_account_documents", listed(false, Value::Null));
+    fleet.answers("commit_account_import", Ok(json!({"accounts": []})));
+    fleet.answers("cancel_account_exchange", Ok(Value::Null));
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+
+    for kept in kept() {
+        // What the target says it did with the account is all that is told.
+        for (taken, expected) in [
+            (
+                json!({"added": 1, "updated": 0, "skipped": 0}),
+                Copied::Added,
+            ),
+            (
+                json!({"added": 0, "updated": 1, "skipped": 0}),
+                Copied::Updated,
+            ),
+            (json!({"added": 0, "skipped": 1}), Copied::Skipped),
+        ] {
+            fleet.forget();
+            fleet.answers(kept.import, Ok(taken));
+            let copied = copy(&bench, &runtime, kept.client, &tokyo, "fixture-id", &osaka).await;
+            assert_eq!(copied.unwrap(), expected, "{}", kept.import);
+            // The target is asked first, and for the import last.
+            assert_eq!(
+                fleet.asked(),
+                [
+                    format!("{OTHER} {}", kept.state),
+                    format!("{HOST} {}", kept.state),
+                    format!("{HOST} {}", kept.export),
+                    format!("{OTHER} {}", kept.import),
+                ]
+            );
+        }
+        assert_eq!(
+            fleet.own(kept.import),
+            json!({"document": {"fixture": kept.export}, "expectedRevision": "fixture-revision"})
+        );
+    }
+    fleet.forget();
+    let codex = AccountClient::Codex;
+    let copied = copy(&bench, &runtime, codex, &tokyo, "fixture-id", &osaka).await;
+    assert_eq!(copied.unwrap(), Copied::Added);
+    assert_eq!(
+        fleet.asked(),
+        [
+            format!("{HOST} preview_account_export"),
+            format!("{HOST} export_account_documents"),
+            format!("{OTHER} preview_account_documents"),
+            format!("{OTHER} commit_account_import"),
+        ]
+    );
+    // The selected machine was asked over the connection it has. Each of the
+    // ten copies made one to the target, and ended it.
+    assert_eq!(fleet.dialed()[0], HOST);
+    assert_eq!(fleet.dialed()[1..], [OTHER; 10]);
+    assert_eq!(fleet.connected().await, [HOST]);
+
+    // Into the selected machine it is the other way around.
+    fleet.forget();
+    let kept = &kept()[0];
+    let copied = copy(&bench, &runtime, kept.client, &osaka, "fixture-id", &tokyo).await;
+    assert_eq!(copied.unwrap(), Copied::Skipped);
+    assert_eq!(
+        fleet.asked(),
+        [
+            format!("{HOST} {}", kept.state),
+            format!("{OTHER} {}", kept.state),
+            format!("{OTHER} {}", kept.export),
+            format!("{HOST} {}", kept.import),
+        ]
+    );
+    assert_eq!(fleet.dialed().len(), 12);
+    assert_eq!(fleet.connected().await, [HOST]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_target_that_cannot_take_the_account_in_ends_the_copy_before_anything_is_asked() {
+    let bench = Bench::new();
+    let (_home, runtime) = this_machine();
+    // Servers from before the imports: they list their accounts and export
+    // them, and take none in.
+    bench.fleet.commands.lock().extend([
+        "get_claude_auth_state",
+        "export_claude_account_document",
+        "get_antigravity_auth_state",
+        "export_antigravity_account_document",
+        "get_pi_auth_state",
+        "export_pi_account_document",
+        "preview_account_export",
+        "export_account_documents",
+        "preview_account_documents",
+        "cancel_account_exchange",
+    ]);
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    let clients = [
+        AccountClient::Codex,
+        AccountClient::Claude,
+        AccountClient::Antigravity,
+        AccountClient::Pi,
+    ];
+    for client in clients {
+        // To a machine that is not selected and to the selected one, from
+        // another machine and from this one, which has no such account and
+        // would say so were it asked.
+        for (from, to) in [
+            (&*tokyo, &*osaka),
+            (LOCAL, &*osaka),
+            (&*osaka, &*tokyo),
+            (LOCAL, &*tokyo),
+        ] {
+            let refused = copy(&bench, &runtime, client, from, "fixture-id", to).await;
+            let refused = refused.unwrap_err();
+            assert_eq!(
+                (refused.code.as_str(), refused.message.as_str()),
+                (
+                    code::UNSUPPORTED,
+                    "服务器版本不支持此操作，请升级服务器上的 Vela"
+                ),
+                "{client:?} {from} {to}"
+            );
+        }
+    }
+    // Neither the target heard a request nor the source, whose export would
+    // have come next.
+    assert!(bench.fleet.asked().is_empty());
+    assert_eq!(bench.fleet.connected().await, [HOST]);
+
+    // Nor is the source asked for anything when the target cannot be reached.
+    *bench.fleet.down.lock() = vec![OTHER];
+    for client in clients {
+        let offline = copy(&bench, &runtime, client, &tokyo, "fixture-id", &osaka).await;
+        assert_eq!(offline.unwrap_err().code, remote::SSH, "{client:?}");
+    }
+    assert!(bench.fleet.asked().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_account_is_not_copied_to_the_instance_it_is_on() {
+    let bench = Bench::new();
+    let (_home, runtime) = this_machine();
+    let tokyo = bench.add("Tokyo", HOST).await;
+    bench.select(&tokyo).await.unwrap();
+    for client in [
+        AccountClient::Codex,
+        AccountClient::Claude,
+        AccountClient::Antigravity,
+        AccountClient::Pi,
+    ] {
+        for instance in [LOCAL, &*tokyo] {
+            let refused = copy(&bench, &runtime, client, instance, "fixture-id", instance).await;
+            let refused = refused.unwrap_err();
+            assert_eq!(
+                (refused.code.as_str(), refused.message.as_str()),
+                (code::STALE, "请选择另一个实例"),
+                "{client:?} {instance}"
+            );
+        }
+    }
+    assert!(bench.fleet.asked().is_empty());
+    assert_eq!(bench.fleet.dialed(), [HOST]);
+}
+
+#[tokio::test]
+async fn a_codex_account_of_another_machine_is_saved_here_under_its_name() {
+    let bench = Bench::new();
+    let (_home, runtime) = this_machine();
+    let fleet = &bench.fleet;
+    let codex = AccountClient::Codex;
+    let rows = json!([
+        {"id": "fixture-id", "name": "Work", "error": null},
+        {"id": "fixture-key", "name": "Key", "error": "仅支持 ChatGPT/Codex 官方 OAuth 账号"},
+    ]);
+    let exports = json!({"revision": "fixture-revision", "rows": rows});
+    fleet.answers("preview_account_export", Ok(exports));
+    // The file CLIProxyAPI reads, which names no account.
+    let mut file = chatgpt_tokens();
+    file["type"] = json!("codex");
+    fleet.answers("export_account_documents", Ok(json!([file])));
+    let tokyo = bench.add("Tokyo", HOST).await;
+    bench.select(&tokyo).await.unwrap();
+
+    let copied = copy(&bench, &runtime, codex, &tokyo, "fixture-id", LOCAL).await;
+    assert_eq!(copied.unwrap(), Copied::Added);
+    assert_eq!(
+        fleet.asked(),
+        [
+            format!("{HOST} preview_account_export"),
+            format!("{HOST} export_account_documents"),
+        ]
+    );
+    assert_eq!(fleet.own("preview_account_export"), json!({}));
+    assert_eq!(
+        fleet.own("export_account_documents"),
+        json!({"ids": ["fixture-id"], "expectedRevision": "fixture-revision", "format": "cliproxyapi"})
+    );
+    // Taken in as from a file: under the name it has there, signing nobody in.
+    let state = here(&runtime, "get_state", json!({})).await;
+    assert_eq!(state["accounts"].as_array().unwrap().len(), 1, "{state}");
+    let account = &state["accounts"][0];
+    assert_eq!(account["name"], "Work");
+    assert_eq!(account["kind"], "chatgpt");
+    assert_eq!(account["current"], false);
+    assert!(!state.to_string().contains(REFRESH));
+
+    // The next copy finds it saved here and gives it the login again.
+    let again = copy(&bench, &runtime, codex, &tokyo, "fixture-id", LOCAL).await;
+    assert_eq!(again.unwrap(), Copied::Updated);
+    let state = here(&runtime, "get_state", json!({})).await;
+    assert_eq!(state["accounts"].as_array().unwrap().len(), 1, "{state}");
+    assert_eq!(state["accounts"][0]["id"], account["id"]);
+    assert_eq!(state["accounts"][0]["name"], "Work");
+
+    // An account whose line of the export says why it cannot go is not asked
+    // for, and neither is one that is not there.
+    fleet.forget();
+    let refused = copy(&bench, &runtime, codex, &tokyo, "fixture-key", LOCAL).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(
+        (refused.code.as_str(), refused.message.as_str()),
+        (
+            code::ACCOUNT_EXCHANGE,
+            "仅支持 ChatGPT/Codex 官方 OAuth 账号"
+        )
+    );
+    let unknown = copy(&bench, &runtime, codex, &tokyo, "nobody", LOCAL).await;
+    let unknown = unknown.unwrap_err();
+    assert_eq!(
+        (unknown.code.as_str(), unknown.message.as_str()),
+        (code::ACCOUNT, "账号不存在")
+    );
+    assert_eq!(
+        fleet.asked(),
+        vec![format!("{HOST} preview_account_export"); 2]
+    );
+}
+
+#[tokio::test]
+async fn a_codex_account_is_listed_on_the_target_then_committed_or_let_go_of() {
+    let bench = Bench::new();
+    let (home, runtime) = this_machine();
+    let fleet = &bench.fleet;
+    let codex = AccountClient::Codex;
+    let osaka = bench.add("Osaka", OTHER).await;
+    // A ChatGPT account, given a name here, and an API key account.
+    let login = json!({"auth_mode": "chatgpt", "tokens": chatgpt_tokens()});
+    let read = json!({"documents": [login]});
+    let preview = here(&runtime, "preview_account_documents", read).await;
+    let chosen = json!({
+        "token": preview["token"],
+        "selected": [{"id": 0, "update": false}],
+        "expectedRevision": preview["revision"],
+    });
+    let state = here(&runtime, "commit_account_import", chosen).await;
+    let work = state["accounts"][0]["id"].as_str().unwrap();
+    let renamed = json!({"id": work, "name": "Work"});
+    here(&runtime, "rename_account", renamed).await;
+    let key = json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-fixture-key"});
+    fs::create_dir_all(home.path().join(".codex")).unwrap();
+    fs::write(home.path().join(".codex/auth.json"), key.to_string()).unwrap();
+    let state = here(&runtime, "import_current", json!({})).await;
+    let accounts = state["accounts"].as_array().unwrap();
+    let key = accounts.iter().find(|account| account["kind"] == "apiKey");
+    let key = key.expect("an API key account")["id"].as_str().unwrap();
+
+    // New to the target: its document goes there under the name it has here,
+    // and what the target listed of it is committed.
+    fleet.answers("preview_account_documents", listed(false, Value::Null));
+    fleet.answers("commit_account_import", Ok(json!({"accounts": []})));
+    fleet.answers("cancel_account_exchange", Ok(Value::Null));
+    let copied = copy(&bench, &runtime, codex, LOCAL, work, &osaka).await;
+    assert_eq!(
+        serde_json::to_value(copied.unwrap()).unwrap(),
+        json!("added")
+    );
+    let both = [
+        format!("{OTHER} preview_account_documents"),
+        format!("{OTHER} commit_account_import"),
+    ];
+    assert_eq!(fleet.asked(), both);
+    let read = fleet.own("preview_account_documents");
+    assert_eq!(read["documents"].as_array().unwrap().len(), 1, "{read}");
+    let document = &read["documents"][0];
+    assert_eq!(document["type"], "codex");
+    assert_eq!(document["name"], "Work");
+    assert_eq!(document["refresh_token"], REFRESH);
+    assert_eq!(
+        fleet.own("commit_account_import"),
+        json!({
+            "token": "fixture-token",
+            "selected": [{"id": 0, "update": false}],
+            "expectedRevision": "fixture-target",
+        })
+    );
+
+    // Saved on the target already: it is told to take this login for it.
+    fleet.forget();
+    fleet.answers("preview_account_documents", listed(true, Value::Null));
+    let copied = copy(&bench, &runtime, codex, LOCAL, work, &osaka).await;
+    assert_eq!(copied.unwrap(), Copied::Updated);
+    assert_eq!(fleet.asked(), both);
+    assert_eq!(
+        fleet.own("commit_account_import")["selected"],
+        json!([{"id": 0, "update": true}])
+    );
+
+    // The target lists it with a reason not to take it: nothing is committed,
+    // what the target kept is let go of, and the reason is the error.
+    fleet.forget();
+    let older = "导入凭据早于账号库版本，已阻止覆盖";
+    fleet.answers("preview_account_documents", listed(false, json!(older)));
+    let refused = copy(&bench, &runtime, codex, LOCAL, work, &osaka).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(
+        (refused.code.as_str(), refused.message.as_str()),
+        (code::ACCOUNT_EXCHANGE, older)
+    );
+    assert_eq!(
+        fleet.asked(),
+        [
+            format!("{OTHER} preview_account_documents"),
+            format!("{OTHER} cancel_account_exchange"),
+        ]
+    );
+    assert_eq!(
+        fleet.own("cancel_account_exchange"),
+        json!({"token": "fixture-token"})
+    );
+
+    // A commit that fails is not sent again. What the target kept is let go
+    // of all the same, and a failure of that does not stand in for the first.
+    fleet.forget();
+    fleet.answers("preview_account_documents", listed(true, Value::Null));
+    let changed = AppError::new(code::CONFLICT, "账号库或凭据已变化，请重新预览后选择");
+    fleet.answers("commit_account_import", Err(changed.clone()));
+    let lost = AppError::new(code::PROCESS, "fixture: not let go of");
+    fleet.answers("cancel_account_exchange", Err(lost));
+    let failed = copy(&bench, &runtime, codex, LOCAL, work, &osaka).await;
+    let failed = failed.unwrap_err();
+    assert_eq!(
+        (failed.code.as_str(), failed.message.as_str()),
+        (changed.code.as_str(), changed.message.as_str())
+    );
+    assert_eq!(
+        fleet.asked(),
+        [
+            format!("{OTHER} preview_account_documents"),
+            format!("{OTHER} commit_account_import"),
+            format!("{OTHER} cancel_account_exchange"),
+        ]
+    );
+    assert_eq!(
+        fleet.own("cancel_account_exchange"),
+        json!({"token": "fixture-token"})
+    );
+
+    // An API key account has no such document, and one that is not there has
+    // none either: the target is asked for nothing.
+    fleet.forget();
+    let refused = copy(&bench, &runtime, codex, LOCAL, key, &osaka).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(
+        (refused.code.as_str(), refused.message.as_str()),
+        (
+            code::ACCOUNT_EXCHANGE,
+            "仅支持 ChatGPT/Codex 官方 OAuth 账号"
+        )
+    );
+    let unknown = copy(&bench, &runtime, codex, LOCAL, "nobody", &osaka).await;
+    let unknown = unknown.unwrap_err();
+    assert_eq!(
+        (unknown.code.as_str(), unknown.message.as_str()),
+        (code::ACCOUNT, "账号不存在")
+    );
+    assert!(fleet.asked().is_empty());
+    // Every copy reached the target by one connection, ended with it.
+    assert_eq!(fleet.dialed(), [OTHER; 6]);
+    assert!(fleet.connected().await.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
