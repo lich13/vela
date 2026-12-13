@@ -1257,16 +1257,6 @@
   padding-top: 8px;
 }
 
-/* Create a copy — where it goes */
-.copy-targets {
-  display: grid;
-  gap: 8px;
-}
-
-.copy-targets button {
-  justify-content: flex-start;
-}
-
 /* pi's links: the platform over what stands of its node, the switch on the right. */
 .pi-links-hint {
   margin: 8px 0 0;
