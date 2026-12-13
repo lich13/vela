@@ -1752,6 +1752,8 @@ struct Opening {
 struct Exchange<'a> {
     gateway: &'a Gateway,
     settings: &'a Settings,
+    /// `settings`' own failure rules, shared by every attempt.
+    failure_rules: std::sync::Arc<[super::failure_rules::Rule]>,
     mode: String,
     parts: &'a hyper::http::request::Parts,
     replay: &'a Replay,
@@ -3159,7 +3161,7 @@ impl Exchange<'_> {
         let mut protocol = super::protocol::Protocol::new(self.plan.stream_hint);
         protocol.attach_wait_budget(self.request_budget);
         protocol.buffer_output(self.holds(&route));
-        protocol.attach_failure_rules(&self.settings.custom_failure_rules);
+        protocol.attach_failure_rules(&self.failure_rules);
         self.request_budget.describe(
             Some(&route.provider.id),
             self.plan.model.as_deref(),
@@ -5483,6 +5485,7 @@ async fn forward_inner(
         let mut cx = Exchange {
             gateway: &gateway,
             settings: &settings,
+            failure_rules: settings.custom_failure_rules.as_slice().into(),
             mode,
             parts: &parts,
             replay: &replay,

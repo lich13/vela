@@ -715,7 +715,7 @@ async fn upstream_native(
     uri: &Uri,
     original: &HeaderMap,
     settings: &Settings,
-    rules: &[super::failure_rules::Rule],
+    rules: &std::sync::Arc<[super::failure_rules::Rule]>,
 ) -> Result<Peer, AttemptFailure> {
     let mut request = Request::new(replay::empty());
     *request.method_mut() = hyper::Method::GET;
@@ -894,7 +894,7 @@ async fn response_error(
     headers: &HeaderMap,
     encoding: &str,
     settings: &Settings,
-    rules: &[super::failure_rules::Rule],
+    rules: &std::sync::Arc<[super::failure_rules::Rule]>,
 ) -> (crate::events::Details, Option<Duration>) {
     let mut protocol = super::protocol::Protocol::new(false);
     protocol.attach_failure_rules(rules);
@@ -1184,7 +1184,7 @@ fn close_code(frame: &Frame) -> Option<u16> {
 fn attempt_protocol(
     g: &Gateway,
     request_budget: &super::wait_budget::WaitBudget,
-    rules: &[super::failure_rules::Rule],
+    rules: &std::sync::Arc<[super::failure_rules::Rule]>,
     provider: &str,
     model: Option<&str>,
     ownership: &Option<std::sync::Arc<super::compaction::Lease>>,
@@ -1241,7 +1241,7 @@ struct Connecting<'a> {
     entry_key: Option<&'a str>,
     request_budget: &'a super::wait_budget::WaitBudget,
     first_speed: &'a Option<String>,
-    turn_rules: &'a [super::failure_rules::Rule],
+    turn_rules: &'a std::sync::Arc<[super::failure_rules::Rule]>,
     turn_received_at: i64,
     pinned: &'a mut Option<String>,
     cursor_pinned: bool,
@@ -4377,7 +4377,7 @@ mod tests {
             let mut protocol = attempt_protocol(
                 &g,
                 &budget,
-                &[],
+                &Default::default(),
                 "fixture-provider",
                 Some("fixture-model"),
                 &None,
