@@ -875,6 +875,11 @@
   border-color: var(--line-strong);
   background: var(--elevated);
 }
+/* The file input inside is transparent, so the label wears its focus ring. */
+.usage-import:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .usage-import input {
   position: absolute;
   inset: 0;
