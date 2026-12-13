@@ -1719,7 +1719,7 @@
   white-space: nowrap;
 }
 .usage-ag-account-picker select {
-  height: 34px;
+  height: 36px;
   width: min(100%, 380px);
   min-width: 0;
   padding: 0 12px;

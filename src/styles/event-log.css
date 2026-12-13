@@ -40,7 +40,7 @@
 .event-filters input {
   width: 100%;
   min-width: 0;
-  height: 34px;
+  height: 36px;
   padding: 4px 10px;
   background: var(--surface-subtle);
   color: var(--ink);
