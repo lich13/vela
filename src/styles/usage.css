@@ -159,11 +159,9 @@
 .usage-metric + .usage-metric {
   border-left: 1px solid var(--line);
 }
-.usage-metric > span,
-.usage-metric em {
+.usage-metric > span {
   color: var(--muted);
   font-size: 12px;
-  font-style: normal;
 }
 .usage-metric strong {
   font-size: 18px;
@@ -171,12 +169,6 @@
   font-weight: 620;
   letter-spacing: 0;
   overflow-wrap: anywhere;
-}
-.usage-metric > svg {
-  position: absolute;
-  right: 8px;
-  top: 8px;
-  color: var(--muted);
 }
 .usage-metric > .usage-exact-value {
   position: absolute;
@@ -418,8 +410,7 @@
 }
 
 /* Stable groups keep corresponding values aligned between requests. */
-.usage-request-table,
-.usage-request-table tbody {
+.usage-request-table {
   display: block;
 }
 .usage-request-table tbody {
@@ -1473,13 +1464,6 @@
     );
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .usage-page * {
-    scroll-behavior: auto;
-    transition: none;
-  }
-}
-
 .usage-heading button,
 .usage-heading select,
 .usage-tabs button,

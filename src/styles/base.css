@@ -32,7 +32,6 @@ button {
 button,
 input,
 textarea,
-a,
 summary {
   outline: none;
 }
@@ -40,7 +39,6 @@ summary {
 button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
-a:focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -100,12 +98,6 @@ h3 {
 
 p {
   line-height: 1.68;
-}
-
-kbd {
-  font-family: inherit;
-  font-size: 10px;
-  opacity: 0.65;
 }
 
 .muted {
@@ -798,10 +790,6 @@ kbd {
   border-radius: var(--radius-pill);
 }
 
-.quota-compact .text-button {
-  font-size: 12px;
-}
-
 .quota-spin {
   animation: quota-spin 1.2s linear infinite;
 }
@@ -1028,11 +1016,6 @@ kbd {
   white-space: nowrap;
   font-size: 14px;
   font-weight: 600;
-}
-
-.quick-name:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .provider-reset,

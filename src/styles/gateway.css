@@ -9,16 +9,8 @@
   max-width: 100%;
 }
 
-.gateway-page h1 {
-  margin: 0;
-}
-
 .gateway-heading {
   gap: 16px;
-}
-
-.gateway-heading h1 {
-  margin-right: auto;
 }
 
 .gateway-heading .segmented button {
@@ -271,34 +263,6 @@
   color: var(--error);
 }
 
-.health {
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.health.open,
-.health.half_open {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 9px;
-  border-radius: var(--radius-pill);
-  font-size: 11.5px;
-  font-weight: 560;
-}
-
-.health.open {
-  color: var(--error);
-  background: var(--error-soft);
-  border: 1px solid color-mix(in srgb, var(--error) 34%, var(--line));
-}
-
-.health.half_open {
-  color: var(--warning);
-  background: var(--warning-soft);
-  border: 1px solid color-mix(in srgb, var(--warning) 34%, var(--line));
-}
-
 /* Gateway forms, provider dialogs & settings */
 .advanced {
   margin-top: 18px;
@@ -378,8 +342,7 @@
   font-size: 13px;
 }
 
-.provider-settings input[type="number"],
-.provider-settings select {
+.provider-settings input[type="number"] {
   width: 100%;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -874,10 +837,6 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
-}
-
-.failure-policy-group legend {
-  font-weight: 600;
 }
 
 .failure-policy-group h3 {

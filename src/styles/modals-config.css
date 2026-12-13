@@ -8,10 +8,6 @@
   flex: 1;
 }
 
-.config-page .page-heading {
-  margin-bottom: 20px;
-}
-
 .config-page > .banner {
   margin: 0 0 12px;
   border-radius: var(--radius-md);

@@ -74,9 +74,7 @@
     --error: #fb7185;
     --error-soft: rgba(251, 113, 133, 0.15);
 
-    --latency-fast: #22d3ee;
     --latency-good: #34d399;
-    --latency-ok: #a3e635;
     --latency-warn: #fbbf24;
     --latency-slow: #fb923c;
     --latency-critical: #fb7185;
@@ -164,9 +162,7 @@
     --error: #e11d48;
     --error-soft: rgba(225, 29, 72, 0.11);
 
-    --latency-fast: #0891b2;
     --latency-good: #047857;
-    --latency-ok: #65a30d;
     --latency-warn: #b45309;
     --latency-slow: #c2410c;
     --latency-critical: #dc2626;

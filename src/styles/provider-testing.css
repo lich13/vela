@@ -335,9 +335,7 @@
 }
 .provider-test-verdict[data-verdict="pass"],
 .provider-test-status-pill[data-status="completed"],
-.provider-test-status-pill[data-status="succeeded"],
-.provider-test-status-pill[data-status="waiting"],
-.provider-test-status-pill[data-status="scheduled"] {
+.provider-test-status-pill[data-status="waiting"] {
   color: var(--accent-emerald);
   background: var(--accent-emerald-soft);
   border-color: color-mix(in srgb, var(--accent-emerald) 32%, var(--line));
@@ -351,8 +349,7 @@
 }
 .provider-test-verdict[data-verdict="ambiguous"],
 .provider-test-status-pill[data-status="cancelled"],
-.provider-test-status-pill[data-status="idle"],
-.provider-test-status-pill[data-status="cooldown"] {
+.provider-test-status-pill[data-status="idle"] {
   color: var(--accent-amber);
   background: var(--accent-amber-soft);
   border-color: color-mix(in srgb, var(--accent-amber) 34%, var(--line));
@@ -591,10 +588,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.provider-test-tokenizer small {
-  color: var(--muted);
-  margin-left: 8px;
 }
 .provider-test-banks {
   display: grid;

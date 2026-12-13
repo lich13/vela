@@ -238,12 +238,6 @@
   line-height: 1.25;
 }
 
-.page-heading p {
-  color: var(--muted);
-  margin: 8px 0 0;
-  font-size: 12.5px;
-}
-
 /* The account clients and the page's own actions each stay whole: a window
    too narrow for both on one line moves the actions to the next. */
 .accounts-page .page-heading {
@@ -1181,14 +1175,6 @@ button.exchange-button[aria-pressed="true"] {
 
   .account-actions {
     gap: 6px;
-  }
-
-  .primary kbd {
-    display: none;
-  }
-
-  .quota-area {
-    margin-left: 0;
   }
 
   .toast {
