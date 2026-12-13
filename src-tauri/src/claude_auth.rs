@@ -1518,11 +1518,11 @@ impl UsageTimeline {
     }
 }
 /// The accounts saved under the data directory `data_dir`, in the order they
-/// are saved.
-// Called by usage once the main thread wires the accounts into it.
-pub(crate) fn usage_accounts(data_dir: &Path) -> Result<Vec<UsageAccount>> {
+/// are saved, and when which was signed in, as the vault there saw it: both
+/// out of one reading of it.
+pub(crate) fn usage_vault(data_dir: &Path) -> Result<(Vec<UsageAccount>, UsageTimeline)> {
     let vault = load_vault(&data_dir.join(live::VAULT_FILE))?;
-    Ok(vault
+    let accounts = vault
         .entries
         .into_iter()
         .map(|entry| UsageAccount {
@@ -1535,15 +1535,11 @@ pub(crate) fn usage_accounts(data_dir: &Path) -> Result<Vec<UsageAccount>> {
                 .map(|at| at.timestamp_millis()),
             name: entry.name,
         })
-        .collect())
-}
-/// When which account was signed in, as the vault under `data_dir` saw it.
-// Called by usage once the main thread wires the accounts into it.
-pub(crate) fn usage_timeline(data_dir: &Path) -> Result<UsageTimeline> {
-    let vault = load_vault(&data_dir.join(live::VAULT_FILE))?;
-    Ok(UsageTimeline {
+        .collect();
+    let timeline = UsageTimeline {
         spans: vault.activations,
-    })
+    };
+    Ok((accounts, timeline))
 }
 
 /// Tells whoever watches the accounts, and of a login that newly joined

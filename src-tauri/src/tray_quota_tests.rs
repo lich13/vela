@@ -1,5 +1,17 @@
 use super::*;
-use crate::usage::antigravity::quota::Period;
+use crate::{
+    tray_quota_rpc::{
+        antigravity_tracks, capitalized, claude_periods, codex_track, grok_account, TrayQuotaPeriod,
+    },
+    usage::{
+        antigravity::quota::{Period, Periods, Without},
+        claude_quota, codex_quota, grok_quota,
+        model::decimal_from_f64,
+        Remaining,
+    },
+};
+
+type Track = TrayQuotaTrack;
 
 fn account(id: &str, title: Title, tracks: Vec<Track>, note: Option<&str>) -> Account {
     Account {
@@ -17,15 +29,16 @@ fn titled(client: &'static str) -> Title {
         ..Title::default()
     }
 }
-fn periods(name: Option<&'static str>, periods: &[(&str, Option<f64>)]) -> Track {
+fn periods(name: Option<&str>, periods: &[(&str, Option<f64>)]) -> Track {
     Track {
-        name,
+        name: name.map(str::to_owned),
         periods: periods
             .iter()
-            .map(|(label, percent)| PeriodItem {
+            .map(|(label, percent)| TrayQuotaPeriod {
                 label: (*label).to_owned(),
-                bounds: None,
                 remaining: percent.and_then(decimal_from_f64),
+                bounds: None,
+                restarted_at: None,
             })
             .collect(),
     }
@@ -177,7 +190,9 @@ fn a_row_is_drawn_as_the_title_or_the_periods_it_is_and_whatever_else_as_its_tex
             &Style::Detail(gauge("7D", Some(("31%", 4, Tone::Normal)))),
             &Style::Separator,
             &Style::Title(title(ClientId::Agy, Some("work"), None, true)),
-            &Style::Track { name: "Gemini" },
+            &Style::Track {
+                name: "Gemini".into()
+            },
             &Style::Detail(gauge("5H", Some(("82%", 10, Tone::Normal)))),
             // A period without a number has neither a bar nor a tone.
             &Style::Detail(gauge("7D", None)),
@@ -397,26 +412,29 @@ fn an_antigravity_account_shows_the_quotas_it_has() {
         tracks,
         [
             Track {
-                name: Some("Gemini"),
+                name: Some("Gemini".into()),
                 periods: vec![
-                    PeriodItem {
+                    TrayQuotaPeriod {
                         label: "5H".into(),
-                        bounds: None,
                         remaining: Some(Decimal::from(82)),
-                    },
-                    PeriodItem {
-                        label: "7D".into(),
                         bounds: None,
+                        restarted_at: None,
+                    },
+                    TrayQuotaPeriod {
+                        label: "7D".into(),
                         remaining: Some(Decimal::from(100)),
+                        bounds: None,
+                        restarted_at: None,
                     },
                 ],
             },
             Track {
-                name: Some("Claude / GPT"),
-                periods: vec![PeriodItem {
+                name: Some("Claude / GPT".into()),
+                periods: vec![TrayQuotaPeriod {
                     label: "7D".into(),
-                    bounds: None,
                     remaining: None,
+                    bounds: None,
+                    restarted_at: None,
                 }],
             },
         ]
@@ -487,20 +505,33 @@ fn grok(
 ) -> grok_quota::Quota {
     grok_quota::Quota {
         login: login.into(),
-        week,
         week_remaining: week.and_then(decimal_from_f64),
         week_period: None,
-        month,
         month_remaining: month.and_then(decimal_from_f64),
         month_end: None,
         failed: failed.map(str::to_owned),
     }
 }
 
+/// What the menu shows of Grok's account once `quota` is told over `earlier`,
+/// as the account was before; none where Grok holds no official login.
+fn grok_read(earlier: Option<Account>, quota: Option<grok_quota::Quota>) -> Option<Account> {
+    let mut accounts: Vec<Account> = earlier.into_iter().collect();
+    let told = quota
+        .map(|quota| TrayQuotaAccount {
+            refreshed_at: None,
+            ..grok_account(quota, 0)
+        })
+        .into_iter()
+        .collect();
+    apply_grok(&mut accounts, told);
+    accounts.pop()
+}
+
 #[test]
 fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
-    assert_eq!(grok_account(None, None, None), None);
-    let read = grok_account(None, Some(grok("a", Some(66.0), Some(88.0), None)), None).unwrap();
+    assert_eq!(grok_read(None, None), None);
+    let read = grok_read(None, Some(grok("a", Some(66.0), Some(88.0), None))).unwrap();
     assert_eq!(read.id, "a");
     assert_eq!(read.title, title(ClientId::Grok, None, None, false));
     let both = [periods(None, &[("周", Some(66.0)), ("月", Some(88.0))])];
@@ -512,7 +543,7 @@ fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
     // The month's question failed: the week is the one just told, the month
     // the one read before, and why is said under them.
     let partly = grok("a", Some(50.0), None, Some("额度服务没有应答"));
-    let partly = grok_account(Some(read.clone()), Some(partly), None).unwrap();
+    let partly = grok_read(Some(read.clone()), Some(partly)).unwrap();
     assert_eq!(
         partly.tracks,
         [periods(None, &[("周", Some(50.0)), ("月", Some(88.0))])]
@@ -520,22 +551,16 @@ fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
     assert_eq!(partly.note.as_deref(), Some("额度服务没有应答"));
     // Neither was answered: everything stays.
     let limited = grok("a", None, None, Some("查询受限，请稍后重试"));
-    let limited = grok_account(Some(partly.clone()), Some(limited), None).unwrap();
+    let limited = grok_read(Some(partly.clone()), Some(limited)).unwrap();
     assert_eq!(limited.tracks, partly.tracks);
     assert_eq!(limited.note.as_deref(), Some("查询受限，请稍后重试"));
 
     // Both answered and told no month: the plan has none any longer.
-    let weekly =
-        grok_account(Some(limited), Some(grok("a", Some(40.0), None, None)), None).unwrap();
+    let weekly = grok_read(Some(limited), Some(grok("a", Some(40.0), None, None))).unwrap();
     assert_eq!(weekly.tracks, [periods(None, &[("周", Some(40.0))])]);
     assert_eq!(weekly.note, None);
     // Both answered and told nothing: there is no period to show.
-    let bare = grok_account(
-        Some(weekly.clone()),
-        Some(grok("a", None, None, None)),
-        None,
-    )
-    .unwrap();
+    let bare = grok_read(Some(weekly.clone()), Some(grok("a", None, None, None))).unwrap();
     assert_eq!(
         texts(&entries(&[bare])),
         [("Grok Build", false), ("    —", true)]
@@ -543,19 +568,19 @@ fn a_grok_period_that_could_not_be_asked_for_stays_as_it_was_read_before() {
 
     // A login that is over shows only that.
     let over = grok("a", None, None, Some(grok_quota::OVER));
-    let over = grok_account(Some(weekly.clone()), Some(over), None).unwrap();
+    let over = grok_read(Some(weekly.clone()), Some(over)).unwrap();
     assert!(over.tracks.is_empty());
     assert_eq!(over.note.as_deref(), Some(grok_quota::OVER));
     // Signed out, the account is gone.
-    assert_eq!(grok_account(Some(weekly), None, None), None);
+    assert_eq!(grok_read(Some(weekly), None), None);
 }
 
 #[test]
 fn what_was_read_with_another_grok_login_is_not_shown_under_this_one() {
-    let read = grok_account(None, Some(grok("a", Some(66.0), Some(88.0), None)), None);
+    let read = grok_read(None, Some(grok("a", Some(66.0), Some(88.0), None)));
     // Another account signed in, and could not be read.
     let failed = grok("b", None, None, Some("额度服务没有应答"));
-    let other = grok_account(read.clone(), Some(failed), None).unwrap();
+    let other = grok_read(read.clone(), Some(failed)).unwrap();
     assert_eq!(other.id, "b");
     assert!(other.tracks.is_empty());
     assert_eq!(
@@ -564,7 +589,7 @@ fn what_was_read_with_another_grok_login_is_not_shown_under_this_one() {
     );
     // Nor is a period of the other account kept beside one of this one.
     let partly = grok("b", Some(10.0), None, Some("额度服务暂不可用"));
-    let other = grok_account(read, Some(partly), None).unwrap();
+    let other = grok_read(read, Some(partly)).unwrap();
     assert_eq!(other.tracks, [periods(None, &[("周", Some(10.0))])]);
 }
 
@@ -600,7 +625,14 @@ fn refreshed_time_and_local_period_ranges_align_with_decimal_percentages() {
         .unwrap()
         .timestamp_millis();
     assert_eq!(
-        format_bounds(Bounds::Range(yesterday, burst_end), day).as_deref(),
+        format_bounds(
+            TrayQuotaBounds::Range {
+                start: yesterday,
+                end: burst_end
+            },
+            day
+        )
+        .as_deref(),
         Some("21:00:37–02:00:37")
     );
 
@@ -614,7 +646,14 @@ fn refreshed_time_and_local_period_ranges_align_with_decimal_percentages() {
         .unwrap()
         .timestamp_millis();
     assert_eq!(
-        format_bounds(Bounds::Range(nye_start, nye_end), nye_start).as_deref(),
+        format_bounds(
+            TrayQuotaBounds::Range {
+                start: nye_start,
+                end: nye_end
+            },
+            nye_start
+        )
+        .as_deref(),
         Some("2026/12/31 21:15:04–2027/01/01 02:15:04")
     );
 
@@ -627,7 +666,14 @@ fn refreshed_time_and_local_period_ranges_align_with_decimal_percentages() {
         .unwrap()
         .timestamp_millis();
     assert_eq!(
-        format_bounds(Bounds::Range(week_start, week_end), day).as_deref(),
+        format_bounds(
+            TrayQuotaBounds::Range {
+                start: week_start,
+                end: week_end
+            },
+            day
+        )
+        .as_deref(),
         Some("11/22 09:00:12–11/29 09:00:12")
     );
     let same_day_until = Local
@@ -643,15 +689,33 @@ fn refreshed_time_and_local_period_ranges_align_with_decimal_percentages() {
         .unwrap()
         .timestamp_millis();
     assert_eq!(
-        format_bounds(Bounds::Until(same_day_until), day).as_deref(),
+        format_bounds(
+            TrayQuotaBounds::Until {
+                end: same_day_until
+            },
+            day
+        )
+        .as_deref(),
         Some("至 18:30:05")
     );
     assert_eq!(
-        format_bounds(Bounds::Until(other_day_until), day).as_deref(),
+        format_bounds(
+            TrayQuotaBounds::Until {
+                end: other_day_until
+            },
+            day
+        )
+        .as_deref(),
         Some("至 12/01 08:00:05")
     );
     assert_eq!(
-        format_bounds(Bounds::Until(next_year_until), day).as_deref(),
+        format_bounds(
+            TrayQuotaBounds::Until {
+                end: next_year_until
+            },
+            day
+        )
+        .as_deref(),
         Some("至 2027/01/01 09:00:05")
     );
     assert_eq!(
@@ -701,7 +765,7 @@ fn codex_remaining_windows_keep_millisecond_bounds_without_double_scaling() {
         .with_ymd_and_hms(2026, 11, 29, 2, 0, 19)
         .unwrap()
         .timestamp_millis();
-    let track = Track::of(vec![Remaining {
+    let track = codex_track(vec![Remaining {
         label: "5H".into(),
         percent: 87.5,
         remaining: Decimal::from_str_exact("87.5").unwrap(),
@@ -738,17 +802,19 @@ fn codex_remaining_windows_keep_millisecond_bounds_without_double_scaling() {
         "mixed-fixture",
         title(ClientId::Agy, Some("work"), None, false),
         vec![Track {
-            name: Some("Gemini"),
+            name: Some("Gemini".into()),
             periods: vec![
-                PeriodItem {
+                TrayQuotaPeriod {
                     label: "5H".into(),
-                    bounds: Some(Bounds::Range(start, end)),
                     remaining: Some(Decimal::from_str_exact("87.5").unwrap()),
+                    bounds: Some(TrayQuotaBounds::Range { start, end }),
+                    restarted_at: None,
                 },
-                PeriodItem {
+                TrayQuotaPeriod {
                     label: "7D".into(),
-                    bounds: Some(Bounds::Until(end)),
                     remaining: None,
+                    bounds: Some(TrayQuotaBounds::Until { end }),
+                    restarted_at: None,
                 },
             ],
         }],
@@ -856,7 +922,13 @@ fn claude_lists_each_models_week_under_the_two_periods_of_the_account() {
     let labels: Vec<_> = listed.iter().map(|period| period.label.as_str()).collect();
     assert_eq!(labels, ["5H", "7D", "Fable"]);
     assert_eq!(listed[2].remaining, Decimal::from_str_exact("97.8").ok());
-    assert_eq!(listed[2].bounds, Some(Bounds::Range(WEEK_MS, 2 * WEEK_MS)));
+    assert_eq!(
+        listed[2].bounds,
+        Some(TrayQuotaBounds::Range {
+            start: WEEK_MS,
+            end: 2 * WEEK_MS
+        })
+    );
 
     let two = claude_periods(&[
         window("five_hour", "20", None, None),
@@ -892,12 +964,18 @@ fn claude_lists_each_models_week_under_the_two_periods_of_the_account() {
     };
     assert_eq!(
         began(Some(WEEK_MS + 1000)),
-        Some(Bounds::Range(WEEK_MS + 1000, 2 * WEEK_MS))
+        Some(TrayQuotaBounds::Range {
+            start: WEEK_MS + 1000,
+            end: 2 * WEEK_MS
+        })
     );
     for untold in [None, Some(2 * WEEK_MS), Some(3 * WEEK_MS)] {
         assert_eq!(
             began(untold),
-            Some(Bounds::Range(WEEK_MS, 2 * WEEK_MS)),
+            Some(TrayQuotaBounds::Range {
+                start: WEEK_MS,
+                end: 2 * WEEK_MS
+            }),
             "{untold:?}"
         );
     }
@@ -1025,7 +1103,7 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
             accounts.push(account(
                 "local-codex",
                 title(ClientId::Codex, Some("local-work"), Some("Pro"), false),
-                vec![Track::of(vec![Remaining {
+                vec![codex_track(vec![Remaining {
                     label: "5H".into(),
                     percent: 80.0,
                     remaining: Decimal::from(80),
@@ -1068,7 +1146,7 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
             accounts.push(account(
                 "remote-codex",
                 title(ClientId::Codex, Some("remote-work"), Some("Plus"), false),
-                vec![Track::of(vec![Remaining {
+                vec![codex_track(vec![Remaining {
                     label: "5H".into(),
                     percent: 50.0,
                     remaining: Decimal::from(50),
@@ -1217,20 +1295,20 @@ fn tray_state_waits_for_instances_isolates_caches_and_invalidates_on_target_chan
 #[test]
 fn progressive_remote_codex_updates_fast_account_independently_and_masks_antigravity_email() {
     assert_eq!(
-        crate::tray_quota_rpc::mask_email_display_name("alice@example.invalid"),
+        tray_quota_rpc::mask_email_display_name("alice@example.invalid"),
         "a***@example.invalid"
     );
     assert_eq!(
-        crate::tray_quota_rpc::mask_email_display_name("work-main"),
+        tray_quota_rpc::mask_email_display_name("work-main"),
         "work-main"
     );
     assert_eq!(
-        crate::tray_quota_rpc::mask_email_display_name("team @ ops"),
+        tray_quota_rpc::mask_email_display_name("team @ ops"),
         "team @ ops"
     );
 
     let mut accounts = Vec::new();
-    apply_remote_codex_list(
+    apply_codex_list(
         &mut accounts,
         vec![
             TrayQuotaAccount {
@@ -1254,7 +1332,7 @@ fn progressive_remote_codex_updates_fast_account_independently_and_masks_antigra
     assert_eq!(accounts[1].note.as_deref(), Some(READING));
 
     // Fast account arrives first; slow account stays in READING state undisturbed.
-    apply_remote_codex_account(
+    apply_codex_account(
         &mut accounts,
         TrayQuotaAccount {
             id: "fast".into(),
@@ -1278,6 +1356,111 @@ fn progressive_remote_codex_updates_fast_account_independently_and_masks_antigra
     assert_eq!(accounts[0].note, None);
     assert_eq!(accounts[0].tracks[0].periods[0].label, "5H");
     assert_eq!(accounts[1].note.as_deref(), Some(READING));
+}
+
+#[tokio::test]
+async fn an_antigravity_address_is_masked_for_another_machine_and_shown_whole_on_this_one() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = Runtime::at(
+        Arc::new(crate::runtime::Silent),
+        root.path().to_path_buf(),
+        root.path().join(".codex"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join(".vela").join("antigravity-accounts.json"),
+        serde_json::to_vec(&json!({"schema": 1, "entries": [{
+            "id": "ag-1",
+            "name": "alice@example.invalid",
+            "kind": "oauth",
+            "sourceType": "fixture",
+            "payload": "{}",
+            "updatedAt": 0,
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let names = |told: &TrayQuotaResponse| -> Vec<Option<String>> {
+        told.accounts.iter().map(|told| told.name.clone()).collect()
+    };
+    let here = tray_quota_rpc::read(&runtime, Client::Antigravity, false, None)
+        .await
+        .unwrap();
+    let there = tray_quota_rpc::get_tray_quota(&runtime, Client::Antigravity, false, None)
+        .await
+        .unwrap();
+    assert_eq!(names(&here), [Some("alice@example.invalid".to_owned())]);
+    assert_eq!(names(&there), [Some("a***@example.invalid".to_owned())]);
+    let mut accounts = Vec::new();
+    apply_antigravity(&mut accounts, here.accounts, false);
+    assert_eq!(
+        accounts[0].title,
+        title(ClientId::Agy, Some("alice@example.invalid"), None, false)
+    );
+}
+
+/// A Codex login of `subject` whose token ended long ago, so that asking with
+/// it never leaves this machine.
+fn ended_codex_login(subject: &str, refresh: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let claims = json!({"sub": subject, "email": "test@example.invalid", "exp": 1});
+    let jwt = format!("e30.{}.test", URL_SAFE_NO_PAD.encode(claims.to_string()));
+    json!({"auth_mode": "chatgpt", "tokens": {
+        "account_id": "workspace",
+        "id_token": jwt,
+        "access_token": jwt,
+        "refresh_token": refresh,
+    }})
+    .to_string()
+}
+
+#[tokio::test]
+async fn this_machines_codex_logins_are_read_once_for_the_listing_and_every_question() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(".codex");
+    std::fs::create_dir_all(&home).unwrap();
+    let runtime = Runtime::at(
+        Arc::new(crate::runtime::Silent),
+        root.path().to_path_buf(),
+        home.clone(),
+    )
+    .unwrap();
+    runtime
+        .core
+        .lock()
+        .import_raw(&ended_codex_login("a", "saved"), Some("work".into()))
+        .unwrap();
+    std::fs::write(home.join("auth.json"), ended_codex_login("b", "unsaved")).unwrap();
+    let accounts = Mutex::new(Vec::new());
+    let changes = AtomicU64::new(0);
+    let put = |change: Change| {
+        change(&mut accounts.lock());
+        // Codex signs in to another login as soon as the accounts are
+        // listed. Each file is of another length, which tells them apart
+        // within one tick of a clock.
+        if changes.fetch_add(1, Ordering::SeqCst) == 0 {
+            std::fs::write(
+                home.join("auth.json"),
+                ended_codex_login("c", "signed-in-meanwhile"),
+            )
+            .unwrap();
+        }
+    };
+    codex_here(&runtime, true, put).await.unwrap();
+    let accounts = accounts.into_inner();
+    assert_eq!(changes.into_inner(), 3);
+    assert_eq!(accounts.len(), 2);
+    // Each account was asked with the login it was listed with, the one no
+    // longer signed in as well: none is left being read.
+    for account in &accounts {
+        assert_eq!(account.note.as_deref(), Some(codex_quota::OVER));
+    }
+    // The logins read again no longer hold it: asked for one by one, the way
+    // another instance's accounts are, it would never have been asked.
+    let again = tray_quota_rpc::read(&runtime, Client::Codex, true, Some(accounts[1].id.clone()))
+        .await
+        .unwrap();
+    assert!(again.accounts.is_empty());
 }
 
 #[test]
@@ -1305,21 +1488,14 @@ fn remote_error_on_one_client_is_not_cleared_by_another_clients_success() {
     let gen = state.generation;
 
     // Codex fails, then Claude succeeds — Codex's error must remain visible.
-    assert!(state.set_remote_error("srv-1", gen, Client::Codex, "Codex 超时".into(), false,));
+    assert!(state.set_error("srv-1", gen, Client::Codex, "Codex 超时".into(), false,));
     assert!(
         state.set_accounts("srv-1", gen, Client::Claude, |accounts| {
             accounts.push(Account {
                 id: "claude".into(),
                 title: title(ClientId::Claude, Some("Alice"), Some("Max"), false),
                 refreshed_at: Some(1_700_000_000_000),
-                tracks: vec![Track {
-                    name: None,
-                    periods: vec![PeriodItem {
-                        label: "5H".into(),
-                        bounds: None,
-                        remaining: Some(Decimal::from(80)),
-                    }],
-                }],
+                tracks: vec![periods(None, &[("5H", Some(80.0))])],
                 note: None,
             });
         })
@@ -1351,6 +1527,57 @@ fn remote_error_on_one_client_is_not_cleared_by_another_clients_success() {
         })
         .collect();
     assert!(!texts_after.iter().any(|t| t.contains("Codex 超时")));
+}
+
+#[test]
+fn a_failure_to_read_this_machines_accounts_is_said_and_not_taken_for_nobody_signed_in() {
+    use crate::instances::{Connection, InstanceState, Status, LOCAL};
+    let mut state = TrayState::default();
+    state.apply_instances(&InstanceState {
+        revision: "r".into(),
+        active: LOCAL.into(),
+        machines: Vec::new(),
+        connection: Connection {
+            status: Status::Local,
+            version: None,
+            error: None,
+            unsupported: Vec::new(),
+        },
+    });
+    let generation = state.generation;
+    let shown = |state: &TrayState| -> Vec<String> {
+        state
+            .entries_at(1_700_000_000_000)
+            .iter()
+            .map(|entry| match entry {
+                Entry::Separator => "---".to_owned(),
+                Entry::Row(row) => row.text.clone(),
+            })
+            .collect()
+    };
+
+    // Nothing read, and Claude's accounts could not be: that is what is said.
+    assert!(state.set_error(LOCAL, generation, Client::Claude, "无法读取".into(), false));
+    assert_eq!(shown(&state), ["无法读取"]);
+
+    // Under the accounts of another client, it is said beside Claude's name.
+    assert!(
+        state.set_accounts(LOCAL, generation, Client::Codex, |accounts| {
+            accounts.push(account(
+                "work",
+                title(ClientId::Codex, Some("work"), None, false),
+                vec![periods(None, &[("5H", Some(80.0))])],
+                None,
+            ));
+        })
+    );
+    let rows = shown(&state);
+    assert_eq!(rows[0], "Codex · work");
+    assert_eq!(rows[rows.len() - 2..], ["---", "Claude Code · 无法读取"]);
+
+    // Read again, Claude's accounts say nothing of the failure any longer.
+    assert!(state.set_accounts(LOCAL, generation, Client::Claude, Vec::clear));
+    assert!(!shown(&state).iter().any(|row| row.contains("无法读取")));
 }
 
 /// A login of pi's as `get_tray_quota` tells it.
@@ -1513,7 +1740,7 @@ fn a_servers_failure_to_tell_pis_logins_is_said_under_pis_name() {
             ));
         })
     );
-    assert!(state.set_remote_error("srv-1", generation, Client::Pi, "超时".into(), false));
+    assert!(state.set_error("srv-1", generation, Client::Pi, "超时".into(), false));
     let rows: Vec<String> = state
         .entries_at(1_700_000_000_000)
         .into_iter()

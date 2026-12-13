@@ -69,8 +69,8 @@ fn failed(key: Option<&str>, error: &str) -> View {
         ..Default::default()
     }
 }
-fn saved(key: &str, name: &str) -> VaultAccount {
-    VaultAccount {
+fn saved(key: &str, name: &str) -> UsageAccount {
+    UsageAccount {
         key: key.into(),
         name: name.into(),
         subscription_created_at: None,
@@ -85,7 +85,7 @@ fn told(
     service: &Service,
     live: View,
     asked: Option<&str>,
-    accounts: &[VaultAccount],
+    accounts: &[UsageAccount],
     now: i64,
 ) -> View {
     let home = no_sessions(service);
@@ -647,7 +647,7 @@ fn a_saved_account_that_is_not_signed_in_is_answered_with_what_was_kept_of_it() 
     // What the vault saw recorded of an account tells its months.
     let seen = [
         saved("a", "工作"),
-        VaultAccount {
+        UsageAccount {
             subscription_created_at: Some(began),
             ..saved("c", "备用")
         },

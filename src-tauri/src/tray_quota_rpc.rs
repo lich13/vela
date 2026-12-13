@@ -2,13 +2,14 @@
 //! and remote Vela instances (`vela-server` or remote Mac app). Credentials
 //! never leave the machine that holds them.
 use crate::{
+    core::QuotaLogin,
     gateway::ClientId,
     runtime::Runtime,
     storage::Result,
     usage::{
         antigravity::quota::{Periods, Without},
         claude_quota, codex_quota, commands, grok_quota,
-        model::{decimal_from_f64, failure, now as now_ms},
+        model::{failure, now as now_ms},
         Remaining,
     },
 };
@@ -94,7 +95,8 @@ pub(crate) fn mask_email_display_name(name: &str) -> String {
     name.to_owned()
 }
 
-fn capitalized(plan: &str) -> String {
+/// A plan as Claude Code's login names it, the way the other plans are written.
+pub(crate) fn capitalized(plan: &str) -> String {
     let mut letters = plan.chars();
     letters
         .next()
@@ -178,7 +180,9 @@ fn claude_period(
     })
 }
 
-fn antigravity_tracks(periods: &Periods) -> Vec<TrayQuotaTrack> {
+/// The tracks of an Antigravity account. A quota the account does not have is
+/// left out.
+pub(crate) fn antigravity_tracks(periods: &Periods) -> Vec<TrayQuotaTrack> {
     [
         ("Gemini", "gemini-5h", "gemini-weekly"),
         ("Claude / GPT", "3p-5h", "3p-weekly"),
@@ -213,7 +217,27 @@ fn antigravity_tracks(periods: &Periods) -> Vec<TrayQuotaTrack> {
     .collect()
 }
 
+/// What another machine's tray is told of `client`'s accounts here: what the
+/// tray of this machine reads of them, with an address that names an
+/// Antigravity account masked, as it is told nowhere else.
 pub(crate) async fn get_tray_quota(
+    runtime: &Arc<Runtime>,
+    client: TrayQuotaClient,
+    ask: bool,
+    account_key: Option<String>,
+) -> Result<TrayQuotaResponse> {
+    let mut told = read(runtime, client, ask, account_key).await?;
+    if client == TrayQuotaClient::Antigravity {
+        for account in &mut told.accounts {
+            account.name = account.name.as_deref().map(mask_email_display_name);
+        }
+    }
+    Ok(told)
+}
+
+/// `client`'s accounts on this machine as its own tray shows them, with `ask`
+/// each asked for its quota, and with `account_key` only that one.
+pub(crate) async fn read(
     runtime: &Arc<Runtime>,
     client: TrayQuotaClient,
     ask: bool,
@@ -228,31 +252,34 @@ pub(crate) async fn get_tray_quota(
     }
 }
 
+/// The Codex logins of this machine a quota can be asked with.
+pub(crate) async fn codex_logins(runtime: &Arc<Runtime>) -> Result<Vec<QuotaLogin>> {
+    let rt = runtime.clone();
+    tokio::task::spawn_blocking(move || rt.core.lock().quota_logins())
+        .await
+        .map_err(|_| failure("Codex 账号列表读取中断"))
+}
+
+/// A Codex account as it is listed before its quota is asked for.
+pub(crate) fn codex_listed(login: &QuotaLogin) -> TrayQuotaAccount {
+    TrayQuotaAccount {
+        id: login.key.clone(),
+        name: Some(login.name.clone()),
+        plan: login.plan.clone(),
+        current: login.current,
+        ..TrayQuotaAccount::default()
+    }
+}
+
 async fn codex(
     runtime: &Arc<Runtime>,
     ask: bool,
     account_key: Option<String>,
 ) -> Result<TrayQuotaResponse> {
-    let rt = runtime.clone();
-    let logins = tokio::task::spawn_blocking(move || rt.core.lock().quota_logins())
-        .await
-        .map_err(|_| failure("Codex 账号列表读取中断"))?;
+    let logins = codex_logins(runtime).await?;
     if !ask {
-        let accounts = logins
-            .into_iter()
-            .map(|login| TrayQuotaAccount {
-                id: login.key,
-                name: Some(login.name),
-                plan: login.plan,
-                current: login.current,
-                refreshed_at: None,
-                tracks: Vec::new(),
-                note: None,
-                expired: false,
-            })
-            .collect();
         return Ok(TrayQuotaResponse {
-            accounts,
+            accounts: logins.iter().map(codex_listed).collect(),
             partial: false,
         });
     }
@@ -276,7 +303,7 @@ async fn codex(
     })
 }
 
-async fn ask_codex_login(login: &crate::core::QuotaLogin) -> TrayQuotaAccount {
+pub(crate) async fn ask_codex_login(login: &QuotaLogin) -> TrayQuotaAccount {
     let answer = codex_quota::quota(login).await;
     let fetched_at = now_ms();
     match answer {
@@ -364,7 +391,7 @@ async fn antigravity(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaRespo
             };
             TrayQuotaAccount {
                 id: account.id,
-                name: Some(mask_email_display_name(&account.name)),
+                name: Some(account.name),
                 plan: None,
                 current,
                 refreshed_at,
@@ -388,13 +415,17 @@ async fn grok(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> {
     let Some(quota) = grok_quota::quota(&home).await else {
         return Ok(TrayQuotaResponse::default());
     };
-    let fetched_at = now_ms();
-    let week_rem = quota
-        .week_remaining
-        .or_else(|| quota.week.and_then(decimal_from_f64));
-    let month_rem = quota
-        .month_remaining
-        .or_else(|| quota.month.and_then(decimal_from_f64));
+    Ok(TrayQuotaResponse {
+        accounts: vec![grok_account(quota, now_ms())],
+        partial: false,
+    })
+}
+
+/// The account Grok Build is signed in to, as its service answered at
+/// `fetched_at`.
+pub(crate) fn grok_account(quota: grok_quota::Quota, fetched_at: i64) -> TrayQuotaAccount {
+    let week_rem = quota.week_remaining;
+    let month_rem = quota.month_remaining;
     let expired = quota.failed.as_deref() == Some(grok_quota::OVER);
     let refreshed_at = (!expired
         && (week_rem.is_some() || month_rem.is_some() || quota.failed.is_none()))
@@ -418,20 +449,17 @@ async fn grok(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> {
             restarted_at: None,
         });
     }
-    Ok(TrayQuotaResponse {
-        accounts: vec![TrayQuotaAccount {
-            id: quota.login,
+    TrayQuotaAccount {
+        id: quota.login,
+        name: None,
+        plan: None,
+        current: false,
+        refreshed_at,
+        tracks: vec![TrayQuotaTrack {
             name: None,
-            plan: None,
-            current: false,
-            refreshed_at,
-            tracks: vec![TrayQuotaTrack {
-                name: None,
-                periods,
-            }],
-            note: quota.failed,
-            expired,
+            periods,
         }],
-        partial: false,
-    })
+        note: quota.failed,
+        expired,
+    }
 }

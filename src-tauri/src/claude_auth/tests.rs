@@ -1611,7 +1611,7 @@ fn no_token_or_identifier_reaches_a_window_or_the_usage_page() {
     assert_eq!(names, [&first, &second, "Claude 账号", "Team d"]);
 
     let told = serde_json::to_string(&state).unwrap();
-    let usage = usage_accounts(&f.paths.data_dir).unwrap();
+    let (usage, _) = usage_vault(&f.paths.data_dir).unwrap();
     let both = format!("{told}{usage:?}");
     for kept_back in [
         "fixture-access",
@@ -1749,8 +1749,9 @@ fn the_timeline_tells_which_account_was_signed_in_when() {
 fn the_vault_records_each_change_of_who_is_signed_in_and_keeps_deleted_accounts_periods() {
     let f = fixture();
     // No vault yet: nobody was ever signed in, and no account is saved.
-    assert!(usage_timeline(&f.paths.data_dir).unwrap().is_empty());
-    assert_eq!(usage_accounts(&f.paths.data_dir).unwrap(), []);
+    let (accounts, timeline) = usage_vault(&f.paths.data_dir).unwrap();
+    assert!(timeline.is_empty());
+    assert_eq!(accounts, []);
     let started = now_ms();
     let (a, b) = f.two_accounts();
     let switched = f.switch(&a, &f.state().revision).unwrap();
@@ -1767,7 +1768,7 @@ fn the_vault_records_each_change_of_who_is_signed_in_and_keeps_deleted_accounts_
             .map(|span| span.account.clone())
             .collect()
     };
-    let timeline = usage_timeline(&f.paths.data_dir).unwrap();
+    let (_, timeline) = usage_vault(&f.paths.data_dir).unwrap();
     assert_eq!(order(&timeline), [key("a"), key("b"), key("a")]);
     let since: Vec<i64> = timeline.spans.iter().map(|span| span.since_ms).collect();
     assert!(since.is_sorted() && (started..=now_ms()).contains(&since[0]));
@@ -1775,9 +1776,8 @@ fn the_vault_records_each_change_of_who_is_signed_in_and_keeps_deleted_accounts_
     assert_eq!(timeline.account_at(i64::MAX), Some(key("a").as_str()));
     // An account that is deleted keeps the periods it was signed in.
     delete_account_at(&f.paths, &f.store, &b, &out.revision).unwrap();
-    let timeline = usage_timeline(&f.paths.data_dir).unwrap();
+    let (accounts, timeline) = usage_vault(&f.paths.data_dir).unwrap();
     assert_eq!(order(&timeline), [key("a"), key("b"), key("a")]);
-    let accounts = usage_accounts(&f.paths.data_dir).unwrap();
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].key, key("a"));
 }
@@ -1817,8 +1817,7 @@ fn a_vault_that_does_not_read_is_left_as_it_is_and_a_newer_one_asks_for_an_updat
             f.switch(&a, &revision).unwrap_err(),
             rename_account_at(&f.paths, &f.store, &a, "Name", &revision).unwrap_err(),
             import_accounts_document(&f.paths, &f.store, &revision, exchange(&[])).unwrap_err(),
-            usage_accounts(&f.paths.data_dir).unwrap_err(),
-            usage_timeline(&f.paths.data_dir).unwrap_err(),
+            usage_vault(&f.paths.data_dir).unwrap_err(),
         ];
         for failure in failures {
             assert_eq!(
