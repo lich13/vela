@@ -13,11 +13,10 @@ async function fallback(
 ): Promise<GatewayDirectoryEntry[]> {
   const fetchOne = async (clientId: ClientId): Promise<GatewayDirectoryEntry> => {
     const state = await command("get_gateway", { clientId });
-    if (!state && allowPartial) throw new Error("empty gateway state");
     const item: GatewayDirectoryEntry = {
       clientId,
-      providers: (state?.providers ?? []).map(({ id, name }) => ({ id, name })),
-      entryKeys: state?.entryKeys ?? [],
+      providers: state.providers.map(({ id, name }) => ({ id, name })),
+      entryKeys: state.entryKeys ?? [],
     };
     onItem?.(item);
     return item;
