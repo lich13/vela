@@ -390,6 +390,10 @@ export default function Usage({
     curveSequence = useRef(0),
     // The time and client of the curves being read, null while none are.
     curveFlight = useRef<string | null>(null),
+    // Whether the overview, the rows and a client's statistics are being read.
+    overviewFlight = useRef(false),
+    rowsFlight = useRef(false),
+    agFlight = useRef(false),
     detailSequence = useRef(0);
   useEffect(
     () => () => {
@@ -450,24 +454,36 @@ export default function Usage({
     }),
     [span, client, provider, operation, activeEntryKey],
   );
-  const loadOverview = useCallback(async () => {
-    const id = ++sequence.current;
-    setBusy(true);
-    try {
-      const filter = query();
-      const overview = await request("get_usage_dashboard", {
-        filter,
-      });
-      if (id === sequence.current) {
-        setData(overview);
-        setLoadError("");
+  // A range that ends now ends a little later each time it is asked for, so
+  // no two readings of it are one request. A reading that is only the next
+  // in turn leaves the one under way to answer: taking its place each time
+  // would leave a reading slower than the turns never answered.
+  const loadOverview = useCallback(
+    async (inTurn = false) => {
+      if (inTurn && overviewFlight.current) return;
+      const id = ++sequence.current;
+      overviewFlight.current = true;
+      setBusy(true);
+      try {
+        const filter = query();
+        const overview = await request("get_usage_dashboard", {
+          filter,
+        });
+        if (id === sequence.current) {
+          setData(overview);
+          setLoadError("");
+        }
+      } catch (e) {
+        if (id === sequence.current) setLoadError(errorOf(e).message);
+      } finally {
+        if (id === sequence.current) {
+          overviewFlight.current = false;
+          setBusy(false);
+        }
       }
-    } catch (e) {
-      if (id === sequence.current) setLoadError(errorOf(e).message);
-    } finally {
-      if (id === sequence.current) setBusy(false);
-    }
-  }, [query, request]);
+    },
+    [query, request],
+  );
   // The journal knows a failure's client, provider and time and nothing else
   // of the request, so the curves follow the time and the client alone. Every
   // provider's come at once: choosing one among them reads nothing again.
@@ -482,10 +498,6 @@ export default function Usage({
   ].join("|");
   const loadCurves = useCallback(
     async (fresh = false) => {
-      // A range that ends now ends a little later each time it is asked for,
-      // so no two readings of it are one request. A reading that is only the
-      // next in turn leaves the one under way to answer: taking its place
-      // each time would leave a reading slower than the turns never answered.
       if (!fresh && curveFlight.current === curveScope) return;
       const id = ++curveSequence.current;
       curveFlight.current = curveScope;
@@ -513,20 +525,28 @@ export default function Usage({
     },
     [span, client, request, curveScope],
   );
-  const loadRows = useCallback(async () => {
-    const id = ++rowsSequence.current;
-    setRowsBusy(true);
-    try {
-      const rows = await request("get_usage_logs", {
-        filter: { ...query(), status: status || undefined, page },
-      });
-      if (id === rowsSequence.current) setLogs(rows);
-    } catch (e) {
-      if (id === rowsSequence.current) setError(errorOf(e).message);
-    } finally {
-      if (id === rowsSequence.current) setRowsBusy(false);
-    }
-  }, [query, status, page, request]);
+  const loadRows = useCallback(
+    async (inTurn = false) => {
+      if (inTurn && rowsFlight.current) return;
+      const id = ++rowsSequence.current;
+      rowsFlight.current = true;
+      setRowsBusy(true);
+      try {
+        const rows = await request("get_usage_logs", {
+          filter: { ...query(), status: status || undefined, page },
+        });
+        if (id === rowsSequence.current) setLogs(rows);
+      } catch (e) {
+        if (id === rowsSequence.current) setError(errorOf(e).message);
+      } finally {
+        if (id === rowsSequence.current) {
+          rowsFlight.current = false;
+          setRowsBusy(false);
+        }
+      }
+    },
+    [query, status, page, request],
+  );
   /**
    * Reads the history and the saved periods. False where that failed; a
    * reading that a later one overtook did not. With `changed`, the periods
@@ -535,6 +555,7 @@ export default function Usage({
   const readClientStats = useCallback(
     async (changed = false): Promise<boolean> => {
       const id = ++agSequence.current;
+      agFlight.current = true;
       setAgBusy(true);
       try {
         const name =
@@ -555,30 +576,38 @@ export default function Usage({
         if (id === agSequence.current) setLoadError(errorOf(e).message);
         return false;
       } finally {
-        if (id === agSequence.current) setAgBusy(false);
+        if (id === agSequence.current) {
+          agFlight.current = false;
+          setAgBusy(false);
+        }
       }
     },
     [query, request, activeTab],
   );
-  const loadClientStats = useCallback(async () => {
-    const apart = activeTab === "antigravity" && quotaApart;
-    // A question under way now may be answered before the statistics are
-    // read, so its answer is the one waited for.
-    const under = apart ? quotaAsked.get(currentInstance()) : undefined;
-    const round = ++quotaSequence.current;
-    if (!(await readClientStats()) || !apart) return;
-    if (round !== quotaSequence.current) return;
-    // The history is on the page. The quota takes its time to be answered,
-    // so it is asked after.
-    const heard = quotaHeard.current;
-    const answer = await (under ?? askQuota());
-    if (round !== quotaSequence.current) return;
-    setAgQuotaError(answer.error);
-    // An instance that tells of the periods it saves has had them read
-    // again by now; one from before that tells of them only here.
-    if (answer.changed && heard === quotaHeard.current)
-      await readClientStats(true);
-  }, [readClientStats, activeTab, quotaApart]);
+  const loadClientStats = useCallback(
+    async (inTurn = false) => {
+      // The round that reads them goes on to ask for the quota.
+      if (inTurn && agFlight.current) return;
+      const apart = activeTab === "antigravity" && quotaApart;
+      // A question under way now may be answered before the statistics are
+      // read, so its answer is the one waited for.
+      const under = apart ? quotaAsked.get(currentInstance()) : undefined;
+      const round = ++quotaSequence.current;
+      if (!(await readClientStats()) || !apart) return;
+      if (round !== quotaSequence.current) return;
+      // The history is on the page. The quota takes its time to be answered,
+      // so it is asked after.
+      const heard = quotaHeard.current;
+      const answer = await (under ?? askQuota());
+      if (round !== quotaSequence.current) return;
+      setAgQuotaError(answer.error);
+      // An instance that tells of the periods it saves has had them read
+      // again by now; one from before that tells of them only here.
+      if (answer.changed && heard === quotaHeard.current)
+        await readClientStats(true);
+    },
+    [readClientStats, activeTab, quotaApart],
+  );
   const loadClaudeQuota = useCallback(
     async (refresh = false) => {
       const id = ++claudeQuotaSequence.current;
@@ -638,10 +667,10 @@ export default function Usage({
     (fresh = false, refreshQuota = false) => {
       if (fresh) pending.current.clear();
       return Promise.all([
-        ...(totalled ? [loadOverview()] : []),
-        ...(activeTab === "requests" ? [loadRows()] : []),
+        ...(totalled ? [loadOverview(!fresh)] : []),
+        ...(activeTab === "requests" ? [loadRows(!fresh)] : []),
         ...(curved ? [loadCurves(fresh)] : []),
-        ...(independent ? [loadClientStats()] : []),
+        ...(independent ? [loadClientStats(!fresh)] : []),
         // Only its own page has Claude asked anew: a cycle's bounds are as
         // good from what the instance last heard.
         ...(quotaWanted
@@ -672,6 +701,7 @@ export default function Usage({
     if (visible && totalled) void loadOverview();
     return () => {
       sequence.current++;
+      overviewFlight.current = false;
     };
   }, [loadOverview, visible, totalled]);
   useEffect(() => {
@@ -686,6 +716,7 @@ export default function Usage({
     if (visible && activeTab === "requests") void loadRows();
     return () => {
       rowsSequence.current++;
+      rowsFlight.current = false;
     };
   }, [loadRows, visible, activeTab]);
   useEffect(() => {
@@ -693,6 +724,7 @@ export default function Usage({
     void loadClientStats();
     return () => {
       agSequence.current++;
+      agFlight.current = false;
       quotaSequence.current++;
     };
   }, [loadClientStats, visible, independent]);

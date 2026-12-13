@@ -659,6 +659,57 @@ describe("usage records", () => {
     expect(reportedTokenMetric()).toHaveTextContent("7.02K");
   });
 
+  it("leaves the overview and the rows under way to answer when the next refresh comes round", async () => {
+    vi.useFakeTimers();
+    state.settings.refreshSeconds = 5;
+    render(<Usage />);
+    await flush();
+    expect(reportedTokenMetric()).toHaveTextContent("420");
+    // From here on the instance answers slower than the refreshes come round.
+    const answered = mock.command.getMockImplementation()!;
+    const overviews: ((value: Dashboard) => void)[] = [];
+    const pages: ((value: unknown) => void)[] = [];
+    mock.command.mockImplementation(
+      (name: string, args?: Record<string, unknown>) =>
+        name === "get_usage_dashboard"
+          ? new Promise((resolve) => overviews.push(resolve))
+          : name === "get_usage_logs"
+            ? new Promise((resolve) => pages.push(resolve))
+            : answered(name, args),
+    );
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(overviews).toHaveLength(1);
+    expect(pages).toHaveLength(1);
+    // The range ends now, later at each refresh: each would be a new request.
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(overviews).toHaveLength(1);
+    expect(pages).toHaveLength(1);
+    await act(async () => {
+      overviews[0]({
+        ...structuredClone(dashboard),
+        totals: {
+          ...dashboard.totals,
+          tokens: { ...dashboard.totals.tokens, output: 900 },
+        },
+      });
+      pages[0]({
+        rows: [record(), record({ id: "fixture-later-request" })],
+        total: 2,
+        page: 1,
+        detailSince: 0,
+      });
+    });
+    expect(reportedTokenMetric()).toHaveTextContent("920");
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
+      3,
+    );
+    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
+    // Answered, the next refresh reads them again.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(overviews).toHaveLength(2);
+    expect(pages).toHaveLength(2);
+  });
+
   it("keeps unavailable counts and prices distinct from measured zero", async () => {
     records = [
       record({
