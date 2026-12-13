@@ -557,8 +557,11 @@ fn claude_truncation_and_same_length_replacement_reset_only_the_file_cursor() {
 fn cursors_of_session_files_gone_are_dropped_but_not_when_none_is_found() {
     let (dir, mut store, prices) = fixture();
     let root = dir.path().join("home");
-    let kept = root.join("projects/fixture/kept.jsonl");
-    let gone = root.join("projects/fixture/gone.jsonl");
+    // Joined a part at a time, as the walk finds them: the key is the path
+    // as found, with the platform's separator between every part.
+    let folder = root.join("projects").join("fixture");
+    let kept = folder.join("kept.jsonl");
+    let gone = folder.join("gone.jsonl");
     let key = |path: &Path| safe_id(&format!("claude:{}", path.to_string_lossy()));
     let gone_rows = [claude_message(
         "fixture-gone",
