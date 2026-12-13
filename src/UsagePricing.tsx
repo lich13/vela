@@ -285,7 +285,7 @@ export default function Pricing({
             <MoreHorizontal size={16} aria-hidden="true" />
           </summary>
           <div>
-            <label className="usage-import" tabIndex={0}>
+            <label className="usage-import">
               <Upload size={15} />
               导入
               <input
