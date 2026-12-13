@@ -11,11 +11,7 @@ import { clientName, clients, quickClientName } from "./ClientSelection";
 import { configClients } from "./config-fields";
 import { enabledClients } from "./enabled-clients";
 import { readGatewayDirectory } from "./gateway-directory";
-import {
-  instanceClients,
-  instanceKnowsPi,
-  setInstanceState,
-} from "./instance";
+import { instanceClients, setInstanceState } from "./instance";
 import { mock } from "./test-bridge";
 import { DEFAULT_RISK_CODES, GATEWAY_CLIENTS } from "./types";
 import { speedColors } from "./usage-speed";
@@ -103,16 +99,14 @@ it("names every command and event of pi's where the app and a server look for th
 });
 
 it("knows pi on this machine and on a server that answers for it, and not on one from before", () => {
-  expect(instanceKnowsPi()).toBe(true);
   expect(instanceClients()).toBe(GATEWAY_CLIENTS);
   expect(enabledClients(null, "local")).toEqual([...beforePi, "pi"]);
 
   setInstanceState(server([]));
-  expect(instanceKnowsPi()).toBe(true);
+  expect(instanceClients()).toBe(GATEWAY_CLIENTS);
   expect(enabledClients(null, "m1")).toEqual([...beforePi, "pi"]);
 
   setInstanceState(server(["get_pi_auth_state"]));
-  expect(instanceKnowsPi()).toBe(false);
   expect(instanceClients()).toEqual(beforePi);
   // Whatever the lists of hidden platforms say, pi is not among those shown.
   expect(enabledClients(null, "m1")).toEqual(beforePi);
@@ -127,7 +121,7 @@ it("knows pi on this machine and on a server that answers for it, and not on one
     ),
   ).toEqual(["claude", "agy", "grok", "dsh"]);
   // This machine still knows it while the server is shown.
-  expect(instanceKnowsPi("local")).toBe(true);
+  expect(instanceClients("local")).toBe(GATEWAY_CLIENTS);
   expect(enabledClients(null, "local")).toEqual([...beforePi, "pi"]);
 });
 

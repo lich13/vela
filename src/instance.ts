@@ -73,9 +73,6 @@ const knowsPi = (state: InstanceState, instance: string) =>
   instance === "local" ||
   instance !== state.active ||
   !state.connection.unsupported.includes("get_pi_auth_state");
-/** Whether the instance shown, or the one named, knows the pi client. */
-export const instanceKnowsPi = (instance = snapshot.state.active): boolean =>
-  knowsPi(snapshot.state, instance);
 /** The clients the instance shown, or the one named, knows, in the switcher's order. */
 export const instanceClients = (
   instance = snapshot.state.active,
