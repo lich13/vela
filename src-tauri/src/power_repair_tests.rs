@@ -22,7 +22,7 @@ fn state(helper: &str, enabled: bool, minutes: u16, revision: &str) -> State {
 
 #[test]
 fn missing_and_needs_repair_authorize_once_then_apply_the_original_intent() {
-    for helper_status in ["missing", "needsRepair"] {
+    for helper_status in ["notInstalled", "needsRepair"] {
         for (enabled, minutes) in [(false, 7), (true, 0), (true, 9)] {
             let original = state(helper_status, enabled, minutes, "fixture-before");
             let prepared = state("ready", enabled, minutes, "fixture-prepared");
@@ -32,7 +32,7 @@ fn missing_and_needs_repair_authorize_once_then_apply_the_original_intent() {
                 if enabled { minutes } else { 0 },
                 "fixture-after",
             );
-            let (_dir, service, helper) = fixture(original.clone());
+            let (service, helper) = fixture(original.clone());
             helper.repair_to(prepared.clone());
             helper.reply(actual.clone(), None);
 
@@ -45,10 +45,10 @@ fn missing_and_needs_repair_authorize_once_then_apply_the_original_intent() {
 
 #[test]
 fn cancelled_authorization_and_failed_repair_preserve_power() {
-    for helper_status in ["missing", "needsRepair"] {
+    for helper_status in ["notInstalled", "needsRepair"] {
         for code in ["POWER_AUTH", "POWER_HELPER"] {
             let original = state(helper_status, false, 7, "fixture-before");
-            let (_dir, service, helper) = fixture(original.clone());
+            let (service, helper) = fixture(original.clone());
             *helper.repair_error.lock() = Some(code);
             assert_eq!(
                 service.set(true, &original.revision).unwrap_err().code,
@@ -63,8 +63,8 @@ fn cancelled_authorization_and_failed_repair_preserve_power() {
 
 #[test]
 fn repair_returning_an_unavailable_helper_never_applies_or_prompts_twice() {
-    let original = state("missing", false, 7, "fixture-before");
-    let (_dir, service, helper) = fixture(original.clone());
+    let original = state("notInstalled", false, 7, "fixture-before");
+    let (service, helper) = fixture(original.clone());
     helper.repair_to(state("needsRepair", false, 7, "fixture-repair-failed"));
     assert_eq!(
         service.set(true, &original.revision).unwrap_err().code,
@@ -84,7 +84,7 @@ fn external_power_changes_during_repair_stop_before_apply() {
             "minutes" => prepared.battery_sleep = 19,
             _ => prepared.supported = false,
         }
-        let (_dir, service, helper) = fixture(original.clone());
+        let (service, helper) = fixture(original.clone());
         helper.repair_to(prepared.clone());
         assert_eq!(
             service.set(true, &original.revision).unwrap_err().code,
@@ -99,10 +99,10 @@ fn external_power_changes_during_repair_stop_before_apply() {
 
 #[test]
 fn duplicate_click_during_authorization_is_busy_without_another_repair() {
-    let original = state("missing", false, 7, "fixture-before");
+    let original = state("notInstalled", false, 7, "fixture-before");
     let prepared = state("ready", false, 7, "fixture-prepared");
     let actual = state("ready", true, 0, "fixture-after");
-    let (_dir, service, helper) = fixture(original.clone());
+    let (service, helper) = fixture(original.clone());
     helper.repair_to(prepared);
     helper.reply(actual.clone(), None);
     let (entered_tx, entered_rx) = mpsc::channel();
@@ -129,7 +129,7 @@ fn duplicate_click_during_authorization_is_busy_without_another_repair() {
 fn ready_helper_is_reused_without_authorization() {
     let original = state("ready", false, 7, "fixture-before");
     let actual = state("ready", true, 0, "fixture-after");
-    let (_dir, service, helper) = fixture(original.clone());
+    let (service, helper) = fixture(original.clone());
     helper.reply(actual.clone(), None);
     assert_eq!(service.set(true, &original.revision).unwrap(), actual);
     assert_eq!(helper.repair_count(), 0);
@@ -148,7 +148,7 @@ fn apply_errors_are_returned_without_retry_or_rollback() {
     ] {
         let original = state("ready", false, 7, "fixture-before");
         let external = state("ready", false, 19, "fixture-external");
-        let (_dir, service, helper) = fixture(original.clone());
+        let (service, helper) = fixture(original.clone());
         helper.reply(external.clone(), Some(code));
         assert_eq!(
             service.set(true, &original.revision).unwrap_err().code,
@@ -164,7 +164,7 @@ fn apply_errors_are_returned_without_retry_or_rollback() {
 fn disable_if_enabled_turns_off_active_clamshell_and_repairs_when_needed() {
     let enabled = state("ready", true, 0, "fixture-enabled");
     let disabled = state("ready", false, 5, "fixture-disabled");
-    let (_dir, service, helper) = fixture(enabled.clone());
+    let (service, helper) = fixture(enabled.clone());
     helper.reply(disabled.clone(), None);
 
     assert_eq!(service.disable_if_enabled(|| true).unwrap(), Some(disabled));
@@ -173,9 +173,9 @@ fn disable_if_enabled_turns_off_active_clamshell_and_repairs_when_needed() {
 
     assert_eq!(service.disable_if_enabled(|| true).unwrap(), None);
 
-    for not_ready in ["missing", "needsRepair"] {
+    for not_ready in ["notInstalled", "needsRepair"] {
         let unready = state(not_ready, true, 0, "fixture-unready");
-        let (_dir, service, helper) = fixture(unready);
+        let (service, helper) = fixture(unready);
         helper.repair_to(state("ready", true, 0, "fixture-repaired"));
         helper.reply(state("ready", false, 5, "fixture-disabled"), None);
         assert!(
@@ -211,8 +211,8 @@ fn automatic_close_waits_for_drain_and_attempts_once_until_thawed() {
 #[test]
 fn automatic_close_keeps_cancelled_and_failed_authorization_available_for_manual_retry() {
     for code in ["POWER_AUTH", "POWER_HELPER"] {
-        let initial = state("missing", true, 0, "fixture-initial");
-        let (_dir, service, helper) = fixture(initial.clone());
+        let initial = state("notInstalled", true, 0, "fixture-initial");
+        let (service, helper) = fixture(initial.clone());
         *helper.repair_error.lock() = Some(code);
         assert_eq!(service.disable_if_enabled(|| true).unwrap_err().code, code);
         assert_eq!(service.state().unwrap(), initial);
@@ -228,8 +228,8 @@ fn automatic_close_keeps_cancelled_and_failed_authorization_available_for_manual
 
 #[test]
 fn thawing_during_authorization_prevents_automatic_close() {
-    let initial = state("missing", true, 0, "fixture-initial");
-    let (_dir, service, helper) = fixture(initial);
+    let initial = state("notInstalled", true, 0, "fixture-initial");
+    let (service, helper) = fixture(initial);
     let prepared = state("ready", true, 0, "fixture-repaired");
     helper.repair_to(prepared.clone());
     assert!(service

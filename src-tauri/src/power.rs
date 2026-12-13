@@ -288,7 +288,6 @@ mod tests {
         pub(super) calls: Mutex<Vec<bool>>,
         pub(super) reads: AtomicUsize,
         ready: AtomicBool,
-        approvals: AtomicUsize,
         prepares: AtomicUsize,
         after_prepare: Mutex<Option<State>>,
         pub(super) repair_error: Mutex<Option<&'static str>>,
@@ -312,13 +311,12 @@ mod tests {
             self.reads.fetch_add(1, Ordering::SeqCst);
             let mut state = self.current.lock().clone();
             if !self.ready.load(Ordering::SeqCst) && state.supported {
-                state.helper = "missing".into();
+                state.helper = "notInstalled".into();
             }
             Ok(state)
         }
         fn prepare(&self) -> Result<()> {
             self.prepares.fetch_add(1, Ordering::SeqCst);
-            self.approvals.fetch_add(1, Ordering::SeqCst);
             if let Some(gate) = self.repair_gate.lock().take() {
                 gate.entered.send(()).unwrap();
                 gate.release
@@ -360,8 +358,7 @@ mod tests {
     fn state(enabled: bool, minutes: u16) -> State {
         State::new(true, enabled, minutes)
     }
-    pub(super) fn fixture(initial: State) -> (tempfile::TempDir, Service, Arc<MockHelper>) {
-        let dir = tempfile::tempdir().unwrap();
+    pub(super) fn fixture(initial: State) -> (Service, Arc<MockHelper>) {
         let mut service = Service::new();
         let helper = Arc::new(MockHelper {
             current: Mutex::new(initial),
@@ -369,7 +366,6 @@ mod tests {
             calls: Mutex::new(Vec::new()),
             reads: AtomicUsize::new(0),
             ready: AtomicBool::new(true),
-            approvals: AtomicUsize::new(0),
             prepares: AtomicUsize::new(0),
             after_prepare: Mutex::new(None),
             repair_error: Mutex::new(None),
@@ -378,7 +374,7 @@ mod tests {
             removals: AtomicUsize::new(0),
         });
         service.system = helper.clone();
-        (dir, service, helper)
+        (service, helper)
     }
 
     #[test]
@@ -386,7 +382,7 @@ mod tests {
         for minutes in [0, 7] {
             let original = state(false, minutes);
             let owned = state(true, 0);
-            let (_dir, service, helper) = fixture(original.clone());
+            let (service, helper) = fixture(original.clone());
             helper.reply(owned.clone(), None);
             helper.reply(original.clone(), None);
             assert_eq!(service.set(true, &original.revision).unwrap(), owned);
@@ -396,26 +392,10 @@ mod tests {
     }
 
     #[test]
-    fn authorization_cancellation_preserves_state() {
-        let mut original = state(false, 3);
-        original.helper = "missing".into();
-        let (_dir, service, helper) = fixture(original.clone());
-        helper.ready.store(false, Ordering::SeqCst);
-        *helper.repair_error.lock() = Some(code::POWER_AUTH);
-        assert_eq!(
-            service.set(true, &original.revision).unwrap_err().code,
-            code::POWER_AUTH
-        );
-        assert_eq!(service.state().unwrap(), original);
-        assert!(helper.calls.lock().is_empty());
-        assert_eq!(helper.approvals.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
     fn daily_toggles_reuse_authorization_but_repair_forces_it() {
         let original = state(false, 9);
         let owned = state(true, 0);
-        let (_dir, service, helper) = fixture(original.clone());
+        let (service, helper) = fixture(original.clone());
         helper.ready.store(false, Ordering::SeqCst);
         for _ in 0..3 {
             helper.reply(owned.clone(), None);
@@ -427,70 +407,35 @@ mod tests {
                 .set(false, &service.state().unwrap().revision)
                 .unwrap();
         }
-        assert_eq!(helper.approvals.load(Ordering::SeqCst), 1);
+        assert_eq!(helper.repair_count(), 1);
         assert_eq!(helper.calls.lock().len(), 6);
         assert_eq!(service.install().unwrap(), original);
-        assert_eq!(helper.approvals.load(Ordering::SeqCst), 2);
+        assert_eq!(helper.repair_count(), 2);
         assert_eq!(helper.calls.lock().len(), 6);
         helper.ready.store(false, Ordering::SeqCst);
         helper.reply(owned, None);
         service.set(true, &original.revision).unwrap();
-        assert_eq!(helper.approvals.load(Ordering::SeqCst), 3);
-    }
-
-    #[test]
-    fn power_changes_during_first_installation_conflict_without_applying() {
-        for (supported, enabled, minutes) in [(false, false, 7), (true, true, 7), (true, false, 9)]
-        {
-            let mut original = State::new(true, false, 7);
-            original.helper = "missing".into();
-            let prepared = State::new(supported, enabled, minutes);
-            let (_dir, service, helper) = fixture(original.clone());
-            helper.ready.store(false, Ordering::SeqCst);
-            *helper.after_prepare.lock() = Some(prepared.clone());
-
-            assert_eq!(
-                service.set(true, &original.revision).unwrap_err().code,
-                code::CONFLICT
-            );
-            assert_eq!(service.state().unwrap(), prepared);
-            assert!(helper.calls.lock().is_empty());
-            assert_eq!(helper.prepares.load(Ordering::SeqCst), 1);
-        }
+        assert_eq!(helper.repair_count(), 3);
     }
 
     #[test]
     fn stale_revision_does_not_prepare_or_call_helper() {
         let original = state(false, 7);
-        let (_dir, service, helper) = fixture(original);
+        let (service, helper) = fixture(original);
         assert_eq!(service.set(true, "stale").unwrap_err().code, code::CONFLICT);
-        assert_eq!(helper.prepares.load(Ordering::SeqCst), 0);
+        assert_eq!(helper.repair_count(), 0);
         assert!(helper.calls.lock().is_empty());
     }
 
     #[test]
-    fn helper_failure_is_returned_without_user_level_rollback() {
-        let original = state(false, 7);
-        let actual = state(false, 4);
-        let (_dir, service, helper) = fixture(original.clone());
-        helper.reply(actual.clone(), Some(code::POWER));
-        assert_eq!(
-            service.set(true, &original.revision).unwrap_err().code,
-            code::POWER
-        );
-        assert_eq!(service.state().unwrap(), actual);
-        assert_eq!(helper.calls.lock().len(), 1);
-    }
-
-    #[test]
     fn removal_delegates_restoration_to_the_helper() {
-        let (_dir, service, helper) = fixture(state(true, 0));
+        let (service, helper) = fixture(state(true, 0));
         let mut removed = state(false, 7);
         *helper.remove_reply.lock() = Some(Reply {
             state: removed.clone(),
             error: None,
         });
-        removed.helper = "missing".into();
+        removed.helper = "notInstalled".into();
         assert_eq!(service.remove().unwrap(), removed);
         assert_eq!(helper.removals.load(Ordering::SeqCst), 1);
         assert!(helper.calls.lock().is_empty());
@@ -500,7 +445,7 @@ mod tests {
     #[test]
     fn failed_removal_returns_helper_error() {
         let original = state(true, 0);
-        let (_dir, service, helper) = fixture(original.clone());
+        let (service, helper) = fixture(original.clone());
         *helper.remove_reply.lock() = Some(Reply {
             state: original.clone(),
             error: Some(code::POWER),
@@ -513,7 +458,7 @@ mod tests {
     #[test]
     fn concurrent_toggles_reserve_one_state_revision() {
         let original = state(false, 9);
-        let (_dir, service, helper) = fixture(original.clone());
+        let (service, helper) = fixture(original.clone());
         helper.reply(state(true, 0), None);
         let service = Arc::new(service);
         let barrier = Arc::new(std::sync::Barrier::new(3));
@@ -536,7 +481,7 @@ mod tests {
             .count();
         assert_eq!(count, 1);
         assert_eq!(helper.calls.lock().len(), 1);
-        assert_eq!(helper.approvals.load(Ordering::SeqCst), 0);
+        assert_eq!(helper.repair_count(), 0);
     }
 
     #[test]
