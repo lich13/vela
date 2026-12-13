@@ -33,6 +33,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -179,25 +180,15 @@ function GatewayContent({
         ];
   const [modelsOpen, setModelsOpen] = useState(false);
   const dirtyParts = useRef({ quota: false, advanced: false, dialog: false });
-  const markQuota = useCallback(
-    (value: boolean) => {
-      dirtyParts.current.quota = value;
-      onDirtyChange?.(Object.values(dirtyParts.current).some(Boolean));
-    },
-    [onDirtyChange],
-  );
-  const markAdvanced = useCallback(
-    (value: boolean) => {
-      dirtyParts.current.advanced = value;
-      onDirtyChange?.(Object.values(dirtyParts.current).some(Boolean));
-    },
-    [onDirtyChange],
-  );
-  const markDialog = useCallback(
-    (value: boolean) => {
-      dirtyParts.current.dialog = value;
-      onDirtyChange?.(Object.values(dirtyParts.current).some(Boolean));
-    },
+  // Each part of the page that holds a draft reports its own.
+  const [markQuota, markAdvanced, markDialog] = useMemo(
+    () =>
+      (["quota", "advanced", "dialog"] as const).map(
+        (part) => (value: boolean) => {
+          dirtyParts.current[part] = value;
+          onDirtyChange?.(Object.values(dirtyParts.current).some(Boolean));
+        },
+      ),
     [onDirtyChange],
   );
   const [state, setState] = useState<GatewayState | null>(null);
