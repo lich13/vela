@@ -100,7 +100,7 @@ pub async fn serve(
                             Ok::<_,Infallible>(match routed {
                             Ok(g) => {
                                 let (client, path) = (caller(&g, request.extensions()), request.uri().path().to_owned());
-                                let mut client_stop = g.request_state().shutdown.as_ref().map(watch::Sender::subscribe);
+                                let mut client_stop = stop_signal(&g);
                                 answer(client, &path, tokio::select! {
                                     biased;
                                     _ = stopping(&mut client_stop) => error(StatusCode::SERVICE_UNAVAILABLE, code::GATEWAY_STOPPED, "客户端网关已停止"),
@@ -1949,9 +1949,7 @@ impl Exchange<'_> {
     /// the reasoning effort the provider names. Reports whether there was
     /// such a provider.
     fn delegate(&mut self, kind: Delegated) -> bool {
-        if (self.mode == "manual" || self.gateway.request_state().store.mode == "manual")
-            && self.total_attempted > 0
-        {
+        if self.manual_locked() {
             return false;
         }
         let eligible = self.live_eligible_ids();
@@ -1960,14 +1958,7 @@ impl Exchange<'_> {
             return false;
         };
         if let Some(ordinary) = self.ordinary.take() {
-            // The plan the last provider of the queue ran it on is undone.
-            self.plan.model = ordinary.model;
-            self.plan.requirement = ordinary.requirement;
-            self.plan.pinned = ordinary.pinned;
-            self.plan.ownership = ordinary.ownership;
-            self.plan.established_capacity_owner = ordinary.established_capacity_owner;
-            self.ids = ordinary.ids;
-            self.routes = ordinary.routes;
+            self.restore(ordinary);
         }
         let Some(route) = self.routes.get(&taker.id).cloned() else {
             return false;
@@ -2016,6 +2007,16 @@ impl Exchange<'_> {
         self.request_budget
             .describe(Some(&id), self.plan.model.as_deref(), "admission");
         true
+    }
+    /// Undoes the plan the provider that took the request over ran it on.
+    fn restore(&mut self, ordinary: Ordinary) {
+        self.plan.model = ordinary.model;
+        self.plan.requirement = ordinary.requirement;
+        self.plan.pinned = ordinary.pinned;
+        self.plan.ownership = ordinary.ownership;
+        self.plan.established_capacity_owner = ordinary.established_capacity_owner;
+        self.ids = ordinary.ids;
+        self.routes = ordinary.routes;
     }
     /// The provider that took the request over did not serve it: the request
     /// goes on to the next provider of that queue, as though it had just
@@ -2207,11 +2208,16 @@ impl Exchange<'_> {
         self.ordinary_attempts = attempts;
         true
     }
+    /// Manual selection, when the request began or now, keeps a request that
+    /// was sent once where it is.
+    fn manual_locked(&self) -> bool {
+        self.total_attempted > 0
+            && (self.mode == "manual" || self.gateway.request_state().store.mode == "manual")
+    }
     /// The queue is free to send the request elsewhere: it follows no response
     /// cursor, and no provider took it over.
     fn reselects(&self) -> bool {
-        let live_manual = self.gateway.request_state().store.mode == "manual";
-        ((self.mode != "manual" && !live_manual) || self.total_attempted == 0)
+        !self.manual_locked()
             && self.plan.cursor_pinned.is_none()
             && !(self.plan.unknown_affinity && self.total_attempted > 0)
             && self.ordinary.is_none()
@@ -2226,8 +2232,7 @@ impl Exchange<'_> {
             return false;
         }
         if let Some(kind) = self.ordinary.as_ref().map(|o| o.kind) {
-            let live_manual = self.gateway.request_state().store.mode == "manual";
-            let manual_locked = (self.mode == "manual" || live_manual) && self.total_attempted > 0;
+            let manual_locked = self.manual_locked();
             if self.previous_provider.as_deref() != Some(id) {
                 self.asked.retain(|asked| asked != id);
             }
@@ -2246,13 +2251,7 @@ impl Exchange<'_> {
                 self.total_attempted > 0 || self.last_error.is_some() || self.last.is_some();
             if !manual_locked && !settled_any && !self.queued_for(kind) {
                 let ordinary = self.ordinary.take().expect("delegated state");
-                self.plan.model = ordinary.model;
-                self.plan.requirement = ordinary.requirement;
-                self.plan.pinned = ordinary.pinned;
-                self.plan.ownership = ordinary.ownership;
-                self.plan.established_capacity_owner = ordinary.established_capacity_owner;
-                self.ids = ordinary.ids;
-                self.routes = ordinary.routes;
+                self.restore(ordinary);
             } else {
                 self.unfix();
                 self.ids.clear();
@@ -2543,10 +2542,15 @@ impl Exchange<'_> {
         }));
         self.last_category = kind;
         drop(attempt);
-        if !can_retry {
-            if self.last.is_none() || kind != code::HTTP {
-                self.last = Some(rejection(route.client_id, status, kind, &details, false));
+        // Where the request stops here the failure answers it, unless an
+        // upstream response does.
+        let answer = |last: &mut Option<Response<WireBody>>| {
+            if last.is_none() || kind != code::HTTP {
+                *last = Some(rejection(route.client_id, status, kind, &details, false));
             }
+        };
+        if !can_retry {
+            answer(&mut self.last);
             return End::Stop;
         }
         // A request held until the network came back is sent at once.
@@ -2564,9 +2568,7 @@ impl Exchange<'_> {
             super::connectivity::Verdict::Reachable
         };
         if !self.gateway.is_mode_eligible(&route.provider.id) {
-            if self.last.is_none() || kind != code::HTTP {
-                self.last = Some(rejection(route.client_id, status, kind, &details, false));
-            }
+            answer(&mut self.last);
             return if self.release(&route.provider.id) {
                 End::Again
             } else {
@@ -2605,9 +2607,7 @@ impl Exchange<'_> {
         match result {
             Ok(()) => {
                 if !self.gateway.is_mode_eligible(&route.provider.id) {
-                    if self.last.is_none() || kind != code::HTTP {
-                        self.last = Some(rejection(route.client_id, status, kind, &details, false));
-                    }
+                    answer(&mut self.last);
                     return if self.release(&route.provider.id) {
                         End::Again
                     } else {
@@ -3280,14 +3280,7 @@ impl Exchange<'_> {
         if self.plan.tracked(&self.mode) {
             protocol.routing_evidence(self.plan.hints.as_ref().ok());
         }
-        protocol.watch_lifecycle(
-            self.gateway
-                .request_state()
-                .shutdown
-                .as_ref()
-                .map(watch::Sender::subscribe),
-            None,
-        );
+        protocol.watch_lifecycle(stop_signal(self.gateway), None);
         Attempt {
             admission,
             route,
@@ -3584,11 +3577,7 @@ impl Exchange<'_> {
         let provider_for_tunnel = route.provider.clone();
         // Nothing read here says whose the connection is, so it is not ended
         // with a key. It is ended with the client's gateway.
-        let mut shutdown = g
-            .request_state()
-            .shutdown
-            .as_ref()
-            .map(watch::Sender::subscribe);
+        let mut shutdown = stop_signal(&g);
         tokio::spawn(async move {
             let _active = active;
             let _traffic = traffic;
@@ -5170,12 +5159,7 @@ impl Exchange<'_> {
         if empty {
             output_delivery.body_complete();
         }
-        let shutdown = self
-            .gateway
-            .request_state()
-            .shutdown
-            .as_ref()
-            .map(watch::Sender::subscribe);
+        let shutdown = stop_signal(self.gateway);
         tokio::spawn(relay(Relay {
             active: self.active,
             traffic: self.traffic,
@@ -5627,17 +5611,21 @@ async fn forward_inner(
         }
         cx.exhausted()
     };
-    let mut shutdown = gateway
-        .request_state()
-        .shutdown
-        .as_ref()
-        .map(watch::Sender::subscribe);
+    let mut shutdown = stop_signal(&gateway);
     tokio::select! {
         biased;
         _ = stopping(&mut shutdown) => stopped(),
         _ = request_budget.wait() => error(StatusCode::GATEWAY_TIMEOUT, code::RETRY_BUDGET_EXHAUSTED, "排队与重试等待预算已耗尽"),
         response = forwarding => response,
     }
+}
+/// Told when the gateway stops, for as long as it runs.
+fn stop_signal(gateway: &Gateway) -> Option<watch::Receiver<bool>> {
+    gateway
+        .request_state()
+        .shutdown
+        .as_ref()
+        .map(watch::Sender::subscribe)
 }
 pub(super) async fn stopping(stop: &mut Option<watch::Receiver<bool>>) {
     if let Some(stop) = stop {
