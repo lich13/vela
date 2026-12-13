@@ -9,6 +9,9 @@ import { useBusyReport, useDirtyReport } from "./draft-report";
 import { errorOf, isInvalidModelId, sortEfforts } from "./types";
 import { useTransientError } from "./transient-error";
 import type { ClientId, ModelCatalog, Provider } from "./types";
+
+type Rule = { limited: boolean; selected: string[] };
+
 function StandardProviderSettings({
   provider,
   runtime,
@@ -30,10 +33,15 @@ function StandardProviderSettings({
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
 }) {
-  const [draft, setDraft] = useState<{
-    limited: boolean;
-    selected: string[];
-  } | null>(null);
+  const [draft, setDraft] = useState<
+    | (Rule & {
+        /** The saved rule the draft was begun from. */
+        saved: string;
+        /** Its revision then; none once a save failed, so the next reads the latest. */
+        revision: EditRevision;
+      })
+    | null
+  >(null);
   const [custom, setCustom] = useState("");
   const [query, setQuery] = useState("");
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
@@ -41,37 +49,23 @@ function StandardProviderSettings({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useTransientError();
   const [catalogError, setCatalogError] = useState("");
-  const baseline = useRef<EditRevision>(revision);
   const snapshot = (models: string[] | null) => JSON.stringify(models);
-  const [savedBase, setSavedBase] = useState(() =>
-    snapshot(provider.allowedModels),
-  );
-  const runtimeSnapshot = snapshot(runtime.allowedModels);
-  useEffect(() => {
-    if (!draft && !custom && !saving && !error) {
-      setSavedBase(runtimeSnapshot);
-      baseline.current = revision;
-    }
-  }, [draft, custom, saving, error, runtimeSnapshot, revision]);
-  const effectiveSavedBase =
-    !draft && !custom && !saving && !error ? runtimeSnapshot : savedBase;
+  const savedBase = draft?.saved ?? snapshot(runtime.allowedModels);
   const limited = draft ? draft.limited : runtime.allowedModels != null;
   const selected = draft ? draft.selected : (runtime.allowedModels ?? []);
-  const dirty =
-    !!custom || effectiveSavedBase !== snapshot(limited ? selected : null);
-  const applyDraft = (
-    next: { limited: boolean; selected: string[] },
-    nextCustom = custom,
-  ) => {
-    if (
-      !nextCustom &&
-      snapshot(next.limited ? next.selected : null) === effectiveSavedBase
-    ) {
-      setDraft(null);
-    } else {
-      setDraft(next);
-    }
-  };
+  const dirty = !!custom || savedBase !== snapshot(limited ? selected : null);
+  // A rule put back as it was saved is no longer a draft, unless a model is
+  // still being typed.
+  const applyDraft = (next: Rule, nextCustom = custom) =>
+    setDraft(
+      !nextCustom && snapshot(next.limited ? next.selected : null) === savedBase
+        ? null
+        : {
+            saved: savedBase,
+            revision: draft ? draft.revision : revision,
+            ...next,
+          },
+    );
   const selectedSet = useMemo(() => new Set(selected), [selected]);
   const generation = useRef(0);
   useDirtyReport(dirty, onDirtyChange);
@@ -149,16 +143,17 @@ function StandardProviderSettings({
             id: provider.id,
             allowedModels: limited ? selected : null,
           },
-          baseline.current,
+          draft ? draft.revision : revision,
         )
           .then(() => {
-            setSavedBase(snapshot(limited ? selected : null));
             setDraft(null);
             close();
           })
           .catch((e) => {
-            setDraft((prev) => prev ?? { limited, selected });
-            baseline.current = null;
+            setDraft((prev) => ({
+              ...(prev ?? { limited, selected, saved: savedBase }),
+              revision: null,
+            }));
             setError(errorOf(e).message);
           })
           .finally(() => setSaving(false));
@@ -269,18 +264,8 @@ function StandardProviderSettings({
           value={custom}
           disabled={saving}
           onChange={(e) => {
-            const nextCustom = e.target.value;
-            setCustom(nextCustom);
-            if (nextCustom && !draft) {
-              setDraft({ limited, selected });
-            } else if (
-              !nextCustom &&
-              draft &&
-              snapshot(draft.limited ? draft.selected : null) ===
-                effectiveSavedBase
-            ) {
-              setDraft(null);
-            }
+            setCustom(e.target.value);
+            applyDraft({ limited, selected }, e.target.value);
           }}
         />
       </label>
@@ -307,7 +292,7 @@ function StandardProviderSettings({
           取消
         </button>
         <button className="primary" disabled={disabled || saving}>
-          {saving ? "保存中…" : baseline.current === null ? "重试" : "保存"}
+          {saving ? "保存中…" : draft?.revision === null ? "重试" : "保存"}
         </button>
       </div>
     </form>
