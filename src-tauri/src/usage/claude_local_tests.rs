@@ -1733,6 +1733,73 @@ fn a_week_given_back_counts_from_the_request_claude_turned_away_before_it() {
 }
 
 #[test]
+fn a_week_given_back_on_a_server_counts_from_the_last_request_turned_away() {
+    // As it was seen on a server, which reads the quota only when asked: the
+    // read before was nearly an hour ahead of the reset, and a session and
+    // its subagent were each turned away for the whole week, a moment apart.
+    let then = at("2026-12-13T10:54:58.222Z");
+    assert_eq!(then, 1_797_159_298_222);
+    let end = 1_797_660_000 * 1000;
+    let week = (end - 7 * DAY, end);
+    let windows = |used: &str, fable: &str| {
+        vec![
+            window("seven_day", used, Some(week.0), Some(week.1)),
+            Window {
+                used_percent: fable.parse().unwrap(),
+                used_decimal: Decimal::from_str_exact(fable).unwrap(),
+                ..model_week("weekly_scoped:fable", "Fable", week.0, week.1)
+            },
+        ]
+    };
+    let (dir, service) = service();
+    let home = dir.path().join("claude-home");
+    let switches = Switches(vec![(week.0, "a")]);
+    let assemble = |live: View, now: i64| {
+        assemble_with(&service, live, None, &[], Some(&switches), &home, now)
+    };
+    assemble(read("a", then, windows("97", "40")), then);
+    let read_at = at("2026-12-13T11:50:31Z");
+    session_file(
+        &home,
+        "fixture/fixture-session.jsonl",
+        read_at,
+        &[used_up(
+            "fixture-session",
+            "main",
+            at("2026-12-13T11:48:56.755Z"),
+            "seven_day",
+            end,
+        )],
+    );
+    session_file(
+        &home,
+        "fixture/fixture-session/subagents/agent-fixture.jsonl",
+        read_at,
+        &[used_up(
+            "fixture-session",
+            "agent",
+            at("2026-12-13T11:48:56.439Z"),
+            "seven_day",
+            end,
+        )],
+    );
+    let reset = assemble(read("a", read_at, windows("0", "0")), read_at);
+    let begun: Vec<_> = reset
+        .windows
+        .iter()
+        .map(|w| (w.id.as_str(), w.starts_at, w.restarted_at))
+        .collect();
+    let after = Some(1_797_162_536_756);
+    assert_eq!(
+        begun,
+        [
+            ("seven_day", after, after),
+            ("weekly_scoped:fable", after, after),
+        ]
+    );
+}
+
+#[test]
 fn the_session_files_are_read_only_once_a_period_of_the_signed_in_account_fell() {
     let week = (NOW - 3 * DAY, NOW + 4 * DAY);
     let live = |used: &str, at: i64| {
