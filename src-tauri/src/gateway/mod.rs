@@ -1257,8 +1257,7 @@ impl Gateway {
         self.view_revision(&self.request_state())
     }
     /// Whether a request is receiving its response, without the view that
-    /// shows how much of it. Nothing outside the tests asks yet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// shows how much of it.
     pub fn receiving_response(&self) -> bool {
         self.0
             .pending_requests

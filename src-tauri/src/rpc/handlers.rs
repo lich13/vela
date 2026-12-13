@@ -654,7 +654,7 @@ pub(crate) async fn import_provider_copy(
     let _official_guard = r.official_tx.lock().await;
     let home = r.home(client_id)?;
     let gateway = r.gateway(client_id);
-    let revision = gateway.try_view()?.revision;
+    let revision = gateway.revision();
     let copy = Box::new(copy);
     gateway
         .edit_checked(gateway::Edit::ImportCopy { copy }, &revision, &home, None)
