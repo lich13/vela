@@ -81,15 +81,22 @@ pub(crate) async fn read<T: for<'de> Deserialize<'de>>(
         .map_err(|_| invalid("message is not what was expected"))
 }
 
-pub(crate) fn encode_frame(message: &impl Serialize) -> std::io::Result<std::sync::Arc<[u8]>> {
-    let body = serde_json::to_vec(message).map_err(|_| invalid("message cannot be written"))?;
-    if body.len() > FRAME_LIMIT {
+/// The message behind its length, written once: the four bytes of the
+/// length are left free ahead of it and filled in when it is known.
+fn frame(message: &impl Serialize) -> std::io::Result<Vec<u8>> {
+    let mut frame = vec![0; 4];
+    serde_json::to_writer(&mut frame, message).map_err(|_| invalid("message cannot be written"))?;
+    let length = frame.len() - 4;
+    if length > FRAME_LIMIT {
         return Err(invalid("message too large"));
     }
-    let mut frame = Vec::with_capacity(4 + body.len());
-    frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&body);
-    Ok(frame.into())
+    frame[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    Ok(frame)
+}
+
+/// A frame for more than one connection to be handed.
+pub(crate) fn encode_frame(message: &impl Serialize) -> std::io::Result<std::sync::Arc<[u8]>> {
+    frame(message).map(Into::into)
 }
 
 pub(crate) async fn write_encoded(
@@ -104,8 +111,7 @@ pub(crate) async fn write(
     to: &mut (impl AsyncWrite + Unpin),
     message: &impl Serialize,
 ) -> std::io::Result<()> {
-    let frame = encode_frame(message)?;
-    write_encoded(to, &frame).await
+    write_encoded(to, &frame(message)?).await
 }
 
 fn invalid(reason: &'static str) -> std::io::Error {
