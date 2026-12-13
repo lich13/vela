@@ -369,10 +369,14 @@ pub(super) fn target(context: &Context) -> Result<fingerprint_stream::Target> {
         client_metadata: context.target.codex_metadata(),
     })
 }
+/// How many of a report's ranked candidates are kept: the ones shown. The
+/// verdicts read only the leading prediction, and the whole ranking would make
+/// every saved job about ten times its size.
+const REPORT_RESULTS: usize = 5;
 async fn score(context: &Context, outputs: Vec<(usize, String)>) -> Result<Value> {
     let lm = context.lm.clone();
     let bank = context.bank.clone();
-    tokio::task::spawn_blocking(move || {
+    let mut report = tokio::task::spawn_blocking(move || {
         if let Some(resource) = lm {
             resource.analyze(
                 &outputs
@@ -395,5 +399,9 @@ async fn score(context: &Context, outputs: Vec<(usize, String)>) -> Result<Value
         }
     })
     .await
-    .map_err(|_| failure("指纹评分失败"))?
+    .map_err(|_| failure("指纹评分失败"))??;
+    if let Some(results) = report.get_mut("results").and_then(Value::as_array_mut) {
+        results.truncate(REPORT_RESULTS);
+    }
+    Ok(report)
 }

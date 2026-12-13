@@ -194,6 +194,92 @@ pub(super) async fn completed(service: &Service, id: &str) -> Detail {
     .await
     .expect("fixture test did not finish")
 }
+/// A job's summary and each group's report keep only the candidates shown.
+fn assert_shown_results(job: &Job) {
+    for report in std::iter::once(&job.report).chain(job.groups.iter().map(|g| &g.report)) {
+        assert_eq!(
+            report.as_ref().unwrap()["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            5
+        );
+    }
+}
+fn bulky_job(id: &str, status: &str, error_bytes: usize) -> Job {
+    serde_json::from_value(json!({
+        "id":id,"clientId":"codex","providerId":"fixture-provider","providerName":"Fixture",
+        "providerVersion":"fixture-version","kind":"fingerprint","mode":"text",
+        "requestedModel":"gpt-6-sol","forwardedModel":"gpt-6-sol","status":status,
+        "createdAt":1,"elapsedMs":1,"automatic":true,"canRetry":false,
+        "error":"x".repeat(error_bytes),"groups":[]
+    }))
+    .unwrap()
+}
+#[test]
+fn an_oversized_state_sheds_its_oldest_finished_jobs_instead_of_refusing_every_write() {
+    let (dir, service) = fixture();
+    let mut data = service.0.data.lock();
+    let mut next = data.saved.clone();
+    // The oldest job is still running: it stays, however old.
+    next.jobs
+        .push(bulky_job("fixture-running", "running", 1 << 20));
+    for index in 0..34 {
+        next.jobs
+            .push(bulky_job(&format!("fixture-{index}"), "completed", 1 << 20));
+    }
+    service.save(&mut data, next).unwrap();
+    let path = dir.path().join("provider-tests.json");
+    assert!(std::fs::metadata(&path).unwrap().len() <= STATE_LIMIT);
+    let ids: Vec<_> = data.saved.jobs.iter().map(|j| j.id.clone()).collect();
+    assert_eq!(ids[0], "fixture-running");
+    assert_eq!(ids.last().unwrap(), "fixture-33");
+    // Only the oldest finished jobs went, and only as many as had to.
+    let first: usize = ids[1]["fixture-".len()..].parse().unwrap();
+    assert!(first > 0);
+    assert_eq!(ids.len(), 1 + 34 - first);
+    let mut fuller = data.saved.clone();
+    fuller.jobs.insert(
+        1,
+        bulky_job(&format!("fixture-{}", first - 1), "completed", 1 << 20),
+    );
+    assert!(serde_json::to_vec(&fuller).unwrap().len() as u64 > STATE_LIMIT);
+    // What was written is what later writes build on.
+    let same = data.saved.clone();
+    service.save(&mut data, same).unwrap();
+}
+#[test]
+fn interrupting_jobs_at_start_sheds_old_ones_when_the_state_would_outgrow_its_file() {
+    let (dir, service) = fixture();
+    let path = dir.path().join("provider-tests.json");
+    let mut saved = Persisted::default();
+    saved
+        .jobs
+        .push(bulky_job("fixture-oldest", "completed", 1 << 20));
+    for index in 0..30 {
+        saved
+            .jobs
+            .push(bulky_job(&format!("fixture-{index}"), "completed", 1 << 20));
+    }
+    saved.jobs.push(bulky_job("fixture-running", "running", 0));
+    // A file a few bytes under its limit, which marking the running job
+    // interrupted would take past it.
+    let size = serde_json::to_vec(&saved).unwrap().len() as u64;
+    saved.jobs[30]
+        .error
+        .as_mut()
+        .unwrap()
+        .push_str(&"x".repeat((STATE_LIMIT - size - 8) as usize));
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    assert_eq!(bytes.len() as u64, STATE_LIMIT - 8);
+    std::fs::write(&path, bytes).unwrap();
+    let reopened = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+    let data = reopened.0.data.lock();
+    assert_eq!(data.saved.jobs.len(), 31);
+    assert!(data.saved.jobs.iter().all(|j| j.id != "fixture-oldest"));
+    assert_eq!(data.saved.jobs[30].status, "interrupted");
+    assert!(std::fs::metadata(&path).unwrap().len() <= STATE_LIMIT);
+}
 #[tokio::test]
 async fn a_client_without_a_gateway_is_refused_instead_of_panicking() {
     // The fixture hands over no Antigravity gateway.
@@ -766,7 +852,10 @@ async fn cancellation_restart_retires_appointments_and_preserves_history() {
     assert_eq!(state.jobs[0].status, "interrupted");
     assert_eq!(state.jobs[0].mode, Mode::Image);
     assert!(!state.jobs[0].can_retry);
-    assert_eq!(reloaded.0.data.lock().saved.history.len(), 1);
+    // The copy of each job an older version kept apart is read past, and gone
+    // from the file once it is written again.
+    let rewritten: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(rewritten.get("history").is_none());
     reloaded.tick(now(), false).unwrap();
     assert_eq!(reloaded.state(ClientId::Codex, &id).unwrap().jobs.len(), 1);
 }
@@ -1291,6 +1380,7 @@ async fn fingerprint_completes_all_three_groups_even_above_99() {
         assert!(detail.job.completion_reason.is_none());
         assert_eq!(detail.job.report.as_ref().unwrap()["used_outputs"], 3);
         assert!(detail.job.groups.iter().all(|g| g.attempts == 1));
+        assert_shown_results(&detail.job);
         assert!(service
             .state(ClientId::Codex, &id)
             .unwrap()
@@ -1475,15 +1565,15 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
     assert!(!gateway.test_candidates().unwrap()[0].queued);
     let state = service.state(ClientId::Codex, &id).unwrap();
     assert!(state.degraded[&id].queue_removed);
-    assert_eq!(service.0.data.lock().saved.history.len(), 1);
+    assert!(service.detail(&job.id).unwrap().job.report.is_some());
     {
         let mut data = service.0.data.lock();
         let mut next = data.saved.clone();
         next.jobs.retain(|j| j.id != job.id);
         service.save(&mut data, next).unwrap();
+        assert!(!data.outputs.contains_key(&job.id));
     }
-    assert!(service.detail(&job.id).unwrap().job.report.is_some());
-    assert!(service.detail(&job.id).unwrap().output.is_none());
+    assert!(service.detail(&job.id).is_err());
     service
         .clear_mark(ClientId::Codex, &id, &state.revision)
         .unwrap();
@@ -2547,6 +2637,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             assert_eq!(done.job.status, "completed", "{:?}", done.job.error);
             assert_eq!(done.job.report.as_ref().unwrap()["used_outputs"], samples);
             assert!(done.job.groups.iter().all(|g| g.status == "completed"));
+            assert_shown_results(&done.job);
             assert_eq!(
                 done.job.report.as_ref().unwrap()["bank_version"],
                 job.resource_version
