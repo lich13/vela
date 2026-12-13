@@ -818,39 +818,55 @@ fn api(protocol: Protocol) -> &'static str {
         Protocol::GeminiNative => "gemini-native",
     }
 }
+/// Whether a line of `.env`, its end left off, sets the gateway's key.
+fn sets_key(line: &str) -> bool {
+    let line = line.trim_start();
+    line.strip_prefix("export ")
+        .unwrap_or(line)
+        .split_once('=')
+        .is_some_and(|(k, _)| k.trim() == KEY)
+}
 fn env_value(raw: &str) -> Result<Option<String>> {
-    let values: Vec<_> = raw
-        .lines()
-        .filter(|l| {
-            l.trim_start()
-                .strip_prefix("export ")
-                .unwrap_or(l.trim_start())
-                .split_once('=')
-                .is_some_and(|(k, _)| k.trim() == KEY)
-        })
-        .collect();
+    let values: Vec<_> = raw.lines().filter(|l| sets_key(l)).collect();
     if values.len() > 1 {
         return Err(error("DSH .env 包含重复网关引用，请先合并"));
     }
     Ok(values.first().map(|s| s.to_string()))
 }
+/// `raw` with the gateway key's line set to `line`, or taken out with its end
+/// where there is none. One added after a last line with no end has none
+/// either, and one taken out that had none takes the end before it along:
+/// adding a line and taking it out again gives back the same bytes.
 fn env_set(raw: &str, line: Option<&str>) -> Result<String> {
     let old = env_value(raw)?;
     if old.as_deref() == line {
         return Ok(raw.into());
     }
-    if let Some(old) = old {
-        return Ok(raw.replacen(&old, line.unwrap_or(""), 1));
-    }
-    Ok(format!(
-        "{raw}{}{}",
-        if raw.is_empty() || raw.ends_with('\n') {
-            ""
+    if let (None, Some(line)) = (old, line) {
+        return Ok(if raw.is_empty() || raw.ends_with('\n') {
+            format!("{raw}{line}\n")
         } else {
-            "\n"
-        },
-        line.map(|s| format!("{s}\n")).unwrap_or_default()
-    ))
+            format!("{raw}\n{line}")
+        });
+    }
+    let mut out = String::with_capacity(raw.len());
+    for row in raw.split_inclusive('\n') {
+        let body = row
+            .strip_suffix('\n')
+            .map_or(row, |b| b.strip_suffix('\r').unwrap_or(b));
+        if !sets_key(body) {
+            out.push_str(row);
+        } else if let Some(line) = line {
+            out.push_str(line);
+            out.push_str(&row[body.len()..]);
+        } else if body.len() == row.len() {
+            let end = out
+                .strip_suffix('\n')
+                .map_or(out.len(), |b| b.strip_suffix('\r').unwrap_or(b).len());
+            out.truncate(end);
+        }
+    }
+    Ok(out)
 }
 fn credentials(raw: Option<&str>) -> Result<Document> {
     let doc = yaml(raw.unwrap_or("version: 1\nrefs: {}\n"))?;
@@ -2237,12 +2253,62 @@ mod tests {
             restore(&snap, &mut current).unwrap();
             assert!(current.patch.after.contains("extra: edited"));
             assert!(!current.patch.after.contains("vela"));
-            assert!(!current.environment.after.contains(KEY));
+            assert_eq!(current.environment.after, "# keep env\nOTHER=fixture\n");
             assert!(!current.credentials.after.contains(KEY));
             assert!(current.credentials.after.contains("OTHER: fixture"));
             let rows = sequence(&current.patch.after).unwrap();
             assert!(find_row(&rows, DEFAULT).unwrap().is_none());
         }
+    }
+    #[test]
+    fn the_key_s_line_comes_and_goes_and_leaves_the_environment_as_it_was() {
+        let set = |token: &str| format!("{KEY}={token}");
+        // Added and taken out again and again: the same bytes each time.
+        for original in [
+            "",
+            "OTHER=fixture\n",
+            "OTHER=fixture",
+            "# keep env\r\nOTHER=fixture\r\n",
+            "# keep env\r\nOTHER=fixture",
+        ] {
+            let mut raw = original.to_owned();
+            for token in ["fixture-a", "fixture-b", "fixture-a"] {
+                raw = env_set(&raw, Some(&set(token))).unwrap();
+                assert_eq!(env_value(&raw).unwrap(), Some(set(token)), "{original:?}");
+                raw = env_set(&raw, None).unwrap();
+                assert_eq!(raw, original);
+            }
+        }
+        // One that was there before, first or last, comes back as it was.
+        for original in [
+            format!("{KEY}=fixture-old\nOTHER=fixture\n"),
+            format!("OTHER=fixture\n{KEY}=fixture-old"),
+            format!("{KEY}=fixture-old\r\nOTHER=fixture\r\n"),
+            format!("OTHER=fixture\r\nexport {KEY}=fixture-old\r\n"),
+        ] {
+            let old = env_value(&original).unwrap();
+            let raw = env_set(&original, Some(&set("fixture-new"))).unwrap();
+            assert_eq!(env_value(&raw).unwrap(), Some(set("fixture-new")));
+            assert_eq!(env_set(&raw, old.as_deref()).unwrap(), original);
+        }
+        // Taken out first or in the middle, with its end and only its line.
+        assert_eq!(
+            env_set(&format!("{KEY}=fixture\r\nOTHER=fixture\r\n"), None).unwrap(),
+            "OTHER=fixture\r\n"
+        );
+        assert_eq!(
+            env_set(&format!("A=1\n{KEY}=fixture\nB=2"), None).unwrap(),
+            "A=1\nB=2"
+        );
+        // A comment that reads like the line is not the line.
+        assert_eq!(
+            env_set(
+                &format!("# {KEY}=fixture-old\n{KEY}=fixture-old\n"),
+                Some(&set("fixture-new"))
+            )
+            .unwrap(),
+            format!("# {KEY}=fixture-old\n{KEY}=fixture-new\n")
+        );
     }
     #[test]
     fn collision_external_edit_dynamic_config_and_old_credentials_are_preserved() {
