@@ -170,7 +170,7 @@ impl Gateway {
     /// two official models alone.
     pub(crate) fn pi_models(&self, port: u16) -> Result<Vec<Model>> {
         let client = self.0.client;
-        let models = self.union_models(None, Store::in_use)?;
+        let models = self.union_models(None, Store::in_use);
         let usage = self.0.usage.lock().clone();
         let prices = usage.as_ref().and_then(|u| u.prices().ok());
         let (choices, _) = self.0.model_list.snapshot();

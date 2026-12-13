@@ -299,9 +299,9 @@ impl Gateway {
         &self,
         protocol: Option<Protocol>,
         candidates: fn(&Store) -> Vec<&ProviderEntry>,
-    ) -> Result<Vec<Model>> {
+    ) -> Vec<Model> {
         let (file, _) = self.0.model_list.snapshot();
-        Ok(self.union_with(&file, protocol, candidates))
+        self.union_with(&file, protocol, candidates)
     }
     /// `union_models` with the user's choices as `file` holds them.
     fn union_with(
@@ -863,9 +863,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let models = g
-            .union_models(Some(Protocol::Messages), Store::queue)
-            .unwrap();
+        let models = g.union_models(Some(Protocol::Messages), Store::queue);
         assert_eq!(
             models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["shared", "first", "cached", "manual"]
@@ -882,10 +880,9 @@ mod tests {
         g.0.inner.lock().editable_mut().store.providers[2].version = "fixture-changed".into();
         assert!(!g
             .model_union(Some(Protocol::Messages))
-            .unwrap()
             .contains(&"cached".into()));
         assert_eq!(
-            g.model_union(Some(Protocol::ChatCompletions)).unwrap(),
+            g.model_union(Some(Protocol::ChatCompletions)),
             ["shared", "second", "manual"]
         );
         // A damaged local list still permits the provider union and forwarding.

@@ -97,9 +97,7 @@ impl Gateway {
         let Some(saved) = crate::antigravity::cli::saved_model(&home.join(".gemini")) else {
             return;
         };
-        let Ok(models) = catalog::agy_models(self) else {
-            return;
-        };
+        let models = catalog::agy_models(self);
         if let Some((unlisted, fallback)) = unlisted(&saved, &models) {
             shell.unlisted_model = Some(unlisted);
             shell.fallback_model = Some(fallback);

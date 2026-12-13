@@ -337,10 +337,7 @@ async fn codex_catalog_is_generated_from_the_union_and_cached_per_provider() {
     let (_t, g) = fixture(vec![format!("http://127.0.0.1:{port}/v1")]).await;
     let id = g.view().providers[0].id.clone();
     g.list_models(&id, true).await.unwrap();
-    assert_eq!(
-        g.model_union(None).unwrap(),
-        ["fixture-extra", "fixture-model"]
-    );
+    assert_eq!(g.model_union(None), ["fixture-extra", "fixture-model"]);
     let ask = |query: &'static str| {
         let g = g.clone();
         let id = id.clone();

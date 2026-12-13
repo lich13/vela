@@ -333,7 +333,7 @@ fn a_provider_that_takes_searches_stays_in_model_union_exit_and_generation_route
     let routes = gateway.routing_ids(None);
     assert_eq!(routes.len(), 2);
     assert_eq!(
-        gateway.model_union(None).unwrap(),
+        gateway.model_union(None),
         vec!["fixture-search", "fixture-ordinary"]
     );
     assert_eq!(gateway.gateway_models().unwrap().providers.len(), 2);

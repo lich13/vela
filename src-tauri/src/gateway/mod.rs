@@ -3115,15 +3115,17 @@ impl Gateway {
         view.error = None;
         match kind {
             model::ProviderKind::ChatgptAccount => {
-                let catalog = match codex_official::cached(&self.0.data) {
-                    Some(bytes) => Ok(bytes),
-                    None if force => self.official_catalog().await,
+                let models = match codex_official::models(&self.0.data) {
+                    Some(models) => Ok(models),
+                    None if force => self
+                        .official_catalog()
+                        .await
+                        .map(|bytes| catalog::codex_models(&bytes).unwrap_or_default()),
                     None => return Ok(view),
                 };
-                match catalog {
-                    Ok(bytes) => {
-                        view.models = catalog::codex_models(&bytes)
-                            .unwrap_or_default()
+                match models {
+                    Ok(models) => {
+                        view.models = models
                             .iter()
                             .filter_map(|m| m["slug"].as_str().map(str::to_owned))
                             .collect();
@@ -3468,7 +3470,7 @@ impl Gateway {
                     let prices = usage.as_ref().and_then(|u| u.prices().ok());
                     let (choices, _) = self.0.model_list.snapshot();
                     Some(
-                        self.union_models(Some(protocol), Store::queue)?
+                        self.union_models(Some(protocol), Store::queue)
                             .into_iter()
                             .map(|model| {
                                 let meta = prices.as_ref().and_then(|p| {
@@ -3497,22 +3499,18 @@ impl Gateway {
             _ => Ok(false),
         }
     }
-    pub(crate) fn model_union(
-        &self,
-        protocol: Option<grok_config::Protocol>,
-    ) -> Result<Vec<String>> {
+    pub(crate) fn model_union(&self, protocol: Option<grok_config::Protocol>) -> Vec<String> {
         if self.client_id() == ClientId::Dsh {
-            return Ok(dsh::models::for_store(&self.0.inner.lock().store)
+            return dsh::models::for_store(&self.0.inner.lock().store)
                 .iter()
                 .filter_map(|m| m["id"].as_str().map(str::to_owned))
-                .collect());
+                .collect();
         }
 
-        Ok(self
-            .union_models(protocol, Store::queue)?
+        self.union_models(protocol, Store::queue)
             .into_iter()
             .map(|m| m.id)
-            .collect())
+            .collect()
     }
 
     fn sync_single_protection(&self, state: &Inner) {
