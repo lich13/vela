@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { changes, formatJson } from "./claude-settings";
-import { piDocument, piEditing, piSecret, piSyntax } from "./pi-config";
+import { jsonEditing } from "./ClaudeSettings";
+import { piDocument, piSecret, piSyntax } from "./pi-config";
 
 it("names keys and every custom header value as secrets, at each of the three places", () => {
   for (const path of [
@@ -55,11 +56,11 @@ it("reads models.json with its comments and trailing commas, and the other files
 
 it("patches and lays out models.json with its comments kept", () => {
   let text = '{\n  // the relay\n  "providers": {\n    "relay": { "baseUrl": "https://relay.example.invalid" }, // kept\n  },\n}\n';
-  const editing = piEditing(
+  const editing = jsonEditing(
     text,
-    "models",
     (next) => (text = next),
     () => {},
+    { jsonc: true, secret: piSecret },
   );
   editing.change(["providers", "relay", "apiKey"], "fixture-key");
   expect(text).toContain("// the relay");

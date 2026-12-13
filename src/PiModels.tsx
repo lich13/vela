@@ -6,10 +6,11 @@ import {
   JsonNode,
   Setting,
   SubTabs,
+  jsonEditing,
   sourceOnly,
   type Editing,
 } from "./ClaudeSettings";
-import { piDocument, piEditing } from "./pi-config";
+import { jsonc, piDocument, piSecret } from "./pi-config";
 import { piHiddenKey, piNodes } from "./pi-gateway";
 
 const apis: [string, string][] = [
@@ -555,7 +556,10 @@ export default function PiModels({
         请在 JSON 编辑器中修正配置
       </div>
     );
-  const editing = piEditing(text, "models", onChange, setError);
+  const editing = jsonEditing(text, onChange, setError, {
+    jsonc: jsonc("models"),
+    secret: piSecret,
+  });
   const providers = object(value.providers);
   const ids = providers ? Object.keys(providers) : [];
   const shown = picked !== null && ids.includes(picked) ? picked : ids[0];

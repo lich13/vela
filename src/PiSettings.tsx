@@ -1,16 +1,16 @@
 import { Fragment, useState } from "react";
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
-import { useTransientError } from "./transient-error";
 import type { Field, Json, Path } from "./claude-settings";
 import {
   JsonRoot,
+  JsonSettings,
   Scalar,
   Setting,
   sourceOnly,
   type Editing,
 } from "./ClaudeSettings";
 import { describeFromFields } from "./config-descriptions";
-import { piDocument, piEditing } from "./pi-config";
+import { piSecret } from "./pi-config";
 
 const piGroups = [
   "模型",
@@ -1054,49 +1054,32 @@ export default function PiSettings({
   text: string;
   onChange: (text: string) => void;
 }) {
-  const [group, setGroup] = useState<PiGroup>("模型"),
-    [error, setError] = useTransientError();
-  const value = piDocument(text, "settings");
-  if (!value)
-    return (
-      <div className="banner error" role="alert">
-        请在 JSON 编辑器中修正配置
-      </div>
-    );
-  const editing = piEditing(text, "settings", onChange, setError);
   return (
-    <div className="claude-settings pi-settings">
-      <nav className="settings-tabs" aria-label="pi 设置分组">
-        {piGroups.map((g) => (
-          <button
-            key={g}
-            aria-pressed={group === g}
-            onClick={() => setGroup(g)}
-          >
-            {g}
-          </button>
-        ))}
-      </nav>
-      <div className="settings-content">
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-          </div>
-        )}
-        <Rows fields={piFields[group]} editing={editing} />
-        {group === "会话与压缩" && <CompactionOverrides editing={editing} />}
-        {group === "资源" && <Packages editing={editing} />}
-        {group === "高级" && (
-          <JsonRoot
-            value={value}
-            editing={editing}
-            hidden={Object.entries(value)
-              .filter(([key, v]) => covered([key], v))
-              .map(([key]) => key)}
-            describe={describePiPath}
-          />
-        )}
-      </div>
-    </div>
+    <JsonSettings
+      label="pi 设置分组"
+      className="pi-settings"
+      groups={piGroups}
+      text={text}
+      onChange={onChange}
+      secret={piSecret}
+    >
+      {({ group, value, editing }) => (
+        <>
+          <Rows fields={piFields[group]} editing={editing} />
+          {group === "会话与压缩" && <CompactionOverrides editing={editing} />}
+          {group === "资源" && <Packages editing={editing} />}
+          {group === "高级" && (
+            <JsonRoot
+              value={value}
+              editing={editing}
+              hidden={Object.entries(value)
+                .filter(([key, v]) => covered([key], v))
+                .map(([key]) => key)}
+              describe={describePiPath}
+            />
+          )}
+        </>
+      )}
+    </JsonSettings>
   );
 }

@@ -1,7 +1,5 @@
-import { useState } from "react";
-import { useTransientError } from "./transient-error";
-import { get, type Field, type Json } from "./claude-settings";
-import { JsonRoot, Rules, Settings, jsonEditing } from "./ClaudeSettings";
+import type { Field } from "./claude-settings";
+import { JsonRoot, JsonSettings, Rules, Settings } from "./ClaudeSettings";
 import { describeFromFields } from "./config-descriptions";
 
 const antigravityCliGroups = [
@@ -322,66 +320,44 @@ export default function AntigravityCliSettings({
   text: string;
   onChange: (text: string) => void;
 }) {
-  const [group, setGroup] =
-      useState<(typeof antigravityCliGroups)[number]>("外观与交互"),
-    [error, setError] = useTransientError();
-  let value: Json;
-  try {
-    value = get(text, [])!;
-  } catch {
-    return (
-      <div className="banner error" role="alert">
-        请在 JSON 编辑器中修正配置
-      </div>
-    );
-  }
-  const editing = jsonEditing(text, onChange, setError);
   return (
-    <div className="claude-settings antigravity-settings">
-      <nav className="settings-tabs" aria-label="Antigravity CLI 配置分组">
-        {antigravityCliGroups.map((g) => (
-          <button
-            key={g}
-            aria-pressed={group === g}
-            onClick={() => setGroup(g)}
-          >
-            {g}
-          </button>
-        ))}
-      </nav>
-      <div className="settings-content">
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-          </div>
-        )}
-        <Settings
-          fields={antigravityCliFields[group] ?? []}
-          editing={editing}
-        />
-        {group === "执行与安全" && (
-          <Rules
+    <JsonSettings
+      label="Antigravity CLI 配置分组"
+      className="antigravity-settings"
+      groups={antigravityCliGroups}
+      text={text}
+      onChange={onChange}
+    >
+      {({ group, value, editing }) => (
+        <>
+          <Settings
+            fields={antigravityCliFields[group] ?? []}
             editing={editing}
-            path={["permissions"]}
-            tools={[
-              ["command", "command · 执行命令"],
-              ["read_file", "read_file · 读取文件"],
-              ["write_file", "write_file · 写入文件"],
-              ["read_url", "read_url · 读取网页"],
-              ["execute_url", "execute_url · 浏览器访问与操作网页"],
-              ["mcp", "mcp · 调用 MCP 工具"],
-            ]}
           />
-        )}
-        {group === "高级" && (
-          <JsonRoot
-            value={value}
-            editing={editing}
-            hidden={["enableTelemetry", "hooks"]}
-            describe={describeAntigravityCliPath}
-          />
-        )}
-      </div>
-    </div>
+          {group === "执行与安全" && (
+            <Rules
+              editing={editing}
+              path={["permissions"]}
+              tools={[
+                ["command", "command · 执行命令"],
+                ["read_file", "read_file · 读取文件"],
+                ["write_file", "write_file · 写入文件"],
+                ["read_url", "read_url · 读取网页"],
+                ["execute_url", "execute_url · 浏览器访问与操作网页"],
+                ["mcp", "mcp · 调用 MCP 工具"],
+              ]}
+            />
+          )}
+          {group === "高级" && (
+            <JsonRoot
+              value={value}
+              editing={editing}
+              hidden={["enableTelemetry", "hooks"]}
+              describe={describeAntigravityCliPath}
+            />
+          )}
+        </>
+      )}
+    </JsonSettings>
   );
 }

@@ -11,6 +11,7 @@ import { local } from "./bridge";
 import { errorOf } from "./types";
 import type { Field, Path } from "./claude-settings";
 import {
+  GroupTabs,
   Scalar,
   Setting,
   Settings,
@@ -947,17 +948,12 @@ export default function ConfigTreeSettings({
   return (
     <div className="claude-settings config-tree-settings">
       {groups.length > 1 && (
-        <nav className="settings-tabs" aria-label="配置分组">
-          {groups.map((g) => (
-            <button
-              key={g}
-              aria-pressed={shown === g}
-              onClick={() => setGroup(g)}
-            >
-              {g}
-            </button>
-          ))}
-        </nav>
+        <GroupTabs
+          label="配置分组"
+          groups={groups}
+          shown={shown}
+          onPick={setGroup}
+        />
       )}
       <div className="settings-content">
         {unreadable && (

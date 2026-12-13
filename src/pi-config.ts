@@ -4,9 +4,8 @@ import {
   type ParseError,
 } from "jsonc-parser";
 import type { PiFileKey } from "./bridge-contracts";
-import { get, patch, sensitive, type Json, type Path } from "./claude-settings";
-import type { Editing } from "./ClaudeSettings";
-import { errorOf, type AppError } from "./types";
+import { get, sensitive, type Json, type Path } from "./claude-settings";
+import type { AppError } from "./types";
 
 /** models.json takes `//` comments and trailing commas; the other two are JSON. */
 export const jsonc = (key: PiFileKey) => key === "models";
@@ -20,29 +19,6 @@ export const piSecret = (path: Path) =>
 /** The same by key alone, for the source editor: a headers table is masked whole. */
 export const piSecretKey = (key: string) =>
   sensitive([key]) || key === "headers";
-
-/** Controls over one of pi's files: every change is one patch of the text, comments kept. */
-export function piEditing(
-  text: string,
-  key: PiFileKey,
-  onChange: (text: string) => void,
-  setError: (message: string) => void,
-): Editing {
-  const loose = jsonc(key);
-  return {
-    guarded: false,
-    get: (path) => get(text, path, loose),
-    secret: piSecret,
-    change: (path, next) => {
-      try {
-        onChange(patch(text, path, next, loose));
-        setError("");
-      } catch (e) {
-        setError(errorOf(e).message);
-      }
-    },
-  };
-}
 
 /** The draft as an object, or undefined where it does not parse as one. */
 export function piDocument(
