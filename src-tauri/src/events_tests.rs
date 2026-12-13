@@ -1,22 +1,16 @@
 use crate::{
     events::{Action, Change, ClearSources, Filter, Reason, Record, Service},
     gateway::ClientId,
+    storage::now_secs as now,
 };
 use std::{
     fs,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 const PROVIDER: &str = "00000000-0000-0000-0000-000000000001";
 const RETENTION: u64 = 7 * 86400;
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
 
 fn record(model: &str, reason: Reason) -> Record {
     Record::new(

@@ -2,20 +2,10 @@
 use super::{
     Action, Category, Change, CircuitEvidence, Filter, HealthScope, Reason, Record, Service,
 };
-use crate::gateway::ClientId;
-use std::{
-    fs,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use crate::{gateway::ClientId, storage::now_secs as now};
+use std::{fs, time::Duration};
 
 const PROVIDER: &str = "00000000-0000-0000-0000-000000000001";
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
 
 fn event(model: &str, reason: Reason, action: Action) -> Record {
     Record::new(
