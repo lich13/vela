@@ -742,16 +742,6 @@ p {
   border-radius: var(--radius-pill);
 }
 
-.quota-spin {
-  animation: quota-spin 1.2s linear infinite;
-}
-
-@keyframes quota-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .quota-area {
   min-width: 0;
   font-size: 13px;
@@ -1158,7 +1148,8 @@ p {
   font-size: 12px;
 }
 
-.spin {
+.spin,
+.quota-spin {
   animation: spin 1.1s linear infinite;
 }
 
