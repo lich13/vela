@@ -278,9 +278,6 @@ export default function ClaudeModelMapping({
       </button>
       {exactOpen && (
         <div className="model-mapping-exact" id={exactPanel}>
-          <p className="muted model-mapping-note">
-            单独指定的模型优先于所属系列的映射
-          </p>
           {rows.length > 0 && (
             <div className="model-mapping-list">
               <div className="model-mapping-row model-mapping-head">
