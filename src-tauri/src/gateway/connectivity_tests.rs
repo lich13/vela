@@ -2,17 +2,12 @@
 //! the network back.
 use super::*;
 use crate::events::{Change, Reason};
-use crate::gateway::test_support::form;
+use crate::gateway::test_support::{form, free_port};
 use std::sync::atomic::AtomicBool;
 
 const MESSAGE: &[u8] = br#"{"id":"msg_fixture","type":"message","model":"claude-fixture","stop_reason":"end_turn","content":[{"type":"text","text":"complete"}],"usage":{"input_tokens":5,"output_tokens":3}}"#;
 const REQUEST: &[u8] = br#"{"model":"claude-fixture","stream":false,"max_tokens":32,"messages":[{"role":"user","content":"fixture"}]}"#;
 const LONG: Duration = Duration::from_secs(15);
-
-async fn free_port() -> u16 {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
-}
 
 /// Answers the model list with a 401 and every message in full. With `cut`,
 /// the first connection is closed before any response.
@@ -155,7 +150,7 @@ async fn released(f: &Fixture) {
 #[tokio::test]
 async fn a_dead_network_holds_the_request_and_its_return_sends_it_again() {
     for endless in [true, false] {
-        let port = free_port().await;
+        let port = free_port();
         let (f, _dir, mut changes) = fixture(port, endless, true).await;
         let pending = send(&f);
         held(&f, 1).await;
@@ -178,7 +173,7 @@ async fn a_dead_network_holds_the_request_and_its_return_sends_it_again() {
 #[tokio::test]
 async fn a_provider_taken_out_of_the_queue_gives_up_the_request_held_for_it() {
     for endless in [true, false] {
-        let port = free_port().await;
+        let port = free_port();
         let (f, _dir, _changes) = fixture(port, endless, true).await;
         f.edit(Edit::Mode {
             mode: "auto".into(),
@@ -218,7 +213,7 @@ async fn a_provider_taken_out_of_the_queue_gives_up_the_request_held_for_it() {
     ignore = "a refused loopback connection takes Windows about two seconds, which these timings do not allow for"
 )]
 async fn a_provider_taken_out_of_the_queue_gives_up_the_request_awaiting_the_verdict() {
-    let port = free_port().await;
+    let port = free_port();
     let (f, _dir, _changes) = fixture(port, true, true).await;
     f.edit(Edit::Mode {
         mode: "auto".into(),
@@ -272,7 +267,7 @@ async fn a_provider_taken_out_of_the_queue_gives_up_the_request_awaiting_the_ver
 #[tokio::test]
 async fn any_answer_to_the_probe_keeps_the_ordinary_retry_and_the_switch_turns_it_off() {
     for probe in [true, false] {
-        let port = free_port().await;
+        let port = free_port();
         let listings = Arc::new(AtomicUsize::new(0));
         let server = upstream(port, listings.clone(), true).await;
         let (f, _dir, mut changes) = fixture(port, true, probe).await;
@@ -293,7 +288,7 @@ async fn any_answer_to_the_probe_keeps_the_ordinary_retry_and_the_switch_turns_i
     ignore = "a refused loopback connection takes Windows about two seconds, which these timings do not allow for"
 )]
 async fn held_requests_share_one_probe_and_a_resend_is_held_again() {
-    let port = free_port().await;
+    let port = free_port();
     let (f, _dir, mut changes) = fixture(port, true, true).await;
     let (first, second) = (send(&f), send(&f));
     held(&f, 2).await;
@@ -345,7 +340,7 @@ fn freeze(f: &Fixture, frozen: bool) {
 
 #[tokio::test]
 async fn a_freeze_stops_the_probe_and_the_thaw_resumes_it() {
-    let port = free_port().await;
+    let port = free_port();
     let (f, _dir, mut changes) = fixture(port, true, true).await;
     let pending = send(&f);
     held(&f, 1).await;
@@ -384,7 +379,7 @@ async fn a_freeze_stops_the_probe_and_the_thaw_resumes_it() {
     ignore = "a refused loopback connection takes Windows about two seconds, which these timings do not allow for"
 )]
 async fn a_request_awaiting_the_verdict_does_not_block_the_thaw() {
-    let port = free_port().await;
+    let port = free_port();
     let (f, _dir, _changes) = fixture(port, true, true).await;
     // Twenty failed probes decide the network is down: two seconds of checking.
     let mut settings = f.gateway.view().settings;
@@ -422,7 +417,7 @@ async fn a_request_awaiting_the_verdict_does_not_block_the_thaw() {
 
 #[tokio::test]
 async fn a_resend_during_a_freeze_waits_at_admission_until_the_thaw() {
-    let port = free_port().await;
+    let port = free_port();
     let (f, _dir, _changes) = fixture(port, true, true).await;
     let pending = send(&f);
     held(&f, 1).await;
@@ -559,7 +554,7 @@ async fn network_hold_releases_manual_deselected_and_cursor_bound_requests_witho
 {
     // 1. Manual mode: deselecting a held provider terminates the in-flight retry
     // immediately and stops probing the deselected endpoint.
-    let port = free_port().await;
+    let port = free_port();
     let (f, _dir, _changes) = fixture(port, true, true).await;
     let second = server(|_, _| async move {
         Response::builder()
@@ -594,7 +589,7 @@ async fn network_hold_releases_manual_deselected_and_cursor_bound_requests_witho
 
     // 2. Cursor-bound continuation (`previous_response_id`): unqueuing the owner
     // during network_hold aborts immediately with 409 CONFLICT.
-    let codex_port = free_port().await;
+    let codex_port = free_port();
     let cf = Fixture::new(
         ClientId::Codex,
         &[format!("http://127.0.0.1:{codex_port}/v1")],
