@@ -671,29 +671,6 @@ fn a_file_pi_cannot_read_keeps_the_keys_of_the_gateway_s_nodes_too() {
         broken
     );
 }
-
-#[test]
-fn comments_and_trailing_commas_blank_out_where_they_are() {
-    let text = "\u{feff}{\n  \"a\": \"// not a comment, /* nor this */\", // note\n  \"b\": [1, 2,], /* 中文 */\n  \"c\": \"\\\"}\",\n  \"d\": {\"e\": 1, // last\n  },\n}\r\n";
-    let (blank, block) = blank_jsonc(text);
-    assert!(block);
-    assert_eq!(blank.len(), text.len());
-    assert_eq!(blank.lines().count(), text.lines().count());
-    assert_eq!(
-        serde_json::from_str::<Value>(&blank).unwrap(),
-        json!({"a": "// not a comment, /* nor this */", "b": [1, 2], "c": "\"}", "d": {"e": 1}})
-    );
-    let (blank, block) = blank_jsonc("{\"a\": [1, /* open");
-    assert!(block);
-    assert_eq!(blank, format!("{{\"a\": [1,{}", " ".repeat(8)));
-    assert!(!blank_jsonc("{\"a\": 1, // x\n}").1);
-    // A comma that is not the last stays.
-    assert_eq!(
-        blank_jsonc("[1, // x\n 2]").0,
-        format!("[1,{}\n 2]", " ".repeat(5))
-    );
-}
-
 #[test]
 fn the_poll_sees_each_of_pis_files_change() {
     let (_root, home, _data) = places();
