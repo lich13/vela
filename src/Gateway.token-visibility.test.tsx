@@ -9,40 +9,17 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientId, GatewayState } from "./types";
+import { calls, deferred, mock } from "./test-bridge";
 
-const mock = vi.hoisted(() => ({
-  command: vi.fn(),
-  listeners: new Map<string, Set<(value: unknown) => void>>(),
-  confirmAction: vi.fn(async () => true),
-}));
-vi.mock("./bridge", () => ({
-  command: (name: string, args: unknown) =>
-    name === "get_gateway_freeze"
-      ? Promise.resolve({
-          clients: ["codex", "claude", "grok", "dsh"].map((clientId) => ({
-            clientId,
-            frozen: false,
-          })),
-        })
-      : mock.command(name, args),
-  subscribe: vi.fn(async <T,>(name: string, listener: (value: T) => void) => {
-    let listeners = mock.listeners.get(name);
-    if (!listeners) {
-      listeners = new Set();
-      mock.listeners.set(name, listeners);
-    }
-    const wrapped = (value: unknown) => listener(value as T);
-    listeners.add(wrapped);
-    return () => listeners?.delete(wrapped);
-  }),
-}));
-vi.mock("./confirmation", () => ({ confirmAction: mock.confirmAction }));
+vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
+vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 import Gateway from "./Gateway";
 import {
   claudeGatewayDemo,
   gatewayDemo,
   grokGatewayDemo,
   piGatewayDemo,
+  showDocument,
 } from "./test-fixtures";
 
 type CommandArgs = {
@@ -63,7 +40,7 @@ const baseUrlLabel = (clientId: ClientId) =>
 
 function emit(name: string, value: unknown) {
   act(() => {
-    for (const listener of mock.listeners.get(name) ?? []) listener(value);
+    mock.listeners.get(name)?.(value);
   });
 }
 
@@ -86,20 +63,9 @@ function selectInitialClient(clientId: ClientId) {
   localStorage.setItem("vela.main.client", clientId);
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 beforeEach(() => {
   localStorage.clear();
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   gateways = {
     codex: structuredClone(gatewayDemo),
     claude: structuredClone(claudeGatewayDemo),
@@ -112,7 +78,7 @@ beforeEach(() => {
   nextUpdateError = null;
   mock.command.mockReset();
   mock.listeners.clear();
-  mock.confirmAction.mockReset().mockResolvedValue(true);
+  mock.confirm.mockReset().mockResolvedValue(true);
   mock.command.mockImplementation(async (name: string, args?: CommandArgs) => {
     const clientId = args?.clientId ?? "codex";
     const current = gateways[clientId];
@@ -132,10 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   localStorage.clear();
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
 });
 
 describe("gateway provider token visibility", () => {
@@ -292,9 +255,7 @@ describe("gateway provider token visibility", () => {
       ).not.toBeInTheDocument(),
     );
 
-    const updates = mock.command.mock.calls.filter(
-      ([name]) => name === "update_gateway",
-    );
+    const updates = calls("update_gateway");
     expect(updates).toHaveLength(2);
     expect(updates[0][1]).toMatchObject({
       clientId: "codex",
@@ -352,10 +313,7 @@ describe("gateway provider token visibility", () => {
       await user.type(token, "fixture-user-draft-token");
 
       if (visibilitySource === "document visibilitychange") {
-        Object.defineProperty(document, "visibilityState", {
-          configurable: true,
-          value: "hidden",
-        });
+        showDocument(false);
         act(() => document.dispatchEvent(new Event("visibilitychange")));
       } else {
         emit("app-visibility", false);
@@ -433,9 +391,7 @@ describe("gateway provider token visibility", () => {
     await user.click(screen.getByRole("button", { name: "显示访问令牌" }));
     expect(access).toHaveValue("fixture-typed-access-token");
     expect(
-      mock.command.mock.calls.filter(
-        ([name]) => name === "reveal_provider_token",
-      ),
+      calls("reveal_provider_token"),
     ).toHaveLength(1);
   });
 
@@ -466,7 +422,7 @@ describe("gateway provider token visibility", () => {
       } else {
         fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
         await screen.findByRole("button", { name: "添加" });
-        expect(mock.confirmAction).not.toHaveBeenCalled();
+        expect(mock.confirm).not.toHaveBeenCalled();
       }
 
       await act(async () => {

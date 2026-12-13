@@ -8,7 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DshFileView } from "./bridge-contracts";
-import { mock } from "./test-bridge";
+import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 vi.mock("./CodeMirrorSurface", () => ({
@@ -69,10 +69,7 @@ beforeEach(() => {
     throw Error("unexpected fixture command");
   });
 });
-const lastRead = () =>
-  mock.command.mock.calls
-    .filter(([name]) => name === "read_dsh_file")
-    .at(-1)?.[1];
+const lastRead = () => calls("read_dsh_file").at(-1)?.[1];
 function mount() {
   render(
     <DshConfigEditor
@@ -109,13 +106,10 @@ it("keeps the draft after conflict and confirms before profile/file switches", a
 it("keeps a YAML error of a failed save until the draft changes", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
-    const fixture = mock.command.getMockImplementation()!;
-    mock.command.mockImplementation(async (name, args) => {
-      if (name === "save_dsh_file")
-        throw { code: "CONFIG", message: "DSH YAML 格式不支持，请手动处理后重试" };
-      return fixture(name, args);
+    answer("save_dsh_file", () => {
+      throw { code: "CONFIG", message: "DSH YAML 格式不支持，请手动处理后重试" };
     });
-    const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const u =userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     mount();
     const source = await screen.findByRole("textbox", {
       name: "DSH 配置内容",
@@ -136,13 +130,9 @@ it("keeps a YAML error of a failed save until the draft changes", async () => {
 });
 it("原文编辑保留文件原有的 CRLF 换行", async () => {
   doc.text = "a: 1\r\nb: 2\r\n";
-  const fixture = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(async (name, args) => {
-    if (name === "save_dsh_file") {
-      doc = { ...doc, text: args.text, revision: "r2" };
-      return doc;
-    }
-    return fixture(name, args);
+  answer("save_dsh_file", (args) => {
+    doc = { ...doc, text: args.text, revision: "r2" };
+    return doc;
   });
   mount();
   const user = userEvent.setup();
@@ -269,18 +259,13 @@ it("remembers only an actively selected profile across editor mounts", async () 
 });
 
 function withTree() {
-  const read = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(async (name, args) => {
-    if (name === "read_config_tree")
-      return {
-        kind: "table",
-        entries: [
-          ["enabled", { kind: "boolean", value: args.text.includes("true") }],
-        ],
-      };
-    if (name === "patch_config_tree") return `${args.path[0]}: ${args.value}\n`;
-    return read(name, args);
-  });
+  answer("read_config_tree", (args) => ({
+    kind: "table",
+    entries: [
+      ["enabled", { kind: "boolean", value: args.text.includes("true") }],
+    ],
+  }));
+  answer("patch_config_tree", (args) => `${args.path[0]}: ${args.value}\n`);
 }
 
 it("YAML 文件有可视化模式，并与原文共用草稿", async () => {
@@ -304,9 +289,7 @@ it("YAML 文件有可视化模式，并与原文共用草稿", async () => {
   expect(
     await screen.findByRole("switch", { name: "enabled" }),
   ).not.toBeChecked();
-  expect(
-    mock.command.mock.calls.some(([name]) => name === "save_dsh_file"),
-  ).toBe(false);
+  expect(calls("save_dsh_file")).toHaveLength(0);
 });
 
 it("YAML 结构树在本机读取和修改，所选实例只读写文件", async () => {
@@ -364,9 +347,7 @@ it("表单的修改还在写入草稿时连按两次保存，只保存一次", a
   await user.click(screen.getByRole("button", { name: "保存" }));
   await act(async () => gate.open!());
   await waitFor(() => expect(screen.queryByText(/未保存/)).toBeNull());
-  expect(
-    mock.command.mock.calls.filter(([name]) => name === "save_dsh_file"),
-  ).toHaveLength(1);
+  expect(calls("save_dsh_file")).toHaveLength(1);
   expect(doc.text).toBe("enabled: true\n");
   expect(screen.queryByRole("alert")).toBeNull();
 });
@@ -380,9 +361,7 @@ it("does not enable CodeMirror and reads config tree once when opening valid vis
     expect(await screen.findByRole("switch", { name: "enabled" })).toBeInTheDocument();
     expect(spy.mock.calls.length).toBeGreaterThan(0);
     expect(spy.mock.calls.every(([enabled]) => enabled === false)).toBe(true);
-    expect(
-      mock.command.mock.calls.filter(([name]) => name === "read_config_tree"),
-    ).toHaveLength(1);
+    expect(calls("read_config_tree")).toHaveLength(1);
   } finally {
     spy.mockRestore();
   }

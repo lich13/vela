@@ -6,12 +6,11 @@ import type {
   Dashboard,
   Tokens,
   UsageFilter,
-  UsagePage,
   UsageRecord,
 } from "./usage-types";
-import { detailValue, usageState } from "./test-fixtures";
+import { detailValue, serveUsage } from "./test-fixtures";
 
-import { mock } from "./test-bridge";
+import { answer, calls } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import Usage from "./Usage";
@@ -119,42 +118,15 @@ const dashboard: Dashboard = {
 };
 
 beforeEach(() => {
-  mock.command.mockReset();
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
-  mock.command.mockImplementation(
-    async (name: string, args: Record<string, unknown> = {}) => {
-      switch (name) {
-        case "get_gateway":
-          return { providers: [] };
-        case "get_usage_dashboard":
-          return structuredClone(dashboard);
-        case "get_usage_logs": {
-          const filter = args.filter as UsageFilter;
-          return {
-            rows: [structuredClone(record)],
-            total: 1,
-            page: filter.page ?? 1,
-            detailSince: 0,
-          } satisfies UsagePage;
-        }
-        case "get_usage_detail":
-          return structuredClone(record);
-        case "get_usage_state":
-          return structuredClone(usageState);
-        default:
-          throw new Error(`Unexpected fixture command: ${name}`);
-      }
-    },
+  serveUsage(
+    () => [record],
+    () => structuredClone(dashboard),
   );
+  answer("get_gateway", () => ({ providers: [] }));
 });
 
 function lastFilter(name: string): UsageFilter {
-  const call = mock.command.mock.calls
-    .filter(([command]) => command === name)
-    .at(-1);
+  const call = calls(name).at(-1);
   if (!call) throw new Error(`Missing fixture command: ${name}`);
   return (call[1] as { filter: UsageFilter }).filter;
 }
@@ -271,16 +243,11 @@ it("filters only models without successes or consumption before sorting and pagi
     }
     return group;
   });
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(async (name, args) =>
-    name === "get_usage_dashboard"
-      ? {
-          ...structuredClone(dashboard),
-          models: [hidden, ...models],
-          providers: [hidden],
-        }
-      : original(name, args),
-  );
+  answer("get_usage_dashboard", () => ({
+    ...structuredClone(dashboard),
+    models: [hidden, ...models],
+    providers: [hidden],
+  }));
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("table");

@@ -9,7 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import type { ViewState, ConfigDocument } from "./types";
-import { mock as mocks } from "./test-bridge";
+import { answer, calls, deferred, mock as mocks } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
@@ -29,7 +29,13 @@ vi.mock("./CodeMirrorSurface", () => ({
   ),
 }));
 import App from "./App";
-import { gatewayDemo, claudeGatewayDemo } from "./test-fixtures";
+import {
+  gatewayDemo,
+  claudeGatewayDemo,
+  instanceState,
+  tokyo,
+  viewState,
+} from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
 import { clients } from "./ClientSelection";
 import { setInstanceState } from "./instance";
@@ -74,15 +80,8 @@ const antigravityAuth: AntigravityAuthState = {
 };
 /** Has the commands answer with a Claude and an Antigravity account as well. */
 const withClientAccounts = () => {
-  const answer = mocks.command.getMockImplementation()!;
-  mocks.command.mockImplementation(
-    async (name: string, args: Record<string, unknown>) =>
-      name === "get_claude_auth_state"
-        ? structuredClone(claudeAuth)
-        : name === "get_antigravity_auth_state"
-          ? structuredClone(antigravityAuth)
-          : answer(name, args),
-  );
+  answer("get_claude_auth_state", () => structuredClone(claudeAuth));
+  answer("get_antigravity_auth_state", () => structuredClone(antigravityAuth));
 };
 let state: ViewState;
 let doc: ConfigDocument;
@@ -91,7 +90,7 @@ beforeEach(() => {
   mocks.listeners.clear();
   mocks.command.mockReset();
   pendingImports = [];
-  state = {
+  state = viewState({
     accounts: [
       {
         id: "a",
@@ -113,28 +112,14 @@ beforeEach(() => {
     authRevision: "auth-1",
     configRevision: "cfg-1",
     currentState: "saved",
-    preferences: {
-      codexHome: "/test/.codex",
-      claudeHome: "/test/.claude",
-      grokHome: "/test/.grok",
-      dshHome: "/test/.dsh",
-      piHome: "/test/.pi/agent",
-      cliPath: "",
-      theme: "dark",
-      quotaRefreshSeconds: 60,
-      systemNotifications: true,
-      remoteControl: false,
-      autoCheckUpdates: true,
-    },
-    authSync: null,
-    error: null,
-    officialMode: {
-      enabled: false,
-      state: "disabled",
-      accountId: null,
-      error: null,
-    },
-  };
+  });
+  Object.assign(state.preferences, {
+    codexHome: "/test/.codex",
+    claudeHome: "/test/.claude",
+    grokHome: "/test/.grok",
+    dshHome: "/test/.dsh",
+    piHome: "/test/.pi/agent",
+  });
   doc = {
     clientId: "codex",
     guarded: false,
@@ -307,17 +292,10 @@ describe("settings presentation", () => {
       commands: Commands,
       view: unknown = { update: null, install: null, relaunch: null },
     ) => {
-      const answer = mocks.command.getMockImplementation()!;
-      mocks.command.mockImplementation(
-        async (name: string, args: Record<string, unknown>) =>
-          name === "check_for_updates"
-            ? newer
-            : name === "get_app_update"
-              ? view
-              : name === "download_update" || name === "install_update"
-                ? commands[name]?.(args as never)
-                : answer(name, args),
-      );
+      answer("check_for_updates", () => newer);
+      answer("get_app_update", () => view);
+      for (const name of ["download_update", "install_update"] as const)
+        answer(name, (args) => commands[name]?.(args as never));
     };
     const openSettings = async (user: ReturnType<typeof userEvent.setup>) => {
       await user.click(screen.getByRole("button", { name: /^设置/ }));
@@ -535,20 +513,15 @@ describe("settings presentation", () => {
     });
 
     it("keeps a check that arrives before the snapshot of the window", async () => {
-      let answer: (view: unknown) => void = () => {};
-      const late = new Promise((resolve) => (answer = resolve));
-      const fallback = mocks.command.getMockImplementation()!;
-      mocks.command.mockImplementation(
-        async (name: string, args: Record<string, unknown>) =>
-          name === "get_app_update" ? late : fallback(name, args),
-      );
+      const late = deferred<unknown>();
+      answer("get_app_update", () => late.promise);
       render(<App />);
       await screen.findByRole("heading", { name: "账号", level: 1 });
       await waitFor(() => expect(mocks.listeners.has("app-update")).toBe(true));
       act(() => mocks.listeners.get("app-update")!(newer));
       expect(screen.getByRole("img", { name: "新版本 v9.9.0" })).toBeInTheDocument();
       await act(async () =>
-        answer({
+        late.resolve({
           update: { ...newer, hasUpdate: false, latestVersion: "0.60.0" },
           install: null,
           relaunch: null,
@@ -615,16 +588,7 @@ describe("settings presentation", () => {
       ): InstanceState => ({
         revision: "server",
         active: "m1",
-        machines: [
-          {
-            id: "m1",
-            name: "东京",
-            kind: "linux",
-            sshHost: "tokyo",
-            fallbackHost: null,
-            useSudo: false,
-          },
-        ],
+        machines: [tokyo],
         connection: {
           status,
           version: status === "connected" ? "0.61.0" : null,
@@ -633,30 +597,15 @@ describe("settings presentation", () => {
         },
       });
       const leave = () => {
-        setInstanceState({
-          revision: "",
-          active: "local",
-          machines: [],
-          connection: {
-            status: "local",
-            version: null,
-            error: null,
-            unsupported: [],
-          },
-        });
+        setInstanceState(instanceState());
         mocks.local.mockReset();
       };
 
       it("still marks this app's own update when the server does not answer", async () => {
         updates({}, { update: newer, install: null, relaunch: null });
-        const answer = mocks.command.getMockImplementation()!;
-        mocks.command.mockImplementation(
-          async (name: string, args: Record<string, unknown>) => {
-            if (name === "get_state")
-              throw { code: "INSTANCE", message: "无法连接东京" };
-            return answer(name, args);
-          },
-        );
+        answer("get_state", () => {
+          throw { code: "INSTANCE", message: "无法连接东京" };
+        });
         mocks.local.mockImplementation(async () => structuredClone(state));
         setInstanceState(server("offline"));
         const view = render(<App />);
@@ -680,11 +629,7 @@ describe("settings presentation", () => {
         mocks.local.mockImplementation(
           () => new Promise<ViewState>((resolve) => (ownRead = resolve)),
         );
-        const answer = mocks.command.getMockImplementation()!;
-        mocks.command.mockImplementation(
-          async (name: string, args: Record<string, unknown>) =>
-            name === "get_state" ? structuredClone(remote) : answer(name, args),
-        );
+        answer("get_state", () => structuredClone(remote));
         setInstanceState(server("connected"));
         const view = render(<App />);
         try {
@@ -812,16 +757,8 @@ describe("user workflows", () => {
   });
   it("holds a Codex account's delete dialog open while the request is out, so its failure shows there", async () => {
     const user = userEvent.setup();
-    let fail!: (error: unknown) => void;
-    const answer = mocks.command.getMockImplementation()!;
-    mocks.command.mockImplementation(
-      async (name: string, args: Record<string, unknown>) =>
-        name === "delete_account"
-          ? new Promise((_, reject) => {
-              fail = reject;
-            })
-          : answer(name, args),
-    );
+    const { promise: deleting, reject: fail } = deferred<never>();
+    answer("delete_account", () => deleting);
     render(<App />);
     await user.click(
       within(
@@ -848,30 +785,10 @@ describe("user workflows", () => {
   it("offers a copy to another instance for a ChatGPT account only, where there is one and this one hands its accounts out", async () => {
     const user = userEvent.setup();
     mocks.local.mockImplementation(async () => structuredClone(state));
-    const answer = mocks.command.getMockImplementation()!;
-    mocks.command.mockImplementation(
-      async (name: string, args: Record<string, unknown>) =>
-        name === "copy_account" ? "updated" : answer(name, args),
-    );
+    answer("copy_account", () => "updated");
     const shown = (active: string, unsupported: string[] = []): InstanceState => ({
-      revision: "fixture",
-      active,
-      machines: [
-        {
-          id: "m1",
-          name: "东京",
-          kind: "linux",
-          sshHost: "tokyo.example.invalid",
-          fallbackHost: null,
-          useSudo: false,
-        },
-      ],
-      connection: {
-        status: active === "local" ? "local" : "connected",
-        version: null,
-        error: null,
-        unsupported,
-      },
+      ...instanceState(active, unsupported),
+      machines: [tokyo],
     });
     const items = async (name: string) =>
       [
@@ -914,17 +831,7 @@ describe("user workflows", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     } finally {
       view.unmount();
-      setInstanceState({
-        revision: "",
-        active: "local",
-        machines: [],
-        connection: {
-          status: "local",
-          version: null,
-          error: null,
-          unsupported: [],
-        },
-      });
+      setInstanceState(instanceState());
       mocks.local.mockReset();
     }
   });
@@ -996,24 +903,8 @@ describe("user workflows", () => {
     withClientAccounts();
     mocks.local.mockImplementation(async () => structuredClone(state));
     const server = (unsupported: string[]): InstanceState => ({
-      revision: "server",
-      active: "m1",
-      machines: [
-        {
-          id: "m1",
-          name: "东京",
-          kind: "linux",
-          sshHost: "tokyo",
-          fallbackHost: null,
-          useSudo: false,
-        },
-      ],
-      connection: {
-        status: "connected",
-        version: "0.58.0",
-        error: null,
-        unsupported,
-      },
+      ...instanceState("m1", unsupported),
+      machines: [tokyo],
     });
     setInstanceState(server([]));
     const view = render(<App />);
@@ -1069,17 +960,7 @@ describe("user workflows", () => {
       expect(await screen.findByText("Claude 工作账号")).toBeInTheDocument();
     } finally {
       view.unmount();
-      setInstanceState({
-        revision: "",
-        active: "local",
-        machines: [],
-        connection: {
-          status: "local",
-          version: null,
-          error: null,
-          unsupported: [],
-        },
-      });
+      setInstanceState(instanceState());
       mocks.local.mockReset();
     }
   });
@@ -1168,15 +1049,9 @@ describe("user workflows", () => {
       ...updatedState.accounts[0],
       subscription: { planType: "plus", label: "Plus", stale: false },
     };
-    let resolveInitialState!: (value: ViewState) => void;
-    const initialState = new Promise<ViewState>((resolve) => {
-      resolveInitialState = resolve;
-    });
-    const original = mocks.command.getMockImplementation()!;
-    mocks.command.mockImplementation(
-      (name: string, args: Record<string, unknown> = {}) =>
-        name === "get_state" ? initialState : original(name, args),
-    );
+    const { promise: initialState, resolve: resolveInitialState } =
+      deferred<ViewState>();
+    answer("get_state", () => initialState);
 
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
@@ -1208,13 +1083,12 @@ describe("user workflows", () => {
   it("keeps current login progress when the initial login snapshot arrives late", async () => {
     const user = userEvent.setup();
     let resolveInitial!: (value: unknown) => void;
-    const original = mocks.command.getMockImplementation()!;
-    mocks.command.mockImplementation((name, args) =>
-      name === "get_login"
-        ? new Promise((resolve) => {
-            resolveInitial = resolve;
-          })
-        : original(name, args),
+    answer(
+      "get_login",
+      () =>
+        new Promise((resolve) => {
+          resolveInitial = resolve;
+        }),
     );
     render(<App />);
     act(() => mocks.listeners.get("switch-state")?.(state));
@@ -1396,9 +1270,7 @@ describe("user workflows", () => {
         within(dialog).getByRole("textbox", { name: "测试文案" }),
       ).toHaveValue("Reply with a short greeting. fixture draft"),
     );
-    expect(
-      mocks.command.mock.calls.some(([name]) => name === "provider_test_start"),
-    ).toBe(false);
+    expect(calls("provider_test_start")).toHaveLength(0);
   });
 
   it("queues a provider import behind the active API draft without replacing it", async () => {
@@ -1449,11 +1321,7 @@ describe("user workflows", () => {
       await screen.findByRole("heading", { name: "导入供应商" }),
     ).toBeInTheDocument();
     expect(screen.getByText("链接供应商")).toBeInTheDocument();
-    expect(
-      mocks.command.mock.calls.some(
-        ([name]) => name === "confirm_provider_import",
-      ),
-    ).toBe(false);
+    expect(calls("confirm_provider_import")).toHaveLength(0);
   });
   it("preserves Windows CRLF when the editor changes content", async () => {
     doc.text = '# keep\r\nmodel = "original"\r\n';
@@ -1506,11 +1374,7 @@ describe("user workflows", () => {
       text: draft,
       expectedRevision: "cfg-1",
     });
-    expect(
-      mocks.command.mock.calls.some(
-        ([name]) => name === "confirm_provider_import",
-      ),
-    ).toBe(false);
+    expect(calls("confirm_provider_import")).toHaveLength(0);
   });
   it("asks before another instance takes over from an import being confirmed", async () => {
     const u = userEvent.setup();
@@ -1526,21 +1390,7 @@ describe("user workflows", () => {
         },
       },
     ];
-    const local: InstanceState = {
-      revision: "r1",
-      active: "local",
-      machines: [
-        {
-          id: "m1",
-          name: "东京",
-          kind: "linux",
-          sshHost: "tokyo",
-          fallbackHost: null,
-          useSudo: false,
-        },
-      ],
-      connection: { status: "local", version: null, error: null, unsupported: [] },
-    };
+    const local = { ...instanceState(), machines: [tokyo] };
     setInstanceState(local);
     const view = render(<App />);
     try {
@@ -1553,9 +1403,7 @@ describe("user workflows", () => {
       expect(
         screen.getByRole("heading", { name: "导入供应商" }),
       ).toBeInTheDocument();
-      expect(
-        mocks.command.mock.calls.some(([name]) => name === "select_instance"),
-      ).toBe(false);
+      expect(calls("select_instance")).toHaveLength(0);
     } finally {
       view.unmount();
       setInstanceState({ ...local, revision: "", machines: [] });
@@ -1575,9 +1423,7 @@ describe("user workflows", () => {
       "role",
       "status",
     );
-    expect(mocks.command.mock.calls.some((c) => c[0] === "save_config")).toBe(
-      false,
-    );
+    expect(calls("save_config")).toHaveLength(0);
   });
   it("preserves unsaved drafts when external state changes and blocks conflicting saves", async () => {
     const u = userEvent.setup();
@@ -1650,17 +1496,11 @@ describe("user workflows", () => {
   });
   it("shows the config page the platforms this instance has on, and asks before they change under its draft", async () => {
     const u = userEvent.setup();
-    const original = mocks.command.getMockImplementation()!;
-    mocks.command.mockImplementation(
-      async (name: string, args: Record<string, unknown>) =>
-        name === "get_quick"
-          ? {
-              pinned: false,
-              hiddenClients: ["dsh"],
-              hiddenClientsByInstance: { local: ["claude"] },
-            }
-          : original(name, args),
-    );
+    answer("get_quick", () => ({
+      pinned: false,
+      hiddenClients: ["dsh"],
+      hiddenClientsByInstance: { local: ["claude"] },
+    }));
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "配置" }));
@@ -1681,8 +1521,7 @@ describe("user workflows", () => {
     );
     await u.click(within(ask).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(grok).toBeEnabled());
-    const writes = () =>
-      mocks.command.mock.calls.filter(([name]) => name === "set_quick");
+    const writes = () => calls("set_quick");
     expect(writes()).toHaveLength(0);
     // One that comes on can move the page too: it asks, and is saved when agreed to.
     await u.click(screen.getByRole("checkbox", { name: "本机 Claude" }));
@@ -1741,13 +1580,10 @@ describe("quota and notification settings", () => {
 });
 
 it("shows association errors recorded before frontend event subscriptions", async () => {
-  const original = mocks.command.getMockImplementation()!;
-  mocks.command.mockImplementation(
-    async (name: string, args: Record<string, unknown>) =>
-      name === "get_startup_error"
-        ? { code: "IMPORT_LINK", message: "系统需要确认 CC Switch 链接关联" }
-        : original(name, args),
-  );
+  answer("get_startup_error", () => ({
+    code: "IMPORT_LINK",
+    message: "系统需要确认 CC Switch 链接关联",
+  }));
   render(<App />);
   expect(
     await screen.findByText("系统需要确认 CC Switch 链接关联"),
@@ -1792,13 +1628,9 @@ describe("global error banner", () => {
   });
 
   it("keeps a failed first read on screen until a state arrives", async () => {
-    const original = mocks.command.getMockImplementation()!;
-    mocks.command.mockImplementation(
-      async (name: string, args: Record<string, unknown>) => {
-        if (name === "get_state") throw { code: "IO", message: "读取状态失败" };
-        return original(name, args);
-      },
-    );
+    answer("get_state", () => {
+      throw { code: "IO", message: "读取状态失败" };
+    });
     render(<App />);
     expect(await screen.findByText("读取状态失败")).toBeInTheDocument();
     vi.useFakeTimers();
@@ -1850,17 +1682,13 @@ describe("window lifecycle and close draft guard", () => {
       name: "确认操作",
     });
     expect(mocks.command).toHaveBeenCalledWith("open_main", {});
-    expect(
-      mocks.command.mock.calls.some(([name]) => name === "close_main"),
-    ).toBe(false);
+    expect(calls("close_main")).toHaveLength(0);
 
     // Cancel keeps draft open
     await user.click(
       within(confirmDialog).getByRole("button", { name: "取消" }),
     );
-    expect(
-      mocks.command.mock.calls.some(([name]) => name === "close_main"),
-    ).toBe(false);
+    expect(calls("close_main")).toHaveLength(0);
 
     // Confirming close invokes close_main
     await act(async () => {

@@ -8,7 +8,7 @@ import type {
   UsagePage,
   UsageRecord,
 } from "./usage-types";
-import { gatewayDemo } from "./test-fixtures";
+import { gatewayDemo, showDocument } from "./test-fixtures";
 import {
   providerHandoffStatus,
   providerRuntimeStatus,
@@ -76,10 +76,7 @@ beforeEach(() => {
   mock.listeners.clear();
   records = [record()];
   eventRecords = [baseEvent];
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {

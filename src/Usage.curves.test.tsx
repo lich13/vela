@@ -12,7 +12,8 @@ import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageCurves, UsageFilter } from "./usage-types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
+import { showDocument } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -615,10 +616,7 @@ describe("the curves tab of the usage page", () => {
     reports: {},
     error: null,
   });
-  const asked = () =>
-    mock.command.mock.calls.filter(
-      ([command]) => command === "get_usage_curves",
-    );
+  const asked = () => calls("get_usage_curves");
   const flush = () =>
     act(async () => {
       await Promise.resolve();
@@ -631,10 +629,7 @@ describe("the curves tab of the usage page", () => {
     mock.command.mockReset();
     mock.confirm.mockReset();
     mock.listeners.clear();
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
+    showDocument();
     mock.command.mockImplementation(
       async (command: string, args: Record<string, unknown> = {}) => {
         switch (command) {
@@ -851,9 +846,9 @@ describe("the curves tab of the usage page", () => {
     const user = userEvent.setup();
     answer = hosted;
     const saved = () =>
-      mock.command.mock.calls
-        .filter(([command]) => command === "set_usage_settings")
-        .map(([, args]) => (args as { settings: typeof settings }).settings);
+      calls("set_usage_settings").map(
+        ([, args]) => (args as { settings: typeof settings }).settings,
+      );
     render(<Usage />);
     await user.click(await screen.findByRole("tab", { name: "曲线" }));
     // The host is second: the one rate-limited the most is shown first.

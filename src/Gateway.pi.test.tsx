@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientId, GatewayState, PiGatewayInfo } from "./types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -15,7 +15,12 @@ import {
   piWebNotes,
 } from "./pi-gateway";
 import { setInstanceState } from "./instance";
-import { gatewayDemo, piGatewayDemo } from "./test-fixtures";
+import {
+  gatewayDemo,
+  instanceState,
+  piGatewayDemo,
+  tokyo,
+} from "./test-fixtures";
 import type {
   PiLinkInfo,
   PiWebBackend,
@@ -287,8 +292,7 @@ it("sets pi's default model from the node's models and takes it back", async () 
 it("reads pi's node again when pi's own files change, and not for another client's", async () => {
   render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
   await screen.findByRole("button", { name: "添加" });
-  const reads = () =>
-    mock.command.mock.calls.filter(([name]) => name === "get_gateway").length;
+  const reads = () => calls("get_gateway").length;
   const before = reads();
   // A `vela` login appeared in auth.json; nothing changed in the gateway.
   pi = { ...pi, pi: info({ authConflict: true }) };
@@ -573,25 +577,10 @@ it("writes every node changed outside again, pi's own and a link's", async () =>
 });
 
 it("hides the links from an instance that cannot make them, and Antigravity from a server", async () => {
-  const machine = {
-    id: "m1",
-    name: "东京",
-    kind: "linux" as const,
-    sshHost: "tokyo",
-    fallbackHost: null,
-    useSudo: false,
-  };
   const remote = (unsupported: string[]) =>
     setInstanceState({
-      revision: `r-${unsupported.length}`,
-      active: "m1",
-      machines: [machine],
-      connection: {
-        status: "connected",
-        version: "0.60.0",
-        error: null,
-        unsupported,
-      },
+      ...instanceState("m1", unsupported),
+      machines: [tokyo],
     });
   remote([]);
   // A server lists no Antigravity of its own; nor does the page.
@@ -609,12 +598,7 @@ it("hides the links from an instance that cannot make them, and Antigravity from
   render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
   await screen.findByRole("button", { name: "添加" });
   expect(screen.queryByText("接入其他平台")).toBeNull();
-  setInstanceState({
-    revision: "r-local",
-    active: "local",
-    machines: [],
-    connection: { status: "local", version: null, error: null, unsupported: [] },
-  });
+  setInstanceState(instanceState());
 });
 
 /** pi's web search as Rust tells of it, with `patch` over it. */

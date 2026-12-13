@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { mock as mocks } from "./test-bridge";
+import { deferred, mock as mocks } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mocks.confirm }));
 import { flushTestPrompt, useTestPrompt } from "./provider-test-prompt";
@@ -11,14 +11,9 @@ afterEach(() => {
 });
 it("debounces 500 ms and coalesces writes while preserving newer input", async () => {
   vi.useFakeTimers();
-  let release!: () => void;
+  const { promise: held, resolve: release } = deferred();
   mocks.command
-    .mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          release = resolve;
-        }),
-    )
+    .mockImplementationOnce(() => held)
     .mockResolvedValue(undefined);
   const { result, rerender } = renderHook(
     ({ initial }) => useTestPrompt(initial),
@@ -75,14 +70,9 @@ it("flushes before navigation and preserves a failed draft until retry or explic
   expect(result.current.prompt).toBe("new fixture");
 });
 it("waits for an in-flight write and flushes the newest draft before leaving", async () => {
-  let release!: () => void;
+  const { promise: held, resolve: release } = deferred();
   mocks.command
-    .mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          release = resolve;
-        }),
-    )
+    .mockImplementationOnce(() => held)
     .mockResolvedValue(undefined);
   const { result } = renderHook(() => useTestPrompt("saved fixture"));
   act(() => result.current.change("first fixture"));

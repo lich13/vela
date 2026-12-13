@@ -1,20 +1,14 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type {
-  Attempt,
-  Dashboard,
-  UsageFilter,
-  UsagePage,
-  UsageRecord,
-} from "./usage-types";
-import { mock } from "./test-bridge";
+import type { Attempt, Dashboard, UsageRecord } from "./usage-types";
+import { answer, calls, deferred, mock } from "./test-bridge";
 import {
   detailValue,
+  serveUsage,
   usageAttempt,
   usageDashboard,
   usageRecord,
-  usageState,
 } from "./test-fixtures";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -79,50 +73,10 @@ function dashboard(): Dashboard {
 }
 
 let records: UsageRecord[];
-let usageLogsPending: Promise<void> | null = null;
 
 beforeEach(() => {
-  mock.command.mockReset();
-  mock.listeners.clear();
   records = [record()];
-  usageLogsPending = null;
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
-  mock.command.mockImplementation(
-    async (name: string, args: Record<string, unknown> = {}) => {
-      switch (name) {
-        case "get_gateway":
-          return {
-            providers: [{ id: "fixture-provider", name: "Fixture Provider" }],
-          };
-        case "get_usage_state":
-          return structuredClone(usageState);
-        case "get_usage_dashboard":
-          return dashboard();
-        case "get_usage_logs": {
-          if (usageLogsPending) await usageLogsPending;
-          const filter = args.filter as UsageFilter;
-          const page = filter.page ?? 1;
-          const rows: UsagePage["rows"] = records.slice(
-            (page - 1) * 20,
-            page * 20,
-          );
-          return {
-            rows: structuredClone(rows),
-            total: records.length,
-            page,
-            detailSince: 0,
-          } satisfies UsagePage;
-        }
-        case "get_usage_detail":
-          return structuredClone(records.find((item) => item.id === args.id));
-        default:
-          throw new Error(`Unexpected fixture command: ${name}`);
-      }
-    },
-  );
+  serveUsage(() => records, dashboard);
 });
 
 it("uses the second-level finishedAt value for rows and the cell title", async () => {
@@ -160,9 +114,11 @@ it("uses the second-level finishedAt value for rows and the cell title", async (
 
 it("opens one detail request and preserves protocol end precision and event-time basis", async () => {
   const user = userEvent.setup();
-  let releaseUsageLogs!: () => void;
-  usageLogsPending = new Promise<void>((resolve) => {
-    releaseUsageLogs = resolve;
+  const { promise, resolve: releaseUsageLogs } = deferred();
+  const usual = mock.command.getMockImplementation()!;
+  answer("get_usage_logs", async (args) => {
+    await promise;
+    return usual("get_usage_logs", args);
   });
   render(<Usage />);
   const table = await screen.findByRole("table");
@@ -174,9 +130,7 @@ it("opens one detail request and preserves protocol end precision and event-time
   const row = await screen.findByRole("row", { name: /请求详情$/ });
   await user.click(row);
   const dialog = await screen.findByRole("dialog", { name: "请求详情" });
-  expect(
-    mock.command.mock.calls.filter(([name]) => name === "get_usage_detail"),
-  ).toHaveLength(1);
+  expect(calls("get_usage_detail")).toHaveLength(1);
   expect(detailValue(dialog, "列表时间依据")).toHaveTextContent("协议终态");
   expect(detailValue(dialog, "协议终态")).toHaveTextContent(".444");
   expect(detailValue(dialog, "本地结束")).toHaveTextContent(".900");
@@ -207,7 +161,5 @@ it("labels a session row by its finished event and keeps one session detail requ
   const dialog = await screen.findByRole("dialog", { name: "请求详情" });
   expect(detailValue(dialog, "列表时间依据")).toHaveTextContent("会话事件时间");
   expect(within(dialog).getByText("会话")).toBeInTheDocument();
-  expect(
-    mock.command.mock.calls.filter(([name]) => name === "get_usage_detail"),
-  ).toHaveLength(1);
+  expect(calls("get_usage_detail")).toHaveLength(1);
 });

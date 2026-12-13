@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { calls, deferred, mock } from "./test-bridge";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import QuickControls from "./QuickControls";
@@ -24,16 +24,6 @@ const enabled = {
   batterySleep: 0,
   revision: "fixture-after",
 };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-}
 
 beforeEach(() => {
   mock.command.mockReset();
@@ -58,11 +48,7 @@ it.each(["missing", "needsRepair"])(
     fireEvent.click(toggle);
     expect(toggle).toBeDisabled();
     expect(toggle).not.toBeChecked();
-    expect(
-      mock.command.mock.calls.filter(
-        ([name]) => name === "set_clamshell_awake",
-      ),
-    ).toEqual([
+    expect(calls("set_clamshell_awake")).toEqual([
       [
         "set_clamshell_awake",
         { enabled: true, expectedRevision: "fixture-before" },
@@ -146,9 +132,7 @@ it("refreshes external changes after a repair conflict without replaying the tog
   );
   expect(error).not.toHaveBeenCalled();
   expect(notify).not.toHaveBeenCalled();
-  expect(
-    mock.command.mock.calls.filter(([name]) => name === "set_clamshell_awake"),
-  ).toHaveLength(1);
+  expect(calls("set_clamshell_awake")).toHaveLength(1);
 });
 
 it("uses the last confirmed revision and helper result when disabling", async () => {

@@ -1,4 +1,10 @@
-import { within } from "@testing-library/react";
+import { fireEvent, within } from "@testing-library/react";
+import type {
+  AntigravityAuthState,
+  ClaudeAuthState,
+  InstanceState,
+  Machine,
+} from "./bridge-contracts";
 import type { EventRecord } from "./EventLog";
 import { mock } from "./test-bridge";
 import {
@@ -11,11 +17,15 @@ import {
   type EntryKey,
   type GatewayState,
   type Provider,
+  type ProviderQuota,
+  type QuotaPlan,
+  type ViewState,
 } from "./types";
 import {
   ownEntryKey,
   type Attempt,
   type Dashboard,
+  type PricingView,
   type UsageFilter,
   type UsagePage,
   type UsageRecord,
@@ -181,6 +191,41 @@ export function serveUsage(
       }
     },
   );
+}
+
+/**
+ * The page of `pricing`'s models whose names hold the query, by name, as
+ * `search_pricing` answers it.
+ */
+export function searchPricing(
+  pricing: PricingView,
+  args: Record<string, unknown>,
+) {
+  const rows = Object.entries(pricing.models)
+    .filter(([model]) =>
+      model.toLowerCase().includes(String(args.query).toLowerCase()),
+    )
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([model, data]) => ({
+      model,
+      name: null,
+      source: model in pricing.config.fixed ? "fixed" : "sub2api",
+      matchedModel: model,
+      matchedBy: "exact",
+      data,
+    }));
+  return {
+    rows: rows.slice(
+      Number(args.offset),
+      Number(args.offset) + Number(args.limit),
+    ),
+    total: rows.length,
+  };
+}
+
+/** Closes a dialog the way Escape does. */
+export function cancelDialog(dialog: HTMLElement) {
+  fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }));
 }
 
 /** The value beside a label in a detail dialog, outside its collapsed sections. */
@@ -482,4 +527,167 @@ export const piGatewayDemo: GatewayState = {
       }),
     ),
   },
+};
+
+/** A plan of a provider's quota: 8 of 10 USD left, with no reset. */
+export function quotaPlan(overrides: Partial<QuotaPlan> = {}): QuotaPlan {
+  return {
+    name: "每日",
+    remaining: 8,
+    used: 2,
+    total: 10,
+    unit: "USD",
+    unlimited: false,
+    resetAt: null,
+    ...overrides,
+  };
+}
+
+/** A provider's quota as last read, with one plan of {@link quotaPlan}. */
+export function quotaFixture(
+  provider: Provider,
+  overrides: Partial<ProviderQuota> = {},
+): ProviderQuota {
+  return {
+    providerId: provider.id,
+    version: provider.quotaVersion,
+    state: "ok",
+    source: "sub2api",
+    checkedAt: 1_800_000_000,
+    successAt: 1_800_000_000,
+    retryAt: null,
+    stale: false,
+    error: null,
+    keyStatus: null,
+    plans: [quotaPlan()],
+    subscriptions: [],
+    expiresAt: null,
+    expiresAtUnix: null,
+    today: null,
+    totalUsage: null,
+    ...overrides,
+  };
+}
+
+/** Has the document say it is shown, or with `false` hidden. */
+export function showDocument(shown = true) {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: shown ? "visible" : "hidden",
+  });
+}
+
+/** 东京, the server the instance lists of the tests hold. */
+export const tokyo: Machine = {
+  id: "m1",
+  name: "东京",
+  kind: "linux",
+  sshHost: "tokyo",
+  fallbackHost: null,
+  useSudo: false,
+};
+
+/**
+ * The instance shown: this machine, or with `active` a server that answers
+ * every command but `unsupported`. The list holds no server.
+ */
+export const instanceState = (
+  active = "local",
+  unsupported: string[] = [],
+): InstanceState => ({
+  revision: "",
+  active,
+  machines: [],
+  connection:
+    active === "local"
+      ? { status: "local", version: null, error: null, unsupported: [] }
+      : { status: "connected", version: null, error: null, unsupported },
+});
+
+/** What `get_state` answers with no account saved, with `overrides` over it. */
+export const viewState = (overrides: Partial<ViewState> = {}): ViewState => ({
+  accounts: [],
+  authRevision: "fixture-auth-revision",
+  configRevision: "fixture-config-revision",
+  currentState: "missing",
+  preferences: {
+    codexHome: "/fixture/codex",
+    claudeHome: "/fixture/claude",
+    grokHome: "/fixture/grok",
+    dshHome: "/fixture/dsh",
+    piHome: "/fixture/pi",
+    cliPath: "",
+    theme: "dark",
+    quotaRefreshSeconds: 60,
+    systemNotifications: true,
+    remoteControl: false,
+    autoCheckUpdates: true,
+  },
+  authSync: null,
+  error: null,
+  officialMode: {
+    enabled: false,
+    state: "disabled",
+    accountId: null,
+    error: null,
+  },
+  ...overrides,
+});
+
+/** Two saved Claude logins, the first of them in use. */
+export const claudeAuthState: ClaudeAuthState = {
+  revision: "rev-1",
+  loginPresent: true,
+  loginUnidentified: false,
+  accounts: [
+    {
+      id: "acct-1",
+      name: "工作账号",
+      email: "w@example.invalid",
+      organization: "Example Org",
+      plan: "Max 20x",
+      current: true,
+      expired: false,
+      updatedAt: 1710000000,
+    },
+    {
+      id: "acct-2",
+      name: "个人账号",
+      email: "p@example.invalid",
+      organization: null,
+      plan: "Pro",
+      current: false,
+      expired: false,
+      updatedAt: 1710000010,
+    },
+  ],
+};
+
+/** Two saved Antigravity OAuth logins, the first of them in use. */
+export const antigravityAuthState: AntigravityAuthState = {
+  revision: "rev-1",
+  oauthPresent: true,
+  oauthEmail: "user1@example.invalid",
+  oauthAuthMethod: "google-oauth",
+  appRestarted: false,
+  accounts: [
+    {
+      id: "oauth-1",
+      name: "OAuth 主号",
+      email: "user1@example.invalid",
+      sourceType: "google-oauth",
+      updatedAt: 1710000000,
+      current: true,
+      credentialRevision: "cred-1",
+    },
+    {
+      id: "oauth-2",
+      name: "OAuth 备号",
+      email: "user2@example.invalid",
+      sourceType: "jetski-sso",
+      updatedAt: 1710000010,
+      current: false,
+      credentialRevision: "cred-2",
+    },
+  ],
 };

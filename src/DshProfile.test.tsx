@@ -5,7 +5,7 @@ import type { DshPreview } from "./bridge-contracts";
 import { grokGatewayDemo } from "./test-fixtures";
 import type { GatewayState } from "./types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import DshProfile, { connectDsh } from "./DshProfile";
 
@@ -127,13 +127,9 @@ it("preserves manual mode on ordinary sync and enables auto only when connecting
   expect((await connectDsh({ ...state, running: true }, preview)).mode).toBe(
     "manual",
   );
-  expect(
-    mock.command.mock.calls.filter(([name]) => name === "update_gateway"),
-  ).toHaveLength(0);
+  expect(calls("update_gateway")).toHaveLength(0);
   expect((await connectDsh(state, preview)).mode).toBe("auto");
-  expect(
-    mock.command.mock.calls.filter(([name]) => name === "update_gateway"),
-  ).toHaveLength(1);
+  expect(calls("update_gateway")).toHaveLength(1);
 });
 
 it("sends no model on ordinary sync and sends an explicitly changed model", async () => {

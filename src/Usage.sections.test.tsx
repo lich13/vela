@@ -21,8 +21,15 @@ import type {
   UsageState,
 } from "./usage-types";
 
-import { mock } from "./test-bridge";
-import { detailValue, usageAttempt, usageRecord } from "./test-fixtures";
+import { calls, mock } from "./test-bridge";
+import {
+  cancelDialog,
+  detailValue,
+  searchPricing,
+  usageAttempt,
+  usageRecord,
+  showDocument,
+} from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -152,10 +159,7 @@ beforeEach(() => {
     syncing: false,
     revision: "fixture-pricing-1",
   };
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {
@@ -186,28 +190,8 @@ beforeEach(() => {
             settings: structuredClone(args.settings as UsageSettings),
           };
           return structuredClone(state);
-        case "search_pricing": {
-          const rows = Object.entries(pricing.models)
-            .filter(([model]) =>
-              model.toLowerCase().includes(String(args.query).toLowerCase()),
-            )
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([model, data]) => ({
-              model,
-              name: null,
-              source: model in pricing.config.fixed ? "fixed" : "sub2api",
-              matchedModel: model,
-              matchedBy: "exact",
-              data,
-            }));
-          return {
-            rows: rows.slice(
-              Number(args.offset),
-              Number(args.offset) + Number(args.limit),
-            ),
-            total: rows.length,
-          };
-        }
+        case "search_pricing":
+          return searchPricing(pricing, args);
         case "get_pricing":
           return structuredClone(pricing);
         case "configure_pricing": {
@@ -229,10 +213,6 @@ beforeEach(() => {
   );
 });
 
-function calls(name: string) {
-  return mock.command.mock.calls.filter(([command]) => command === name);
-}
-
 function metric(label: string) {
   return screen
     .getByText(label, { selector: ".usage-metrics .usage-metric > span" })
@@ -247,10 +227,6 @@ function rowNames() {
   return bodyRows().map(
     (row) => within(row).getAllByRole("cell")[0].textContent,
   );
-}
-
-function cancelDialog(dialog: HTMLElement) {
-  fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }));
 }
 
 async function renderUsage() {

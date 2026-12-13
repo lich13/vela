@@ -4,7 +4,7 @@ import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { gatewayDemo } from "./test-fixtures";
 
-import { mock } from "./test-bridge";
+import { calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import ProviderImports from "./ProviderImports";
 import type { PendingImport } from "./bridge-contracts";
@@ -101,19 +101,13 @@ it("waits for an existing dialog and preserves its unsaved input", async () => {
   expect(within(dialog).getByText(first.name)).toBeInTheDocument();
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(screen.getByText("••••••••")).toBeInTheDocument();
-  expect(
-    mock.command.mock.calls.some(
-      ([name]) => name === "confirm_provider_import",
-    ),
-  ).toBe(false);
+  expect(calls("confirm_provider_import")).toHaveLength(0);
 });
 
 it("does not duplicate a pending import when events or clicks repeat", async () => {
   pending = [queued(first), queued(first)];
-  let finish!: () => void;
-  confirmWait = new Promise((resolve) => {
-    finish = resolve;
-  });
+  const { promise, resolve: finish } = deferred();
+  confirmWait = promise;
   const notify = vi.fn();
   const user = userEvent.setup();
   render(<ProviderImports notify={notify} />);
@@ -130,11 +124,7 @@ it("does not duplicate a pending import when events or clicks repeat", async () 
   expect(within(dialog).getByRole("button", { name: "取消" })).toBeDisabled();
   await user.click(confirm);
   await act(async () => mock.listeners.get("provider-imports")?.());
-  expect(
-    mock.command.mock.calls.filter(
-      ([name]) => name === "confirm_provider_import",
-    ),
-  ).toHaveLength(1);
+  expect(calls("confirm_provider_import")).toHaveLength(1);
   await act(async () => finish());
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
@@ -201,11 +191,7 @@ it("keeps a failed cancellation visible and advances the queue only after cancel
   expect(mock.command).toHaveBeenCalledWith("cancel_provider_import", {
     id: first.id,
   });
-  expect(
-    mock.command.mock.calls.some(
-      ([name]) => name === "confirm_provider_import",
-    ),
-  ).toBe(false);
+  expect(calls("confirm_provider_import")).toHaveLength(0);
   expect(notify).not.toHaveBeenCalled();
 });
 
@@ -238,9 +224,7 @@ it("shows unsupported local links as errors and only allows cancellation", async
   await screen.findByRole("dialog", { name: "导入供应商" });
   expect(screen.getByRole("alert")).toHaveTextContent("不支持本地导入");
   expect(screen.getByRole("button", { name: "导入" })).toBeDisabled();
-  expect(mock.command.mock.calls.some(([name]) => name === "get_gateway")).toBe(
-    false,
-  );
+  expect(calls("get_gateway")).toHaveLength(0);
   await userEvent.click(screen.getByRole("button", { name: "取消" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),

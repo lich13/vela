@@ -6,6 +6,7 @@ import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import AccountCopy from "./AccountCopy";
 import { setInstanceState } from "./instance";
+import { instanceState } from "./test-fixtures";
 
 const machine = (id: string, name: string): InstanceState["machines"][number] => ({
   id,
@@ -17,15 +18,8 @@ const machine = (id: string, name: string): InstanceState["machines"][number] =>
 });
 /** Two servers beside this machine, with `active` the instance shown. */
 const shown = (active: string): InstanceState => ({
-  revision: "fixture",
-  active,
+  ...instanceState(active),
   machines: [machine("m1", "东京"), machine("m2", "大阪")],
-  connection: {
-    status: active === "local" ? "local" : "connected",
-    version: null,
-    error: null,
-    unsupported: [],
-  },
 });
 const account = { id: "fixture-a1", name: "工作账号" };
 const notify = vi.fn();

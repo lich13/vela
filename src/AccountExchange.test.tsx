@@ -1,21 +1,19 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { ViewState } from "./types";
 import type { PreparedTemplate } from "./TemplateChoice";
 
-import { mock } from "./test-bridge";
+import { calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import AccountExchange from "./AccountExchange";
 import { setInstanceState } from "./instance";
 import type { InstanceState } from "./bridge-contracts";
+import { instanceState, viewState } from "./test-fixtures";
 
 const localInstance = (active = "local"): InstanceState => ({
-  revision: "",
+  ...instanceState(),
   active,
-  machines: [],
-  connection: { status: "local", version: null, error: null, unsupported: [] },
 });
 
 const importPreview = {
@@ -80,33 +78,8 @@ const template: PreparedTemplate = {
 };
 const readyTemplate: PreparedTemplate = { ready: true, token: null, rows: [] };
 
-const savedState: ViewState = {
-  accounts: [],
-  authRevision: "fixture-auth-revision",
-  configRevision: "fixture-config-revision",
-  currentState: "missing",
-  preferences: {
-    codexHome: "/fixture/codex",
-    claudeHome: "/fixture/claude",
-    grokHome: "/fixture/grok",
-    dshHome: "/fixture/dsh",
-    piHome: "/fixture/pi",
-    cliPath: "",
-    theme: "system",
-    quotaRefreshSeconds: 60,
-    systemNotifications: true,
-    remoteControl: false,
-    autoCheckUpdates: true,
-  },
-  authSync: null,
-  error: null,
-  officialMode: {
-    enabled: false,
-    state: "disabled",
-    accountId: null,
-    error: null,
-  },
-};
+const savedState = viewState();
+savedState.preferences.theme = "system";
 
 async function defaultCommand(name: string) {
   switch (name) {
@@ -147,18 +120,6 @@ function mount(mode: "import" | "export") {
     />,
   );
   return { ...view, close, update, notify };
-}
-
-function calls(name: string) {
-  return mock.command.mock.calls.filter(([command]) => command === name);
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
 }
 
 it("disables missing credentials, skips duplicates by default, and explicitly updates one selected duplicate", async () => {

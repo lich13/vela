@@ -2,11 +2,12 @@ import { StrictMode } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import AgentUpdates from "./AgentUpdates";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { instanceState } from "./test-fixtures";
 import type { AgentUpdateResult, AgentVersion, ClientId } from "./types";
 
 const machines: InstanceState["machines"] = [
@@ -16,15 +17,7 @@ const machines: InstanceState["machines"] = [
 const instances = (
   active: "local" | "m1" | "m2",
   unsupported: string[] = [],
-): InstanceState => ({
-  revision: `r-${active}`,
-  active,
-  machines,
-  connection:
-    active === "local"
-      ? { status: "local", version: null, error: null, unsupported: [] }
-      : { status: "connected", version: "0.61.0", error: null, unsupported },
-});
+): InstanceState => ({ ...instanceState(active, unsupported), machines });
 
 const row = (
   client: ClientId,
@@ -94,8 +87,6 @@ const result = (
   version: null,
   ...over,
 });
-const calls = (name: string) =>
-  mock.command.mock.calls.filter(([called]) => called === name);
 let hidden: Record<string, ClientId[]> = {};
 let quick: () => Promise<unknown>;
 let update: (client: ClientId) => Promise<AgentUpdateResult>;

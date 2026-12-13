@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { PiImportPreview, PiImportResult } from "./bridge-contracts";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import PiImport from "./PiImport";
@@ -260,7 +260,5 @@ it("keeps the choices when an import fails and says why", async () => {
   await waitFor(() =>
     expect(mock.command).toHaveBeenCalledWith("cancel_pi_import", { token }),
   );
-  expect(
-    mock.command.mock.calls.filter(([name]) => name === "preview_pi_import"),
-  ).toHaveLength(2);
+  expect(calls("preview_pi_import")).toHaveLength(2);
 });

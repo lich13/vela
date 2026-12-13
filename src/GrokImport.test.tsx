@@ -4,7 +4,7 @@ import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GrokImportPreview } from "./bridge-contracts";
 
-import { mock } from "./test-bridge";
+import { deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import GrokImport from "./GrokImport";
@@ -196,10 +196,8 @@ it("cancels the active preview when the user closes the dialog", async () => {
 });
 
 it("cancels a preview token that arrives after the dialog unmounts", async () => {
-  let resolvePreview!: (value: GrokImportPreview) => void;
-  const pendingPreview = new Promise<GrokImportPreview>((resolve) => {
-    resolvePreview = resolve;
-  });
+  const { promise: pendingPreview, resolve: resolvePreview } =
+    deferred<GrokImportPreview>();
   mock.command.mockImplementation(async (name: string) => {
     if (name === "preview_grok_import") return pendingPreview;
     if (name === "cancel_grok_import") return;

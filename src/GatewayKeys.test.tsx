@@ -3,41 +3,19 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import type { GatewayState } from "./types";
-import { mock } from "./test-bridge";
+import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
-import { gatewayDemo } from "./test-fixtures";
+import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
 import { setInstanceState } from "./instance";
 
 const instances = (active: "local" | "m1"): InstanceState => ({
-  revision: `r-${active}`,
-  active,
-  machines: [
-    {
-      id: "m1",
-      name: "东京",
-      kind: "linux",
-      sshHost: "tokyo",
-      fallbackHost: null,
-      useSudo: false,
-    },
-  ],
-  connection:
-    active === "local"
-      ? { status: "local", version: null, error: null, unsupported: [] }
-      : {
-          status: "connected",
-          version: "0.44.0",
-          error: null,
-          unsupported: [],
-        },
+  ...instanceState(active),
+  machines: [tokyo],
 });
 let state: GatewayState;
 const notify = vi.fn();
-const writes = () =>
-  mock.command.mock.calls
-    .filter(([name]) => name === "update_gateway")
-    .map(([, args]) => args);
+const writes = () => calls("update_gateway").map(([, args]) => args);
 /** The page with the block opened: it starts out closed. */
 const open = async (user: UserEvent) => {
   render(<Gateway notify={notify} />);
@@ -219,10 +197,8 @@ it.each(["local", "m1"] as const)(
 it("says why a copy failed and reports nothing copied", async () => {
   const user = userEvent.setup();
   const block = await open(user);
-  const implementation = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(async (name, args) => {
-    if (name === "copy_gateway_key") throw new Error("无法写入剪贴板");
-    return implementation(name, args);
+  answer("copy_gateway_key", () => {
+    throw new Error("无法写入剪贴板");
   });
   await user.click(block.getByRole("button", { name: "复制 团队" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("无法写入剪贴板");

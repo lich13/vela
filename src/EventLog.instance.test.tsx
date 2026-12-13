@@ -3,8 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { mock } from "./test-bridge";
-import { eventRecord, serveEvents } from "./test-fixtures";
+import { calls, mock } from "./test-bridge";
+import {
+  eventRecord,
+  instanceState,
+  serveEvents,
+  tokyo,
+} from "./test-fixtures";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
@@ -15,36 +20,17 @@ const instance = (
   active: "local" | "m1",
   unsupported: string[] = [],
 ): InstanceState => ({
-  revision: `r-${active}-${unsupported.length}`,
-  active,
-  machines: [
-    {
-      id: "m1",
-      name: "东京",
-      kind: "linux",
-      sshHost: "tokyo",
-      fallbackHost: null,
-      useSudo: false,
-    },
-  ],
-  connection:
-    active === "local"
-      ? { status: "local", version: null, error: null, unsupported: [] }
-      : {
-          status: "connected",
-          version: unsupported.length ? "0.59.0" : "0.60.0",
-          error: null,
-          unsupported,
-        },
+  ...instanceState(active, unsupported),
+  machines: [tokyo],
 });
 /** A server from before pi's links, which reads no pi errors either. */
 const older = () => instance("m1", ["set_pi_link"]);
 const tabs = () =>
   screen.getAllByRole("tab").map((tab) => tab.textContent ?? "");
 const origins = () =>
-  mock.command.mock.calls
-    .filter(([name]) => name === "get_app_events")
-    .map(([, args]) => (args as { filter: { origin: string } }).filter.origin);
+  calls("get_app_events").map(
+    ([, args]) => (args as { filter: { origin: string } }).filter.origin,
+  );
 
 beforeEach(() => {
   serveEvents(() => [eventRecord({ id: "fixture-event" })]);

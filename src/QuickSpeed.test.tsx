@@ -1,9 +1,10 @@
 import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import type { InstanceState, QuickPreferences } from "./bridge-contracts";
+import type { QuickPreferences } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { instanceState, tokyo } from "./test-fixtures";
 import QuickSpeed from "./QuickSpeed";
 import type { UsageSpeed } from "./usage-types";
 
@@ -28,15 +29,9 @@ const speed: UsageSpeed = {
   ],
   accounts: [],
 };
-const local: InstanceState = {
-  revision: "r1",
-  active: "local",
-  machines: [],
-  connection: { status: "local", version: null, error: null, unsupported: [] },
-};
+const local = instanceState();
 let quick: QuickPreferences;
-const asked = () =>
-  mock.command.mock.calls.filter(([name]) => name === "get_usage_speed").length;
+const asked = () => calls("get_usage_speed").length;
 /** The small dials, in the order they stand in. */
 const platforms = () =>
   screen
@@ -163,13 +158,7 @@ it("goes by the shown instance's own list where it has one", async () => {
     "pi 速率",
   ]);
 
-  act(() =>
-    setInstanceState({
-      ...local,
-      active: "m1",
-      connection: { ...local.connection, status: "connected" },
-    }),
-  );
+  act(() => setInstanceState(instanceState("m1")));
   await pass(0);
   expect(platforms()).toEqual([
     "Claude 速率",
@@ -180,17 +169,7 @@ it("goes by the shown instance's own list where it has one", async () => {
   ]);
 
   // An instance from before pi has no dial for it, whatever its list says.
-  act(() =>
-    setInstanceState({
-      ...local,
-      active: "m1",
-      connection: {
-        ...local.connection,
-        status: "connected",
-        unsupported: ["get_pi_auth_state"],
-      },
-    }),
-  );
+  act(() => setInstanceState(instanceState("m1", ["get_pi_auth_state"])));
   await pass(0);
   expect(platforms()).toEqual([
     "Claude 速率",
@@ -203,24 +182,8 @@ it("goes by the shown instance's own list where it has one", async () => {
 it("is not there, and asks nothing, for an instance that cannot say how fast it spends", async () => {
   act(() =>
     setInstanceState({
-      revision: "r2",
-      active: "m1",
-      machines: [
-        {
-          id: "m1",
-          name: "东京",
-          kind: "linux",
-          sshHost: "tokyo",
-          fallbackHost: null,
-          useSudo: false,
-        },
-      ],
-      connection: {
-        status: "connected",
-        version: "0.48.0",
-        error: null,
-        unsupported: ["get_usage_speed"],
-      },
+      ...instanceState("m1", ["get_usage_speed"]),
+      machines: [tokyo],
     }),
   );
   const { container } = render(<QuickSpeed />);

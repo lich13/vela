@@ -3,9 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { mock } from "./test-bridge";
+import { answer, calls, mock } from "./test-bridge";
 import {
   detailValue,
+  instanceState,
   serveUsage,
   usageAttempt,
   usageDashboard,
@@ -154,16 +155,10 @@ const quota: PiUsageQuota = {
     }),
   ],
 };
-const local: InstanceState = {
-  revision: "",
-  active: "local",
-  machines: [],
-  connection: { status: "local", version: null, error: null, unsupported: [] },
-};
+const local = instanceState();
 /** A server that answers every command but those named. */
 const server = (unsupported: string[]): InstanceState => ({
-  revision: "fixture-server",
-  active: "m1",
+  ...instanceState("m1", unsupported),
   machines: [
     {
       id: "m1",
@@ -174,10 +169,7 @@ const server = (unsupported: string[]): InstanceState => ({
       useSudo: false,
     },
   ],
-  connection: { status: "connected", version: null, error: null, unsupported },
 });
-const asked = (name: string) =>
-  mock.command.mock.calls.filter(([called]) => called === name);
 const clients = () => screen.getByLabelText("用量客户端");
 
 beforeEach(() => {
@@ -185,17 +177,9 @@ beforeEach(() => {
     () => [usageRecord()],
     () => usageDashboard(1),
   );
-  const served = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(
-    async (name: string, args?: Record<string, unknown>) =>
-      name === "get_pi_usage_stats"
-        ? structuredClone(stats)
-        : name === "get_pi_usage_quota"
-          ? structuredClone(quota)
-          : name === "sync_usage"
-            ? structuredClone(usageState)
-            : served(name, args),
-  );
+  answer("get_pi_usage_stats", () => structuredClone(stats));
+  answer("get_pi_usage_quota", () => structuredClone(quota));
+  answer("sync_usage", () => structuredClone(usageState));
   mock.confirm.mockResolvedValue(true);
 });
 afterEach(() => act(() => setInstanceState(local)));
@@ -228,11 +212,11 @@ it("gives pi a page of its own, read by pi's own command under the page's filter
   expect(clients()).toHaveValue("pi");
   expect(clients()).toBeDisabled();
   expect(
-    (asked("get_pi_usage_stats").at(-1)![1] as { filter: UsageFilter }).filter
+    (calls("get_pi_usage_stats").at(-1)![1] as { filter: UsageFilter }).filter
       .client,
   ).toBe("pi");
   for (const other of ["get_claude_usage_stats", "get_antigravity_usage_stats"])
-    expect(asked(other)).toHaveLength(0);
+    expect(calls(other)).toHaveLength(0);
 });
 
 it("has no page for pi, and no pi among the clients, on an instance from before pi", async () => {
@@ -241,7 +225,7 @@ it("has no page for pi, and no pi among the clients, on an instance from before 
   await screen.findByRole("option", { name: "Fixture Provider" });
   await user.click(screen.getByRole("tab", { name: "pi" }));
   await screen.findByRole("region", { name: "供应商分布" });
-  const before = asked("get_pi_usage_stats").length;
+  const before = calls("get_pi_usage_stats").length;
 
   act(() => setInstanceState(server(["get_pi_auth_state"])));
   await waitFor(() =>
@@ -253,7 +237,7 @@ it("has no page for pi, and no pi among the clients, on an instance from before 
   );
   await waitFor(() => expect(clients()).toHaveValue(""));
   expect(within(clients()).queryByRole("option", { name: "pi" })).toBeNull();
-  expect(asked("get_pi_usage_stats")).toHaveLength(before);
+  expect(calls("get_pi_usage_stats")).toHaveLength(before);
 });
 
 it("shows each login's quota under its provider and reads it again when pi's quotas change", async () => {
@@ -296,24 +280,24 @@ it("shows each login's quota under its provider and reads it again when pi's quo
       "此登录暂无额度查询",
     ),
   ).toBeInTheDocument();
-  expect(asked("get_pi_usage_quota").at(-1)![1]).toEqual({ refresh: false });
+  expect(calls("get_pi_usage_quota").at(-1)![1]).toEqual({ refresh: false });
 
   // Read again where they changed, by whoever asked; not where they did not.
-  const before = asked("get_pi_usage_quota").length;
+  const before = calls("get_pi_usage_quota").length;
   act(() =>
     mock.listeners.get("pi-quota")?.({ changed: false }),
   );
-  expect(asked("get_pi_usage_quota")).toHaveLength(before);
+  expect(calls("get_pi_usage_quota")).toHaveLength(before);
   act(() =>
     mock.listeners.get("pi-quota")?.({ changed: true }),
   );
   await waitFor(() =>
-    expect(asked("get_pi_usage_quota")).toHaveLength(before + 1),
+    expect(calls("get_pi_usage_quota")).toHaveLength(before + 1),
   );
   // Refreshing the page asks the providers anew.
   await user.click(screen.getByRole("button", { name: "刷新用量" }));
   await waitFor(() =>
-    expect(asked("get_pi_usage_quota").at(-1)![1]).toEqual({ refresh: true }),
+    expect(calls("get_pi_usage_quota").at(-1)![1]).toEqual({ refresh: true }),
   );
 });
 
@@ -326,7 +310,7 @@ it("rebuilds pi's usage from the data sources", async () => {
   expect(within(sources).getByText("pi")).toBeInTheDocument();
   await user.click(within(sources).getByRole("button", { name: "重建 pi 用量" }));
   await waitFor(() =>
-    expect(asked("sync_usage").at(-1)![1]).toEqual({ rebuild: "pi" }),
+    expect(calls("sync_usage").at(-1)![1]).toEqual({ rebuild: "pi" }),
   );
 });
 

@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 import InstanceSwitch, { QuickInstances } from "./InstanceSwitch";
@@ -49,8 +49,6 @@ function serve(patch: Partial<InstanceState> = {}) {
 }
 const commit = (patch: Partial<InstanceState>) =>
   (server = { ...server, ...patch, revision: `r${++revision}` });
-const calls = (name: string) =>
-  mock.command.mock.calls.filter(([called]) => called === name);
 const confirm = vi.fn(async () => true);
 const openMenu = (user: ReturnType<typeof userEvent.setup>) =>
   user.click(screen.getByLabelText(/^当前实例/));
@@ -513,12 +511,7 @@ it("stays where it is when the drafts are kept", async () => {
 it("shows connecting while the server answers and the reason when it does not", async () => {
   serve({ machines: [tokyo] });
   let reject!: (error: unknown) => void;
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name: string, args: unknown) =>
-    name === "select_instance"
-      ? new Promise((_, no) => (reject = no))
-      : original(name, args),
-  );
+  answer("select_instance", () => new Promise((_, no) => (reject = no)));
   const user = userEvent.setup();
   render(<InstanceSwitch confirm={confirm} />);
   await openMenu(user);

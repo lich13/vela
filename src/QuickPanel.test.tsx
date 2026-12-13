@@ -1,29 +1,10 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-const mock = vi.hoisted(() => ({
-  command: vi.fn(),
-  listeners: new Map<string, (v: unknown) => void>(),
-}));
-vi.mock("./bridge", () => ({
+import { calls, mock } from "./test-bridge";
+vi.mock("./bridge", async () => ({
+  ...(await import("./test-bridge")).bridge,
   preview: true,
-  command: mock.command,
-  // A server's panel reads this machine's own look.
-  local: { command: mock.command },
-  subscribe: async (name: string, fn: (v: unknown) => void) => {
-    const previous = mock.listeners.get(name);
-    const listener = (v: unknown) => {
-      previous?.(v);
-      fn(v);
-    };
-    mock.listeners.set(name, listener);
-    return () => {
-      if (mock.listeners.get(name) === listener) {
-        if (previous) mock.listeners.set(name, previous);
-        else mock.listeners.delete(name);
-      }
-    };
-  },
 }));
 import QuickPanel from "./QuickPanel";
 import type { InstanceState } from "./bridge-contracts";
@@ -32,20 +13,17 @@ import { demo } from "./preview";
 import {
   claudeGatewayDemo,
   gatewayDemo,
+  instanceState,
   piGatewayDemo,
+  quotaFixture,
+  quotaPlan,
+  tokyo,
 } from "./test-fixtures";
-import type { GatewayState, ProviderQuota } from "./types";
+import type { GatewayState } from "./types";
 beforeEach(() => {
   localStorage.clear();
   mock.command.mockReset();
   mock.listeners.clear();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown>) => {
       if (name === "get_gateway_freeze")
@@ -85,15 +63,13 @@ it("keeps a newer hide event when the initial visibility read resolves late", as
     expect(mock.listeners.has("panel-visibility")).toBe(true),
   );
   act(() => mock.listeners.get("panel-visibility")?.(false));
-  const reads = mock.command.mock.calls.filter(
-    ([name]) => name === "get_clamshell_state",
-  ).length;
+  const reads = calls("get_clamshell_state").length;
   await act(async () => {
     finish({ pinned: false, visible: true });
     await initial;
   });
   expect(
-    mock.command.mock.calls.filter(([name]) => name === "get_clamshell_state"),
+    calls("get_clamshell_state"),
   ).toHaveLength(reads);
 });
 it.each(["codex", "claude", "grok", "dsh"] as const)(
@@ -127,27 +103,16 @@ it.each(["codex", "claude", "grok", "dsh"] as const)(
 it("omits the provider/account tab row, hides wallet placeholder badges, and compacts large balances", async () => {
   const gateway = structuredClone(gatewayDemo);
   const p = gateway.providers[0];
-  p.quota = {
-    providerId: p.id,
-    version: p.quotaVersion,
-    state: "ok",
-    source: "sub2api",
+  p.quota = quotaFixture(p, {
     checkedAt: 1,
     successAt: 1,
-    retryAt: null,
-    stale: false,
-    error: null,
-    keyStatus: null,
     plans: [
-      {
+      quotaPlan({
         name: "钱包余额",
         remaining: 87495.917,
         used: null,
         total: null,
-        unit: "USD",
-        unlimited: false,
-        resetAt: null,
-      },
+      }),
     ],
     subscriptions: [
       {
@@ -158,11 +123,7 @@ it("omits the provider/account tab row, hides wallet placeholder badges, and com
         plans: [],
       },
     ],
-    expiresAt: null,
-    expiresAtUnix: null,
-    today: null,
-    totalUsage: null,
-  } as ProviderQuota;
+  });
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       if (name === "get_state" || name === "switch_account")
@@ -194,7 +155,7 @@ it("refreshes the waiting budget once on freeze and thaw", async () => {
   await screen.findByText("api.example.com");
   await waitFor(() => expect(mock.listeners.has("gateway-freeze")).toBe(true));
   const reads = () =>
-    mock.command.mock.calls.filter(([name]) => name === "get_gateway").length;
+    calls("get_gateway").length;
   const before = reads();
   await act(async () =>
     mock.listeners.get("gateway-freeze")?.({
@@ -308,28 +269,10 @@ it("keeps provider settings HTTP/SSE-only and opens the API editor", async () =>
 it("keeps the provider quota beside the name in the quick panel", async () => {
   const gateway = structuredClone(gatewayDemo);
   const p = gateway.providers[0];
-  p.quota = {
-    providerId: p.id,
-    version: p.quotaVersion,
-    state: "ok",
-    source: "sub2api",
+  p.quota = quotaFixture(p, {
     checkedAt: 1,
     successAt: 1,
-    retryAt: null,
-    stale: false,
-    error: null,
-    keyStatus: null,
-    plans: [
-      {
-        name: "API Key 配额",
-        remaining: 8,
-        used: 2,
-        total: 10,
-        unit: "USD",
-        unlimited: false,
-        resetAt: null,
-      },
-    ],
+    plans: [quotaPlan({ name: "API Key 配额" })],
     subscriptions: [
       {
         name: "Pro",
@@ -339,11 +282,7 @@ it("keeps the provider quota beside the name in the quick panel", async () => {
         plans: [],
       },
     ],
-    expiresAt: null,
-    expiresAtUnix: null,
-    today: null,
-    totalUsage: null,
-  } as ProviderQuota;
+  });
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       if (name === "get_state" || name === "switch_account")
@@ -643,22 +582,8 @@ it("synchronizes hidden platforms, falls back, and never stops a gateway", async
 
 it("hides by the shown instance's own list, and by the earlier shared one where it has none", async () => {
   const shown = (active: string): InstanceState => ({
-    revision: `r-${active}`,
-    active,
-    machines: [
-      {
-        id: "m1",
-        name: "东京",
-        kind: "linux",
-        sshHost: "tokyo",
-        fallbackHost: null,
-        useSudo: false,
-      },
-    ],
-    connection:
-      active === "local"
-        ? { status: "local", version: null, error: null, unsupported: [] }
-        : { status: "connected", version: null, error: null, unsupported: [] },
+    ...instanceState(active),
+    machines: [tokyo],
   });
   const original = mock.command.getMockImplementation()!;
   mock.command.mockImplementation(
@@ -710,19 +635,8 @@ it("shows pi where the instance knows it, and a platform the instance has where 
         : original(name, args),
   );
   const server = (unsupported: string[]): InstanceState => ({
-    revision: `r-${unsupported.length}`,
-    active: "m1",
-    machines: [
-      {
-        id: "m1",
-        name: "东京",
-        kind: "linux",
-        sshHost: "tokyo",
-        fallbackHost: null,
-        useSudo: false,
-      },
-    ],
-    connection: { status: "connected", version: null, error: null, unsupported },
+    ...instanceState("m1", unsupported),
+    machines: [tokyo],
   });
   const tabs = () =>
     within(screen.getByRole("navigation", { name: "客户端" }))
@@ -759,19 +673,7 @@ it("shows pi where the instance knows it, and a platform the instance has where 
     act(() => setInstanceState(server([])));
     await waitFor(() => expect(tabs().at(-1)).toEqual(["pi", "true"]));
   } finally {
-    act(() =>
-      setInstanceState({
-        revision: "",
-        active: "local",
-        machines: [],
-        connection: {
-          status: "local",
-          version: null,
-          error: null,
-          unsupported: [],
-        },
-      }),
-    );
+    act(() => setInstanceState(instanceState()));
   }
 });
 
@@ -822,9 +724,7 @@ it("refreshes a frozen wait when the panel first observes thaw", async () => {
   });
   render(<QuickPanel />);
   expect(await screen.findByText("已暂存")).toBeInTheDocument();
-  const before = mock.command.mock.calls.filter(
-    ([name]) => name === "get_gateway",
-  ).length;
+  const before = calls("get_gateway").length;
   thawed = true;
   await act(async () =>
     mock.listeners.get("gateway-freeze")!({
@@ -832,7 +732,7 @@ it("refreshes a frozen wait when the panel first observes thaw", async () => {
     }),
   );
   expect(
-    mock.command.mock.calls.filter(([name]) => name === "get_gateway"),
+    calls("get_gateway"),
   ).toHaveLength(before + 1);
   expect(screen.getByText("容量等待")).toBeInTheDocument();
   expect(
@@ -845,12 +745,12 @@ it("signals quick_ready once on top-level mount without repeating on client tab 
   render(<QuickPanel />);
   await screen.findByText(gatewayDemo.providers[0].name);
   expect(
-    mock.command.mock.calls.filter(([name]) => name === "quick_ready"),
+    calls("quick_ready"),
   ).toHaveLength(1);
   await user.click(screen.getByRole("button", { name: "Claude" }));
   await screen.findByText(claudeGatewayDemo.providers[0].name);
   expect(
-    mock.command.mock.calls.filter(([name]) => name === "quick_ready"),
+    calls("quick_ready"),
   ).toHaveLength(1);
 });
 

@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, LoginState, ViewState } from "./types";
 
-import { mock as mocks } from "./test-bridge";
+import { answer, calls, deferred, mock as mocks } from "./test-bridge";
+import { viewState } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import App from "./App";
@@ -22,7 +23,7 @@ beforeEach(() => {
     message: "",
     targetAccountId: null,
   };
-  state = {
+  state = viewState({
     accounts: [
       {
         id: "fixture-current",
@@ -53,30 +54,8 @@ beforeEach(() => {
       },
     ],
     authRevision: "fixture-current-file-revision",
-    configRevision: "fixture-config-revision",
     currentState: "saved",
-    preferences: {
-      codexHome: "/fixture/codex",
-      claudeHome: "/fixture/claude",
-      grokHome: "/fixture/grok",
-      dshHome: "/fixture/dsh",
-      piHome: "/fixture/pi",
-      cliPath: "",
-      theme: "dark",
-      quotaRefreshSeconds: 60,
-      systemNotifications: true,
-      remoteControl: false,
-      autoCheckUpdates: true,
-    },
-    authSync: null,
-    error: null,
-    officialMode: {
-      enabled: false,
-      state: "disabled",
-      accountId: null,
-      error: null,
-    },
-  };
+  });
   mocks.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {
@@ -117,7 +96,7 @@ function accountRow(name: string) {
 }
 
 function loginCalls() {
-  return mocks.command.mock.calls.filter(([name]) => name === "start_login");
+  return calls("start_login");
 }
 
 function expectedRequest(account: Account) {
@@ -203,9 +182,7 @@ describe("targeted account credential refresh", () => {
       expect(
         within(dialog).queryByRole("button", { name: "API Key" }),
       ).not.toBeInTheDocument();
-      expect(
-        mocks.command.mock.calls.some(([name]) => name === "switch_account"),
-      ).toBe(false);
+      expect(calls("switch_account")).toHaveLength(0);
       expect(login.targetAccountId).toBe(account.id);
       for (const other of state.accounts.filter(
         (item) => item.kind === "chatgpt",
@@ -263,25 +240,16 @@ describe("targeted account credential refresh", () => {
     const user = userEvent.setup();
     await mount();
     const controls = within(await openRefresh(user, state.accounts[1]));
-    const original = mocks.command.getMockImplementation()!;
-    let finishCancellation!: () => void;
-    const cancellation = new Promise<void>((resolve) => {
-      finishCancellation = resolve;
+    const { promise: cancellation, resolve: finishCancellation } = deferred();
+    answer("cancel_login", () => {
+      emitLogin({
+        phase: "cancelled",
+        url: null,
+        code: null,
+        message: "登录已取消",
+      });
+      return cancellation;
     });
-    mocks.command.mockImplementation(
-      (name: string, args: Record<string, unknown> = {}) => {
-        if (name === "cancel_login") {
-          emitLogin({
-            phase: "cancelled",
-            url: null,
-            code: null,
-            message: "登录已取消",
-          });
-          return cancellation;
-        }
-        return original(name, args);
-      },
-    );
 
     await user.click(controls.getByRole("button", { name: "取消登录" }));
 
@@ -305,18 +273,11 @@ describe("targeted account credential refresh", () => {
     const user = userEvent.setup();
     await mount();
     const controls = within(await openRefresh(user, state.accounts[1]));
-    const original = mocks.command.getMockImplementation()!;
-    let failCancellation!: (error: Error) => void;
-    const cancellation = new Promise<void>((_, reject) => {
-      failCancellation = reject;
-    });
+    const { promise: cancellation, reject: failCancellation } = deferred();
     const cancel = vi.fn()
       .mockReturnValueOnce(cancellation)
       .mockResolvedValue(undefined);
-    mocks.command.mockImplementation(
-      (name: string, args: Record<string, unknown> = {}) =>
-        name === "cancel_login" ? cancel() : original(name, args),
-    );
+    answer("cancel_login", () => cancel());
 
     await user.click(controls.getByRole("button", { name: "取消登录" }));
     expect(controls.getByText("正在取消登录…")).toBeInTheDocument();
@@ -356,15 +317,8 @@ describe("targeted account credential refresh", () => {
       const user = userEvent.setup();
       await mount();
       const controls = within(await openRefresh(user, state.accounts[1]));
-      const original = mocks.command.getMockImplementation()!;
-      let failCancellation!: (error: Error) => void;
-      const cancellation = new Promise<void>((_, reject) => {
-        failCancellation = reject;
-      });
-      mocks.command.mockImplementation(
-        (name: string, args: Record<string, unknown> = {}) =>
-          name === "cancel_login" ? cancellation : original(name, args),
-      );
+      const { promise: cancellation, reject: failCancellation } = deferred();
+      answer("cancel_login", () => cancellation);
 
       await user.click(controls.getByRole("button", { name: "取消登录" }));
       emitLogin({ phase, message, url: null, code: null });
@@ -412,9 +366,7 @@ describe("targeted account credential refresh", () => {
       ["start_login", expectedRequest(account)],
       ["start_login", expectedRequest(account)],
     ]);
-    expect(
-      mocks.command.mock.calls.some(([name]) => name === "import_current"),
-    ).toBe(false);
+    expect(calls("import_current")).toHaveLength(0);
   });
 
   it("cancels a targeted login when its dialog closes and releases refresh after cancellation", async () => {
@@ -427,9 +379,7 @@ describe("targeted account credential refresh", () => {
     expect(
       screen.queryByRole("dialog", { name: "刷新账号凭据" }),
     ).not.toBeInTheDocument();
-    expect(
-      mocks.command.mock.calls.filter(([name]) => name === "cancel_login"),
-    ).toEqual([["cancel_login"]]);
+    expect(calls("cancel_login")).toEqual([["cancel_login"]]);
     emitLogin({
       phase: "cancelled",
       url: null,

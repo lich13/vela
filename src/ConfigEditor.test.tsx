@@ -9,7 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, it, expect, vi } from "vitest";
 import type { ClientId, ConfigDocument } from "./types";
-import { mock as mocks } from "./test-bridge";
+import { calls, mock as mocks } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
@@ -107,11 +107,7 @@ it("shares visual/source drafts, edits the effective model, and saves once with 
   await u.click(screen.getByRole("button", { name: "可视化" }));
   expect(screen.getByLabelText("默认模型")).toHaveValue("manual-model");
   fireEvent.keyDown(window, { key: "s", ctrlKey: true });
-  await waitFor(() =>
-    expect(
-      mocks.command.mock.calls.filter(([n]) => n === "save_config"),
-    ).toHaveLength(1),
-  );
+  await waitFor(() => expect(calls("save_config")).toHaveLength(1));
   expect(doc.text).toContain('"future":0');
   expect(mocks.command).toHaveBeenCalledWith(
     "save_config",
@@ -204,9 +200,7 @@ it("restores previous configuration only into the draft and confirms client chan
   await screen.findByLabelText("默认模型");
   await u.click(screen.getByLabelText("恢复上次配置"));
   await waitFor(() => expect(screen.getByText("未保存")).toBeInTheDocument());
-  expect(
-    mocks.command.mock.calls.some(([name]) => name === "save_config"),
-  ).toBe(false);
+  expect(calls("save_config")).toHaveLength(0);
   await u.click(screen.getByRole("button", { name: "Codex" }));
   const dialog = await screen.findByRole("dialog", { name: "确认操作" });
   await u.click(within(dialog).getByRole("button", { name: "取消" }));
@@ -230,9 +224,7 @@ it("restores previous configuration only into the draft and confirms client chan
   await waitFor(() =>
     expect(screen.queryByText("未保存")).not.toBeInTheDocument(),
   );
-  expect(
-    mocks.command.mock.calls.some(([name]) => name === "save_config"),
-  ).toBe(false);
+  expect(calls("save_config")).toHaveLength(0);
 });
 
 it("edits Antigravity app config across visual and JSON modes, diffs, restores backup, and guards conflicts", async () => {
@@ -389,9 +381,7 @@ it("edits Antigravity app config across visual and JSON modes, diffs, restores b
     '{"userSettings":{"themeMode":"THEME_MODE_INHERIT"},"future":7}',
   );
   expect(await screen.findByText("配置已变化，草稿已保留")).toBeInTheDocument();
-  expect(
-    mocks.command.mock.calls.some(([name]) => name === "read_config"),
-  ).toBe(false);
+  expect(calls("read_config")).toHaveLength(0);
 });
 
 const switcher = () =>
@@ -879,9 +869,7 @@ it("shows the platforms the instance has on, Antigravity by agy, and the first o
     "true",
   );
   expect(localStorage.getItem("vela.config.client")).toBe("claude");
-  expect(
-    mocks.command.mock.calls.some(([name]) => name === "read_config"),
-  ).toBe(false);
+  expect(calls("read_config")).toHaveLength(0);
   // The DSH view offers the same platforms.
   await u.click(screen.getByRole("button", { name: "DSH" }));
   expect(await screen.findByLabelText("DSH 配置 profile")).toBeVisible();

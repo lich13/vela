@@ -3,9 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState, PiAuthState } from "./bridge-contracts";
 import type { PiUsageQuota } from "./usage-types";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import { setInstanceState } from "./instance";
+import { instanceState, tokyo } from "./test-fixtures";
 import PiAccounts from "./PiAccounts";
 
 type Item = PiAuthState["groups"][number]["accounts"][number];
@@ -124,8 +125,6 @@ const after = (change: (next: PiAuthState) => void) => {
   next.revision = "fixture-r2";
   return next;
 };
-const calls = (name: string) =>
-  mock.command.mock.calls.filter(([called]) => called === name);
 const menu = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
   await user.click(screen.getByLabelText("管理 " + name));
   return within(
@@ -332,24 +331,9 @@ it("holds the split and the delete confirmations open while the request is out, 
 
 it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
   const user = userEvent.setup();
-  const tokyo: InstanceState["machines"][number] = {
-    id: "m1",
-    name: "东京",
-    kind: "linux",
-    sshHost: "tokyo.example.invalid",
-    fallbackHost: null,
-    useSudo: false,
-  };
   const shown = (active: string, unsupported: string[] = []): InstanceState => ({
-    revision: "",
-    active,
+    ...instanceState(active, unsupported),
     machines: [tokyo],
-    connection: {
-      status: active === "local" ? "local" : "connected",
-      version: null,
-      error: null,
-      unsupported,
-    },
   });
   const items = (name: string) =>
     [

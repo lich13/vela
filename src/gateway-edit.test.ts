@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 const { command } = mock;
 import { saveGatewayEdit } from "./gateway-edit";
@@ -20,5 +20,5 @@ it("revalidates a fresh retry rather than removing optimistic concurrency", asyn
   });
   await expect(saveGatewayEdit("codex", gatewayDemo, { op: "renameProvider", id: "primary", name: "Draft" }, null, vi.fn())).rejects.toMatchObject({ code: "CONFLICT" });
   expect(command).toHaveBeenCalledWith("update_gateway", expect.objectContaining({ expectedRevision: "fresh" }));
-  expect(command.mock.calls.filter(([name]) => name === "update_gateway")).toHaveLength(1);
+  expect(calls("update_gateway")).toHaveLength(1);
 });

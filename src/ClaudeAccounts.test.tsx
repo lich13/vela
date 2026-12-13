@@ -12,54 +12,15 @@ import ClaudeAccounts from "./ClaudeAccounts";
 import { subscribe } from "./bridge";
 import type { ClaudeAuthState, InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import {
+  claudeAuthState as initialState,
+  instanceState,
+  tokyo,
+} from "./test-fixtures";
+import { calls, mock } from "./test-bridge";
+vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
-const baseInstance: InstanceState = {
-  revision: "",
-  active: "local",
-  machines: [],
-  connection: { status: "local", version: null, error: null, unsupported: [] },
-};
-
-const mockCommand = vi.fn();
-const listeners = new Map<string, (payload: unknown) => void>();
-
-vi.mock("./bridge", () => ({
-  command: (...args: unknown[]) => mockCommand(...args),
-  subscribe: vi.fn(async (event: string, cb: (payload: unknown) => void) => {
-    listeners.set(event, cb);
-    return () => {
-      listeners.delete(event);
-    };
-  }),
-}));
-
-const initialState: ClaudeAuthState = {
-  revision: "rev-1",
-  loginPresent: true,
-  loginUnidentified: false,
-  accounts: [
-    {
-      id: "acct-1",
-      name: "工作账号",
-      email: "w@example.invalid",
-      organization: "Example Org",
-      plan: "Max 20x",
-      current: true,
-      expired: false,
-      updatedAt: 1710000000,
-    },
-    {
-      id: "acct-2",
-      name: "个人账号",
-      email: "p@example.invalid",
-      organization: null,
-      plan: "Pro",
-      current: false,
-      expired: false,
-      updatedAt: 1710000010,
-    },
-  ],
-};
+const baseInstance = instanceState();
 
 const gatewayNote =
   "Claude 网关接管中：Claude Code 的请求走网关供应商，官方账号在停用网关后才用于请求。";
@@ -76,15 +37,13 @@ const answer = (
   commands: Record<string, (args: never) => unknown> = {},
   state: ClaudeAuthState = initialState,
 ) =>
-  mockCommand.mockImplementation(async (name: string, args: never) =>
+  mock.command.mockImplementation(async (name: string, args: never) =>
     name in commands
       ? commands[name](args)
       : name === "get_gateway"
         ? { clientId: "claude", running: false }
         : state,
   );
-const called = (name: string) =>
-  mockCommand.mock.calls.filter(([command]) => command === name);
 
 const row = (name: string) =>
   screen.getByText(name).closest<HTMLElement>(".account-row")!;
@@ -93,8 +52,8 @@ const notes = () => screen.queryAllByRole("note").map((n) => n.textContent);
 describe("ClaudeAccounts", () => {
   afterEach(() => {
     cleanup();
-    mockCommand.mockReset();
-    listeners.clear();
+    mock.command.mockReset();
+    mock.listeners.clear();
     setInstanceState(baseInstance);
   });
 
@@ -151,37 +110,6 @@ describe("ClaudeAccounts", () => {
     );
     expect(within(other).getByText("删除").closest("button")).toBeEnabled();
     expect(notes()).toEqual([]);
-  });
-
-  it("opens with the heading it is given, then import and export as a pair and a refresh button", async () => {
-    answer();
-    const view = render(
-      <ClaudeAccounts
-        heading={<h1>账号</h1>}
-        notify={vi.fn()}
-        setError={vi.fn()}
-      />,
-    );
-    await screen.findByText("工作账号");
-    const heading = view.container.querySelector<HTMLElement>(".page-heading")!;
-    expect(
-      within(heading).getByRole("heading", { level: 1 }),
-    ).toHaveTextContent("账号");
-    const pair = within(heading).getByRole("group", { name: "账号导入导出" });
-    expect(pair).toHaveClass("exchange-button-group");
-    expect(
-      within(pair)
-        .getAllByRole("button")
-        .map((button) => [button.textContent, button.className]),
-    ).toEqual([
-      ["导入", "exchange-button"],
-      ["导出", "exchange-button"],
-    ]);
-    const refresh = within(heading).getByRole("button", {
-      name: "刷新 Claude 账号",
-    });
-    expect(refresh).toHaveTextContent("刷新");
-    expect(pair).not.toContainElement(refresh);
   });
 
   it("says a login has run out and keeps it from being switched to", async () => {
@@ -337,7 +265,7 @@ describe("ClaudeAccounts", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "切换到 个人账号" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenCalledWith("switch_claude_account", {
+      expect(mock.command).toHaveBeenCalledWith("switch_claude_account", {
         id: "acct-2",
         expectedRevision: "rev-1",
       }),
@@ -355,7 +283,7 @@ describe("ClaudeAccounts", () => {
     });
     fireEvent.click(within(rename).getByRole("button", { name: "保存" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenCalledWith("rename_claude_account", {
+      expect(mock.command).toHaveBeenCalledWith("rename_claude_account", {
         id: "acct-1",
         name: "改名后的账号",
         expectedRevision: "rev-2",
@@ -373,7 +301,7 @@ describe("ClaudeAccounts", () => {
     );
     fireEvent.click(within(remove).getByRole("button", { name: "删除" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenCalledWith("delete_claude_account", {
+      expect(mock.command).toHaveBeenCalledWith("delete_claude_account", {
         id: "acct-1",
         expectedRevision: "rev-3",
       }),
@@ -428,90 +356,22 @@ describe("ClaudeAccounts", () => {
         "Claude 登录状态已变化，请刷新后重试",
       ),
     );
-    await waitFor(() => expect(called("get_claude_auth_state")).toHaveLength(2));
+    await waitFor(() => expect(calls("get_claude_auth_state")).toHaveLength(2));
     expect(notify).not.toHaveBeenCalled();
     expect(row("工作账号")).toHaveClass("selected");
   });
 
-  it("keeps a failed rename in the dialog with its error", async () => {
-    const setError = vi.fn();
-    answer({
-      rename_claude_account: () => {
-        throw {
-          code: "CONFLICT",
-          message: "Claude 登录状态已变化，请刷新后重试",
-        };
-      },
-    });
-    render(<ClaudeAccounts notify={vi.fn()} setError={setError} />);
-    await screen.findByText("工作账号");
-    fireEvent.click(within(row("个人账号")).getByText("重命名"));
-    fireEvent.change(screen.getByLabelText("新名称"), {
-      target: { value: "草稿名称" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(screen.getByLabelText("新名称")).toHaveValue("草稿名称");
-    expect(setError).not.toHaveBeenCalledWith(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-  });
-
-  it("holds the delete confirmation open while the request is out, so its failure shows there", async () => {
-    const setError = vi.fn();
-    let fail!: (error: unknown) => void;
-    answer({
-      delete_claude_account: () =>
-        new Promise((_, reject) => {
-          fail = reject;
-        }),
-    });
-    render(<ClaudeAccounts notify={vi.fn()} setError={setError} />);
-    await screen.findByText("工作账号");
-    fireEvent.click(within(row("个人账号")).getByText("删除"));
-    const remove = screen.getByRole("dialog", { name: "删除账号" });
-    const cancel = within(remove).getByRole("button", { name: "取消" });
-    expect(cancel).toBeEnabled();
-    fireEvent.click(within(remove).getByRole("button", { name: "删除" }));
-    await waitFor(() => expect(cancel).toBeDisabled());
-    fireEvent.click(cancel);
-    await act(async () => {
-      fail({ code: "CONFLICT", message: "Claude 登录状态已变化，请刷新后重试" });
-    });
-    expect(await within(remove).findByRole("alert")).toHaveTextContent(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(setError).not.toHaveBeenCalledWith(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(cancel).toBeEnabled();
-    fireEvent.click(cancel);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
   it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
     const notify = vi.fn();
-    const tokyo: InstanceState["machines"][number] = {
-      id: "m1",
-      name: "东京",
-      kind: "linux",
-      sshHost: "tokyo.example.invalid",
-      fallbackHost: null,
-      useSudo: false,
-    };
     const server = (unsupported: string[]): InstanceState => ({
-      revision: "",
-      active: "m1",
+      ...instanceState("m1", unsupported),
       machines: [tokyo],
-      connection: { status: "connected", version: null, error: null, unsupported },
     });
     const items = () =>
       [...row("工作账号").querySelectorAll(".menu-popover button")].map(
         (button) => button.textContent,
       );
-    mockCommand.mockImplementation(async (name: string) =>
+    mock.command.mockImplementation(async (name: string) =>
       name === "copy_account"
         ? "updated"
         : name === "get_gateway"
@@ -536,7 +396,7 @@ describe("ClaudeAccounts", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "东京" }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith("「东京」已有此账号，已更新登录"));
     expect(
-      mockCommand.mock.calls.filter(([name]) => name === "copy_account"),
+      calls("copy_account"),
     ).toEqual([
       [
         "copy_account",
@@ -558,7 +418,7 @@ describe("ClaudeAccounts", () => {
     await screen.findByText("工作账号");
 
     act(() => {
-      listeners.get("claude-auth-state")?.({
+      mock.listeners.get("claude-auth-state")?.({
         ...initialState,
         revision: "rev-auto",
         accounts: [
@@ -582,7 +442,7 @@ describe("ClaudeAccounts", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "切换到 工作账号" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenCalledWith("switch_claude_account", {
+      expect(mock.command).toHaveBeenCalledWith("switch_claude_account", {
         id: "acct-1",
         expectedRevision: "rev-auto",
       }),
@@ -599,7 +459,7 @@ describe("ClaudeAccounts", () => {
     });
     render(<ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />);
     act(() =>
-      listeners.get("claude-auth-state")?.({
+      mock.listeners.get("claude-auth-state")?.({
         ...initialState,
         accounts: [{ ...initialState.accounts[0], name: "最新账号" }],
       }),
@@ -616,7 +476,7 @@ describe("ClaudeAccounts", () => {
     render(<ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />);
     await screen.findByText("工作账号");
     await waitFor(() => expect(notes()).toEqual([gatewayNote]));
-    expect(mockCommand).toHaveBeenCalledWith("get_gateway", {
+    expect(mock.command).toHaveBeenCalledWith("get_gateway", {
       clientId: "claude",
     });
     expect(screen.getByRole("note")).not.toHaveClass("warning");
@@ -627,15 +487,15 @@ describe("ClaudeAccounts", () => {
 
     // Another client's gateway says nothing about Claude Code's.
     act(() =>
-      listeners.get("gateway-state")?.({ clientId: "codex", running: false }),
+      mock.listeners.get("gateway-state")?.({ clientId: "codex", running: false }),
     );
     expect(notes()).toEqual([gatewayNote]);
     act(() =>
-      listeners.get("gateway-state")?.({ clientId: "claude", running: false }),
+      mock.listeners.get("gateway-state")?.({ clientId: "claude", running: false }),
     );
     expect(notes()).toEqual([]);
     act(() =>
-      listeners.get("gateway-state")?.({ clientId: "claude", running: true }),
+      mock.listeners.get("gateway-state")?.({ clientId: "claude", running: true }),
     );
     expect(notes()).toEqual([gatewayNote]);
   });
@@ -653,7 +513,7 @@ describe("ClaudeAccounts", () => {
     );
     await screen.findByText("工作账号");
     act(() =>
-      listeners.get("gateway-state")?.({ clientId: "claude", running: true }),
+      mock.listeners.get("gateway-state")?.({ clientId: "claude", running: true }),
     );
     await act(async () => {
       finish({ clientId: "claude", running: false });
@@ -683,7 +543,7 @@ describe("ClaudeAccounts", () => {
       screen.getByRole("button", { name: "切换到 个人账号" }),
     ).toBeDisabled();
 
-    act(() => listeners.get("claude-auth-state")?.(initialState));
+    act(() => mock.listeners.get("claude-auth-state")?.(initialState));
     expect(notes()).toEqual([]);
     expect(
       screen.getByRole("button", { name: "切换到 个人账号" }),
@@ -752,7 +612,7 @@ describe("ClaudeAccounts", () => {
     fireEvent.click(submit());
     await waitFor(() => expect(submit()).toBeEnabled());
     expect(notify).not.toHaveBeenCalled();
-    expect(mockCommand).toHaveBeenLastCalledWith("export_claude_accounts", {
+    expect(mock.command).toHaveBeenLastCalledWith("export_claude_accounts", {
       instance: "local",
       ids: ["acct-1"],
       expectedRevision: initialState.revision,
@@ -779,7 +639,7 @@ describe("ClaudeAccounts", () => {
         "已导出 2 个账号；文件包含登录凭据，请妥善保管",
       ),
     );
-    expect(mockCommand).toHaveBeenLastCalledWith("export_claude_accounts", {
+    expect(mock.command).toHaveBeenLastCalledWith("export_claude_accounts", {
       instance: "local",
       ids: ["acct-1", "acct-2"],
       expectedRevision: initialState.revision,
@@ -793,7 +653,7 @@ describe("ClaudeAccounts", () => {
         "已导入 1 个账号，更新 2 个；3 个账号本机的登录相同或更新，未改动",
       ),
     );
-    expect(mockCommand).toHaveBeenLastCalledWith("import_claude_accounts", {
+    expect(mock.command).toHaveBeenLastCalledWith("import_claude_accounts", {
       instance: "local",
       expectedRevision: "rev-1",
     });
@@ -808,7 +668,7 @@ describe("ClaudeAccounts", () => {
         "没有可导入的账号，3 个账号本机的登录相同或更新",
       ),
     );
-    expect(mockCommand).toHaveBeenLastCalledWith("import_claude_accounts", {
+    expect(mock.command).toHaveBeenLastCalledWith("import_claude_accounts", {
       instance: "local",
       expectedRevision: "rev-2",
     });
@@ -816,7 +676,7 @@ describe("ClaudeAccounts", () => {
     // Dismissing the open dialog says nothing and changes nothing.
     const told = notify.mock.calls.length;
     fireEvent.click(importing);
-    await waitFor(() => expect(called("import_claude_accounts")).toHaveLength(4));
+    await waitFor(() => expect(calls("import_claude_accounts")).toHaveLength(4));
     await waitFor(() => expect(importing).toBeEnabled());
     expect(notify).toHaveBeenCalledTimes(told);
     expect(screen.getByText("导入的账号")).toBeInTheDocument();
@@ -835,7 +695,7 @@ describe("ClaudeAccounts", () => {
     await waitFor(() => expect(importing).toBeEnabled());
     fireEvent.click(importing);
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenLastCalledWith("import_claude_accounts", {
+      expect(mock.command).toHaveBeenLastCalledWith("import_claude_accounts", {
         instance: "fixture-machine",
         expectedRevision: initialState.revision,
       }),
@@ -845,38 +705,12 @@ describe("ClaudeAccounts", () => {
     const picker = screen.getByRole("dialog", { name: "导出账号" });
     fireEvent.click(within(picker).getByRole("button", { name: "导出所选" }));
     await waitFor(() =>
-      expect(mockCommand).toHaveBeenLastCalledWith("export_claude_accounts", {
+      expect(mock.command).toHaveBeenLastCalledWith("export_claude_accounts", {
         instance: "fixture-machine",
         ids: ["acct-1", "acct-2"],
         expectedRevision: initialState.revision,
       }),
     );
-  });
-
-  it("导出失败时错误留在勾选窗口内，并重新读取账号状态", async () => {
-    const setError = vi.fn();
-    answer({
-      export_claude_accounts: () => {
-        throw {
-          code: "CONFLICT",
-          message: "Claude 登录状态已变化，请刷新后重试",
-        };
-      },
-    });
-    render(<ClaudeAccounts notify={vi.fn()} setError={setError} />);
-    await screen.findByText("工作账号");
-    fireEvent.click(screen.getByRole("button", { name: "导出 Claude 账号" }));
-    const picker = screen.getByRole("dialog", { name: "导出账号" });
-    fireEvent.click(within(picker).getByRole("button", { name: "导出所选" }));
-    expect(await within(picker).findByRole("alert")).toHaveTextContent(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(setError).not.toHaveBeenCalledWith(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(mockCommand).toHaveBeenLastCalledWith("get_claude_auth_state");
-    fireEvent.click(within(picker).getByRole("button", { name: "取消" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("reports a failed import in the banner and reads the accounts again", async () => {
@@ -896,7 +730,7 @@ describe("ClaudeAccounts", () => {
     await waitFor(() =>
       expect(setError).toHaveBeenCalledWith("文件里有无法识别的账号"),
     );
-    await waitFor(() => expect(called("get_claude_auth_state")).toHaveLength(2));
+    await waitFor(() => expect(calls("get_claude_auth_state")).toHaveLength(2));
     expect(notify).not.toHaveBeenCalled();
   });
 

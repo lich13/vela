@@ -20,10 +20,16 @@ import type {
   UsageSettings,
   UsageState,
 } from "./usage-types";
-import type { ViewState } from "./types";
 
-import { mock } from "./test-bridge";
-import { usageAttempt, usageRecord } from "./test-fixtures";
+import { answer, calls, deferred, mock } from "./test-bridge";
+import {
+  cancelDialog,
+  searchPricing,
+  usageAttempt,
+  usageRecord,
+  viewState,
+  showDocument,
+} from "./test-fixtures";
 import {
   cycleBrief,
   cycleDays,
@@ -171,41 +177,12 @@ beforeEach(() => {
     syncing: false,
     revision: "fixture-revision-1",
   };
-  Object.defineProperty(document, "visibilityState", {
-    configurable: true,
-    value: "visible",
-  });
+  showDocument();
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       switch (name) {
         case "get_state":
-          return {
-            accounts: [],
-            authRevision: "fixture-auth-revision",
-            configRevision: "fixture-config-revision",
-            currentState: "missing",
-            preferences: {
-              codexHome: "/fixture/codex",
-              claudeHome: "/fixture/claude",
-              grokHome: "/fixture/grok",
-              dshHome: "/fixture/dsh",
-              piHome: "/fixture/pi",
-              cliPath: "",
-              theme: "dark",
-              quotaRefreshSeconds: 60,
-              systemNotifications: true,
-              remoteControl: false,
-              autoCheckUpdates: true,
-            },
-            authSync: null,
-            error: null,
-            officialMode: {
-              enabled: false,
-              state: "disabled",
-              accountId: null,
-              error: null,
-            },
-          } satisfies ViewState;
+          return viewState();
         case "get_login":
           return {
             phase: "idle",
@@ -308,28 +285,8 @@ beforeEach(() => {
             settings: structuredClone(args.settings as UsageSettings),
           };
           return structuredClone(state);
-        case "search_pricing": {
-          const rows = Object.entries(pricing.models)
-            .filter(([model]) =>
-              model.toLowerCase().includes(String(args.query).toLowerCase()),
-            )
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([model, data]) => ({
-              model,
-              name: null,
-              source: model in pricing.config.fixed ? "fixed" : "sub2api",
-              matchedModel: model,
-              matchedBy: "exact",
-              data,
-            }));
-          return {
-            rows: rows.slice(
-              Number(args.offset),
-              Number(args.offset) + Number(args.limit),
-            ),
-            total: rows.length,
-          };
-        }
+        case "search_pricing":
+          return searchPricing(pricing, args);
         case "get_pricing":
           return structuredClone(pricing);
         case "configure_pricing": {
@@ -357,10 +314,6 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers());
 
-function calls(name: string) {
-  return mock.command.mock.calls.filter(([command]) => command === name);
-}
-
 function lastFilter(): UsageFilter {
   return calls("get_usage_logs").at(-1)![1].filter;
 }
@@ -387,10 +340,6 @@ async function renderUsage() {
     expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
   });
   return result;
-}
-
-function cancelDialog(dialog: HTMLElement) {
-  fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }));
 }
 
 const rangeLabels: Record<string, string> = {
@@ -552,20 +501,12 @@ describe("usage records", () => {
   });
 
   it("loads the overview while the request log is still pending", async () => {
-    let resolveLogs!: (value: {
+    const { promise: logsResponse, resolve: resolveLogs } = deferred<{
       rows: UsageRecord[];
       total: number;
       page: number;
       detailSince: number;
-    }) => void;
-    const logsResponse = new Promise<{
-      rows: UsageRecord[];
-      total: number;
-      page: number;
-      detailSince: number;
-    }>((resolve) => {
-      resolveLogs = resolve;
-    });
+    }>();
     mock.command
       .mockImplementationOnce(async () => ({
         ...structuredClone(dashboard),
@@ -599,10 +540,8 @@ describe("usage records", () => {
 
   it("keeps the previous overview and rows visible until a refresh resolves", async () => {
     await renderUsage();
-    let resolveDashboard!: (value: Dashboard) => void;
-    const dashboardResponse = new Promise<Dashboard>((resolve) => {
-      resolveDashboard = resolve;
-    });
+    const { promise: dashboardResponse, resolve: resolveDashboard } =
+      deferred<Dashboard>();
     mock.command.mockImplementationOnce(() => dashboardResponse);
 
     fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
@@ -627,10 +566,8 @@ describe("usage records", () => {
   });
 
   it("discards an older overview response after the selected range changes", async () => {
-    let resolveStale!: (value: Dashboard) => void;
-    const staleResponse = new Promise<Dashboard>((resolve) => {
-      resolveStale = resolve;
-    });
+    const { promise: staleResponse, resolve: resolveStale } =
+      deferred<Dashboard>();
     mock.command.mockImplementationOnce(() => staleResponse);
     render(<Usage />);
 
@@ -666,17 +603,13 @@ describe("usage records", () => {
     await flush();
     expect(reportedTokenMetric()).toHaveTextContent("420");
     // From here on the instance answers slower than the refreshes come round.
-    const answered = mock.command.getMockImplementation()!;
     const overviews: ((value: Dashboard) => void)[] = [];
     const pages: ((value: unknown) => void)[] = [];
-    mock.command.mockImplementation(
-      (name: string, args?: Record<string, unknown>) =>
-        name === "get_usage_dashboard"
-          ? new Promise((resolve) => overviews.push(resolve))
-          : name === "get_usage_logs"
-            ? new Promise((resolve) => pages.push(resolve))
-            : answered(name, args),
+    answer(
+      "get_usage_dashboard",
+      () => new Promise((resolve) => overviews.push(resolve)),
     );
+    answer("get_usage_logs", () => new Promise((resolve) => pages.push(resolve)));
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(overviews).toHaveLength(1);
     expect(pages).toHaveLength(1);
@@ -726,13 +659,7 @@ describe("usage records", () => {
 
   it("is not left busy by an overview that leaving its pages let go of", async () => {
     await renderUsage();
-    const answered = mock.command.getMockImplementation()!;
-    mock.command.mockImplementation(
-      (name: string, args?: Record<string, unknown>) =>
-        name === "get_usage_dashboard"
-          ? new Promise(() => {})
-          : answered(name, args),
-    );
+    answer("get_usage_dashboard", () => new Promise(() => {}));
     const bill = screen.getByRole("button", { name: /导出账单/ });
     fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
     expect(bill).toBeDisabled();
@@ -744,11 +671,9 @@ describe("usage records", () => {
   it("says nothing of the cost or of the groups before the overview is read, and nothing where reading it failed", async () => {
     const answered = mock.command.getMockImplementation()!;
     let fail!: (reason: Error) => void;
-    mock.command.mockImplementation(
-      (name: string, args?: Record<string, unknown>) =>
-        name === "get_usage_dashboard"
-          ? new Promise((_, reject) => (fail = reject))
-          : answered(name, args),
+    answer(
+      "get_usage_dashboard",
+      () => new Promise((_, reject) => (fail = reject)),
     );
     render(<Usage />);
     await waitFor(() => expect(calls("get_usage_dashboard")).toHaveLength(1));
@@ -776,11 +701,8 @@ describe("usage records", () => {
   it("keeps saying that the rows could not be read, and does not say there are none", async () => {
     vi.useFakeTimers();
     const answered = mock.command.getMockImplementation()!;
-    mock.command.mockImplementation(
-      (name: string, args?: Record<string, unknown>) =>
-        name === "get_usage_logs"
-          ? Promise.reject(new Error("请求记录读取超时"))
-          : answered(name, args),
+    answer("get_usage_logs", () =>
+      Promise.reject(new Error("请求记录读取超时")),
     );
     render(<Usage />);
     await flush();
@@ -1167,18 +1089,12 @@ describe("usage records", () => {
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(calls("get_usage_logs")).toHaveLength(initial + 1);
 
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "hidden",
-    });
+    showDocument(false);
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     const documentHidden = calls("get_usage_logs").length;
     await act(async () => vi.advanceTimersByTime(15_000));
     expect(calls("get_usage_logs")).toHaveLength(documentHidden);
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
+    showDocument();
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     await flush();
     expect(calls("get_usage_logs")).toHaveLength(documentHidden + 1);
@@ -1729,14 +1645,13 @@ describe("usage navigation", () => {
 it("accepts only the latest detail selection and invalidates pending reads on close and unmount", async () => {
   records = [record({ id: "fixture-first" }), record({ id: "fixture-second" })];
   totalRows = 2;
-  const original = mock.command.getMockImplementation()!;
   const pending: ((value: UsageRecord) => void)[] = [];
-  mock.command.mockImplementation((name, args) =>
-    name === "get_usage_detail"
-      ? new Promise<UsageRecord>((resolve) => {
-          pending.push(resolve);
-        })
-      : original(name, args),
+  answer(
+    "get_usage_detail",
+    () =>
+      new Promise<UsageRecord>((resolve) => {
+        pending.push(resolve);
+      }),
   );
   const view = await renderUsage();
   const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
@@ -1818,12 +1733,10 @@ it("reports the selected source's latest outcome and exposes mixed failures", as
 });
 
 it("requests fresh state after showing and ignores an older hidden response", async () => {
-  const original = mock.command.getMockImplementation()!;
   const reads: ((value: UsageState) => void)[] = [];
-  mock.command.mockImplementation((name, args) =>
-    name === "get_usage_state"
-      ? new Promise<UsageState>((resolve) => reads.push(resolve))
-      : original(name, args),
+  answer(
+    "get_usage_state",
+    () => new Promise<UsageState>((resolve) => reads.push(resolve)),
   );
   render(<Usage />);
   await waitFor(() => expect(reads).toHaveLength(1));
@@ -1852,14 +1765,10 @@ it("requests fresh state after showing and ignores an older hidden response", as
 
 it("refreshes state events without reusing an older state query", async () => {
   const original = mock.command.getMockImplementation()!;
-  let finish!: (value: UsageState) => void;
+  const { promise: first, resolve: finish } = deferred<UsageState>();
   let count = 0;
   mock.command.mockImplementation((name, args) =>
-    name === "get_usage_state" && ++count === 1
-      ? new Promise((resolve) => {
-          finish = resolve;
-        })
-      : original(name, args),
+    name === "get_usage_state" && ++count === 1 ? first : original(name, args),
   );
   render(<Usage />);
   await flush();
@@ -1880,13 +1789,10 @@ it.each(["sync", "export"])(
     await chooseRange("custom");
     await flush();
     const original = mock.command.getMockImplementation()!;
-    let finish!: (value: Dashboard) => void;
+    const { promise: first, resolve: finish } = deferred<Dashboard>();
     let count = 0;
     mock.command.mockImplementation((name, args) => {
-      if (name === "get_usage_dashboard" && ++count === 1)
-        return new Promise((resolve) => {
-          finish = resolve;
-        });
+      if (name === "get_usage_dashboard" && ++count === 1) return first;
       if (name === "export_usage_bill")
         return Promise.resolve({
           requests: 1,
@@ -1933,21 +1839,17 @@ it.each(["sync", "export"])(
 
 it("reports export-only or export-and-clean summary based on bill cleanup checkbox", async () => {
   await renderUsage();
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) => {
-    if (name === "export_usage_bill") {
-      const clean = Boolean(
-        (args as { request?: { clean?: boolean } } | undefined)?.request?.clean,
-      );
-      return Promise.resolve({
-        requests: 2,
-        attempts: 3,
-        cleaned: clean ? 4 : 0,
-        retained: clean ? 1 : 0,
-        cleanupError: null,
-      });
-    }
-    return original(name, args);
+  answer("export_usage_bill", (args) => {
+    const clean = Boolean(
+      (args as { request?: { clean?: boolean } } | undefined)?.request?.clean,
+    );
+    return {
+      requests: 2,
+      attempts: 3,
+      cleaned: clean ? 4 : 0,
+      retained: clean ? 1 : 0,
+      cleanupError: null,
+    };
   });
   fireEvent.click(screen.getByRole("button", { name: "导出账单" }));
   fireEvent.click(screen.getByRole("button", { name: "开始导出" }));

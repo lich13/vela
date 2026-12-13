@@ -9,7 +9,7 @@ import type {
   ProviderTestModels,
   ProviderTestError,
 } from "./bridge-contracts";
-import { mock } from "./test-bridge";
+import { answer, calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import ProviderTesting from "./ProviderTesting";
 type FingerprintBankState = ProviderTestingState["banks"]["modelTrace"];
@@ -218,11 +218,8 @@ it("saves and shares the global prompt without overwriting a draft on refresh", 
 
 it("blocks whitespace and keeps the draft when starting cannot be saved", async () => {
   const user = userEvent.setup();
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) => {
-    if (name === "provider_test_save_prompt")
-      throw new Error("fixture save failed");
-    return original(name, args);
+  answer("provider_test_save_prompt", () => {
+    throw new Error("fixture save failed");
   });
   open();
   const input = await screen.findByDisplayValue("Reply with a short greeting.");
@@ -241,11 +238,8 @@ it("blocks whitespace and keeps the draft when starting cannot be saved", async 
 });
 
 it("preserves an unsaved prompt after a failed flush until explicitly discarded", async () => {
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) => {
-    if (name === "provider_test_save_prompt")
-      throw new Error("fixture save failed");
-    return original(name, args);
+  answer("provider_test_save_prompt", () => {
+    throw new Error("fixture save failed");
   });
   const user = userEvent.setup();
   const close = vi.fn();
@@ -381,16 +375,13 @@ it.each([
     const user = userEvent.setup();
     const state = states[gateway.providers[0].id];
     const bank = state.banks.lmDetector;
-    const delegate = mock.command.getMockImplementation()!;
     let resolveUpdate: (value: typeof bank) => void = () => {};
-    mock.command.mockImplementation((name, args) =>
-      name !== "provider_test_update_bank"
-        ? delegate(name, args)
-        : args.engine === "lmDetector"
-          ? new Promise((resolve) => {
-              resolveUpdate = resolve;
-            })
-          : Promise.resolve(structuredClone(state.banks.modelTrace)),
+    answer("provider_test_update_bank", (args) =>
+      args.engine === "lmDetector"
+        ? new Promise((resolve) => {
+            resolveUpdate = resolve;
+          })
+        : Promise.resolve(structuredClone(state.banks.modelTrace)),
     );
     const showBank = async () => {
       await user.click(await screen.findByRole("tab", { name: "指纹库" }));
@@ -411,9 +402,7 @@ it.each([
       "检查中",
     );
     expect(
-      mock.command.mock.calls
-        .filter(([name]) => name === "provider_test_update_bank")
-        .map(([, args]) => args.engine),
+      calls("provider_test_update_bank").map(([, args]) => args.engine),
     ).toEqual(["modelTrace", "lmDetector"]);
     bank.checkedAt = 1_760_000_000_000;
     bank.updatedAt = result === "updated" ? bank.checkedAt : 1_750_000_000_000;
@@ -449,7 +438,6 @@ it("updates both sources with one click and reports each result on its own", asy
   const user = userEvent.setup();
   const banks = states[gateway.providers[0].id].banks;
   banks.modelTrace.version = { revision: "1111111fixture" };
-  const delegate = mock.command.getMockImplementation()!;
   const settle: Record<
     string,
     {
@@ -457,12 +445,12 @@ it("updates both sources with one click and reports each result on its own", asy
       reject: (error: Error) => void;
     }
   > = {};
-  mock.command.mockImplementation((name, args) =>
-    name === "provider_test_update_bank"
-      ? new Promise((resolve, reject) => {
-          settle[args.engine] = { resolve, reject };
-        })
-      : delegate(name, args),
+  answer(
+    "provider_test_update_bank",
+    (args) =>
+      new Promise((resolve, reject) => {
+        settle[args.engine] = { resolve, reject };
+      }),
   );
   open();
   await user.click(screen.getByRole("tab", { name: "指纹库" }));
@@ -733,10 +721,7 @@ it("prefers remembered models over an earlier catalog default and keeps a retire
     fingerprint: "fixture-retired",
   };
   const delegate = mock.command.getMockImplementation()!;
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: held, resolve: release } = deferred();
   mock.command.mockImplementation(async (name, args) => {
     if (name === "provider_test_state") await held;
     return delegate(name, args);
@@ -1037,14 +1022,13 @@ it("remembers each source count across providers and resets the optional tokeniz
 
 it("orders initial, event and explicit state reads while preserving detection drafts", async () => {
   const user = userEvent.setup();
-  const original = mock.command.getMockImplementation()!;
   const pending: ((value: ProviderTestingState) => void)[] = [];
-  mock.command.mockImplementation((name, args) =>
-    name === "provider_test_state"
-      ? new Promise<ProviderTestingState>((resolve) => {
-          pending.push(resolve);
-        })
-      : original(name, args),
+  answer(
+    "provider_test_state",
+    () =>
+      new Promise<ProviderTestingState>((resolve) => {
+        pending.push(resolve);
+      }),
   );
   const value = (minimum: number) => {
     const current = structuredClone(states[gateway.providers[0].id]);

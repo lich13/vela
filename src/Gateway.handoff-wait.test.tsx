@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GatewayState } from "./types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
 import Gateway from "./Gateway";
@@ -70,9 +70,7 @@ it("renders handoff waiting as neutral, non-clickable provider state", async () 
     ).not.toBeInTheDocument();
     await user.click(status);
   }
-  expect(mock.command.mock.calls.some(([name]) => name === "open_main")).toBe(
-    false,
-  );
+  expect(calls("open_main")).toHaveLength(0);
 });
 
 it("uses the waiting budget label and preserves explicitly saved timeout values", async () => {

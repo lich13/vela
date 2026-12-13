@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 vi.mock("./CodeMirrorSurface", () => ({
@@ -65,8 +65,6 @@ const view = (key: PiFileKey, text: string, rest = {}): PiFileView => ({
   warning: null,
   ...rest,
 });
-const calls = (name: string) =>
-  mock.command.mock.calls.filter(([called]) => called === name);
 const savedText = () => String(calls("save_pi_file").at(-1)![1].text);
 const notify = vi.fn();
 const openAccounts = vi.fn();

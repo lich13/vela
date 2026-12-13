@@ -2,10 +2,15 @@ import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import type { ClientId, GatewayState, ProviderQuota } from "./types";
-import { mock } from "./test-bridge";
+import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
-import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
+import {
+  claudeGatewayDemo,
+  gatewayDemo,
+  instanceState,
+  tokyo,
+} from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
 let state: GatewayState;
 let claudeState: GatewayState;
@@ -82,8 +87,7 @@ describe("gateway controls", () => {
         expect.objectContaining({ expectedRevision: original }),
       );
       expect(key).toHaveValue("fixture-key");
-      const writes = () =>
-        mock.command.mock.calls.filter(([name]) => name === "update_gateway");
+      const writes = () => calls("update_gateway");
       expect(writes()).toHaveLength(1);
       // The authoritative version can change again without delivering a frontend event.
       current = { ...current, revision: "latest-on-retry" };
@@ -178,9 +182,7 @@ describe("gateway controls", () => {
         screen.queryByRole("dialog", { name: /^编辑供应商/ }),
       ).not.toBeInTheDocument(),
     );
-    const edits = mock.command.mock.calls
-      .filter(([command]) => command === "update_gateway")
-      .map(([, args]) => args);
+    const edits = calls("update_gateway").map(([, args]) => args);
     expect(edits).toHaveLength(2);
     expect(edits[0]).toEqual({
       clientId: "codex",
@@ -316,9 +318,7 @@ describe("gateway controls", () => {
         name: `编辑供应商 · ${state.providers[0].name}`,
       }),
     ).toBeInTheDocument();
-    expect(
-      mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-    ).toBe(false);
+    expect(calls("update_gateway")).toHaveLength(0);
   });
 
   it("waits for the requested client before consuming connection-test navigation", async () => {
@@ -353,9 +353,7 @@ describe("gateway controls", () => {
       clientId: "claude",
       providerId: target.id,
     });
-    expect(
-      mock.command.mock.calls.some(([name]) => name === "provider_test_start"),
-    ).toBe(false);
+    expect(calls("provider_test_start")).toHaveLength(0);
   });
 
   it("accepts an optional display name without adding model settings", async () => {
@@ -555,9 +553,7 @@ it("refreshes authoritative configuration after a cap conflict, preserves input 
     screen.getByRole("button", { name: "api.example.com 并发上限" }),
   ).toHaveTextContent("并发 0/12");
   expect(
-    mock.command.mock.calls
-      .filter(([name]) => name === "update_gateway")
-      .map(([, args]) => args.edit.op),
+    calls("update_gateway").map(([, args]) => args.edit.op),
   ).toEqual(["concurrencyProvider", "concurrencyProvider"]);
   expect(state.providers[0].queued).toBe(false);
 });
@@ -672,13 +668,9 @@ describe("client isolation", () => {
     await user.click(screen.getByRole("button", { name: "Codex" }));
     await screen.findByLabelText(`${state.providers[0].name} 操作`);
     expect(
-      mock.command.mock.calls
-        .filter(([name]) => name === "get_gateway")
-        .map(([, args]) => args.clientId),
+      calls("get_gateway").map(([, args]) => args.clientId),
     ).toEqual(["codex", "claude", "codex"]);
-    expect(
-      mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-    ).toBe(false);
+    expect(calls("update_gateway")).toHaveLength(0);
   });
 
   it("keeps an unsaved settings draft when switching is refused and discards it only after confirmation", async () => {
@@ -717,9 +709,7 @@ describe("client isolation", () => {
     expect(
       screen.getByRole("spinbutton", { name: "共享本地端口" }),
     ).toHaveValue(claudeState.settings.port);
-    expect(
-      mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-    ).toBe(false);
+    expect(calls("update_gateway")).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Codex" }));
     await screen.findByLabelText(`${state.providers[0].name} 操作`);
     expect(
@@ -1001,16 +991,11 @@ it("asks before a tab switch drops an unsaved draft", async () => {
   await waitFor(() =>
     expect(tab("端点")).toHaveAttribute("aria-pressed", "true"),
   );
-  expect(
-    mock.command.mock.calls.some(([command]) => command === "update_gateway"),
-  ).toBe(false);
+  expect(calls("update_gateway")).toHaveLength(0);
 });
 
 describe("saving a draft from the tab bar", () => {
-  const edits = () =>
-    mock.command.mock.calls
-      .filter(([name]) => name === "update_gateway")
-      .map(([, args]) => args.edit);
+  const edits = () => calls("update_gateway").map(([, args]) => args.edit);
   const choose = async (label: string) =>
     userEvent.click(
       within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
@@ -1160,30 +1145,8 @@ it("opens the model mapping tab for DSH model rules on request", async () => {
 
 it("asks where a copy goes once there is another instance, and names only the provider", async () => {
   const { setInstanceState } = await import("./instance");
-  const local = {
-    revision: "",
-    active: "local",
-    machines: [],
-    connection: {
-      status: "local" as const,
-      version: null,
-      error: null,
-      unsupported: [],
-    },
-  };
-  setInstanceState({
-    ...local,
-    machines: [
-      {
-        id: "m1",
-        name: "东京",
-        kind: "linux",
-        sshHost: "tokyo",
-        fallbackHost: null,
-        useSudo: false,
-      },
-    ],
-  });
+  const local = instanceState();
+  setInstanceState({ ...local, machines: [tokyo] });
   try {
     const user = userEvent.setup();
     const notify = vi.fn();
@@ -1344,9 +1307,7 @@ it("opens the API editor on request and starts it afresh for each request", asyn
   // App confirms discarding before emitting this new navigation sequence.
   rerender(focus(2));
   await waitFor(() => expect(address()).toHaveValue(baseUrl));
-  expect(
-    mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-  ).toBe(false);
+  expect(calls("update_gateway")).toHaveLength(0);
 });
 
 it.each(["codex", "claude", "grok", "dsh"] as const)(
@@ -1423,13 +1384,12 @@ it("refreshes on show and keeps a newer gateway event over the resumed read", as
   await screen.findByRole("button", { name: "启用" });
   await act(async () => mock.listeners.get("app-visibility")!(false));
   let resolve!: (value: GatewayState) => void;
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) =>
-    name === "get_gateway"
-      ? new Promise<GatewayState>((done) => {
-          resolve = done;
-        })
-      : original(name, args),
+  answer(
+    "get_gateway",
+    () =>
+      new Promise<GatewayState>((done) => {
+        resolve = done;
+      }),
   );
   await act(async () => mock.listeners.get("app-visibility")!(true));
   await act(async () =>
