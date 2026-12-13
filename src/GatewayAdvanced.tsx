@@ -2,7 +2,7 @@ import { command } from "./bridge";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import FailureRuleDialog from "./FailureRuleDialog";
 import { failureCategories, type FailureRule } from "./failure-policy-types";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import {
   errorOf,
   type ClientId,
@@ -10,6 +10,7 @@ import {
   type GatewayListener,
 } from "./types";
 import { useTransientError } from "./transient-error";
+import { useDirtyReport } from "./draft-report";
 import type { EditRevision } from "./gateway-edit";
 
 type NumberField = Exclude<
@@ -50,8 +51,8 @@ export default function Advanced({
     [rawValues, setRawValues] = useState<DraftValues>({}),
     [retrySave, setRetrySave] = useState(false),
     [error, setError] = useTransientError();
-  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const editing = localDraft !== null || Object.keys(rawValues).length > 0;
+  useDirtyReport(editing, onDirtyChange);
   const draft = localDraft ?? settings;
   // The revision the draft was begun from; an unedited form saves over the
   // one it shows.
@@ -124,14 +125,10 @@ export default function Advanced({
       if (editing) {
         setLocalDraft(null);
         setRawValues({});
-        onDirtyChange?.(false);
       }
       return;
     }
-    if (!editing) {
-      baseRevision.current = revision;
-      onDirtyChange?.(true);
-    }
+    if (!editing) baseRevision.current = revision;
     setRawValues(nextRaw);
     setLocalDraft(next);
   };
@@ -269,10 +266,8 @@ export default function Advanced({
               setLocalDraft(null);
               setRawValues({});
               setRetrySave(false);
-              onDirtyChange?.(false);
             })
             .catch((e) => {
-              if (!editing) onDirtyChange?.(true);
               setLocalDraft((prev) => prev ?? settings);
               setRetrySave(true);
               setError(errorOf(e).message);

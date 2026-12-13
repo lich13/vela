@@ -20,6 +20,7 @@ import {
   type ProviderKind,
 } from "./types";
 import { useTransientError } from "./transient-error";
+import { useBusyReport, useDirtyReport } from "./draft-report";
 import type { GatewayEdit } from "./bridge-contracts";
 import type { EditRevision } from "./gateway-edit";
 import Modal from "./Modal";
@@ -177,9 +178,7 @@ function ProviderApiForm({
   const { remote } = useInstance();
   const [busy, setBusy] = useState(false),
     [error, setError] = useTransientError();
-  useEffect(() => {
-    onBusyChange(busy);
-  }, [busy, onBusyChange]);
+  useBusyReport(busy, onBusyChange);
   // The name the gateway holds, which a retry must not rename to again.
   const savedName = useRef(dialog.item?.name);
   const [name, setName] = useState(dialog.item ? dialog.item.name : ""),
@@ -518,10 +517,7 @@ function ProviderApiForm({
     abilities.snapshot,
   ]);
   const initialDraft = useRef(snapshot);
-  useEffect(() => {
-    onDirtyChange?.(snapshot !== initialDraft.current);
-  }, [snapshot, onDirtyChange]);
-  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+  useDirtyReport(snapshot !== initialDraft.current, onDirtyChange);
   return (
     <form
       className="gateway-form provider-form"
