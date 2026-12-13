@@ -1,6 +1,15 @@
 use super::*;
 use std::time::Duration;
 
+/// The clients detection runs for: no fingerprint bank holds Antigravity's models.
+const SCHEDULED: [ClientId; 5] = [
+    ClientId::Codex,
+    ClientId::Claude,
+    ClientId::Grok,
+    ClientId::Dsh,
+    ClientId::Pi,
+];
+
 pub(super) fn smart_interval(requests: u64, minimum: u32) -> Option<u32> {
     let minutes = match requests {
         0 => return None,
@@ -52,17 +61,11 @@ impl Service {
                 .filter(|(_, config)| config.enabled && config.mode == "smart")
                 .filter_map(|(key, _)| key.split_once(':').map(|(client, _)| client))
                 .collect();
-            [
-                ClientId::Codex,
-                ClientId::Claude,
-                ClientId::Grok,
-                ClientId::Dsh,
-                ClientId::Pi,
-            ]
-            .into_iter()
-            .filter(|client| enabled.contains(client_key(*client)))
-            .map(|client| (client, format!("{}:", client_key(client))))
-            .collect::<Vec<_>>()
+            SCHEDULED
+                .into_iter()
+                .filter(|client| enabled.contains(client_key(*client)))
+                .map(|client| (client, format!("{}:", client_key(client))))
+                .collect::<Vec<_>>()
         };
         for (client, prefix) in clients {
             let counts = self
@@ -311,66 +314,39 @@ impl Service {
             .freeze_gate()
             .subscribe_control();
         tokio::spawn(async move {
-            loop {
-                let Some(shared) = weak.upgrade() else {
-                    break;
-                };
-                let service = Self(shared.clone());
-                if service.sync_disabled_if_idle() {
-                    tokio::select! {
-                        _ = shared.scheduler_wake.notified() => {},
-                        changed = freeze.changed() => if changed.is_err() { break; },
-                    }
-                } else {
-                    let sleep_dur = service.next_due_sleep(now());
-                    let sleep_ms = sleep_dur.as_millis() as i64;
-                    let before_sleep = now();
-                    let expected_wake = before_sleep.saturating_add(sleep_ms);
-                    let mut timer_fired = false;
-                    tokio::select! {
-                        _ = tokio::time::sleep(sleep_dur) => { timer_fired = true; },
-                        _ = shared.scheduler_wake.notified() => {},
-                        changed = freeze.changed() => if changed.is_err() { break; },
-                    }
-                    let Some(shared) = weak.upgrade() else {
-                        break;
-                    };
-                    let service = Self(shared);
-                    let wall = now();
-                    let suspended = wall < before_sleep
-                        || (timer_fired && wall.saturating_sub(expected_wake) > 90_000);
-                    if !suspended && service.sync_disabled_if_idle() {
-                        continue;
-                    }
-                    let tick_service = service.clone();
-                    let result =
-                        tokio::task::spawn_blocking(move || tick_service.tick(wall, suspended))
-                            .await
-                            .map_err(|_| failure("定时检测调度失败"))
-                            .and_then(|r| r);
-                    if let Err(error) = result {
-                        let mut data = service.0.data.lock();
-                        if data.error.as_ref() != Some(&error.message) {
-                            data.error = Some(error.message);
-                            drop(data);
-                            service.changed();
-                        }
-                    }
-                    continue;
-                }
-                let Some(shared) = weak.upgrade() else {
-                    break;
-                };
+            while let Some(shared) = weak.upgrade() {
                 let service = Self(shared);
-                if service.sync_disabled_if_idle() {
-                    continue;
+                // With nothing due, only a change of settings or of the
+                // freeze starts a round.
+                let sleep =
+                    (!service.sync_disabled_if_idle()).then(|| service.next_due_sleep(now()));
+                let before_sleep = now();
+                let mut timer_fired = false;
+                tokio::select! {
+                    _ = async {
+                        match sleep {
+                            Some(sleep) => tokio::time::sleep(sleep).await,
+                            None => std::future::pending().await,
+                        }
+                    } => timer_fired = true,
+                    _ = service.0.scheduler_wake.notified() => {},
+                    changed = freeze.changed() => if changed.is_err() { break; },
                 }
                 let wall = now();
+                let expected_wake =
+                    before_sleep.saturating_add(sleep.map_or(0, |s| s.as_millis() as i64));
+                let suspended = sleep.is_some()
+                    && (wall < before_sleep
+                        || (timer_fired && wall.saturating_sub(expected_wake) > 90_000));
+                if !suspended && service.sync_disabled_if_idle() {
+                    continue;
+                }
                 let tick_service = service.clone();
-                let result = tokio::task::spawn_blocking(move || tick_service.tick(wall, false))
-                    .await
-                    .map_err(|_| failure("定时检测调度失败"))
-                    .and_then(|r| r);
+                let result =
+                    tokio::task::spawn_blocking(move || tick_service.tick(wall, suspended))
+                        .await
+                        .map_err(|_| failure("定时检测调度失败"))
+                        .and_then(|r| r);
                 if let Err(error) = result {
                     let mut data = service.0.data.lock();
                     if data.error.as_ref() != Some(&error.message) {
@@ -383,7 +359,7 @@ impl Service {
         });
         Ok(())
     }
-    fn next_due_sleep(&self, wall: i64) -> Duration {
+    pub(super) fn next_due_sleep(&self, wall: i64) -> Duration {
         let data = self.0.data.lock();
         // Active automatic jobs or never-ticked enabled detections wake promptly.
         if data.saved.jobs.iter().any(|j| j.automatic && !j.terminal()) {
@@ -403,7 +379,9 @@ impl Service {
                 needs_immediate_eval = true;
                 break;
             };
-            if let Some(next_at) = status.next_at {
+            // A round that failed to start is tried again after the default
+            // wait, not at once, every second, while its time stays past.
+            if let Some(next_at) = status.next_at.filter(|_| status.error.is_none()) {
                 let rem = next_at.saturating_sub(wall).max(0);
                 earliest_ms = Some(earliest_ms.map_or(rem, |cur| cur.min(rem)));
             }
@@ -426,75 +404,18 @@ impl Service {
         Duration::from_millis(wait_ms)
     }
 
+    /// Whether no detection is on and no automatic round is left, so that
+    /// nothing is due. Every provider is then "disabled", which `state()`
+    /// says of one with no status of its own: the statuses are dropped.
     pub(super) fn sync_disabled_if_idle(&self) -> bool {
-        {
-            let data = self.0.data.lock();
-            if data.saved.detection.values().any(|c| c.enabled)
-                || data.saved.jobs.iter().any(|j| j.automatic && !j.terminal())
-            {
-                return false;
-            }
-        }
-        let mut live_candidates = Vec::new();
-        for client in [
-            ClientId::Codex,
-            ClientId::Claude,
-            ClientId::Grok,
-            ClientId::Dsh,
-            ClientId::Pi,
-        ] {
-            let Ok(candidates) = self
-                .gateway(client)
-                .and_then(|gateway| gateway.test_candidates())
-            else {
-                return false;
-            };
-            for provider in candidates {
-                live_candidates.push((client, provider.id));
-            }
-        }
         let mut data = self.0.data.lock();
         if data.saved.detection.values().any(|c| c.enabled)
             || data.saved.jobs.iter().any(|j| j.automatic && !j.terminal())
         {
             return false;
         }
-        let mut next_statuses = HashMap::with_capacity(live_candidates.len());
-        for (client, provider_id) in live_candidates {
-            let key = scope_key(client, &provider_id);
-            let config = data
-                .saved
-                .detection
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(|| Detection::for_client(client));
-            if config.enabled {
-                return false;
-            }
-            let last_started_at = data
-                .saved
-                .detection_timing
-                .get(&key)
-                .and_then(|t| t.last_started_at);
-            next_statuses.insert(
-                key,
-                DetectionStatus {
-                    provider_id,
-                    status: "disabled".into(),
-                    model: config.model,
-                    recent_requests: None,
-                    last_started_at,
-                    interval_minutes: None,
-                    next_at: None,
-                    cooldown_until: None,
-                    error: None,
-                },
-            );
-        }
-        let changed = data.detection_status != next_statuses;
-        if changed {
-            data.detection_status = next_statuses;
-        }
+        let changed = !data.detection_status.is_empty();
+        data.detection_status.clear();
         drop(data);
         if changed {
             self.changed();
@@ -514,13 +435,7 @@ impl Service {
         };
         let result: Result<()> = (|| {
             self.refresh_frequencies(at, suspended);
-            for client in [
-                ClientId::Codex,
-                ClientId::Claude,
-                ClientId::Grok,
-                ClientId::Dsh,
-                ClientId::Pi,
-            ] {
+            for client in SCHEDULED {
                 self.tick_client(client, at, suspended)?;
             }
             Ok(())
@@ -539,14 +454,32 @@ impl Service {
     }
     fn tick_client(&self, client: ClientId, at: i64, suspended: bool) -> Result<()> {
         let gateway = self.gateway(client)?;
-        let candidates = gateway.test_candidates()?;
         let frozen = gateway.freeze_gate().is_frozen(client);
         let mut launch = vec![];
         {
             let mut data = self.0.data.lock();
+            // Read under the lock: anything kept for a provider was kept while
+            // it was there, so one missing now has been deleted.
+            let candidates = gateway.test_candidates()?;
             let mut next_timing = data.saved.detection_timing.clone();
             let live: std::collections::HashSet<_> =
                 candidates.iter().map(|p| p.id.as_str()).collect();
+            let scope = format!("{}:", client_key(client));
+            let gone = |key: &str| {
+                key.strip_prefix(&scope)
+                    .is_some_and(|id| !live.contains(id))
+            };
+            let catalog = format!("{client:?}:");
+            let catalog_gone = |key: &str| {
+                key.strip_prefix(&catalog)
+                    .and_then(|rest| rest.rsplit_once(':'))
+                    .is_some_and(|(id, _)| !live.contains(id))
+            };
+            let job_gone = |job: &Job| {
+                job.client_id == client
+                    && job.terminal()
+                    && !live.contains(job.provider_id.as_str())
+            };
             for job in data.saved.jobs.iter().filter(|j| {
                 j.automatic
                     && j.client_id == client
@@ -557,10 +490,7 @@ impl Service {
                     cancel.send_replace(true);
                 }
             }
-            data.detection_status.retain(|key, _| {
-                !key.starts_with(&format!("{}:", client_key(client)))
-                    || live.iter().any(|id| scope_key(client, id) == *key)
-            });
+            data.detection_status.retain(|key, _| !gone(key));
             let platform = data
                 .saved
                 .platforms
@@ -697,28 +627,45 @@ impl Service {
                     launch.push((provider.id.clone(), config));
                 }
             }
-            if next_timing != data.saved.detection_timing {
+            // What was kept for a deleted provider goes with it: an enabled
+            // detection left behind would otherwise keep the scheduler awake.
+            next_timing.retain(|key, _| !gone(key));
+            let saved = &data.saved;
+            let stale = saved.jobs.iter().any(job_gone)
+                || (saved.detection.keys())
+                    .chain(saved.last_models.keys())
+                    .chain(saved.degraded.keys())
+                    .any(|key| gone(key))
+                || saved.models.keys().any(|key| catalog_gone(key));
+            if stale || next_timing != saved.detection_timing {
                 let mut next = data.saved.clone();
                 next.detection_timing = next_timing;
+                next.jobs.retain(|job| !job_gone(job));
+                next.detection.retain(|key, _| !gone(key));
+                next.last_models.retain(|key, _| !gone(key));
+                next.degraded.retain(|key, _| !gone(key));
+                next.models.retain(|key, _| !catalog_gone(key));
                 self.save(&mut data, next)?;
             }
         }
         for (provider_id, config) in launch {
-            let revision = gateway.try_view()?.revision;
-            if let Err(error) = self.start_job(
-                Request {
-                    client_id: client,
-                    provider_id: provider_id.clone(),
-                    expected_revision: revision,
-                    model: config.model,
-                    endpoint: config.endpoint,
-                    kind: Kind::Fingerprint,
-                    concurrency: 1,
-                    prompt: None,
-                    tokenizer: false,
-                },
-                true,
-            ) {
+            let started = gateway.try_view().and_then(|view| {
+                self.start_job(
+                    Request {
+                        client_id: client,
+                        provider_id: provider_id.clone(),
+                        expected_revision: view.revision,
+                        model: config.model,
+                        endpoint: config.endpoint,
+                        kind: Kind::Fingerprint,
+                        concurrency: 1,
+                        prompt: None,
+                        tokenizer: false,
+                    },
+                    true,
+                )
+            });
+            if let Err(error) = started {
                 if let Some(status) = self
                     .0
                     .data

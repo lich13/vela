@@ -384,7 +384,6 @@ pub struct Persisted {
     pub last_models: BTreeMap<String, LastModels>,
     pub models: BTreeMap<String, Models>,
     pub degraded: BTreeMap<String, Degradation>,
-    pub history: Vec<Job>,
     pub bank: SavedBank,
     pub lm_bank: SavedLmBank,
 }
@@ -400,7 +399,6 @@ impl Default for Persisted {
             last_models: BTreeMap::new(),
             models: BTreeMap::new(),
             degraded: BTreeMap::new(),
-            history: vec![],
             bank: SavedBank::default(),
             lm_bank: SavedLmBank::default(),
         }

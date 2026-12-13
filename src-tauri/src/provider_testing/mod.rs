@@ -112,6 +112,42 @@ fn retain_terminal_ids<'a>(
     }
     kept
 }
+/// The bytes a save writes: at most 1000 finished jobs and, should those still
+/// outgrow the file's limit, without as many of the oldest finished ones as
+/// it takes to fit, rather than a file no later write can replace.
+fn encode(next: &mut Persisted) -> Result<Vec<u8>> {
+    let mut over = next
+        .jobs
+        .iter()
+        .filter(|job| job.terminal())
+        .count()
+        .saturating_sub(1000);
+    next.jobs.retain(|job| {
+        if over > 0 && job.terminal() {
+            over -= 1;
+            false
+        } else {
+            true
+        }
+    });
+    loop {
+        let bytes = serde_json::to_vec(next).map_err(|_| failure("测试状态无法保存"))?;
+        let mut excess = (bytes.len() as u64).saturating_sub(STATE_LIMIT);
+        let before = next.jobs.len();
+        next.jobs.retain(|job| {
+            if excess == 0 || !job.terminal() {
+                return true;
+            }
+            // A job takes its bytes and one comma with it.
+            let size = serde_json::to_vec(job).map_or(0, |bytes| bytes.len() as u64 + 1);
+            excess = excess.saturating_sub(size);
+            false
+        });
+        if next.jobs.len() == before {
+            return Ok(bytes);
+        }
+    }
+}
 #[derive(Clone)]
 struct Context {
     request: Request,
@@ -284,7 +320,7 @@ impl Service {
         }
         let mut revision = storage::revision(raw.as_deref());
         if changed {
-            let bytes = serde_json::to_vec(&saved).map_err(|_| failure("测试状态无效"))?;
+            let bytes = encode(&mut saved)?;
             storage::atomic_write_bounded(&path, &bytes, Some(&revision), STATE_LIMIT)?;
             revision = storage::digest(&bytes);
         }
@@ -334,20 +370,7 @@ impl Service {
         let _ = self.0.events.send(());
     }
     fn save(&self, data: &mut Data, mut next: Persisted) -> Result<()> {
-        let terminal = next.jobs.iter().filter(|j| j.terminal()).count();
-        let mut remove = terminal.saturating_sub(1000);
-        next.jobs.retain(|job| {
-            if remove > 0 && job.terminal() {
-                remove -= 1;
-                false
-            } else {
-                true
-            }
-        });
-        if next.history.len() > 500 {
-            next.history.drain(..next.history.len() - 500);
-        }
-        let bytes = serde_json::to_vec(&next).map_err(|_| failure("测试状态无法保存"))?;
+        let bytes = encode(&mut next)?;
         storage::atomic_write_bounded(&self.0.path, &bytes, Some(&data.revision), STATE_LIMIT)?;
         data.revision = storage::digest(&bytes);
         data.saved = next;
@@ -458,7 +481,6 @@ impl Service {
             .jobs
             .iter()
             .find(|j| j.id == id)
-            .or_else(|| data.saved.history.iter().find(|j| j.id == id))
             .map(|job| project_job(job, &data.contexts))
             .ok_or_else(|| failure("测试记录已不存在"))?;
         Ok(Detail {
@@ -581,7 +603,7 @@ impl Service {
             .cloned()
             .unwrap_or_else(|| PlatformSettings::for_client(request.client_id));
         let lm = if request.kind == Kind::Fingerprint && platform.engine == Engine::LmDetector {
-            Some(self.lm_resource_for(!automatic)?)
+            Some(self.lm_resource_for(request.tokenizer)?)
         } else {
             None
         };
@@ -845,54 +867,52 @@ impl Service {
         if automatic && !cancelled && result.is_ok() {
             self.apply_degradation(id);
         }
-        let result = self.update(id, |job, _| {
-            job.status = if cancelled {
-                "cancelled"
-            } else if result.is_ok() {
-                "completed"
-            } else {
-                "failed"
-            }
-            .into();
-            job.error = result.err().map(|e| e.message);
-            job.completed_at = Some(self.now());
-            job.elapsed_ms = elapsed;
-            for group in &mut job.groups {
-                if matches!(group.status.as_str(), "running" | "pending") {
-                    group.status = "cancelled".into();
-                    group.retryable = false;
-                    group.uncertain = group.attempts > 0;
-                }
-            }
-            if cancelled {
-                if let Some(tokenizer) = job
-                    .tokenizer_result
-                    .as_mut()
-                    .filter(|r| r["status"] == "running")
-                {
-                    tokenizer["status"] = "cancelled".into();
-                }
-            }
-            job.can_retry = !cancelled
-                && !job.automatic
-                && job
-                    .groups
-                    .iter()
-                    .any(|g| g.status == "failed" && g.retryable && !g.uncertain);
-        });
         let mut data = self.0.data.lock();
         let detection_revision = data
             .contexts
             .get(id)
             .and_then(|c| c.detection_revision.clone());
-        data.cancel.remove(id);
-        if let Err(error) = result {
-            data.error = Some(error.message);
-        }
-        if automatic {
-            if let Some(job) = data.saved.jobs.iter().find(|j| j.id == id).cloned() {
-                let mut next = data.saved.clone();
-                if job.started_at.is_some()
+        data.outputs.entry(id.into()).or_default();
+        let mut next = data.saved.clone();
+        let saved = match next.jobs.iter_mut().find(|j| j.id == id) {
+            Some(job) => {
+                job.status = if cancelled {
+                    "cancelled"
+                } else if result.is_ok() {
+                    "completed"
+                } else {
+                    "failed"
+                }
+                .into();
+                job.error = result.err().map(|e| e.message);
+                job.completed_at = Some(self.now());
+                job.elapsed_ms = elapsed;
+                for group in &mut job.groups {
+                    if matches!(group.status.as_str(), "running" | "pending") {
+                        group.status = "cancelled".into();
+                        group.retryable = false;
+                        group.uncertain = group.attempts > 0;
+                    }
+                }
+                if cancelled {
+                    if let Some(tokenizer) = job
+                        .tokenizer_result
+                        .as_mut()
+                        .filter(|r| r["status"] == "running")
+                    {
+                        tokenizer["status"] = "cancelled".into();
+                    }
+                }
+                job.can_retry = !cancelled
+                    && !job.automatic
+                    && job
+                        .groups
+                        .iter()
+                        .any(|g| g.status == "failed" && g.retryable && !g.uncertain);
+                // A round of detection that ran under the current settings is
+                // where the next one is counted from.
+                if job.automatic
+                    && job.started_at.is_some()
                     && detection_revision.as_deref()
                         == Some(
                             config_revision(&data.saved, job.client_id, &job.provider_id).as_str(),
@@ -903,11 +923,17 @@ impl Service {
                         .or_default()
                         .anchor_at = job.completed_at;
                 }
-                next.history.push(job);
-                if let Err(error) = self.save(&mut data, next) {
-                    data.error = Some(error.message);
-                }
+                self.save(&mut data, next)
             }
+            None => Err(failure("测试记录不存在")),
+        };
+        drop(data);
+        // Resources go before the job is seen to have finished.
+        self.cleanup_idle_resources();
+        let mut data = self.0.data.lock();
+        data.cancel.remove(id);
+        if let Err(error) = saved {
+            data.error = Some(error.message);
         }
         if data
             .saved
@@ -921,7 +947,6 @@ impl Service {
             ctx.lm = None;
         }
         drop(data);
-        self.cleanup_idle_resources();
         self.changed();
     }
     pub fn cancel(&self, id: &str) -> Result<()> {
@@ -974,7 +999,7 @@ impl Service {
             && base_context.engine == Engine::LmDetector
             && base_context.lm.is_none()
         {
-            let need_tok = base_context.detection_revision.is_none();
+            let need_tok = base_context.request.tokenizer;
             let mut lm = self.lm_resource_for(need_tok)?;
             if lm.version() != wanted_version {
                 if let Ok(builtin) = Self::lm_builtin_resource_for(need_tok) {

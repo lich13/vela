@@ -194,6 +194,92 @@ pub(super) async fn completed(service: &Service, id: &str) -> Detail {
     .await
     .expect("fixture test did not finish")
 }
+/// A job's summary and each group's report keep only the candidates shown.
+fn assert_shown_results(job: &Job) {
+    for report in std::iter::once(&job.report).chain(job.groups.iter().map(|g| &g.report)) {
+        assert_eq!(
+            report.as_ref().unwrap()["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            5
+        );
+    }
+}
+fn bulky_job(id: &str, status: &str, error_bytes: usize) -> Job {
+    serde_json::from_value(json!({
+        "id":id,"clientId":"codex","providerId":"fixture-provider","providerName":"Fixture",
+        "providerVersion":"fixture-version","kind":"fingerprint","mode":"text",
+        "requestedModel":"gpt-6-sol","forwardedModel":"gpt-6-sol","status":status,
+        "createdAt":1,"elapsedMs":1,"automatic":true,"canRetry":false,
+        "error":"x".repeat(error_bytes),"groups":[]
+    }))
+    .unwrap()
+}
+#[test]
+fn an_oversized_state_sheds_its_oldest_finished_jobs_instead_of_refusing_every_write() {
+    let (dir, service) = fixture();
+    let mut data = service.0.data.lock();
+    let mut next = data.saved.clone();
+    // The oldest job is still running: it stays, however old.
+    next.jobs
+        .push(bulky_job("fixture-running", "running", 1 << 20));
+    for index in 0..34 {
+        next.jobs
+            .push(bulky_job(&format!("fixture-{index}"), "completed", 1 << 20));
+    }
+    service.save(&mut data, next).unwrap();
+    let path = dir.path().join("provider-tests.json");
+    assert!(std::fs::metadata(&path).unwrap().len() <= STATE_LIMIT);
+    let ids: Vec<_> = data.saved.jobs.iter().map(|j| j.id.clone()).collect();
+    assert_eq!(ids[0], "fixture-running");
+    assert_eq!(ids.last().unwrap(), "fixture-33");
+    // Only the oldest finished jobs went, and only as many as had to.
+    let first: usize = ids[1]["fixture-".len()..].parse().unwrap();
+    assert!(first > 0);
+    assert_eq!(ids.len(), 1 + 34 - first);
+    let mut fuller = data.saved.clone();
+    fuller.jobs.insert(
+        1,
+        bulky_job(&format!("fixture-{}", first - 1), "completed", 1 << 20),
+    );
+    assert!(serde_json::to_vec(&fuller).unwrap().len() as u64 > STATE_LIMIT);
+    // What was written is what later writes build on.
+    let same = data.saved.clone();
+    service.save(&mut data, same).unwrap();
+}
+#[test]
+fn interrupting_jobs_at_start_sheds_old_ones_when_the_state_would_outgrow_its_file() {
+    let (dir, service) = fixture();
+    let path = dir.path().join("provider-tests.json");
+    let mut saved = Persisted::default();
+    saved
+        .jobs
+        .push(bulky_job("fixture-oldest", "completed", 1 << 20));
+    for index in 0..30 {
+        saved
+            .jobs
+            .push(bulky_job(&format!("fixture-{index}"), "completed", 1 << 20));
+    }
+    saved.jobs.push(bulky_job("fixture-running", "running", 0));
+    // A file a few bytes under its limit, which marking the running job
+    // interrupted would take past it.
+    let size = serde_json::to_vec(&saved).unwrap().len() as u64;
+    saved.jobs[30]
+        .error
+        .as_mut()
+        .unwrap()
+        .push_str(&"x".repeat((STATE_LIMIT - size - 8) as usize));
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    assert_eq!(bytes.len() as u64, STATE_LIMIT - 8);
+    std::fs::write(&path, bytes).unwrap();
+    let reopened = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+    let data = reopened.0.data.lock();
+    assert_eq!(data.saved.jobs.len(), 31);
+    assert!(data.saved.jobs.iter().all(|j| j.id != "fixture-oldest"));
+    assert_eq!(data.saved.jobs[30].status, "interrupted");
+    assert!(std::fs::metadata(&path).unwrap().len() <= STATE_LIMIT);
+}
 #[tokio::test]
 async fn a_client_without_a_gateway_is_refused_instead_of_panicking() {
     // The fixture hands over no Antigravity gateway.
@@ -766,7 +852,10 @@ async fn cancellation_restart_retires_appointments_and_preserves_history() {
     assert_eq!(state.jobs[0].status, "interrupted");
     assert_eq!(state.jobs[0].mode, Mode::Image);
     assert!(!state.jobs[0].can_retry);
-    assert_eq!(reloaded.0.data.lock().saved.history.len(), 1);
+    // The copy of each job an older version kept apart is read past, and gone
+    // from the file once it is written again.
+    let rewritten: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(rewritten.get("history").is_none());
     reloaded.tick(now(), false).unwrap();
     assert_eq!(reloaded.state(ClientId::Codex, &id).unwrap().jobs.len(), 1);
 }
@@ -1291,6 +1380,7 @@ async fn fingerprint_completes_all_three_groups_even_above_99() {
         assert!(detail.job.completion_reason.is_none());
         assert_eq!(detail.job.report.as_ref().unwrap()["used_outputs"], 3);
         assert!(detail.job.groups.iter().all(|g| g.attempts == 1));
+        assert_shown_results(&detail.job);
         assert!(service
             .state(ClientId::Codex, &id)
             .unwrap()
@@ -1475,15 +1565,15 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
     assert!(!gateway.test_candidates().unwrap()[0].queued);
     let state = service.state(ClientId::Codex, &id).unwrap();
     assert!(state.degraded[&id].queue_removed);
-    assert_eq!(service.0.data.lock().saved.history.len(), 1);
+    assert!(service.detail(&job.id).unwrap().job.report.is_some());
     {
         let mut data = service.0.data.lock();
         let mut next = data.saved.clone();
         next.jobs.retain(|j| j.id != job.id);
         service.save(&mut data, next).unwrap();
+        assert!(!data.outputs.contains_key(&job.id));
     }
-    assert!(service.detail(&job.id).unwrap().job.report.is_some());
-    assert!(service.detail(&job.id).unwrap().output.is_none());
+    assert!(service.detail(&job.id).is_err());
     service
         .clear_mark(ClientId::Codex, &id, &state.revision)
         .unwrap();
@@ -2096,6 +2186,60 @@ async fn statistics_failure_is_not_zero_and_never_dispatches() {
     assert!(status.error.unwrap().contains("用量数据库操作失败"));
     assert!(service.state(ClientId::Codex, &id).unwrap().jobs.is_empty());
 }
+#[test]
+fn deleting_a_provider_with_detection_on_lets_the_scheduler_rest_and_drops_what_was_kept_for_it() {
+    let (dir, service) = fixture();
+    let id = add(&service, dir.path(), ClientId::Codex, 1, "responses");
+    let other = add(&service, dir.path(), ClientId::Codex, 2, "responses");
+    enable_detection(&service, dir.path(), &id, "fixed", 5);
+    seed_catalog(&service, &other, &["gpt-6-sol"]);
+    {
+        let mut data = service.0.data.lock();
+        let mut next = data.saved.clone();
+        let mut job = bulky_job("fixture-finished", "completed", 0);
+        job.provider_id = id.clone();
+        next.jobs.push(job);
+        next.last_models
+            .insert(scope_key(ClientId::Codex, &id), LastModels::default());
+        service.save(&mut data, next).unwrap();
+    }
+    service.tick(service.now(), false).unwrap();
+    let gateway = service.gateway(ClientId::Codex).unwrap();
+    gateway
+        .edit(
+            Edit::DeleteProvider { id: id.clone() },
+            &gateway.view().revision,
+            dir.path(),
+        )
+        .unwrap();
+    assert!(!service.sync_disabled_if_idle());
+    service.tick(service.now() + 1_000, false).unwrap();
+    assert!(service.sync_disabled_if_idle());
+    let data = service.0.data.lock();
+    let saved = &data.saved;
+    let kept = |key: &String| key.contains(&id);
+    assert!(!saved.detection.keys().any(kept));
+    assert!(!saved.detection_timing.keys().any(kept));
+    assert!(!saved.models.keys().any(kept));
+    assert!(saved.jobs.is_empty());
+    assert!(saved.last_models.is_empty());
+    assert!(saved.models.keys().any(|key| key.contains(&other)));
+    assert!(saved
+        .detection_timing
+        .contains_key(&scope_key(ClientId::Codex, &other)));
+}
+#[test]
+fn an_automatic_round_that_cannot_start_waits_before_it_is_tried_again() {
+    let (dir, service) = fixture();
+    let id = add(&service, dir.path(), ClientId::Codex, 1, "responses");
+    // No Codex request has gone through the gateway: no round can start.
+    enable_detection(&service, dir.path(), &id, "fixed", 5);
+    let at = service.now() + 61_000;
+    service.tick(at, false).unwrap();
+    assert!(status(&service, &id).error.is_some());
+    assert!(service.state(ClientId::Codex, &id).unwrap().jobs.is_empty());
+    assert_eq!(service.next_due_sleep(at), Duration::from_secs(60));
+}
 #[tokio::test]
 async fn endpoint_selection_is_fixed_and_catalogs_are_isolated() {
     let primary = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2515,12 +2659,14 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             let job = service.start(req).unwrap();
             assert_eq!(job.sample_count, samples);
             assert_eq!(job.engine, Engine::LmDetector);
-            let resource = service.lm_resource().unwrap();
+            let resource = service.lm_resource_for(false).unwrap();
             {
                 let data = service.0.data.lock();
                 let context = &data.contexts[&job.id];
                 assert!(context.bank.is_none());
                 assert!(Arc::ptr_eq(context.lm.as_ref().unwrap(), &resource));
+                // Not asked for, the tokenizer bank is not loaded.
+                assert!(resource.tokenizer.is_none());
             }
             // Reloading the shared cache cannot replace a queued job's resource.
             *service.0.lm.lock() = None;
@@ -2547,6 +2693,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             assert_eq!(done.job.status, "completed", "{:?}", done.job.error);
             assert_eq!(done.job.report.as_ref().unwrap()["used_outputs"], samples);
             assert!(done.job.groups.iter().all(|g| g.status == "completed"));
+            assert_shown_results(&done.job);
             assert_eq!(
                 done.job.report.as_ref().unwrap()["bank_version"],
                 job.resource_version
@@ -3385,6 +3532,13 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
             .map(|c| c.challenges.clone()),
         Some(original_challenges)
     );
+    // A retry without the tokenizer reloads no tokenizer bank either.
+    assert!(service.0.data.lock().contexts[&job.id]
+        .lm
+        .as_ref()
+        .unwrap()
+        .tokenizer
+        .is_none());
     let done = completed(&service, &job.id).await;
     assert_eq!(done.job.status, "completed");
     assert_eq!(
@@ -3407,25 +3561,34 @@ fn populates_disabled_detection_status_at_startup_and_when_providers_change_whil
     assert_eq!(initial.detection_status.len(), 1);
     assert_eq!(initial.detection_status[0].status, "disabled");
 
-    // First idle scheduler check populates detection_status in memory and emits change once.
+    // Idle scheduler checks keep it so, with no change to announce.
+    let mut events = service.subscribe();
+    assert!(service.sync_disabled_if_idle());
+    assert!(service.sync_disabled_if_idle());
+    assert!(events.try_recv().is_err());
+    let idle = service.state(ClientId::Codex, &first).unwrap();
+    assert_eq!(idle.detection_status.len(), 1);
+    assert_eq!(idle.detection_status[0].status, "disabled");
+
+    // A provider added while all detections remain disabled is "disabled" too.
+    let second = add(&service, dir.path(), ClientId::Claude, 18081, "messages");
+    assert!(service.sync_disabled_if_idle());
+    let added = service.state(ClientId::Claude, &second).unwrap();
+    assert_eq!(added.detection_status.len(), 1);
+    assert_eq!(added.detection_status[0].status, "disabled");
+
+    // Statuses a round left behind give way to the same once all is idle again.
+    service.tick(service.now(), false).unwrap();
+    assert!(!service.0.data.lock().detection_status.is_empty());
     let mut events = service.subscribe();
     assert!(service.sync_disabled_if_idle());
     assert!(events.try_recv().is_ok());
     assert_eq!(
-        service.0.data.lock().detection_status[&scope_key(ClientId::Codex, &first)].status,
-        "disabled"
-    );
-
-    // Subsequent idle checks short-circuit with zero spurious change events.
-    assert!(service.sync_disabled_if_idle());
-    assert!(events.try_recv().is_err());
-
-    // Adding a second provider while all detections remain disabled populates its "disabled" entry too.
-    let second = add(&service, dir.path(), ClientId::Claude, 18081, "messages");
-    assert!(service.sync_disabled_if_idle());
-    assert!(events.try_recv().is_ok());
-    assert_eq!(
-        service.0.data.lock().detection_status[&scope_key(ClientId::Claude, &second)].status,
+        service
+            .state(ClientId::Codex, &first)
+            .unwrap()
+            .detection_status[0]
+            .status,
         "disabled"
     );
 }
