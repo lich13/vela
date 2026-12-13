@@ -2563,20 +2563,14 @@ impl Gateway {
         self.0.registry.update_ports()?;
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(self.0.client, &token);
+        let (tx, _rx) = watch::channel(false);
         {
-            let s = self.0.inner.lock();
+            let mut s = self.0.inner.lock();
             if self.view_revision_with_listener(&s, &listener.revision) != expected {
                 return Err(AppError::new(
                     code::CONFLICT,
                     "绑定端口期间设置已变化，请重试",
                 ));
-            }
-        }
-        let (tx, _rx) = watch::channel(false);
-        {
-            let mut s = self.0.inner.lock();
-            if self.view_revision_with_listener(&s, &listener.revision) != expected {
-                return Err(AppError::new(code::CONFLICT, "设置已变化，请重试"));
             }
             let (current, original_pair) =
                 takeover::read_connection(self.0.client, home, &s.store.connection)?;
