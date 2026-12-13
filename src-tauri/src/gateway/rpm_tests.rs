@@ -2,23 +2,24 @@
 use super::*;
 use crate::gateway::test_support::route;
 use crate::gateway::test_support::until;
-use crate::gateway::test_support::{form, free_port, policy_provider};
+use crate::gateway::test_support::{
+    form, free_port,
+    loopback::{self, next_data_frame, update, LoopbackServer},
+    policy_provider,
+};
 use crate::gateway::{
     admission::{Budget, Rejected, Scheduler},
     connector::Connector,
     model::Provider,
     replay::{self, full, WireBody},
     routing::Requirement,
-    Edit, Gateway, Route,
+    Edit, Gateway, Route, Settings,
 };
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, Request, Response, StatusCode};
-use hyper_util::{
-    client::legacy::Client,
-    rt::{TokioExecutor, TokioIo},
-};
+use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use parking_lot::Mutex;
 use serde_json::json;
 use std::{
@@ -30,7 +31,7 @@ use std::{
     },
     time::{Duration, Instant as StdInstant},
 };
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::broadcast;
 
 const PROVIDER: &str = "fixture-provider";
 
@@ -130,84 +131,49 @@ type ObservedRequests = Arc<Mutex<Vec<(StdInstant, Vec<u8>)>>>;
 struct HttpLoopback {
     port: u16,
     seen: ObservedRequests,
-    stop: Option<oneshot::Sender<()>>,
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl Drop for HttpLoopback {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
+    _server: LoopbackServer,
 }
 
 async fn http_loopback(fail_first: bool) -> HttpLoopback {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let shared = seen.clone();
-    let (stop, mut stopped) = oneshot::channel();
-    let task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut stopped => break,
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { break };
-                    let shared = shared.clone();
-                    tokio::spawn(async move {
-                        let _ = hyper::server::conn::http1::Builder::new()
-                            .serve_connection(
-                                hyper_util::rt::TokioIo::new(stream),
-                                hyper::service::service_fn(move |request: Request<Incoming>| {
-                                    let shared = shared.clone();
-                                    async move {
-                                        let body = request
-                                            .into_body()
-                                            .collect()
-                                            .await
-                                            .map(|bytes| bytes.to_bytes().to_vec())
-                                            .unwrap_or_default();
-                                        let attempt = {
-                                            let mut seen = shared.lock();
-                                            let attempt = seen.len();
-                                            seen.push((StdInstant::now(), body));
-                                            attempt
-                                        };
-                                        let status = if fail_first && attempt == 0 {
-                                            StatusCode::TOO_MANY_REQUESTS
-                                        } else {
-                                            StatusCode::OK
-                                        };
-                                        let body = if status == StatusCode::OK {
-                                            Bytes::from_static(br#"{"ok":true}"#)
-                                        } else {
-                                            Bytes::from_static(b"Selected model is at capacity")
-                                        };
-                                        Ok::<_, std::convert::Infallible>(
-                                            Response::builder()
-                                                .status(status)
-                                                .header("content-type", "application/json")
-                                                .body(full(body))
-                                                .unwrap(),
-                                        )
-                                    }
-                                }),
-                            )
-                            .await;
-                    });
-                }
-            }
+    let server = loopback::server(move |request: Request<Incoming>| {
+        let shared = shared.clone();
+        async move {
+            let body = request
+                .into_body()
+                .collect()
+                .await
+                .map(|bytes| bytes.to_bytes().to_vec())
+                .unwrap_or_default();
+            let attempt = {
+                let mut seen = shared.lock();
+                let attempt = seen.len();
+                seen.push((StdInstant::now(), body));
+                attempt
+            };
+            let status = if fail_first && attempt == 0 {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::OK
+            };
+            let body = if status == StatusCode::OK {
+                Bytes::from_static(br#"{"ok":true}"#)
+            } else {
+                Bytes::from_static(b"Selected model is at capacity")
+            };
+            Response::builder()
+                .status(status)
+                .header("content-type", "application/json")
+                .body(full(body))
+                .unwrap()
         }
-    });
+    })
+    .await;
     HttpLoopback {
-        port,
+        port: server.port,
         seen,
-        stop: Some(stop),
-        task: Some(task),
+        _server: server,
     }
 }
 
@@ -215,98 +181,115 @@ struct NativeWsLoopback {
     port: u16,
     connections: Arc<AtomicUsize>,
     seen: ObservedRequests,
-    stop: Option<oneshot::Sender<()>>,
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl Drop for NativeWsLoopback {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
+    _server: LoopbackServer,
 }
 
 async fn native_ws_loopback() -> NativeWsLoopback {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
     let connections = Arc::new(AtomicUsize::new(0));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let shared_connections = connections.clone();
     let shared_seen = seen.clone();
-    let (stop, mut stopped) = oneshot::channel();
-    let task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut stopped => break,
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { break };
-                    let connections = shared_connections.clone();
-                    let seen = shared_seen.clone();
-                    tokio::spawn(async move {
-                        let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
-                            let connections = connections.clone();
-                            let seen = seen.clone();
-                            async move {
-                                let Ok((response, upgrade)) = yawc::WebSocket::upgrade_with_options(
-                                    &mut request,
-                                    yawc::Options::default().with_balanced_compression(),
-                                ) else {
-                                    return Ok::<_, std::convert::Infallible>(
-                                        Response::builder()
-                                            .status(StatusCode::BAD_REQUEST)
-                                            .body(full(Bytes::new()))
-                                            .unwrap(),
-                                    );
-                                };
-                                connections.fetch_add(1, Ordering::SeqCst);
-                                tokio::spawn(async move {
-                                    let Ok(mut socket) = upgrade.await else { return };
-                                    while let Some(frame) = socket.next().await {
-                                        if frame.opcode() == yawc::OpCode::Close {
-                                            break;
-                                        }
-                                        if frame.opcode().is_control() {
-                                            continue;
-                                        }
-                                        let payload = frame.payload().to_vec();
-                                        let is_create = serde_json::from_slice::<serde_json::Value>(&payload)
-                                            .ok()
-                                            .is_some_and(|value| value["type"] == "response.create");
-                                        if !is_create {
-                                            continue;
-                                        }
-                                        seen.lock().push((StdInstant::now(), payload));
-                                        if socket.send(yawc::Frame::text(NATIVE_CREATED.to_owned())).await.is_err() {
-                                            break;
-                                        }
-                                        if socket.send(yawc::Frame::text(NATIVE_COMPLETED.to_owned())).await.is_err() {
-                                            break;
-                                        }
-                                    }
-                                });
-                                Ok::<_, std::convert::Infallible>(response.map(|_| replay::empty()))
-                            }
-                        });
-                        let _ = hyper::server::conn::http1::Builder::new()
-                            .serve_connection(TokioIo::new(stream), service)
-                            .with_upgrades()
-                            .await;
-                    });
+    let server = loopback::server(move |mut request: Request<Incoming>| {
+        let connections = shared_connections.clone();
+        let seen = shared_seen.clone();
+        async move {
+            let Ok((response, upgrade)) = yawc::WebSocket::upgrade_with_options(
+                &mut request,
+                yawc::Options::default().with_balanced_compression(),
+            ) else {
+                return Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .body(full(Bytes::new()))
+                    .unwrap();
+            };
+            connections.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let Ok(mut socket) = upgrade.await else {
+                    return;
+                };
+                while let Some(frame) = socket.next().await {
+                    if frame.opcode() == yawc::OpCode::Close {
+                        break;
+                    }
+                    if frame.opcode().is_control() {
+                        continue;
+                    }
+                    let payload = frame.payload().to_vec();
+                    let is_create = serde_json::from_slice::<serde_json::Value>(&payload)
+                        .ok()
+                        .is_some_and(|value| value["type"] == "response.create");
+                    if !is_create {
+                        continue;
+                    }
+                    seen.lock().push((StdInstant::now(), payload));
+                    if socket
+                        .send(yawc::Frame::text(NATIVE_CREATED.to_owned()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    if socket
+                        .send(yawc::Frame::text(NATIVE_COMPLETED.to_owned()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            }
+            });
+            response.map(|_| replay::empty())
         }
-    });
+    })
+    .await;
     NativeWsLoopback {
-        port,
+        port: server.port,
         connections,
         seen,
-        stop: Some(stop),
-        task: Some(task),
+        _server: server,
     }
+}
+
+/// A started gateway over one provider named `name` at `base_url`, with
+/// `max_rpm`, five seconds in the queue and what `tune` sets.
+async fn started_gateway(
+    base_url: String,
+    websockets: bool,
+    name: &str,
+    max_rpm: u32,
+    tune: impl FnOnce(&mut Settings),
+) -> (tempfile::TempDir, Gateway) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            "model_provider='custom'\n[model_providers.custom]\nbase_url = {}\nexperimental_bearer_token = \"fixture-token\"\nwire_api='responses'\nsupports_websockets={websockets}\n",
+            serde_json::to_string(&base_url).unwrap()
+        ),
+    )
+    .unwrap();
+    let gateway = Gateway::new(dir.path().to_path_buf()).unwrap();
+    let mut settings = gateway.view().settings;
+    settings.port = free_port();
+    settings.queue_seconds = 5;
+    tune(&mut settings);
+    update(&gateway, &dir, Edit::Settings { settings });
+    update(
+        &gateway,
+        &dir,
+        form(json!({"name": name, "baseUrl": base_url, "token": "fixture-token"})),
+    );
+    let id = gateway.view().providers[0].id.clone();
+    update(&gateway, &dir, Edit::RpmProvider { id, max_rpm });
+    update(
+        &gateway,
+        &dir,
+        Edit::Mode {
+            mode: "auto".into(),
+        },
+    );
+    loopback::start(&gateway, &dir).await;
+    (dir, gateway)
 }
 
 async fn started_http_gateway(
@@ -314,117 +297,25 @@ async fn started_http_gateway(
     max_rpm: u32,
     max_retries: usize,
 ) -> (tempfile::TempDir, Gateway) {
-    let dir = tempfile::tempdir().unwrap();
     let base_url = format!("http://127.0.0.1:{upstream_port}/v1");
-    fs::write(
-        dir.path().join("config.toml"),
-        format!(
-            "model_provider='custom'\n[model_providers.custom]\nbase_url = {}\nexperimental_bearer_token = \"fixture-token\"\nwire_api='responses'\nsupports_websockets=false\n",
-            serde_json::to_string(&base_url).unwrap()
-        ),
-    )
-    .unwrap();
-    let gateway = Gateway::new(dir.path().to_path_buf()).unwrap();
-    let mut settings = gateway.view().settings;
-    settings.port = free_port();
-    settings.max_retries = max_retries;
-    settings.queue_seconds = 5;
-    settings.capacity_retry_seconds = 1;
-    settings.rate_limit_seconds = 1;
-    gateway
-        .edit(
-            Edit::Settings { settings },
-            &gateway.view().revision,
-            dir.path(),
-        )
-        .unwrap();
-    gateway
-        .edit(
-            form(json!({"name": "fixture-rpm", "baseUrl": base_url, "token": "fixture-token"})),
-            &gateway.view().revision,
-            dir.path(),
-        )
-        .unwrap();
-    let id = gateway.view().providers[0].id.clone();
-    gateway
-        .edit(
-            Edit::RpmProvider { id, max_rpm },
-            &gateway.view().revision,
-            dir.path(),
-        )
-        .unwrap();
-    gateway
-        .edit(
-            Edit::Mode {
-                mode: "auto".into(),
-            },
-            &gateway.view().revision,
-            dir.path(),
-        )
-        .unwrap();
-    gateway
-        .start(&gateway.view().revision, dir.path())
-        .await
-        .unwrap();
-    (dir, gateway)
+    started_gateway(base_url, false, "fixture-rpm", max_rpm, |settings| {
+        settings.max_retries = max_retries;
+        settings.capacity_retry_seconds = 1;
+        settings.rate_limit_seconds = 1;
+    })
+    .await
 }
 
 async fn started_native_gateway(upstream_port: u16, max_rpm: u32) -> (tempfile::TempDir, Gateway) {
-    let dir = tempfile::tempdir().unwrap();
     let base_url = format!("http://127.0.0.1:{upstream_port}");
-    fs::write(
-        dir.path().join("config.toml"),
-        format!(
-            "model_provider='custom'\n[model_providers.custom]\nbase_url = {}\nexperimental_bearer_token = \"fixture-token\"\nwire_api='responses'\nsupports_websockets=true\n",
-            serde_json::to_string(&base_url).unwrap()
-        ),
-    )
-    .unwrap();
-    let gateway = Gateway::new(dir.path().to_path_buf()).unwrap();
-    let mut settings = gateway.view().settings;
-    settings.port = free_port();
-    settings.max_retries = 0;
-    settings.queue_seconds = 5;
-    settings.websocket_retry_seconds = 1;
-    settings.first_byte_seconds = 3;
-    settings.idle_seconds = 3;
-    settings.connect_seconds = 2;
-    gateway
-        .edit(
-            Edit::Settings { settings },
-            &gateway.view().revision,
-            dir.path(),
-        )
-        .unwrap();
-    gateway
-        .edit(
-            form(json!({"name": "fixture-rpm-ws", "baseUrl": base_url, "token": "fixture-token"})),
-            &gateway.view().revision,
-            dir.path(),
-        )
-        .unwrap();
-    let id = gateway.view().providers[0].id.clone();
-    gateway
-        .edit(
-            Edit::RpmProvider { id, max_rpm },
-            &gateway.view().revision,
-            dir.path(),
-        )
-        .unwrap();
-    gateway
-        .edit(
-            Edit::Mode {
-                mode: "auto".into(),
-            },
-            &gateway.view().revision,
-            dir.path(),
-        )
-        .unwrap();
-    gateway
-        .start(&gateway.view().revision, dir.path())
-        .await
-        .unwrap();
-    (dir, gateway)
+    started_gateway(base_url, true, "fixture-rpm-ws", max_rpm, |settings| {
+        settings.max_retries = 0;
+        settings.websocket_retry_seconds = 1;
+        settings.first_byte_seconds = 3;
+        settings.idle_seconds = 3;
+        settings.connect_seconds = 2;
+    })
+    .await
 }
 
 async fn gateway_http_request(gateway: &Gateway, body: Vec<u8>) -> (StatusCode, Bytes) {
@@ -461,19 +352,6 @@ async fn gateway_ws_client(gateway: &Gateway) -> yawc::TcpWebSocket {
     .with_request(yawc::HttpRequest::builder().header("authorization", format!("Bearer {token}")))
     .await
     .unwrap()
-}
-
-async fn gateway_ws_next(ws: &mut yawc::TcpWebSocket) -> yawc::Frame {
-    loop {
-        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
-            .await
-            .expect("fixture downstream WebSocket timed out")
-            .expect("fixture downstream WebSocket closed");
-        if frame.opcode().is_control() && frame.opcode() != yawc::OpCode::Close {
-            continue;
-        }
-        return frame;
-    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -945,11 +823,11 @@ async fn native_websocket_two_rounds_reuse_one_handshake_and_preserve_request_by
             .send(yawc::Frame::text(NATIVE_CREATE.to_owned()))
             .await
             .unwrap();
-        assert!(gateway_ws_next(&mut client)
+        assert!(next_data_frame(&mut client, Duration::from_secs(5))
             .await
             .as_str()
             .contains("response.created"));
-        assert!(gateway_ws_next(&mut client)
+        assert!(next_data_frame(&mut client, Duration::from_secs(5))
             .await
             .as_str()
             .contains("response.completed"));

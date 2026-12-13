@@ -4,22 +4,21 @@ use super::{
     replay::{full, WireBody},
     Edit, Gateway,
 };
-use crate::gateway::test_support::{form, settle_within};
+use crate::gateway::test_support::{
+    form,
+    loopback::next_data_frame,
+    scoped::{server, tcp_server, LoopbackServer},
+    settle_within,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, Request, Response, StatusCode};
-use hyper_util::{
-    client::legacy::Client,
-    rt::{TokioExecutor, TokioIo},
-};
-use parking_lot::Mutex;
+use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::{
-    convert::Infallible,
-    future::Future,
     io,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -30,7 +29,6 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    task::JoinHandle,
 };
 
 const WAIT: Duration = Duration::from_secs(8);
@@ -41,82 +39,6 @@ const SSE_CAPACITY: &[u8] = b"data: {\"type\":\"error\",\"error\":{\"code\":\"US
 const SSE_COMPLETED: &[u8] = b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"fixture-completed\",\"model\":\"fixture-model\",\"status\":\"completed\"}}\n\n";
 const WS_CREATE: &str = r#"{"type":"response.create","model":"fixture-model","input":"fixture"}"#;
 const WS_COMPLETED: &str = r#"{"type":"response.completed","response":{"id":"fixture-ws-response","model":"fixture-model","status":"completed"}}"#;
-
-#[derive(Clone, Default)]
-struct Tasks(Arc<Mutex<Vec<JoinHandle<()>>>>);
-
-impl Tasks {
-    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
-        self.0.lock().push(tokio::spawn(future));
-    }
-
-    fn close(&self) {
-        let handles: Vec<_> = self.0.lock().drain(..).collect();
-        for handle in handles {
-            handle.abort();
-        }
-    }
-}
-
-struct TestServer {
-    port: u16,
-    tasks: Tasks,
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        self.tasks.close();
-    }
-}
-
-async fn http_server<F, Fut>(handler: F) -> TestServer
-where
-    F: Fn(Request<Incoming>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Response<WireBody>> + Send + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let tasks = Tasks::default();
-    let accepted = tasks.clone();
-    let handler = Arc::new(handler);
-    tasks.spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let handler = handler.clone();
-            accepted.spawn(async move {
-                let service = hyper::service::service_fn(move |request| {
-                    let handler = handler.clone();
-                    async move { Ok::<_, Infallible>(handler(request).await) }
-                });
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .with_upgrades()
-                    .await;
-            });
-        }
-    });
-    TestServer { port, tasks }
-}
-
-async fn tcp_server<F, Fut>(handler: F) -> TestServer
-where
-    F: Fn(TcpStream) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = ()> + Send + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let tasks = Tasks::default();
-    let accepted = tasks.clone();
-    let handler = Arc::new(handler);
-    tasks.spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let handler = handler.clone();
-            accepted.spawn(async move {
-                handler(stream).await;
-            });
-        }
-    });
-    TestServer { port, tasks }
-}
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -324,7 +246,7 @@ enum HttpFault {
     EmptyResponse,
 }
 
-async fn fault_http_server(fault: HttpFault, requests: Arc<AtomicUsize>) -> TestServer {
+async fn fault_http_server(fault: HttpFault, requests: Arc<AtomicUsize>) -> LoopbackServer {
     tcp_server(move |mut stream| {
         let requests = requests.clone();
         async move {
@@ -399,7 +321,7 @@ async fn http_partial_sse_prefix_is_returned_with_error_without_replay_after_res
     let first = fault_http_server(HttpFault::PartialSse, first_requests.clone()).await;
     let fallback_requests = Arc::new(AtomicUsize::new(0));
     let fallback_seen = fallback_requests.clone();
-    let fallback = http_server(move |request| {
+    let fallback = server(move |request| {
         let fallback_seen = fallback_seen.clone();
         async move {
             if request.method() == hyper::Method::GET && request.uri().path().ends_with("/models") {
@@ -444,7 +366,7 @@ async fn http_zero_response_retries_the_same_provider_before_failover() {
     let first = fault_http_server(HttpFault::EmptyResponse, first_requests.clone()).await;
     let fallback_requests = Arc::new(AtomicUsize::new(0));
     let fallback_seen = fallback_requests.clone();
-    let fallback = http_server(move |request| {
+    let fallback = server(move |request| {
         let fallback_seen = fallback_seen.clone();
         async move {
             if request.method() == hyper::Method::GET && request.uri().path().ends_with("/models") {
@@ -481,7 +403,7 @@ async fn http_zero_response_retries_the_same_provider_before_failover() {
 async fn http_first_sse_capacity_event_still_fails_over() {
     let first_requests = Arc::new(AtomicUsize::new(0));
     let first_seen = first_requests.clone();
-    let first = http_server(move |request| {
+    let first = server(move |request| {
         let first_seen = first_seen.clone();
         async move {
             if request.method() == hyper::Method::GET && request.uri().path().ends_with("/models") {
@@ -494,7 +416,7 @@ async fn http_first_sse_capacity_event_still_fails_over() {
     .await;
     let fallback_requests = Arc::new(AtomicUsize::new(0));
     let fallback_seen = fallback_requests.clone();
-    let fallback = http_server(move |request| {
+    let fallback = server(move |request| {
         let fallback_seen = fallback_seen.clone();
         async move {
             if request.method() == hyper::Method::GET && request.uri().path().ends_with("/models") {
@@ -637,7 +559,10 @@ enum WsFirstAttempt {
     PingReset,
 }
 
-async fn partial_ws_server(first_attempt: WsFirstAttempt, creates: Arc<AtomicUsize>) -> TestServer {
+async fn partial_ws_server(
+    first_attempt: WsFirstAttempt,
+    creates: Arc<AtomicUsize>,
+) -> LoopbackServer {
     let handshakes = Arc::new(AtomicUsize::new(0));
     tcp_server(move |stream| {
         let handshakes = handshakes.clone();
@@ -685,19 +610,6 @@ async fn partial_ws_server(first_attempt: WsFirstAttempt, creates: Arc<AtomicUsi
     .await
 }
 
-async fn next_client_frame(ws: &mut yawc::TcpWebSocket) -> yawc::Frame {
-    loop {
-        let frame = tokio::time::timeout(WAIT, ws.next())
-            .await
-            .expect("fixture downstream WebSocket timed out")
-            .expect("fixture downstream WebSocket closed without a frame");
-        if frame.opcode().is_control() && frame.opcode() != yawc::OpCode::Close {
-            continue;
-        }
-        return frame;
-    }
-}
-
 async fn partial_ws_case(first_attempt: WsFirstAttempt) {
     let creates = Arc::new(AtomicUsize::new(0));
     let upstream = partial_ws_server(first_attempt, creates.clone()).await;
@@ -709,7 +621,7 @@ async fn partial_ws_case(first_attempt: WsFirstAttempt) {
         .await
         .unwrap();
 
-    let frame = next_client_frame(&mut client).await;
+    let frame = next_data_frame(&mut client, WAIT).await;
     client
         .send(yawc::Frame::close(1000.into(), "fixture complete"))
         .await
@@ -746,7 +658,7 @@ async fn websocket_control_ping_does_not_block_safe_response_create_retry() {
         .await
         .unwrap();
 
-    let frame = next_client_frame(&mut client).await;
+    let frame = next_data_frame(&mut client, WAIT).await;
     let is_completed =
         frame.opcode() == yawc::OpCode::Text && frame.as_str().contains("response.completed");
     client
@@ -771,7 +683,7 @@ enum ReusedTurnFault {
 async fn reused_turn_ws_server(
     creates: Arc<AtomicUsize>,
     second_turn_fault: ReusedTurnFault,
-) -> TestServer {
+) -> LoopbackServer {
     let handshakes = Arc::new(AtomicUsize::new(0));
     tcp_server(move |stream| {
         let handshakes = handshakes.clone();
@@ -820,14 +732,14 @@ async fn websocket_reused_session_does_not_inherit_previous_turn_progress() {
             .send(yawc::Frame::text(WS_CREATE.to_owned()))
             .await
             .unwrap();
-        let first = next_client_frame(&mut client).await;
+        let first = next_data_frame(&mut client, WAIT).await;
         assert!(first.as_str().contains("response.completed"));
 
         client
             .send(yawc::Frame::text(WS_CREATE.to_owned()))
             .await
             .unwrap();
-        let second = next_client_frame(&mut client).await;
+        let second = next_data_frame(&mut client, WAIT).await;
         client
             .send(yawc::Frame::close(1000.into(), "fixture complete"))
             .await

@@ -550,6 +550,61 @@ pub(crate) mod loopback {
             .expect("fixture WebSocket timed out")
             .expect("fixture WebSocket closed")
     }
+    /// The next frame that is not a ping or a pong, within `wait`.
+    pub(crate) async fn next_data_frame(
+        ws: &mut yawc::TcpWebSocket,
+        wait: Duration,
+    ) -> yawc::Frame {
+        loop {
+            let frame = tokio::time::timeout(wait, ws.next())
+                .await
+                .expect("fixture WebSocket timed out")
+                .expect("fixture WebSocket closed");
+            if frame.opcode().is_control() && frame.opcode() != yawc::OpCode::Close {
+                continue;
+            }
+            return frame;
+        }
+    }
+
+    /// An upstream that numbers its connections from 1 and hands each
+    /// WebSocket upgrade to `handler`. Any other request is read to its end
+    /// and answered by `http` from its method and path.
+    pub(crate) async fn native_ws_server<H, F, Fut>(http: H, handler: F) -> LoopbackServer
+    where
+        H: Fn(&hyper::Method, &str) -> Response<WireBody> + Send + Sync + 'static,
+        F: Fn(usize, yawc::HttpWebSocket) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let http = Arc::new(http);
+        let handler = Arc::new(handler);
+        server(move |mut request| {
+            let connection = connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let http = http.clone();
+            let handler = handler.clone();
+            async move {
+                if request.headers().get("upgrade").is_none() {
+                    let method = request.method().clone();
+                    let path = request.uri().path().to_owned();
+                    let _ = request.into_body().collect().await;
+                    return http(&method, &path);
+                }
+                let (response, upgrade) = yawc::WebSocket::upgrade_with_options(
+                    &mut request,
+                    yawc::Options::default().with_balanced_compression(),
+                )
+                .unwrap();
+                tokio::spawn(async move {
+                    if let Ok(socket) = upgrade.await {
+                        handler(connection, socket).await;
+                    }
+                });
+                response.map(|_| replay::empty())
+            }
+        })
+        .await
+    }
 }
 
 /// Loopback upstreams whose accept loop and connections end with their handle.
@@ -643,6 +698,26 @@ pub(crate) mod scoped {
                         .with_upgrades()
                         .await;
                 });
+            }
+        });
+        LoopbackServer { port, tasks }
+    }
+
+    /// Like `server`, handing each raw TCP connection to `handler`.
+    pub(crate) async fn tcp_server<F, Fut>(handler: F) -> LoopbackServer
+    where
+        F: Fn(tokio::net::TcpStream) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let tasks = TaskScope::default();
+        let accept_tasks = tasks.clone();
+        let handler = Arc::new(handler);
+        tasks.spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let handler = handler.clone();
+                accept_tasks.spawn(async move { handler(stream).await });
             }
         });
         LoopbackServer { port, tasks }

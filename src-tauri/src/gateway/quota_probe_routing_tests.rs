@@ -7,7 +7,7 @@ use super::{
     replay::{self, WireBody},
 };
 use crate::gateway::test_support::loopback::{
-    configure, fixture, json_response, next_frame, request, server, start, update, ws_client,
+    self, configure, fixture, json_response, next_frame, request, server, start, update, ws_client,
     LoopbackServer, COMPLETED, CREATE, CREATED, TEMPORARY_429,
 };
 use bytes::Bytes;
@@ -170,42 +170,23 @@ where
     F: Fn(usize, yawc::HttpWebSocket) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let connections = Arc::new(AtomicUsize::new(0));
-    let seen = connections.clone();
-    let handler = Arc::new(handler);
-    server(move |mut request| {
-        let connection = seen.fetch_add(1, Ordering::SeqCst) + 1;
-        let handler = handler.clone();
-        async move {
-            if request.headers().get("upgrade").is_none() {
-                let path = request.uri().path().to_owned();
-                let _ = request.into_body().collect().await;
-                if path.ends_with("/usage") {
-                    return json_response(
-                        StatusCode::OK,
-                        br#"{"mode":"wallet","balance":0}"#.as_slice(),
-                        None,
-                    );
-                }
+    loopback::native_ws_server(
+        |_, path| {
+            if path.ends_with("/usage") {
                 return json_response(
                     StatusCode::OK,
-                    br#"{"provider":"fixture-http"}"#.as_slice(),
+                    br#"{"mode":"wallet","balance":0}"#.as_slice(),
                     None,
                 );
             }
-            let (response, upgrade) = yawc::WebSocket::upgrade_with_options(
-                &mut request,
-                yawc::Options::default().with_balanced_compression(),
+            json_response(
+                StatusCode::OK,
+                br#"{"provider":"fixture-http"}"#.as_slice(),
+                None,
             )
-            .unwrap();
-            tokio::spawn(async move {
-                if let Ok(socket) = upgrade.await {
-                    handler(connection, socket).await;
-                }
-            });
-            response.map(|_| replay::empty())
-        }
-    })
+        },
+        handler,
+    )
     .await
 }
 
@@ -218,50 +199,28 @@ where
     F: Fn(usize, yawc::HttpWebSocket) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let connections = Arc::new(AtomicUsize::new(0));
-    let seen = connections.clone();
-    let handler = Arc::new(handler);
-    server(move |mut request| {
-        let connection = seen.fetch_add(1, Ordering::SeqCst) + 1;
-        let handler = handler.clone();
-        let quota_hits = quota_hits.clone();
-        let status_hits = status_hits.clone();
-        async move {
-            if request.headers().get("upgrade").is_none() {
-                let path = request.uri().path().to_owned();
-                let method = request.method().clone();
-                let _ = request.into_body().collect().await;
-                if method == hyper::Method::GET && path.ends_with("/usage") {
-                    quota_hits.fetch_add(1, Ordering::SeqCst);
-                    return json_response(
-                        StatusCode::OK,
-                        br#"{"mode":"wallet","balance":0}"#.as_slice(),
-                        None,
-                    );
-                }
-                if method == hyper::Method::GET && path.ends_with("/api/status") {
-                    status_hits.fetch_add(1, Ordering::SeqCst);
-                    return json_response(StatusCode::OK, br#"{}"#.as_slice(), None);
-                }
+    loopback::native_ws_server(
+        move |method, path| {
+            if method == hyper::Method::GET && path.ends_with("/usage") {
+                quota_hits.fetch_add(1, Ordering::SeqCst);
                 return json_response(
                     StatusCode::OK,
-                    br#"{"provider":"fixture-http"}"#.as_slice(),
+                    br#"{"mode":"wallet","balance":0}"#.as_slice(),
                     None,
                 );
             }
-            let (response, upgrade) = yawc::WebSocket::upgrade_with_options(
-                &mut request,
-                yawc::Options::default().with_balanced_compression(),
+            if method == hyper::Method::GET && path.ends_with("/api/status") {
+                status_hits.fetch_add(1, Ordering::SeqCst);
+                return json_response(StatusCode::OK, br#"{}"#.as_slice(), None);
+            }
+            json_response(
+                StatusCode::OK,
+                br#"{"provider":"fixture-http"}"#.as_slice(),
+                None,
             )
-            .unwrap();
-            tokio::spawn(async move {
-                if let Ok(socket) = upgrade.await {
-                    handler(connection, socket).await;
-                }
-            });
-            response.map(|_| replay::empty())
-        }
-    })
+        },
+        handler,
+    )
     .await
 }
 

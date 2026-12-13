@@ -18,6 +18,7 @@ use crate::gateway::test_support::loopback::{
     probing_fixture as fixture, serve as server, start, update,
 };
 use crate::gateway::test_support::policy_provider as provider;
+use crate::gateway::test_support::settle;
 use crate::usage::Service;
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, Request, Response};
@@ -584,18 +585,7 @@ async fn established_owner_retries_two_transient_failures_without_touching_backu
     assert_eq!(owner_hits.load(Ordering::SeqCst), 4);
     assert_eq!(backup_hits.load(Ordering::SeqCst), 0);
     assert_eq!(gateway.view().providers[0].rpm_used, 4);
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while gateway
-            .view()
-            .providers
-            .iter()
-            .any(|p| p.active_requests != 0)
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("fixture request did not settle");
+    settle(&gateway).await;
     assert_eq!(gateway.view().providers[0].active_requests, 0);
     gateway.stop().await.unwrap();
 }

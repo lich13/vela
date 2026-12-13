@@ -4,7 +4,7 @@
 //! temporary gateway stores and never read or write an installed client store.
 use super::replay::{self, WireBody};
 use crate::gateway::test_support::loopback::{
-    configure, fixture, json_response, next_frame, request, server, start, ws_client,
+    self, configure, fixture, json_response, next_frame, request, server, start, ws_client,
     LoopbackServer, COMPLETED, CREATE, CREATED, TEMPORARY_429,
 };
 use bytes::Bytes;
@@ -38,30 +38,10 @@ where
     F: Fn(usize, yawc::HttpWebSocket) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let connections = Arc::new(AtomicUsize::new(0));
-    let seen = connections.clone();
-    let handler = Arc::new(handler);
-    server(move |mut request| {
-        let connection = seen.fetch_add(1, Ordering::SeqCst) + 1;
-        let handler = handler.clone();
-        async move {
-            if request.headers().get("upgrade").is_none() {
-                let _ = request.into_body().collect().await;
-                return json_response(StatusCode::OK, r#"{"provider":"fixture-http"}"#, None);
-            }
-            let (response, upgrade) = yawc::WebSocket::upgrade_with_options(
-                &mut request,
-                yawc::Options::default().with_balanced_compression(),
-            )
-            .unwrap();
-            tokio::spawn(async move {
-                if let Ok(socket) = upgrade.await {
-                    handler(connection, socket).await;
-                }
-            });
-            response.map(|_| replay::empty())
-        }
-    })
+    loopback::native_ws_server(
+        |_, _| json_response(StatusCode::OK, r#"{"provider":"fixture-http"}"#, None),
+        handler,
+    )
     .await
 }
 

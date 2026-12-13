@@ -4,7 +4,10 @@ use super::super::document::{Models, NODE};
 use super::super::files::{CUT, MODELS_FILE, SETTINGS_FILE};
 use super::*;
 use crate::gateway::model::PI_LINK_KEY_NAME;
-use crate::gateway::test_support::{digest, form, hand_out_key, loopback::serve};
+use crate::gateway::test_support::{
+    digest, form, hand_out_key,
+    loopback::{next_data_frame, serve},
+};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -829,23 +832,6 @@ async fn websocket(f: &Fixture, token: &str) -> Option<yawc::TcpWebSocket> {
     .ok()
 }
 
-/// The next frame other than a ping or pong.
-async fn next_frame(socket: &mut yawc::TcpWebSocket) -> yawc::Frame {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let frame = socket
-                .next()
-                .await
-                .expect("fixture websocket ended unclosed");
-            if !matches!(frame.opcode(), yawc::OpCode::Ping | yawc::OpCode::Pong) {
-                return frame;
-            }
-        }
-    })
-    .await
-    .expect("fixture websocket was left open")
-}
-
 #[tokio::test]
 async fn a_websocket_of_a_link_taken_back_is_not_let_on_by_the_link_made_again() {
     let f = fixture().await;
@@ -875,7 +861,7 @@ async fn a_websocket_of_a_link_taken_back_is_not_let_on_by_the_link_made_again()
     assert_ne!(second.id, first.id);
     let create = r#"{"type":"response.create","model":"c-one","input":"fixture"}"#;
     socket.send(yawc::Frame::text(create)).await.unwrap();
-    let closed = next_frame(&mut socket).await;
+    let closed = next_data_frame(&mut socket, Duration::from_secs(5)).await;
     assert_eq!(closed.opcode(), yawc::OpCode::Close);
     assert_eq!(closed.close_code().map(u16::from), Some(1008));
     assert_eq!(closed.close_reason().unwrap(), Some(code::LOCAL_AUTH));

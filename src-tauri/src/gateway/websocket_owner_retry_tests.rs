@@ -2,7 +2,7 @@
 use super::*;
 use crate::events::{Action, Reason, Record};
 use crate::gateway::circuit::{Circuit, CircuitState, Outcome};
-use crate::gateway::test_support::loopback::{ws_client, COMPLETED, CREATED};
+use crate::gateway::test_support::loopback::{next_frame, ws_client, COMPLETED, CREATED};
 use crate::gateway::test_support::settled;
 use futures_util::{SinkExt, StreamExt};
 use std::sync::{
@@ -36,13 +36,6 @@ fn retry_settings(gateway: &Gateway, dir: &tempfile::TempDir) {
             max_rpm: 600,
         },
     );
-}
-
-async fn next_frame(ws: &mut yawc::TcpWebSocket) -> yawc::Frame {
-    tokio::time::timeout(Duration::from_secs(8), ws.next())
-        .await
-        .expect("fixture websocket timed out")
-        .expect("fixture websocket closed")
 }
 
 /// An upstream that refuses its first handshakes with `refused`, one status
