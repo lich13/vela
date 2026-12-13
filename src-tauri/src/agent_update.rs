@@ -23,6 +23,7 @@ mod latest;
 mod locate;
 mod output;
 mod process;
+mod system;
 
 use latest::Channel;
 use locate::{Action, Source};
@@ -35,6 +36,8 @@ const CLEANUP: Duration = Duration::from_secs(4);
 const PROBE: Duration = Duration::from_secs(15);
 /// How long an update has.
 const UPDATE: Duration = Duration::from_secs(10 * 60);
+/// How long a version manager has to say which file its shim starts.
+const WHICH: Duration = Duration::from_secs(5);
 
 /// One update at a time, whichever platform: two at once may share npm.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -52,14 +55,31 @@ pub(crate) enum Status {
     Unchecked,
 }
 
-/// Where a CLI came from, as the user knows it.
+/// Where a CLI came from, as the user knows it: the manager that installed
+/// it, the platform's own installer, an app, or none that is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Origin {
     Npm,
+    Pnpm,
+    Yarn,
+    Bun,
+    Volta,
+    Mise,
     Homebrew,
-    Official,
+    MacPorts,
+    Scoop,
+    Chocolatey,
     Winget,
+    Apt,
+    Dnf,
+    Apk,
+    Pacman,
+    Rpm,
+    Snap,
+    Nix,
+    Deno,
+    Official,
     App,
     Unknown,
 }
@@ -190,7 +210,8 @@ fn spec(client: ClientId) -> Spec {
 }
 
 /// The directories the platforms keep their files in, as Vela knows them,
-/// and the Codex CLI chosen in the settings.
+/// the Codex CLI chosen in the settings, and where the managers a CLI may
+/// come from keep theirs.
 #[derive(Clone, Debug, Default)]
 struct Places {
     pub codex: PathBuf,
@@ -199,6 +220,7 @@ struct Places {
     pub dsh: PathBuf,
     pub pi: PathBuf,
     pub codex_cli: Option<PathBuf>,
+    pub managers: Managers,
 }
 
 impl Places {
@@ -210,7 +232,56 @@ impl Places {
             dsh: r.home(ClientId::Dsh)?,
             pi: r.home(ClientId::Pi)?,
             codex_cli: chosen(locate::as_root(), || r.core.lock().preferences().cli_path),
+            managers: Managers::here(),
         })
+    }
+}
+
+/// Where the managers a CLI may come from keep their files, as their own
+/// variables or their defaults say.
+#[derive(Clone, Debug, Default)]
+struct Managers {
+    /// What the system's package records are under: `/` but in tests.
+    pub root: PathBuf,
+    pub volta: Option<PathBuf>,
+    pub mise: Option<PathBuf>,
+    pub asdf: Option<PathBuf>,
+    pub nodenv: Option<PathBuf>,
+    pub bun: Option<PathBuf>,
+}
+
+impl Managers {
+    fn here() -> Self {
+        let home = dirs::home_dir();
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let under = |path: &str| home.as_ref().map(|home| home.join(path));
+        let local = |name: &str| dirs::data_local_dir().map(|dir| dir.join(name));
+        Self {
+            root: PathBuf::from("/"),
+            volta: var("VOLTA_HOME").or_else(|| {
+                if cfg!(windows) {
+                    local("Volta")
+                } else {
+                    under(".volta")
+                }
+            }),
+            mise: var("MISE_DATA_DIR")
+                .or_else(|| var("XDG_DATA_HOME").map(|data| data.join("mise")))
+                .or_else(|| {
+                    if cfg!(windows) {
+                        local("mise")
+                    } else {
+                        under(".local/share/mise")
+                    }
+                }),
+            asdf: var("ASDF_DATA_DIR").or_else(|| under(".asdf")),
+            nodenv: var("NODENV_ROOT").or_else(|| under(".nodenv")),
+            bun: var("BUN_INSTALL").or_else(|| under(".bun")),
+        }
     }
 }
 
@@ -261,14 +332,14 @@ async fn check(client: ClientId, places: Places, deadline: Instant) -> AgentVers
     if client == ClientId::Dsh {
         return check_dsh(places, deadline).await;
     }
-    let (found, settings) = match look(client, places).await {
+    let (found, settings) = match look(client, places, deadline).await {
         Ok(looked) => looked,
         Err(absent) => return missing(client, absent),
     };
     let probing = async {
         match found.refused {
             Some(_) => None,
-            None => Some(probe(client, &found.entry, deadline).await),
+            None => Some(probe(client, &found, deadline).await),
         }
     };
     let (installed, told) =
@@ -283,13 +354,19 @@ async fn check(client: ClientId, places: Places, deadline: Instant) -> AgentVers
 }
 
 /// The CLI of `client` and what its platform's settings say, looked for
-/// off the runtime.
+/// off the runtime; a version manager asked for its shim's file by
+/// `deadline`.
 async fn look(
     client: ClientId,
     places: Places,
+    deadline: Instant,
 ) -> std::result::Result<(locate::Found, Settings), locate::Absent> {
+    let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
-        let found = locate::find(client, &places)?;
+        let which = |tool: &Path, name: &str, env: &[(&'static str, OsString)]| {
+            which(&handle, tool, name, env, deadline)
+        };
+        let found = locate::find(client, &places, &which)?;
         let settings = settings(client, &places, &found.source);
         Ok((found, settings))
     })
@@ -297,10 +374,40 @@ async fn look(
     .unwrap_or(Err(locate::Absent::Nowhere))
 }
 
+/// The file a version manager says its shim of `name` starts, from
+/// `<tool> which <name>`, waited for off the runtime with little time.
+/// Never as root: the manager would be the user's.
+fn which(
+    handle: &tokio::runtime::Handle,
+    tool: &Path,
+    name: &str,
+    env: &[(&'static str, OsString)],
+    deadline: Instant,
+) -> Option<PathBuf> {
+    if locate::as_root() {
+        return None;
+    }
+    let argv = [tool.into(), OsString::from("which"), name.into()];
+    let command = process::command(&argv, &[tool], env);
+    let deadline = deadline.min(Instant::now() + WHICH);
+    let ran = handle.block_on(process::run(command, deadline)).ok()?;
+    if !ran.success {
+        return None;
+    }
+    let printed = String::from_utf8_lossy(&ran.out.head);
+    let path = PathBuf::from(
+        printed
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())?,
+    );
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
 fn missing(client: ClientId, absent: locate::Absent) -> AgentVersion {
     let mut view = AgentVersion::new(client);
     view.status = Status::Missing;
-    if absent == locate::Absent::Chosen {
+    if absent != locate::Absent::Nowhere {
         view.error = Some(absent.message(client));
     }
     view
@@ -357,24 +464,23 @@ fn described(
 
 /// DSH is told from its files, never run: it has no update of its own.
 /// Where the gateway's search finds none, it is looked for where the other
-/// CLIs are, off the PATH an app opened from the desktop has.
+/// CLIs are, off the PATH an app opened from the desktop has, and told as
+/// they are.
 async fn check_dsh(places: Places, deadline: Instant) -> AgentVersion {
     let mut view = AgentVersion::new(ClientId::Dsh);
-    let home = places.dsh;
+    let handle = tokio::runtime::Handle::current();
     let found = tokio::task::spawn_blocking(move || {
-        crate::gateway::dsh::official::installed(&home).or_else(|| {
-            crate::login::find_cli(spec(ClientId::Dsh).names)
-                .and_then(|entry| crate::gateway::dsh::official::installed_from(&entry))
-        })
+        let which = |tool: &Path, name: &str, env: &[(&'static str, OsString)]| {
+            which(&handle, tool, name, env, deadline)
+        };
+        dsh_found(&places, &which)
     })
     .await
-    .ok()
-    .flatten();
-    let Some((installed, file)) = found else {
-        view.status = Status::Missing;
-        return view;
+    .unwrap_or(Err(locate::Absent::Nowhere));
+    let (installed, source) = match found {
+        Ok(found) => found,
+        Err(absent) => return missing(ClientId::Dsh, absent),
     };
-    let source = locate::dsh_source(&file);
     let told = latest::fetch(ClientId::Dsh, Channel::Latest, deadline).await;
     view.installed = Some(installed.to_string());
     view.source = Some(source.origin());
@@ -390,6 +496,29 @@ async fn check_dsh(places: Places, deadline: Instant) -> AgentVersion {
         view.note = note;
     }
     view
+}
+
+/// The version of the DSH found and where it came from: the one the
+/// gateway's search finds, told by the file that gave its version; else the
+/// one `find_cli` finds, told as the other CLIs are, its version read from
+/// the files it leads to.
+fn dsh_found(
+    places: &Places,
+    which: locate::Which,
+) -> std::result::Result<(semver::Version, Source), locate::Absent> {
+    use crate::gateway::dsh::official;
+    if let Some((installed, file)) = official::installed(&places.dsh) {
+        return Ok((installed, locate::dsh_source(&file)));
+    }
+    let entry = crate::login::find_cli(spec(ClientId::Dsh).names).ok_or(locate::Absent::Nowhere)?;
+    let (_, install) = locate::located(ClientId::Dsh, &entry, places, which)?;
+    let (installed, file) =
+        official::installed_from(&install.target).ok_or(locate::Absent::Nowhere)?;
+    let source = match install.source {
+        Source::Unknown => locate::dsh_source(&file),
+        source => source,
+    };
+    Ok((installed, source))
 }
 
 /// Whether there is a newer version than the one installed. Prereleases
@@ -427,7 +556,7 @@ pub(crate) async fn update_agent(r: &Runtime, client: ClientId) -> Result<Update
             "DSH 没有自身的更新命令，请按提示手动更新",
         ));
     }
-    let (found, settings) = look(client, Places::of(r)?)
+    let (found, settings) = look(client, Places::of(r)?, Instant::now() + PROBE)
         .await
         .map_err(|absent| AppError::new(code::CLI, &absent.message(client)))?;
     if let Some(refused) = found.refused {
@@ -446,7 +575,7 @@ pub(crate) async fn update_agent(r: &Runtime, client: ClientId) -> Result<Update
     // The latest is asked for while the update runs: the platform is told
     // again from both once it is done, the window's row with it.
     let ((mut outcome, after), told) = tokio::join!(
-        perform(client, &found.entry, &argv, UPDATE),
+        perform(client, &found, &argv, UPDATE),
         latest::fetch(client, settings.channel, Instant::now() + PROBE),
     );
     outcome.version = Some(described(client, &found, settings, Some(after), told));
@@ -456,19 +585,23 @@ pub(crate) async fn update_agent(r: &Runtime, client: ClientId) -> Result<Update
     Ok(outcome)
 }
 
-/// Runs `argv`, an update, between two reads of the version `entry` reports;
-/// the second read comes back with it.
+/// Runs `argv`, an update, between two reads of the version the entry of
+/// `found` reports; the second read comes back with it. The update has the
+/// programs of the manager that installed it ahead on the path.
 async fn perform(
     client: ClientId,
-    entry: &Path,
+    found: &locate::Found,
     argv: &[OsString],
     limit: Duration,
 ) -> (UpdateOutcome, Probed) {
-    let before = probe(client, entry, Instant::now() + PROBE).await;
+    let before = probe(client, found, Instant::now() + PROBE).await;
     let program = PathBuf::from(&argv[0]);
-    let command = process::command(argv, &[program.as_path(), entry], &[]);
+    let mut first = vec![program.as_path(), found.entry.as_path()];
+    first.extend(found.tool.as_deref());
+    first.extend(found.path.iter().map(PathBuf::as_path));
+    let command = process::command(argv, &first, &found.env);
     let ran = process::run(command, Instant::now() + limit).await;
-    let after = probe(client, entry, Instant::now() + PROBE).await;
+    let after = probe(client, found, Instant::now() + PROBE).await;
     (outcome(client, &before, &after, ran), after)
 }
 
@@ -523,14 +656,24 @@ fn outcome(
     outcome
 }
 
-/// The version `entry --version` prints, read the way `client` prints it.
+/// The version `<entry> --version` prints, read the way `client` prints it,
+/// with what a shim it is started through needs.
 async fn probe(
     client: ClientId,
-    entry: &Path,
+    found: &locate::Found,
     deadline: Instant,
 ) -> std::result::Result<semver::Version, &'static str> {
+    let entry = found.entry.as_path();
     let argv = [entry.as_os_str().to_owned(), OsString::from("--version")];
-    let command = process::command(&argv, &[entry], process::QUIET);
+    let mut first = vec![entry];
+    first.extend(found.path.iter().map(PathBuf::as_path));
+    let mut extra = found.env.clone();
+    extra.extend(
+        process::QUIET
+            .iter()
+            .map(|(name, value)| (*name, OsString::from(value))),
+    );
+    let command = process::command(&argv, &first, &extra);
     let ran = process::run(command, deadline)
         .await
         .map_err(|_| "无法运行命令行程序")?;

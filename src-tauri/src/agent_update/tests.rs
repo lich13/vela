@@ -1,8 +1,17 @@
 use super::*;
 use latest::{agy_platform, combined, manifest, npm, pi, pointer, Latest, Told};
-use locate::{by_path, by_script, classify, dsh_source, refusal, started, written, Absent, Found};
+use locate::{
+    by_path, by_script, classify, dsh_action, dsh_source, located, refusal, started, written,
+    Absent, Found, Install,
+};
 use output::{clean, fit, homes_of, masked, report, shown, LEFT_OUT};
 use process::{kept, Capture, Ran};
+use system::Manager;
+
+const CLAUDE: &str = "@anthropic-ai/claude-code";
+const CODEX: &str = "@openai/codex";
+const PI: &str = "@earendil-works/pi-coding-agent";
+const DSH: &str = "@deepseek-ai/dsh";
 
 fn v(text: &str) -> semver::Version {
     semver::Version::parse(text).unwrap()
@@ -16,6 +25,10 @@ fn places() -> Places {
         dsh: "/Users/fixture/.dsh".into(),
         pi: "/Users/fixture/.pi/agent".into(),
         codex_cli: None,
+        managers: Managers {
+            root: "/home/fixture/no-records".into(),
+            ..Managers::default()
+        },
     }
 }
 
@@ -24,6 +37,28 @@ fn source(client: ClientId, entry: &str, real: &str) -> Source {
     by_path(client, Path::new(entry), Path::new(real), &places(), |_| {
         false
     })
+}
+
+/// A version manager that says nothing.
+fn nothing(_: &Path, _: &str, _: &[(&'static str, OsString)]) -> Option<PathBuf> {
+    None
+}
+
+/// Where the CLI at `entry`, leading to `real`, came from, told in full.
+fn classified(client: ClientId, entry: &Path, real: &Path, places: &Places) -> Install {
+    classify(client, entry, real, places, None, &nothing)
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A temporary folder, as the system names it.
+fn folder() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    (dir, root)
 }
 
 #[test]
@@ -307,7 +342,10 @@ fn a_wrapper_is_told_by_the_one_copy_it_starts_and_still_run() {
         codex: home.join(".codex"),
         ..places()
     };
-    let classified = |places: &Places| classify(ClientId::Codex, &wrapper, &wrapper, places, None);
+    let classified = |places: &Places| {
+        let install = classified(ClientId::Codex, &wrapper, &wrapper, places);
+        (install.source, install.target)
+    };
     assert_eq!(
         classified(&places),
         (Source::Official, release.join("codex"))
@@ -319,6 +357,7 @@ fn a_wrapper_is_told_by_the_one_copy_it_starts_and_still_run() {
             codex_cli: Some(wrapper.clone()),
             ..places.clone()
         },
+        &nothing,
     )
     .unwrap();
     assert_eq!(found.entry, wrapper);
@@ -353,6 +392,1149 @@ fn a_wrapper_is_told_by_the_one_copy_it_starts_and_still_run() {
         wrapper.display()
     ));
     assert_eq!(classified(&places), (Source::Unknown, wrapper.clone()));
+}
+
+#[test]
+fn each_manager_is_told_by_its_folders_before_npm_s_own() {
+    use ClientId::*;
+    // pnpm's global folder, its packages linked rather than scripted.
+    assert_eq!(
+        source(
+            Codex,
+            "/Users/fixture/Library/pnpm/codex",
+            "/Users/fixture/Library/pnpm/global/5/node_modules/@openai/codex/bin/codex.js"
+        ),
+        Source::Pnpm {
+            package: CODEX,
+            home: Some("/Users/fixture/Library/pnpm".into())
+        }
+    );
+    assert_eq!(
+        source(
+            Codex,
+            "/home/fixture/.local/bin/codex",
+            "/home/fixture/project/node_modules/.pnpm/@openai+codex@0.177.4/node_modules/@openai/codex/bin/codex.js"
+        ),
+        Source::Pnpm {
+            package: CODEX,
+            home: None
+        }
+    );
+    // Yarn 1's global folder: its own, XDG's, Windows'.
+    for real in [
+        "/home/fixture/.config/yarn/global/node_modules/@openai/codex/bin/codex.js",
+        "/home/fixture/.local/share/yarn/global/node_modules/@openai/codex/bin/codex.js",
+        "C:\\Users\\fixture\\AppData\\Local\\Yarn\\Data\\global\\node_modules\\@openai\\codex\\bin\\codex.js",
+    ] {
+        assert_eq!(
+            source(Codex, "/home/fixture/.yarn/bin/codex", real),
+            Source::Yarn { package: CODEX },
+            "{real}"
+        );
+    }
+    // Bun's, under its own folder or another `BUN_INSTALL`.
+    for real in [
+        "/home/fixture/.bun/install/global/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+        "/opt/fixture/bun/install/global/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+    ] {
+        assert_eq!(
+            source(Claude, "/home/fixture/.bun/bin/claude", real),
+            Source::Bun { package: CLAUDE },
+            "{real}"
+        );
+    }
+    // Volta's image of a package.
+    assert_eq!(
+        source(
+            Codex,
+            "/Users/fixture/.volta/bin/codex",
+            "/Users/fixture/.volta/tools/image/packages/@openai/codex/lib/node_modules/@openai/codex/bin/codex.js"
+        ),
+        Source::Volta {
+            package: CODEX,
+            home: "/Users/fixture/.volta".into()
+        }
+    );
+    // mise's own tools, by the name mise knows them by; the node it keeps
+    // holds npm's.
+    assert_eq!(
+        source(
+            Codex,
+            "/home/fixture/.local/share/mise/shims/codex",
+            "/home/fixture/.local/share/mise/installs/npm-openai-codex/0.177.4/lib/node_modules/@openai/codex/bin/codex.js"
+        ),
+        Source::Mise {
+            tool: Some("npm:@openai/codex".into())
+        }
+    );
+    assert_eq!(
+        source(
+            Claude,
+            "/home/fixture/.local/share/mise/shims/claude",
+            "/home/fixture/.local/share/mise/installs/claude/2.1.346/claude"
+        ),
+        Source::Mise {
+            tool: Some("claude".into())
+        }
+    );
+    assert_eq!(
+        source(
+            Claude,
+            "/home/fixture/.local/share/mise/shims/claude",
+            "/home/fixture/.local/share/mise/installs/aqua-anthropics-claude-code/2.1.346/claude"
+        ),
+        Source::Mise { tool: None }
+    );
+    assert_eq!(
+        source(
+            Codex,
+            "/home/fixture/.local/share/mise/shims/codex",
+            "/home/fixture/.local/share/mise/installs/node/22.0.0/lib/node_modules/@openai/codex/bin/codex.js"
+        ),
+        Source::Npm { package: CODEX }
+    );
+    // Deno's, which only a CLI published on npm can be.
+    assert_eq!(
+        source(
+            Codex,
+            "/home/fixture/.deno/bin/codex",
+            "/home/fixture/.deno/bin/codex"
+        ),
+        Source::Deno { package: CODEX }
+    );
+    assert_eq!(
+        source(
+            Agy,
+            "/home/fixture/.deno/bin/agy",
+            "/home/fixture/.deno/bin/agy"
+        ),
+        Source::Unknown
+    );
+    // Scoop's and Chocolatey's folders.
+    assert_eq!(
+        source(
+            Codex,
+            "C:\\Users\\fixture\\scoop\\shims\\codex.exe",
+            "C:\\Users\\fixture\\scoop\\apps\\codex\\current\\codex.exe"
+        ),
+        Source::Scoop {
+            app: "codex".into()
+        }
+    );
+    assert_eq!(
+        source(
+            Agy,
+            "C:\\ProgramData\\chocolatey\\bin\\agy.exe",
+            "C:\\ProgramData\\chocolatey\\lib\\antigravity-cli\\tools\\agy.exe"
+        ),
+        Source::Chocolatey {
+            package: "antigravity-cli".into()
+        }
+    );
+    // MacPorts', for the CLIs it has a port of.
+    assert_eq!(
+        source(Claude, "/opt/local/bin/claude", "/opt/local/bin/claude"),
+        Source::MacPorts {
+            port: "claude-code"
+        }
+    );
+    assert_eq!(
+        source(Grok, "/opt/local/bin/grok", "/opt/local/bin/grok"),
+        Source::Unknown
+    );
+    // Nix's store, and a profile leading into it.
+    assert_eq!(
+        source(
+            Pi,
+            "/home/fixture/.nix-profile/bin/pi",
+            "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-pi-coding-agent-1.10.0/bin/pi"
+        ),
+        Source::Nix
+    );
+    // A snap's command leads to snapd: told by the command.
+    assert_eq!(
+        source(Codex, "/snap/bin/codex", "/usr/lib/snapd/snapd"),
+        Source::Snap {
+            name: "codex".into()
+        }
+    );
+    assert_eq!(
+        source(
+            Pi,
+            "/home/fixture/.local/bin/pi",
+            "/snap/pi-coding-agent/42/bin/pi"
+        ),
+        Source::Snap {
+            name: "pi-coding-agent".into()
+        }
+    );
+    // DSH's app on Windows puts its own folder on the path.
+    let app = "C:\\Users\\fixture\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd";
+    assert_eq!(source(Dsh, app, app), Source::App);
+}
+
+#[test]
+fn homebrew_counts_only_under_the_names_the_cli_is_published_as() {
+    use ClientId::*;
+    let brew = |prefix: &str, cask: bool, name: &str| Source::Brew {
+        prefix: prefix.into(),
+        cask,
+        name: name.into(),
+    };
+    assert_eq!(
+        source(
+            Grok,
+            "/opt/homebrew/bin/grok",
+            "/opt/homebrew/Caskroom/grok-build/2.0.21/agent-host-2.0.21-macos-aarch64"
+        ),
+        brew("/opt/homebrew", true, "grok-build")
+    );
+    // Linux's Homebrew is Homebrew too.
+    assert_eq!(
+        source(
+            Codex,
+            "/home/linuxbrew/.linuxbrew/bin/codex",
+            "/home/linuxbrew/.linuxbrew/Caskroom/codex/0.177.4/bin/codex"
+        ),
+        brew("/home/linuxbrew/.linuxbrew", true, "codex")
+    );
+    // Homebrew's `grok` is a pattern matcher, its `dsh` a distributed shell.
+    let other = |package: &str| Source::Other {
+        package: package.into(),
+        by: "Homebrew 软件包",
+    };
+    assert_eq!(
+        source(
+            Grok,
+            "/opt/homebrew/bin/grok",
+            "/opt/homebrew/Cellar/grok/0.9.2/bin/grok"
+        ),
+        other("grok")
+    );
+    assert_eq!(
+        source(
+            Dsh,
+            "/opt/homebrew/bin/dsh",
+            "/opt/homebrew/Cellar/dsh/0.25.10/bin/dsh"
+        ),
+        other("dsh")
+    );
+    assert_eq!(
+        Absent::Other {
+            package: "grok".into(),
+            by: "Homebrew 软件包"
+        }
+        .message(Grok),
+        "找到的 grok 属于 Homebrew 软件包 grok，不是 Grok Build"
+    );
+    // Any other formula is not the CLI's install.
+    assert_eq!(
+        source(
+            Codex,
+            "/opt/homebrew/bin/codex",
+            "/opt/homebrew/Cellar/codex-fork/1.0.0/bin/codex"
+        ),
+        Source::Unknown
+    );
+}
+
+/// `link` made to lead to `target`, folders and all.
+#[cfg(unix)]
+fn link(target: impl AsRef<Path>, link: &Path) {
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// What a version manager was asked, and the one answer it gives.
+#[cfg(unix)]
+type Asked = std::cell::RefCell<Vec<(PathBuf, String, Vec<(&'static str, OsString)>)>>;
+
+#[cfg(unix)]
+#[test]
+fn a_mise_shim_is_told_by_what_mise_says_it_starts() {
+    let (_dir, root) = folder();
+    // mise from Homebrew: its shims lead to the Cellar's mise.
+    let mise = root.join("opt/homebrew/Cellar/mise/2026.12.0/bin/mise");
+    write(&mise, "fixture");
+    let data = root.join("home/.local/share/mise");
+    let entry = data.join("shims/codex");
+    link(&mise, &entry);
+    let real = entry.canonicalize().unwrap();
+    assert_eq!(real, mise);
+    // npm's package in the node mise keeps.
+    let node = data.join("installs/node/22.0.0");
+    write(
+        &node.join("lib/node_modules/@openai/codex/bin/codex.js"),
+        "#!/usr/bin/env node\n",
+    );
+    link(
+        "../lib/node_modules/@openai/codex/bin/codex.js",
+        &node.join("bin/codex"),
+    );
+    write(&node.join("bin/npm"), "fixture");
+    let log = Asked::default();
+    let asked = &log;
+    let answer = |file: PathBuf| {
+        move |tool: &Path, name: &str, env: &[(&'static str, OsString)]| {
+            asked
+                .borrow_mut()
+                .push((tool.to_owned(), name.to_owned(), env.to_vec()));
+            Some(file.clone())
+        }
+    };
+    let install = classify(
+        ClientId::Codex,
+        &entry,
+        &real,
+        &places(),
+        None,
+        &answer(node.join("bin/codex")),
+    );
+    assert_eq!(install.source, Source::Npm { package: CODEX });
+    assert_eq!(
+        install.target,
+        node.join("lib/node_modules/@openai/codex/bin/codex.js")
+    );
+    assert_eq!(install.tool, Some(node.join("bin/npm")));
+    let env = vec![("MISE_DATA_DIR", OsString::from(&data))];
+    assert_eq!(install.env, env);
+    assert_eq!(*log.borrow(), [(mise.clone(), "codex".to_owned(), env)]);
+    // Unanswered, it is not known, and never Homebrew's mise.
+    let install = classified(ClientId::Codex, &entry, &real, &places());
+    assert_eq!(install.source, Source::Unknown);
+    assert_eq!(install.target, mise);
+    // A tool mise installed itself is mise's to update.
+    let own = data.join("installs/npm-openai-codex/0.177.4/bin/codex");
+    write(&own, "#!/usr/bin/env node\n");
+    let install = classify(
+        ClientId::Codex,
+        &entry,
+        &real,
+        &places(),
+        None,
+        &answer(own),
+    );
+    assert_eq!(
+        install.source,
+        Source::Mise {
+            tool: Some("npm:@openai/codex".into())
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn asdf_and_nodenv_shims_are_told_by_what_they_say_they_start() {
+    let (_dir, root) = folder();
+    let npm_install = |prefix: &Path| {
+        write(
+            &prefix.join("lib/node_modules/@openai/codex/bin/codex.js"),
+            "#!/usr/bin/env node\n",
+        );
+        link(
+            "../lib/node_modules/@openai/codex/bin/codex.js",
+            &prefix.join("bin/codex"),
+        );
+        prefix.join("bin/codex")
+    };
+    // asdf's shim names its asdf, which is put on the path as it runs.
+    let data = root.join("home/.asdf");
+    let asdf = data.join("bin/asdf");
+    write(&asdf, "fixture");
+    let entry = data.join("shims/codex");
+    write(
+        &entry,
+        &format!(
+            "#!/usr/bin/env bash\n# asdf-plugin: nodejs 22.0.0\nexec {} exec \"codex\" \"$@\"\n",
+            asdf.display()
+        ),
+    );
+    let started = npm_install(&data.join("installs/nodejs/22.0.0"));
+    let asked = Asked::default();
+    let which = |tool: &Path, name: &str, env: &[(&'static str, OsString)]| {
+        asked
+            .borrow_mut()
+            .push((tool.to_owned(), name.to_owned(), env.to_vec()));
+        Some(started.clone())
+    };
+    let install = classify(ClientId::Codex, &entry, &entry, &places(), None, &which);
+    assert_eq!(install.source, Source::Npm { package: CODEX });
+    assert_eq!(install.path, std::slice::from_ref(&asdf));
+    let env = vec![("ASDF_DATA_DIR", OsString::from(&data))];
+    assert_eq!(install.env, env);
+    assert_eq!(asked.borrow()[0], (asdf, "codex".to_owned(), env));
+    // asdf's own, in a folder of another name, by what it says it is.
+    write(&root.join("opt/tools/bin/asdf"), "fixture");
+    let elsewhere = root.join("opt/tools/shims/codex");
+    write(
+        &elsewhere,
+        "#!/usr/bin/env bash\n# asdf-plugin: nodejs 22.0.0\nexec asdf exec \"codex\" \"$@\"\n",
+    );
+    let install = classify(
+        ClientId::Codex,
+        &elsewhere,
+        &elsewhere,
+        &places(),
+        None,
+        &which,
+    );
+    assert_eq!(install.source, Source::Npm { package: CODEX });
+    // nodenv's names the nodenv it runs.
+    let nodenv_root = root.join("home/.nodenv");
+    let nodenv = nodenv_root.join("libexec/nodenv");
+    write(&nodenv, "fixture");
+    let entry = nodenv_root.join("shims/codex");
+    write(
+        &entry,
+        &format!(
+            "#!/usr/bin/env bash\nset -e\nprogram=\"${{0##*/}}\"\nexport NODENV_ROOT=\"{}\"\nexec \"{}\" exec \"$program\" \"$@\"\n",
+            nodenv_root.display(),
+            nodenv.display()
+        ),
+    );
+    let started = npm_install(&nodenv_root.join("versions/22.0.0"));
+    let which = |tool: &Path, _: &str, _: &[(&'static str, OsString)]| {
+        (tool == nodenv).then(|| started.clone())
+    };
+    let install = classify(ClientId::Codex, &entry, &entry, &places(), None, &which);
+    assert_eq!(install.source, Source::Npm { package: CODEX });
+    assert_eq!(install.env, [("NODENV_ROOT", OsString::from(&nodenv_root))]);
+    // Unanswered, as for root, a shim is not known.
+    let install = classified(ClientId::Codex, &entry, &entry, &places());
+    assert_eq!(install.source, Source::Unknown);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_volta_shim_is_told_by_the_package_volta_keeps() {
+    let (_dir, root) = folder();
+    // Volta from Homebrew: its shims lead to the Cellar's `volta-shim`.
+    let cellar = root.join("opt/homebrew/Cellar/volta/2.0.2/bin");
+    write(&cellar.join("volta-shim"), "fixture");
+    write(&cellar.join("volta"), "fixture");
+    let home = root.join("home/.volta");
+    let entry = home.join("bin/codex");
+    link(cellar.join("volta-shim"), &entry);
+    let real = entry.canonicalize().unwrap();
+    let image = home.join("tools/image/packages/@openai/codex/lib/node_modules/@openai/codex");
+    std::fs::create_dir_all(&image).unwrap();
+    let install = classified(ClientId::Codex, &entry, &real, &places());
+    assert_eq!(
+        install.source,
+        Source::Volta {
+            package: CODEX,
+            home: home.clone()
+        }
+    );
+    assert_eq!(install.target, image);
+    assert_eq!(install.tool, Some(cellar.join("volta")));
+    assert_eq!(install.env, [("VOLTA_HOME", OsString::from(&home))]);
+    // Volta's own `volta` first.
+    write(&home.join("bin/volta"), "fixture");
+    let install = classified(ClientId::Codex, &entry, &real, &places());
+    assert_eq!(install.tool, Some(home.join("bin/volta")));
+    // A package Volta does not keep is not known, and never Homebrew's.
+    std::fs::remove_dir_all(home.join("tools")).unwrap();
+    let install = classified(ClientId::Codex, &entry, &real, &places());
+    assert_eq!(install.source, Source::Unknown);
+}
+
+// Windows spells the folders told from a note with `/`.
+#[cfg(unix)]
+#[test]
+fn the_files_a_manager_keeps_beside_an_entry_tell_it() {
+    let (_dir, root) = folder();
+    let told = |client, entry: &Path| classified(client, entry, entry, &places());
+    // pnpm's script notes what it starts on its last line.
+    let pnpm = root.join("home/.local/share/pnpm");
+    let target = pnpm.join(
+        "global/v11/0123abcd/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+    );
+    write(&target, "#!/usr/bin/env node\n");
+    let entry = pnpm.join("bin/pi");
+    write(
+        &entry,
+        &format!(
+            "#!/bin/sh\nbasedir=$(dirname \"$(echo \"$0\" | sed -e 's,\\\\,/,g')\")\nexec node \"$basedir/../global/v11/0123abcd/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js\" \"$@\"\n# cmd-shim-target={}\n",
+            target.display()
+        ),
+    );
+    let install = told(ClientId::Pi, &entry);
+    assert_eq!(
+        install.source,
+        Source::Pnpm {
+            package: PI,
+            home: Some(pnpm.clone())
+        }
+    );
+    assert_eq!(install.target, target);
+    assert_eq!(install.tool, None);
+    assert_eq!(install.env, [("PNPM_HOME", OsString::from(&pnpm))]);
+    // Its own pnpm, in `PNPM_HOME` or the global folder beside the entry.
+    write(&pnpm.join("pnpm"), "fixture");
+    assert_eq!(told(ClientId::Pi, &entry).tool, Some(pnpm.join("pnpm")));
+    write(&pnpm.join("bin/pnpm"), "fixture");
+    assert_eq!(told(ClientId::Pi, &entry).tool, Some(pnpm.join("bin/pnpm")));
+    // On Windows the shell script beside the `.cmd` notes it, or the `.cmd`
+    // names pnpm's global folder.
+    let windows = root.join("AppData/Local/pnpm");
+    write(
+        &windows.join("codex"),
+        &format!(
+            "#!/bin/sh\n# cmd-shim-target={}\n",
+            windows
+                .join("global/5/node_modules/@openai/codex/bin/codex.js")
+                .display()
+        ),
+    );
+    write(&windows.join("codex.cmd"), "@SETLOCAL\n");
+    assert_eq!(
+        told(ClientId::Codex, &windows.join("codex.cmd")).source,
+        Source::Pnpm {
+            package: CODEX,
+            home: Some(windows.clone())
+        }
+    );
+    let cmd = root.join("AppData/Local/pnpm11/bin/codex.cmd");
+    write(
+        &cmd,
+        "@SETLOCAL\r\n\"%~dp0\\..\\global\\v11\\0123abcd\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
+    );
+    assert_eq!(
+        told(ClientId::Codex, &cmd).source,
+        Source::Pnpm {
+            package: CODEX,
+            home: Some(root.join("AppData/Local/pnpm11"))
+        }
+    );
+    // Scoop's shim names its app's file in the `.shim` beside it.
+    let shim = root.join("scoop/shims/agy.exe");
+    write(&shim, "MZ");
+    write(
+        &shim.with_extension("shim"),
+        "path = \"C:\\Users\\fixture\\scoop\\apps\\antigravity-cli\\current\\antigravity-cli.exe\"\nargs = \n",
+    );
+    assert_eq!(
+        told(ClientId::Agy, &shim).source,
+        Source::Scoop {
+            app: "antigravity-cli".into()
+        }
+    );
+    // Chocolatey's shim, by the package Chocolatey keeps.
+    let choco = root.join("ProgramData/chocolatey");
+    write(&choco.join("bin/agy.exe"), "MZ");
+    assert_eq!(
+        told(ClientId::Agy, &choco.join("bin/agy.exe")).source,
+        Source::Unknown
+    );
+    std::fs::create_dir_all(choco.join("lib/antigravity-cli")).unwrap();
+    assert_eq!(
+        told(ClientId::Agy, &choco.join("bin/agy.exe")).source,
+        Source::Chocolatey {
+            package: "antigravity-cli".into()
+        }
+    );
+    // Bun's shim on Windows names its package in UTF-16 beside it.
+    let bun = root.join(".bun");
+    write(&bun.join("bin/codex.exe"), "MZ");
+    let note: Vec<u8> = "install\\global\\node_modules\\@openai\\codex\\bin\\codex.js\"\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(bun.join("bin/codex.bunx"), note).unwrap();
+    let install = told(ClientId::Codex, &bun.join("bin/codex.exe"));
+    assert_eq!(install.source, Source::Bun { package: CODEX });
+    assert_eq!(install.env, [("BUN_INSTALL", OsString::from(&bun))]);
+    // Yarn's `.cmd` on Windows, by the package in its global folder.
+    let yarn = root.join("AppData/Local/Yarn");
+    write(
+        &yarn.join("bin/codex.cmd"),
+        "@\"%~dp0\\..\\Data\\global\\node_modules\\.bin\\codex.cmd\" %*\r\n",
+    );
+    std::fs::create_dir_all(yarn.join("Data/global/node_modules/@openai/codex")).unwrap();
+    assert_eq!(
+        told(ClientId::Codex, &yarn.join("bin/codex.cmd")).source,
+        Source::Yarn { package: CODEX }
+    );
+    // Volta's `.cmd` on Windows, by the package Volta keeps.
+    let volta = root.join("AppData/Local/Volta");
+    write(
+        &volta.join("bin/codex.cmd"),
+        "@echo off\r\nvolta run %~n0 %*\r\n",
+    );
+    let image = volta.join("tools/image/packages/@openai/codex/node_modules/@openai/codex");
+    std::fs::create_dir_all(&image).unwrap();
+    let install = told(ClientId::Codex, &volta.join("bin/codex.cmd"));
+    assert_eq!(
+        install.source,
+        Source::Volta {
+            package: CODEX,
+            home: volta.clone()
+        }
+    );
+    assert_eq!(install.target, image);
+    // pi's own installer on Windows: its launcher and the note of its
+    // install beside the `.cmd`.
+    let agent = root.join(".pi/agent");
+    let cmd = agent.join("bin/pi.cmd");
+    write(&cmd, "@echo off\r\n");
+    write(&agent.join("bin/pi-launcher.js"), "fixture");
+    assert_eq!(told(ClientId::Pi, &cmd).source, Source::Unknown);
+    write(
+        &agent.join("install/managed-install.json"),
+        r#"{"kind": "pi-managed-install", "schemaVersion": 1, "layout": "releases-v1"}"#,
+    );
+    assert_eq!(told(ClientId::Pi, &cmd).source, Source::Official);
+}
+
+#[test]
+fn system_packages_are_told_by_their_managers_records() {
+    use ClientId::*;
+    let (_dir, root) = folder();
+    let at = |name: &str| {
+        let root = root.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        Places {
+            managers: Managers {
+                root,
+                ..Managers::default()
+            },
+            ..places()
+        }
+    };
+    let told = |client, path: &str, places: &Places| {
+        classified(client, Path::new(path), Path::new(path), places).source
+    };
+    let system = |manager, package: Option<&str>| Source::System {
+        manager,
+        package: package.map(str::to_owned),
+    };
+    let other = |package: &str| Source::Other {
+        package: package.into(),
+        by: "系统软件包",
+    };
+    // dpkg's list of each package's files.
+    let debian = at("debian");
+    let info = debian.managers.root.join("var/lib/dpkg/info");
+    assert_eq!(told(Claude, "/usr/bin/claude", &debian), Source::Unknown);
+    write(
+        &info.join("claude-code.list"),
+        "/.\n/usr\n/usr/bin\n/usr/bin/claude\n/usr/share/doc/claude-code/copyright\n/opt/fixture/claude\n",
+    );
+    assert_eq!(
+        told(Claude, "/usr/bin/claude", &debian),
+        system(Manager::Apt, Some("claude-code"))
+    );
+    // Only where the system's packages put programs.
+    assert_eq!(
+        told(Claude, "/opt/fixture/claude", &debian),
+        Source::Unknown
+    );
+    // Ubuntu's `dsh` and `pi` are other programs: under `/bin` before
+    // `/usr/bin` took it in, or for one architecture of several.
+    write(&info.join("dsh.list"), "/.\n/bin\n/bin/dsh\n");
+    write(&info.join("pi:amd64.list"), "/.\n/usr/bin/pi\n");
+    assert_eq!(told(Dsh, "/usr/bin/dsh", &debian), other("dsh"));
+    assert_eq!(told(Pi, "/usr/bin/pi", &debian), other("pi"));
+    assert_eq!(
+        located(Dsh, Path::new("/usr/bin/dsh"), &debian, &nothing).err(),
+        Some(Absent::Other {
+            package: "dsh".into(),
+            by: "系统软件包"
+        })
+    );
+    let row = missing(
+        Dsh,
+        Absent::Other {
+            package: "dsh".into(),
+            by: "系统软件包",
+        },
+    );
+    assert_eq!(row.status, Status::Missing);
+    assert_eq!(
+        row.error.as_deref(),
+        Some("找到的 dsh 属于系统软件包 dsh，不是 DeepSeek Harness")
+    );
+    // pacman's record of each package, its own or the AUR's.
+    let arch = at("arch");
+    let local = arch.managers.root.join("var/lib/pacman/local");
+    write(
+        &local.join("openai-codex-0.177.4-1/files"),
+        "%FILES%\nusr/\nusr/bin/\nusr/bin/codex\n\n%BACKUP%\n",
+    );
+    write(
+        &local.join("claude-code-bin-2.1.346-1/files"),
+        "%FILES%\nusr/bin/claude\n",
+    );
+    write(
+        &local.join("claude-desktop-1.0.0-1/files"),
+        "%FILES%\nusr/bin/agy\n",
+    );
+    assert_eq!(
+        told(Codex, "/usr/bin/codex", &arch),
+        system(Manager::Pacman, Some("openai-codex"))
+    );
+    assert_eq!(
+        told(Claude, "/usr/bin/claude", &arch),
+        system(Manager::Pacman, Some("claude-code-bin"))
+    );
+    assert_eq!(told(Agy, "/usr/bin/agy", &arch), Source::Unknown);
+    // Alpine's one record.
+    let alpine = at("alpine");
+    write(
+        &alpine.managers.root.join("lib/apk/db/installed"),
+        "C:Q1fixture=\nP:musl\nV:1.2.5-r0\nF:lib\nR:ld-musl-x86_64.so.1\n\nC:Q2fixture=\nP:claude-code\nV:2.1.346-r0\nF:usr/bin\nR:claude\n\n",
+    );
+    assert_eq!(
+        told(Claude, "/usr/bin/claude", &alpine),
+        system(Manager::Apk, Some("claude-code"))
+    );
+    // RPM's database is not text: a system package of no told name, DNF's
+    // where there is one.
+    let fedora = at("fedora");
+    std::fs::create_dir_all(fedora.managers.root.join("var/lib/rpm")).unwrap();
+    assert_eq!(
+        told(Claude, "/usr/bin/claude", &fedora),
+        system(Manager::Rpm, None)
+    );
+    write(&fedora.managers.root.join("usr/bin/dnf"), "fixture");
+    assert_eq!(
+        told(Claude, "/usr/bin/claude", &fedora),
+        system(Manager::Dnf, None)
+    );
+    // Beside another manager's records, RPM's are not the system's.
+    write(&fedora.managers.root.join("var/lib/dpkg/status"), "");
+    assert_eq!(told(Claude, "/usr/bin/claude", &fedora), Source::Unknown);
+}
+
+#[test]
+fn dsh_is_told_by_the_file_that_gave_its_version() {
+    for (file, expected) in [
+        (
+            "/home/fixture/.bun/install/global/node_modules/@deepseek-ai/dsh/package.json",
+            Source::Bun { package: DSH },
+        ),
+        (
+            "/Users/fixture/Library/pnpm/global/5/node_modules/@deepseek-ai/dsh/package.json",
+            Source::Pnpm {
+                package: DSH,
+                home: Some("/Users/fixture/Library/pnpm".into()),
+            },
+        ),
+        (
+            "/home/fixture/.config/yarn/global/node_modules/@deepseek-ai/dsh/package.json",
+            Source::Yarn { package: DSH },
+        ),
+        (
+            "/Users/fixture/.volta/tools/image/packages/@deepseek-ai/dsh/lib/node_modules/@deepseek-ai/dsh/package.json",
+            Source::Volta {
+                package: DSH,
+                home: "/Users/fixture/.volta".into(),
+            },
+        ),
+        (
+            "C:\\Users\\fixture\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\package.json",
+            Source::App,
+        ),
+        (
+            "/Applications/DeepSeek Harness.app/Contents/Info.plist",
+            Source::App,
+        ),
+    ] {
+        assert_eq!(dsh_source(Path::new(file)), expected, "{file}");
+    }
+}
+
+/// The program and arguments Vela runs, or the command it names.
+type Done = std::result::Result<Vec<String>, Option<String>>;
+
+/// What Vela does about `client` installed as `found`.
+fn act(client: ClientId, found: &Found) -> Done {
+    match locate::action(client, found, false, false, None) {
+        Action::Run(argv) => Ok(argv
+            .into_iter()
+            .map(|word| word.into_string().unwrap())
+            .collect()),
+        Action::Manual { command, .. } => Err(command),
+    }
+}
+
+#[test]
+fn each_install_is_updated_by_what_updates_it() {
+    use ClientId::*;
+    let entry = "/home/fixture/bin/cli";
+    let update = || -> Done { Ok(vec![entry.to_owned(), "update".to_owned()]) };
+    let with = |source: Source, tool: Option<&str>| Found {
+        tool: tool.map(PathBuf::from),
+        ..found(entry, source)
+    };
+    let run =
+        |words: &[&str]| -> Done { Ok(words.iter().map(|word| (*word).to_owned()).collect()) };
+    let named = |command: &str| -> Done { Err(Some(command.to_owned())) };
+    let npm = |package| Source::Npm { package };
+    let pnpm = |package| Source::Pnpm {
+        package,
+        home: None,
+    };
+    let yarn = |package| Source::Yarn { package };
+    let bun = |package| Source::Bun { package };
+    let volta = |package| Source::Volta {
+        package,
+        home: "/home/fixture/.volta".into(),
+    };
+    const GROK: &str = "@xai-official/grok";
+    let cases: Vec<(ClientId, Found, Done)> = vec![
+        // npm: the CLI's own update, but Grok's, which may only print npm's.
+        (Codex, with(npm(CODEX), None), update()),
+        (Claude, with(npm(CLAUDE), None), update()),
+        (Pi, with(npm(PI), None), update()),
+        (
+            Grok,
+            with(npm(GROK), Some("/home/fixture/bin/npm")),
+            run(&["/home/fixture/bin/npm", "install", "-g", "@xai-official/grok@latest"]),
+        ),
+        (
+            Grok,
+            with(npm(GROK), None),
+            named("npm install -g @xai-official/grok@latest"),
+        ),
+        (
+            Dsh,
+            with(npm(DSH), None),
+            named("npm install -g @deepseek-ai/dsh@latest"),
+        ),
+        // pnpm: Codex's and pi's own update know it; Claude's build is
+        // allowed to run.
+        (Codex, with(pnpm(CODEX), None), update()),
+        (Pi, with(pnpm(PI), None), update()),
+        (
+            Claude,
+            with(pnpm(CLAUDE), Some("/home/fixture/pnpm/pnpm")),
+            run(&[
+                "/home/fixture/pnpm/pnpm",
+                "add",
+                "-g",
+                "@anthropic-ai/claude-code@latest",
+                "--allow-build=@anthropic-ai/claude-code",
+            ]),
+        ),
+        (
+            Claude,
+            with(pnpm(CLAUDE), None),
+            named("pnpm add -g @anthropic-ai/claude-code@latest --allow-build=@anthropic-ai/claude-code"),
+        ),
+        (
+            Grok,
+            with(pnpm(GROK), Some("/home/fixture/pnpm/pnpm")),
+            run(&["/home/fixture/pnpm/pnpm", "add", "-g", "@xai-official/grok@latest"]),
+        ),
+        (
+            Dsh,
+            with(pnpm(DSH), None),
+            named("pnpm add -g @deepseek-ai/dsh@latest"),
+        ),
+        // Bun: likewise.
+        (Codex, with(bun(CODEX), None), update()),
+        (Pi, with(bun(PI), None), update()),
+        (
+            Claude,
+            with(bun(CLAUDE), Some("/home/fixture/.bun/bin/bun")),
+            run(&[
+                "/home/fixture/.bun/bin/bun",
+                "add",
+                "-g",
+                "@anthropic-ai/claude-code@latest",
+            ]),
+        ),
+        (
+            Grok,
+            with(bun(GROK), None),
+            named("bun add -g @xai-official/grok@latest"),
+        ),
+        (
+            Dsh,
+            with(bun(DSH), None),
+            named("bun add -g @deepseek-ai/dsh@latest"),
+        ),
+        // Yarn: only pi's own update knows it.
+        (Pi, with(yarn(PI), None), update()),
+        (
+            Codex,
+            with(yarn(CODEX), Some("/home/fixture/bin/yarn")),
+            named("yarn global add @openai/codex@latest"),
+        ),
+        (
+            Dsh,
+            with(yarn(DSH), None),
+            named("yarn global add @deepseek-ai/dsh@latest"),
+        ),
+        // Volta: its own install, whatever the CLI's update would do.
+        (
+            Codex,
+            with(volta(CODEX), Some("/home/fixture/.volta/bin/volta")),
+            run(&["/home/fixture/.volta/bin/volta", "install", "@openai/codex@latest"]),
+        ),
+        (
+            Claude,
+            with(volta(CLAUDE), None),
+            named("volta install @anthropic-ai/claude-code@latest"),
+        ),
+        (
+            Dsh,
+            with(volta(DSH), Some("/home/fixture/.volta/bin/volta")),
+            named("volta install @deepseek-ai/dsh@latest"),
+        ),
+        // Only named: those of the system, of an administrator, or of a
+        // manager's own settings.
+        (
+            Codex,
+            with(
+                Source::Scoop {
+                    app: "codex".into(),
+                },
+                None,
+            ),
+            named("scoop update codex"),
+        ),
+        (
+            Agy,
+            with(
+                Source::Chocolatey {
+                    package: "antigravity-cli".into(),
+                },
+                None,
+            ),
+            named("choco upgrade antigravity-cli -y"),
+        ),
+        (
+            Claude,
+            with(
+                Source::MacPorts {
+                    port: "claude-code",
+                },
+                None,
+            ),
+            named("sudo port upgrade claude-code"),
+        ),
+        (Pi, with(Source::Nix, None), Err(None)),
+        (
+            Codex,
+            with(
+                Source::Snap {
+                    name: "codex".into(),
+                },
+                None,
+            ),
+            named("sudo snap refresh codex"),
+        ),
+        (
+            Claude,
+            with(
+                Source::System {
+                    manager: Manager::Apt,
+                    package: Some("claude-code".into()),
+                },
+                None,
+            ),
+            named("sudo apt update && sudo apt install --only-upgrade claude-code"),
+        ),
+        (
+            Claude,
+            with(
+                Source::System {
+                    manager: Manager::Dnf,
+                    package: Some("claude-code".into()),
+                },
+                None,
+            ),
+            named("sudo dnf upgrade claude-code"),
+        ),
+        (
+            Claude,
+            with(
+                Source::System {
+                    manager: Manager::Dnf,
+                    package: None,
+                },
+                None,
+            ),
+            Err(None),
+        ),
+        (
+            Claude,
+            with(
+                Source::System {
+                    manager: Manager::Rpm,
+                    package: None,
+                },
+                None,
+            ),
+            Err(None),
+        ),
+        (
+            Claude,
+            with(
+                Source::System {
+                    manager: Manager::Apk,
+                    package: Some("claude-code".into()),
+                },
+                None,
+            ),
+            named("sudo apk upgrade claude-code"),
+        ),
+        (
+            Codex,
+            with(
+                Source::System {
+                    manager: Manager::Pacman,
+                    package: Some("openai-codex".into()),
+                },
+                None,
+            ),
+            named("sudo pacman -Syu openai-codex"),
+        ),
+        (
+            Claude,
+            with(
+                Source::System {
+                    manager: Manager::Pacman,
+                    package: Some("claude-code-bin".into()),
+                },
+                None,
+            ),
+            Err(None),
+        ),
+        (
+            Claude,
+            with(Source::Deno { package: CLAUDE }, None),
+            named("deno install -g -f -A --allow-scripts=npm:@anthropic-ai/claude-code -n claude npm:@anthropic-ai/claude-code@latest"),
+        ),
+        (
+            Codex,
+            with(
+                Source::Mise {
+                    tool: Some("npm:@openai/codex".into()),
+                },
+                None,
+            ),
+            named("mise upgrade npm:@openai/codex"),
+        ),
+        (Codex, with(Source::Mise { tool: None }, None), Err(None)),
+        (
+            Dsh,
+            with(
+                Source::System {
+                    manager: Manager::Apt,
+                    package: Some("deepseek-harness".into()),
+                },
+                None,
+            ),
+            named("sudo apt update && sudo apt install --only-upgrade deepseek-harness"),
+        ),
+        // The platforms' own installers update themselves.
+        (Agy, with(Source::Official, None), update()),
+        (Codex, with(Source::Unknown, None), named("codex update")),
+    ];
+    for (client, found, expected) in cases {
+        assert_eq!(
+            act(client, &found),
+            expected,
+            "{client:?} {:?}",
+            found.source
+        );
+    }
+    // Why each is only named.
+    let note = |client, source: Source| match locate::action(
+        client,
+        &found(entry, source),
+        false,
+        false,
+        None,
+    ) {
+        Action::Manual { note, .. } => note.unwrap(),
+        Action::Run(argv) => panic!("runs {argv:?}"),
+    };
+    assert_eq!(
+        note(Pi, Source::Nix),
+        "由 Nix 管理，请用你的 Nix 配置或 nix profile upgrade 更新"
+    );
+    assert_eq!(
+        note(
+            Claude,
+            Source::System {
+                manager: Manager::Pacman,
+                package: Some("claude-code-bin".into())
+            }
+        ),
+        "由 AUR 软件包 claude-code-bin 安装，请用你的 AUR 助手更新"
+    );
+    assert_eq!(
+        note(
+            Claude,
+            Source::System {
+                manager: Manager::Apt,
+                package: Some("claude-code".into())
+            }
+        ),
+        "由系统软件包 claude-code 安装，需要管理员权限，请用 APT 更新"
+    );
+    assert!(note(
+        Agy,
+        Source::Chocolatey {
+            package: "antigravity-cli".into()
+        }
+    )
+    .contains("管理员"));
+    assert_eq!(note(Grok, npm(GROK)), "未找到安装它的 npm，请自行更新");
+    assert_eq!(
+        note(Dsh, pnpm(DSH)),
+        "DSH 没有自身的更新命令，请用 pnpm 更新"
+    );
+    // As root, or where it cannot be written, its manager's command.
+    let claude = with(pnpm(CLAUDE), Some("/home/fixture/pnpm/pnpm"));
+    let (command, note) = manual(locate::action(Claude, &claude, true, false, None));
+    assert_eq!(
+        command.as_deref(),
+        Some(
+            "pnpm add -g @anthropic-ai/claude-code@latest --allow-build=@anthropic-ai/claude-code"
+        )
+    );
+    assert!(note.unwrap().contains("root"));
+    let (command, note) = manual(locate::action(
+        Codex,
+        &Found {
+            writable: false,
+            ..with(volta(CODEX), Some("/home/fixture/.volta/bin/volta"))
+        },
+        false,
+        false,
+        None,
+    ));
+    assert_eq!(
+        command.as_deref(),
+        Some("volta install @openai/codex@latest")
+    );
+    assert_eq!(note.as_deref(), Some("安装目录不可写，请自行更新"));
+    // pi under its old name, from pnpm: installed again under its new one.
+    let (command, _) = manual(locate::action(
+        Pi,
+        &with(pnpm("@mariozechner/pi-coding-agent"), None),
+        false,
+        false,
+        Some(PI),
+    ));
+    assert_eq!(
+        command.as_deref(),
+        Some("pnpm add -g @earendil-works/pi-coding-agent@latest")
+    );
+    // DSH's app updates it.
+    assert_eq!(
+        dsh_action(&Source::App),
+        Action::Manual {
+            command: None,
+            note: Some("随 DeepSeek Harness App 更新".into())
+        }
+    );
 }
 
 #[test]
@@ -610,13 +1792,15 @@ fn the_row_after_an_update_is_told_as_a_check_tells_it() {
     assert_eq!(row.error.as_deref(), Some("读取已装版本失败"));
 }
 
-fn found(entry: &str, source: Source) -> Found {
+fn found(entry: impl Into<PathBuf>, source: Source) -> Found {
     Found {
         entry: entry.into(),
         source,
         refused: None,
         writable: true,
-        brew: None,
+        tool: None,
+        path: Vec::new(),
+        env: Vec::new(),
     }
 }
 
@@ -713,7 +1897,7 @@ fn what_cannot_be_updated_here_is_only_named() {
         name: "antigravity-cli".into(),
     };
     let brewed = Found {
-        brew: Some("/opt/homebrew/bin/brew".into()),
+        tool: Some("/opt/homebrew/bin/brew".into()),
         ..found("/opt/homebrew/bin/agy", cask.clone())
     };
     assert_eq!(
@@ -752,7 +1936,7 @@ fn what_cannot_be_updated_here_is_only_named() {
     ));
     assert_eq!(
         command.as_deref(),
-        Some("npm install -g @earendil-works/pi-coding-agent")
+        Some("npm install -g @earendil-works/pi-coding-agent@latest")
     );
     assert!(note.unwrap().contains("改名"));
     // Where it came from is not known: only named.
@@ -782,12 +1966,12 @@ fn the_codex_cli_chosen_in_the_settings_is_the_one_checked() {
         codex_cli,
         ..places()
     };
-    let found = locate::find(ClientId::Codex, &with(Some(cli.clone()))).unwrap();
+    let found = locate::find(ClientId::Codex, &with(Some(cli.clone())), &nothing).unwrap();
     assert_eq!(found.entry, cli);
     // One chosen and gone is said to be, and no other stands in for it.
     for gone in [dir.path().join("gone"), PathBuf::from("codex")] {
         assert_eq!(
-            locate::find(ClientId::Codex, &with(Some(gone))).err(),
+            locate::find(ClientId::Codex, &with(Some(gone)), &nothing).err(),
             Some(Absent::Chosen)
         );
     }
@@ -821,20 +2005,38 @@ fn a_directory_is_writable_only_where_a_file_could_be_made() {
 }
 
 #[test]
-fn a_cmd_runs_only_as_npm_s() {
+fn a_cmd_runs_only_as_a_node_package_manager_s_or_pi_s_own() {
     let cmd = Path::new("C:\\fixture\\npm\\codex.cmd");
-    assert!(refusal(cmd, cmd, &Source::Unknown, 1000).is_some());
-    assert_eq!(
-        refusal(
-            cmd,
-            cmd,
-            &Source::Npm {
-                package: "@openai/codex"
-            },
-            1000
-        ),
-        None
-    );
+    let refused = |client, source: Source| refusal(client, cmd, cmd, &source, 1000);
+    for source in [
+        Source::Unknown,
+        Source::Scoop {
+            app: "codex".into(),
+        },
+        Source::Deno { package: CODEX },
+    ] {
+        assert!(
+            refused(ClientId::Codex, source.clone()).is_some(),
+            "{source:?}"
+        );
+    }
+    for source in [
+        Source::Npm { package: CODEX },
+        Source::Pnpm {
+            package: CODEX,
+            home: None,
+        },
+        Source::Yarn { package: CODEX },
+        Source::Volta {
+            package: CODEX,
+            home: "C:\\fixture\\Volta".into(),
+        },
+    ] {
+        assert_eq!(refused(ClientId::Codex, source.clone()), None, "{source:?}");
+    }
+    // Only pi's own installer writes a `.cmd` it starts itself from.
+    assert_eq!(refused(ClientId::Pi, Source::Official), None);
+    assert!(refused(ClientId::Grok, Source::Official).is_some());
 }
 
 #[cfg(unix)]
@@ -845,20 +2047,20 @@ fn as_root_only_what_root_alone_could_have_put_there_runs() {
     let program = dir.path().join("codex");
     std::fs::write(&program, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = |entry: &Path, real: &Path, euid| {
+        refusal(ClientId::Codex, entry, real, &Source::Unknown, euid)
+    };
     // Anyone may write it: refused to root, run for anyone else.
-    assert!(refusal(&program, &program, &Source::Unknown, 0).is_some());
-    assert_eq!(refusal(&program, &program, &Source::Unknown, 1000), None);
+    assert!(refused(&program, &program, 0).is_some());
+    assert_eq!(refused(&program, &program, 1000), None);
     if std::fs::metadata(&program).unwrap().uid() != 0 {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(refusal(&program, &program, &Source::Unknown, 0).is_some());
+        assert!(refused(&program, &program, 0).is_some());
     }
     // The system's own shell is root's alone.
     let shell = std::fs::canonicalize("/bin/sh").unwrap();
     if std::fs::metadata(&shell).unwrap().uid() == 0 {
-        assert_eq!(
-            refusal(Path::new("/bin/sh"), &shell, &Source::Unknown, 0),
-            None
-        );
+        assert_eq!(refused(Path::new("/bin/sh"), &shell, 0), None);
     }
 }
 
@@ -1048,7 +2250,60 @@ mod fake {
 
     async fn update(program: &Path, limit: Duration) -> UpdateOutcome {
         let argv = [program.as_os_str().to_owned(), OsString::from("update")];
-        perform(ClientId::Grok, program, &argv, limit).await.0
+        let grok = found(program, Source::Official);
+        perform(ClientId::Grok, &grok, &argv, limit).await.0
+    }
+
+    #[tokio::test]
+    async fn a_version_manager_is_asked_with_its_settings_and_little_time() {
+        let (_dir, root) = folder();
+        let started = root.join("installs/codex.js");
+        write(&started, "fixture");
+        // It answers only with the folder it was told it keeps.
+        let tool = root.join("mise");
+        write(
+            &tool,
+            &format!(
+                "#!/bin/sh\n[ \"$1 $2 $MISE_DATA_DIR\" = \"which codex {}\" ] || exit 1\necho\necho \"{}\"\n",
+                root.display(),
+                started.display()
+            ),
+        );
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let slow = root.join("slow");
+        write(&slow, "#!/bin/sh\nsleep 30\n");
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let handle = tokio::runtime::Handle::current();
+        let ask = move |tool: PathBuf, name: &'static str, data: PathBuf, within: Duration| {
+            let handle = handle.clone();
+            tokio::task::spawn_blocking(move || {
+                let env = [("MISE_DATA_DIR", data.into_os_string())];
+                which(&handle, &tool, name, &env, Instant::now() + within)
+            })
+        };
+        let asked = ask(tool.clone(), "codex", root.clone(), Duration::from_secs(30));
+        let answer = asked.await.unwrap();
+        if locate::as_root() {
+            // Root's version manager would be the user's: never asked.
+            assert_eq!(answer, None);
+            return;
+        }
+        assert_eq!(answer, Some(started));
+        // Another folder, another name, or none to show: no answer.
+        let elsewhere = ask(
+            tool.clone(),
+            "codex",
+            root.join("other"),
+            Duration::from_secs(30),
+        );
+        assert_eq!(elsewhere.await.unwrap(), None);
+        let other = ask(tool, "claude", root.clone(), Duration::from_secs(30));
+        assert_eq!(other.await.unwrap(), None);
+        // Out of time, it is ended and not waited for.
+        let began = Instant::now();
+        let late = ask(slow, "codex", root, Duration::from_millis(300));
+        assert_eq!(late.await.unwrap(), None);
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 
     #[tokio::test]

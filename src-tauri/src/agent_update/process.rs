@@ -104,8 +104,8 @@ pub(super) fn kept(
 
 /// `argv` as a command, with the directories of `first` ahead on the path:
 /// an app opened from the desktop has not the shell's, and a CLI's launcher
-/// needs the node beside it.
-pub(super) fn command(argv: &[OsString], first: &[&Path], extra: &[(&str, &str)]) -> Command {
+/// needs the node beside it. `extra` are set besides those kept.
+pub(super) fn command(argv: &[OsString], first: &[&Path], extra: &[(&str, OsString)]) -> Command {
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -123,7 +123,9 @@ pub(super) fn command(argv: &[OsString], first: &[&Path], extra: &[(&str, &str)]
     if let Ok(path) = std::env::join_paths(dirs) {
         command.env("PATH", path);
     }
-    command.envs(extra.iter().copied()).current_dir(neutral());
+    command
+        .envs(extra.iter().map(|(name, value)| (*name, value)))
+        .current_dir(neutral());
     command
 }
 
