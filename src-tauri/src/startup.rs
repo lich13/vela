@@ -242,7 +242,3 @@ mod tests {
         assert!(!should_delete_windows_command(None, &expected));
     }
 }
-
-#[cfg(test)]
-#[path = "startup_restore_tests.rs"]
-mod restore_tests;

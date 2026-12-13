@@ -1553,6 +1553,11 @@ mod poll_tests {
     }
 }
 
+// What `start` resumes, in the server's build as in the desktop's.
+#[cfg(test)]
+#[path = "startup_restore_tests.rs"]
+mod startup_restore_tests;
+
 #[cfg(test)]
 mod release_tests {
     use super::*;
