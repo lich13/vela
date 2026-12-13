@@ -6,10 +6,8 @@
 //! A kind that has a queue is served by that queue alone: its requests go
 //! from one provider of it to the next and never to the ordinary queue.
 use super::{
-    model::Delegated,
-    replay::{RequestHints, SearchTools},
-    routing::Requirement,
-    ClientId, Route,
+    declared::HostedTool, model::Delegated, replay::RequestHints, routing::Requirement, ClientId,
+    Route,
 };
 use crate::usage::model::Operation;
 
@@ -95,16 +93,52 @@ pub(super) fn tool_name(kind: Delegated) -> Option<&'static str> {
     }
 }
 
+/// Whether the request is a web search of the client's, whether or not a
+/// provider is set to take searches. Codex searches on a path of its own and
+/// sends there what must be searched; pi-web-access asks it for a response
+/// that must search the web. Claude Code's search tool sends a message that
+/// declares a `web_search_…` tool; pi's conversations through the same
+/// gateway are pi's, never searches. Grok Build's search tool and
+/// pi-web-access send a response whose only tools are searches of the web
+/// and of X; a turn of Grok's that declares them beside its others is the
+/// conversation. Antigravity and pi-web-access ask Gemini to ground an
+/// answer in Google's search and declare nothing else.
+pub(super) fn search(
+    client: ClientId,
+    caller: ClientId,
+    parts: &hyper::http::request::Parts,
+    operation: Operation,
+    hints: Option<&RequestHints>,
+) -> bool {
+    let path = parts.uri.path().trim_end_matches('/');
+    let responses = matches!(path, "/responses" | "/v1/responses");
+    let Some(tools) = hints.map(|hints| &hints.tools) else {
+        return client == ClientId::Codex && operation == Operation::WebSearch;
+    };
+    let forced = tools.forces(HostedTool::WebSearch);
+    match client {
+        ClientId::Codex => operation == Operation::WebSearch || (responses && forced),
+        ClientId::Claude => {
+            path == "/v1/messages" && caller != ClientId::Pi && tools.has(HostedTool::WebSearch)
+        }
+        ClientId::Grok => {
+            responses && (forced || tools.only(&[HostedTool::WebSearch, HostedTool::XSearch]))
+        }
+        ClientId::Agy => {
+            super::gemini::model(path).is_some()
+                && !super::gemini::counts(path)
+                && (tools.forces(HostedTool::GoogleSearch)
+                    || tools.only(&[HostedTool::GoogleSearch]))
+        }
+        _ => false,
+    }
+}
+
 /// The kind of request this is, when it is one a provider can take over.
 /// Codex and Claude Code name their compactions and errands themselves: Codex
 /// in its thread metadata, Claude Code in the request class it sends while
-/// the gateway manages its settings. A web search is told by the tools the
-/// request declares, which `hints` has from the one reading of the body:
-/// Claude Code's search tool sends a message that declares a `web_search_…`
-/// tool, Grok Build's a response whose only tool is `web_search`. A turn of
-/// Grok's that declares that tool beside its others is the conversation.
-/// Codex searches on a path of its own, and DeepSeek Harness calls its two
-/// web tools at theirs.
+/// the gateway manages its settings. A web search is told by `search`, and
+/// DeepSeek Harness calls its two web tools at addresses of their own.
 ///
 /// A request of two kinds is the one that comes first: a compaction, then a
 /// search, then an errand. A search or a fetch is one only while `taken`
@@ -113,6 +147,7 @@ pub(super) fn tool_name(kind: Delegated) -> Option<&'static str> {
 /// tool of DeepSeek Harness is then a request of the ordinary queue.
 pub(super) fn class(
     client: ClientId,
+    caller: ClientId,
     parts: &hyper::http::request::Parts,
     operation: Operation,
     hints: Option<&RequestHints>,
@@ -129,23 +164,14 @@ pub(super) fn class(
             .then_some(Delegated::Compaction);
     }
     let path = parts.uri.path().trim_end_matches('/');
-    let tools = hints.map(|hints| hints.search_tools).unwrap_or_default();
-    let (search, auxiliary) = match client {
-        ClientId::Codex => (
-            operation == Operation::WebSearch,
-            matches!(path, "/responses" | "/v1/responses") && codex_auxiliary(&parts.headers),
-        ),
-        ClientId::Claude if path == "/v1/messages" => (
-            tools != SearchTools::Absent,
-            claude_auxiliary(&parts.headers),
-        ),
-        ClientId::Grok => (
-            matches!(path, "/responses" | "/v1/responses") && tools == SearchTools::Alone,
-            false,
-        ),
-        _ => (false, false),
+    let auxiliary = match client {
+        ClientId::Codex => {
+            matches!(path, "/responses" | "/v1/responses") && codex_auxiliary(&parts.headers)
+        }
+        ClientId::Claude => path == "/v1/messages" && claude_auxiliary(&parts.headers),
+        _ => false,
     };
-    if search && taken(Delegated::WebSearch) {
+    if search(client, caller, parts, operation, hints) && taken(Delegated::WebSearch) {
         Some(Delegated::WebSearch)
     } else {
         auxiliary.then_some(Delegated::Auxiliary)
@@ -518,6 +544,7 @@ mod tests {
         let class = |value| {
             class(
                 ClientId::Claude,
+                ClientId::Claude,
                 &parts("/v1/messages", &[("x-claude-code-request-class", value)]),
                 Operation::Model,
                 None,
@@ -538,6 +565,7 @@ mod tests {
         assert_eq!(
             super::class(
                 ClientId::Claude,
+                ClientId::Claude,
                 &parts("/v1/messages", &[]),
                 Operation::Model,
                 None,
@@ -548,6 +576,7 @@ mod tests {
         // Counting tokens is not a model turn, whatever class it carries.
         assert_eq!(
             super::class(
+                ClientId::Claude,
                 ClientId::Claude,
                 &parts(
                     "/v1/messages/count_tokens",
@@ -565,6 +594,7 @@ mod tests {
     fn codex_names_auxiliary_threads_in_its_metadata() {
         let class = |headers: &[(&'static str, &str)]| {
             class(
+                ClientId::Codex,
                 ClientId::Codex,
                 &parts("/v1/responses", headers),
                 Operation::Model,
@@ -613,17 +643,31 @@ mod tests {
         let request = parts("/v1/responses", &[("x-openai-subagent", "guardian")]);
         for client in [ClientId::Codex, ClientId::Claude] {
             assert_eq!(
-                class(client, &request, Operation::Compaction, None, |_| true),
+                class(
+                    client,
+                    client,
+                    &request,
+                    Operation::Compaction,
+                    None,
+                    |_| true
+                ),
                 Some(Delegated::Compaction)
             );
         }
         for client in [ClientId::Grok, ClientId::Dsh] {
             assert_eq!(
-                class(client, &request, Operation::Compaction, None, |_| true),
+                class(
+                    client,
+                    client,
+                    &request,
+                    Operation::Compaction,
+                    None,
+                    |_| true
+                ),
                 None
             );
             assert_eq!(
-                class(client, &request, Operation::Model, None, |_| true),
+                class(client, client, &request, Operation::Model, None, |_| true),
                 None
             );
         }
@@ -654,7 +698,7 @@ mod tests {
             // It is taken over only while a provider takes that very tool:
             // with none it is a request of the ordinary queue.
             let class = |taken: &dyn Fn(Delegated) -> bool| {
-                class(ClientId::Dsh, &post, operation, None, taken)
+                class(ClientId::Dsh, ClientId::Dsh, &post, operation, None, taken)
             };
             assert_eq!(class(&|kind| kind == tool), Some(tool));
             assert_eq!(class(&|kind| kind != tool), None);
@@ -663,7 +707,14 @@ mod tests {
                 let other = request(method, path);
                 assert_eq!(dsh_tool(ClientId::Dsh, &other.method, path), None);
                 assert_eq!(
-                    super::class(ClientId::Dsh, &other, Operation::Model, None, |_| true),
+                    super::class(
+                        ClientId::Dsh,
+                        ClientId::Dsh,
+                        &other,
+                        Operation::Model,
+                        None,
+                        |_| true
+                    ),
                     None,
                     "{method}"
                 );
@@ -677,7 +728,14 @@ mod tests {
             ] {
                 assert_eq!(dsh_tool(client, &post.method, path), None);
                 assert_eq!(
-                    super::class(client, &post, Operation::for_path(path), None, |_| true),
+                    super::class(
+                        client,
+                        client,
+                        &post,
+                        Operation::for_path(path),
+                        None,
+                        |_| true
+                    ),
                     None,
                     "{client:?}"
                 );
@@ -717,6 +775,7 @@ mod tests {
         // A turn of the conversation is no tool's, whoever takes what.
         assert_eq!(
             class(
+                ClientId::Dsh,
                 ClientId::Dsh,
                 &request("POST", "/v1/chat/completions"),
                 Operation::Model,
@@ -840,6 +899,7 @@ mod tests {
         let class = |headers: &[(&'static str, &str)], hints: &RequestHints, taken| {
             class(
                 ClientId::Claude,
+                ClientId::Claude,
                 &parts("/v1/messages", headers),
                 Operation::Model,
                 Some(hints),
@@ -857,6 +917,7 @@ mod tests {
         // A compaction comes before either.
         assert_eq!(
             super::class(
+                ClientId::Claude,
                 ClientId::Claude,
                 &parts("/v1/messages", &[ERRAND]),
                 Operation::Compaction,
@@ -876,6 +937,7 @@ mod tests {
         assert_eq!(
             super::class(
                 ClientId::Claude,
+                ClientId::Claude,
                 &parts("/v1/messages/count_tokens", &[]),
                 Operation::Model,
                 Some(&search),
@@ -883,10 +945,27 @@ mod tests {
             ),
             None
         );
+        // pi's requests through the gateway are pi's conversation, whatever
+        // tools they declare: never a search, nor an errand by Claude Code's
+        // headers.
+        for headers in [&[][..], &[ERRAND]] {
+            assert_eq!(
+                super::class(
+                    ClientId::Claude,
+                    ClientId::Pi,
+                    &parts("/v1/messages", headers),
+                    Operation::Model,
+                    Some(&search),
+                    |_| true
+                )
+                .filter(|kind| *kind == Delegated::WebSearch),
+                None
+            );
+        }
     }
 
     #[test]
-    fn a_grok_search_is_a_response_whose_only_tool_is_web_search() {
+    fn a_grok_search_is_a_response_whose_only_tools_are_searches() {
         use serde_json::json;
         // What Grok Build's search tool sends.
         let search = hints(json!({
@@ -903,6 +982,7 @@ mod tests {
         let class = |path: &str, hints: &RequestHints, taken| {
             class(
                 ClientId::Grok,
+                ClientId::Grok,
                 &parts(path, &[]),
                 Operation::Model,
                 Some(hints),
@@ -913,11 +993,21 @@ mod tests {
             assert_eq!(class(path, &search, true), Some(Delegated::WebSearch));
         }
         assert_eq!(class("/v1/responses", &search, false), None);
-        // A model that searches for itself has the tool beside the others of
+        // pi-web-access searches the web and X at once, and X alone.
+        for tools in [
+            json!([{"type": "web_search"}, {"type": "x_search"}]),
+            json!([{"type": "x_search"}]),
+        ] {
+            assert_eq!(
+                class("/v1/responses", &turn(tools.clone()), true),
+                Some(Delegated::WebSearch),
+                "{tools}"
+            );
+        }
+        // A model that searches for itself has the tools beside the others of
         // its turn, which is the conversation and stays where it is.
         for tools in [
             json!([{"type": "function", "name": "fixture"}, {"type": "web_search"}, {"type": "x_search"}]),
-            json!([{"type": "web_search"}, {"type": "x_search"}]),
             json!([{"type": "function", "name": "web_search"}]),
             json!([]),
         ] {
@@ -931,6 +1021,7 @@ mod tests {
         // A body that could not be read tells nothing.
         assert_eq!(
             super::class(
+                ClientId::Grok,
                 ClientId::Grok,
                 &parts("/v1/responses", &[]),
                 Operation::Model,
@@ -952,6 +1043,7 @@ mod tests {
         }));
         let class = |path: &str, headers: &[(&'static str, &str)], operation| {
             class(
+                ClientId::Codex,
                 ClientId::Codex,
                 &parts(path, headers),
                 operation,
@@ -976,10 +1068,77 @@ mod tests {
         assert_eq!(
             super::class(
                 ClientId::Codex,
+                ClientId::Codex,
                 &parts("/v1/alpha/search", &[]),
                 Operation::WebSearch,
                 Some(&declared),
                 |_| false,
+            ),
+            None
+        );
+        // pi-web-access asks for a response that must search the web.
+        let forced = hints(json!({
+            "model": "gpt-fixture", "stream": true, "store": false,
+            "tools": [{"type": "web_search"}], "tool_choice": "required",
+            "include": ["web_search_call.action.sources"],
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": "fixture"}]}]
+        }));
+        for caller in [ClientId::Pi, ClientId::Codex] {
+            assert_eq!(
+                super::class(
+                    ClientId::Codex,
+                    caller,
+                    &parts("/v1/responses", &[]),
+                    Operation::Model,
+                    Some(&forced),
+                    |_| true,
+                ),
+                Some(Delegated::WebSearch)
+            );
+        }
+    }
+
+    #[test]
+    fn a_gemini_search_grounds_in_google_search_alone() {
+        use serde_json::json;
+        let request = |tools: serde_json::Value| {
+            hints(json!({
+                "contents": [{"role": "user", "parts": [{"text": "fixture"}]}],
+                "tools": tools
+            }))
+        };
+        let class = |path: &str, hints: &RequestHints| {
+            super::class(
+                ClientId::Agy,
+                ClientId::Pi,
+                &parts(path, &[]),
+                Operation::Model,
+                Some(hints),
+                |_| true,
+            )
+        };
+        let search = request(json!([{"google_search": {}}]));
+        for path in [
+            "/v1beta/models/gemini-fixture:generateContent",
+            "/v1beta/models/gemini-fixture:streamGenerateContent",
+        ] {
+            assert_eq!(class(path, &search), Some(Delegated::WebSearch), "{path}");
+            assert_eq!(
+                class(path, &request(json!([{"googleSearch": {}}]))),
+                Some(Delegated::WebSearch)
+            );
+        }
+        assert_eq!(
+            class("/v1beta/models/gemini-fixture:countTokens", &search),
+            None
+        );
+        // Antigravity's own turns ground beside the functions they declare.
+        assert_eq!(
+            class(
+                "/v1beta/models/gemini-fixture:generateContent",
+                &request(
+                    json!([{"googleSearch": {}}, {"functionDeclarations": [{"name": "fixture"}]}])
+                )
             ),
             None
         );

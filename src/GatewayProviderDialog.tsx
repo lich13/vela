@@ -27,6 +27,7 @@ import { confirmAction, confirmSave } from "./confirmation";
 import ProviderSettings from "./ProviderSettings";
 import ClaudeModelMapping from "./ClaudeModelMapping";
 import ProviderEndpoints from "./ProviderEndpoints";
+import { useProviderAbilities } from "./ProviderAbilities";
 import { limitLabel } from "./limit-labels";
 import AccountProviderFields, {
   ACCOUNT_KIND_NAMES,
@@ -280,17 +281,21 @@ function ProviderApiForm({
   const [takeAuxiliary, setTakeAuxiliary] = useState(
     dialog.item ? Boolean(dialog.item.takeAuxiliary) : true,
   );
-  // Codex, Claude, Grok and DSH providers can serve the web searches their
-  // client sends. Grok's is a Responses request, which a provider on another
-  // protocol is never sent.
+  // Codex, Claude, Antigravity, Grok and DSH providers can serve the web
+  // searches their client sends. Grok's is a Responses request, which a
+  // provider on another protocol is never sent. Antigravity names the model
+  // in the address, which a search keeps.
   const searchOffered =
     clientId === "claude" ||
     clientId === "codex" ||
+    clientId === "agy" ||
     clientId === "dsh" ||
     (clientId === "grok" && protocol === "responses");
   // DSH's search and fetch tools call endpoints of their own, which name no
   // model and which few providers have: a new provider starts with both off.
   const toolsOffered = clientId === "dsh";
+  const abilities = useProviderAbilities(clientId, protocol, dialog.item, busy);
+  const searchModelOffered = !toolsOffered && clientId !== "agy";
   // Grok and pi name a protocol for each provider; Grok's saves carry no
   // endless mode.
   const perProvider = clientId === "grok" || clientId === "pi";
@@ -307,7 +312,9 @@ function ProviderApiForm({
   const authOffered = clientId === "pi" && protocol === "messages";
   const threadsOffered = clientId === "pi" && protocol !== "gemini_native";
   const [takeWebSearch, setTakeWebSearch] = useState(
-    dialog.item ? Boolean(dialog.item.takeWebSearch) : !toolsOffered,
+    dialog.item
+      ? Boolean(dialog.item.takeWebSearch)
+      : !toolsOffered && clientId !== "agy",
   );
   const [takeWebFetch, setTakeWebFetch] = useState(
     Boolean(dialog.item?.takeWebFetch),
@@ -355,7 +362,7 @@ function ProviderApiForm({
   const providerId = dialog.item?.id;
   const suggesting =
     (takeoverOffered && (takeCompaction || takeAuxiliary)) ||
-    (searchOffered && !toolsOffered && takeWebSearch);
+    (searchOffered && searchModelOffered && takeWebSearch);
   useEffect(() => {
     if (!providerId || !suggesting) return;
     let gone = false;
@@ -420,7 +427,9 @@ function ProviderApiForm({
         // The codes stay typeable without the list.
       }
     };
-    const timer = providerId ? undefined : window.setTimeout(() => void run(), 250);
+    const timer = providerId
+      ? undefined
+      : window.setTimeout(() => void run(), 250);
     if (providerId) void run();
     return () => {
       gone = true;
@@ -506,6 +515,7 @@ function ProviderApiForm({
     takeWebFetch,
     messagesAuth,
     takeNewThreads,
+    abilities.snapshot,
   ]);
   const initialDraft = useRef(snapshot);
   useEffect(() => {
@@ -546,6 +556,7 @@ function ProviderApiForm({
           ...(!dialog.item ? { name } : {}),
           ...(kind ? { kind } : {}),
           ...(kind === "chatgpt_account" ? { account } : {}),
+          ...abilities.payload,
         };
         const endless = endlessMode
           ? {
@@ -625,6 +636,7 @@ function ProviderApiForm({
                     ...takeover,
                     bufferCompleteResponse,
                     ...(clientId === "codex" ? search : {}),
+                    ...(clientId === "agy" ? { takeWebSearch: searching } : {}),
                     ...(clientId === "claude"
                       ? { ...search, endOnMessageStop, filterCountTokens }
                       : {}),
@@ -1141,7 +1153,7 @@ function ProviderApiForm({
                 接管网络搜索请求
               </span>
             </label>
-            {takeWebSearch && !toolsOffered && (
+            {takeWebSearch && searchModelOffered && (
               <div className="provider-retry-settings">
                 <label
                   className="provider-retry-setting provider-takeover-model"
@@ -1346,6 +1358,7 @@ function ProviderApiForm({
             </label>
           </div>
         )}
+        {abilities.element}
       </div>
       {error && (
         <div className="banner error" role="alert">

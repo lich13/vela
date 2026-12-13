@@ -232,6 +232,31 @@ fn unprefixed_paths_are_selected_by_exact_local_token_and_keep_the_query() {
 }
 
 #[test]
+fn codex_search_is_found_at_codex_alone() {
+    let fixture = Fixture::new();
+    for path in [
+        "/alpha/search",
+        "/alpha/search/",
+        "/v1/alpha/search",
+        "/v1/alpha/search/",
+    ] {
+        for (client, token) in CLIENTS {
+            let authorization = bearer(token);
+            let routed = route_with_headers(&fixture, path, &headers(Some(&authorization), None));
+            if client == ClientId::Codex {
+                assert_eq!(
+                    routed.map(|(client, _)| client),
+                    Ok(ClientId::Codex),
+                    "{path}"
+                );
+            } else {
+                assert_eq!(routed, Err(RouteError::NotFound), "{client:?} {path}");
+            }
+        }
+    }
+}
+
+#[test]
 fn retired_legacy_prefixes_return_not_found() {
     let fixture = Fixture::new();
     for request in [

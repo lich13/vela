@@ -83,8 +83,6 @@ pub struct ToolUse {
     #[serde(skip_serializing_if = "Evidence::complete")]
     pub evidence: Evidence,
 }
-// Routing reads whether a hosted search ran; until it does only tests do.
-#[cfg_attr(not(test), allow(dead_code))]
 impl ToolUse {
     /// The provider searched the web for the response.
     pub fn searched_web(&self) -> bool {

@@ -249,7 +249,7 @@ export type Provider = {
   auxiliaryModel: string;
   /** Replaces the reasoning effort an auxiliary request asked for; "" keeps it. */
   auxiliaryEffort: string;
-  /** Codex, Claude, Grok and DSH: this provider serves the searches the client's web search tool sends. */
+  /** Codex, Claude, Antigravity, Grok and DSH: this provider serves the searches the client's web search tool sends. */
   takeWebSearch: boolean;
   /** DSH: this provider serves the pages the client's web fetch tool asks for. */
   takeWebFetch: boolean;

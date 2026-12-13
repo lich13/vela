@@ -28,8 +28,11 @@ type Failure = (u16, &'static str);
 const HANDOFF: Failure = (1999, "compaction handoff");
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 /// What a turn on a socket needs of its provider, through the rule every
-/// place that picks a provider asks (`super::ability`): nothing yet.
-const TURN_NEEDS: super::ability::Needs = super::ability::Needs::NONE;
+/// place that picks a provider asks (`super::ability`): read from each
+/// turn's own `response.create`, as a request's is from its body.
+fn turn_needs(hints: Option<&super::replay::RequestHints>) -> super::ability::Needs {
+    super::special::needs(None, crate::usage::model::Operation::Model, hints)
+}
 const KEEPALIVE: Duration = Duration::from_secs(20);
 // Only bounds late usage observation after a settled turn. It never closes
 // the upstream connection or limits forwarding / generation progress.
@@ -1282,6 +1285,7 @@ async fn connect(
     let mut previous_provider: Option<String> = None;
     let mut unsupported_seen = false;
     let mut non_unsupported_failure = false;
+    let needs = turn_needs(first_hints.as_ref());
     loop {
         let mut manual = g.request_state().store.mode == "manual";
         let fixed_context = cursor_pinned || (unknown_affinity && *attempts > 0);
@@ -1417,7 +1421,7 @@ async fn connect(
         let mut candidates: Vec<_> = ids
             .iter()
             .filter_map(|id| routes.get(id).cloned())
-            .filter(|r| r.accepts_protocol(uri.path()) && g.admits(r, TURN_NEEDS))
+            .filter(|r| r.accepts_protocol(uri.path()) && g.admits(r, needs))
             .collect();
         if *attempts > 0 || !hard_denied.is_empty() {
             budget.handoff_owner = None;
@@ -1709,7 +1713,7 @@ async fn connect(
                                 &ids,
                                 &routes,
                                 requirement,
-                                TURN_NEEDS,
+                                needs,
                                 uri.path(),
                                 ownership.as_deref(),
                                 g.client_id() == super::ClientId::Codex && !auxiliary,
@@ -1757,7 +1761,7 @@ async fn connect(
                                 &ids,
                                 &routes,
                                 requirement,
-                                TURN_NEEDS,
+                                needs,
                                 uri.path(),
                                 ownership.as_deref(),
                                 g.client_id() == super::ClientId::Codex && !auxiliary,
@@ -1817,7 +1821,7 @@ async fn connect(
                         &ids,
                         &routes,
                         requirement,
-                        TURN_NEEDS,
+                        needs,
                         uri.path(),
                         ownership.as_deref(),
                         g.client_id() == super::ClientId::Codex && !auxiliary,
@@ -3223,7 +3227,7 @@ impl<'a> Session<'a> {
             let refreshed = match self.g.route(&self.route.provider.id).filter(|r| {
                 self.g.is_mode_eligible(&r.provider.id)
                     && requirement.allows(r.provider.allowed_models.as_deref())
-                    && self.g.admits(r, TURN_NEEDS)
+                    && self.g.admits(r, turn_needs(hints.as_ref()))
             }) {
                 Some(refreshed) => refreshed,
                 None if !self.g.is_mode_eligible(&self.route.provider.id) => {
@@ -3264,7 +3268,7 @@ impl<'a> Session<'a> {
                 .filter(|r| {
                     r.accepts_protocol(self.uri.path())
                         && requirement.allows(r.provider.allowed_models.as_deref())
-                        && self.g.admits(r, TURN_NEEDS)
+                        && self.g.admits(r, turn_needs(hints.as_ref()))
                 })
                 .collect();
             admission_routes =
@@ -4273,7 +4277,7 @@ impl<'a> Session<'a> {
                 })
                 .collect(),
             &Requirement::model(self.current_model.as_deref()),
-            TURN_NEEDS,
+            turn_needs(self.replay_hints.as_ref()),
             self.uri.path(),
             self.ownership.as_deref(),
             self.g.client_id() == super::ClientId::Codex,

@@ -579,6 +579,9 @@ struct Relay {
     /// The response may end at `message_stop` rather than the upstream's EOF.
     end_at_stop: bool,
     operation: crate::usage::model::Operation,
+    /// The search the response must show it ran, where it was not read
+    /// whole before the client had it.
+    search: Option<super::special::Expected>,
 }
 /// Whether a response may be ended at `message_stop`: only an uncompressed
 /// event stream whose length was never promised can be cut short unnoticed.
@@ -625,6 +628,7 @@ async fn relay(relay: Relay) {
         neutral,
         end_at_stop,
         operation,
+        search,
     } = relay;
     let mut active = Some(active);
     let traffic = traffic;
@@ -892,6 +896,25 @@ async fn relay(relay: Relay) {
         Some(status.as_u16()),
         attempted,
     );
+    // The client has the answer already: what it shows of the search is
+    // only learned from, where the search was the request's to have.
+    if let Some(expected) = search.filter(|_| protocol.succeeded()) {
+        if super::special::verdict(expected, &protocol) == super::special::Verdict::Skipped {
+            super::special::learn_skipped(&g, &route, expected);
+            super::health_settlement::publish(
+                &g,
+                super::special::skipped_event(
+                    &g,
+                    &route,
+                    expected,
+                    model.as_deref(),
+                    Action::Returned,
+                    status.as_u16(),
+                    attempted,
+                ),
+            );
+        }
+    }
     if protocol.succeeded() && lasting {
         g.persist_success(&route.provider).await;
     }
@@ -1299,7 +1322,7 @@ async fn plan(
     let needs = super::extra::needs(
         gateway.client_id(),
         parts.uri.path(),
-        super::ability::Needs::of_tool(tool),
+        super::special::needs(tool, operation, hints.as_ref().ok()),
         keeping.as_ref(),
     );
     if !needs.is_empty() {
@@ -1332,6 +1355,10 @@ async fn plan(
         model
             .clone()
             .map_or(Requirement::Resource, Requirement::Endpoint)
+    } else if super::special::alpha(tool, operation) && model.is_some() {
+        // Codex's search names the model it runs on: a provider's list of
+        // models holds it to them as it does a conversation.
+        Requirement::model(model.as_deref())
     } else if operation == crate::usage::model::Operation::WebSearch
         || (!websocket && routing::resource(&parts.method, parts.uri.path()))
     {
@@ -1532,6 +1559,7 @@ async fn plan(
             };
             super::delegation::class(
                 gateway.client_id(),
+                caller(gateway, &parts.extensions),
                 parts,
                 operation,
                 hints.as_ref().ok(),
@@ -1673,6 +1701,10 @@ enum End {
     /// Leave the loop; the request is answered from what the attempts left.
     Stop,
     Reply(Box<Response<WireBody>>),
+    /// The client is answered with this, wherever the request is: the
+    /// provider found fault with the request itself, which the next provider
+    /// of a queue that took it over would find as well.
+    Final(Box<Response<WireBody>>),
 }
 impl End {
     fn reply(response: Response<WireBody>) -> Self {
@@ -1759,6 +1791,13 @@ struct Exchange<'a> {
     asked: Vec<String>,
     /// Those of them that had no room for it when asked.
     busy: Vec<String>,
+    /// The providers that answered that they have no endpoint or hosted
+    /// tool this request needs, or answered without the search it asked
+    /// for: none of them has it again, set as each may be.
+    unsupported: std::collections::HashSet<String>,
+    /// The first answer that showed none of the search the request needed,
+    /// which the client has if no provider serves it better.
+    unsearched: Option<Response<WireBody>>,
 }
 impl Exchange<'_> {
     fn live_eligible_ids(&self) -> Vec<String> {
@@ -1809,9 +1848,10 @@ impl Exchange<'_> {
             Some(requirement).filter(|r| matches!(r, Requirement::Resource | Requirement::Tool(_)));
         let mut eligible = self.live_eligible_ids();
         eligible.retain(|id| {
-            routes
-                .get(id)
-                .is_none_or(|route| self.gateway.admits(route, self.plan.needs))
+            !self.unsupported.contains(id)
+                && routes
+                    .get(id)
+                    .is_none_or(|route| self.gateway.admits(route, self.plan.needs))
         });
         let owner = if live_manual {
             None
@@ -1976,6 +2016,7 @@ impl Exchange<'_> {
                 .filter(|route| route.accepts_protocol(path))
                 .is_some_and(|route| {
                     route.delegate.takes(kind).is_some()
+                        && !self.unsupported.contains(id)
                         && self.gateway.admits(route, self.plan.needs)
                 })
         })
@@ -2638,7 +2679,10 @@ impl Exchange<'_> {
             .ids
             .iter()
             .filter_map(|id| self.routes.get(id).cloned())
-            .filter(|route| self.gateway.admits(route, self.plan.needs))
+            .filter(|route| {
+                !self.unsupported.contains(&route.provider.id)
+                    && self.gateway.admits(route, self.plan.needs)
+            })
             .collect();
         let mut observed_candidates = candidates.clone();
         let live_ids = self.gateway.routing_ids(self.plan.pinned.as_deref());
@@ -3526,6 +3570,182 @@ impl Exchange<'_> {
         Response::from_parts(response_parts, replay::empty())
     }
     /// The provider answered with an error status.
+    /// `route` answered that it has no endpoint or hosted tool this request
+    /// needs. It is taken not to have them, where it is set to tell, and has
+    /// no more of this request either way; the request goes on to the next
+    /// provider that may, as though this one had never been tried, and
+    /// nothing is held against the provider's health. With none left the
+    /// client is told that no provider serves the request.
+    fn unsupported_by(
+        &mut self,
+        route: &Route,
+        admission: &mut Admission,
+        protocol: &super::protocol::Protocol,
+        status: StatusCode,
+        mut details: crate::events::Details,
+    ) -> End {
+        let now = std::time::SystemTime::now();
+        for ability in self.plan.needs.iter() {
+            self.gateway
+                .abilities()
+                .learn_unsupported(&route.provider, ability, now);
+        }
+        self.unsupported.insert(route.provider.id.clone());
+        if !self.unpin(false) {
+            self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
+        }
+        self.retry_owner = None;
+        self.ids.retain(|id| id != &route.provider.id);
+        let next = self.ids.iter().any(|id| {
+            !self.unsupported.contains(id)
+                && self
+                    .routes
+                    .get(id)
+                    .is_some_and(|r| self.gateway.admits(r, self.plan.needs))
+        });
+        // What the provider said stays beside why it was passed over.
+        details.error_basis = Some(crate::events::ErrorBasis::Unsupported);
+        details.phase = Some(crate::events::Phase::Response);
+        details.health_scope = Some(crate::events::HealthScope::Request);
+        details.counted_failure = Some(false);
+        details.wait_seconds = None;
+        let event = admission.permits.prepare_report(
+            self.gateway,
+            route,
+            self.plan.model.as_deref(),
+            Reason::ProtocolError,
+            self.after(if next {
+                Action::TryingNext
+            } else {
+                Action::Returned
+            }),
+            Some(status.as_u16()),
+            self.attempted,
+            details,
+        );
+        admission.permits.neutral(self.settings);
+        self.failover.failure(super::failover::Failure::Protocol);
+        self.last_error = Some(self.failover.report_failure(Some(protocol), || {
+            super::health_settlement::publish(self.gateway, event)
+        }));
+        self.last = Some(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            code::NO_PROVIDER,
+            "没有供应商支持此接口",
+        ));
+        self.last_category = code::NO_PROVIDER;
+        if self.ordinary.is_some() {
+            End::Stop
+        } else {
+            End::Again
+        }
+    }
+    /// The search a response of `route` must show it ran: none where the
+    /// provider is one whose own service it is, whose model may answer
+    /// without one.
+    fn expected(&self, route: &Route) -> Option<super::special::Expected> {
+        if self.websocket || super::ability::official(&route.provider) {
+            return None;
+        }
+        super::special::expected(self.plan.needs, self.plan.hints.as_ref().ok())
+    }
+    /// A response that had to search, read whole before the client has any
+    /// of it, shows no search: its provider is taken not to run it where the
+    /// request named or required the search, and the request goes on to the
+    /// next provider that may, keeping the answer in case none serves it
+    /// better. With no such provider the client has the answer it got.
+    fn unsearched(
+        &mut self,
+        mut attempt: Attempt,
+        opening: Opening,
+    ) -> Result<(Attempt, Opening), End> {
+        let Some(expected) = self.expected(&attempt.route) else {
+            return Ok((attempt, opening));
+        };
+        if !opening.ended
+            || opening.failed
+            || !attempt.protocol.succeeded()
+            || super::special::verdict(expected, &attempt.protocol)
+                != super::special::Verdict::Skipped
+        {
+            return Ok((attempt, opening));
+        }
+        let id = attempt.route.provider.id.clone();
+        super::special::learn_skipped(self.gateway, &attempt.route, expected);
+        self.unsupported.insert(id.clone());
+        let next = match self.ordinary.as_ref().map(|o| o.kind) {
+            Some(kind) => self.next_taker(kind).is_some(),
+            None => {
+                let rest = match (&self.claude_owner, &self.unpinned) {
+                    (Some(_), Some((rest, _))) => rest,
+                    _ => &self.ids,
+                };
+                rest.iter().any(|other| {
+                    other != &id
+                        && !self.unsupported.contains(other)
+                        && self
+                            .routes
+                            .get(other)
+                            .is_some_and(|r| self.gateway.admits(r, self.plan.needs))
+                })
+            }
+        };
+        let status = opening.status.as_u16();
+        let event = super::special::skipped_event(
+            self.gateway,
+            &attempt.route,
+            expected,
+            self.plan.model.as_deref(),
+            self.after(if next {
+                Action::TryingNext
+            } else {
+                Action::Returned
+            }),
+            status,
+            self.attempted,
+        );
+        if !next {
+            super::health_settlement::publish(self.gateway, event);
+            return Ok((attempt, opening));
+        }
+        attempt.admission.permits.neutral(self.settings);
+        self.failover.failure(super::failover::Failure::Protocol);
+        self.last_error = Some(self.failover.report_failure(Some(&attempt.protocol), || {
+            super::health_settlement::publish(self.gateway, event)
+        }));
+        if !self.unpin(false) {
+            self.ordinary_attempts = self.ordinary_attempts.saturating_sub(1);
+        }
+        self.retry_owner = None;
+        self.ids.retain(|other| other != &id);
+        let Opening {
+            parts,
+            body,
+            prefix,
+            preinspected,
+            ..
+        } = opening;
+        let body = if preinspected {
+            body
+        } else {
+            let mut whole = Vec::new();
+            for (frame, _, _) in &prefix {
+                if let Some(data) = frame.data_ref() {
+                    whole.extend_from_slice(data);
+                }
+            }
+            replay::full(whole)
+        };
+        let mut parts = parts;
+        parts.headers.remove(header::CONTENT_LENGTH);
+        self.unsearched
+            .get_or_insert(Response::from_parts(parts, body));
+        Err(if self.ordinary.is_some() {
+            End::Stop
+        } else {
+            End::Again
+        })
+    }
     async fn rejected(&mut self, attempt: Attempt, response: Response<Incoming>) -> End {
         let Attempt {
             mut admission,
@@ -3557,6 +3777,9 @@ impl Exchange<'_> {
         {
             protocol.timeout("error_body_idle", self.settings.idle_seconds);
         }
+        // The answer was read and decoded to its end: only then does what it
+        // says of an endpoint tell anything.
+        let mut whole = false;
         let decoded = match &captured {
             Ok(body) => {
                 let encoded = body.prefix(2 * 1024 * 1024).await.unwrap_or_default();
@@ -3566,7 +3789,14 @@ impl Exchange<'_> {
                     .get(header::CONTENT_ENCODING)
                     .and_then(|h| h.to_str().ok())
                     .unwrap_or("identity");
-                replay::decode_prefix(&encoded, encoding, 128 * 1024).unwrap_or_default()
+                let limit = 128 * 1024;
+                match replay::decode_prefix(&encoded, encoding, limit) {
+                    Ok(text) => {
+                        whole = encoded.len() as u64 == body.length && text.len() < limit;
+                        text
+                    }
+                    Err(_) => Vec::new(),
+                }
             }
             _ => {
                 protocol.finish(Some(status.as_u16()), code::STREAM_INTERRUPTED);
@@ -3621,6 +3851,15 @@ impl Exchange<'_> {
             details.health_scope = Some(crate::events::HealthScope::Provider);
         }
         let policy = super::failure_policy::decision(Some(status.as_u16()), &details);
+        // A provider without the endpoint or hosted tool the request needs is
+        // never retried for it, in endless mode either: the request goes on
+        // to the next provider that may have it.
+        if whole
+            && !self.plan.needs.is_empty()
+            && super::special::unsupported(status.as_u16(), &decoded)
+        {
+            return self.unsupported_by(&route, &mut admission, &protocol, status, details);
+        }
         // A model this provider does not have is not waited out, whatever the
         // status: the request goes on to the next provider at once.
         let moved = model_error && self.unpin(true);
@@ -3813,13 +4052,19 @@ impl Exchange<'_> {
         if !retryable {
             self.failover
                 .finish(super::failover::Exit::PermanentRejection);
-            return End::reply(self.last.take().unwrap_or_else(|| {
+            let reply = self.last.take().unwrap_or_else(|| {
                 error(
                     StatusCode::BAD_GATEWAY,
                     code::UPSTREAM_BODY,
                     "上游错误响应读取失败",
                 )
-            }));
+            });
+            // What a request for a special endpoint or hosted tool got wrong,
+            // the next provider of a queue that took it over gets wrong too.
+            if !self.plan.needs.is_empty() && matches!(status.as_u16(), 400 | 404 | 413 | 422) {
+                return End::Final(Box::new(reply));
+            }
+            return End::reply(reply);
         }
         if let Some(delay) = retry_delay {
             self.failover
@@ -4882,11 +5127,18 @@ impl Exchange<'_> {
                 .await);
         }
         let attempt = self.initial_rejection(attempt, &mut opening).await?;
+        let (attempt, opening) = self.unsearched(attempt, opening)?;
         Ok(Accepted::Stream(attempt, Box::new(opening)))
     }
     /// Starts the relay task for an accepted response and returns its head.
     fn hand_over(mut self, mut attempt: Attempt, opening: Opening) -> Response<WireBody> {
         self.request_budget.delivering();
+        // One read whole was judged before it was handed over.
+        let search = if opening.ended {
+            None
+        } else {
+            self.expected(&attempt.route)
+        };
         if self.holds(&attempt.route) {
             attempt.protocol.buffer_output(false);
             attempt.protocol.effective_output();
@@ -4999,6 +5251,7 @@ impl Exchange<'_> {
             neutral,
             end_at_stop,
             operation: self.plan.operation,
+            search,
         }));
         // Hyper may drop a Content-Length body immediately after its last frame,
         // without polling it again for None. Mark that frame before yielding it.
@@ -5023,7 +5276,10 @@ impl Exchange<'_> {
             self.last.as_ref().map(|r| r.status().as_u16()),
             self.total_attempted,
         );
-        self.last.unwrap_or_else(|| {
+        if let Some(last) = self.unsearched.take().or_else(|| self.last.take()) {
+            return last;
+        }
+        {
             if self.last_category == code::RPM_LIMIT {
                 let mut response = error(
                     StatusCode::TOO_MANY_REQUESTS,
@@ -5039,6 +5295,12 @@ impl Exchange<'_> {
                         .into(),
                 );
                 response
+            } else if self.total_attempted == 0 && self.unserved() {
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    code::NO_PROVIDER,
+                    "没有供应商支持此接口",
+                )
             } else {
                 error(
                     if self.total_attempted == 0 {
@@ -5054,7 +5316,27 @@ impl Exchange<'_> {
                     },
                 )
             }
-        })
+        }
+    }
+    /// The request needs what the queue's providers are set, or were seen,
+    /// not to serve: none of those that would take its path has it.
+    fn unserved(&self) -> bool {
+        if self.plan.needs.is_empty() {
+            return false;
+        }
+        let live = self.live_eligible_ids();
+        let path = self.parts.uri.path();
+        let routes: Vec<_> = self
+            .gateway
+            .routes_snapshot(Some(&live))
+            .into_values()
+            .filter(|route| route.accepts_protocol(path))
+            .collect();
+        !routes.is_empty()
+            && routes.iter().all(|route| {
+                self.unsupported.contains(&route.provider.id)
+                    || !self.gateway.admits(route, self.plan.needs)
+            })
     }
 }
 async fn forward(gateway: Gateway, request: Request<Incoming>) -> Response<WireBody> {
@@ -5328,6 +5610,8 @@ async fn forward_inner(
             ordinary: None,
             asked: Vec::new(),
             busy: Vec::new(),
+            unsupported: std::collections::HashSet::new(),
+            unsearched: None,
         };
         if let Some(kind) = cx.plan.delegated {
             if !cx.delegate(kind) && cx.queued_for(kind) {
@@ -5366,12 +5650,15 @@ async fn forward_inner(
                         break;
                     }
                 }
+                Some(Err(End::Final(response))) => {
+                    return cx.unsearched.take().unwrap_or(*response)
+                }
                 Some(Err(End::Reply(response))) => {
                     if cx.ordinary.is_none() {
-                        return *response;
+                        return cx.unsearched.take().unwrap_or(*response);
                     }
                     if !cx.hand_back(Some(*response)) {
-                        match cx.last.take() {
+                        match cx.unsearched.take().or_else(|| cx.last.take()) {
                             Some(last) => return last,
                             None => break,
                         }

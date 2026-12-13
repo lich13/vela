@@ -58,39 +58,6 @@ pub enum TurnEvidence {
     #[default]
     Unknown,
 }
-/// The web searches among the tools a request declares. The provider runs
-/// them, so the request needs a provider that has them.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub enum SearchTools {
-    #[default]
-    Absent,
-    /// Declared beside other tools.
-    Among,
-    /// The only tools the request declares.
-    Alone,
-}
-impl SearchTools {
-    fn of(tools: Option<&serde_json::Value>) -> Self {
-        let Some(tools) = tools.and_then(serde_json::Value::as_array) else {
-            return Self::Absent;
-        };
-        // Anthropic dates the tool (`web_search_20250305`); OpenAI and xAI
-        // call it `web_search`, some versions with a suffix.
-        let searches = tools
-            .iter()
-            .filter(|tool| {
-                tool.get("type")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|kind| kind == "web_search" || kind.starts_with("web_search_"))
-            })
-            .count();
-        match searches {
-            0 => Self::Absent,
-            n if n == tools.len() => Self::Alone,
-            _ => Self::Among,
-        }
-    }
-}
 #[derive(Clone, serde::Deserialize, Default)]
 pub struct RequestHints {
     pub previous_response_id: Option<String>,
@@ -114,12 +81,9 @@ pub struct RequestHints {
     pub capacity_replay_safe: bool,
     #[serde(skip)]
     pub auxiliary: bool,
-    #[serde(skip)]
-    pub search_tools: SearchTools,
     /// The tools the request declares by kind, and how it asks them to be
     /// used.
     #[serde(skip)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub tools: super::declared::DeclaredTools,
     #[serde(skip)]
     pub routing_evidence: crate::usage::model::RoutingEvidence,
@@ -175,7 +139,6 @@ impl RequestHints {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             auxiliary: value.get("generate").and_then(serde_json::Value::as_bool) == Some(false),
-            search_tools: SearchTools::of(value.get("tools")),
             tools: super::declared::DeclaredTools::of(&value),
             ..Default::default()
         };
@@ -1104,8 +1067,6 @@ mod capacity_tests {
             assert!(hints.tools.other, "{encoding}");
             assert_eq!(hints.tools.choice, ToolChoice::Named("x_search".into()));
             assert!(hints.tools.forces(HostedTool::XSearch));
-            // The search tools the routing reads today are as they were.
-            assert_eq!(hints.search_tools, SearchTools::Among, "{encoding}");
         }
     }
 }

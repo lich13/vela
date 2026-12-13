@@ -348,7 +348,12 @@ pub fn routed(
     if !spoken {
         return Err(RouteError::NotFound);
     }
-    if path.trim_end_matches('/') == "/alpha/search" && client != ClientId::Codex {
+    // Codex's search is Codex's alone, at either of its paths.
+    if matches!(
+        path.trim_end_matches('/'),
+        "/alpha/search" | "/v1/alpha/search"
+    ) && client != ClientId::Codex
+    {
         return Err(RouteError::NotFound);
     }
     Ok((routed, uri.clone()))

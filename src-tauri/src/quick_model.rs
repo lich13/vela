@@ -257,6 +257,8 @@ fn limit_label(cause: Option<&Cause>) -> &'static str {
         Some(ErrorBasis::UsageLimit) => "用量限制，额度状态待核验",
         Some(ErrorBasis::RiskControl) => "风控重试",
         Some(ErrorBasis::LimitRetry) => "限流重试",
+        Some(ErrorBasis::Unsupported) => "接口不受支持",
+        Some(ErrorBasis::SearchSkipped) => "上游未执行搜索",
         Some(ErrorBasis::Unknown) | None => "",
     }
 }

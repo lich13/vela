@@ -133,9 +133,10 @@ type Key = (String, String, Ability);
 /// provider for it.
 #[derive(Clone, Default)]
 pub(crate) struct Learned(Arc<Mutex<HashMap<Key, SystemTime>>>);
-#[cfg_attr(not(test), allow(dead_code))]
 impl Learned {
     /// Whether `provider` serves `ability` as of `now`.
+    // Routing asks `admits`; only the tests ask one ability at a time.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn able(
         &self,
         provider: &Provider,

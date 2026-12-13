@@ -1,8 +1,5 @@
 //! The tools a request declares and how it asks for them to be used, read
 //! from its metadata: what kind each tool is, never what it is told.
-// Routing by the hosted tools a request needs reads these; until it does
-// only the tests do.
-#![cfg_attr(not(test), allow(dead_code))]
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;

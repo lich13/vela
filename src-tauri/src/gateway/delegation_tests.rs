@@ -59,6 +59,26 @@ fn completed_response(id: &str) -> String {
     })
     .to_string()
 }
+/// A complete message of a search that ran, as a search must show.
+fn searched_message(id: &str) -> String {
+    json!({
+        "id": id, "type": "message", "model": "claude-fixture", "stop_reason": "end_turn",
+        "content": [{"type": "text", "text": "complete"}],
+        "usage": {"input_tokens": 5, "output_tokens": 3,
+            "server_tool_use": {"web_search_requests": 1}}
+    })
+    .to_string()
+}
+/// A complete response of a search that ran.
+fn searched_response(id: &str) -> String {
+    json!({
+        "id": id, "object": "response", "model": "gpt-response-fixture", "status": "completed",
+        "output": [{"type": "web_search_call", "id": format!("ws_{id}"), "status": "completed",
+            "action": {"type": "search", "query": "fixture"}}],
+        "usage": {"input_tokens": 5, "output_tokens": 3}
+    })
+    .to_string()
+}
 pub(super) async fn send(
     gateway: &Gateway,
     path: &str,
@@ -892,11 +912,22 @@ async fn a_claude_search_goes_to_the_provider_that_takes_searches() {
         )
     };
     let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
-    let (errand, errand_seen) =
-        upstream(|n| answered(200, message(&format!("msg_errand_{n}")))).await;
+    // Its first request is the search.
+    let (errand, errand_seen) = upstream(|n| {
+        let id = format!("msg_errand_{n}");
+        answered(
+            200,
+            if n == 1 {
+                searched_message(&id)
+            } else {
+                message(&id)
+            },
+        )
+    })
+    .await;
     // The provider that searches serves its first two requests only.
     let (search, search_seen) = upstream(move |n| match n {
-        1 | 2 => answered(200, message(&format!("msg_search_{n}"))),
+        1 | 2 => answered(200, searched_message(&format!("msg_search_{n}"))),
         _ => failing(),
     })
     .await;
@@ -944,7 +975,10 @@ async fn a_claude_search_goes_to_the_provider_that_takes_searches() {
         let (status, body) = send(&f.gateway, "/v1/messages", headers, SEARCH).await;
         assert_eq!(
             (status, body.as_ref()),
-            (200, message(&format!("msg_search_{}", n + 1)).as_bytes())
+            (
+                200,
+                searched_message(&format!("msg_search_{}", n + 1)).as_bytes()
+            )
         );
         let mut sent = on_model(SEARCH, "search-model");
         sent["output_config"] = json!({"effort": "low"});
@@ -1000,10 +1034,21 @@ async fn a_grok_search_goes_to_the_provider_that_takes_searches() {
       "input":[{"role":"user","content":"fixture"}],
       "tools":[{"type":"web_search"},{"type":"x_search"},
         {"type":"function","name":"fixture","parameters":{"type":"object"}}]}"#;
-    let (main, main_seen) =
-        upstream(|n| answered(200, completed_response(&format!("resp_main_{n}")))).await;
+    // The first request of the main provider is the search.
+    let (main, main_seen) = upstream(|n| {
+        let id = format!("resp_main_{n}");
+        answered(
+            200,
+            if n == 1 {
+                searched_response(&id)
+            } else {
+                completed_response(&id)
+            },
+        )
+    })
+    .await;
     let (side, side_seen) =
-        upstream(|n| answered(200, completed_response(&format!("resp_side_{n}")))).await;
+        upstream(|n| answered(200, searched_response(&format!("resp_side_{n}")))).await;
     let (f, ids) = pair(ClientId::Grok, &main, &side).await;
     f.start().await;
 
@@ -1016,7 +1061,7 @@ async fn a_grok_search_goes_to_the_provider_that_takes_searches() {
     let (status, body) = send(&f.gateway, "/v1/responses", &[], SEARCH).await;
     assert_eq!(
         (status, body.as_ref()),
-        (200, completed_response("resp_side_1").as_bytes())
+        (200, searched_response("resp_side_1").as_bytes())
     );
     let mut sent = on_model(SEARCH, "search-model");
     sent["reasoning"] = json!({"effort": "low"});

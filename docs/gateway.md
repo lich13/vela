@@ -405,7 +405,7 @@ Claude、Codex、DSH 和 pi 供应商的添加／编辑弹窗都有“无尽模�
 
 ## 压缩、辅助与网络搜索请求接管
 
-供应商的 API 表单有“接管压缩请求”“接管辅助请求”“接管网络搜索请求”“接管网页抓取请求”四个独立开关，各客户端提供的不同：Claude 与 Codex 供应商有前三个；Grok 供应商只有“接管网络搜索请求”，并且只在 API 协议为 `responses` 时提供；DSH 供应商有“接管网络搜索请求”和“接管网页抓取请求”，不设搜索模型和思考强度；Antigravity 与 pi 四个都没有。添加供应商时，Claude、Codex 与 Grok 提供的开关默认全部勾选，DSH 的两个开关默认不勾选；已有的供应商和“创建副本”得到的副本保持原设置。它们与 Codex 供应商行上的“压缩后”“新线程”不同：那两项决定线程此后归哪家供应商，这里只把单个请求交给指定的供应商处理，线程归属不变。
+供应商的 API 表单有“接管压缩请求”“接管辅助请求”“接管网络搜索请求”“接管网页抓取请求”四个独立开关，各客户端提供的不同：Claude 与 Codex 供应商有前三个；Grok 供应商只有“接管网络搜索请求”，并且只在 API 协议为 `responses` 时提供；DSH 供应商有“接管网络搜索请求”和“接管网页抓取请求”，不设搜索模型和思考强度；Antigravity 供应商只有“接管网络搜索请求”，同样不设搜索模型和思考强度；pi 四个都没有。添加供应商时，Claude、Codex 与 Grok 提供的开关默认全部勾选，DSH 与 Antigravity 的开关默认不勾选；已有的供应商和“创建副本”得到的副本保持原设置。它们与 Codex 供应商行上的“压缩后”“新线程”不同：那两项决定线程此后归哪家供应商，这里只把单个请求交给指定的供应商处理，线程归属不变。
 
 网关内部因此有五条队列：普通队列、压缩队列、辅助队列、搜索队列和抓取队列。自动模式下，仅**已加入队列**（`队列` 开关开启）且开启“接管压缩请求”的供应商组成压缩队列，已入队且开启“接管辅助请求”的组成辅助队列，已入队且开启“接管网络搜索请求”的组成搜索队列，已入队且开启“接管网页抓取请求”的组成抓取队列，均按供应商列表顺序排列；移出队列不清除已保存的接管开关，重新加入队列后自动恢复。未加入队列的供应商不会承接任何请求；若仅有未入队供应商勾选了某类接管，该类请求仍按普通队列（或原会话辅助归属）处理，不会误判为空队列返回 503。手动模式下只有当前选中的供应商具备资格，其开启的接管模型与思考强度照常生效。五条队列互相隔离：某一类请求只要在当前合格供应商中有承接方，就只在这些承接供应商之间接力，不进入普通队列；等待或重试期间若全部承接供应商被移出队列且尚未产生上游结算，自动回退普通队列选路。一家入队供应商可以同时在多条队列里，这些队列共用它的并发与 RPM 上限、白名单、冷却和熔断状态；DSH 的搜索与抓取请求的限流和故障单独计，见下文“DSH 的搜索与抓取”。不是每家供应商都能执行网络搜索或网页抓取，这两个开关只在供应商确实支持时开启。
 
@@ -415,15 +415,16 @@ Claude、Codex、DSH 和 pi 供应商的添加／编辑弹窗都有“无尽模�
 | 压缩（Claude Code） | 非空的 `x-claude-code-compaction` 请求头 |
 | 辅助（Codex） | `/responses`、`/v1/responses` 上，`x-openai-subagent` 为 `guardian`、`memory_consolidation`，或 `x-codex-turn-metadata` 的 `thread_source` 为 `guardian_review`、`memory_consolidation`、`thread_title`、`system`、`ambient_suggestions`，或其 `request_kind` 为 `memory`：自动审批、记忆整理、线程标题与摘要、后续提问建议 |
 | 辅助（Claude Code） | `/v1/messages` 上的 `x-claude-code-request-class: auxiliary`：自动审批、标题、摘要等非主对话请求 |
-| 网络搜索（Codex） | `/v1/alpha/search`、`/alpha/search` 的搜索请求 |
-| 网络搜索（Claude Code） | `/v1/messages` 上，请求体 `tools` 里有 `type` 为 `web_search` 或以 `web_search_` 开头（如 `web_search_20250305`）的工具：WebSearch 工具执行搜索时另发的请求 |
-| 网络搜索（Grok Build） | `/responses`、`/v1/responses` 上，请求体 `tools` 非空，且每一项的 `type` 都是 `web_search` 或以 `web_search_` 开头：`web_search` 工具执行搜索时另发的请求 |
+| 网络搜索（Codex） | `/v1/alpha/search`、`/alpha/search` 的搜索请求；以及 `/responses`、`/v1/responses` 上强制调用 `web_search` 的请求：`tool_choice` 指名 `web_search`，或为 `required` 且声明的工具只有 `web_search`（pi-web-access 经 Codex 接入搜索时就是这样发的） |
+| 网络搜索（Claude Code） | `/v1/messages` 上，请求体 `tools` 里有 `type` 为 `web_search` 或以 `web_search_` 开头（如 `web_search_20250305`）的工具：WebSearch 工具执行搜索时另发的请求。pi 经 Claude 接入发来的请求不算 |
+| 网络搜索（Grok Build） | `/responses`、`/v1/responses` 上，请求体 `tools` 非空，且每一项的 `type` 都是 `web_search`（或以 `web_search_` 开头）或 `x_search`：`web_search` 工具执行搜索时另发的请求；`tool_choice` 强制调用 `web_search` 的请求同样算 |
+| 网络搜索（Antigravity） | Gemini 的模型接口上（`countTokens` 除外），声明的工具只有 `google_search`（含 `googleSearch`、`google_search_retrieval` 等写法），或 `toolConfig` 强制调用它 |
 | 网络搜索（DSH） | `POST /v1/tools/search`：`web_search` 工具执行搜索时发往搜索接口的请求 |
 | 网页抓取（DSH） | `POST /v1/tools/fetch`：`web_fetch` 工具读取网页时发往抓取接口的请求 |
 
 识别依据都由客户端自己给出，网络搜索只看请求声明的工具类型，DSH 的两类只看请求方法和路径（方法不是 POST 或路径不完全一致的不算），网关不读对话内容；用户或代理正在工作的线程，以及未列出的线程用途，一律按普通请求处理。Claude Code 的两个请求头在网关接管其设置期间才会发送，启用后需要重新打开 Claude Code。
 
-一个请求只归入一类，依次按压缩、网络搜索、辅助判断。网络搜索只在有供应商开启“接管网络搜索请求”时才单独归类（手动模式下看当前选中的供应商）：Claude Code 的搜索请求同时带辅助请求头，没有供应商开启时仍按辅助请求处理；Codex 与 Grok 的搜索请求没有供应商开启时按普通请求处理。DSH 的搜索与抓取各看各的开关，没有供应商开启时同样按普通请求处理：走普通队列，转发到供应商的搜索或抓取接口。Claude Code 主对话里声明的 WebSearch 是客户端工具，没有上述 `type`，对话本身不算搜索请求。
+一个请求只归入一类，依次按压缩、网络搜索、辅助判断。网络搜索只在有供应商开启“接管网络搜索请求”时才单独归类（手动模式下看当前选中的供应商）：Claude Code 的搜索请求同时带辅助请求头，没有供应商开启时仍按辅助请求处理；Codex、Grok 与 Antigravity 的搜索请求没有供应商开启时按普通请求处理。DSH 的搜索与抓取各看各的开关，没有供应商开启时同样按普通请求处理：走普通队列，转发到供应商的搜索或抓取接口。“是不是搜索请求”只看上表，与有没有承接方无关；它们照样带着各自的能力需求（见“特殊接口能力”）。Claude Code 主对话里声明的 WebSearch 是客户端工具，没有上述 `type`，对话本身不算搜索请求；pi 的对话可能声明服务端 `web_search` 供模型自行使用，所以 Claude 网关不把 pi 的请求归为搜索，Claude Code 的规则不变。
 
 Grok Build 的 `web_search` 工具用单独的搜索模型发请求，由 Grok `config.toml` 里 `[models]` 的 `web_search`、环境变量 `GROK_WEB_SEARCH_MODEL` 或启动参数 `--web-search-model` 指定，Vela 不会代为设置。要让网关处理 Grok 的搜索，把它设为 `vela` 或某个 `vela/<模型 ID>`；指向其他模型时搜索请求不经过网关，开关不起作用。搜索请求固定走 Responses 协议，与该模型对话所用的 API 协议无关，只转发给 API 协议为 `responses` 的供应商。Grok 启用后端搜索（模型项的 `supports_backend_search = true`）时，搜索由对话请求自带的搜索工具完成，没有单独的搜索请求，对话照普通请求处理。
 
@@ -465,10 +466,10 @@ DSH 接入期间，某个工具有供应商可承接时（自动模式下已入�
 已知限制：
 
 - Responses WebSocket 轮次、带 `previous_response_id` 的续接请求，以及请求体无法解析的请求不接管，照普通规则处理。
-- 指定的模型不支持所选思考强度时，上游通常返回 400，该供应商视为没有完成，请求换到队列里的下一家；已是最后一家时该错误返回客户端。
+- 指定的模型不支持所选思考强度时，上游通常返回 400，该供应商视为没有完成，请求换到队列里的下一家；已是最后一家时该错误返回客户端。带能力需求的请求（如网络搜索）除外：400 直接返回客户端，见“特殊接口能力”。
 - 排队等待只等一家：队列里有多家忙碌的供应商时，等第一家仍可承接的，不同时等待其余几家。
 - Codex 的压缩结果可能是只有原上游能读的密文：承接压缩的供应商与线程归属的供应商不是同一上游时，后续请求不一定能读取。需要保证可读时，只让同一上游的供应商承接压缩。
-- 网关不核实承接方是否真的执行了搜索：不支持网络搜索的供应商可能报错，请求换到队列里的下一家，都失败时错误返回客户端；也可能不搜索就直接作答，网关分辨不出，结果照常返回客户端。
+- 网关只核实强制搜索和只带搜索工具的请求是否真的搜索了（见“特殊接口能力”的“假通”），其中只有强制搜索的请求会把承接方记为不支持；搜索工具与其他工具并存的请求，承接方不搜索就直接作答时分辨不出，结果照常返回客户端。
 - 用量记录不保存改写后的思考强度。
 
 ## 账号型供应商
@@ -498,6 +499,69 @@ Codex 与 DSH 的“添加供应商”对话框有“类型”选择：普通供
 - **失效**：DeepSeek 回答 401，或错误中的业务码为 40003 时，这份登录标记为失效、不再发送，并提示“请在 DeepSeek Harness 中重新登录”；DSH 重新登录写入新令牌后自动恢复。那次失败照常计入供应商健康，熔断冷却结束后才会再被选用。
 - **计费**：不是订阅，按官方单价按次计费。
 - **范围说明**：DSH 自己的 DeepSeek 账号模式另支持 Messages 与 Files 接口；Vela 的 DSH 网关走 Chat Completions，本版不承接这两类请求。
+
+## 特殊接口能力
+
+除了模型，有些请求还要求供应商具备某个特殊接口或服务端工具。网关为每家供应商的每项能力记一个设置，并按请求的需求选路；普通请求没有能力需求，不受影响。
+
+| 能力 | 表单名称 | 需要它的请求 |
+| --- | --- | --- |
+| `alpha_search` | alpha search | Codex 的 `/v1/alpha/search`、`/alpha/search`。请求体带 `model` 时，白名单按这个模型判断；不带时按资源请求处理 |
+| `hosted_search` | 内置搜索 | 必须由上游搜索网页的请求：`tool_choice` 指名 `web_search`、`google_search` 或 `deepseek_web_search`，或为 `required`（Messages 的 `any`）且只声明了其中一种；或者声明的工具全是托管搜索（含 `x_search`）、其中有网页搜索，且 `tool_choice` 不是 `none`。搜索工具只是可选（`tool_choice` 为 `auto` 且还有别的工具）的对话不需要 |
+| `x_search` | X 搜索 | 声明了 `x_search` 的请求，不论是否强制 |
+| `tool_search`、`tool_fetch` | 搜索、抓取 | DSH 的 `POST /v1/tools/search`、`POST /v1/tools/fetch` |
+| `tool_ocr`、`tool_asr`、`tool_tts`、`images`、`embeddings`、`files`、`cached_contents` | OCR、语音识别、语音合成、图片、向量、文件、上下文缓存 | 调用对应接口的请求 |
+
+Responses WebSocket 的每一轮按该轮的请求体单独计算需求，续接的轮次也一样。
+
+### 三种设置
+
+供应商表单的“特殊接口”区（编辑已有供应商时显示，默认收起）按平台列出相关的能力：Codex 为 alpha search、内置搜索、图片；Claude 为内置搜索；Grok 为内置搜索、X 搜索；Antigravity 为内置搜索、向量、文件、上下文缓存；DSH 为搜索、抓取、OCR、语音识别、语音合成、文件；pi 按 API 协议列内置搜索（Chat Completions 不列）。每项三选一：
+
+- **自动**（默认）：官方主机（`api.openai.com`、`chatgpt.com`、`api.x.ai`、`api.anthropic.com`、`generativelanguage.googleapis.com`、`api.deepseek.com`）视为支持，其他地址先当作可能支持；上游答复表明不支持后，24 小时内需要这项能力的请求不再交给它，到期自动重新尝试。学到的结果只保存在内存中，退出 Vela（服务器版为重启服务）或保存对该供应商的修改后清除。表单在这一项下方显示灰字“自动检测：不支持，HH:mm 后重试”。
+- **支持**：始终可以承接，不因答复而改变。
+- **不支持**：需要这项能力的请求不交给它，其他请求照常。
+
+一个请求需要多项能力时，供应商必须每一项都可以承接。没有任何一家可以承接时返回 503 `NO_PROVIDER`“没有供应商支持此接口”。连接选中 v0.60.0 之前的实例时，表单不显示这一区，保存时也不发送能力设置。
+
+### 端点不支持
+
+带能力需求的请求收到以下答复时，判定这家供应商没有这个接口：
+
+- 404、405 或 501，且正文不是 JSON；
+- JSON 的 `error.code` 为 `model_not_found`，且消息提到 `deepseek-search`、`deepseek-fetch`、`deepseek-ocr`、`deepseek-asr`、`deepseek-tts` 这类工具虚拟模型；
+- 消息含 `only available for OpenAI and Composite groups`；
+- `error.type` 为 `not_found_error`，且消息含 `tools API`。
+
+正文必须完整读到并能解码（截断或解码失败时不判定）。判定后，自动模式的供应商记为不支持（见上文），本次请求不再交给它（设为“支持”的也一样，只是不记），换下一家，接管队列中换承接方；这次失败不计入对话健康，也不计入 DSH 工具的健康，开了无尽模式也不留在原供应商重试。日志记一条“接口不受支持”。所有候选都没有这个接口时，返回 503 `NO_PROVIDER`“没有供应商支持此接口”，pi 的请求按它请求的协议成形。
+
+不带能力需求的请求照原有的故障策略处理，404 等错误的分类不变。
+
+### 直接返回客户端的错误
+
+带能力需求的请求遇到 400、413、422，以及不符合上述判准的 404（例如 DeepSeek 抓取不到网页正文时返回的 JSON 404）时，这是请求本身的问题，换一家也一样：错误直接返回客户端，不换下一家，接管队列中也不交给下一个承接方。
+
+### 假通
+
+上游返回成功，却没有执行请求要求的搜索，称为假通。网关只核对两类请求：
+
+- **强制搜索**：Codex 的 alpha search；`tool_choice` 指名搜索工具或为 `required`（Messages 的 `any`）。
+- **只带搜索工具**：声明的工具全是搜索工具，`tool_choice` 为 `auto` 或没有给出，例如 pi-web-access 的 xAI 搜索（`web_search` 与 `x_search`）和 Gemini 只带 `google_search` 的请求。模型可以合法地不搜索。
+
+搜索工具与其他工具并存、由模型自行决定的对话不核对，一般对话也不核对。网页搜索与 X 搜索分开判断：
+
+- 网页搜索：Responses 的 `web_search_call`（搜索动作）、Messages 的 `usage.server_tool_use.web_search_requests`、Gemini 的 `groundingMetadata.webSearchQueries`，有一项即算执行了搜索；
+- X 搜索：Responses 的 `x_search_call`；
+- alpha search：响应体既没有 `output` 也没有 `results` 字段时算没有服务，空列表算成功。
+
+请求只指名 X 搜索时只看 X 搜索，只指名网页搜索时只看网页搜索；两者都声明而都没有指名时，执行了其中一种即可。响应没有完整读到（中断、截断或计数不完整）时不判断。官方主机、DeepSeek 的 `deepseek_web_search`（响应里没有搜索计数）以及 Responses WebSocket 的轮次不核对。
+
+判定为假通时，日志记一条“上游未执行搜索”，不计入健康：
+
+- 强制搜索的请求：自动模式的供应商在这项能力上记为不支持（见上文的学习与到期）。
+- 只带搜索工具的请求：不记为不支持，日志注明“未强制搜索，未标记为不支持”；之后同类请求照常交给它。
+
+两类请求的后续处理相同：响应在交给客户端之前已经完整读到时（非流式响应，或开启了“完整响应后发送”），而本次请求还有下一家可以承接，请求换下一家，没有下一家时把这个响应交给客户端；换家后其余供应商都失败（包括返回 400 等直接返回客户端的错误）时，客户端拿到的也是第一家这个没有搜索的成功响应。响应已经开始交给客户端时，只记录、不重发。
 
 ## 供应商行操作
 
