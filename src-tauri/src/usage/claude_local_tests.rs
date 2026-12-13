@@ -1565,13 +1565,12 @@ fn the_requests_claude_turned_an_account_away_with_are_read_from_its_session_fil
     assert_eq!(of("a", &switches), of_a);
     assert_eq!(of("b", &switches), of_b);
     assert!(of("c", &switches).is_empty());
-    // Nothing recorded tells no account from another: all that went
-    // straight to Claude are whoever's is asked for.
-    let all = sorted(refusals(&service, &home, "a", &Unrecorded, then, at));
-    assert_eq!(all, [&of_a[..], &of_b[..]].concat());
+    // Nothing recorded tells no account from another: whose request any was
+    // cannot be said, and none is whoever's is asked for.
+    assert!(refusals(&service, &home, "a", &Unrecorded, then, at).is_empty());
     // No session file at all.
     let nowhere = no_sessions(&service).join("nowhere");
-    assert!(refusals(&service, &nowhere, "a", &Unrecorded, then, at).is_empty());
+    assert!(refusals(&service, &nowhere, "a", &switches, then, at).is_empty());
 
     // A sync makes of each such line the record that the way it went is
     // asked of, and keeps those that went straight to Claude: the same ones.
@@ -1827,4 +1826,49 @@ fn the_session_files_are_read_only_once_a_period_of_the_signed_in_account_fell()
     assert_eq!(fell(&live("0", NOW + HOUR), Some("b"), &kept), None);
     assert_eq!(fell(&failed(Some("a"), UNAVAILABLE), None, &kept), None);
     assert_eq!(fell(&failed(None, SIGNED_OUT), None, &kept), None);
+}
+
+#[test]
+fn a_read_put_together_after_a_later_one_was_kept_leaves_that_one_kept() {
+    let (_dir, service) = service();
+    let week = (NOW - 3 * DAY, NOW + 4 * DAY);
+    let live = |used: &str, at: i64| {
+        read(
+            "a",
+            at,
+            vec![window("seven_day", used, Some(week.0), Some(week.1))],
+        )
+    };
+    told(&service, live("80", NOW), None, &[], NOW);
+    // The tray and the page read the quota a moment apart, and both set what
+    // they read against the read kept before either is kept. The first takes
+    // longer to put together, and the later read is kept first.
+    let before = service.read(|db| kept(db, "a")).unwrap();
+    let first = compose(
+        live("0", NOW + HOUR),
+        None,
+        before.clone(),
+        &[],
+        &[],
+        NOW + HOUR,
+    );
+    let second = compose(
+        live("1", NOW + HOUR + MINUTE),
+        None,
+        before,
+        &[],
+        &[],
+        NOW + HOUR + MINUTE,
+    );
+    for composed in [&second, &first] {
+        service
+            .query(|db| keep(db, "a", composed.snapshot.as_ref(), None))
+            .unwrap();
+    }
+    let now_kept = service.read(|db| kept(db, "a")).unwrap();
+    assert_eq!(now_kept.snapshot, second.snapshot);
+    assert_eq!(
+        metadata(&service, "claude_quota_refreshed:a"),
+        Some((NOW + HOUR + MINUTE).to_string())
+    );
 }

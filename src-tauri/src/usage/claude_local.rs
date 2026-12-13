@@ -180,7 +180,9 @@ fn kept(store: &Store, key: &str) -> Result<Kept> {
         anchors,
     })
 }
-/// Keeps what changed of the account `key`.
+/// Keeps what changed of the account `key`. A read is kept only where it is
+/// later than the one kept now: another answer, begun before this one was
+/// and put together after it, may have kept a later one since.
 fn keep(
     store: &mut Store,
     key: &str,
@@ -189,9 +191,14 @@ fn keep(
 ) -> Result<()> {
     let written = |_| failure("Claude 额度无法保存");
     if let Some((snapshot, at)) = snapshot {
-        let body = serde_json::to_string(snapshot).map_err(written)?;
-        store.save_metadata_value(&format!("claude_quota:{key}"), &body)?;
-        store.save_metadata_value(&format!("claude_quota_refreshed:{key}"), &at.to_string())?;
+        if kept(store, key)?
+            .snapshot
+            .is_none_or(|(_, kept)| *at > kept)
+        {
+            let body = serde_json::to_string(snapshot).map_err(written)?;
+            store.save_metadata_value(&format!("claude_quota:{key}"), &body)?;
+            store.save_metadata_value(&format!("claude_quota_refreshed:{key}"), &at.to_string())?;
+        }
     }
     if let Some(anchors) = anchors {
         let body = serde_json::to_string(anchors).map_err(written)?;
@@ -327,10 +334,10 @@ fn turned_away(home: &Path, then: i64, at: i64) -> Vec<Turned> {
 }
 /// The requests of the account `key` that Claude itself turned away for a
 /// used-up limit after `then` and no later than `at`: those written down
-/// while the account was the one signed in, where the timeline tells who was
-/// when, as a session's use is counted; and not those a gateway sent on,
-/// which another provider turned away. Whatever cannot be read tells of
-/// none.
+/// while the timeline tells the account was the one signed in, and not those
+/// a gateway sent on, which another provider turned away. Where nothing was
+/// recorded, whose request it was cannot be told and none is the account's.
+/// Whatever cannot be read tells of none.
 fn refusals(
     service: &super::Service,
     home: &Path,
@@ -341,7 +348,7 @@ fn refusals(
 ) -> Vec<Refusal> {
     let found: Vec<_> = turned_away(home, then, at)
         .into_iter()
-        .filter(|turned| timeline.is_empty() || timeline.account_at(turned.refusal.at) == Some(key))
+        .filter(|turned| timeline.account_at(turned.refusal.at) == Some(key))
         .collect();
     if found.is_empty() {
         return Vec::new();

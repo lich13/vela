@@ -328,15 +328,26 @@ async fn quotas(
                         (&old.tracks, &old.note) != (&read.tracks, &read.note)
                     });
                     changed = Some(changed.unwrap_or(false) || new);
-                    READ.lock().insert(
-                        key.clone(),
-                        Held {
-                            at: Instant::now(),
-                            token,
-                            account: read.clone(),
-                            retry_at,
-                        },
-                    );
+                    {
+                        let mut read_last = READ.lock();
+                        // Claude asked at the same time by whoever else asked
+                        // may have told them to wait: that holds whatever
+                        // this came to.
+                        let waiting = read_last
+                            .get(&key)
+                            .filter(|held| held.token == token)
+                            .and_then(|held| held.retry_at)
+                            .filter(|at| *at > now());
+                        read_last.insert(
+                            key.clone(),
+                            Held {
+                                at: Instant::now(),
+                                token,
+                                account: read.clone(),
+                                retry_at: retry_at.max(waiting),
+                            },
+                        );
+                    }
                     Some(read)
                 }
             };

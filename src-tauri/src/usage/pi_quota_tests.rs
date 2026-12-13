@@ -565,3 +565,88 @@ async fn google_ai_ultra_tells_its_use_and_when_its_allowance_ran_out() {
     assert_eq!(local.usage.requests, 3);
     assert_eq!((local.exhausted_at, local.resets_at), (None, None));
 }
+
+/// What Claude answers one ask with: the periods, or why not and from when
+/// it may be asked again.
+type Told = std::result::Result<Vec<Window>, (&'static str, Option<i64>)>;
+/// Answers in place of Claude, each ask only once it is told what to: asks
+/// under way at once come back in whatever order they are told.
+#[derive(Default)]
+struct Gated {
+    answers: Mutex<Vec<tokio::sync::oneshot::Receiver<Told>>>,
+    asked: Mutex<usize>,
+}
+impl Ask for Gated {
+    async fn chatgpt(&self, _: &QuotaLogin) -> Result<codex_quota::Quota> {
+        Err(failure("ChatGPT is not asked here"))
+    }
+    async fn claude(
+        &self,
+        _: &str,
+    ) -> std::result::Result<claude_quota::Answer, claude_quota::Unanswered> {
+        *self.asked.lock() += 1;
+        let answer = {
+            let mut answers = self.answers.lock();
+            (!answers.is_empty()).then(|| answers.remove(0))
+        };
+        let told = match answer {
+            Some(answer) => answer.await.unwrap(),
+            None => Err(("Claude was asked once too often", None)),
+        };
+        match told {
+            Ok(windows) => Ok(claude_quota::Answer {
+                windows,
+                extra: None,
+                breakdown: Vec::new(),
+            }),
+            Err((message, retry_at)) => Err(claude_quota::Unanswered {
+                error: failure(message),
+                retry_at,
+            }),
+        }
+    }
+}
+
+#[tokio::test]
+async fn claude_telling_one_ask_to_wait_holds_whatever_another_comes_back_with_after() {
+    use futures_util::FutureExt;
+    const LIMITED: &str = "Claude 额度查询受限，请稍后重试";
+    let later: [(&str, Told); 2] = [
+        ("raced-read", Ok(windows(40))),
+        (
+            "raced-failed",
+            Err(("Claude 额度服务暂不可用，请重试", None)),
+        ),
+    ];
+    for (prefix, after) in later {
+        let (dir, usage) = setup(prefix, logins(now() + HOUR));
+        let (limited, first_answer) = tokio::sync::oneshot::channel();
+        let (answered, second_answer) = tokio::sync::oneshot::channel();
+        let gated = Gated {
+            answers: Mutex::new(vec![first_answer, second_answer]),
+            ..Gated::default()
+        };
+        let home = dir.path().join("agent");
+        let key = format!("{prefix}-a");
+        let anew = Asked {
+            only: Some(&key),
+            ..asked(true)
+        };
+        // The page and the tray ask at once. Claude tells the first it was
+        // asked too often, and only then answers the second.
+        let mut first = std::pin::pin!(quotas(&gated, &usage, &home, dir.path(), anew));
+        let mut second = std::pin::pin!(quotas(&gated, &usage, &home, dir.path(), anew));
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(second.as_mut().now_or_never().is_none());
+        limited.send(Err((LIMITED, Some(now() + HOUR)))).unwrap();
+        let (told, _) = first.await;
+        assert_eq!(told[0].account.note.as_deref(), Some(LIMITED), "{prefix}");
+        answered.send(after).unwrap();
+        let (last, _) = second.await;
+        // Whoever asks anew before then is told what came back last, and
+        // Claude is left alone.
+        let (again, _) = quotas(&gated, &usage, &home, dir.path(), anew).await;
+        assert_eq!(*gated.asked.lock(), 2, "{prefix}");
+        assert_eq!(again, last, "{prefix}");
+    }
+}
