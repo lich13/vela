@@ -9,9 +9,11 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
+  type Ref,
 } from "react";
 import {
   ArrowLeftRight,
@@ -94,11 +96,26 @@ const DRAFTS = [
   "imports",
 ] as const;
 type Draft = (typeof DRAFTS)[number];
-/** The whole window starts over with the instance it shows. */
+/** What the window is asked when the server it shows comes back. */
+type ShellHandle = { unsaved: () => boolean };
+/**
+ * The whole window starts over with the instance it shows, and with a server
+ * that comes back after it was lost unless that would drop an edit: the
+ * pages then stay as they are, and saving the edit is still checked against
+ * what the server holds by then.
+ */
 export default function App() {
-  return <Shell key={useInstance().key} />;
+  const { switches, returns } = useInstance();
+  const shell = useRef<ShellHandle>(null);
+  const [seen, setSeen] = useState({ returns, started: 0 });
+  if (seen.returns !== returns)
+    setSeen({
+      returns,
+      started: seen.started + (shell.current?.unsaved() ? 0 : 1),
+    });
+  return <Shell key={`${switches}#${seen.started}`} ref={shell} />;
 }
-function Shell() {
+function Shell({ ref }: { ref: Ref<ShellHandle> }) {
   // Signing in acts on this machine only. Account files are picked, read and
   // written here for the instance shown, which takes in and hands out their
   // documents; a server too old to do so gets no import or export.
@@ -184,6 +201,7 @@ function Shell() {
   }, []);
   // Restarting for an update asks first when anything holds an edit.
   useEffect(() => watchDrafts(() => unsaved(true)), [unsaved]);
+  useImperativeHandle(ref, () => ({ unsaved: () => unsaved(true) }), [unsaved]);
   const [focusEvent, setFocusEvent] = useState<{
     id: string;
     clientId: ClientId;
