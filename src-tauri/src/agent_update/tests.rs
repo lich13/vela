@@ -1,8 +1,8 @@
 use super::*;
-use latest::{agy_platform, manifest, npm, pi, pointer, Latest};
-use locate::{by_path, by_script, dsh_source, refusal, Found};
-use output::{clean, masked, report, shown};
-use process::{kept, Capture};
+use latest::{agy_platform, combined, manifest, npm, pi, pointer, Latest, Told};
+use locate::{by_path, by_script, dsh_source, refusal, written, Absent, Found};
+use output::{clean, fit, homes_of, masked, report, shown, LEFT_OUT};
+use process::{kept, Capture, Ran};
 
 fn v(text: &str) -> semver::Version {
     semver::Version::parse(text).unwrap()
@@ -15,6 +15,7 @@ fn places() -> Places {
         grok: "/Users/fixture/.grok".into(),
         dsh: "/Users/fixture/.dsh".into(),
         pi: "/Users/fixture/.pi/agent".into(),
+        codex_cli: None,
     }
 }
 
@@ -343,15 +344,168 @@ fn the_channel_is_the_one_the_platform_follows() {
 
 #[test]
 fn versions_compare_with_their_prereleases() {
-    let verdict_of = |installed: &str, latest: &str| verdict(Some(&v(installed)), Some(&v(latest)));
+    let verdict_of =
+        |installed: &str, latest: &str| verdict(Some(&v(installed)), Some(&v(latest)), true);
     assert_eq!(verdict_of("1.0.106", "1.0.112"), Status::Available);
     assert_eq!(verdict_of("2.1.346", "2.1.346"), Status::UpToDate);
     // DSH ahead of npm's `latest` tag has nothing newer.
     assert_eq!(verdict_of("0.3.0-rc.1", "0.2.2-rc.5"), Status::UpToDate);
     assert_eq!(verdict_of("0.3.0-rc.1", "0.3.0"), Status::Available);
     assert_eq!(verdict_of("0.3.0-rc.1", "0.3.0-rc.2"), Status::Available);
-    assert_eq!(verdict(Some(&v("1.0.0")), None), Status::Unknown);
-    assert_eq!(verdict(None, Some(&v("1.0.0"))), Status::Unknown);
+    assert_eq!(verdict(Some(&v("1.0.0")), None, false), Status::Unknown);
+    assert_eq!(verdict(None, Some(&v("1.0.0")), true), Status::Unknown);
+}
+
+#[test]
+fn a_latest_told_by_some_addresses_only_says_what_is_newer() {
+    let latest = |version: &str| Latest {
+        version: v(version),
+        package: None,
+    };
+    // Grok's alpha line: alpha out of reach, stable at what is installed.
+    let told = combined(vec![Err("获取最新版本超时"), Ok(latest("1.0.106"))]);
+    assert_eq!(
+        told,
+        Told {
+            latest: Some(latest("1.0.106")),
+            error: Some("获取最新版本超时")
+        }
+    );
+    assert_eq!(
+        verdict(
+            Some(&v("1.0.106")),
+            told.latest.as_ref().map(|l| &l.version),
+            told.error.is_none()
+        ),
+        Status::Unknown
+    );
+    // What is told to be higher is newer, whatever else was not told.
+    assert_eq!(
+        verdict(Some(&v("1.0.100")), Some(&v("1.0.106")), false),
+        Status::Available
+    );
+    // Both told: the higher.
+    assert_eq!(
+        combined(vec![Ok(latest("1.1.0-alpha.2")), Ok(latest("1.0.106"))]),
+        Told {
+            latest: Some(latest("1.1.0-alpha.2")),
+            error: None
+        }
+    );
+    assert_eq!(
+        combined(vec![
+            Err("最新版本的发布地址返回错误"),
+            Err("获取最新版本超时")
+        ]),
+        Told {
+            latest: None,
+            error: Some("最新版本的发布地址返回错误")
+        }
+    );
+    assert_eq!(
+        combined(vec![]),
+        Told {
+            latest: None,
+            error: Some("无法获取最新版本")
+        }
+    );
+}
+
+fn ran(success: bool, timed_out: bool) -> std::io::Result<Ran> {
+    Ok(Ran {
+        code: Some(if success { 0 } else { 1 }),
+        success,
+        timed_out,
+        out: Capture::default(),
+        err: Capture::default(),
+    })
+}
+
+#[test]
+fn an_update_counts_only_where_both_versions_were_read_and_went_up() {
+    let of =
+        |before: Probed, after: Probed| outcome(ClientId::Grok, &before, &after, ran(true, false));
+    assert_eq!(
+        of(Ok(v("1.0.106")), Ok(v("1.0.112"))).status,
+        UpdateStatus::Updated
+    );
+    assert_eq!(
+        of(Ok(v("1.0.106")), Ok(v("1.0.106"))).status,
+        UpdateStatus::Unchanged
+    );
+    let down = of(Ok(v("1.0.112")), Ok(v("1.0.106")));
+    assert_eq!(down.status, UpdateStatus::Downgraded);
+    assert_eq!(
+        (down.before.as_deref(), down.after.as_deref()),
+        (Some("1.0.112"), Some("1.0.106"))
+    );
+    // Unread before: what is read after proves nothing.
+    let unread = of(Err("读取已装版本失败"), Ok(v("1.0.112")));
+    assert_eq!(unread.status, UpdateStatus::Unverified);
+    assert_eq!(unread.error.as_deref(), Some("更新前读取已装版本失败"));
+    assert_eq!(unread.before, None);
+    assert_eq!(unread.after.as_deref(), Some("1.0.112"));
+    let unread = of(Ok(v("1.0.106")), Err("读取已装版本超时"));
+    assert_eq!(unread.status, UpdateStatus::Unverified);
+    assert_eq!(unread.error.as_deref(), Some("更新后读取已装版本超时"));
+    // What the update itself said comes first.
+    let failed = outcome(
+        ClientId::Grok,
+        &Ok(v("1.0.106")),
+        &Ok(v("1.0.112")),
+        ran(false, false),
+    );
+    assert_eq!(failed.status, UpdateStatus::Failed);
+    assert_eq!(failed.error, None);
+    let late = outcome(
+        ClientId::Grok,
+        &Err("读取已装版本失败"),
+        &Ok(v("1.0.112")),
+        ran(false, true),
+    );
+    assert_eq!(late.status, UpdateStatus::TimedOut);
+}
+
+#[test]
+fn the_row_after_an_update_is_told_as_a_check_tells_it() {
+    let grok = found("/Users/fixture/.local/bin/grok", Source::Official);
+    let told = |version: &str| Told {
+        latest: Some(Latest {
+            version: v(version),
+            package: None,
+        }),
+        error: None,
+    };
+    let row = described(
+        ClientId::Grok,
+        &grok,
+        Settings::default(),
+        Some(Ok(v("1.0.3"))),
+        told("1.0.2"),
+    );
+    // Ahead of the latest is not behind it.
+    assert_eq!(row.status, Status::UpToDate);
+    assert_eq!(row.installed.as_deref(), Some("1.0.3"));
+    assert_eq!(row.latest.as_deref(), Some("1.0.2"));
+    assert!(row.updatable);
+    let row = described(
+        ClientId::Grok,
+        &grok,
+        Settings::default(),
+        Some(Ok(v("1.0.3"))),
+        told("1.0.4"),
+    );
+    assert_eq!(row.status, Status::Available);
+    let row = described(
+        ClientId::Grok,
+        &grok,
+        Settings::default(),
+        Some(Err("读取已装版本失败")),
+        told("1.0.4"),
+    );
+    assert_eq!(row.status, Status::Unknown);
+    assert_eq!(row.installed, None);
+    assert_eq!(row.error.as_deref(), Some("读取已装版本失败"));
 }
 
 fn found(entry: &str, source: Source) -> Found {
@@ -511,6 +665,60 @@ fn what_cannot_be_updated_here_is_only_named() {
 }
 
 #[test]
+fn the_codex_cli_chosen_in_the_settings_is_the_one_checked() {
+    // Root never reads the settings; an empty choice is no choice.
+    assert_eq!(chosen(true, || unreachable!("read as root")), None);
+    assert_eq!(chosen(false, String::new), None);
+    assert_eq!(
+        chosen(false, || "/opt/fixture/codex".into()),
+        Some(PathBuf::from("/opt/fixture/codex"))
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("codex");
+    std::fs::write(&cli, "#!/bin/sh\n").unwrap();
+    let with = |codex_cli: Option<PathBuf>| Places {
+        codex_cli,
+        ..places()
+    };
+    let found = locate::find(ClientId::Codex, &with(Some(cli.clone()))).unwrap();
+    assert_eq!(found.entry, cli);
+    // One chosen and gone is said to be, and no other stands in for it.
+    for gone in [dir.path().join("gone"), PathBuf::from("codex")] {
+        assert_eq!(
+            locate::find(ClientId::Codex, &with(Some(gone))).err(),
+            Some(Absent::Chosen)
+        );
+    }
+    let row = missing(ClientId::Codex, Absent::Chosen);
+    assert_eq!(row.status, Status::Missing);
+    assert_eq!(
+        row.error.as_deref(),
+        Some("设置中选择的 Codex CLI 不存在，请重新选择")
+    );
+    assert_eq!(missing(ClientId::Codex, Absent::Nowhere).error, None);
+}
+
+#[test]
+fn a_directory_is_writable_only_where_a_file_could_be_made() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(written(dir.path()));
+    // Nothing is left behind.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(!written(&dir.path().join("gone")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shut = dir.path().join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if !locate::as_root() {
+            assert!(!written(&shut));
+        }
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
 fn a_cmd_runs_only_as_npm_s() {
     let cmd = Path::new("C:\\fixture\\npm\\codex.cmd");
     assert!(refusal(cmd, cmd, &Source::Unknown, 1000).is_some());
@@ -596,7 +804,8 @@ fn printed_output_is_cleaned_cut_and_masked() {
     assert_eq!(
         clean(
             b"\x1b[32mok\x1b[0m\r\nfetching 10%\rfetching 100%\n\x1b]0;title\x07done\n",
-            false
+            false,
+            &[]
         ),
         ["ok", "fetching 100%", "done"]
     );
@@ -629,7 +838,7 @@ fn printed_output_is_cleaned_cut_and_masked() {
     let mut out = Capture::default();
     out.push(b"npm error tok");
     out.push(b"en=fixture-short\n");
-    let shown_text = report(&out, &Capture::default()).unwrap();
+    let shown_text = report(&out, &Capture::default(), &[]).unwrap();
     assert_eq!(shown_text, "npm error token=***");
     // Where the start was let go, its first line goes too: it may be the
     // end of a token cut in two.
@@ -639,7 +848,10 @@ fn printed_output_is_cleaned_cut_and_masked() {
     long.push(b"\nlast line\n");
     let (_, dropped) = long.last();
     assert!(dropped);
-    assert_eq!(report(&long, &Capture::default()).unwrap(), "last line");
+    assert_eq!(
+        report(&long, &Capture::default(), &[]).unwrap(),
+        "last line"
+    );
     // Twenty lines at most, and two kilobytes.
     let lines: Vec<String> = (0..30).map(|n| format!("line {n}")).collect();
     let text = shown(lines).unwrap();
@@ -651,7 +863,65 @@ fn printed_output_is_cleaned_cut_and_masked() {
     let text = shown(wide).unwrap();
     assert!(text.len() <= 2048 + "…".len());
     assert!(text.starts_with('…'));
-    assert_eq!(report(&Capture::default(), &Capture::default()), None);
+    assert_eq!(report(&Capture::default(), &Capture::default(), &[]), None);
+}
+
+#[test]
+fn printed_output_shows_no_home_and_leaves_out_what_it_cannot_mask() {
+    assert_eq!(
+        homes_of([Some("/Users/fixture/".into()), None]),
+        ["/Users/fixture"]
+    );
+    // A root is no one's home.
+    assert!(homes_of([Some("/".into()), Some("C:\\".into())]).is_empty());
+    assert_eq!(
+        homes_of([Some("C:\\Users\\fixture".into())]),
+        [
+            "C:\\\\Users\\\\fixture",
+            "C:\\Users\\fixture",
+            "C:/Users/fixture"
+        ]
+    );
+    let homes = homes_of([
+        Some("/Users/fixture".into()),
+        Some("C:\\Users\\fixture".into()),
+    ]);
+    for (line, expected) in [
+        (
+            "npm error A complete log of this run can be found in: /Users/fixture/.npm/_logs/debug-0.log",
+            "npm error A complete log of this run can be found in: ~/.npm/_logs/debug-0.log",
+        ),
+        ("cd /Users/fixture && npm i", "cd ~ && npm i"),
+        // Another user's home, beside this one's, stays.
+        ("/Users/fixture2/.npm", "/Users/fixture2/.npm"),
+        (
+            "EPERM: operation not permitted, open 'c:\\users\\FIXTURE\\AppData\\Roaming\\npm'",
+            "EPERM: operation not permitted, open '~\\AppData\\Roaming\\npm'",
+        ),
+        (
+            r#"{"path":"C:\\Users\\fixture\\.grok"}"#,
+            r#"{"path":"~\\.grok"}"#,
+        ),
+        // Masked as given: shown.
+        ("npm error token=fixture-short", "npm error token=***"),
+        ("Authorization: Bearer abc.def", "Authorization: *** ***"),
+        // Named, and not given by `=` or `:`: left out.
+        ("npm error --token fixture-short", LEFT_OUT),
+        ("export GITHUB_TOKEN fixture-short", LEFT_OUT),
+        ("your api key fixture-short was refused", LEFT_OUT),
+        ("Set-Cookie session fixture-short", LEFT_OUT),
+    ] {
+        assert_eq!(fit(line, &homes), expected, "{line}");
+    }
+    // Lines left out one after another stand as one.
+    assert_eq!(
+        clean(
+            b"step 1\n--password a\n--password b\nstep 2\n--token c\n",
+            false,
+            &homes
+        ),
+        ["step 1", LEFT_OUT, "step 2", LEFT_OUT]
+    );
 }
 
 #[cfg(unix)]
@@ -676,7 +946,7 @@ mod fake {
 
     async fn update(program: &Path, limit: Duration) -> UpdateOutcome {
         let argv = [program.as_os_str().to_owned(), OsString::from("update")];
-        perform(ClientId::Grok, program, &argv, limit).await
+        perform(ClientId::Grok, program, &argv, limit).await.0
     }
 
     #[tokio::test]
@@ -703,6 +973,55 @@ mod fake {
         assert_eq!(outcome.status, UpdateStatus::Unchanged);
         assert_eq!(outcome.after.as_deref(), Some("1.0.106"));
         assert_eq!(outcome.output.as_deref(), Some("already up to date"));
+    }
+
+    #[tokio::test]
+    async fn an_update_whose_version_cannot_be_read_after_is_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = cli(dir.path(), "1.0.106", "rm \"$here/state\"");
+        let outcome = update(&program, Duration::from_secs(30)).await;
+        assert_eq!(outcome.status, UpdateStatus::Unverified);
+        assert_eq!(outcome.before.as_deref(), Some("1.0.106"));
+        assert_eq!(outcome.after, None);
+        assert_eq!(outcome.error.as_deref(), Some("更新后无法识别已装版本"));
+    }
+
+    #[tokio::test]
+    async fn an_update_that_goes_back_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = cli(dir.path(), "1.0.112", "echo 1.0.106 > \"$here/state\"");
+        let outcome = update(&program, Duration::from_secs(30)).await;
+        assert_eq!(outcome.status, UpdateStatus::Downgraded);
+        assert_eq!(outcome.after.as_deref(), Some("1.0.106"));
+    }
+
+    #[test]
+    fn a_dsh_off_the_path_is_told_from_its_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("lib/node_modules/@deepseek-ai/dsh");
+        std::fs::create_dir_all(package.join("bin")).unwrap();
+        std::fs::write(package.join("bin/dsh.js"), "#!/usr/bin/env node\n").unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@deepseek-ai/dsh","version":"0.3.0-rc.1"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("bin")).unwrap();
+        let entry = dir.path().join("bin/dsh");
+        std::os::unix::fs::symlink("../lib/node_modules/@deepseek-ai/dsh/bin/dsh.js", &entry)
+            .unwrap();
+        let (version, file) = crate::gateway::dsh::official::installed_from(&entry).unwrap();
+        assert_eq!(version, v("0.3.0-rc.1"));
+        assert_eq!(
+            dsh_source(&file),
+            Source::Npm {
+                package: "@deepseek-ai/dsh"
+            }
+        );
+        assert_eq!(
+            crate::gateway::dsh::official::installed_from(&dir.path().join("bin/gone")),
+            None
+        );
     }
 
     #[tokio::test]

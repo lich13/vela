@@ -72,34 +72,55 @@ pub(super) fn agy_platform(os: &str, arch: &str) -> Option<&'static str> {
     })
 }
 
+/// What the addresses of a channel told: the highest version of those that
+/// answered, and why one did not, where one did not. With both, the latest
+/// may be higher than the one told.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Told {
+    pub latest: Option<Latest>,
+    pub error: Option<&'static str>,
+}
+
 /// The latest version of `client`'s CLI, by `deadline` at the latest.
-pub(super) async fn fetch(
-    client: ClientId,
-    channel: Channel,
-    deadline: Instant,
-) -> Result<Latest, &'static str> {
-    let addresses = addresses(client, channel)?;
+pub(super) async fn fetch(client: ClientId, channel: Channel, deadline: Instant) -> Told {
+    let addresses = match addresses(client, channel) {
+        Ok(addresses) => addresses,
+        Err(error) => {
+            return Told {
+                latest: None,
+                error: Some(error),
+            }
+        }
+    };
     let answers = futures_util::future::join_all(addresses.iter().map(|address| async move {
         let body = get(address, deadline).await?;
         parse(client, &body).ok_or("最新版本的格式无法识别")
     }))
     .await;
-    let mut best: Option<Latest> = None;
-    let mut failure = None;
+    combined(answers)
+}
+
+/// The highest of `answers`, and the first error among them.
+pub(super) fn combined(answers: Vec<Result<Latest, &'static str>>) -> Told {
+    let mut told = Told::default();
     for answer in answers {
         match answer {
             Ok(latest)
-                if best
+                if told
+                    .latest
                     .as_ref()
                     .is_none_or(|best| latest.version > best.version) =>
             {
-                best = Some(latest)
+                told.latest = Some(latest)
             }
             Ok(_) => {}
-            Err(error) => failure = failure.or(Some(error)),
+            Err(error) => told.error = told.error.or(Some(error)),
         }
     }
-    best.ok_or(failure.unwrap_or("无法获取最新版本"))
+    if told.latest.is_none() {
+        told.error = told.error.or(Some("无法获取最新版本"));
+    }
+    told
 }
 
 /// The client for these addresses: some answer through a redirect, which
