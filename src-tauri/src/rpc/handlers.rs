@@ -191,24 +191,16 @@ pub(crate) fn export_account_documents(
         .lock()
         .exchange_export_documents(&ids, &expected_revision, &format)
 }
-/// pi keeps three files, which the `*_pi_file` commands read and write by
-/// their keys; none of them is the one file these commands mean.
-fn one_file(client_id: ClientId) -> Result<()> {
-    if client_id == ClientId::Pi {
-        return Err(crate::rpc::unsupported());
-    }
-    Ok(())
-}
 pub(crate) fn read_config(r: &Runtime, client_id: ClientId) -> Result<configuration::Document> {
-    one_file(client_id)?;
+    gateway::Gateway::client_file(client_id)?;
     r.gateway(client_id).read_config(&r.home(client_id)?)
 }
 pub(crate) fn read_previous_config(r: &Runtime, client_id: ClientId) -> Result<String> {
-    one_file(client_id)?;
+    gateway::Gateway::client_file(client_id)?;
     r.gateway(client_id).previous_config()
 }
 pub(crate) fn validate_config(client_id: ClientId, text: String) -> Result<()> {
-    one_file(client_id)?;
+    gateway::Gateway::client_file(client_id)?;
     configuration::validate(client_id, &text)
 }
 pub(crate) async fn save_config(
@@ -217,7 +209,7 @@ pub(crate) async fn save_config(
     expected_revision: String,
     client_id: ClientId,
 ) -> Result<configuration::Document> {
-    one_file(client_id)?;
+    gateway::Gateway::client_file(client_id)?;
     let _official_guard = r.official_tx.lock().await;
     let home = r.home(client_id)?;
     if client_id == ClientId::Codex {

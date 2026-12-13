@@ -1850,12 +1850,12 @@ impl Gateway {
         }
     }
     pub fn read_config(&self, home: &Path) -> Result<crate::configuration::Document> {
-        self.client_file()?;
+        Self::client_file(self.0.client)?;
         crate::configuration::read(self.0.client, home, &self.0.data, self.config_guarded())
     }
     /// Whether the client has one file that the gateway page edits as text.
-    fn client_file(&self) -> Result<()> {
-        match self.0.client {
+    pub(crate) fn client_file(client: ClientId) -> Result<()> {
+        match client {
             ClientId::Dsh => Err(AppError::new(code::CONFIG, "请在 DSH 接入面板选择 profile")),
             ClientId::Agy => Err(AppError::new(
                 code::CONFIG,
@@ -1878,7 +1878,7 @@ impl Gateway {
         home: &Path,
         cache: &mut crate::auth_cache::Cache<Result<String>>,
     ) -> Result<(String, String, bool)> {
-        self.client_file()?;
+        Self::client_file(self.0.client)?;
         let path = self.0.client.config(home);
         let revision = cache.read_user(&path, |raw| {
             if let Some(bytes) = &raw {
@@ -1903,7 +1903,7 @@ impl Gateway {
         expected: &str,
     ) -> Result<crate::configuration::Document> {
         let s = self.0.inner.lock();
-        self.client_file()?;
+        Self::client_file(self.0.client)?;
         crate::configuration::validate(self.0.client, text)?;
         let guarded = s.taken_over() || self.0.data.join("gateway-recovery.json").exists();
         if guarded {
