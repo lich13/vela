@@ -714,6 +714,8 @@ export default function Usage({
     return () => {
       sequence.current++;
       overviewFlight.current = false;
+      // Nothing waits for an answer that was let go of.
+      setBusy(false);
     };
   }, [loadOverview, visible, totalled]);
   useEffect(() => {
@@ -729,6 +731,7 @@ export default function Usage({
     return () => {
       rowsSequence.current++;
       rowsFlight.current = false;
+      setRowsBusy(false);
     };
   }, [loadRows, visible, activeTab]);
   useEffect(() => {
@@ -737,6 +740,7 @@ export default function Usage({
     return () => {
       agSequence.current++;
       agFlight.current = false;
+      setAgBusy(false);
       quotaSequence.current++;
     };
   }, [loadClientStats, visible, independent]);

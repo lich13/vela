@@ -724,6 +724,23 @@ describe("usage records", () => {
     expect(refresh).toBeEnabled();
   });
 
+  it("is not left busy by an overview that leaving its pages let go of", async () => {
+    await renderUsage();
+    const answered = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(
+      (name: string, args?: Record<string, unknown>) =>
+        name === "get_usage_dashboard"
+          ? new Promise(() => {})
+          : answered(name, args),
+    );
+    const bill = screen.getByRole("button", { name: /导出账单/ });
+    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    expect(bill).toBeDisabled();
+    // Claude Code's own page has no overview to wait for.
+    fireEvent.click(screen.getByRole("tab", { name: "Claude Code" }));
+    await waitFor(() => expect(bill).toBeEnabled());
+  });
+
   it("says nothing of the cost or of the groups before the overview is read, and nothing where reading it failed", async () => {
     const answered = mock.command.getMockImplementation()!;
     let fail!: (reason: Error) => void;
