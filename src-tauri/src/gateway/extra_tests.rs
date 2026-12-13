@@ -419,11 +419,15 @@ fn gemini_answer(sent: &Sent) -> hyper::Response<WireBody> {
                    "usageMetadata": {"promptTokenCount": 30}}),
         )
     } else {
-        json_response(
-            200,
-            json!({"candidates": [{"content": {"parts": [{"text": "fixture"}]}, "finishReason": "STOP"}],
-                   "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1}}),
-        )
+        let answer = json!({"candidates": [{"content": {"parts": [{"text": "fixture"}]}, "finishReason": "STOP"}],
+                   "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1}});
+        if path.ends_with(":streamGenerateContent") {
+            return hyper::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(replay::full(format!("data: {answer}\n\n")))
+                .unwrap();
+        }
+        json_response(200, answer)
     }
 }
 
@@ -625,6 +629,590 @@ async fn a_provider_set_not_to_embed_is_not_asked_to_and_pi_embeds_through_gemin
     assert_eq!(
         gemini.seen()[0].uri,
         "/v1beta/models/gemini-embedding-fixture:batchEmbedContents"
+    );
+    assert!(openai.seen().is_empty());
+    pi.stop().await.unwrap();
+}
+
+/// An RFC 3339 time `seconds` from now.
+fn at(seconds: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::seconds(seconds)).to_rfc3339()
+}
+
+/// A Gemini provider that keeps files and cached contents, named after `tag`.
+/// An upload starts at an address of another host, as the Gemini API's do;
+/// a file asked for alone is said to have expired, and a cached content
+/// lives as long as `cache_life` says.
+fn keeping_answer(
+    tag: &'static str,
+    cache_life: Arc<Mutex<i64>>,
+) -> impl Fn(&Sent) -> hyper::Response<WireBody> + Send + Sync + 'static {
+    let uploads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    move |sent| {
+        let path = sent.uri.split('?').next().unwrap();
+        let command = sent
+            .headers
+            .get("x-goog-upload-command")
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        let file = |name: &str, expires: String| {
+            json!({"name": name, "uri": format!("https://generativelanguage.example.invalid/v1beta/{name}"),
+                   "expirationTime": expires, "state": "ACTIVE"})
+        };
+        if path == "/upload/v1beta/files" && command == "start" {
+            let n = uploads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return hyper::Response::builder()
+                .header(
+                    "x-goog-upload-url",
+                    format!("https://upload.example.invalid/upload/v1beta/files?upload_id={tag}-{n}&upload_protocol=resumable"),
+                )
+                .header("x-goog-upload-control-url", "https://upload.example.invalid/control")
+                .header("x-goog-upload-status", "active")
+                .body(replay::empty())
+                .unwrap();
+        }
+        if path == "/upload/v1beta/files" {
+            // The bytes, or a whole upload in one request.
+            let name = sent
+                .uri
+                .split("upload_id=")
+                .nth(1)
+                .map(|rest| rest.split('&').next().unwrap().to_owned())
+                .unwrap_or_else(|| format!("{tag}-whole"));
+            return json_response(
+                200,
+                json!({"file": file(&format!("files/{name}"), at(3600))}),
+            );
+        }
+        if let Some(name) = path.strip_prefix("/v1beta/") {
+            if name.starts_with("files/") && sent.method == "GET" {
+                return json_response(200, file(name, at(-60)));
+            }
+            if name.starts_with("cachedContents") && sent.method != "DELETE" {
+                let name = if sent.method == "POST" {
+                    format!("cachedContents/{tag}-cache")
+                } else {
+                    name.to_owned()
+                };
+                return json_response(
+                    200,
+                    json!({"name": name, "model": "models/gemini-chat-fixture",
+                           "expireTime": at(*cache_life.lock()),
+                           "usageMetadata": {"totalTokenCount": 10}}),
+                );
+            }
+            if name == "files" || name == "cachedContents" || sent.method == "DELETE" {
+                return json_response(200, json!({}));
+            }
+        }
+        gemini_answer(sent)
+    }
+}
+
+/// A generation that names `parts` among its contents, and `cache` if any.
+fn naming(parts: Value, cache: Option<&str>) -> Value {
+    let mut body = json!({"contents": [{"role": "user", "parts": parts}]});
+    if let Some(cache) = cache {
+        body["cachedContent"] = cache.into();
+    }
+    body
+}
+
+/// The paths each of `upstreams` was sent, in order.
+fn paths(upstreams: &[&Upstream]) -> Vec<Vec<String>> {
+    upstreams
+        .iter()
+        .map(|u| {
+            u.seen()
+                .iter()
+                .map(|s| format!("{} {}", s.method, s.uri))
+                .collect()
+        })
+        .collect()
+}
+
+async fn refused(response: reqwest::Response) -> String {
+    assert_eq!(response.status(), 400);
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["error"]["code"], "RESOURCE_UNAVAILABLE", "{body}");
+    body["error"]["message"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn an_upload_goes_on_at_vela_and_its_file_stays_at_the_provider_and_address_it_was_made_at() {
+    let life = Arc::new(Mutex::new(3600));
+    let a1 = Upstream::new(keeping_answer("a1", life.clone())).await;
+    let a2 = Upstream::new(keeping_answer("a2", life.clone())).await;
+    let b = Upstream::new(keeping_answer("b", life.clone())).await;
+    let f = Agy::new().await;
+    let p1 = f.save(&a1.url(""), json!({}));
+    let p2 = f.save(&b.url(""), json!({}));
+    f.edit(Edit::EndpointsProvider {
+        id: p1.clone(),
+        base_urls: vec![a2.url("")],
+    });
+    f.start().await;
+    let port = f.gateway.view().listener.port;
+
+    // The upload starts at the first provider, which gives an address for
+    // its bytes; the client is given one of Vela's for it.
+    let response = f
+        .send(
+            reqwest::Method::POST,
+            "/upload/v1beta/files",
+            &[
+                ("x-goog-upload-protocol", "resumable"),
+                ("x-goog-upload-command", "start"),
+                ("x-goog-upload-header-content-length", "7"),
+                ("x-goog-upload-header-content-type", "video/mp4"),
+            ],
+            Some((
+                "application/json",
+                json!({"file": {"display_name": "fixture"}})
+                    .to_string()
+                    .into_bytes(),
+            )),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let given = response.headers()["x-goog-upload-url"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(!response.headers().contains_key("x-goog-upload-control-url"));
+    let prefix = format!("http://127.0.0.1:{port}/upload/v1beta/files?vela_upload=");
+    assert!(given.starts_with(&prefix), "{given}");
+    assert!(!given.contains("upload_id"));
+    let _ = response.bytes().await;
+
+    // Whatever the queue and the provider's address are now, the bytes go
+    // where the upload started, with that provider's key.
+    f.edit(Edit::Reorder {
+        ids: vec![p2.clone(), p1.clone()],
+    });
+    let second = f.gateway.0.inner.lock().store.provider_endpoints[&p1][0].clone();
+    assert!(second.starts_with(&a2.url("")), "{second}");
+    f.edit(Edit::SwapEndpoint {
+        id: p1.clone(),
+        base_url: second,
+    });
+    let upload = &given[format!("http://127.0.0.1:{port}").len()..];
+    let response = f
+        .send(
+            reqwest::Method::PUT,
+            upload,
+            &[
+                ("x-goog-upload-command", "upload, finalize"),
+                ("x-goog-upload-offset", "0"),
+            ],
+            Some(("video/mp4", b"fixture".to_vec())),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let uploaded = response.json::<Value>().await.unwrap();
+    assert_eq!(uploaded["file"]["name"], "files/a1-0");
+    let sent = a1.seen().last().unwrap().clone();
+    assert_eq!(
+        sent.uri,
+        "/upload/v1beta/files?upload_id=a1-0&upload_protocol=resumable"
+    );
+    assert_eq!(sent.body, b"fixture".as_slice());
+    assert_eq!(sent.headers["x-goog-api-key"], format!("{KEY}-0"));
+    // An upload goes on once: its address is no more.
+    refused(
+        f.send(
+            reqwest::Method::PUT,
+            upload,
+            &[],
+            Some(("video/mp4", b"x".to_vec())),
+        )
+        .await,
+    )
+    .await;
+    refused(
+        f.send(
+            reqwest::Method::PUT,
+            "/upload/v1beta/files?vela_upload=unknown",
+            &[],
+            Some(("video/mp4", b"x".to_vec())),
+        )
+        .await,
+    )
+    .await;
+
+    // A generation naming the file goes where it is, by its address or
+    // its name; one naming nothing goes to the head of the queue.
+    let uri = uploaded["file"]["uri"].as_str().unwrap();
+    for named in [uri, "files/a1-0"] {
+        let response = f
+            .post(
+                "/v1beta/models/gemini-chat-fixture:generateContent",
+                naming(
+                    json!([{"text": "fixture"}, {"fileData": {"mimeType": "video/mp4", "fileUri": named}}]),
+                    None,
+                ),
+            )
+            .await;
+        assert_eq!(response.status(), 200, "{named}");
+        let _ = response.bytes().await;
+    }
+    // Snake case is Gemini's too, and an address of a page is no file.
+    let response = f
+        .post(
+            "/v1beta/models/gemini-chat-fixture:streamGenerateContent?alt=sse",
+            json!({"contents": [{"parts": [{"file_data": {"file_uri": uri}}]}]}),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    let response = f
+        .post(
+            "/v1beta/models/gemini-chat-fixture:generateContent",
+            naming(
+                json!([{"fileData": {"fileUri": "https://www.example.invalid/watch?v=fixture"}}]),
+                None,
+            ),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    // The file asked for alone goes where it is too; its answer says it has
+    // expired, and from then on it is not known.
+    let response = f
+        .send(reqwest::Method::GET, "/v1beta/files/a1-0", &[], None)
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    assert_eq!(
+        refused(
+            f.post(
+                "/v1beta/models/gemini-chat-fixture:generateContent",
+                naming(json!([{"fileData": {"fileUri": uri}}]), None),
+            )
+            .await
+        )
+        .await,
+        "资源所在供应商不可用，请重新上传"
+    );
+    refused(
+        f.send(reqwest::Method::GET, "/v1beta/files/never-made", &[], None)
+            .await,
+    )
+    .await;
+    assert_eq!(
+        paths(&[&a1, &a2, &b]),
+        [
+            vec![
+                "POST /upload/v1beta/files".to_owned(),
+                "PUT /upload/v1beta/files?upload_id=a1-0&upload_protocol=resumable".into(),
+                "POST /v1beta/models/gemini-chat-fixture:generateContent".into(),
+                "POST /v1beta/models/gemini-chat-fixture:generateContent".into(),
+                "POST /v1beta/models/gemini-chat-fixture:streamGenerateContent?alt=sse".into(),
+                "GET /v1beta/files/a1-0".into(),
+            ],
+            vec![],
+            vec!["POST /v1beta/models/gemini-chat-fixture:generateContent".to_owned()],
+        ]
+    );
+
+    // A file uploaded in one request is the provider's it went to; a list
+    // is of the head of the queue. Deleted, the file is not known.
+    let response = f
+        .send(
+            reqwest::Method::POST,
+            "/upload/v1beta/files",
+            &[("x-goog-upload-protocol", "multipart")],
+            Some((
+                "multipart/related; boundary=fixture",
+                b"--fixture--".to_vec(),
+            )),
+        )
+        .await;
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["file"]["name"],
+        "files/b-whole"
+    );
+    for (method, path) in [
+        (reqwest::Method::GET, "/v1beta/files?pageSize=10"),
+        (reqwest::Method::DELETE, "/v1beta/files/b-whole"),
+    ] {
+        let response = f.send(method, path, &[], None).await;
+        assert_eq!(response.status(), 200, "{path}");
+        let _ = response.bytes().await;
+    }
+    refused(
+        f.send(reqwest::Method::DELETE, "/v1beta/files/b-whole", &[], None)
+            .await,
+    )
+    .await;
+    assert_eq!(
+        paths(&[&b])[0][1..],
+        [
+            "POST /upload/v1beta/files",
+            "GET /v1beta/files?pageSize=10",
+            "DELETE /v1beta/files/b-whole"
+        ]
+    );
+
+    // Out of the queue, the provider keeps what it has for nobody here.
+    let response = f
+        .send(
+            reqwest::Method::POST,
+            "/upload/v1beta/files",
+            &[("x-goog-upload-protocol", "multipart")],
+            Some((
+                "multipart/related; boundary=fixture",
+                b"--fixture--".to_vec(),
+            )),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    f.edit(Edit::QueueProvider {
+        id: p2.clone(),
+        queued: false,
+    });
+    refused(
+        f.post(
+            "/v1beta/models/gemini-chat-fixture:generateContent",
+            naming(json!([{"fileData": {"fileUri": "files/b-whole"}}]), None),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(b.seen().len(), 5);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_cached_content_stays_with_its_provider_until_it_expires_and_one_request_names_one_provider_s(
+) {
+    let life = Arc::new(Mutex::new(3600));
+    let a = Upstream::new(keeping_answer("a", life.clone())).await;
+    let b = Upstream::new(keeping_answer("b", life.clone())).await;
+    let f = Agy::new().await;
+    // The first provider keeps no cached contents, and files as any.
+    f.save(&a.url(""), json!({"abilities": {"cached_contents": "off"}}));
+    f.save(&b.url(""), json!({}));
+    f.start().await;
+    let made = f
+        .post(
+            "/v1beta/cachedContents",
+            json!({"model": "models/gemini-chat-fixture", "ttl": "3600s",
+                   "contents": [{"role": "user", "parts": [{"text": "fixture"}]}]}),
+        )
+        .await;
+    assert_eq!(made.status(), 200);
+    assert_eq!(
+        made.json::<Value>().await.unwrap()["name"],
+        "cachedContents/b-cache"
+    );
+    let generate = |cache: Option<&'static str>, parts: Value| {
+        f.post(
+            "/v1beta/models/gemini-chat-fixture:generateContent",
+            naming(parts, cache),
+        )
+    };
+    for cache in [Some("cachedContents/b-cache"), None] {
+        let response = generate(cache, json!([{"text": "fixture"}])).await;
+        assert_eq!(response.status(), 200);
+        let _ = response.bytes().await;
+    }
+    // A file at the first provider and a cache at the second are no one
+    // provider's.
+    let response = f
+        .send(
+            reqwest::Method::POST,
+            "/upload/v1beta/files",
+            &[("x-goog-upload-protocol", "multipart")],
+            Some((
+                "multipart/related; boundary=fixture",
+                b"--fixture--".to_vec(),
+            )),
+        )
+        .await;
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["file"]["name"],
+        "files/a-whole"
+    );
+    let message = refused(
+        generate(
+            Some("cachedContents/b-cache"),
+            json!([{"fileData": {"fileUri": "files/a-whole"}}]),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        message,
+        "请求引用的资源分属不同供应商，请在同一供应商重新上传"
+    );
+
+    // Renewed to a time gone by, it is gone; renewed ahead, it lives on.
+    *life.lock() = -60;
+    let response = f
+        .send(
+            reqwest::Method::PATCH,
+            "/v1beta/cachedContents/b-cache?updateMask=ttl",
+            &[],
+            Some((
+                "application/json",
+                json!({"ttl": "1s"}).to_string().into_bytes(),
+            )),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    refused(generate(Some("cachedContents/b-cache"), json!([{"text": "x"}])).await).await;
+    *life.lock() = 1;
+    let made = f
+        .post(
+            "/v1beta/cachedContents",
+            json!({"model": "models/gemini-chat-fixture"}),
+        )
+        .await;
+    assert_eq!(made.status(), 200);
+    let _ = made.bytes().await;
+    *life.lock() = 3600;
+    let response = f
+        .send(
+            reqwest::Method::PATCH,
+            "/v1beta/cachedContents/b-cache",
+            &[],
+            Some((
+                "application/json",
+                json!({"ttl": "3600s"}).to_string().into_bytes(),
+            )),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for (method, path) in [
+        (reqwest::Method::GET, "/v1beta/cachedContents/b-cache"),
+        (reqwest::Method::GET, "/v1beta/cachedContents"),
+        (reqwest::Method::DELETE, "/v1beta/cachedContents/b-cache"),
+    ] {
+        let response = f.send(method, path, &[], None).await;
+        assert_eq!(response.status(), 200, "{path}");
+        let _ = response.bytes().await;
+    }
+    refused(
+        f.send(
+            reqwest::Method::GET,
+            "/v1beta/cachedContents/b-cache",
+            &[],
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        paths(&[&a, &b]),
+        [
+            vec![
+                "POST /v1beta/models/gemini-chat-fixture:generateContent".to_owned(),
+                "POST /upload/v1beta/files".into(),
+            ],
+            vec![
+                "POST /v1beta/cachedContents".to_owned(),
+                "POST /v1beta/models/gemini-chat-fixture:generateContent".into(),
+                "PATCH /v1beta/cachedContents/b-cache?updateMask=ttl".into(),
+                "POST /v1beta/cachedContents".into(),
+                "PATCH /v1beta/cachedContents/b-cache".into(),
+                "GET /v1beta/cachedContents/b-cache".into(),
+                "GET /v1beta/cachedContents".into(),
+                "DELETE /v1beta/cachedContents/b-cache".into(),
+            ],
+        ]
+    );
+    // The cached content was kept in the client's own data, and what an
+    // upload went on at was not.
+    let kept = std::fs::read_to_string(f.gateway.0.data.join("resources.json")).unwrap();
+    assert!(
+        kept.contains("files/a-whole") && !kept.contains("b-cache"),
+        "{kept}"
+    );
+    assert!(!kept.contains("127.0.0.1"));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn pi_uploads_through_its_gemini_provider_and_names_the_file_there() {
+    let life = Arc::new(Mutex::new(3600));
+    let gemini = Upstream::new(keeping_answer("g", life)).await;
+    let openai = Upstream::new(|_| json_response(200, json!({}))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = Gateway::new(dir.path().join("data")).unwrap();
+    let pi = root.pi_companion(dir.path().join("data/pi")).unwrap();
+    root.set_listener_port(settings().await.port, &root.listener_view().revision)
+        .unwrap();
+    let home = dir.path().join("pi-home");
+    for (protocol, base) in [
+        ("responses", openai.url("/v1")),
+        ("gemini_native", gemini.url("/v1beta")),
+    ] {
+        let edit = json!({"op": "savePiProvider", "baseUrl": base, "token": KEY,
+            "name": protocol, "protocol": protocol});
+        pi.edit(
+            serde_json::from_value(edit).unwrap(),
+            &pi.view().revision,
+            &home,
+        )
+        .unwrap();
+    }
+    pi.start(&pi.view().revision, &home).await.unwrap();
+    let response = send(
+        &pi,
+        reqwest::Method::POST,
+        "/upload/v1beta/files",
+        &[
+            ("x-goog-upload-protocol", "resumable"),
+            ("x-goog-upload-command", "start"),
+        ],
+        Some(("application/json", b"{}".to_vec())),
+    )
+    .await;
+    let given = response.headers()["x-goog-upload-url"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let _ = response.bytes().await;
+    let path = &given[given.find("/upload/").unwrap()..];
+    let response = send(
+        &pi,
+        reqwest::Method::PUT,
+        path,
+        &[("x-goog-upload-command", "upload, finalize")],
+        Some(("video/mp4", b"fixture".to_vec())),
+    )
+    .await;
+    let uri = response.json::<Value>().await.unwrap()["file"]["uri"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (method, path, body) in [
+        (
+            reqwest::Method::POST,
+            "/v1beta/models/gemini-chat-fixture:generateContent",
+            Some(naming(json!([{"fileData": {"fileUri": uri}}]), None)),
+        ),
+        (reqwest::Method::GET, "/v1beta/files/g-0", None),
+    ] {
+        let body = body.map(|body| ("application/json", body.to_string().into_bytes()));
+        let response = send(&pi, method, path, &[], body).await;
+        assert_eq!(response.status(), 200, "{path}");
+        let _ = response.bytes().await;
+    }
+    assert_eq!(
+        paths(&[&gemini])[0],
+        [
+            // The address keeps one version, the one the upload names.
+            "POST /upload/v1beta/files",
+            "PUT /upload/v1beta/files?upload_id=g-0&upload_protocol=resumable",
+            "POST /v1beta/models/gemini-chat-fixture:generateContent",
+            "GET /v1beta/files/g-0",
+        ]
     );
     assert!(openai.seen().is_empty());
     pi.stop().await.unwrap();

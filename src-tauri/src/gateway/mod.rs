@@ -114,6 +114,7 @@ mod quota_wait;
 mod replay;
 #[cfg(test)]
 mod replay_boundary_tests;
+mod resources;
 mod routing;
 mod routing_log;
 mod rpm;
@@ -625,6 +626,8 @@ struct Shared {
     catalog: catalog::Service,
     model_list: model_list::Service,
     endpoints: endpoints::Service,
+    /// Where the resources the providers keep for the client are.
+    resources: resources::Registry,
     admission: admission::Scheduler,
     compaction: Arc<compaction::Registry>,
     links: connectivity::Links,
@@ -985,6 +988,7 @@ impl Gateway {
             links: connectivity::Links::default(),
             agy_profiles: Mutex::new(Vec::new()),
             endpoints: endpoints::Service::new(data.join("endpoint-owners.json")),
+            resources: resources::Registry::new(data.join("resources.json")),
             catalog: catalog::Service::new(data.join("provider-models.json")),
             model_list: model_list::Service::new(data.join("model-list.json")),
             data,
@@ -2406,6 +2410,7 @@ impl Gateway {
         self.0.admission.configure_store(&s.store, s.running);
         self.0.compaction.provider_names(&s.store.providers);
         self.0.endpoints.retain(&s.store.providers);
+        self.0.resources.retain(&s.store.providers);
         self.0.quota.retain(
             &s.store
                 .providers

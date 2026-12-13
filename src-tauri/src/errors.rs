@@ -142,6 +142,7 @@ local_codes! {
     Quota => QUOTA = "QUOTA",
     RateLimited = "RATE_LIMITED",
     Recovery => RECOVERY = "RECOVERY",
+    ResourceUnavailable => RESOURCE_UNAVAILABLE = "RESOURCE_UNAVAILABLE",
     Restore => RESTORE = "RESTORE",
     ResumeConflict => RESUME_CONFLICT = "RESUME_CONFLICT",
     Rpm => RPM = "RPM",

@@ -781,6 +781,46 @@ impl Replay {
     }
     /// The request without one top-level member, or `None` to send it as it
     /// came: when it has no such member, or is not a JSON object at all.
+    /// The body read as `T` as it streams, when it holds one of `needles`:
+    /// what `T` leaves out is passed over unkept, however long. `None` where
+    /// it holds none of them, or is no `T`.
+    pub async fn read<T>(&self, encoding: &str, needles: &'static [&'static str]) -> Option<T>
+    where
+        T: serde::de::DeserializeOwned + Send + 'static,
+    {
+        let trimmed = encoding.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("identity") {
+            if let Payload::Memory(bytes) = &self.payload {
+                if !needles
+                    .iter()
+                    .any(|needle| memchr::memmem::find(bytes, needle.as_bytes()).is_some())
+                {
+                    return None;
+                }
+            }
+        }
+        let reader: Box<dyn std::io::Read + Send> = match &self.payload {
+            Payload::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.clone())),
+            Payload::Disk(file) => Box::new(file.reopen().ok()?),
+        };
+        let encoding = encoding.to_owned();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let decoded: Box<dyn Read + Send> = match encoding.trim().to_ascii_lowercase().as_str()
+            {
+                "" | "identity" => reader,
+                "gzip" => Box::new(flate2::read::GzDecoder::new(reader)),
+                "deflate" => Box::new(flate2::read::ZlibDecoder::new(reader)),
+                "zstd" => Box::new(zstd::stream::read::Decoder::new(reader).ok()?),
+                "br" => Box::new(brotli::Decompressor::new(reader, 4096)),
+                _ => return None,
+            };
+            serde_json::from_reader(std::io::BufReader::new(decoded.take(MAX_BODY + 1))).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
     pub async fn without(&self, encoding: &str, member: &'static str) -> Option<Bytes> {
         let trimmed_enc = encoding.trim();
         let is_identity = trimmed_enc.is_empty() || trimmed_enc.eq_ignore_ascii_case("identity");
