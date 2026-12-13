@@ -11,7 +11,8 @@
 //! gateway runs, in the same change, each with what it held before, which
 //! comes back as the gateway stops, the switch goes off or the link goes.
 //! A key changed outside since keeps the gateway from writing until the
-//! user asks for it to be written again.
+//! user asks for it to be written again; what it wrote for a provider no
+//! longer written still goes back, key by key.
 use super::super::provider_protocol::Protocol;
 use super::document::Settings;
 use super::files::{self, FileEdit, Mode, Snapshot, SETTINGS_FILE};
@@ -139,6 +140,12 @@ impl Backend {
         }
         out
     }
+    /// The keys it is written in.
+    fn keys(self) -> impl Iterator<Item = &'static str> {
+        self.values("", "", Some(""))
+            .into_iter()
+            .map(|(key, _)| key)
+    }
     /// pi-web-access's variables that take the place of what is written.
     pub(crate) fn variables(self) -> &'static [&'static str] {
         match self {
@@ -212,6 +219,15 @@ impl Written {
         self.keys
             .get(backend.api_key())
             .is_some_and(|kept| kept.written.is_some())
+    }
+    /// Lets go of `key`: where `doc` still holds what was written, it goes
+    /// back to what it held before, into `keys`; changed outside, it stays.
+    fn release(&mut self, doc: &Settings, key: &str, keys: &mut Vec<(String, Option<String>)>) {
+        if let Some(was) = self.keys.remove(key) {
+            if doc.get(key) == was.written.as_ref() {
+                keys.push((key.to_owned(), was.before));
+            }
+        }
     }
 }
 
@@ -306,13 +322,31 @@ fn plan(
     active: &[(Backend, Vec<(&'static str, Value)>)],
     mode: Mode,
 ) -> Plan {
-    let changed = written.is_some_and(|written| written.changed(doc, mode == Mode::Start));
-    if changed && mode != Mode::Rewrite && !active.is_empty() {
-        return Plan {
-            edit: None,
-            record: written.cloned(),
-            held: true,
-        };
+    let start = mode == Mode::Start;
+    let mut written = written;
+    let mut released = Vec::new();
+    let reduced;
+    if let Some(record) = written.filter(|written| {
+        written.changed(doc, start) && mode != Mode::Rewrite && !active.is_empty()
+    }) {
+        // Keys changed outside keep the gateway from writing, not from
+        // putting back what it wrote for a provider it writes no more: each
+        // of its keys goes back where it still holds what was written.
+        let mut kept = record.clone();
+        for backend in Backend::ALL {
+            if record.holds(backend) && !active.iter().any(|(b, _)| *b == backend) {
+                for key in backend.keys() {
+                    kept.release(doc, key, &mut released);
+                }
+            }
+        }
+        if kept.changed(doc, start) {
+            return hold(doc, kept, released);
+        }
+        // What was changed was that provider's alone: the rest is written
+        // as it is to be.
+        reduced = kept;
+        written = Some(&reduced);
     }
     let mut wanted: Vec<(String, Option<Value>)> = active
         .iter()
@@ -337,7 +371,7 @@ fn plan(
             }
         }
     }
-    let mut keys = Vec::new();
+    let mut keys = released;
     let mut kept = BTreeMap::new();
     for (key, value) in wanted {
         let before = match written.and_then(|written| written.keys.get(&key)) {
@@ -369,6 +403,48 @@ fn plan(
             keys: kept,
         }),
         held: false,
+    }
+}
+
+/// What stays of `kept` while keys changed outside hold the gateway back,
+/// after `keys` put back what it wrote for providers it writes no more: the
+/// routing, where it stands as written, goes on to those it still holds;
+/// with none of them left, everything still as written goes back.
+fn hold(doc: &Settings, mut kept: Written, mut keys: Vec<(String, Option<String>)>) -> Plan {
+    let made = kept.made;
+    let ours: Vec<_> = Backend::ALL
+        .into_iter()
+        .filter(|backend| kept.holds(*backend))
+        .map(Backend::name)
+        .collect();
+    let record = if ours.is_empty() {
+        let held: Vec<_> = kept.keys.keys().cloned().collect();
+        for key in held {
+            kept.release(doc, &key, &mut keys);
+        }
+        None
+    } else {
+        if let Some(route) = kept
+            .keys
+            .get_mut(ROUTING)
+            .filter(|route| doc.get(ROUTING) == route.written.as_ref())
+        {
+            let base = route
+                .before
+                .as_deref()
+                .and_then(|text| serde_json::from_str(text).ok());
+            let value = routing(base, &ours);
+            if doc.get(ROUTING) != Some(&value) {
+                keys.push((ROUTING.into(), Some(value.to_string())));
+            }
+            route.written = Some(value);
+        }
+        Some(kept)
+    };
+    Plan {
+        edit: (!keys.is_empty()).then_some(FileEdit::Web { keys, made }),
+        record,
+        held: true,
     }
 }
 

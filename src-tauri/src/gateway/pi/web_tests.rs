@@ -455,6 +455,72 @@ async fn keys_changed_outside_are_left_until_written_again() {
 }
 
 #[tokio::test]
+async fn a_link_taken_back_while_keys_are_held_puts_its_own_back_and_leaves_what_was_changed() {
+    let f = fixture().await;
+    let user = json!({
+        "deepseekBaseUrl": "https://deepseek.example.invalid",
+        "searchRouting": {"providers": ["brave"]},
+    });
+    f.put(&user);
+    f.start().await;
+    f.link(ClientId::Codex, true).await.unwrap();
+    f.link(ClientId::Dsh, true).await.unwrap();
+    f.search(true, json!({})).unwrap();
+    // Codex's model changed outside: the gateway writes no more.
+    let mut web = f.web().unwrap();
+    assert_eq!(web["deepseekApiKey"], f.token(ClientId::Dsh).as_str());
+    web["openaiSearchModel"] = "mine".into();
+    f.put(&web);
+    assert_eq!(f.info().file, PiNodeState::Modified);
+    // DSH taken back: its keys go back as they were, and the routing goes
+    // on without it; what was changed stays, and so does Codex's.
+    f.link(ClientId::Dsh, false).await.unwrap();
+    let web = f.web().unwrap();
+    assert_eq!(web["deepseekBaseUrl"], "https://deepseek.example.invalid");
+    assert!(web.get("deepseekApiKey").is_none());
+    assert_eq!(
+        web["searchRouting"]["providers"],
+        json!(["openai", "brave"])
+    );
+    assert_eq!(web["openaiSearchModel"], "mine");
+    assert_eq!(web["openaiApiKey"], f.token(ClientId::Codex).as_str());
+    assert_eq!(f.token(ClientId::Dsh), "");
+    let kept = f.kept().unwrap();
+    assert!(!kept.holds(Backend::Deepseek) && kept.holds(Backend::Openai));
+    assert!(kept.keys.keys().all(|key| !key.starts_with("deepseek")));
+    assert_eq!(f.info().file, PiNodeState::Modified);
+    // Stopped: the rest goes back, what was changed stays.
+    f.pi.stop().await.unwrap();
+    let mut back = user.clone();
+    back["openaiSearchModel"] = "mine".into();
+    assert_eq!(f.web(), Some(back));
+
+    // Changed outside was a key of the provider taken back alone: that key
+    // stays, the rest of it goes back, and the gateway writes on.
+    let f = fixture().await;
+    f.put(&user);
+    f.start().await;
+    f.link(ClientId::Codex, true).await.unwrap();
+    f.link(ClientId::Dsh, true).await.unwrap();
+    f.search(true, json!({})).unwrap();
+    let mut web = f.web().unwrap();
+    web["deepseekApiKey"] = "fixture-mine".into();
+    f.put(&web);
+    f.link(ClientId::Dsh, false).await.unwrap();
+    let web = f.web().unwrap();
+    assert_eq!(web["deepseekBaseUrl"], "https://deepseek.example.invalid");
+    assert_eq!(web["deepseekApiKey"], "fixture-mine");
+    assert_eq!(
+        web["searchRouting"]["providers"],
+        json!(["openai", "brave"])
+    );
+    assert_eq!(f.info().file, PiNodeState::Managed);
+    f.search(true, json!({"openai": "c-two"})).unwrap();
+    assert_eq!(f.web().unwrap()["openaiSearchModel"], "c-two");
+    f.pi.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_change_cut_off_is_finished_as_vela_opens_and_not_with_a_key_taken_back() {
     // Cut off as the gateway starts, once `models.json` is written.
     let f = fixture().await;
