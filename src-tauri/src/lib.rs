@@ -1056,8 +1056,11 @@ pub(crate) fn show(app: &tauri::AppHandle, page: Option<&str>) -> Result<()> {
 }
 #[cfg(feature = "desktop")]
 #[tauri::command]
-async fn check_for_updates() -> Result<update::Info> {
-    update::latest().await
+async fn check_for_updates(
+    app: tauri::AppHandle,
+    updates: tauri::State<'_, Arc<update::Service>>,
+) -> Result<update::Info> {
+    updates.check(&app).await
 }
 #[cfg(feature = "desktop")]
 #[tauri::command]
@@ -1244,6 +1247,11 @@ fn start_login(
         None => None,
     };
     let mut session = r.shell.login.lock();
+    // Read under the session's lock, which an update takes to see that no
+    // sign-in runs once it has marked the app as leaving.
+    if r.quit_pending.load(Ordering::Relaxed) || r.quitting.load(Ordering::Relaxed) {
+        return Err(AppError::new(code::LOGIN_BUSY, "Vela 正在退出"));
+    }
     if login_active(&session.state) {
         return Err(AppError::new(code::LOGIN_BUSY, "已有登录正在进行"));
     }
@@ -1375,6 +1383,35 @@ fn copy_login_value(
         .lock()
         .copy_value(kind, |value| app.clipboard().write_text(value))
 }
+/// Stops the gateways for leaving, once `quit_pending` is set. When that
+/// fails the app runs on as it was.
+#[cfg(feature = "desktop")]
+async fn prepare_exit(r: &Runtime) -> Result<()> {
+    if let Err(e) = r.stop_gateways().await {
+        r.quit_pending.store(false, Ordering::Relaxed);
+        return Err(e);
+    }
+    r.quitting.store(true, Ordering::Relaxed);
+    r.poll_wake.notify_one();
+    Ok(())
+}
+/// Starts leaving for an update as `quit` does. It is refused, with nothing
+/// changed, while the app already leaves or a sign-in runs: a sign-in that
+/// ends while the app leaves exits it, which would cut the update short.
+#[cfg(feature = "desktop")]
+async fn leave_for_update(r: &Runtime) -> Result<()> {
+    if r.quit_pending.swap(true, Ordering::Relaxed) {
+        return Err(AppError::new(code::UPDATE, "Vela 正在退出"));
+    }
+    if login_active(&r.shell.login.lock().state) {
+        r.quit_pending.store(false, Ordering::Relaxed);
+        return Err(AppError::new(
+            code::UPDATE,
+            "请先完成或取消正在进行的登录，再更新",
+        ));
+    }
+    prepare_exit(r).await
+}
 #[cfg(feature = "desktop")]
 fn quit(app: &tauri::AppHandle, r: &Arc<Runtime>) {
     if r.quit_pending.swap(true, Ordering::Relaxed) {
@@ -1383,14 +1420,11 @@ fn quit(app: &tauri::AppHandle, r: &Arc<Runtime>) {
     let runtime = r.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = runtime.stop_gateways().await {
-            runtime.quit_pending.store(false, Ordering::Relaxed);
+        if let Err(e) = prepare_exit(&runtime).await {
             emit_switch_error(&app, e);
             let _ = show(&app, Some("gateway"));
             return;
         }
-        runtime.quitting.store(true, Ordering::Relaxed);
-        runtime.poll_wake.notify_one();
         {
             let mut s = runtime.shell.login.lock();
             if let Some(tx) = s.cancel.take() {
@@ -1479,6 +1513,28 @@ pub fn uninstall_cleanup() -> i32 {
     i32::from(released.is_err())
 }
 #[cfg(feature = "desktop")]
+#[derive(Debug, PartialEq, Eq)]
+enum ExitRequest {
+    Allow,
+    /// The last window closed: the app stays in the tray.
+    Stay,
+    /// Asked for in code: `quit` restores the clients first.
+    Quit,
+}
+/// What an exit request comes to. Once the app is leaving it goes ahead, as
+/// does a restart, which Tauri lets no one prevent; the `Exit` event then
+/// stops whatever gateway still runs.
+#[cfg(feature = "desktop")]
+fn exit_request(quitting: bool, code: Option<i32>) -> ExitRequest {
+    if quitting || code == Some(tauri::RESTART_EXIT_CODE) {
+        ExitRequest::Allow
+    } else if code.is_some() {
+        ExitRequest::Quit
+    } else {
+        ExitRequest::Stay
+    }
+}
+#[cfg(feature = "desktop")]
 pub fn run() {
     // Setup, sync commands and window callbacks all run on this thread, and
     // the services they call spawn onto whichever tokio runtime is current.
@@ -1496,6 +1552,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let start_silently = startup::login_source(&args);
             #[cfg(target_os = "macos")]
@@ -1508,6 +1565,16 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 control: control.clone(),
             }))?;
+            let relaunch = update::take_relaunch(
+                &runtime.data,
+                env!("CARGO_PKG_VERSION"),
+                storage::now_secs(),
+            );
+            // An update starts the app again with the arguments it had, those
+            // of a login start included; what came of it is shown either way.
+            let start_silently = start_silently && relaunch.is_none();
+            let updates = Arc::new(update::Service::new(relaunch));
+            app.manage(updates.clone());
             app.manage(quick::Panel::new(&runtime.data)?);
             app.manage(runtime.clone());
             let instances = instances::Service::new(
@@ -1525,6 +1592,7 @@ pub fn run() {
             quick_macos::connect(app.handle());
             notifications::connect(app.handle(), &runtime.diagnostics);
             runtime.start()?;
+            update::watch(app.handle().clone(), runtime.clone(), updates);
             #[cfg(target_os = "macos")]
             {
                 if runtime.core.lock().preferences().remote_control {
@@ -1764,6 +1832,8 @@ pub fn run() {
             open_login_url,
             copy_login_value,
             check_for_updates,
+            update::get_app_update,
+            update::install_update,
             open_github,
             open_update_release,
             frontend_ready
@@ -1783,9 +1853,11 @@ pub fn run() {
             }
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
                 let r = app.state::<Arc<Runtime>>();
-                if !r.quitting.load(Ordering::Relaxed) {
-                    api.prevent_exit();
-                    if code.is_some() {
+                match exit_request(r.quitting.load(Ordering::Relaxed), *code) {
+                    ExitRequest::Allow => {}
+                    ExitRequest::Stay => api.prevent_exit(),
+                    ExitRequest::Quit => {
+                        api.prevent_exit();
                         quit(app, &r);
                     }
                 }
@@ -1806,14 +1878,14 @@ pub fn run() {
 mod page_whitelist_tests {
     use super::{
         core::Core,
-        events, gateway, resolve_window_background_color,
+        events, exit_request, gateway, resolve_window_background_color,
         runtime::{
             emit_account_sync_diagnostic, poll_account_state_step, should_poll_editor_configs,
             wait_next_background_poll, PollStateUpdate, HIDDEN_POLL_INTERVAL,
             VISIBLE_POLL_INTERVAL,
         },
-        tray_tooltip_text, valid_main_page, AppError, MainSignal, MainTarget, MainWindowPhase,
-        MainWindowState, PendingMainEvents, ProviderAction,
+        tray_tooltip_text, valid_main_page, AppError, ExitRequest, MainSignal, MainTarget,
+        MainWindowPhase, MainWindowState, PendingMainEvents, ProviderAction,
     };
     use parking_lot::Mutex;
     use std::sync::Arc;
@@ -2074,6 +2146,44 @@ mod page_whitelist_tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn an_exit_request_goes_through_quit_only_before_the_app_leaves() {
+        let restart = Some(tauri::RESTART_EXIT_CODE);
+        // An update stops the gateways, marks the app as leaving and then
+        // restarts it: that must not turn into a second quit.
+        assert_eq!(exit_request(true, restart), ExitRequest::Allow);
+        assert_eq!(exit_request(true, Some(0)), ExitRequest::Allow);
+        assert_eq!(exit_request(true, None), ExitRequest::Allow);
+        assert_eq!(exit_request(false, restart), ExitRequest::Allow);
+        assert_eq!(exit_request(false, Some(0)), ExitRequest::Quit);
+        assert_eq!(exit_request(false, None), ExitRequest::Stay);
+    }
+
+    #[tokio::test]
+    async fn an_update_leaves_only_while_no_sign_in_runs_and_nothing_else_leaves() {
+        use std::sync::atomic::Ordering;
+        let home = tempfile::tempdir().unwrap();
+        let r = crate::runtime::Runtime::at(
+            Arc::new(crate::runtime::Silent),
+            home.path().to_path_buf(),
+            home.path().join(".codex"),
+        )
+        .unwrap();
+        r.shell.login.lock().state.phase = "waiting".into();
+        let refused = super::leave_for_update(&r).await.unwrap_err();
+        assert_eq!(refused.code, crate::errors::code::UPDATE);
+        assert!(!r.quit_pending.load(Ordering::Relaxed));
+        assert!(!r.quitting.load(Ordering::Relaxed));
+
+        r.shell.login.lock().state.phase = "success".into();
+        super::leave_for_update(&r).await.unwrap();
+        assert!(r.quitting.load(Ordering::Relaxed));
+        assert_eq!(
+            super::leave_for_update(&r).await.unwrap_err().message,
+            "Vela 正在退出"
+        );
     }
 
     #[test]

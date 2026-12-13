@@ -20,6 +20,8 @@ export type Preferences = {
   systemNotifications: boolean;
   /** Whether this Mac's app lets another machine control it over SSH. */
   remoteControl: boolean;
+  /** Whether the app looks for a newer Vela after it starts and then daily. */
+  autoCheckUpdates: boolean;
 };
 export type Account = {
   id: string;
@@ -82,7 +84,20 @@ export type AppError = {
 export type UpdateInfo = {
   hasUpdate: boolean;
   latestVersion: string | null;
+  /** The release notes the release feed gives. */
+  notes: string | null;
+  /** When the release was published, RFC 3339. */
+  date: string | null;
 };
+export type AppUpdate = {
+  /** `null` until a check has answered since the app started. */
+  update: UpdateInfo | null;
+  /** What the update before this launch came to, told to the main window once. */
+  relaunch: { version: string; error: string | null } | null;
+};
+export type UpdateProgress =
+  | { phase: "downloading"; received: number; total: number | null }
+  | { phase: "installing" };
 /** Endless mode: wait after a status listed in the provider's risk codes. */
 export const DEFAULT_UPSTREAM_RETRY_SECONDS = 33;
 /** Endless mode: wait after a rate limit. */

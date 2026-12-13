@@ -27,9 +27,22 @@
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'self'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENBMkQ1QkU2QkI4NjZENjEKUldSaGJZYTc1bHN0eXB4cUpIcVJ3Wmpnb29tRllzYzl1MDhjalJUSnNKeEd0eW52NjlMVlVubTYK",
+      "endpoints": [
+        "https://github.com/lich13/vela/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "category": "DeveloperTool",
     "shortDescription": "Codex、Claude Code、Antigravity、Grok Build 与 DSH 供应商及网关管理",
     "resources": {

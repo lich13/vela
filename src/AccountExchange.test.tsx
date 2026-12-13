@@ -96,6 +96,7 @@ const savedState: ViewState = {
     quotaRefreshSeconds: 60,
     systemNotifications: true,
     remoteControl: false,
+    autoCheckUpdates: true,
   },
   authSync: null,
   error: null,

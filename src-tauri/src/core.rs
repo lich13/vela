@@ -38,11 +38,18 @@ pub struct Preferences {
     /// Whether the app on a Mac lets another machine control it over SSH.
     #[serde(default)]
     pub remote_control: bool,
+    /// Whether the desktop app looks for a newer Vela on its own, once
+    /// after it starts and then daily.
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
 }
 pub fn default_quota_refresh() -> u64 {
     60
 }
 pub fn default_notifications() -> bool {
+    true
+}
+pub fn default_auto_check_updates() -> bool {
     true
 }
 #[derive(Clone)]
@@ -694,6 +701,7 @@ impl Core {
                     quota_refresh_seconds: default_quota_refresh(),
                     system_notifications: true,
                     remote_control: false,
+                    auto_check_updates: true,
                 },
                 observed_auth_revisions: BTreeMap::new(),
                 extensions: BTreeMap::new(),
