@@ -2241,6 +2241,73 @@ fn an_automatic_round_that_cannot_start_waits_before_it_is_tried_again() {
     assert_eq!(service.next_due_sleep(at), Duration::from_secs(60));
 }
 #[tokio::test]
+async fn a_round_that_failed_to_start_waits_its_minute_while_another_round_runs() {
+    let (dir, service) = fixture();
+    let id = add(&service, dir.path(), ClientId::Codex, 1, "responses");
+    let other = add(&service, dir.path(), ClientId::Codex, 2, "responses");
+    // No Codex request has gone through the gateway: no round can start.
+    enable_detection(&service, dir.path(), &id, "fixed", 5);
+    {
+        let mut data = service.0.data.lock();
+        let mut next = data.saved.clone();
+        let mut job = bulky_job("fixture-running", "running", 0);
+        job.provider_id = other.clone();
+        job.started_at = Some(service.now());
+        next.jobs.push(job);
+        service.save(&mut data, next).unwrap();
+    }
+    let at = service.now() + 61_000;
+    service.tick(at, false).unwrap();
+    assert!(status(&service, &id).error.is_some());
+    // The other round wakes the scheduler every five seconds.
+    assert_eq!(service.next_due_sleep(at), Duration::from_secs(5));
+    // A round could start now, but not before its minute is out.
+    ua(&service, ClientId::Codex);
+    service.tick(at + 5_000, false).unwrap();
+    assert!(service.state(ClientId::Codex, &id).unwrap().jobs.is_empty());
+    assert!(status(&service, &id).error.is_some());
+    service.tick(at + 60_000, false).unwrap();
+    assert!(!service.state(ClientId::Codex, &id).unwrap().jobs.is_empty());
+}
+#[test]
+fn a_round_that_failed_to_start_is_tried_again_in_a_minute_though_others_are_due_later() {
+    let (dir, service) = fixture();
+    let id = add(&service, dir.path(), ClientId::Codex, 1, "responses");
+    let other = add(&service, dir.path(), ClientId::Codex, 2, "responses");
+    let gateway = service.gateway(ClientId::Codex).unwrap();
+    gateway
+        .edit(
+            Edit::Mode {
+                mode: "auto".into(),
+            },
+            &gateway.view().revision,
+            dir.path(),
+        )
+        .unwrap();
+    // No Codex request has gone through the gateway: no round can start.
+    enable_detection(&service, dir.path(), &id, "fixed", 5);
+    enable_detection(&service, dir.path(), &other, "fixed", 5);
+    let state = service.state(ClientId::Codex, &other).unwrap();
+    service
+        .set_detection(
+            ClientId::Codex,
+            &other,
+            Detection {
+                interval_minutes: 30,
+                ..state.detection
+            },
+            &state.revision,
+        )
+        .unwrap();
+    let at = service.now() + 61_000;
+    service.tick(at, false).unwrap();
+    assert!(status(&service, &id).error.is_some());
+    assert!(status(&service, &other)
+        .next_at
+        .is_some_and(|due| due - at > 1_700_000));
+    assert_eq!(service.next_due_sleep(at), Duration::from_secs(60));
+}
+#[tokio::test]
 async fn endpoint_selection_is_fixed_and_catalogs_are_isolated() {
     let primary = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let hits = primary.clone();

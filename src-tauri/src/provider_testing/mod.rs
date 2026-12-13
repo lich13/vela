@@ -169,6 +169,9 @@ struct Data {
     contexts: HashMap<String, Context>,
     cancel: HashMap<String, watch::Sender<bool>>,
     detection_status: HashMap<String, DetectionStatus>,
+    /// When an automatic round that failed to start is tried again, and why
+    /// it failed.
+    failed_starts: HashMap<String, (i64, String)>,
     frequencies: std::collections::BTreeMap<String, u64>,
     frequency_sampled_at: Option<i64>,
     frequency_error: HashMap<String, String>,
@@ -344,6 +347,7 @@ impl Service {
                 contexts: HashMap::new(),
                 cancel: HashMap::new(),
                 detection_status: HashMap::new(),
+                failed_starts: HashMap::new(),
                 frequencies: Default::default(),
                 frequency_sampled_at: None,
                 frequency_error: Default::default(),
