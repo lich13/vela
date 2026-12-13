@@ -623,18 +623,6 @@ pub(crate) fn save_at(
 ) -> Result<PiFileView> {
     save_with(home, data, key, text, expected, SETTINGS_LOCK)
 }
-/// Puts back the file as it was before the last save, by the same checks as
-/// a save: the gateway's nodes stay as they are on disk, keys and all. The
-/// file it replaces becomes the one to put back next.
-pub(crate) fn restore_at(
-    home: &Path,
-    data: &Path,
-    key: PiFileKey,
-    expected: &str,
-) -> Result<PiFileView> {
-    let previous = previous_at(data, key)?;
-    save_at(home, data, key, &previous.text, expected)
-}
 
 /// What the configuration poll compares for pi: where its files are, and
 /// how the three of them stand, by their metadata alone.
@@ -674,16 +662,6 @@ pub async fn save_pi_file(
     let (home, data) = places(r)?;
     // Waiting out pi's lock blocks.
     tokio::task::spawn_blocking(move || save_at(&home, &data, key, &text, &expected_revision))
-        .await
-        .map_err(|_| AppError::new(code::PROCESS, "操作异常中断"))?
-}
-pub async fn restore_pi_file(
-    r: &Arc<Runtime>,
-    key: PiFileKey,
-    expected_revision: String,
-) -> Result<PiFileView> {
-    let (home, data) = places(r)?;
-    tokio::task::spawn_blocking(move || restore_at(&home, &data, key, &expected_revision))
         .await
         .map_err(|_| AppError::new(code::PROCESS, "操作异常中断"))?
 }

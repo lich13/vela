@@ -83,7 +83,6 @@ it("names every command and event of pi's where the app and a server look for th
     "read_pi_file",
     "read_previous_pi_file",
     "save_pi_file",
-    "restore_pi_file",
     "preview_pi_import",
     "commit_pi_import",
     "cancel_pi_import",

@@ -16,6 +16,20 @@ fn places() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (root, home, data)
 }
 
+/// Puts back the file kept from before the last save as the page does: it is
+/// read into the draft, and the draft saved by the revision on disk.
+fn put_back(home: &Path, data: &Path, key: PiFileKey, expected: &str) -> Result<PiFileView> {
+    let previous = previous_at(data, key)?;
+    save_at(home, data, key, &previous.text, expected)
+}
+/// The same by the two commands the page calls, for `models.json`.
+async fn put_back_by_command(rt: &Arc<Runtime>, expected: String) -> PiFileView {
+    let previous = read_previous_pi_file(rt, PiFileKey::Models).unwrap();
+    save_pi_file(rt, PiFileKey::Models, previous.text, expected)
+        .await
+        .unwrap()
+}
+
 /// A models.json as people write it: comments, trailing commas, custom
 /// headers at each of the three places pi takes them, and the gateway's node.
 const MODELS: &str = r#"{
@@ -102,7 +116,7 @@ fn settings_and_models_read_as_they_are_and_auth_only_as_a_summary() {
     // Nothing of auth.json is written, kept or put back.
     for error in [
         save_at(&home, &data, PiFileKey::Auth, "{}", &read.revision).unwrap_err(),
-        restore_at(&home, &data, PiFileKey::Auth, &read.revision).unwrap_err(),
+        put_back(&home, &data, PiFileKey::Auth, &read.revision).unwrap_err(),
         previous_at(&data, PiFileKey::Auth).unwrap_err(),
     ] {
         assert_eq!(error.code, code::CONFIG);
@@ -187,9 +201,9 @@ fn settings_save_by_revision_keep_the_file_before_and_put_it_back() {
     );
 
     // Putting it back is a save like any other: by the revision on disk.
-    let stale = restore_at(&home, &data, PiFileKey::Settings, &first.revision).unwrap_err();
+    let stale = put_back(&home, &data, PiFileKey::Settings, &first.revision).unwrap_err();
     assert_eq!(stale.code, code::CONFLICT);
-    let restored = restore_at(&home, &data, PiFileKey::Settings, &second.revision).unwrap();
+    let restored = put_back(&home, &data, PiFileKey::Settings, &second.revision).unwrap();
     assert_eq!(restored.text, dark);
     assert_eq!(
         fs::read_to_string(home.join("settings.json")).unwrap(),
@@ -314,7 +328,7 @@ fn models_are_saved_with_their_comments_and_trailing_commas() {
         Some(BLOCK_COMMENT)
     );
 
-    let restored = restore_at(&home, &data, PiFileKey::Models, &saved.revision).unwrap();
+    let restored = put_back(&home, &data, PiFileKey::Models, &saved.revision).unwrap();
     assert_eq!(restored.text, named(&read.text));
     assert_eq!(
         fs::read_to_string(home.join("models.json")).unwrap(),
@@ -540,8 +554,8 @@ fn the_keys_of_the_gateway_s_nodes_reach_the_page_by_no_way() {
     assert_eq!(saved.text, edited(&read.text));
     assert!(!secret(&saved));
 
-    // The file before, kept to be put back, comes as the file does; put
-    // back through the draft, as the page does, or at once.
+    // The file before, kept to be put back, comes as the file does, and is
+    // put back through the draft, as the page does.
     let previous = previous_at(&data, PiFileKey::Models).unwrap();
     assert_eq!(previous.text, read.text);
     let back = save_at(
@@ -557,7 +571,7 @@ fn the_keys_of_the_gateway_s_nodes_reach_the_page_by_no_way() {
         LINKED
     );
     assert_eq!(back.text, read.text);
-    let again = restore_at(&home, &data, PiFileKey::Models, &back.revision).unwrap();
+    let again = put_back(&home, &data, PiFileKey::Models, &back.revision).unwrap();
     assert_eq!(
         fs::read_to_string(home.join("models.json")).unwrap(),
         edited(LINKED)
@@ -591,34 +605,22 @@ fn putting_an_earlier_file_back_keeps_the_keys_the_nodes_have_now() {
     let current = read_at(&home, &data, PiFileKey::Models).unwrap();
     let previous = previous_at(&data, PiFileKey::Models).unwrap();
     assert!(!previous.text.contains("fixture-old-key"));
-    let restored = restore_at(&home, &data, PiFileKey::Models, &current.revision).unwrap();
+    let restored = put_back(&home, &data, PiFileKey::Models, &current.revision).unwrap();
     assert_eq!(
         fs::read_to_string(home.join("models.json")).unwrap(),
         relinked(first)
     );
     assert!(!restored.text.contains("fixture-new-key"));
 
-    // A node otherwise not as it is now is not put back, by the draft or at once.
+    // A node otherwise not as it is now is not put back.
     fs::write(
         home.join("models.json"),
         relinked(first).replace("\"c\"", "\"d\""),
     )
     .unwrap();
     let current = read_at(&home, &data, PiFileKey::Models).unwrap();
-    let previous = previous_at(&data, PiFileKey::Models).unwrap();
-    for error in [
-        save_at(
-            &home,
-            &data,
-            PiFileKey::Models,
-            &previous.text,
-            &current.revision,
-        )
-        .unwrap_err(),
-        restore_at(&home, &data, PiFileKey::Models, &current.revision).unwrap_err(),
-    ] {
-        assert_eq!(error.code, code::MANAGED);
-    }
+    let error = put_back(&home, &data, PiFileKey::Models, &current.revision).unwrap_err();
+    assert_eq!(error.code, code::MANAGED);
     assert_eq!(
         fs::read_to_string(home.join("models.json")).unwrap(),
         relinked(first).replace("\"c\"", "\"d\"")
@@ -784,9 +786,7 @@ async fn the_runtime_reads_and_saves_pis_files_in_its_home_and_polls_them() {
         "{\"providers\": {}}\n"
     );
     assert!(root.join(".vela/pi/previous-models.json").is_file());
-    restore_pi_file(&rt, PiFileKey::Models, saved.revision)
-        .await
-        .unwrap();
+    put_back_by_command(&rt, saved.revision).await;
     assert_eq!(
         fs::read_to_string(home.join("models.json")).unwrap(),
         "{\"providers\": {}}\n"
@@ -813,9 +813,7 @@ async fn the_runtime_reads_and_saves_pis_files_in_its_home_and_polls_them() {
         read_previous_pi_file(&rt, PiFileKey::Models).unwrap().text,
         shown(LINKED)
     );
-    let restored = restore_pi_file(&rt, PiFileKey::Models, saved.revision)
-        .await
-        .unwrap();
+    let restored = put_back_by_command(&rt, saved.revision).await;
     assert_eq!(restored.text, shown(LINKED));
     assert_eq!(
         fs::read_to_string(home.join("models.json")).unwrap(),

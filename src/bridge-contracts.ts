@@ -1006,7 +1006,6 @@ export type SharedCommands = {
   read_pi_file: Call<{ key: PiFileKey }, PiFileView>;
   read_previous_pi_file: Call<{ key: PiFileKey }, PiFileView>;
   save_pi_file: Call<{ key: PiFileKey; text: string } & Revision, PiFileView>;
-  restore_pi_file: Call<{ key: PiFileKey } & Revision, PiFileView>;
   read_config: Call<Client, ConfigDocument>;
   read_previous_config: Call<Client, string>;
   validate_config: Call<Client & { text: string }, void>;
@@ -1355,7 +1354,6 @@ export const sharedCommands = names<SharedCommands>()([
   "read_pi_file",
   "read_previous_pi_file",
   "save_pi_file",
-  "restore_pi_file",
   "read_config",
   "read_previous_config",
   "validate_config",

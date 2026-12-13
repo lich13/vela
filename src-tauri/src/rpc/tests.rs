@@ -214,9 +214,10 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
             json!({"key": "auth", "text": "{}", "expectedRevision": "missing"}),
             code::CONFIG,
         ),
+        // Nothing was saved yet, so there is no file to put back.
         (
-            "restore_pi_file",
-            json!({"key": "settings", "expectedRevision": "missing"}),
+            "read_previous_pi_file",
+            json!({"key": "settings"}),
             code::RESTORE,
         ),
     ] {
