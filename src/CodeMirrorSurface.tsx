@@ -566,10 +566,8 @@ function buildTheme(theme: "light" | "dark", mode: "json" | "toml" | "yaml") {
       },
       ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection":
         {
-          background:
-            theme === "dark"
-              ? "rgba(56, 189, 248, 0.24)"
-              : "rgba(2, 132, 199, 0.18)",
+          // The theme's accent, a little stronger on the dark canvas.
+          background: `color-mix(in srgb, var(--accent) ${theme === "dark" ? 24 : 18}%, transparent)`,
         },
       ".cm-cursor, .cm-dropCursor": {
         borderLeftColor: "var(--ink)",
