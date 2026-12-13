@@ -235,6 +235,9 @@ struct Held {
     at: Instant,
     token: String,
     account: TrayQuotaAccount,
+    /// From when its provider may be asked again, where it said it was
+    /// asked too often.
+    retry_at: Option<i64>,
 }
 static READ: LazyLock<Mutex<HashMap<String, Held>>> = LazyLock::new(Mutex::default);
 
@@ -307,15 +310,21 @@ async fn quotas(
                 .lock()
                 .get(&key)
                 .filter(|held| held.token == token)
-                .map(|held| (held.at, held.account.clone()));
+                .map(|held| (held.at, held.account.clone(), held.retry_at));
             let read = match held {
-                Some((at, read)) if !asked.asking || (!asked.refresh && at.elapsed() < HELD) => {
+                // A provider that said it was asked too often is not asked
+                // again before it may be, whoever asks anew.
+                Some((at, read, retry_at))
+                    if !asked.asking
+                        || (!asked.refresh && at.elapsed() < HELD)
+                        || retry_at.is_some_and(|at| at > now()) =>
+                {
                     Some(read)
                 }
                 _ if !asked.asking => None,
                 _ => {
-                    let read = fetch(asker, usage, &login, &key, saved.is_some()).await;
-                    let new = held.as_ref().is_none_or(|(_, old)| {
+                    let (read, retry_at) = fetch(asker, usage, &login, &key, saved.is_some()).await;
+                    let new = held.as_ref().is_none_or(|(_, old, _)| {
                         (&old.tracks, &old.note) != (&read.tracks, &read.note)
                     });
                     changed = Some(changed.unwrap_or(false) || new);
@@ -325,6 +334,7 @@ async fn quotas(
                             at: Instant::now(),
                             token,
                             account: read.clone(),
+                            retry_at,
                         },
                     );
                     Some(read)
@@ -452,16 +462,18 @@ fn local_usage(db: &Store, provider: &str, at: i64) -> Result<LocalUsage> {
 }
 
 /// What asking `login`'s provider for its quota comes to: the periods, the
-/// plan, or why there are none. `key` is the account the login is of, a
-/// saved one where `saved`.
+/// plan, or why there are none; and from when Claude may be asked again,
+/// where it said it was asked too often. `key` is the account the login is
+/// of, a saved one where `saved`.
 async fn fetch(
     asker: &impl Ask,
     usage: &super::Service,
     login: &Login,
     key: &str,
     saved: bool,
-) -> TrayQuotaAccount {
+) -> (TrayQuotaAccount, Option<i64>) {
     let mut account = TrayQuotaAccount::default();
+    let mut retry_at = None;
     let token = login
         .access
         .as_deref()
@@ -473,6 +485,7 @@ async fn fetch(
             let kept = if saved { kept(usage, key) } else { None };
             let answer = match token {
                 Some(token) => asker.claude(token).await.map_err(|unanswered| {
+                    retry_at = unanswered.retry_at;
                     let message = unanswered.error.message;
                     if message == claude_quota::REVOKED {
                         (REVOKED.to_owned(), true)
@@ -487,11 +500,13 @@ async fn fetch(
                     let at = now();
                     let mut windows = answer.windows;
                     // A period reset ahead of its time since the read before
-                    // is told so, and counts from then.
+                    // is told so, and counts from then: pi's session files
+                    // are not read for the request turned away before it.
                     claude_quota::resets_since(
                         kept.as_ref().map(|(told, then)| (told.as_slice(), *then)),
                         &mut windows,
                         at,
+                        &[],
                     );
                     if let Some(Err(error)) = saved.then(|| keep(usage, key, &windows, at)) {
                         account.note = Some(error.message);
@@ -521,7 +536,7 @@ async fn fetch(
         _ => {
             let Some(token) = token else {
                 account.note = Some(AWAITING.into());
-                return account;
+                return (account, None);
             };
             let workspace = login
                 .account_id
@@ -555,7 +570,7 @@ async fn fetch(
             }
         }
     }
-    account
+    (account, retry_at)
 }
 fn track(periods: Vec<crate::tray_quota_rpc::TrayQuotaPeriod>) -> TrayQuotaTrack {
     TrayQuotaTrack {

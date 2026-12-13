@@ -7,7 +7,8 @@ use crate::usage::{
 };
 use serde_json::json;
 
-const HOUR: i64 = 3_600_000;
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 /// 2026-12-09T02:00:00Z
 const NOW: i64 = 1_796_781_600_000;
@@ -75,6 +76,10 @@ fn saved(key: &str, name: &str) -> VaultAccount {
         subscription_created_at: None,
     }
 }
+/// A settings directory Claude Code wrote no session file in.
+fn no_sessions(service: &Service) -> PathBuf {
+    service.0.data_dir.join("claude-home")
+}
 /// The answer as a window gets it, with no account told from another.
 fn told(
     service: &Service,
@@ -83,7 +88,16 @@ fn told(
     accounts: &[VaultAccount],
     now: i64,
 ) -> View {
-    assemble_with(service, live, asked, accounts, Some(&Unrecorded), now)
+    let home = no_sessions(service);
+    assemble_with(
+        service,
+        live,
+        asked,
+        accounts,
+        Some(&Unrecorded),
+        &home,
+        now,
+    )
 }
 fn metadata(service: &Service, key: &str) -> Option<String> {
     service.read(|db| db.metadata_value(key)).unwrap()
@@ -728,11 +742,13 @@ async fn only_the_signed_in_account_is_ever_asked_of_claude() {
         identity: who("a", None),
         ..Default::default()
     };
+    let home = || no_sessions(&service);
     // Nobody named: the signed-in account is read, and who that is needs no
     // looking up first.
     let plain = answer(
         &service,
         None,
+        home(),
         async { panic!("whose login it is was not asked") },
         async { a() },
     )
@@ -743,6 +759,7 @@ async fn only_the_signed_in_account_is_ever_asked_of_claude() {
     let empty = answer(
         &service,
         Some(String::new()),
+        home(),
         async { panic!("whose login it is was not asked") },
         async { a() },
     )
@@ -750,9 +767,13 @@ async fn only_the_signed_in_account_is_ever_asked_of_claude() {
     assert_eq!(empty.account_key.as_deref(), Some("a"));
     // Another account: Claude is asked nothing, and the accounts are told
     // even where that one is not among them.
-    let other = answer(&service, Some("b".into()), async { signed_in() }, async {
-        panic!("another account's quota must not be asked for")
-    })
+    let other = answer(
+        &service,
+        Some("b".into()),
+        home(),
+        async { signed_in() },
+        async { panic!("another account's quota must not be asked for") },
+    )
     .await;
     assert!(other.windows.is_empty() && other.stale);
     assert_eq!(other.account_key.as_deref(), Some("b"));
@@ -760,6 +781,7 @@ async fn only_the_signed_in_account_is_ever_asked_of_claude() {
     let nobody = answer(
         &service,
         Some("b".into()),
+        home(),
         async { View::default() },
         async { panic!("another account's quota must not be asked for") },
     )
@@ -767,9 +789,13 @@ async fn only_the_signed_in_account_is_ever_asked_of_claude() {
     assert!(nobody.accounts.is_empty() && nobody.windows.is_empty());
     assert!(serde_json::to_value(&nobody).unwrap()["subscription"].is_null());
     // The signed-in account by its key is read like nobody was named.
-    let named = answer(&service, Some("a".into()), async { signed_in() }, async {
-        a()
-    })
+    let named = answer(
+        &service,
+        Some("a".into()),
+        home(),
+        async { signed_in() },
+        async { a() },
+    )
     .await;
     assert_eq!((ids(&named), named.stale), (vec!["seven_day"], false));
 }
@@ -1359,4 +1385,446 @@ fn a_period_reset_ahead_of_its_time_counts_from_the_reset_after_a_restart_as_wel
         (next.windows[0].starts_at, next.windows[0].restarted_at),
         (Some(week.1), None)
     );
+}
+
+fn stamp(at: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+/// The line Claude Code writes of a request Claude turned away at `at`
+/// because the limit `limit` was used up, said to reset at `resets_at`.
+fn used_up(session: &str, line: &str, at: i64, limit: &str, resets_at: i64) -> Value {
+    let limits = json!({"rateLimitType": limit, "resetsAt": resets_at / 1000});
+    json!({
+        "type": "assistant", "sessionId": session, "uuid": line, "parentUuid": null,
+        "timestamp": stamp(at), "isApiErrorMessage": true, "error": "rate_limit",
+        "apiErrorStatus": 429, "apiError": "usage_limit_reached",
+        "quotaLimits": limits.clone(),
+        "apiErrorParams": {"rate_limit_info": limits, "plan_limit_line": "fixture"},
+        "message": {"id": "fixture-synthetic", "model": "<synthetic>", "role": "assistant",
+            "stop_reason": "stop_sequence", "usage": {"input_tokens": 0, "output_tokens": 0},
+            "content": [{"type": "text", "text": "fixture-content.example.invalid"}]}
+    })
+}
+/// Writes `lines` as the session file `relative` of the settings directory
+/// `home`, last written to at `written`.
+fn session_file(home: &Path, relative: &str, written: i64, lines: &[Value]) {
+    let path = home.join("projects").join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(&path, body).unwrap();
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(written as u64);
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(written).unwrap();
+}
+
+#[test]
+fn the_requests_claude_turned_an_account_away_with_are_read_from_its_session_files() {
+    let (dir, service) = service();
+    let home = dir.path().join("claude-home");
+    let (then, at) = (NOW, NOW + HOUR);
+    let week_end = NOW + 4 * DAY;
+    let burst_end = NOW + 4 * HOUR;
+    let week =
+        |line: &str, when: i64| used_up("fixture-session", line, when, "seven_day", week_end);
+    // Another error of the API, an error that names none, and a line that
+    // only carries one within it.
+    let mut overloaded = week("overloaded", then + 11 * MINUTE);
+    overloaded["apiError"] = "overloaded_error".into();
+    overloaded["apiErrorStatus"] = 529.into();
+    let mut unnamed = week("unnamed", then + 12 * MINUTE);
+    unnamed.as_object_mut().unwrap().remove("apiError");
+    let carried = json!({
+        "type": "user", "sessionId": "fixture-session", "uuid": "carried",
+        "timestamp": stamp(then + 13 * MINUTE),
+        "toolUseResult": week("within", then + 13 * MINUTE)
+    });
+    // Which limit and when it resets, told only the second time over.
+    let mut second_hand = used_up(
+        "fixture-session",
+        "second-hand",
+        then + 20 * MINUTE,
+        "seven_day_fable",
+        week_end,
+    );
+    second_hand.as_object_mut().unwrap().remove("quotaLimits");
+    // Neither told, and one of the two told neither time.
+    let partly = |line: &str, when: i64, limits: Value| {
+        let mut line = week(line, when);
+        line["quotaLimits"] = limits.clone();
+        line["apiErrorParams"]["rate_limit_info"] = limits;
+        line
+    };
+    let untold = partly("untold", then + 21 * MINUTE, Value::Null);
+    let nameless = partly(
+        "nameless",
+        then + 22 * MINUTE,
+        json!({"resetsAt": week_end / 1000}),
+    );
+    let endless = partly(
+        "endless",
+        then + 23 * MINUTE,
+        json!({"rateLimitType": "seven_day"}),
+    );
+    session_file(
+        &home,
+        "fixture/fixture-session.jsonl",
+        at,
+        &[
+            // A line of the conversation, far longer than any error's.
+            json!({"type": "user", "sessionId": "fixture-session", "uuid": "long",
+                "timestamp": stamp(then - 2 * MINUTE),
+                "message": {"role": "user", "content": "x".repeat(100_000)}}),
+            week("before", then - MINUTE),
+            week("as-read-before", then),
+            week("first", then + 10 * MINUTE),
+            overloaded,
+            unnamed,
+            carried,
+            second_hand,
+            untold,
+            nameless,
+            endless,
+            week("other-account", then + 45 * MINUTE),
+            week("as-read", at),
+            week("after", at + 1),
+        ],
+    );
+    // A subagent of the session writes a file of its own.
+    session_file(
+        &home,
+        "fixture/fixture-session/subagents/agent-fixture.jsonl",
+        at,
+        &[used_up(
+            "fixture-session",
+            "agent",
+            then + 25 * MINUTE,
+            "five_hour",
+            burst_end,
+        )],
+    );
+    // A session whose request a gateway sent on: the gateway recorded the
+    // refusal of another provider a second before.
+    session_file(
+        &home,
+        "fixture/fixture-gateway.jsonl",
+        at,
+        &[used_up(
+            "fixture-gateway",
+            "sent-on",
+            then + 30 * MINUTE,
+            "seven_day",
+            week_end,
+        )],
+    );
+    let mut sent_on = session("sent-on", then + 30 * MINUTE - 1000, "claude-sonnet-4-6");
+    sent_on.source = "proxy".into();
+    sent_on.completed = false;
+    sent_on.attempts[0].provider = Some("fixture-provider".into());
+    sent_on.attempts[0].status = Some(429);
+    sent_on.attempts[0].outcome = "rejected".into();
+    sent_on.attempts[0].tokens = Tokens::default();
+    write(&service, &[sent_on]);
+    // A file nothing was written to since the read before is not opened.
+    session_file(
+        &home,
+        "fixture/fixture-old.jsonl",
+        then - 1000,
+        &[used_up(
+            "fixture-old",
+            "old",
+            then + 5 * MINUTE,
+            "seven_day",
+            week_end,
+        )],
+    );
+
+    let refusal = |after: i64, limit: &str, resets_at: i64| Refusal {
+        at: then + after,
+        limit: limit.into(),
+        resets_at,
+    };
+    let sorted = |mut told: Vec<Refusal>| {
+        told.sort_by_key(|refusal| refusal.at);
+        told
+    };
+    let of =
+        |key: &str, timeline: &Switches| sorted(refusals(&service, &home, key, timeline, then, at));
+    // Who was signed in when: the second account from forty minutes on.
+    let switches = Switches(vec![(NOW - DAY, "a"), (then + 40 * MINUTE, "b")]);
+    let of_a = [
+        refusal(10 * MINUTE, "seven_day", week_end),
+        refusal(20 * MINUTE, "seven_day_fable", week_end),
+        refusal(25 * MINUTE, "five_hour", burst_end),
+    ];
+    let of_b = [
+        refusal(45 * MINUTE, "seven_day", week_end),
+        refusal(HOUR, "seven_day", week_end),
+    ];
+    assert_eq!(of("a", &switches), of_a);
+    assert_eq!(of("b", &switches), of_b);
+    assert!(of("c", &switches).is_empty());
+    // Nothing recorded tells no account from another: all that went
+    // straight to Claude are whoever's is asked for.
+    let all = sorted(refusals(&service, &home, "a", &Unrecorded, then, at));
+    assert_eq!(all, [&of_a[..], &of_b[..]].concat());
+    // No session file at all.
+    let nowhere = no_sessions(&service).join("nowhere");
+    assert!(refusals(&service, &nowhere, "a", &Unrecorded, then, at).is_empty());
+
+    // A sync makes of each such line the record that the way it went is
+    // asked of, and keeps those that went straight to Claude: the same ones.
+    service
+        .sync_roots(vec![("claude".to_owned(), Ok(home.clone()))], None)
+        .unwrap();
+    let mut recorded: Vec<_> = turned_away(&home, then, at)
+        .into_iter()
+        .map(|turned| {
+            let kept = service.read(|db| Ok(db.detail(&turned.id).is_ok()));
+            (turned.refusal.at - then, kept.unwrap())
+        })
+        .collect();
+    recorded.sort();
+    assert_eq!(
+        recorded,
+        [
+            (10 * MINUTE, true),
+            (20 * MINUTE, true),
+            (25 * MINUTE, true),
+            (30 * MINUTE, false),
+            (45 * MINUTE, true),
+            (HOUR, true),
+        ]
+    );
+    assert_eq!(of("a", &switches), of_a);
+    assert_eq!(of("b", &switches), of_b);
+}
+
+#[test]
+fn a_week_given_back_counts_from_the_request_claude_turned_away_before_it() {
+    let (dir, service) = service();
+    let home = dir.path().join("claude-home");
+    let week = (NOW - 3 * DAY, NOW + 4 * DAY);
+    // Fable's week ends with the whole week, the five hours long before.
+    let windows = |used: &str, fable: &str| {
+        vec![
+            window("five_hour", "40", Some(NOW - HOUR), Some(NOW + 4 * HOUR)),
+            window("seven_day", used, Some(week.0), Some(week.1)),
+            Window {
+                used_percent: fable.parse().unwrap(),
+                used_decimal: Decimal::from_str_exact(fable).unwrap(),
+                ..model_week("weekly_scoped:fable", "Fable", week.0, week.1)
+            },
+        ]
+    };
+    /// When a window began and was reset, and what was used within it.
+    type Begun = (Option<i64>, Option<i64>, Option<(u64, u64)>);
+    let begun = |view: &View| -> Vec<Begun> {
+        view.windows
+            .iter()
+            .map(|w| {
+                let usage = w.usage.as_ref().map(|u| (u.requests, u.tokens));
+                (w.starts_at, w.restarted_at, usage)
+            })
+            .collect()
+    };
+    let switches = Switches(vec![(week.0, "a")]);
+    let first = assemble_with(
+        &service,
+        read("a", NOW, windows("100", "60")),
+        None,
+        &[],
+        Some(&switches),
+        &home,
+        NOW,
+    );
+    assert_eq!(
+        begun(&first),
+        [
+            (Some(NOW - HOUR), None, Some((0, 0))),
+            (Some(week.0), None, Some((0, 0))),
+            (Some(week.0), None, Some((0, 0))),
+        ]
+    );
+    // The week ran out twenty minutes later. Told after it: the five hours
+    // under the week's end, and a week that ends another day.
+    let turned = NOW + 20 * MINUTE + 755;
+    session_file(
+        &home,
+        "fixture/fixture-session.jsonl",
+        NOW + HOUR,
+        &[
+            used_up("fixture-session", "week", turned, "seven_day", week.1),
+            used_up(
+                "fixture-session",
+                "burst",
+                turned + MINUTE,
+                "five_hour",
+                week.1,
+            ),
+            used_up(
+                "fixture-session",
+                "next-week",
+                turned + 2 * MINUTE,
+                "seven_day",
+                week.1 + 7 * DAY,
+            ),
+        ],
+    );
+    // A request before the one turned away, one written down the moment it
+    // was, and one after the week was given back.
+    write(
+        &service,
+        &[
+            session("before", turned - 1000, "claude-sonnet-4-6"),
+            session("as-turned-away", turned, "claude-sonnet-4-6"),
+            session("after", turned + 1000, "claude-sonnet-4-6"),
+        ],
+    );
+    let reset = assemble_with(
+        &service,
+        read("a", NOW + HOUR, windows("0", "2")),
+        None,
+        &[],
+        Some(&switches),
+        &home,
+        NOW + HOUR,
+    );
+    // Both weeks count from a moment after that request, and only what came
+    // after it is the week's use: the five hours, never reset, count all.
+    assert_eq!(
+        begun(&reset),
+        [
+            (Some(NOW - HOUR), None, Some((3, 600))),
+            (Some(turned + 1), Some(turned + 1), Some((1, 200))),
+            (Some(turned + 1), Some(turned + 1), Some((0, 0))),
+        ]
+    );
+    let body: Value = serde_json::from_str(&metadata(&service, "claude_quota:a").unwrap()).unwrap();
+    assert_eq!(body["windows"][1]["restartedAt"], json!(turned + 1));
+    assert_eq!(body["windows"][2]["restartedAt"], json!(turned + 1));
+    // Kept with the read, it is what a later read tells as well.
+    let later = assemble_with(
+        &service,
+        read("a", NOW + 2 * HOUR, windows("3", "2")),
+        None,
+        &[],
+        Some(&switches),
+        &home,
+        NOW + 2 * HOUR,
+    );
+    assert_eq!(begun(&later), begun(&reset));
+
+    // Where nothing tells who was signed in when, whose request it was that
+    // was turned away cannot be said: the read before is all there is.
+    let (_other, unread) = self::service();
+    for (at, used) in [(NOW, "100"), (NOW + HOUR, "0")] {
+        let view = assemble_with(
+            &unread,
+            read("a", at, windows(used, "60")),
+            None,
+            &[],
+            None::<&Switches>,
+            &home,
+            at,
+        );
+        let reset = (at > NOW).then_some(NOW);
+        assert_eq!(view.windows[1].restarted_at, reset);
+    }
+}
+
+#[test]
+fn a_week_given_back_on_a_server_counts_from_the_last_request_turned_away() {
+    // As it was seen on a server, which reads the quota only when asked: the
+    // read before was nearly an hour ahead of the reset, and a session and
+    // its subagent were each turned away for the whole week, a moment apart.
+    let then = at("2026-12-13T10:54:58.222Z");
+    assert_eq!(then, 1_797_159_298_222);
+    let end = 1_797_660_000 * 1000;
+    let week = (end - 7 * DAY, end);
+    let windows = |used: &str, fable: &str| {
+        vec![
+            window("seven_day", used, Some(week.0), Some(week.1)),
+            Window {
+                used_percent: fable.parse().unwrap(),
+                used_decimal: Decimal::from_str_exact(fable).unwrap(),
+                ..model_week("weekly_scoped:fable", "Fable", week.0, week.1)
+            },
+        ]
+    };
+    let (dir, service) = service();
+    let home = dir.path().join("claude-home");
+    let switches = Switches(vec![(week.0, "a")]);
+    let assemble = |live: View, now: i64| {
+        assemble_with(&service, live, None, &[], Some(&switches), &home, now)
+    };
+    assemble(read("a", then, windows("97", "40")), then);
+    let read_at = at("2026-12-13T11:50:31Z");
+    session_file(
+        &home,
+        "fixture/fixture-session.jsonl",
+        read_at,
+        &[used_up(
+            "fixture-session",
+            "main",
+            at("2026-12-13T11:48:56.755Z"),
+            "seven_day",
+            end,
+        )],
+    );
+    session_file(
+        &home,
+        "fixture/fixture-session/subagents/agent-fixture.jsonl",
+        read_at,
+        &[used_up(
+            "fixture-session",
+            "agent",
+            at("2026-12-13T11:48:56.439Z"),
+            "seven_day",
+            end,
+        )],
+    );
+    let reset = assemble(read("a", read_at, windows("0", "0")), read_at);
+    let begun: Vec<_> = reset
+        .windows
+        .iter()
+        .map(|w| (w.id.as_str(), w.starts_at, w.restarted_at))
+        .collect();
+    let after = Some(1_797_162_536_756);
+    assert_eq!(
+        begun,
+        [
+            ("seven_day", after, after),
+            ("weekly_scoped:fable", after, after),
+        ]
+    );
+}
+
+#[test]
+fn the_session_files_are_read_only_once_a_period_of_the_signed_in_account_fell() {
+    let week = (NOW - 3 * DAY, NOW + 4 * DAY);
+    let live = |used: &str, at: i64| {
+        read(
+            "a",
+            at,
+            vec![window("seven_day", used, Some(week.0), Some(week.1))],
+        )
+    };
+    let kept = Kept {
+        snapshot: Some((Snapshot::of(&live("80", NOW)), NOW)),
+        anchors: Vec::new(),
+    };
+    // Less is used than the read kept told: between the two reads.
+    let between = Some((NOW, NOW + HOUR));
+    assert_eq!(fell(&live("0", NOW + HOUR), None, &kept), between);
+    assert_eq!(fell(&live("0", NOW + HOUR), Some("a"), &kept), between);
+    // More is, the same read is told again, or nothing was kept.
+    assert_eq!(fell(&live("85", NOW + HOUR), None, &kept), None);
+    assert_eq!(fell(&live("0", NOW), None, &kept), None);
+    assert_eq!(fell(&live("0", NOW + HOUR), None, &Kept::default()), None);
+    // Another account is asked for, or the read came to nothing.
+    assert_eq!(fell(&live("0", NOW + HOUR), Some("b"), &kept), None);
+    assert_eq!(fell(&failed(Some("a"), UNAVAILABLE), None, &kept), None);
+    assert_eq!(fell(&failed(None, SIGNED_OUT), None, &kept), None);
 }

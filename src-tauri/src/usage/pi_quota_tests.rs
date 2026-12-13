@@ -13,6 +13,9 @@ use std::fs;
 #[derive(Default)]
 struct Fake {
     claude: Mutex<Vec<std::result::Result<Vec<Window>, &'static str>>>,
+    /// From when Claude says it may be asked again, with whatever it does
+    /// not answer.
+    retry_at: Option<i64>,
     chatgpt: Option<&'static str>,
     asked: Mutex<Vec<String>>,
 }
@@ -48,7 +51,7 @@ impl Ask for Fake {
             }),
             Err(message) => Err(claude_quota::Unanswered {
                 error: failure(message),
-                retry_at: None,
+                retry_at: self.retry_at,
             }),
         }
     }
@@ -231,6 +234,41 @@ async fn a_login_no_longer_taken_is_for_pi_to_sign_in_again() {
         assert_eq!(account.account.note.as_deref(), Some(REVOKED));
         assert!(account.account.expired);
     }
+}
+
+#[tokio::test]
+async fn a_login_claude_was_asked_of_too_often_is_not_asked_again_before_it_may_be() {
+    const LIMITED: &str = "Claude 额度查询受限，请稍后重试";
+    let of_claude = |fake: &Fake| {
+        let asked = fake.asked.lock();
+        asked.iter().filter(|a| a.starts_with("claude:")).count()
+    };
+    let (dir, usage) = setup("limited", logins(now() + HOUR));
+    let fake = Fake {
+        claude: Mutex::new(vec![Err(LIMITED), Ok(windows(40))]),
+        retry_at: Some(now() + HOUR),
+        ..Fake::default()
+    };
+    let (first, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert_eq!(first[0].account.note.as_deref(), Some(LIMITED));
+    // Whoever asks anew before then is told what was read: Claude is left
+    // alone until it said it may be asked.
+    let (again, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert_eq!(of_claude(&fake), 1);
+    assert_eq!(again[0], first[0]);
+
+    // Once that time is past, asking anew asks Claude.
+    let (dir, usage) = setup("limited-before", logins(now() + HOUR));
+    let fake = Fake {
+        claude: Mutex::new(vec![Err(LIMITED), Ok(windows(40))]),
+        retry_at: Some(now() - 1),
+        ..Fake::default()
+    };
+    ask(&fake, &dir, &usage, asked(true)).await;
+    let (after, _) = ask(&fake, &dir, &usage, asked(true)).await;
+    assert_eq!(of_claude(&fake), 2);
+    assert_eq!(after[0].account.note, None);
+    assert_eq!(after[0].account.tracks[0].periods.len(), 2);
 }
 
 #[tokio::test]
