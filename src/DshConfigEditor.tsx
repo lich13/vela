@@ -83,6 +83,7 @@ export default function DshConfigEditor({
     setProblem("");
   };
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   const [loading, setLoading] = useState(false);
   const [previous, setPrevious] = useState<string | null>(null);
   const handleEditorLoadError = useCallback(
@@ -205,29 +206,32 @@ export default function DshConfigEditor({
     setKey(selectedKey);
   }
   async function save(restore = false) {
-    if (!doc || busy || loading || doc.readOnly) return;
-    let currentText = text;
-    if (!restore && treeControlRef.current) {
-      try {
-        currentText = await treeControlRef.current.flush();
-      } catch {
-        return;
-      }
-    }
-    if (
-      restore &&
-      !(await confirmAction(
-        "恢复上一版会替换当前文件和未保存草稿，是否继续？",
-        "恢复",
-      ))
-    )
-      return;
-    if (restore) {
-      treeControlRef.current?.discard();
-    }
-    setBusy(true);
-    clearErrors();
+    if (!doc || busy || loading || doc.readOnly || saving.current) return;
+    // Taken before the first wait: a second save started meanwhile would send
+    // the revision this one is about to replace.
+    saving.current = true;
     try {
+      let currentText = text;
+      if (!restore && treeControlRef.current) {
+        try {
+          currentText = await treeControlRef.current.flush();
+        } catch {
+          return;
+        }
+      }
+      if (
+        restore &&
+        !(await confirmAction(
+          "恢复上一版会替换当前文件和未保存草稿，是否继续？",
+          "恢复",
+        ))
+      )
+        return;
+      if (restore) {
+        treeControlRef.current?.discard();
+      }
+      setBusy(true);
+      clearErrors();
       const args = {
         profile: profile || null,
         key,
@@ -245,6 +249,7 @@ export default function DshConfigEditor({
     } catch (e) {
       fail(e);
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }

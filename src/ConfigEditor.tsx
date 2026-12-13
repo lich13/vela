@@ -322,24 +322,26 @@ function EditorContent({
   const save = useCallback(async () => {
     const current = docRef.current;
     if (!current || saving.current) return;
-    if (treeControlRef.current) {
-      try {
-        const flushed = await treeControlRef.current.flush();
-        textRef.current = current.text.includes("\r\n")
-          ? flushed.replace(/\r?\n/g, "\r\n")
-          : flushed;
-      } catch {
-        return;
-      }
-    }
-    if (textRef.current === current.text) return;
+    // Taken before the first wait: a second save started meanwhile would send
+    // the revision this one is about to replace.
     saving.current = true;
     heard.current = null;
-    checkSeq.current++;
-    const submitted = textRef.current;
-    setBusy(true);
-    clearErrors();
     try {
+      if (treeControlRef.current) {
+        try {
+          const flushed = await treeControlRef.current.flush();
+          textRef.current = current.text.includes("\r\n")
+            ? flushed.replace(/\r?\n/g, "\r\n")
+            : flushed;
+        } catch {
+          return;
+        }
+      }
+      if (textRef.current === current.text) return;
+      checkSeq.current++;
+      const submitted = textRef.current;
+      setBusy(true);
+      clearErrors();
       const d = await (cli
         ? command("save_antigravity_cli_config", {
             text: submitted,

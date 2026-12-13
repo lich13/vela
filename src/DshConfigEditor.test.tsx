@@ -315,6 +315,37 @@ it("YAML 结构树在本机读取和修改，所选实例只读写文件", async
   );
 });
 
+it("表单的修改还在写入草稿时连按两次保存，只保存一次", async () => {
+  doc.text = "enabled: false\n";
+  withTree();
+  const fixture = mock.command.getMockImplementation()!;
+  const gate: { open?: () => void } = {};
+  mock.command.mockImplementation(async (name, args) => {
+    if (name === "patch_config_tree")
+      await new Promise<void>((resolve) => (gate.open = resolve));
+    if (name === "save_dsh_file") {
+      if (args.expectedRevision !== doc.revision)
+        throw { message: "文件已被其他程序修改" };
+      doc = { ...doc, text: args.text, revision: "r2" };
+      return doc;
+    }
+    return fixture(name, args);
+  });
+  mount();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("switch", { name: "enabled" }));
+  await waitFor(() => expect(gate.open).toBeDefined());
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await act(async () => gate.open!());
+  await waitFor(() => expect(screen.queryByText(/未保存/)).toBeNull());
+  expect(
+    mock.command.mock.calls.filter(([name]) => name === "save_dsh_file"),
+  ).toHaveLength(1);
+  expect(doc.text).toBe("enabled: true\n");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("does not enable CodeMirror and reads config tree once when opening valid visual YAML", async () => {
   doc.text = "enabled: false\n";
   withTree();

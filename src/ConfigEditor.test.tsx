@@ -539,6 +539,51 @@ it("结构树在本机读取和修改，所选实例只读写文件", async () =
   );
 });
 
+it("表单的修改还在写入草稿时连按两次保存，只保存一次", async () => {
+  const u = userEvent.setup();
+  localStorage.setItem("vela.config.client", "codex");
+  doc = {
+    ...doc,
+    clientId: "codex",
+    path: "/fixture/config.toml",
+    text: "enabled = false\n",
+  };
+  const gate: { open?: () => void } = {};
+  mocks.command.mockImplementation(async (name, args) => {
+    if (name === "read_config") return { ...doc };
+    if (name === "read_config_tree")
+      return {
+        kind: "table",
+        entries: [
+          ["enabled", { kind: "boolean", value: args.text.includes("true") }],
+        ],
+      };
+    if (name === "patch_config_tree") {
+      await new Promise<void>((resolve) => (gate.open = resolve));
+      return `${args.path[0]} = ${args.value}\n`;
+    }
+    if (name === "save_config") {
+      if (args.expectedRevision !== doc.revision)
+        throw { code: "CONFLICT", message: "配置已变化，草稿已保留" };
+      doc = { ...doc, text: args.text, revision: "r2" };
+      return { ...doc };
+    }
+  });
+  mount();
+  await u.click(await screen.findByRole("button", { name: "全部设置" }));
+  await u.click(await screen.findByRole("switch", { name: "enabled" }));
+  await waitFor(() => expect(gate.open).toBeDefined());
+  fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  await act(async () => gate.open!());
+  await waitFor(() =>
+    expect(screen.queryByText("未保存")).not.toBeInTheDocument(),
+  );
+  expect(names().filter((name) => name === "save_config")).toHaveLength(1);
+  expect(doc.text).toBe("enabled = true\n");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("结构树读不出来时 Codex 留在原文模式并显示原因", async () => {
   localStorage.setItem("vela.config.client", "codex");
   mocks.command.mockImplementation(async (name) => {
