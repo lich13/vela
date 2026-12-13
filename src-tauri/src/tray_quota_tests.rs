@@ -1305,7 +1305,7 @@ fn remote_error_on_one_client_is_not_cleared_by_another_clients_success() {
     let gen = state.generation;
 
     // Codex fails, then Claude succeeds — Codex's error must remain visible.
-    assert!(state.set_remote_error("srv-1", gen, Client::Codex, "Codex 超时".into(), false,));
+    assert!(state.set_error("srv-1", gen, Client::Codex, "Codex 超时".into(), false,));
     assert!(
         state.set_accounts("srv-1", gen, Client::Claude, |accounts| {
             accounts.push(Account {
@@ -1351,6 +1351,57 @@ fn remote_error_on_one_client_is_not_cleared_by_another_clients_success() {
         })
         .collect();
     assert!(!texts_after.iter().any(|t| t.contains("Codex 超时")));
+}
+
+#[test]
+fn a_failure_to_read_this_machines_accounts_is_said_and_not_taken_for_nobody_signed_in() {
+    use crate::instances::{Connection, InstanceState, Status, LOCAL};
+    let mut state = TrayState::default();
+    state.apply_instances(&InstanceState {
+        revision: "r".into(),
+        active: LOCAL.into(),
+        machines: Vec::new(),
+        connection: Connection {
+            status: Status::Local,
+            version: None,
+            error: None,
+            unsupported: Vec::new(),
+        },
+    });
+    let generation = state.generation;
+    let shown = |state: &TrayState| -> Vec<String> {
+        state
+            .entries_at(1_700_000_000_000)
+            .iter()
+            .map(|entry| match entry {
+                Entry::Separator => "---".to_owned(),
+                Entry::Row(row) => row.text.clone(),
+            })
+            .collect()
+    };
+
+    // Nothing read, and Claude's accounts could not be: that is what is said.
+    assert!(state.set_error(LOCAL, generation, Client::Claude, "无法读取".into(), false));
+    assert_eq!(shown(&state), ["无法读取"]);
+
+    // Under the accounts of another client, it is said beside Claude's name.
+    assert!(
+        state.set_accounts(LOCAL, generation, Client::Codex, |accounts| {
+            accounts.push(account(
+                "work",
+                title(ClientId::Codex, Some("work"), None, false),
+                vec![periods(None, &[("5H", Some(80.0))])],
+                None,
+            ));
+        })
+    );
+    let rows = shown(&state);
+    assert_eq!(rows[0], "Codex · work");
+    assert_eq!(rows[rows.len() - 2..], ["---", "Claude Code · 无法读取"]);
+
+    // Read again, Claude's accounts say nothing of the failure any longer.
+    assert!(state.set_accounts(LOCAL, generation, Client::Claude, Vec::clear));
+    assert!(!shown(&state).iter().any(|row| row.contains("无法读取")));
 }
 
 /// A login of pi's as `get_tray_quota` tells it.
@@ -1513,7 +1564,7 @@ fn a_servers_failure_to_tell_pis_logins_is_said_under_pis_name() {
             ));
         })
     );
-    assert!(state.set_remote_error("srv-1", generation, Client::Pi, "超时".into(), false));
+    assert!(state.set_error("srv-1", generation, Client::Pi, "超时".into(), false));
     let rows: Vec<String> = state
         .entries_at(1_700_000_000_000)
         .into_iter()

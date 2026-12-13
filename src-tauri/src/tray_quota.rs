@@ -16,7 +16,7 @@ use crate::{
     usage::{
         antigravity::quota::{Periods, Without},
         claude_quota, codex_quota, commands, grok_quota,
-        model::{decimal_from_f64, now as now_ms},
+        model::{decimal_from_f64, failure, now as now_ms},
         QuotaRound, Remaining,
     },
 };
@@ -758,8 +758,9 @@ struct InstanceCache {
     accounts: [Vec<Account>; CLIENTS.len()],
     /// What the last asking of local Antigravity accounts came to.
     antigravity: Option<Result<QuotaRound, String>>,
-    /// Per-client error from the last remote tray quota request on this instance.
-    remote_errors: [Option<String>; CLIENTS.len()],
+    /// Why each client's accounts on this instance could not be read the
+    /// last time they were.
+    errors: [Option<String>; CLIENTS.len()],
     /// Whether at least one listing/query has completed for this instance.
     loaded: bool,
 }
@@ -771,6 +772,42 @@ fn client_label(client: Client) -> &'static str {
         Client::Antigravity => "Antigravity",
         Client::Grok => "Grok Build",
         Client::Pi => "pi",
+    }
+}
+
+/// Each client whose accounts on the instance `cache` is of could not be
+/// read, and why, in the order the menu lists the clients.
+fn failures(cache: Option<&InstanceCache>) -> Vec<(Client, &str)> {
+    let Some(cache) = cache else {
+        return Vec::new();
+    };
+    CLIENTS
+        .into_iter()
+        .filter_map(|client| {
+            cache.errors[client as usize]
+                .as_deref()
+                .map(|err| (client, err))
+        })
+        .collect()
+}
+
+/// Under the accounts, why those of each client in `failed` could not be
+/// read, beside the client's name and once for the same words.
+fn push_failures(rows: &mut Vec<Entry>, failed: &[(Client, &str)]) {
+    if failed.is_empty() {
+        return;
+    }
+    rows.push(Entry::Separator);
+    let mut seen = HashSet::new();
+    for (client, err) in failed {
+        let line = format!("{} · {}", client_label(*client), err);
+        if seen.insert(line.clone()) {
+            rows.push(Entry::Row(Row {
+                text: line,
+                enabled: false,
+                style: Style::Plain,
+            }));
+        }
     }
 }
 
@@ -913,7 +950,7 @@ impl TrayState {
         if just_connected_remote {
             if let ActiveTarget::Remote { id, .. } = &self.target {
                 if let Some(cache) = self.caches.get_mut(id) {
-                    cache.remote_errors = Default::default();
+                    cache.errors = Default::default();
                 }
             }
         }
@@ -978,11 +1015,11 @@ impl TrayState {
         let cache = self.caches.entry(instance.to_owned()).or_default();
         change(&mut cache.accounts[client as usize]);
         cache.loaded = true;
-        cache.remote_errors[client as usize] = None;
+        cache.errors[client as usize] = None;
         true
     }
 
-    fn set_remote_error(
+    fn set_error(
         &mut self,
         instance: &str,
         generation: u64,
@@ -1001,11 +1038,11 @@ impl TrayState {
                 *lacks_tray_quota = true;
             }
             if let Some(cache) = self.caches.get_mut(instance) {
-                cache.remote_errors = Default::default();
+                cache.errors = Default::default();
             }
         } else {
             let cache = self.caches.entry(instance.to_owned()).or_default();
-            cache.remote_errors[client as usize] = Some(error);
+            cache.errors[client as usize] = Some(error);
             cache.loaded = true;
         }
         true
@@ -1031,11 +1068,16 @@ impl TrayState {
                 let accounts = cache
                     .map(|cache| cache.accounts.concat())
                     .unwrap_or_default();
+                let failed = failures(cache);
                 let loaded = cache.is_some_and(|cache| cache.loaded);
                 if accounts.is_empty() && !loaded && self.any_reading() {
                     plain(READING.into())
+                } else if let (true, Some((_, error))) = (accounts.is_empty(), failed.first()) {
+                    plain((*error).to_owned())
                 } else {
-                    entries_at(&accounts, current_ms)
+                    let mut rows = entries_at(&accounts, current_ms);
+                    push_failures(&mut rows, &failed);
+                    rows
                 }
             }
             ActiveTarget::Remote {
@@ -1073,18 +1115,7 @@ impl TrayState {
                 let accounts = cache
                     .map(|cache| cache.accounts.concat())
                     .unwrap_or_default();
-                let client_errors: Vec<(Client, &str)> = cache
-                    .map(|cache| {
-                        CLIENTS
-                            .into_iter()
-                            .filter_map(|client| {
-                                cache.remote_errors[client as usize]
-                                    .as_deref()
-                                    .map(|err| (client, err))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let client_errors = failures(cache);
                 if accounts.is_empty() {
                     let message = if self.any_reading() || *status == instances::Status::Connecting
                     {
@@ -1107,18 +1138,7 @@ impl TrayState {
                 }
                 rows.extend(entries_at(&accounts, current_ms));
                 if !client_errors.is_empty() {
-                    rows.push(Entry::Separator);
-                    let mut seen = HashSet::new();
-                    for (client, err) in client_errors {
-                        let line = format!("{} · {}", client_label(client), err);
-                        if seen.insert(line.clone()) {
-                            rows.push(Entry::Row(Row {
-                                text: line,
-                                enabled: false,
-                                style: Style::Plain,
-                            }));
-                        }
-                    }
+                    push_failures(&mut rows, &client_errors);
                 } else if *status == instances::Status::Offline {
                     if let Some(err) = conn_error.as_ref() {
                         rows.push(Entry::Separator);
@@ -1564,7 +1584,9 @@ impl Tray {
         }
     }
 
-    fn record_remote_error(
+    /// Says under `client`'s name why its accounts on `instance` could not be
+    /// read, on this machine as on another.
+    fn record_error(
         self: &Arc<Self>,
         instance: &str,
         generation: u64,
@@ -1578,7 +1600,7 @@ impl Tray {
             && self
                 .instances
                 .is_command_unsupported_live(instance, TRAY_QUOTA_CMD);
-        if self.state.lock().set_remote_error(
+        if self.state.lock().set_error(
             instance,
             generation,
             client,
@@ -1698,7 +1720,8 @@ impl Tray {
         let Ok(logins) =
             tauri::async_runtime::spawn_blocking(move || runtime.core.lock().quota_logins()).await
         else {
-            return;
+            let error = failure("Codex 账号列表读取中断");
+            return self.record_error(instances::LOCAL, generation, Client::Codex, error);
         };
         let named = |login: &core::QuotaLogin, plan: Option<&str>| {
             title(
@@ -1752,7 +1775,7 @@ impl Tray {
         {
             Ok(resp) => resp,
             Err(error) => {
-                self.record_remote_error(instance, generation, Client::Codex, error);
+                self.record_error(instance, generation, Client::Codex, error);
                 return;
             }
         };
@@ -1799,8 +1822,11 @@ impl Tray {
     }
 
     async fn claude_local(self: &Arc<Self>, generation: u64) {
-        let Ok(view) = commands::claude_quota_for_tray(&self.runtime).await else {
-            return;
+        let view = match commands::claude_quota_for_tray(&self.runtime).await {
+            Ok(view) => view,
+            Err(error) => {
+                return self.record_error(instances::LOCAL, generation, Client::Claude, error)
+            }
         };
         self.set(instances::LOCAL, generation, Client::Claude, |accounts| {
             accounts.clear();
@@ -1836,7 +1862,7 @@ impl Tray {
                     apply_remote_claude(accounts, resp.accounts);
                 });
             }
-            Err(error) => self.record_remote_error(instance, generation, Client::Claude, error),
+            Err(error) => self.record_error(instance, generation, Client::Claude, error),
         }
     }
 
@@ -1865,10 +1891,14 @@ impl Tray {
     async fn antigravity_saved_local(self: &Arc<Self>, generation: u64) {
         let _one = self.listing.lock().await;
         let usage = self.runtime.usage.clone();
-        let Ok(Ok(saved)) =
-            tauri::async_runtime::spawn_blocking(move || usage.antigravity_quotas()).await
-        else {
-            return;
+        let saved = tauri::async_runtime::spawn_blocking(move || usage.antigravity_quotas())
+            .await
+            .unwrap_or_else(|_| Err(failure("Antigravity 额度读取中断")));
+        let saved = match saved {
+            Ok(saved) => saved,
+            Err(error) => {
+                return self.record_error(instances::LOCAL, generation, Client::Antigravity, error)
+            }
         };
         let round = {
             let state = self.state.lock();
@@ -1943,7 +1973,7 @@ impl Tray {
                 });
             }
             Err(error) => {
-                self.record_remote_error(instance, generation, Client::Antigravity, error);
+                self.record_error(instance, generation, Client::Antigravity, error);
             }
         }
     }
@@ -1965,15 +1995,18 @@ impl Tray {
                 Some(channel)
             }
             Err(error) => {
-                self.record_remote_error(instance, generation, Client::Antigravity, error);
+                self.record_error(instance, generation, Client::Antigravity, error);
                 None
             }
         }
     }
 
     async fn grok_local(self: &Arc<Self>, generation: u64) {
-        let Ok(home) = self.runtime.home(ClientId::Grok) else {
-            return;
+        let home = match self.runtime.home(ClientId::Grok) {
+            Ok(home) => home,
+            Err(error) => {
+                return self.record_error(instances::LOCAL, generation, Client::Grok, error)
+            }
         };
         let quota = grok_quota::quota(&home).await;
         let fetched_at = now_ms();
@@ -1993,20 +2026,19 @@ impl Tray {
                     apply_remote_grok(accounts, resp.accounts);
                 });
             }
-            Err(error) => self.record_remote_error(instance, generation, Client::Grok, error),
+            Err(error) => self.record_error(instance, generation, Client::Grok, error),
         }
     }
 
     async fn pi_local(self: &Arc<Self>, generation: u64) {
-        let Ok(told) =
-            crate::tray_quota_rpc::get_tray_quota(&self.runtime, TrayQuotaClient::Pi, true, None)
-                .await
-        else {
-            return;
-        };
-        self.set(instances::LOCAL, generation, Client::Pi, |accounts| {
-            apply_pi(accounts, told.accounts);
-        });
+        match crate::tray_quota_rpc::get_tray_quota(&self.runtime, TrayQuotaClient::Pi, true, None)
+            .await
+        {
+            Ok(told) => self.set(instances::LOCAL, generation, Client::Pi, |accounts| {
+                apply_pi(accounts, told.accounts);
+            }),
+            Err(error) => self.record_error(instances::LOCAL, generation, Client::Pi, error),
+        }
     }
 
     /// A server from before pi is not asked, and its failing to answer for
@@ -2032,7 +2064,7 @@ impl Tray {
             Ok(told) => self.set(instance, generation, Client::Pi, |accounts| {
                 apply_pi(accounts, told);
             }),
-            Err(error) => self.record_remote_error(instance, generation, Client::Pi, error),
+            Err(error) => self.record_error(instance, generation, Client::Pi, error),
         }
     }
 }
