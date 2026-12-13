@@ -82,6 +82,18 @@ const emptyLogin: LoginState = {
   code: null,
   message: "",
 };
+/** Where the window can hold an edit that is not saved. */
+const DRAFTS = [
+  "config",
+  "gateway",
+  "usage",
+  "dialog",
+  "accounts",
+  "exchange",
+  "instance",
+  "imports",
+] as const;
+type Draft = (typeof DRAFTS)[number];
 /** The whole window starts over with the instance it shows. */
 export default function App() {
   return <Shell key={useInstance().key} />;
@@ -139,54 +151,39 @@ function Shell() {
     state?.error && state.error !== dismissedStateError ? state.error : "";
   const bannerError =
     error || (state ? "" : loadError) || visibleStateError;
-  const dirtyRef = useRef(false),
-    pageRef = useRef(page);
-  const gatewayDirty = useRef(false);
-  const usageDirty = useRef(false);
-  const dialogDirty = useRef(false);
+  const pageRef = useRef(page);
+  // The ones that hold an unsaved edit now, each told by what holds it.
+  const drafts = useRef(new Set<Draft>());
+  const draftChanged = useMemo(
+    () =>
+      Object.fromEntries(
+        DRAFTS.map((name) => [
+          name,
+          (dirty: boolean) => {
+            if (dirty) drafts.current.add(name);
+            else drafts.current.delete(name);
+          },
+        ]),
+      ) as Record<Draft, (dirty: boolean) => void>,
+    [],
+  );
+  /**
+   * Whether going on would drop an edit. An import being confirmed stays over
+   * the pages and their dialogs, so it counts only with `imports`: where the
+   * window, or the instance the import is for, goes away.
+   */
+  const unsaved = useCallback((imports = false) => {
+    for (const name of drafts.current)
+      if (imports || name !== "imports") return true;
+    return false;
+  }, []);
   const dialogCloseDirty = useRef(false);
-  const accountsDirty = useRef(false);
-  const exchangeDirty = useRef(false);
-  const instanceDirty = useRef(false);
-  const providerImportDirty = useRef(false);
   const closingMain = useRef(false);
-  const usageDraftChanged = useCallback((value: boolean) => {
-    usageDirty.current = value;
-  }, []);
-  const dialogDraftChanged = useCallback((value: boolean) => {
-    dialogDirty.current = value;
-  }, []);
   const dialogCloseDraftChanged = useCallback((value: boolean) => {
     dialogCloseDirty.current = value;
   }, []);
-  const accountsDraftChanged = useCallback((value: boolean) => {
-    accountsDirty.current = value;
-  }, []);
-  const exchangeDraftChanged = useCallback((value: boolean) => {
-    exchangeDirty.current = value;
-  }, []);
-  const instanceDraftChanged = useCallback((value: boolean) => {
-    instanceDirty.current = value;
-  }, []);
-  const providerImportDraftChanged = useCallback((value: boolean) => {
-    providerImportDirty.current = value;
-  }, []);
-  // Restarting for an update asks first when any of these holds an edit.
-  useEffect(
-    () =>
-      watchDrafts(
-        () =>
-          gatewayDirty.current ||
-          usageDirty.current ||
-          dirtyRef.current ||
-          dialogDirty.current ||
-          accountsDirty.current ||
-          exchangeDirty.current ||
-          instanceDirty.current ||
-          providerImportDirty.current,
-      ),
-    [],
-  );
+  // Restarting for an update asks first when anything holds an edit.
+  useEffect(() => watchDrafts(() => unsaved(true)), [unsaved]);
   const [focusEvent, setFocusEvent] = useState<{
     id: string;
     clientId: ClientId;
@@ -199,26 +196,14 @@ function Shell() {
     action?: ProviderAction;
     sequence: number;
   } | null>(null);
-  const gatewayDraftChanged = useCallback((value: boolean) => {
-    gatewayDirty.current = value;
-  }, []);
-  dirtyRef.current = dirty;
+  draftChanged.config(dirty);
   pageRef.current = page;
   const notify = useCallback((s: string) => setMessage(s), []);
   const leaveInstance = useCallback(
     async () =>
       (await flushTestPrompt()) &&
-      (!(
-        gatewayDirty.current ||
-        usageDirty.current ||
-        dirtyRef.current ||
-        dialogDirty.current ||
-        accountsDirty.current ||
-        exchangeDirty.current ||
-        instanceDirty.current
-      ) ||
-        confirmAction("切换实例会丢弃未保存的修改。")),
-    [],
+      (!unsaved(true) || confirmAction("切换实例会丢弃未保存的修改。")),
+    [unsaved],
   );
   const navigate = useCallback(
     async (
@@ -227,16 +212,16 @@ function Shell() {
       if (next === pageRef.current) return;
       if (!(await flushTestPrompt())) return;
       if (
-        (gatewayDirty.current ||
-          usageDirty.current ||
-          accountsDirty.current) &&
+        (drafts.current.has("gateway") ||
+          drafts.current.has("usage") ||
+          drafts.current.has("accounts")) &&
         !(await confirmAction("离开当前页面会丢弃未保存的表单。"))
       )
         return;
       if (
         pageRef.current === "config" &&
         next !== "config" &&
-        dirtyRef.current &&
+        drafts.current.has("config") &&
         !(await confirmAction("离开配置页会丢弃未保存的草稿。"))
       )
         return;
@@ -254,8 +239,8 @@ function Shell() {
   const confirmPlatformChange = useCallback(
     async () =>
       !(
-        (pageRef.current === "gateway" && gatewayDirty.current) ||
-        (pageRef.current === "config" && dirtyRef.current)
+        (pageRef.current === "gateway" && drafts.current.has("gateway")) ||
+        (pageRef.current === "config" && drafts.current.has("config"))
       ) || confirmAction("更改启用平台可能会丢弃当前页面未保存的修改。"),
     [],
   );
@@ -288,14 +273,6 @@ function Shell() {
     let receivedAppUpdate = false;
     let receivedAppInstall = false;
     const events = subscriptions((e) => setError(errorOf(e).message));
-    const hasUnsavedDraft = () =>
-      gatewayDirty.current ||
-      usageDirty.current ||
-      dirtyRef.current ||
-      dialogDirty.current ||
-      accountsDirty.current ||
-      exchangeDirty.current ||
-      instanceDirty.current;
     const readyWatches = Promise.all([
       events.watch("switch-state", (next) => {
         receivedAccountState = true;
@@ -308,7 +285,7 @@ function Shell() {
           ? (async () => {
               if (!(await flushTestPrompt())) return;
               if (
-                hasUnsavedDraft() &&
+                unsaved() &&
                 !(await confirmAction("打开设置会丢弃未保存的草稿。"))
               )
                 return;
@@ -331,7 +308,7 @@ function Shell() {
       events.watch("provider-settings", async (p) => {
         if (!(await flushTestPrompt())) return;
         if (
-          hasUnsavedDraft() &&
+          unsaved() &&
           !(await confirmAction(
             `${p.action === "testing" ? "打开连接测试" : p.action === "edit" ? "打开编辑 API" : "打开白名单"}会丢弃未保存的草稿。`,
           ))
@@ -348,7 +325,7 @@ function Shell() {
       events.watch("event-log", async (p) => {
         if (!(await flushTestPrompt())) return;
         if (
-          hasUnsavedDraft() &&
+          unsaved() &&
           !(await confirmAction("查看日志会丢弃未保存的草稿。"))
         )
           return;
@@ -383,7 +360,7 @@ function Shell() {
             }
           };
           if (!(await flushTestPrompt(restoreIfHidden))) return;
-          if (hasUnsavedDraft() || providerImportDirty.current) {
+          if (unsaved(true)) {
             await restoreIfHidden();
             if (!(await confirmAction("关闭窗口会丢弃未保存的修改。"))) return;
           }
@@ -443,7 +420,7 @@ function Shell() {
       events.dispose();
       media.removeEventListener("change", change);
     };
-  }, [navigate]);
+  }, [navigate, unsaved]);
   useEffect(() => {
     if (!message) return;
     const t = setTimeout(() => setMessage(""), 6500);
@@ -526,7 +503,7 @@ function Shell() {
   const chooseAccountClient = async (next: typeof accountClient) => {
     if (next === shownAccountClient) return;
     if (
-      accountsDirty.current &&
+      drafts.current.has("accounts") &&
       !(await confirmAction("切换客户端会丢弃未保存的表单。"))
     )
       return;
@@ -581,7 +558,7 @@ function Shell() {
         </div>
         <InstanceSwitch
           confirm={leaveInstance}
-          onDirtyChange={instanceDraftChanged}
+          onDirtyChange={draftChanged.instance}
         />
         <nav aria-label="主导航">
           <button
@@ -684,7 +661,7 @@ function Shell() {
           </Suspense>
         ) : page === "usage" ? (
           <Suspense fallback={null}>
-            <Usage onDirtyChange={usageDraftChanged} />
+            <Usage onDirtyChange={draftChanged.usage} />
           </Suspense>
         ) : page === "logs" ? (
           <Suspense fallback={null}>
@@ -700,21 +677,21 @@ function Shell() {
                 heading={accountHeading}
                 notify={notify}
                 setError={setError}
-                onDirtyChange={accountsDraftChanged}
+                onDirtyChange={draftChanged.accounts}
               />
             ) : shownAccountClient === "claude" ? (
               <ClaudeAccounts
                 heading={accountHeading}
                 notify={notify}
                 setError={setError}
-                onDirtyChange={accountsDraftChanged}
+                onDirtyChange={draftChanged.accounts}
               />
             ) : shownAccountClient === "pi" ? (
               <PiAccounts
                 heading={accountHeading}
                 notify={notify}
                 setError={setError}
-                onDirtyChange={accountsDraftChanged}
+                onDirtyChange={draftChanged.accounts}
               />
             ) : (
               <>
@@ -993,7 +970,7 @@ function Shell() {
               focusProvider={focusProvider}
               onFocusHandled={() => setFocusProvider(null)}
               notify={notify}
-              onDirtyChange={gatewayDraftChanged}
+              onDirtyChange={draftChanged.gateway}
               enabledClients={enabled}
             />
           </Suspense>
@@ -1034,7 +1011,7 @@ function Shell() {
       <ProviderImports
         notify={notify}
         blocked={dirty}
-        onDirtyChange={providerImportDraftChanged}
+        onDirtyChange={draftChanged.imports}
       />
       {dialog && state && (
         <AppModal
@@ -1054,7 +1031,7 @@ function Shell() {
               const needsCloseConfirm =
                 dialog === "settings"
                   ? dialogCloseDirty.current
-                  : dialogDirty.current;
+                  : drafts.current.has("dialog");
               if (
                 needsCloseConfirm &&
                 !(await confirmAction("放弃未保存的修改？"))
@@ -1095,7 +1072,7 @@ function Shell() {
               <SettingsForm
                 preferences={preferences}
                 onThemePreview={setThemePreview}
-                onDirtyChange={dialogDraftChanged}
+                onDirtyChange={draftChanged.dialog}
                 onCloseDirtyChange={dialogCloseDraftChanged}
                 confirmPlatformChange={confirmPlatformChange}
                 appUpdate={appUpdate}
@@ -1116,7 +1093,7 @@ function Shell() {
           ) : (
             <AccountEdit
               dialog={dialog}
-              onDirtyChange={dialogDraftChanged}
+              onDirtyChange={draftChanged.dialog}
               onDone={(s) => {
                 setState(s);
                 setDialog(null);
@@ -1132,7 +1109,7 @@ function Shell() {
             close={() => setExchangeMode(null)}
             update={setState}
             notify={notify}
-            onDirtyChange={exchangeDraftChanged}
+            onDirtyChange={draftChanged.exchange}
           />
         </Suspense>
       )}
