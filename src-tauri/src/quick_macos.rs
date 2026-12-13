@@ -2428,7 +2428,13 @@ impl Host {
                     }
                     continue;
                 }
-                if !host.state.lock().power_busy {
+                // A server's lid is not this machine's, and a Mac without a
+                // battery does not grow one: neither is read.
+                let wanted = host.server().is_none() && {
+                    let st = host.state.lock();
+                    !st.power_busy && st.power_state.as_ref().is_none_or(|p| p.supported)
+                };
+                if wanted {
                     if let Some(r) = host
                         .app
                         .try_state::<Arc<Runtime>>()
