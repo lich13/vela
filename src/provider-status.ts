@@ -87,24 +87,37 @@ function providerStatus(p: Provider): string {
       return `${label} · ${providerStatus(scoped)}`;
     }
   }
-  const seconds = Math.max(0, h.retryIn);
+  // A circuit that stays shut until it is reset by hand sends the largest
+  // u64 as `retryIn`: no number of seconds, so the text names none.
+  const seconds =
+    h.retryIn >= Number.MAX_SAFE_INTEGER ? null : Math.max(0, h.retryIn);
+  const wait = (s: number | null) =>
+    s === null ? "" : s ? `等待${s}秒` : "待请求探测";
   if (h.probeInFlight)
     return ["恢复探测中", reason].filter(Boolean).join(" · ");
   if (h.state === "open")
-    return ["熔断", reason, seconds ? `等待${seconds}秒` : "待请求探测"]
-      .filter(Boolean)
-      .join(" · ");
+    return ["熔断", reason, wait(seconds)].filter(Boolean).join(" · ");
   if (
     h.cooldownReason === "capacity_retry" ||
     h.cooldownReason === "rate_limit" ||
     h.cooldownReason === "hard_rejection"
   )
-    return `${limitLabel(h.cause) || (h.cause?.status === 429 || h.cooldownReason === "rate_limit" ? "限流 429" : "容量不足")} · ${seconds ? `等待${seconds}秒` : "待请求探测"}`;
+    return [
+      limitLabel(h.cause) ||
+        (h.cause?.status === 429 || h.cooldownReason === "rate_limit"
+          ? "限流 429"
+          : "容量不足"),
+      wait(seconds),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   if (
     h.cooldownReason === "single_provider_protected" ||
     h.cooldownReason === "retry_after"
   )
-    return `${reason || "单供应商保护"} · 冷却${seconds}秒`;
+    return [reason || "单供应商保护", seconds === null ? "" : `冷却${seconds}秒`]
+      .filter(Boolean)
+      .join(" · ");
   if (h.state === "half_open")
     return ["待请求探测", reason].filter(Boolean).join(" · ");
   if (p.rpmLimited)

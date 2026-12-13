@@ -83,6 +83,35 @@ it("uses network and WebSocket causes for protected cooldowns", () => {
   expect(providerStatus(p)).toBe("连接中断 · 冷却4秒");
 });
 
+it("names no seconds while only a reset by hand opens the circuit", () => {
+  const p = provider();
+  // u64::MAX as the gateway sends it, parsed as JSON.
+  const unbounded = JSON.parse("18446744073709551615") as number;
+  const cause = {
+    eventId: "fixture-event-rejected",
+    code: "RATE_LIMITED",
+    reason: "rate_limit",
+    status: 429,
+    wsCloseCode: null,
+  };
+  p.health = { ...p.health, state: "open", retryIn: unbounded, cause };
+  expect(providerStatus(p)).toBe("熔断 · 上游 429");
+  p.health = {
+    ...p.health,
+    state: "closed",
+    cooldownReason: "hard_rejection",
+    retryIn: unbounded,
+  };
+  expect(providerStatus(p)).toBe("限流 429");
+  p.health = {
+    ...p.health,
+    cooldownReason: "retry_after",
+    retryIn: unbounded,
+    cause: null,
+  };
+  expect(providerStatus(p)).toBe("单供应商保护");
+});
+
 it("retains useful non-cause statuses and clamps negative retry values", () => {
   const p = provider();
   p.health = { ...p.health, cooldownReason: "retry_after", retryIn: -3 };
