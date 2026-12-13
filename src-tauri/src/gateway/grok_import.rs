@@ -29,7 +29,8 @@ struct Pending {
     token: String,
     revision: String,
     home: PathBuf,
-    config: String,
+    /// `None` while Grok has no `config.toml` of its own.
+    config: Option<String>,
     environment: Option<String>,
     profile: Profile,
     after_config: String,
@@ -132,6 +133,14 @@ pub(super) fn remove_environment(text: &str, names: &BTreeSet<String>) -> String
 }
 fn document(text: &str) -> Result<DocumentMut> {
     text.parse().map_err(|_| error("Grok 配置不是有效的 TOML"))
+}
+/// The user's own `config.toml`. Grok may have none and take its models from
+/// a managed layer: the import then makes the file.
+fn own_config(home: &Path) -> Result<Option<String>> {
+    storage::read_user_optional(&home.join("config.toml"))?
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(|_| error("Grok 配置不是 UTF-8"))
 }
 fn set_selected(doc: &mut DocumentMut, selected: &str) {
     if !doc.contains_key("models") {
@@ -382,8 +391,13 @@ impl Transaction {
                 let written = storage::revision(Some(change.after.as_bytes()));
                 restored &= match &change.before {
                     Some(before) => write(path, before.as_bytes(), &written).is_ok(),
-                    None if *path == store_path => std::fs::remove_file(path).is_ok(),
-                    None => storage::remove_user_file(path).is_ok(),
+                    // Only config.toml can have been made here: the store is
+                    // written last and is never among the files put back.
+                    None => {
+                        storage::read_user_optional(path)
+                            .is_ok_and(|raw| storage::revision(raw.as_deref()) == written)
+                            && storage::remove_user_file(path).is_ok()
+                    }
                 };
             }
             return Err(if restored {
@@ -420,7 +434,7 @@ impl Gateway {
         if s.running || self.0.data.join("gateway-recovery.json").exists() {
             return Err(error("请先停用 Grok 网关并完成配置恢复，再导入"));
         }
-        let (_, config) = grok_config::read(home)?;
+        let config = own_config(home)?;
         let effective =
             super::grok_layers::read_with_environment(home, use_environment, inherited)?;
         let env = effective.environment.clone();
@@ -476,7 +490,11 @@ impl Gateway {
             {
                 return Err(AppError::new(code::MANAGED, "不能导入网关的本地凭据"));
             }
-            let after_config = migrate(&config, &p, s.store.grok_api_model.is_some())?;
+            let after_config = migrate(
+                config.as_deref().unwrap_or_default(),
+                &p,
+                s.store.grok_api_model.is_some(),
+            )?;
             super::model::base_url(
                 p.pair.base_url.as_deref().unwrap(),
                 self.try_listener_view()?.port,
@@ -559,7 +577,7 @@ impl Gateway {
                 "Grok 配置或供应商库已变化，请重新预览",
             ));
         }
-        if grok_config::read(home)?.1 != p.config
+        if own_config(home)? != p.config
             || !super::grok_layers::unchanged(&p.layers)?
             || super::grok_layers::environment_snapshot(&|name| std::env::var(name).ok())
                 != p.overlays
@@ -654,7 +672,7 @@ impl Gateway {
         let transaction = Transaction {
             home: home.to_owned(),
             config: Change {
-                before: Some(p.config.clone()),
+                before: p.config.clone(),
                 after: p.after_config.clone(),
             },
             environment: p.after_environment.as_ref().map(|after| Change {
