@@ -213,11 +213,7 @@ async fn response_error_frame(
     {
         return fail(None, &said.for_pi());
     }
-    let encoding = response
-        .headers()
-        .get(header::CONTENT_ENCODING)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
+    let encoding = super::forward::content_encoding(response.headers()).unwrap_or("");
     let (mut decoder, unsupported) = Decoder::new(
         BoundedSink {
             buf: Vec::with_capacity(512),
@@ -333,48 +329,48 @@ pub(super) async fn waiting(
                 .await;
             return;
         }
-        let is_sse = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|h| h.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
-            });
         // A streamed request must get events; JSON cannot be spliced into an SSE body.
-        if !is_sse {
+        if !super::forward::event_stream(response.headers()) {
             let _ = tx
                 .send(Ok(response_error_frame(call, response, 502, client).await))
                 .await;
             return;
         }
-        let encoding = response
-            .headers()
-            .get(header::CONTENT_ENCODING)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
+        let encoding = super::forward::content_encoding(response.headers()).unwrap_or("");
         let (mut decoder, unsupported) = Decoder::new(Vec::new(), encoding);
         if unsupported {
             let _ = tx.send(Ok(fallback_failure(call, 502))).await;
             return;
         }
         let mut body = response.into_body();
-        while let Some(frame) = body.frame().await {
+        loop {
+            // A client that left gives the response back at once, not at the
+            // upstream's next frame: the relay behind it frees its provider.
+            let frame = tokio::select! {
+                biased;
+                _ = tx.closed() => return,
+                frame = body.frame() => frame,
+            };
+            let Some(frame) = frame else {
+                break;
+            };
             match frame {
                 Ok(frame) => {
-                    if let Some(bytes) = frame.data_ref() {
-                        if decoder.feed(bytes).is_err() {
+                    let Ok(data) = frame.into_data() else {
+                        continue;
+                    };
+                    let bytes = if matches!(decoder, Decoder::Plain(_)) {
+                        // Nothing to decode: the frame goes on as it came.
+                        data
+                    } else {
+                        if decoder.feed(&data).is_err() {
                             let _ = tx.send(Ok(fallback_failure(call, 502))).await;
                             return;
                         }
-                        let bytes = std::mem::take(decoder.sink());
-                        if !bytes.is_empty()
-                            && tx.send(Ok(Frame::data(Bytes::from(bytes)))).await.is_err()
-                        {
-                            return;
-                        }
+                        Bytes::from(std::mem::take(decoder.sink()))
+                    };
+                    if !bytes.is_empty() && tx.send(Ok(Frame::data(bytes))).await.is_err() {
+                        return;
                     }
                 }
                 Err(_) => {
