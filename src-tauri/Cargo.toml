@@ -13,6 +13,8 @@ crate-type = ["rlib"]
 [[bin]]
 name = "vela"
 path = "src/main.rs"
+# It has no tests of its own; those that run the program are in tests/.
+test = false
 
 [features]
 default = ["desktop"]
