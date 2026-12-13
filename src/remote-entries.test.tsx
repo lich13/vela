@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => ({
   ...(await import("./test-bridge")).unfrozenBridge,
   preview: true,
@@ -43,8 +43,6 @@ const older = (): InstanceState => {
   ];
   return state;
 };
-const calls = (name: string) =>
-  mock.command.mock.calls.filter(([called]) => called === name);
 beforeEach(() => {
   localStorage.clear();
   mock.listeners.clear();

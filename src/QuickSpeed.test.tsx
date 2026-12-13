@@ -1,6 +1,6 @@
 import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import type { InstanceState, QuickPreferences } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
@@ -35,8 +35,7 @@ const local: InstanceState = {
   connection: { status: "local", version: null, error: null, unsupported: [] },
 };
 let quick: QuickPreferences;
-const asked = () =>
-  mock.command.mock.calls.filter(([name]) => name === "get_usage_speed").length;
+const asked = () => calls("get_usage_speed").length;
 /** The small dials, in the order they stand in. */
 const platforms = () =>
   screen

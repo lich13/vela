@@ -21,7 +21,7 @@ import type {
   UsageState,
 } from "./usage-types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 import { detailValue, usageAttempt, usageRecord } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
@@ -228,10 +228,6 @@ beforeEach(() => {
     },
   );
 });
-
-function calls(name: string) {
-  return mock.command.mock.calls.filter(([command]) => command === name);
-}
 
 function metric(label: string) {
   return screen

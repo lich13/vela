@@ -16,6 +16,10 @@ export const mock = {
   listeners: new Map<string, (value?: unknown) => void>(),
 };
 
+/** Every call of one command so far, oldest first, each as `[name, args]`. */
+export const calls = (name: string) =>
+  command.mock.calls.filter(([called]) => called === name);
+
 /**
  * Stands in for `./bridge`:
  * `vi.mock("./bridge", async () => (await import("./test-bridge")).bridge)`.

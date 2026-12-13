@@ -9,7 +9,7 @@ import type {
   ProviderTestModels,
   ProviderTestError,
 } from "./bridge-contracts";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import ProviderTesting from "./ProviderTesting";
 type FingerprintBankState = ProviderTestingState["banks"]["modelTrace"];
@@ -411,9 +411,7 @@ it.each([
       "检查中",
     );
     expect(
-      mock.command.mock.calls
-        .filter(([name]) => name === "provider_test_update_bank")
-        .map(([, args]) => args.engine),
+      calls("provider_test_update_bank").map(([, args]) => args.engine),
     ).toEqual(["modelTrace", "lmDetector"]);
     bank.checkedAt = 1_760_000_000_000;
     bank.updatedAt = result === "updated" ? bank.checkedAt : 1_750_000_000_000;

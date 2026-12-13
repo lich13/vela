@@ -8,7 +8,7 @@ import {
   type UsageFilter,
   type UsageRecord,
 } from "./usage-types";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 import {
   detailValue,
   serveUsage,
@@ -60,9 +60,7 @@ function serve(handedOut?: Record<string, EntryKey[]>) {
 
 /** The filters a command was asked with, in turn. */
 const filters = (name: string) =>
-  mock.command.mock.calls
-    .filter(([called]) => called === name)
-    .map(([, args]) => (args as { filter: UsageFilter }).filter);
+  calls(name).map(([, args]) => (args as { filter: UsageFilter }).filter);
 const options = (select: HTMLElement) =>
   within(select)
     .getAllByRole("option")

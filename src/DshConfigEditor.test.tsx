@@ -8,7 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DshFileView } from "./bridge-contracts";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 vi.mock("./CodeMirrorSurface", () => ({
@@ -69,10 +69,7 @@ beforeEach(() => {
     throw Error("unexpected fixture command");
   });
 });
-const lastRead = () =>
-  mock.command.mock.calls
-    .filter(([name]) => name === "read_dsh_file")
-    .at(-1)?.[1];
+const lastRead = () => calls("read_dsh_file").at(-1)?.[1];
 function mount() {
   render(
     <DshConfigEditor
@@ -364,9 +361,7 @@ it("表单的修改还在写入草稿时连按两次保存，只保存一次", a
   await user.click(screen.getByRole("button", { name: "保存" }));
   await act(async () => gate.open!());
   await waitFor(() => expect(screen.queryByText(/未保存/)).toBeNull());
-  expect(
-    mock.command.mock.calls.filter(([name]) => name === "save_dsh_file"),
-  ).toHaveLength(1);
+  expect(calls("save_dsh_file")).toHaveLength(1);
   expect(doc.text).toBe("enabled: true\n");
   expect(screen.queryByRole("alert")).toBeNull();
 });
@@ -380,9 +375,7 @@ it("does not enable CodeMirror and reads config tree once when opening valid vis
     expect(await screen.findByRole("switch", { name: "enabled" })).toBeInTheDocument();
     expect(spy.mock.calls.length).toBeGreaterThan(0);
     expect(spy.mock.calls.every(([enabled]) => enabled === false)).toBe(true);
-    expect(
-      mock.command.mock.calls.filter(([name]) => name === "read_config_tree"),
-    ).toHaveLength(1);
+    expect(calls("read_config_tree")).toHaveLength(1);
   } finally {
     spy.mockRestore();
   }

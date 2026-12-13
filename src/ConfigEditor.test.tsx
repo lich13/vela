@@ -9,7 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, it, expect, vi } from "vitest";
 import type { ClientId, ConfigDocument } from "./types";
-import { mock as mocks } from "./test-bridge";
+import { calls, mock as mocks } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
@@ -107,11 +107,7 @@ it("shares visual/source drafts, edits the effective model, and saves once with 
   await u.click(screen.getByRole("button", { name: "可视化" }));
   expect(screen.getByLabelText("默认模型")).toHaveValue("manual-model");
   fireEvent.keyDown(window, { key: "s", ctrlKey: true });
-  await waitFor(() =>
-    expect(
-      mocks.command.mock.calls.filter(([n]) => n === "save_config"),
-    ).toHaveLength(1),
-  );
+  await waitFor(() => expect(calls("save_config")).toHaveLength(1));
   expect(doc.text).toContain('"future":0');
   expect(mocks.command).toHaveBeenCalledWith(
     "save_config",

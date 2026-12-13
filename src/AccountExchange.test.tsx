@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { ViewState } from "./types";
 import type { PreparedTemplate } from "./TemplateChoice";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import AccountExchange from "./AccountExchange";
@@ -147,10 +147,6 @@ function mount(mode: "import" | "export") {
     />,
   );
   return { ...view, close, update, notify };
-}
-
-function calls(name: string) {
-  return mock.command.mock.calls.filter(([command]) => command === name);
 }
 
 function deferred<T>() {

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { gatewayDemo } from "./test-fixtures";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import ProviderImports from "./ProviderImports";
 import type { PendingImport } from "./bridge-contracts";
@@ -130,11 +130,7 @@ it("does not duplicate a pending import when events or clicks repeat", async () 
   expect(within(dialog).getByRole("button", { name: "取消" })).toBeDisabled();
   await user.click(confirm);
   await act(async () => mock.listeners.get("provider-imports")?.());
-  expect(
-    mock.command.mock.calls.filter(
-      ([name]) => name === "confirm_provider_import",
-    ),
-  ).toHaveLength(1);
+  expect(calls("confirm_provider_import")).toHaveLength(1);
   await act(async () => finish());
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),

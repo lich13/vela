@@ -2,7 +2,7 @@ import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import type { ClientId, GatewayState, ProviderQuota } from "./types";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
 import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
@@ -82,8 +82,7 @@ describe("gateway controls", () => {
         expect.objectContaining({ expectedRevision: original }),
       );
       expect(key).toHaveValue("fixture-key");
-      const writes = () =>
-        mock.command.mock.calls.filter(([name]) => name === "update_gateway");
+      const writes = () => calls("update_gateway");
       expect(writes()).toHaveLength(1);
       // The authoritative version can change again without delivering a frontend event.
       current = { ...current, revision: "latest-on-retry" };
@@ -178,9 +177,7 @@ describe("gateway controls", () => {
         screen.queryByRole("dialog", { name: /^编辑供应商/ }),
       ).not.toBeInTheDocument(),
     );
-    const edits = mock.command.mock.calls
-      .filter(([command]) => command === "update_gateway")
-      .map(([, args]) => args);
+    const edits = calls("update_gateway").map(([, args]) => args);
     expect(edits).toHaveLength(2);
     expect(edits[0]).toEqual({
       clientId: "codex",
@@ -555,9 +552,7 @@ it("refreshes authoritative configuration after a cap conflict, preserves input 
     screen.getByRole("button", { name: "api.example.com 并发上限" }),
   ).toHaveTextContent("并发 0/12");
   expect(
-    mock.command.mock.calls
-      .filter(([name]) => name === "update_gateway")
-      .map(([, args]) => args.edit.op),
+    calls("update_gateway").map(([, args]) => args.edit.op),
   ).toEqual(["concurrencyProvider", "concurrencyProvider"]);
   expect(state.providers[0].queued).toBe(false);
 });
@@ -672,9 +667,7 @@ describe("client isolation", () => {
     await user.click(screen.getByRole("button", { name: "Codex" }));
     await screen.findByLabelText(`${state.providers[0].name} 操作`);
     expect(
-      mock.command.mock.calls
-        .filter(([name]) => name === "get_gateway")
-        .map(([, args]) => args.clientId),
+      calls("get_gateway").map(([, args]) => args.clientId),
     ).toEqual(["codex", "claude", "codex"]);
     expect(
       mock.command.mock.calls.some(([name]) => name === "update_gateway"),
@@ -1007,10 +1000,7 @@ it("asks before a tab switch drops an unsaved draft", async () => {
 });
 
 describe("saving a draft from the tab bar", () => {
-  const edits = () =>
-    mock.command.mock.calls
-      .filter(([name]) => name === "update_gateway")
-      .map(([, args]) => args.edit);
+  const edits = () => calls("update_gateway").map(([, args]) => args.edit);
   const choose = async (label: string) =>
     userEvent.click(
       within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(

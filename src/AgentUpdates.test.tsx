@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import AgentUpdates from "./AgentUpdates";
 import type { InstanceState } from "./bridge-contracts";
@@ -94,8 +94,6 @@ const result = (
   version: null,
   ...over,
 });
-const calls = (name: string) =>
-  mock.command.mock.calls.filter(([called]) => called === name);
 let hidden: Record<string, ClientId[]> = {};
 let quick: () => Promise<unknown>;
 let update: (client: ClientId) => Promise<AgentUpdateResult>;

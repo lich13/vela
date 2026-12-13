@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 import { eventRecord, serveEvents } from "./test-fixtures";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -42,9 +42,9 @@ const older = () => instance("m1", ["set_pi_link"]);
 const tabs = () =>
   screen.getAllByRole("tab").map((tab) => tab.textContent ?? "");
 const origins = () =>
-  mock.command.mock.calls
-    .filter(([name]) => name === "get_app_events")
-    .map(([, args]) => (args as { filter: { origin: string } }).filter.origin);
+  calls("get_app_events").map(
+    ([, args]) => (args as { filter: { origin: string } }).filter.origin,
+  );
 
 beforeEach(() => {
   serveEvents(() => [eventRecord({ id: "fixture-event" })]);

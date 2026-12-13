@@ -11,7 +11,7 @@ import type {
 } from "./usage-types";
 import { detailValue, usageState } from "./test-fixtures";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import Usage from "./Usage";
@@ -152,9 +152,7 @@ beforeEach(() => {
 });
 
 function lastFilter(name: string): UsageFilter {
-  const call = mock.command.mock.calls
-    .filter(([command]) => command === name)
-    .at(-1);
+  const call = calls(name).at(-1);
   if (!call) throw new Error(`Missing fixture command: ${name}`);
   return (call[1] as { filter: UsageFilter }).filter;
 }

@@ -3,7 +3,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import type { GatewayState } from "./types";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
 import { gatewayDemo } from "./test-fixtures";
@@ -34,10 +34,7 @@ const instances = (active: "local" | "m1"): InstanceState => ({
 });
 let state: GatewayState;
 const notify = vi.fn();
-const writes = () =>
-  mock.command.mock.calls
-    .filter(([name]) => name === "update_gateway")
-    .map(([, args]) => args);
+const writes = () => calls("update_gateway").map(([, args]) => args);
 /** The page with the block opened: it starts out closed. */
 const open = async (user: UserEvent) => {
   render(<Gateway notify={notify} />);

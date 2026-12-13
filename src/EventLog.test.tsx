@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventRecord } from "./EventLog";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 import { eventRecord } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
@@ -70,7 +70,7 @@ beforeEach(() => {
 });
 
 function eventCalls() {
-  return mock.command.mock.calls.filter(([name]) => name === "get_app_events");
+  return calls("get_app_events");
 }
 
 it("starts a fresh visible request and ignores an older hidden-window response", async () => {
@@ -393,8 +393,7 @@ it("queries providers only on mount and keeps event names through filtering and 
   const user = userEvent.setup();
   render(<EventLog />);
   await screen.findByRole("button", { name: /模型不支持/ });
-  const gateways = () =>
-    mock.command.mock.calls.filter(([name]) => name === "get_gateway");
+  const gateways = () => calls("get_gateway");
   expect(gateways()).toHaveLength(6);
   const initial = eventCalls().length;
   await user.selectOptions(
@@ -919,9 +918,7 @@ it("offers Antigravity in the client filter and preserves live gateway-state upd
   expect(
     within(providerSelect).queryByRole("option", { name: "Stale Agy Provider" }),
   ).not.toBeInTheDocument();
-  expect(
-    mock.command.mock.calls.filter(([name]) => name === "get_gateway"),
-  ).toHaveLength(0);
+  expect(calls("get_gateway")).toHaveLength(0);
 });
 
 it("falls back to per-client get_gateway when a cold remote server rejects get_gateway_directory with UNSUPPORTED", async () => {
@@ -937,11 +934,7 @@ it("falls back to per-client get_gateway when a cold remote server rejects get_g
   });
   render(<EventLog />);
   await screen.findByRole("button", { name: /模型不支持/ });
-  await waitFor(() =>
-    expect(
-      mock.command.mock.calls.filter(([name]) => name === "get_gateway"),
-    ).toHaveLength(6),
-  );
+  await waitFor(() => expect(calls("get_gateway")).toHaveLength(6));
   const providerSelect = screen.getByRole("combobox", { name: "供应商" });
   expect(
     within(providerSelect).getByRole("option", { name: "Fixture Provider" }),

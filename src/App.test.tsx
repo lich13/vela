@@ -9,7 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import type { ViewState, ConfigDocument } from "./types";
-import { mock as mocks } from "./test-bridge";
+import { calls, mock as mocks } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
@@ -1681,8 +1681,7 @@ describe("user workflows", () => {
     );
     await u.click(within(ask).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(grok).toBeEnabled());
-    const writes = () =>
-      mocks.command.mock.calls.filter(([name]) => name === "set_quick");
+    const writes = () => calls("set_quick");
     expect(writes()).toHaveLength(0);
     // One that comes on can move the page too: it asks, and is saved when agreed to.
     await u.click(screen.getByRole("checkbox", { name: "本机 Claude" }));

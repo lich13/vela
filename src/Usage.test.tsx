@@ -22,7 +22,7 @@ import type {
 } from "./usage-types";
 import type { ViewState } from "./types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 import { usageAttempt, usageRecord } from "./test-fixtures";
 import {
   cycleBrief,
@@ -356,10 +356,6 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.useRealTimers());
-
-function calls(name: string) {
-  return mock.command.mock.calls.filter(([command]) => command === name);
-}
 
 function lastFilter(): UsageFilter {
   return calls("get_usage_logs").at(-1)![1].filter;

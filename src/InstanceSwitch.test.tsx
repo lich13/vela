@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 import InstanceSwitch, { QuickInstances } from "./InstanceSwitch";
@@ -49,8 +49,6 @@ function serve(patch: Partial<InstanceState> = {}) {
 }
 const commit = (patch: Partial<InstanceState>) =>
   (server = { ...server, ...patch, revision: `r${++revision}` });
-const calls = (name: string) =>
-  mock.command.mock.calls.filter(([called]) => called === name);
 const confirm = vi.fn(async () => true);
 const openMenu = (user: ReturnType<typeof userEvent.setup>) =>
   user.click(screen.getByLabelText(/^当前实例/));

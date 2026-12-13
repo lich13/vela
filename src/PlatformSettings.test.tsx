@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import type { InstanceState, QuickPreferences } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
@@ -36,8 +36,7 @@ const shown = (active: string): InstanceState => ({
 });
 let quick: QuickPreferences;
 const box = (name: string) => screen.getByRole("checkbox", { name });
-const writes = () =>
-  mock.command.mock.calls.filter(([name]) => name === "set_quick");
+const writes = () => calls("set_quick");
 /** The table is there and takes a change. */
 const ready = () => waitFor(() => expect(box("本机 Codex")).toBeEnabled());
 

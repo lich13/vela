@@ -5,6 +5,7 @@ import UsageCostCalculator from "./UsageCostCalculator";
 import { command } from "./bridge";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { calls } from "./test-bridge";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 /** The pages show this machine, or a server reached over SSH. */
@@ -73,8 +74,6 @@ const ready = () =>
       document.querySelector('datalist option[value="claude-fable-5-2"]'),
     ).not.toBeNull(),
   );
-const called = (name: string) =>
-  vi.mocked(command).mock.calls.filter(([n]) => n === name);
 
 it("brings the five unit prices along with a used model that has a price", async () => {
   render(<UsageCostCalculator filter={{ client: "claude" }} close={() => {}} />);
@@ -134,7 +133,7 @@ it("costs the usage of the chosen period at the prices entered", async () => {
   });
   await user.click(screen.getByRole("button", { name: "计算" }));
   await screen.findByText("$5.685872");
-  expect(called("get_usage_calculator_totals")).toEqual([
+  expect(calls("get_usage_calculator_totals")).toEqual([
     [
       "get_usage_calculator_totals",
       {
@@ -149,7 +148,7 @@ it("costs the usage of the chosen period at the prices entered", async () => {
       },
     ],
   ]);
-  expect(called("calculate_usage_cost")).toEqual([
+  expect(calls("calculate_usage_cost")).toEqual([
     [
       "calculate_usage_cost",
       {
@@ -202,7 +201,7 @@ it("defaults to today for every supplier and prices untimed cache writes at 5 mi
   render(<UsageCostCalculator filter={{}} close={() => {}} />);
   await user.click(screen.getByRole("button", { name: "计算" }));
   await screen.findByText("$5.685872");
-  const [{ filter }] = called("get_usage_calculator_totals").map(
+  const [{ filter }] = calls("get_usage_calculator_totals").map(
     ([, args]) => args as { filter: Record<string, unknown> },
   );
   expect(filter).toMatchObject({ client: "claude", provider: "" });
@@ -232,7 +231,7 @@ it("reports a period without matching gateway usage and calculates nothing", asy
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "所选周期没有符合条件的网关用量",
   );
-  expect(called("calculate_usage_cost")).toEqual([]);
+  expect(calls("calculate_usage_cost")).toEqual([]);
 });
 
 it("rejects a period that starts after it ends before asking for usage", async () => {
@@ -249,7 +248,7 @@ it("rejects a period that starts after it ends before asking for usage", async (
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "开始时间不能晚于结束时间",
   );
-  expect(called("get_usage_calculator_totals")).toEqual([]);
+  expect(calls("get_usage_calculator_totals")).toEqual([]);
 
   fireEvent.change(screen.getByLabelText("结束"), {
     target: { value: "2026-01-04T00:00:00" },
@@ -321,7 +320,7 @@ function handOutKeys() {
 async function counted(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "计算" }));
   await screen.findByText("$5.685872");
-  const [, args] = called("get_usage_calculator_totals").at(-1)!;
+  const [, args] = calls("get_usage_calculator_totals").at(-1)!;
   return (args as { filter: Record<string, unknown> }).filter;
 }
 
@@ -443,7 +442,7 @@ it("reads the client's keys before it counts by the key the page is narrowed to"
   expect(screen.queryByLabelText("Key")).toBeNull();
   // Asked again, the gateway says the key is this client's.
   expect((await counted(user)).entryKey).toBe(claudeKey.id);
-  expect(called("get_usage_calculator_totals")).toHaveLength(1);
+  expect(calls("get_usage_calculator_totals")).toHaveLength(1);
   expect(screen.getByLabelText("Key")).toHaveValue(claudeKey.id);
 
   // The first answer changes neither the choice nor the amount shown for it.
@@ -475,8 +474,8 @@ it("counts nothing under a key while the keys of the client shown cannot be read
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "无法读取访问 Key，请重试",
   );
-  expect(called("get_usage_calculator_totals")).toEqual([]);
-  expect(called("calculate_usage_cost")).toEqual([]);
+  expect(calls("get_usage_calculator_totals")).toEqual([]);
+  expect(calls("calculate_usage_cost")).toEqual([]);
 
   // The key is still the one chosen once the gateway answers.
   readable = true;
@@ -517,8 +516,8 @@ it("costs the Antigravity gateway's usage under the name usage knows it by", asy
   expect(screen.getByLabelText("客户端")).toHaveValue("antigravity");
   expect(screen.getByLabelText("Key")).toHaveValue(agyKey.id);
   // Its gateway goes by agy.
-  expect(called("get_gateway")).toEqual([["get_gateway", { clientId: "agy" }]]);
-  expect(called("get_usage_calculator_models")).toEqual([
+  expect(calls("get_gateway")).toEqual([["get_gateway", { clientId: "agy" }]]);
+  expect(calls("get_usage_calculator_models")).toEqual([
     ["get_usage_calculator_models", { client: "antigravity" }],
   ]);
   expect(await counted(user)).toMatchObject({

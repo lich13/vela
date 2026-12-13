@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientId, GatewayState, PiGatewayInfo } from "./types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -287,8 +287,7 @@ it("sets pi's default model from the node's models and takes it back", async () 
 it("reads pi's node again when pi's own files change, and not for another client's", async () => {
   render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
   await screen.findByRole("button", { name: "添加" });
-  const reads = () =>
-    mock.command.mock.calls.filter(([name]) => name === "get_gateway").length;
+  const reads = () => calls("get_gateway").length;
   const before = reads();
   // A `vela` login appeared in auth.json; nothing changed in the gateway.
   pi = { ...pi, pi: info({ authConflict: true }) };

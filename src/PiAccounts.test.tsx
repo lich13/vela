@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState, PiAuthState } from "./bridge-contracts";
 import type { PiUsageQuota } from "./usage-types";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import { setInstanceState } from "./instance";
 import PiAccounts from "./PiAccounts";
@@ -124,8 +124,6 @@ const after = (change: (next: PiAuthState) => void) => {
   next.revision = "fixture-r2";
   return next;
 };
-const calls = (name: string) =>
-  mock.command.mock.calls.filter(([called]) => called === name);
 const menu = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
   await user.click(screen.getByLabelText("管理 " + name));
   return within(

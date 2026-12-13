@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayState } from "./types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
 import Gateway from "./Gateway";
@@ -95,9 +95,7 @@ describe("Codex API login gateway controls", () => {
           expect.anything(),
         ),
       );
-      const edit = mock.command.mock.calls.find(
-        ([name]) => name === "update_gateway",
-      )![1].edit;
+      const edit = calls("update_gateway")[0]![1].edit;
       if (action === "preserve")
         expect(edit).not.toHaveProperty("quotaAccessToken");
       else
@@ -331,9 +329,7 @@ it("edits search policy only inside the API form and discards a cancelled draft"
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
-  const writes = mock.command.mock.calls.filter(
-    ([name]) => name === "update_gateway",
-  );
+  const writes = calls("update_gateway");
   expect(writes).toHaveLength(1);
   expect(writes[0][1]).toMatchObject({
     edit: {
@@ -377,9 +373,7 @@ it("retains the search policy draft through a save conflict and retries with the
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
-  const writes = mock.command.mock.calls.filter(
-    ([name]) => name === "update_gateway",
-  );
+  const writes = calls("update_gateway");
   expect(writes[0][1]).toMatchObject({
     expectedRevision: initialRevision,
     edit: { takeWebSearch: true },

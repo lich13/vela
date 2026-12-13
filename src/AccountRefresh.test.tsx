@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, LoginState, ViewState } from "./types";
 
-import { mock as mocks } from "./test-bridge";
+import { calls, mock as mocks } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import App from "./App";
@@ -117,7 +117,7 @@ function accountRow(name: string) {
 }
 
 function loginCalls() {
-  return mocks.command.mock.calls.filter(([name]) => name === "start_login");
+  return calls("start_login");
 }
 
 function expectedRequest(account: Account) {
@@ -427,9 +427,7 @@ describe("targeted account credential refresh", () => {
     expect(
       screen.queryByRole("dialog", { name: "刷新账号凭据" }),
     ).not.toBeInTheDocument();
-    expect(
-      mocks.command.mock.calls.filter(([name]) => name === "cancel_login"),
-    ).toEqual([["cancel_login"]]);
+    expect(calls("cancel_login")).toEqual([["cancel_login"]]);
     emitLogin({
       phase: "cancelled",
       url: null,
