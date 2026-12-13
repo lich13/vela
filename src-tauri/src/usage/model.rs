@@ -1721,17 +1721,34 @@ impl Record {
         // A line of pi's of a request through a node for another client is
         // told as that client's gateway record of it is.
         let client = super::pi_links::target(self).unwrap_or(&self.client);
-        // Codex sessions do not report cache writes; retain that uncertainty in
-        // the record, but do not turn it into a different correlation key.
-        let write = if client == "codex" {
-            None
-        } else {
-            a.tokens.cache_write
-        };
-        Some(safe_id(&format!(
-            "{client}:{model}:{input}:{output}:{cache_read:?}:{write:?}"
-        )))
+        Some(correlation_key(
+            client,
+            model,
+            input,
+            output,
+            cache_read,
+            a.tokens.cache_write,
+        ))
     }
+}
+
+/// The figures a request's records are told one by where no answer's id
+/// tells them, as `client`'s gateway would record it. The receipt left of an
+/// archived record keeps them by this same rule (`storage_v12::register`).
+pub(super) fn correlation_key(
+    client: &str,
+    model: &str,
+    input: u64,
+    output: u64,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+) -> String {
+    // Codex sessions do not report cache writes; retain that uncertainty in
+    // the record, but do not turn it into a different correlation key.
+    let write = if client == "codex" { None } else { cache_write };
+    safe_id(&format!(
+        "{client}:{model}:{input}:{output}:{cache_read:?}:{write:?}"
+    ))
 }
 
 #[derive(Clone, Serialize, Deserialize)]

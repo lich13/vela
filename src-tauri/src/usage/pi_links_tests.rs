@@ -265,6 +265,86 @@ fn a_linked_request_read_after_its_link_is_gone_is_still_one_with_the_record() {
 }
 
 #[test]
+fn a_linked_request_cleaned_away_on_either_side_is_still_counted_once() {
+    // pi's line archived before the gateway's record of it arrives, or
+    // after the two were one; or the record archived before the line
+    // arrives.
+    for order in [
+        "line, then record",
+        "record and line, then",
+        "record, then line",
+    ] {
+        let (_dir, mut store, pricing, home) = fixture();
+        // Through the node for Codex, with an answer of no id, told by its
+        // figures alone: among them a cache write Codex's record says
+        // nothing of.
+        let mut answered = answer("a1", "vela-codex", "openai-responses", AT, None);
+        answered["message"]["usage"]["cacheWrite"] = json!(16);
+        let text = session(&[answered]);
+        let line = parsed(&text).remove(0);
+        assert_eq!(line.final_attempt().unwrap().tokens.cache_write, Some(16));
+        let mut record = gateway("gw-codex", "codex", CODEX_KEY, &line, None);
+        record.attempts[0].tokens.cache_write = None;
+        let path = home.join("sessions/--fixture-cwd--/linked.jsonl");
+        let archive = |store: &mut Store, id: &str| {
+            store.archive_batch(&[id.to_owned()]).unwrap();
+            assert!(store.detail(id).is_err(), "{order}");
+        };
+        match order {
+            "line, then record" => {
+                fs::write(&path, &text).unwrap();
+                sync(&mut store, &pricing, &home);
+                archive(&mut store, &line.id);
+                // What is left of the line is told as the line was.
+                let kept: Option<String> = store
+                    .connection
+                    .query_row("SELECT usage_text(signature) FROM receipts", [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(kept, line.signature());
+                store.write_batch(&[record], None).unwrap();
+                // The record may be of the request the line counted: it
+                // waits for review and is not counted again.
+                let held = store.detail("gw-codex").unwrap();
+                assert_eq!(held.deduplication, "ambiguous");
+            }
+            "record and line, then" => {
+                store.write_batch(&[record.clone()], None).unwrap();
+                fs::write(&path, &text).unwrap();
+                sync(&mut store, &pricing, &home);
+                assert_eq!(
+                    store.detail(&line.id).unwrap().duplicate_of.as_deref(),
+                    Some("gw-codex")
+                );
+                assert_eq!(
+                    store.detail("gw-codex").unwrap().deduplication,
+                    "strict_match"
+                );
+                archive(&mut store, &line.id);
+                // The record, written again, is still the one counted: what
+                // is left of the line was never counted.
+                store.write_batch(&[record], None).unwrap();
+                assert_eq!(store.detail("gw-codex").unwrap().deduplication, "");
+            }
+            _ => {
+                store.write_batch(&[record], None).unwrap();
+                archive(&mut store, "gw-codex");
+                fs::write(&path, &text).unwrap();
+                sync(&mut store, &pricing, &home);
+                let held = store.detail(&line.id).unwrap();
+                assert_eq!(held.deduplication, "ambiguous");
+            }
+        }
+        assert_eq!(
+            store.dashboard(&all_time()).unwrap().totals.requests,
+            1,
+            "{order}"
+        );
+    }
+}
+
+#[test]
 fn a_node_of_that_name_no_key_was_issued_for_is_told_by_models_json() {
     issue_for_test(vec![(ClientId::Codex, CODEX_KEY.into())]);
     let temp = tempfile::tempdir().unwrap();

@@ -85,10 +85,20 @@ impl Links {
 /// where it went through a node for one.
 pub(crate) fn target(r: &Record) -> Option<&'static str> {
     let attempt = r.attempts.first()?;
-    if r.source != "pi" || attempt.transport != super::pi_sessions::THROUGH_VELA {
+    if r.source != "pi" {
         return None;
     }
-    node_client(attempt.api_provider.as_deref()?).map(ClientId::usage_name)
+    through(&attempt.transport, attempt.api_provider.as_deref())
+}
+
+/// The client whose providers a line of pi's read as having gone by
+/// `transport` to its provider `node` reached, where it went through Vela's
+/// node for one.
+pub(crate) fn through(transport: &str, node: Option<&str>) -> Option<&'static str> {
+    if transport != super::pi_sessions::THROUGH_VELA {
+        return None;
+    }
+    node_client(node?).map(ClientId::usage_name)
 }
 
 #[cfg(test)]

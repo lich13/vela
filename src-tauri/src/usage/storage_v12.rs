@@ -145,8 +145,12 @@ pub(super) fn register(c: &Connection) -> Result<()> {
         Ok(ctx.get_raw(0).as_blob_or_null()?.map(hint))
     }))?;
     db(c.create_scalar_function("usage_label", 1, flags, |ctx| label(ctx.get(0)?)))?;
-    let sig_models =
-        parking_lot::Mutex::new(std::collections::HashMap::<[u8; 32], Box<str>>::new());
+    // Of each shape: its model, and the client a line of pi's of it reached
+    // through Vela's node for one.
+    let sig_models = parking_lot::Mutex::new(std::collections::HashMap::<
+        [u8; 32],
+        (Box<str>, Option<&'static str>),
+    >::new());
     db(
         c.create_scalar_function("usage_signature", 7, flags, move |ctx| {
             let client = label_text(ctx.get(0)?).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -185,16 +189,23 @@ pub(super) fn register(c: &Connection) -> Result<()> {
                     .into_iter()
                     .find_map(|key| parsed[key].as_str().map(Box::from))
                     .unwrap_or_default();
-                models.insert(*digest, model);
+                let through = super::pi_links::through(
+                    parsed["transport"].as_str().unwrap_or_default(),
+                    parsed["apiProvider"].as_str(),
+                );
+                models.insert(*digest, (model, through));
             }
-            let model = &models[digest];
+            let (model, through) = &models[digest];
             if model.is_empty() {
                 return Ok(None);
             }
-            let write = if client == "codex" { None } else { write };
-            Ok(Some(safe_id(&format!(
-                "{client}:{model}:{input}:{output}:{read:?}:{write:?}"
-            ))))
+            // As `Record::signature` tells it: a line of pi's through a node
+            // for another client as that client's record of it. Only pi's
+            // own lines name the provider they asked.
+            let client = through.filter(|_| client == "pi").unwrap_or(&client);
+            Ok(Some(correlation_key(
+                client, model, input, output, read, write,
+            )))
         }),
     )?;
     db(c.create_scalar_function("usage_template", 1, flags, |ctx| {
