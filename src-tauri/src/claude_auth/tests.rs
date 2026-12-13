@@ -1357,7 +1357,7 @@ fn an_exported_file_is_private_and_reads_back_as_the_document_it_holds() {
     let revision = f.state().revision;
     let document = export_accounts_document(&f.paths, &f.store, &revision, &[a, b]).unwrap();
     let target = f.root.path().join("vela-claude-accounts.json");
-    assert_eq!(write_accounts_file(document.clone(), &target).unwrap(), 2);
+    assert_eq!(EXCHANGE.write(document.clone(), &target).unwrap(), 2);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1367,12 +1367,12 @@ fn an_exported_file_is_private_and_reads_back_as_the_document_it_holds() {
     // Written for a person to look at, in Vela's own order.
     let text = fs::read_to_string(&target).unwrap();
     assert!(text.starts_with("{\n  \"schema\": \"vela-claude-accounts\",\n  \"version\": 1,\n"));
-    assert_eq!(read_accounts_file(&target).unwrap(), document);
+    assert_eq!(EXCHANGE.read(&target).unwrap(), document);
 
     // Taken in where nothing is saved, the accounts are what they were here.
     let elsewhere = fixture();
     let nobody = elsewhere.state();
-    let read = read_accounts_file(&target).unwrap();
+    let read = EXCHANGE.read(&target).unwrap();
     let imported =
         import_accounts_document(&elsewhere.paths, &elsewhere.store, &nobody.revision, read);
     let imported = imported.unwrap();
@@ -1393,12 +1393,12 @@ fn an_exported_file_is_private_and_reads_back_as_the_document_it_holds() {
 
     // What is no such document is not written, and nothing else reads.
     let other = f.root.path().join("other.json");
-    let unwritten = write_accounts_file(json!({"schema": 1}), &other).unwrap_err();
+    let unwritten = EXCHANGE.write(json!({"schema": 1}), &other).unwrap_err();
     assert_eq!(unwritten.code, code::EXPORT);
     assert!(!other.exists());
-    assert_eq!(read_accounts_file(&other).unwrap_err().code, code::IMPORT);
+    assert_eq!(EXCHANGE.read(&other).unwrap_err().code, code::IMPORT);
     fs::write(&other, "not json").unwrap();
-    let unread = read_accounts_file(&other).unwrap_err();
+    let unread = EXCHANGE.read(&other).unwrap_err();
     assert_eq!(unread.code, code::IMPORT);
     assert_eq!(unread.message, "所选文件不是 Vela 导出的 Claude 账号文件");
 }

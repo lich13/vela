@@ -915,7 +915,7 @@ fn accounts_go_out_with_their_logins_and_come_in_whole_or_not_at_all() {
     assert_eq!(document["accounts"].as_array().unwrap().len(), 3);
     // Written as a file of the user's alone.
     let out = f._dir.path().join("exported.json");
-    assert_eq!(write_accounts_file(document.clone(), &out).unwrap(), 3);
+    assert_eq!(EXCHANGE.write(document.clone(), &out).unwrap(), 3);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -924,7 +924,7 @@ fn accounts_go_out_with_their_logins_and_come_in_whole_or_not_at_all() {
             0o600
         );
     }
-    assert_eq!(read_accounts_file(&out).unwrap(), document);
+    assert_eq!(EXCHANGE.read(&out).unwrap(), document);
 
     let other = fixture();
     let import = |document: Value| {
