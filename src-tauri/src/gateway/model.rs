@@ -1438,8 +1438,18 @@ impl Store {
         let invalid = || AppError::new(code::STORE, "网关存储无法读取，请保留原文件");
         let mut store = match &raw {
             Some(raw) => {
-                let mut value: serde_json::Value =
-                    serde_json::from_slice(raw).map_err(|_| invalid())?;
+                // Where the text stops being JSON, not what stands there: the
+                // parser's own words may repeat a token.
+                let mut value: serde_json::Value = serde_json::from_slice(raw).map_err(|e| {
+                    AppError::new(
+                        code::STORE,
+                        &format!(
+                            "网关存储无法读取，请保留原文件（第 {} 行第 {} 列）",
+                            e.line(),
+                            e.column()
+                        ),
+                    )
+                })?;
                 // A provider once kept for web searches alone now takes them
                 // over, on the model and effort the request names.
                 let searching: Vec<String> = value

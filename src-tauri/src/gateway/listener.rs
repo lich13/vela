@@ -44,8 +44,18 @@ impl Listener {
     pub fn load(path: PathBuf, initial_port: Option<u16>) -> Result<Self> {
         let raw = storage::read_optional(&path)?;
         let config = match raw.as_deref() {
-            Some(raw) => serde_json::from_slice::<Config>(raw)
-                .map_err(|_| AppError::new(code::SETTINGS, "共享网关配置损坏，已保留原文件"))?,
+            // Where it stops being read, not what stands there: the parser's
+            // own words may repeat a value of the file.
+            Some(raw) => serde_json::from_slice::<Config>(raw).map_err(|e| {
+                AppError::new(
+                    code::SETTINGS,
+                    &format!(
+                        "共享网关配置损坏（第 {} 行第 {} 列），已保留原文件",
+                        e.line(),
+                        e.column()
+                    ),
+                )
+            })?,
             None => Config {
                 version: 2,
                 port: initial_port.unwrap_or(DEFAULT_SHARED_PORT),
@@ -155,12 +165,18 @@ impl Listener {
                     left -= 1;
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
-                Err(_) => return Err(Self::port_error()),
+                // The kind tells a port in use from one this user may not take.
+                Err(error) => {
+                    return Err(AppError::new(
+                        code::PORT,
+                        &format!(
+                            "无法绑定共享本地端口（{}），请检查端口占用或修改端口",
+                            error.kind()
+                        ),
+                    ))
+                }
             }
         }
-    }
-    fn port_error() -> AppError {
-        AppError::new(code::PORT, "无法绑定共享本地端口，请检查端口占用或修改端口")
     }
     /// Caller already holds the client's state and the shared lifecycle guard.
     /// No configuration commit can happen after a failed listener lock, and the

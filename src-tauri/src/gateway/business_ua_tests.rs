@@ -126,6 +126,26 @@ fn codex_identity_is_atomic_success_only_private_and_bound_to_home() {
 }
 
 #[test]
+fn an_identity_that_cannot_be_saved_says_what_kept_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let gateway = Gateway::new(data.clone()).unwrap();
+    // Another program has written the store since it was read as missing.
+    let path = data.join("gateway.json");
+    let raw = serde_json::to_vec(&Store::default()).unwrap();
+    std::fs::write(&path, &raw).unwrap();
+
+    observed(&gateway, "fixture-http/1.0", true, false, true);
+
+    assert_eq!(
+        gateway.0.inner.lock().error.as_deref(),
+        Some("最近成功请求的客户端身份保存失败：文件已被其他程序修改，请重新读取后再操作")
+    );
+    assert!(gateway.successful_user_agent().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), raw);
+}
+
+#[test]
 fn business_user_agent_is_platform_scoped_success_only_and_survives_reload() {
     let dir = tempfile::tempdir().unwrap();
     for client in [

@@ -110,6 +110,12 @@ fn successful_initial_pin_matches_the_persisted_entries() {
     fs::write(&path, b"{corrupt").unwrap();
     let service = Service::new(path.clone());
     assert!(service.pins.lock().is_empty());
+    // What could not be read is kept beside the file the first pin replaces.
+    let kept = temp.path().join(format!(
+        "endpoint-owners.json.corrupt-{}",
+        crate::storage::digest(b"{corrupt")
+    ));
+    assert_eq!(fs::read(kept).unwrap(), b"{corrupt");
     let provider = provider_at("https://primary.example.invalid/v1");
     let thread = "fixture-thread";
 

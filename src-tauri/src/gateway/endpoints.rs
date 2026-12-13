@@ -105,7 +105,15 @@ impl Service {
         let mut pins = storage::read_optional(&path)
             .ok()
             .flatten()
-            .and_then(|raw| serde_json::from_slice::<HashMap<storage::DigestBytes, Pin>>(&raw).ok())
+            .and_then(|raw| {
+                serde_json::from_slice::<HashMap<storage::DigestBytes, Pin>>(&raw)
+                    .inspect_err(|_| {
+                        // The next first pin replaces the file: what could
+                        // not be read is kept beside it before that happens.
+                        let _ = storage::preserve_corrupt(&path, &raw);
+                    })
+                    .ok()
+            })
             .unwrap_or_default();
         trim_pins(&mut pins, PIN_RETENTION_MS);
         Self {

@@ -1820,8 +1820,8 @@ impl Gateway {
                     state.editable_mut().store = next;
                     state.revision = revision;
                 }
-                Err(_) => {
-                    state.error = Some("客户端身份失效状态保存失败，请重试切换 Codex 目录".into());
+                Err(e) => {
+                    state.error = Some(format!("客户端身份失效状态保存失败：{}", e.message));
                 }
             }
         }
@@ -3722,8 +3722,8 @@ impl Gateway {
                 s.editable_mut().store = next;
                 s.revision = revision;
             }
-            Err(_) => {
-                s.error = Some("最近成功请求的客户端身份保存失败，请重试正常请求".into());
+            Err(e) => {
+                s.error = Some(format!("最近成功请求的客户端身份保存失败：{}", e.message));
             }
         }
     }
