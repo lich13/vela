@@ -257,14 +257,17 @@ impl Hub {
         if listeners.is_empty() {
             return;
         }
-        let Ok(payload) = serde_json::to_value(event) else {
-            return;
+        // What `Reply::Event` reads, written from the event as it stands.
+        #[derive(serde::Serialize)]
+        struct Told<'a, 'e> {
+            event: &'static str,
+            payload: &'a Event<'e>,
+        }
+        let told = Told {
+            event: event.name(),
+            payload: event,
         };
-        let reply = Reply::Event {
-            event: event.name().into(),
-            payload,
-        };
-        let Ok(encoded) = wire::encode_frame(&reply) else {
+        let Ok(encoded) = wire::encode_frame(&told) else {
             return;
         };
         // A connection that reads too slowly is closed rather than told less:
