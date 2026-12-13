@@ -1,7 +1,6 @@
 # Keep a single-document lockfile readable by GitHub's dependency graph.
 pmOnFail: ignore
 allowBuilds:
-  esbuild: true
   sharp: true
 auditConfig:
   ignoreGhsas:

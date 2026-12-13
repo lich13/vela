@@ -1429,6 +1429,55 @@ describe("user workflows", () => {
       ),
     ).toBe(false);
   });
+  it("asks before another instance takes over from an import being confirmed", async () => {
+    const u = userEvent.setup();
+    pendingImports = [
+      {
+        id: "shown-import",
+        importError: null,
+        error: null,
+        provider: {
+          clientId: "codex",
+          name: "链接供应商",
+          baseUrl: "https://import.example.invalid/v1",
+        },
+      },
+    ];
+    const local: InstanceState = {
+      revision: "r1",
+      active: "local",
+      machines: [
+        {
+          id: "m1",
+          name: "东京",
+          kind: "linux",
+          sshHost: "tokyo",
+          fallbackHost: null,
+          useSudo: false,
+        },
+      ],
+      connection: { status: "local", version: null, error: null, unsupported: [] },
+    };
+    setInstanceState(local);
+    const view = render(<App />);
+    try {
+      await screen.findByRole("heading", { name: "导入供应商" });
+      await u.click(screen.getByLabelText("当前实例：本机"));
+      await u.click(screen.getByRole("button", { name: "东京" }));
+      const confirm = await screen.findByRole("dialog", { name: "确认操作" });
+      expect(confirm).toHaveTextContent("切换实例会丢弃未保存的修改。");
+      await u.click(within(confirm).getByRole("button", { name: "取消" }));
+      expect(
+        screen.getByRole("heading", { name: "导入供应商" }),
+      ).toBeInTheDocument();
+      expect(
+        mocks.command.mock.calls.some(([name]) => name === "select_instance"),
+      ).toBe(false);
+    } finally {
+      view.unmount();
+      setInstanceState({ ...local, revision: "", machines: [] });
+    }
+  });
   it("switches through the native command without saving config", async () => {
     const u = userEvent.setup();
     render(<App />);

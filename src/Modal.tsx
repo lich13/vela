@@ -8,26 +8,17 @@ import {
 } from "react";
 import { X } from "lucide-react";
 
-type DialogFocusOptions = {
-  keepInitialFocus?: boolean;
-  busy?: boolean;
-  onClose?: () => void;
-};
-
 /**
  * Opens the dialog, keeps Tab inside it, guards Escape against IME composition
  * and busy states, and hands focus back to the opener on close.
  */
-export function useDialogFocus(
-  options: boolean | DialogFocusOptions = false,
-) {
-  const {
-    keepInitialFocus = false,
-    busy = false,
-    onClose,
-  } = typeof options === "boolean"
-    ? { keepInitialFocus: options, busy: false, onClose: undefined }
-    : options;
+export function useDialogFocus({
+  busy = false,
+  onClose,
+}: {
+  busy?: boolean;
+  onClose: () => void;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const composing = useRef(false);
@@ -43,8 +34,7 @@ export function useDialogFocus(
     const target =
       heading.current ??
       dialog?.querySelector<HTMLElement>('[data-dialog-heading], h2[tabindex="-1"]');
-    if (!keepInitialFocus || !dialog?.contains(document.activeElement))
-      target?.focus({ preventScroll: true });
+    target?.focus({ preventScroll: true });
     return () => {
       dialog?.close();
       queueMicrotask(() => {
@@ -90,7 +80,7 @@ export function useDialogFocus(
   };
   const onCancel = (e: React.SyntheticEvent<HTMLDialogElement>) => {
     e.preventDefault();
-    if (!busy && !imeActive()) onClose?.();
+    if (!busy && !imeActive()) onClose();
   };
   const onMouseDown = (e: MouseEvent<HTMLDialogElement>) => {
     backdropDown.current = e.target === e.currentTarget;
@@ -106,7 +96,7 @@ export function useDialogFocus(
       const r = e.currentTarget.getBoundingClientRect();
       if (e.clientX >= r.left) return;
     }
-    onClose?.();
+    onClose();
   };
   return {
     ref,

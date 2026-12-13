@@ -53,6 +53,7 @@ export function AppModal({
   children,
 }: {
   title: string;
+  /** A request is out: the dialog stays open until it is answered. */
   busy?: boolean;
   onClose: () => void;
   children: ReactNode;

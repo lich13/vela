@@ -25,8 +25,10 @@ import { piImportItems } from "./pi-preview";
 import { densePreview, previewKeys } from "./preview-fixtures";
 import {
   claudeGatewayDemo as baseClaudeGatewayDemo,
+  claudeGatewayOf,
   gatewayDemo as baseGatewayDemo,
   grokGatewayDemo as baseGrokGatewayDemo,
+  grokGatewayOf,
   idleProvider as idle,
   piGatewayDemo as basePiGatewayDemo,
 } from "./test-fixtures";
@@ -68,23 +70,7 @@ if (densePreview) {
   );
 }
 export const claudeGatewayDemo: GatewayState = densePreview
-  ? {
-      ...structuredClone(gatewayDemo),
-      clientId: "claude",
-      revision: "preview-claude",
-      address: "http://127.0.0.1:43721",
-      settings: { ...gatewayDemo.settings },
-      selected: "claude-primary",
-      configProvider: "claude-primary",
-      providers: gatewayDemo.providers.map((p, i) => ({
-        ...structuredClone(p),
-        id: `claude-${p.id}`,
-        name: i ? "Claude 备用供应商" : "claude.example.com",
-        baseUrl: "https://claude.example.com",
-        allowedModels: null,
-        riskCodes: [...DEFAULT_RISK_CODES.claude],
-      })),
-    }
+  ? claudeGatewayOf(gatewayDemo)
   : structuredClone(baseClaudeGatewayDemo);
 if (densePreview) {
   gatewayDemo.mode = "auto";
@@ -109,20 +95,7 @@ if (densePreview) {
   ];
 }
 export const grokGatewayDemo: GatewayState = densePreview
-  ? {
-      ...structuredClone(gatewayDemo),
-      clientId: "grok",
-      revision: "preview-grok",
-      address: "http://127.0.0.1:43721/v1",
-      settings: { ...gatewayDemo.settings },
-      handoffWaiting: [],
-      providers: gatewayDemo.providers.map((p) => ({
-        ...structuredClone(p),
-        protocol: "responses",
-        handoffAfterCompaction: false,
-        takeNewThreads: false,
-      })),
-    }
+  ? grokGatewayOf(gatewayDemo)
   : structuredClone(baseGrokGatewayDemo);
 const dshGatewayDemo: GatewayState = {
   ...structuredClone(grokGatewayDemo),

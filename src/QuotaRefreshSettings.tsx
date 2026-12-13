@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
+import { useDirtyReport } from "./draft-report";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
 
@@ -30,7 +31,7 @@ export default function QuotaRefreshSettings({
   useEffect(() => {
     if (!editing && !busy && !retry && !error) baseline.current = savedSeconds;
   }, [editing, busy, retry, error, savedSeconds]);
-  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+  useDirtyReport(editing, onDirtyChange);
   const updateDraft = (next: { enabled: boolean; input: string }) => {
     if (!retry && error) setError("");
     if (
@@ -38,16 +39,10 @@ export default function QuotaRefreshSettings({
       next.enabled === (savedSeconds !== 0) &&
       (!next.enabled || next.input === String(savedSeconds))
     ) {
-      if (editing) {
-        setDraft(null);
-        onDirtyChange?.(false);
-      }
+      if (editing) setDraft(null);
       return;
     }
-    if (!editing) {
-      baseline.current = savedSeconds;
-      onDirtyChange?.(true);
-    }
+    if (!editing) baseline.current = savedSeconds;
     setDraft(next);
   };
   const save = async () => {
@@ -68,9 +63,7 @@ export default function QuotaRefreshSettings({
       setCommitted({ fromSeconds: submitFrom, value });
       setRetry(false);
       setDraft(null);
-      onDirtyChange?.(false);
     } catch (e) {
-      if (!editing) onDirtyChange?.(true);
       setDraft((prev) => prev ?? { enabled, input });
       setError(errorOf(e).message);
       setRetry(true);

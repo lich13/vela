@@ -480,6 +480,7 @@ export async function run(
       "stop_gateway",
       "update_gateway",
       "set_pi_link",
+      "set_gateway_pi_only",
       "query_provider_quota",
       "probe_provider_endpoints",
     ].includes(name)
