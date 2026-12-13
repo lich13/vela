@@ -2,6 +2,14 @@
 
 最新版本置顶。每个版本只记录功能变化、修复、兼容性和必要的已知限制；下载文件请以对应 GitHub Release 为准。
 
+## v0.61.0 · 2026-12-13
+
+- 应用内更新：设置页“检查更新”发现新版本时显示“更新到 vX”，展开可看该版发布说明，选“下载并重新启动”后 Vela 在应用内下载更新包并显示进度，用内置公钥验证签名及签名记录的版本，验证通过后先停止网关（与退出相同，进行中的请求会中断），再安装并重新启动为新版，网关按原状态恢复；开机启动的 Vela 更新后同样显示主窗口并提示已更新。下载或验证失败时当前版本照常运行；停止网关之后安装失败会重新启动当前版本并提示原因。登录进行中、macOS 上 Vela 不在“应用程序”文件夹、Windows 上 Vela 由 `ccswitch:` 链接启动时不开始安装并提示原因；随时可改用“在 GitHub 查看”手动下载。见 [docs/controls.md](docs/controls.md) 的“应用更新”。
+- 自动检查更新：启动 30 秒后及之后每天检查一次新版本，发现后侧栏“设置”的版本号旁出现圆点，只提示、不自动下载；设置新增“自动检查更新”开关，默认开启。检查改为读取 Release 附带的 `latest.json`，不再请求 GitHub API，见 [PRIVACY.md](PRIVACY.md)。
+- Agent 更新：设置页底部新增“Agent 更新”，一键列出所选实例上已启用平台的 CLI（Codex、Claude Code、`agy`、Grok Build、DSH、pi）的已装版本、最新版本、安装来源与状态。Claude Code 按 `autoUpdatesChannel` 比较 latest／stable，Grok Build 按 `[cli] channel` 比较 stable／alpha。来源明确的可点“更新”，由 Vela 执行该 CLI 自己的更新命令（`codex update`、`claude update`、`grok update`、`pi update`、`agy update`，Homebrew 安装用 `brew upgrade`），完成后重新读取版本确认；多个平台可“全部更新”依次执行。DSH、WinGet 安装、目录不可写或来源不明的只给出可复制的命令。选中服务器或远端 Mac 时在对方机器上执行，以 root 运行的服务只检查不更新；所选实例早于 v0.61.0 时不显示此入口。见 [docs/controls.md](docs/controls.md) 的“Agent 更新”与 [PRIVACY.md](PRIVACY.md)。
+- Tauri 升级到 2.13。
+- 兼容性：v0.60.0 及更早版本没有应用内更新，需要手动安装一次 v0.61.0，之后的版本可在应用内更新。Release 新增 macOS 更新包 `Vela_0.61.0_aarch64.app.tar.gz`、两个更新包的 `.sig` 签名与 `latest.json`，供应用内更新使用；手动安装仍用 `.dmg`／`.exe`，`SHA256SUMS` 同样覆盖新的更新包。macOS 版采用 ad-hoc 签名，更新后系统可能再次询问此前授予的权限，与手动覆盖安装相同。
+
 ## v0.60.0 · 2026-12-13
 
 - pi 接入其他平台的网关：pi 网关页新增“接入其他平台”，为 Codex、Claude Code、Antigravity、Grok Build、DSH 各一个开关（服务器版没有 Antigravity）。打开后 Vela 在该平台的网关发放一把名为“pi 接入”的访问 Key，并在 pi 的 `models.json` 写入 `vela-codex`、`vela-claude` 等节点；pi 在 `/model` 选这些节点的模型，请求直接进入该平台的供应商队列，共用它的并发、RPM、熔断、额度、无尽模式与接管规则，不再需要复制供应商。网关凭这把 Key 认出 pi 的请求：自己的错误按 pi 的协议成形并带让 pi 停止重试的前缀，无尽模式下四种协议都提前开流，“新线程”按 pi 的会话标识识别对话。接入节点的模型也可以设为 pi 默认模型；关闭接入时撤回节点并删除 Key，每次接入都换一把新 Key。见 [docs/gateway.md](docs/gateway.md)。pi 配置页不再收到 Vela 受管节点（`vela` 与各 `vela-*`）的 `apiKey`，这些位置显示“（由 Vela 网关管理，不在此显示）”，保存与恢复历史版本时写回磁盘上的原值，受管节点不会被页面改动。

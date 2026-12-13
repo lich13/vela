@@ -61,6 +61,10 @@ Designed for developers working across **Codex**, **Claude Code**, **Grok Build*
 - **Self-Healing Cross-File Transactions**: Every client configuration takeover and restore is guarded by private transaction journals (`gateway-takeover.json`, etc.) and optimistic revision locks—automatically rolling back or completing interrupted writes on startup before services initialize, never corrupting original user configurations.
 - **Zstd Dictionary-Compressed SQLite**: Separates hot metric columns from deduplicated pricing snapshots and Zstd-compressed diagnostic blobs, maintaining the main database and WAL around an `~80 MiB` steady-state target (archiving routine diagnostics after 7 days and compacting daily rollups after 30 days).
 
+### 7. In-App Updates & Agent Version Management
+- **Direct In-App Updates**: When an automatic or manual check finds a new release, read its notes in Settings, then download it, verify its signature against the built-in public key, and install it in one step; Vela restarts as the new version with the gateways back as they were. A failed update keeps the current version. See [Quick Panel & System Controls](docs/controls.md).
+- **One-Click Agent Update Check**: Settings lists the installed and latest versions and the install source of Codex, Claude Code, `agy`, Grok Build, DSH, and pi on the selected instance, compared on each one's own channel. Those from a known source can run their own update command in one click, with the version checked again afterwards; the others show a command to copy.
+
 ---
 
 ## Client Support Matrix
@@ -133,6 +137,8 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 # Windows PowerShell
 Get-FileHash .\Vela_*.exe -Algorithm SHA256
 ```
+
+From v0.61.0 on, Vela updates itself from **Check for updates** in Settings (download, signature check, install, and restart); v0.60.0 and earlier need v0.61.0 installed by hand once. The `*.app.tar.gz`, `*.sig`, and `latest.json` assets of a release are for in-app updates; manual installs still use the `.dmg` / `.exe`.
 
 See [RELEASE.md](./RELEASE.md) for the full release history.
 
