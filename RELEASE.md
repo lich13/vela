@@ -4,9 +4,11 @@
 
 ## v0.61.0 · 2026-12-13
 
-- 应用内更新：设置页“检查更新”发现新版本时显示“更新到 vX”，展开可看该版发布说明，选“下载并重新启动”后 Vela 在应用内下载更新包并显示进度，用内置公钥验证签名及签名记录的版本，验证通过后先停止网关（与退出相同，进行中的请求会中断），再安装并重新启动为新版，网关按原状态恢复；开机启动的 Vela 更新后同样显示主窗口并提示已更新。下载或验证失败时当前版本照常运行；停止网关之后安装失败会重新启动当前版本并提示原因。登录进行中、macOS 上 Vela 不在“应用程序”文件夹、Windows 上 Vela 由 `ccswitch:` 链接启动时不开始安装并提示原因；随时可改用“在 GitHub 查看”手动下载。见 [docs/controls.md](docs/controls.md) 的“应用更新”。
+- 应用内更新：设置页“检查更新”发现新版本时显示“更新到 vX”，展开可看该版发布说明，选“下载并重新启动”后 Vela 在应用内下载更新包并显示进度，用内置公钥验证签名及签名记录的版本，验证通过后先停止网关（与退出相同，进行中的请求会中断），再安装并重新启动为新版，网关按原状态恢复；开机启动的 Vela 更新后同样显示主窗口并提示已更新。有未保存的修改时确认框会提示它们将丢失；下载期间关闭设置不影响下载，重新打开仍显示进度。下载或验证失败时当前版本照常运行；停止网关失败或其后安装失败会重新启动当前版本、恢复网关并提示原因；Windows 安装程序失败或被取消时，手动打开 Vela 会提示未能更新。登录进行中、macOS 上 Vela 不在“应用程序”文件夹、Vela 带着 `ccswitch:` 链接等启动参数打开时不开始安装并提示原因；随时可改用“在 GitHub 查看”手动下载。见 [docs/controls.md](docs/controls.md) 的“应用更新”。
 - 自动检查更新：启动 30 秒后及之后每天检查一次新版本，发现后侧栏“设置”的版本号旁出现圆点，只提示、不自动下载；设置新增“自动检查更新”开关，默认开启。检查改为读取 Release 附带的 `latest.json`，不再请求 GitHub API，见 [PRIVACY.md](PRIVACY.md)。
-- Agent 更新：设置页底部新增“Agent 更新”，一键列出所选实例上已启用平台的 CLI（Codex、Claude Code、`agy`、Grok Build、DSH、pi）的已装版本、最新版本、安装来源与状态。Claude Code 按 `autoUpdatesChannel` 比较 latest／stable，Grok Build 按 `[cli] channel` 比较 stable／alpha。来源明确的可点“更新”，由 Vela 执行该 CLI 自己的更新命令（`codex update`、`claude update`、`grok update`、`pi update`、`agy update`，Homebrew 安装用 `brew upgrade`），完成后重新读取版本确认；多个平台可“全部更新”依次执行。DSH、WinGet 安装、目录不可写或来源不明的只给出可复制的命令。选中服务器或远端 Mac 时在对方机器上执行，以 root 运行的服务只检查不更新；所选实例早于 v0.61.0 时不显示此入口。见 [docs/controls.md](docs/controls.md) 的“Agent 更新”与 [PRIVACY.md](PRIVACY.md)。
+- Agent 更新：设置页底部新增“Agent 更新”，一键列出所选实例上已启用平台的 CLI（Codex、Claude Code、`agy`、Grok Build、DSH、pi）的已装版本、最新版本、安装来源与状态。Claude Code 按 `autoUpdatesChannel` 比较 latest／stable，Grok Build 按 `[cli] channel` 比较 stable／alpha。来源明确的可点“更新”，由 Vela 执行该 CLI 自己的更新命令（`codex update`、`claude update`、`grok update`、`pi update`、`agy update`，Homebrew 安装用 `brew upgrade`），完成后用同一入口重新读取版本，前后都读到且升高才算成功，未变、降低或读不到会分别说明；多个平台可“全部更新”依次执行，失败原因留在对应行。DSH、WinGet 安装、目录不可写或来源不明的只给出可复制的命令。选中服务器或远端 Mac 时在对方机器上执行，以 root 运行的服务只检查不更新；所选实例早于 v0.61.0 时不显示此入口。见 [docs/controls.md](docs/controls.md) 的“Agent 更新”与 [PRIVACY.md](PRIVACY.md)。
+- 设置保存只校验本次改动的目录与路径：没有 `~/.codex` 等平台目录时，也能单独修改主题、系统提醒等其他设置。选中服务器或远端 Mac 时，设置页等本机偏好读到后才显示表单，不会把远端的值写回本机。
+- 退出过程中排队的启用网关、仅为 pi 开启、切换官方账号等操作改为拒绝并提示“Vela 正在退出”，不再在网关停止后重新接管客户端。
 - Tauri 升级到 2.13。
 - 兼容性：v0.60.0 及更早版本没有应用内更新，需要手动安装一次 v0.61.0，之后的版本可在应用内更新。Release 新增 macOS 更新包 `Vela_0.61.0_aarch64.app.tar.gz`、两个更新包的 `.sig` 签名与 `latest.json`，供应用内更新使用；手动安装仍用 `.dmg`／`.exe`，`SHA256SUMS` 同样覆盖新的更新包。macOS 版采用 ad-hoc 签名，更新后系统可能再次询问此前授予的权限，与手动覆盖安装相同。
 
