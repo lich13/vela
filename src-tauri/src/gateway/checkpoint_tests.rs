@@ -42,7 +42,7 @@ async fn running(dir: &std::path::Path) -> (Gateway, PathBuf) {
 }
 
 #[tokio::test]
-async fn a_checkpoint_that_cannot_be_written_is_tried_again_only_once_something_changes() {
+async fn a_checkpoint_that_cannot_be_written_is_not_tried_again_by_every_answer() {
     let dir = tempfile::tempdir().unwrap();
     let (gateway, home) = running(dir.path()).await;
     let (first, second) = {
@@ -99,4 +99,37 @@ async fn a_checkpoint_that_cannot_be_written_is_tried_again_only_once_something_
     }
     assert_eq!(checkpoint(), target(&answered()));
     gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_checkpoint_refused_once_is_written_a_while_later_with_nothing_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gateway, home) = running(dir.path()).await;
+    let second = gateway.view().providers[1].id.clone();
+    let answered = || gateway.route(&second).unwrap().provider;
+    let recorded = || gateway.0.inner.lock().last_successful.clone();
+
+    // A passing failure: for a moment the store was not what was saved.
+    let store = gateway.0.data.join("gateway.json");
+    let saved = std::fs::read(&store).unwrap();
+    std::fs::write(&store, [saved.as_slice(), b"\n"].concat()).unwrap();
+    gateway.persist_success(&answered()).await;
+    assert!(gateway.0.inner.lock().error.take().is_some());
+    std::fs::write(&store, &saved).unwrap();
+
+    // The provider goes on answering and nothing is edited.
+    gateway.persist_success(&answered()).await;
+    assert_ne!(recorded().as_deref(), Some(second.as_str()));
+    for again in gateway.0.inner.lock().failed_checkpoints.values_mut() {
+        *again = Instant::now();
+    }
+    gateway.persist_success(&answered()).await;
+    assert_eq!(gateway.0.inner.lock().error, None);
+    assert_eq!(recorded().as_deref(), Some(second.as_str()));
+
+    // Stopping hands the client the provider that answered last.
+    gateway.stop().await.unwrap();
+    let config = std::fs::read_to_string(ClientId::Codex.config(&home)).unwrap();
+    assert!(config.contains("https://b.example.invalid/v1"), "{config}");
+    assert!(config.contains("fixture-b"), "{config}");
 }

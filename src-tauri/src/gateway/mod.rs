@@ -171,6 +171,9 @@ use std::{
 };
 use tokio::sync::{broadcast, watch};
 type HttpClient = Client<Connector, WireBody>;
+/// How long a recovery checkpoint that could not be written waits before an
+/// answer of its provider tries it again, unless something changes first.
+const CHECKPOINT_RETRY: Duration = Duration::from_secs(60);
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderView {
@@ -314,7 +317,7 @@ pub struct DirectoryClientView {
 mod inner_state {
     use super::{model, model_health, storage, AppError, Circuit, ClientId, Route, Store};
     use std::{
-        collections::{HashMap, HashSet},
+        collections::HashMap,
         ops::Deref,
         path::{Path, PathBuf},
         sync::{Arc, OnceLock},
@@ -356,10 +359,11 @@ mod inner_state {
         pub(in crate::gateway) affinity: HashMap<[u8; 32], (String, Option<String>, Instant)>,
         pub(in crate::gateway) affinity_last_trim: Option<Instant>,
         pub(in crate::gateway) last_successful: Option<String>,
-        /// The targets whose recovery checkpoint could not be written. One is
-        /// not tried again for every answer of its provider, only once what
-        /// is edited or another checkpoint has changed.
-        pub(in crate::gateway) failed_checkpoints: HashSet<String>,
+        /// The targets whose recovery checkpoint could not be written, with
+        /// when an answer of their provider may try it again. One is not
+        /// tried for every answer, but once that time has come, or as soon as
+        /// what is edited or another checkpoint has changed.
+        pub(in crate::gateway) failed_checkpoints: HashMap<String, Instant>,
         pub(in crate::gateway) pending_business_identity: Option<super::testing::BusinessIdentity>,
     }
 
@@ -396,7 +400,7 @@ mod inner_state {
                 affinity: HashMap::new(),
                 affinity_last_trim: None,
                 last_successful: None,
-                failed_checkpoints: HashSet::new(),
+                failed_checkpoints: HashMap::new(),
                 pending_business_identity: None,
             }
         }
@@ -2934,9 +2938,11 @@ impl Gateway {
                     .is_some_and(|r| r.pair_hash == s.cached_pair_hash(canonical));
             if needs_disk
                 && s.failed_checkpoints
-                    .contains(&s.cached_pair_hash(canonical))
+                    .get(&s.cached_pair_hash(canonical))
+                    .is_some_and(|again| Instant::now() < *again)
             {
-                // It was refused for this target and nothing has changed since.
+                // It was refused for this target a moment ago and nothing has
+                // changed since.
                 return;
             }
             if !needs_disk {
@@ -3026,7 +3032,8 @@ impl Gateway {
                 Ok(wrote) => changed |= wrote,
                 Err(e) => {
                     s.error = Some(e.message);
-                    s.failed_checkpoints.insert(pair_hash);
+                    s.failed_checkpoints
+                        .insert(pair_hash, Instant::now() + CHECKPOINT_RETRY);
                     drop(s);
                     self.changed();
                     return;
