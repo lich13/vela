@@ -58,6 +58,7 @@ export default function ProviderEndpoints({
       setUrls(values);
       setSaved(JSON.stringify(values));
       baseline.current = revision;
+      setFailedSwap(null);
     }
   }, [
     JSON.stringify(runtime.extraBaseUrls),
