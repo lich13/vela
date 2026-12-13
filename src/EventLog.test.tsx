@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventRecord } from "./EventLog";
 
-import { calls, mock } from "./test-bridge";
+import { answer, calls, deferred, mock } from "./test-bridge";
 import { eventRecord } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
@@ -75,14 +75,11 @@ function eventCalls() {
 
 it("starts a fresh visible request and ignores an older hidden-window response", async () => {
   const original = mock.command.getMockImplementation()!;
-  let finish!: (value: ReturnType<typeof page>) => void;
+  const { promise: first, resolve: finish } =
+    deferred<ReturnType<typeof page>>();
   let reads = 0;
   mock.command.mockImplementation((name, args) =>
-    name === "get_app_events" && ++reads === 1
-      ? new Promise((resolve) => {
-          finish = resolve;
-        })
-      : original(name, args),
+    name === "get_app_events" && ++reads === 1 ? first : original(name, args),
   );
   render(<EventLog />);
   await waitFor(() => expect(eventCalls()).toHaveLength(1));
@@ -452,32 +449,28 @@ it("separates origins, resets pagination, and hides policy actions for internal 
       message: "API Error: fixture rate limit",
     },
   };
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(async (name, args) => {
-    if (name === "get_app_events")
-      return {
-        items:
-          args.filter.origin === "gateway"
-            ? [internal]
-            : args.filter.origin === "antigravity"
-              ? [agyError]
-              : args.filter.origin === "claude_code"
-                ? [claudeError]
-                : [record],
-        total: 51,
-        page: args.filter.page,
-        error: null,
-      };
-    if (name === "get_app_event")
-      return args.id === "internal"
-        ? internal
-        : args.id === "agy-err"
-          ? agyError
-          : args.id === "claude-err"
-            ? claudeError
-            : record;
-    return original(name, args);
-  });
+  answer("get_app_events", (args) => ({
+    items:
+      args.filter.origin === "gateway"
+        ? [internal]
+        : args.filter.origin === "antigravity"
+          ? [agyError]
+          : args.filter.origin === "claude_code"
+            ? [claudeError]
+            : [record],
+    total: 51,
+    page: args.filter.page,
+    error: null,
+  }));
+  answer("get_app_event", (args) =>
+    args.id === "internal"
+      ? internal
+      : args.id === "agy-err"
+        ? agyError
+        : args.id === "claude-err"
+          ? claudeError
+          : record,
+  );
   render(<EventLog />);
   await screen.findByRole("button", { name: "下一页" });
   await user.click(screen.getByRole("button", { name: "下一页" }));
@@ -559,19 +552,15 @@ it("lists pi's session errors with the route pi took and whether it tried again"
       pi: { provider: "relay", throughVela: false },
     },
   };
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(async (name, args) => {
-    if (name === "get_app_events")
-      return {
-        items: args.filter.origin === "pi_session" ? [piError, direct] : [],
-        total: 2,
-        page: args.filter.page,
-        error: null,
-      };
-    if (name === "get_app_event")
-      return args.id === "pi-err" ? piError : direct;
-    return original(name, args);
-  });
+  answer("get_app_events", (args) => ({
+    items: args.filter.origin === "pi_session" ? [piError, direct] : [],
+    total: 2,
+    page: args.filter.page,
+    error: null,
+  }));
+  answer("get_app_event", (args) =>
+    args.id === "pi-err" ? piError : direct,
+  );
   render(<EventLog />);
   await user.click(await screen.findByRole("tab", { name: "pi" }));
   await waitFor(() =>
@@ -744,10 +733,7 @@ it("polls only the visible Antigravity tab and preserves the page and open detai
 it("coalesces slow log refreshes and ignores a response from the previous tab", async () => {
   vi.useFakeTimers();
   try {
-    let resolve!: (value: ReturnType<typeof page>) => void;
-    const slow = new Promise<ReturnType<typeof page>>((done) => {
-      resolve = done;
-    });
+    const { promise: slow, resolve } = deferred<ReturnType<typeof page>>();
     const original = mock.command.getMockImplementation()!;
     mock.command.mockImplementation((name, args) =>
       name === "get_app_events" && args.filter.origin === "antigravity"
@@ -784,19 +770,11 @@ it("coalesces slow log refreshes and ignores a response from the previous tab", 
 });
 
 it("clearing logs starts a fresh query even when the previous query is still pending", async () => {
-  let finish!: (value: ReturnType<typeof page>) => void;
-  const slow = new Promise<ReturnType<typeof page>>((resolve) => {
-    finish = resolve;
-  });
-  const original = mock.command.getMockImplementation()!;
+  const { promise: slow, resolve: finish } = deferred<ReturnType<typeof page>>();
   let calls = 0;
-  mock.command.mockImplementation((name, args) => {
-    if (name === "get_app_events")
-      return ++calls === 1
-        ? slow
-        : Promise.resolve({ ...page(1), items: [], total: 0 });
-    return original(name, args);
-  });
+  answer("get_app_events", () =>
+    ++calls === 1 ? slow : Promise.resolve({ ...page(1), items: [], total: 0 }),
+  );
   render(<EventLog />);
   await waitFor(() => expect(eventCalls()).toHaveLength(1));
   fireEvent.click(screen.getByRole("button", { name: "清空全部日志" }));
@@ -814,12 +792,10 @@ it.each(["上游报错", "网关内部"])(
   async (tab) => {
     vi.useFakeTimers();
     try {
-      const original = mock.command.getMockImplementation()!;
       const finish: ((value: ReturnType<typeof page>) => void)[] = [];
-      mock.command.mockImplementation((name, args) =>
-        name === "get_app_events"
-          ? new Promise((resolve) => finish.push(resolve))
-          : original(name, args),
+      answer(
+        "get_app_events",
+        () => new Promise((resolve) => finish.push(resolve)),
       );
       render(<EventLog />);
       await act(async () => {
@@ -871,15 +847,13 @@ it("clearing the second page queries only the first page", async () => {
 it("offers Antigravity in the client filter and preserves live gateway-state updates over a late directory snapshot", async () => {
   const user = userEvent.setup();
   let finishDirectory!: (value: unknown) => void;
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) => {
-    if (name === "get_gateway_directory") {
-      return new Promise((resolve) => {
+  answer(
+    "get_gateway_directory",
+    () =>
+      new Promise((resolve) => {
         finishDirectory = resolve;
-      });
-    }
-    return original(name, args);
-  });
+      }),
+  );
   render(<EventLog />);
   await screen.findByRole("button", { name: /模型不支持/ });
 
@@ -922,16 +896,12 @@ it("offers Antigravity in the client filter and preserves live gateway-state upd
 });
 
 it("falls back to per-client get_gateway when a cold remote server rejects get_gateway_directory with UNSUPPORTED", async () => {
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) => {
-    if (name === "get_gateway_directory") {
-      return Promise.reject({
-        code: "UNSUPPORTED",
-        message: "服务器版本不支持此操作，请升级服务器上的 Vela",
-      });
-    }
-    return original(name, args);
-  });
+  answer("get_gateway_directory", () =>
+    Promise.reject({
+      code: "UNSUPPORTED",
+      message: "服务器版本不支持此操作，请升级服务器上的 Vela",
+    }),
+  );
   render(<EventLog />);
   await screen.findByRole("button", { name: /模型不支持/ });
   await waitFor(() => expect(calls("get_gateway")).toHaveLength(6));

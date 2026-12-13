@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, LoginState, ViewState } from "./types";
 
-import { calls, mock as mocks } from "./test-bridge";
+import { answer, calls, deferred, mock as mocks } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import App from "./App";
@@ -261,25 +261,16 @@ describe("targeted account credential refresh", () => {
     const user = userEvent.setup();
     await mount();
     const controls = within(await openRefresh(user, state.accounts[1]));
-    const original = mocks.command.getMockImplementation()!;
-    let finishCancellation!: () => void;
-    const cancellation = new Promise<void>((resolve) => {
-      finishCancellation = resolve;
+    const { promise: cancellation, resolve: finishCancellation } = deferred();
+    answer("cancel_login", () => {
+      emitLogin({
+        phase: "cancelled",
+        url: null,
+        code: null,
+        message: "登录已取消",
+      });
+      return cancellation;
     });
-    mocks.command.mockImplementation(
-      (name: string, args: Record<string, unknown> = {}) => {
-        if (name === "cancel_login") {
-          emitLogin({
-            phase: "cancelled",
-            url: null,
-            code: null,
-            message: "登录已取消",
-          });
-          return cancellation;
-        }
-        return original(name, args);
-      },
-    );
 
     await user.click(controls.getByRole("button", { name: "取消登录" }));
 
@@ -303,18 +294,11 @@ describe("targeted account credential refresh", () => {
     const user = userEvent.setup();
     await mount();
     const controls = within(await openRefresh(user, state.accounts[1]));
-    const original = mocks.command.getMockImplementation()!;
-    let failCancellation!: (error: Error) => void;
-    const cancellation = new Promise<void>((_, reject) => {
-      failCancellation = reject;
-    });
+    const { promise: cancellation, reject: failCancellation } = deferred();
     const cancel = vi.fn()
       .mockReturnValueOnce(cancellation)
       .mockResolvedValue(undefined);
-    mocks.command.mockImplementation(
-      (name: string, args: Record<string, unknown> = {}) =>
-        name === "cancel_login" ? cancel() : original(name, args),
-    );
+    answer("cancel_login", () => cancel());
 
     await user.click(controls.getByRole("button", { name: "取消登录" }));
     expect(controls.getByText("正在取消登录…")).toBeInTheDocument();
@@ -354,15 +338,8 @@ describe("targeted account credential refresh", () => {
       const user = userEvent.setup();
       await mount();
       const controls = within(await openRefresh(user, state.accounts[1]));
-      const original = mocks.command.getMockImplementation()!;
-      let failCancellation!: (error: Error) => void;
-      const cancellation = new Promise<void>((_, reject) => {
-        failCancellation = reject;
-      });
-      mocks.command.mockImplementation(
-        (name: string, args: Record<string, unknown> = {}) =>
-          name === "cancel_login" ? cancellation : original(name, args),
-      );
+      const { promise: cancellation, reject: failCancellation } = deferred();
+      answer("cancel_login", () => cancellation);
 
       await user.click(controls.getByRole("button", { name: "取消登录" }));
       emitLogin({ phase, message, url: null, code: null });

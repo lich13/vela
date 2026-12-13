@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mock } from "./test-bridge";
+import { deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
@@ -152,10 +152,8 @@ describe("useUsageSpeed", () => {
   it("waits for a slow reading rather than ask again", async () => {
     const slow = reading("1.5", 0.29);
     const next = reading("3", 0.38);
-    let answer!: (value: UsageSpeed) => void;
-    mock.command
-      .mockReturnValueOnce(new Promise<UsageSpeed>((done) => (answer = done)))
-      .mockResolvedValue(next);
+    const { promise: reading1, resolve: answer } = deferred<UsageSpeed>();
+    mock.command.mockReturnValueOnce(reading1).mockResolvedValue(next);
     const { result } = renderHook(() => useUsageSpeed(true));
     await pass(6000);
     expect(asked()).toBe(1);
@@ -191,10 +189,10 @@ describe("useUsageSpeed", () => {
     const local = reading("1.5", 0.29);
     const late = reading("9", 0.54);
     const remote = reading("3", 0.38);
-    let answer!: (value: UsageSpeed) => void;
+    const { promise: second, resolve: answer } = deferred<UsageSpeed>();
     mock.command
       .mockResolvedValueOnce(local)
-      .mockReturnValueOnce(new Promise<UsageSpeed>((done) => (answer = done)))
+      .mockReturnValueOnce(second)
       .mockResolvedValue(remote);
     const { result } = renderHook(() => useUsageSpeed(true));
     await pass(0);

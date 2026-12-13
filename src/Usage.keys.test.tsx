@@ -8,7 +8,7 @@ import {
   type UsageFilter,
   type UsageRecord,
 } from "./usage-types";
-import { calls, mock } from "./test-bridge";
+import { answer, calls, deferred, mock } from "./test-bridge";
 import {
   detailValue,
   serveUsage,
@@ -318,16 +318,14 @@ it("says which key a request came in with, and nothing where it came in with the
 it("lets the key go on the pages that do not count by one", async () => {
   counted = { [ownEntryKey]: 2, [claudeKey.id]: 1 };
   serve({ claude: [claudeKey] });
-  const usual = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(
-    async (name: string, args?: Record<string, unknown>) =>
-      name === "get_claude_usage_stats"
-        ? // Still being read when the test ends.
-          new Promise(() => {})
-        : name === "get_claude_usage_quota"
-          ? { account: null, plan: null, windows: [], error: null }
-          : usual(name, args),
-  );
+  // Still being read when the test ends.
+  answer("get_claude_usage_stats", () => new Promise(() => {}));
+  answer("get_claude_usage_quota", () => ({
+    account: null,
+    plan: null,
+    windows: [],
+    error: null,
+  }));
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture CI（Claude Code）" });
@@ -362,29 +360,19 @@ it("lets the key go on the pages that do not count by one", async () => {
 it("opens the calculator on the client whose key the page is narrowed to", async () => {
   counted = { [ownEntryKey]: 2, [codexKey.id]: 1 };
   serve({ codex: [codexKey], claude: [claudeKey] });
-  const usual = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(
-    async (name: string, args?: Record<string, unknown>) => {
-      switch (name) {
-        case "get_pricing":
-        case "get_models_dev":
-          // Still being read when the test ends.
-          return new Promise(() => {});
-        case "get_usage_calculator_models":
-          return [];
-        case "get_usage_calculator_totals":
-          return { attempts: 1, tokens: { input: 1 } };
-        case "calculate_usage_cost":
-          return {
-            rates: ["2", "2", "2", "2", "2"],
-            costs: ["0.000002", "0", "0", "0", "0"],
-            total: "0.000002",
-          };
-        default:
-          return usual(name, args);
-      }
-    },
-  );
+  for (const name of ["get_pricing", "get_models_dev"])
+    // Still being read when the test ends.
+    answer(name, () => new Promise(() => {}));
+  answer("get_usage_calculator_models", () => []);
+  answer("get_usage_calculator_totals", () => ({
+    attempts: 1,
+    tokens: { input: 1 },
+  }));
+  answer("calculate_usage_cost", () => ({
+    rates: ["2", "2", "2", "2", "2"],
+    costs: ["0.000002", "0", "0", "0", "0"],
+    total: "0.000002",
+  }));
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("option", { name: "Fixture CI（Codex）" });
@@ -469,14 +457,12 @@ it("follows the keys as their gateways change them", async () => {
 
   // An answer that set out before a gateway spoke for itself is behind it.
   const usual = mock.command.getMockImplementation()!;
-  let answer!: () => void;
-  const slow = new Promise<void>((resolve) => {
-    answer = resolve;
-  });
+  const slow = deferred();
   mock.command.mockImplementation(
     async (name: string, args?: Record<string, unknown>) => {
       const value = await usual(name, args);
-      if (name === "get_gateway" && args?.clientId === "codex") await slow;
+      if (name === "get_gateway" && args?.clientId === "codex")
+        await slow.promise;
       return value;
     },
   );
@@ -493,7 +479,7 @@ it("follows the keys as their gateways change them", async () => {
   ];
   expect(options(select)).toEqual(latest);
   await act(async () => {
-    answer();
+    slow.resolve();
     await new Promise((resolve) => setTimeout(resolve));
   });
   expect(options(select)).toEqual(latest);

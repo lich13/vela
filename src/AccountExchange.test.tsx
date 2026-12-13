@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { ViewState } from "./types";
 import type { PreparedTemplate } from "./TemplateChoice";
 
-import { calls, mock } from "./test-bridge";
+import { calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import AccountExchange from "./AccountExchange";
@@ -147,14 +147,6 @@ function mount(mode: "import" | "export") {
     />,
   );
   return { ...view, close, update, notify };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
 }
 
 it("disables missing credentials, skips duplicates by default, and explicitly updates one selected duplicate", async () => {

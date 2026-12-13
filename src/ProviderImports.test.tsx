@@ -4,7 +4,7 @@ import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { gatewayDemo } from "./test-fixtures";
 
-import { calls, mock } from "./test-bridge";
+import { calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import ProviderImports from "./ProviderImports";
 import type { PendingImport } from "./bridge-contracts";
@@ -106,10 +106,8 @@ it("waits for an existing dialog and preserves its unsaved input", async () => {
 
 it("does not duplicate a pending import when events or clicks repeat", async () => {
   pending = [queued(first), queued(first)];
-  let finish!: () => void;
-  confirmWait = new Promise((resolve) => {
-    finish = resolve;
-  });
+  const { promise, resolve: finish } = deferred();
+  confirmWait = promise;
   const notify = vi.fn();
   const user = userEvent.setup();
   render(<ProviderImports notify={notify} />);

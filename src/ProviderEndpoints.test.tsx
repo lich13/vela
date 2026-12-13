@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GatewayState, Provider } from "./types";
 
-import { mock } from "./test-bridge";
+import { deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import ProviderEndpoints from "./ProviderEndpoints";
@@ -194,12 +194,8 @@ it("keeps unsaved endpoint input through a probe update and scopes probe argumen
   const user = userEvent.setup();
   const provider = fixtureProvider();
   const harness = props(provider);
-  let resolveProbe!: (state: GatewayState) => void;
-  mock.command.mockReturnValueOnce(
-    new Promise<GatewayState>((resolve) => {
-      resolveProbe = resolve;
-    }),
-  );
+  const { promise: probe, resolve: resolveProbe } = deferred<GatewayState>();
+  mock.command.mockReturnValueOnce(probe);
   const { rerender } = render(<ProviderEndpoints {...harness} />);
 
   await user.click(screen.getByRole("button", { name: "测速" }));

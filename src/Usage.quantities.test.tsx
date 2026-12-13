@@ -16,7 +16,7 @@ import {
   type UsagePage,
   type UsageRecord,
 } from "./usage-types";
-import { mock } from "./test-bridge";
+import { answer, mock } from "./test-bridge";
 import { usageAttempt, usageRecord, usageState } from "./test-fixtures";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -287,7 +287,6 @@ it("does not let an older client response replace the current selection", async 
 
 it("marks provider mappings as estimates and reports compacted attempts with unknown costs", async () => {
   const user = userEvent.setup();
-  const original = mock.command.getMockImplementation()!;
   const detail = record();
   detail.attempts = [
     attempt({
@@ -311,12 +310,7 @@ it("marks provider mappings as estimates and reports compacted attempts with unk
       mappingRevision: "fixture-mapping-revision",
     }),
   ];
-  mock.command.mockImplementation(
-    (name: string, args: Record<string, unknown> = {}) =>
-      name === "get_usage_detail"
-        ? Promise.resolve(detail)
-        : original(name, args),
-  );
+  answer("get_usage_detail", () => detail);
   render(<Usage />);
   const row = (await screen.findByText("fixture-model-all")).closest("tr")!;
   await user.click(row);

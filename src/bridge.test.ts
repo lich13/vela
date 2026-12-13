@@ -1,5 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
+import { deferred } from "./test-bridge";
 
 const tauri = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -102,10 +103,8 @@ test("shared commands go through remote_call on a server and follow a switch", a
 });
 
 test("the first shared command waits until the current instance is known", async () => {
-  let answer!: (state: InstanceState) => void;
-  const { command } = await load(
-    new Promise<InstanceState>((resolve) => (answer = resolve)),
-  );
+  const { promise: first, resolve: answer } = deferred<InstanceState>();
+  const { command } = await load(first);
   const pending = command("get_state");
   await vi.waitFor(() =>
     expect(tauri.invoke).toHaveBeenCalledWith("get_instances", {}),
@@ -121,10 +120,8 @@ test("the first shared command waits until the current instance is known", async
 });
 
 test("an instance event that arrives before the first read wins over it", async () => {
-  let answer!: (state: InstanceState) => void;
-  const { command, ready } = await load(
-    new Promise<InstanceState>((resolve) => (answer = resolve)),
-  );
+  const { promise: first, resolve: answer } = deferred<InstanceState>();
+  const { command, ready } = await load(first);
   await vi.waitFor(() => expect(listening("instance-state")).toBe(1));
   emit("instance-state", instances("m1"));
   answer(instances("local"));

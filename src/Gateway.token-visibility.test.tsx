@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientId, GatewayState } from "./types";
+import { deferred } from "./test-bridge";
 
 const mock = vi.hoisted(() => ({
   command: vi.fn(),
@@ -84,14 +85,6 @@ async function openProviderEditor(
 
 function selectInitialClient(clientId: ClientId) {
   localStorage.setItem("vela.main.client", clientId);
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
 }
 
 beforeEach(() => {

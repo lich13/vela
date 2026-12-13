@@ -58,6 +58,28 @@ mock.command.mockReset = (() => {
   return mock.command;
 }) as typeof mock.command.mockReset;
 
+/**
+ * Answers one command with `fn`, called with the command's arguments, from
+ * here on. Every other command is answered as it was.
+ */
+export function answer(name: string, fn: (...args: any[]) => unknown) {
+  const usual = command.getMockImplementation()!;
+  mock.command.mockImplementation(async (called: string, ...rest: unknown[]) =>
+    called === name ? fn(...rest) : usual(called, ...rest),
+  );
+}
+
+/** A promise the test settles when it chooses to. */
+export function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 export const bridge = {
   preview: false,
   command: mock.command,

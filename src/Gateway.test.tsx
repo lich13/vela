@@ -2,7 +2,7 @@ import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import type { ClientId, GatewayState, ProviderQuota } from "./types";
-import { calls, mock } from "./test-bridge";
+import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
 import { claudeGatewayDemo, gatewayDemo } from "./test-fixtures";
@@ -1401,13 +1401,12 @@ it("refreshes on show and keeps a newer gateway event over the resumed read", as
   await screen.findByRole("button", { name: "启用" });
   await act(async () => mock.listeners.get("app-visibility")!(false));
   let resolve!: (value: GatewayState) => void;
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) =>
-    name === "get_gateway"
-      ? new Promise<GatewayState>((done) => {
-          resolve = done;
-        })
-      : original(name, args),
+  answer(
+    "get_gateway",
+    () =>
+      new Promise<GatewayState>((done) => {
+        resolve = done;
+      }),
   );
   await act(async () => mock.listeners.get("app-visibility")!(true));
   await act(async () =>

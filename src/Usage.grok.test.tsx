@@ -11,7 +11,7 @@ import type {
 } from "./usage-types";
 import { detailValue, usageState } from "./test-fixtures";
 
-import { calls, mock } from "./test-bridge";
+import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import Usage from "./Usage";
@@ -269,16 +269,11 @@ it("filters only models without successes or consumption before sorting and pagi
     }
     return group;
   });
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(async (name, args) =>
-    name === "get_usage_dashboard"
-      ? {
-          ...structuredClone(dashboard),
-          models: [hidden, ...models],
-          providers: [hidden],
-        }
-      : original(name, args),
-  );
+  answer("get_usage_dashboard", () => ({
+    ...structuredClone(dashboard),
+    models: [hidden, ...models],
+    providers: [hidden],
+  }));
   const user = userEvent.setup();
   render(<Usage />);
   await screen.findByRole("table");

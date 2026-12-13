@@ -12,6 +12,7 @@ import AntigravityAccounts from "./AntigravityAccounts";
 import { subscribe } from "./bridge";
 import type { AntigravityAuthState, InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
+import { deferred } from "./test-bridge";
 
 const baseInstance: InstanceState = {
   revision: "",
@@ -682,12 +683,8 @@ describe("AntigravityAccounts", () => {
   });
 
   it("keeps newer events when the initial state read finishes late", async () => {
-    let finish!: (state: AntigravityAuthState) => void;
-    mockCommand.mockReturnValue(
-      new Promise<AntigravityAuthState>((resolve) => {
-        finish = resolve;
-      }),
-    );
+    const { promise, resolve: finish } = deferred<AntigravityAuthState>();
+    mockCommand.mockReturnValue(promise);
     render(<AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />);
     act(() =>
       listeners.get("antigravity-auth-state")?.({
@@ -703,13 +700,8 @@ describe("AntigravityAccounts", () => {
   });
 
   it("disposes event registration that finishes after unmount", async () => {
-    let registered!: (clean: () => void) => void;
-    vi.mocked(subscribe).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          registered = resolve;
-        }),
-    );
+    const { promise, resolve: registered } = deferred<() => void>();
+    vi.mocked(subscribe).mockImplementationOnce(() => promise);
     mockCommand.mockResolvedValue(initialState);
     const view = render(
       <AntigravityAccounts notify={vi.fn()} setError={vi.fn()} />,

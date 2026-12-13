@@ -5,7 +5,7 @@ import UsageCostCalculator from "./UsageCostCalculator";
 import { command } from "./bridge";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { calls } from "./test-bridge";
+import { answer, calls, deferred } from "./test-bridge";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 /** The pages show this machine, or a server reached over SSH. */
@@ -298,10 +298,7 @@ const agyKey = {
  * out none. The DeepSeek Harness gateway cannot be read.
  */
 function handOutKeys() {
-  const usual = vi.mocked(command).getMockImplementation()!;
-  vi.mocked(command).mockImplementation(async (name, ...rest) => {
-    if (name !== "get_gateway") return usual(name, ...rest) as never;
-    const { clientId } = rest[0] as { clientId: string };
+  answer("get_gateway", ({ clientId }: { clientId: string }) => {
     if (clientId === "dsh") throw new Error("fixture gateway unreadable");
     return {
       providers: [],
@@ -313,7 +310,7 @@ function handOutKeys() {
             : clientId === "agy"
               ? [agyKey]
               : [],
-    } as never;
+    };
   });
 }
 /** Calculates, and answers with the filter the usage was asked for with. */
@@ -423,13 +420,10 @@ it("reads the client's keys before it counts by the key the page is narrowed to"
   handOutKeys();
   const usual = vi.mocked(command).getMockImplementation()!;
   // The gateway is slow to answer the drawer as it opens.
-  let answer!: () => void;
-  const slow = new Promise<void>((resolve) => {
-    answer = resolve;
-  });
+  const slow = deferred();
   let asked = 0;
   vi.mocked(command).mockImplementation(async (name, ...rest) => {
-    if (name === "get_gateway" && asked++ === 0) await slow;
+    if (name === "get_gateway" && asked++ === 0) await slow.promise;
     return usual(name, ...rest) as never;
   });
   const user = userEvent.setup();
@@ -446,7 +440,7 @@ it("reads the client's keys before it counts by the key the page is narrowed to"
   expect(screen.getByLabelText("Key")).toHaveValue(claudeKey.id);
 
   // The first answer changes neither the choice nor the amount shown for it.
-  answer();
+  slow.resolve();
   await ready();
   expect(screen.getByLabelText("Key")).toHaveValue(claudeKey.id);
   expect(screen.getByText("$5.685872")).toBeInTheDocument();

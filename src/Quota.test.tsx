@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientId, Provider, ProviderQuota, QuotaPlan } from "./types";
+import { deferred } from "./test-bridge";
 
 function quotaPlan(overrides: Partial<QuotaPlan> = {}): QuotaPlan {
   return {
@@ -660,13 +661,8 @@ describe("quota display and refresh", () => {
     expect(screen.getByRole("status")).toHaveTextContent("后重试");
   });
   it("discards late responses and events from a replaced credential version", async () => {
-    let resolveOld!: (q: ProviderQuota) => void;
-    mock.command.mockImplementationOnce(
-      () =>
-        new Promise<ProviderQuota>((resolve) => {
-          resolveOld = resolve;
-        }),
-    );
+    const { promise: old, resolve: resolveOld } = deferred<ProviderQuota>();
+    mock.command.mockImplementationOnce(() => old);
     const view = render(<Harness />);
     await flush();
     const newer = { ...provider, quotaVersion: "new-key" };

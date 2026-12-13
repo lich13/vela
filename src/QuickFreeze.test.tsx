@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewayFreeze } from "./bridge-contracts";
+import { deferred } from "./test-bridge";
 const mock = vi.hoisted(() => ({
   command: vi.fn(),
   listeners: new Map<string, (v: unknown) => void>(),
@@ -36,10 +37,8 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 it("reads the initial status only after change subscription is ready", async () => {
-  let ready!: () => void;
-  mock.registration = new Promise<void>((resolve) => {
-    ready = resolve;
-  });
+  const { promise, resolve: ready } = deferred();
+  mock.registration = promise;
   render(<QuickFreeze />);
   expect(mock.command).not.toHaveBeenCalled();
   expect(screen.getByText("读取状态")).toBeInTheDocument();

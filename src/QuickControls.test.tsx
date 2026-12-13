@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { calls, mock } from "./test-bridge";
+import { calls, deferred, mock } from "./test-bridge";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import QuickControls from "./QuickControls";
@@ -24,16 +24,6 @@ const enabled = {
   batterySleep: 0,
   revision: "fixture-after",
 };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-}
 
 beforeEach(() => {
   mock.command.mockReset();

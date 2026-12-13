@@ -5,16 +5,7 @@ const subscribeMock = vi.hoisted(() => vi.fn());
 vi.mock("./bridge", () => ({ subscribe: subscribeMock }));
 
 import { subscriptions } from "./subscriptions";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
-}
+import { deferred } from "./test-bridge";
 
 async function nextTurn() {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));

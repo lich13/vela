@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { calls, mock } from "./test-bridge";
+import { answer, calls, mock } from "./test-bridge";
 import {
   detailValue,
   serveUsage,
@@ -183,17 +183,9 @@ beforeEach(() => {
     () => [usageRecord()],
     () => usageDashboard(1),
   );
-  const served = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation(
-    async (name: string, args?: Record<string, unknown>) =>
-      name === "get_pi_usage_stats"
-        ? structuredClone(stats)
-        : name === "get_pi_usage_quota"
-          ? structuredClone(quota)
-          : name === "sync_usage"
-            ? structuredClone(usageState)
-            : served(name, args),
-  );
+  answer("get_pi_usage_stats", () => structuredClone(stats));
+  answer("get_pi_usage_quota", () => structuredClone(quota));
+  answer("sync_usage", () => structuredClone(usageState));
   mock.confirm.mockResolvedValue(true);
 });
 afterEach(() => act(() => setInstanceState(local)));

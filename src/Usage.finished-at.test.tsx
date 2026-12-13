@@ -8,7 +8,7 @@ import type {
   UsagePage,
   UsageRecord,
 } from "./usage-types";
-import { calls, mock } from "./test-bridge";
+import { calls, deferred, mock } from "./test-bridge";
 import {
   detailValue,
   usageAttempt,
@@ -160,10 +160,8 @@ it("uses the second-level finishedAt value for rows and the cell title", async (
 
 it("opens one detail request and preserves protocol end precision and event-time basis", async () => {
   const user = userEvent.setup();
-  let releaseUsageLogs!: () => void;
-  usageLogsPending = new Promise<void>((resolve) => {
-    releaseUsageLogs = resolve;
-  });
+  const { promise, resolve: releaseUsageLogs } = deferred();
+  usageLogsPending = promise;
   render(<Usage />);
   const table = await screen.findByRole("table");
   expect(within(table).getAllByRole("row")).toHaveLength(1);
