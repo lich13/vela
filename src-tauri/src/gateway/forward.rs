@@ -1183,6 +1183,11 @@ struct Plan {
     /// The abilities the request needs of its provider; whatever it is
     /// routed as, every provider it goes to has them (`super::ability`).
     needs: super::ability::Needs,
+    /// Those of them it asks for itself: the endpoint it calls and the
+    /// hosted tools it declares, not what keeps the resources it names.
+    /// They are what an answer that the provider has no such endpoint is
+    /// evidence of.
+    requested: super::ability::Needs,
     fixed_dsh: Option<String>,
     responses: bool,
     thread: Option<String>,
@@ -1351,10 +1356,16 @@ async fn plan(
             )))
         }
     };
-    let needs = super::extra::needs(
+    let requested = super::extra::needs(
         gateway.client_id(),
         parts.uri.path(),
         super::special::needs(tool, operation, hints.as_ref().ok()),
+        None,
+    );
+    let needs = super::extra::needs(
+        gateway.client_id(),
+        parts.uri.path(),
+        requested,
         keeping.as_ref(),
     );
     if !needs.is_empty() {
@@ -1615,6 +1626,7 @@ async fn plan(
         characters,
         requirement,
         needs,
+        requested,
         fixed_dsh,
         responses,
         thread,
@@ -1739,7 +1751,8 @@ enum End {
     Reply(Box<Response<WireBody>>),
     /// The client is answered with this, wherever the request is: the
     /// provider found fault with the request itself, which the next provider
-    /// of a queue that took it over would find as well.
+    /// of a queue that took it over would find as well, or may have it under
+    /// way already where it must not arrive twice.
     Final(Box<Response<WireBody>>),
 }
 impl End {
@@ -1833,11 +1846,37 @@ struct Exchange<'a> {
     unsupported: std::collections::HashSet<String>,
     /// The first answer that showed none of the search the request needed,
     /// which the client has if no provider serves it better.
-    unsearched: Option<Response<WireBody>>,
+    unsearched: Option<Unsearched>,
+}
+/// An answer that showed none of the search its request needed, and whose
+/// it is: a request that follows it, once the client has it, goes to the
+/// provider it came from.
+struct Unsearched {
+    response: Response<WireBody>,
+    provider: super::model::Provider,
+    model: Option<String>,
+    response_id: Option<String>,
+}
+impl Unsearched {
+    /// The answer, now the client's: its response is remembered as its
+    /// provider's, as the relay of any other answer remembers it.
+    fn deliver(self, gateway: &Gateway) -> Response<WireBody> {
+        if let Some(id) = &self.response_id {
+            remember_response(gateway, &self.provider, id, self.model.as_deref());
+        }
+        self.response
+    }
 }
 impl Exchange<'_> {
     fn live_eligible_ids(&self) -> Vec<String> {
         self.gateway.routing_ids(None)
+    }
+    /// The answer that showed none of the search, where one was kept: the
+    /// client has it now.
+    fn unsearched_answer(&mut self) -> Option<Response<WireBody>> {
+        self.unsearched
+            .take()
+            .map(|kept| kept.deliver(self.gateway))
     }
     fn ensure_routes(&mut self, ids: &[String]) {
         let target = match &mut self.ordinary {
@@ -3317,7 +3356,12 @@ impl Exchange<'_> {
             _ => code::NETWORK,
         };
         let connection = !matches!(category, Some(connector::ConnectError::Loop));
-        if self.endless(&attempt.route) && connection {
+        // What may be under way at the provider already is sent again, here
+        // or elsewhere, only where it may arrive twice: otherwise only a
+        // request that never left is, its connection having failed or the
+        // request given back unsent.
+        let replayable = self.repeatable() || connector::unsent(e);
+        if self.endless(&attempt.route) && connection && replayable {
             attempt.protocol.finish(None, finished);
             let details = attempt.protocol.observation.error.clone();
             return self
@@ -3337,6 +3381,7 @@ impl Exchange<'_> {
         // including a peer closing before response headers arrive.
         // Header timeouts still use the separate no-replay boundary.
         let retry_same = connection
+            && replayable
             && !self.plan.unknown_affinity
             && self.ordinary_attempts <= self.settings.max_retries
             && ((route.client_id == super::ClientId::Codex
@@ -3348,39 +3393,50 @@ impl Exchange<'_> {
                         .is_some_and(|lease| lease.owns(&route.provider.id))))
                 || self.plan.fixed_dsh.as_deref() == Some(&route.provider.id));
         protocol.finish(None, finished);
+        // Endless mode counts no failure against its provider, also for a
+        // request it does not ask for again.
+        let counted = replayable || !self.endless(&route);
         let mut event = admission.permits.prepare_report(
             self.gateway,
             &route,
             self.plan.model.as_deref(),
             Reason::Network,
-            self.after(super::attempt::retained_fallback(
-                self.gateway,
-                &route.provider.id,
-                &self.ids,
-                &self.routes,
-                &self.plan.requirement,
-                self.plan.needs,
-                self.parts.uri.path(),
-                self.plan.ownership.as_deref(),
-                self.plan.threads && !self.plan.auxiliary,
-                super::attempt::may_fail_over(
-                    self.mode == "manual",
-                    self.plan.pinned.as_deref(),
-                    self.plan.unknown_affinity,
-                    self.ordinary_attempts,
-                    self.settings.max_retries,
-                ),
-            )),
+            if replayable {
+                self.after(super::attempt::retained_fallback(
+                    self.gateway,
+                    &route.provider.id,
+                    &self.ids,
+                    &self.routes,
+                    &self.plan.requirement,
+                    self.plan.needs,
+                    self.parts.uri.path(),
+                    self.plan.ownership.as_deref(),
+                    self.plan.threads && !self.plan.auxiliary,
+                    super::attempt::may_fail_over(
+                        self.mode == "manual",
+                        self.plan.pinned.as_deref(),
+                        self.plan.unknown_affinity,
+                        self.ordinary_attempts,
+                        self.settings.max_retries,
+                    ),
+                ))
+            } else {
+                Action::Returned
+            },
             None,
             self.attempted,
             crate::events::Details {
                 phase: Some(crate::events::Phase::Connect),
                 local_code: Some(connector::diagnostic_code(e).into()),
-                counted_failure: Some(true),
+                counted_failure: Some(counted),
                 ..Default::default()
             },
         );
-        admission.permits.failure(self.settings, None);
+        if counted {
+            admission.permits.failure(self.settings, None);
+        } else {
+            admission.permits.observed(self.settings);
+        }
         let retry_delay = super::attempt::same_provider_delay(
             retry_same,
             &route.health_for(&self.plan.requirement),
@@ -3399,6 +3455,16 @@ impl Exchange<'_> {
         }));
         let mut retry_delay = retry_delay;
         drop(admission);
+        if !replayable {
+            // The provider may be reading the pages, or making the file,
+            // already: the client has the failure, wherever the request is.
+            self.failover.finish(super::failover::Exit::ReplayUnsafe);
+            return End::Final(Box::new(error(
+                StatusCode::BAD_GATEWAY,
+                code::NETWORK,
+                "上游连接中断，请求可能已开始处理，未自动重放",
+            )));
+        }
         if connection && (retry_delay.is_some() || stranded) {
             match super::connectivity::settle(
                 self.gateway,
@@ -3620,11 +3686,12 @@ impl Exchange<'_> {
     }
     /// The provider answered with an error status.
     /// `route` answered that it has no endpoint or hosted tool this request
-    /// needs. It is taken not to have them, where it is set to tell, and has
-    /// no more of this request either way; the request goes on to the next
-    /// provider that may, as though this one had never been tried, and
-    /// nothing is held against the provider's health. With none left the
-    /// client is told that no provider serves the request.
+    /// needs. It is taken not to have the one the answer shows it lacks,
+    /// where it is set to tell, and has no more of this request either way;
+    /// the request goes on to the next provider that may, as though this one
+    /// had never been tried, and nothing is held against the provider's
+    /// health. With none left the client is told that no provider serves the
+    /// request.
     fn unsupported_by(
         &mut self,
         route: &Route,
@@ -3634,7 +3701,7 @@ impl Exchange<'_> {
         mut details: crate::events::Details,
     ) -> End {
         let now = std::time::SystemTime::now();
-        for ability in self.plan.needs.iter() {
+        for ability in super::special::lacking(self.plan.requested).iter() {
             self.gateway
                 .abilities()
                 .learn_unsupported(&route.provider, ability, now);
@@ -3787,8 +3854,19 @@ impl Exchange<'_> {
         };
         let mut parts = parts;
         parts.headers.remove(header::CONTENT_LENGTH);
-        self.unsearched
-            .get_or_insert(Response::from_parts(parts, body));
+        if self.unsearched.is_none() {
+            let observation = &attempt.protocol.observation;
+            self.unsearched = Some(Unsearched {
+                response: Response::from_parts(parts, body),
+                provider: attempt.route.provider.clone(),
+                model: self
+                    .plan
+                    .model
+                    .clone()
+                    .or_else(|| observation.model.clone()),
+                response_id: observation.response_id.clone(),
+            });
+        }
         Err(if self.ordinary.is_some() {
             End::Stop
         } else {
@@ -3909,10 +3987,17 @@ impl Exchange<'_> {
         {
             return self.unsupported_by(&route, &mut admission, &protocol, status, details);
         }
+        // What a request for a special endpoint or hosted tool got wrong, any
+        // other provider gets wrong too: the client has it at once, in
+        // endless mode and with the status listed as well, and the next
+        // provider of a queue that took the request over does not have it.
+        let request_fault = !self.plan.needs.is_empty()
+            && matches!(status.as_u16(), 400 | 404 | 413 | 422)
+            && !(compact_error || model_error || policy.hard || policy.retryable);
         // A model this provider does not have is not waited out, whatever the
         // status: the request goes on to the next provider at once.
         let moved = model_error && self.unpin(true);
-        if !moved && self.endless(&route) {
+        if !moved && !request_fault && self.endless(&route) {
             let reply = match captured {
                 Ok(body) => Response::from_parts(response_parts, body.body()),
                 Err(_) => error(status, code::UPSTREAM_BODY, "上游错误响应未完整接收"),
@@ -4047,15 +4132,19 @@ impl Exchange<'_> {
             &route,
             self.plan.model.as_deref(),
             reason,
-            self.after(if wait_same {
-                Action::RetryingSame
-            } else if will_retry {
-                Action::TryingNext
-            } else if capacity {
-                Action::Waiting
-            } else {
+            if request_fault {
                 Action::Returned
-            }),
+            } else {
+                self.after(if wait_same {
+                    Action::RetryingSame
+                } else if will_retry {
+                    Action::TryingNext
+                } else if capacity {
+                    Action::Waiting
+                } else {
+                    Action::Returned
+                })
+            },
             Some(status.as_u16()),
             self.attempted,
             details,
@@ -4108,9 +4197,7 @@ impl Exchange<'_> {
                     "上游错误响应读取失败",
                 )
             });
-            // What a request for a special endpoint or hosted tool got wrong,
-            // the next provider of a queue that took it over gets wrong too.
-            if !self.plan.needs.is_empty() && matches!(status.as_u16(), 400 | 404 | 413 | 422) {
+            if request_fault {
                 return End::Final(Box::new(reply));
             }
             return End::reply(reply);
@@ -5337,7 +5424,7 @@ impl Exchange<'_> {
             self.last.as_ref().map(|r| r.status().as_u16()),
             self.total_attempted,
         );
-        if let Some(last) = self.unsearched.take().or_else(|| self.last.take()) {
+        if let Some(last) = self.unsearched_answer().or_else(|| self.last.take()) {
             return last;
         }
         {
@@ -5714,14 +5801,14 @@ async fn forward_inner(
                     }
                 }
                 Some(Err(End::Final(response))) => {
-                    return cx.unsearched.take().unwrap_or(*response)
+                    return cx.unsearched_answer().unwrap_or(*response)
                 }
                 Some(Err(End::Reply(response))) => {
                     if cx.ordinary.is_none() {
-                        return cx.unsearched.take().unwrap_or(*response);
+                        return cx.unsearched_answer().unwrap_or(*response);
                     }
                     if !cx.hand_back(Some(*response)) {
-                        match cx.unsearched.take().or_else(|| cx.last.take()) {
+                        match cx.unsearched_answer().or_else(|| cx.last.take()) {
                             Some(last) => return last,
                             None => break,
                         }
@@ -5760,11 +5847,22 @@ pub(super) async fn stopping(stop: &mut Option<watch::Receiver<bool>>) {
 }
 fn remember(protocol: &super::protocol::Protocol, g: &Gateway, route: &Route, model: Option<&str>) {
     if let Some(id) = &protocol.observation.response_id {
-        g.0.endpoints.remember(&route.provider, id);
-        g.remember_model(
+        remember_response(
+            g,
+            &route.provider,
             id,
-            &route.provider.id,
             model.or(protocol.observation.model.as_deref()),
         );
     }
+}
+/// The response `id` is `provider`'s, made on `model`: a request that
+/// follows it goes there, to the endpoint that made it.
+fn remember_response(
+    g: &Gateway,
+    provider: &super::model::Provider,
+    id: &str,
+    model: Option<&str>,
+) {
+    g.0.endpoints.remember(provider, id);
+    g.remember_model(id, &provider.id, model);
 }

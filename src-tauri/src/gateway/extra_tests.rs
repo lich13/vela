@@ -1138,6 +1138,78 @@ async fn a_cached_content_stays_with_its_provider_until_it_expires_and_one_reque
 }
 
 #[tokio::test]
+async fn a_cache_endpoint_missing_is_learned_without_the_files_the_cache_names() {
+    let keeping = keeping_answer("a", Arc::new(Mutex::new(3600)));
+    // A router's own page for cached contents; files are kept as any.
+    let a = Upstream::new(move |sent| {
+        if sent.method == "POST" && sent.uri.split('?').next() == Some("/v1beta/cachedContents") {
+            hyper::Response::builder()
+                .status(404)
+                .header("content-type", "text/plain")
+                .body(replay::full("404 page not found"))
+                .unwrap()
+        } else {
+            keeping(sent)
+        }
+    })
+    .await;
+    let f = Agy::new().await;
+    let id = f.save(&a.url(""), json!({}));
+    f.start().await;
+    let response = f
+        .send(
+            reqwest::Method::POST,
+            "/upload/v1beta/files",
+            &[("x-goog-upload-protocol", "multipart")],
+            Some((
+                "multipart/related; boundary=fixture",
+                b"--fixture--".to_vec(),
+            )),
+        )
+        .await;
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["file"]["name"],
+        "files/a-whole"
+    );
+    let made = f
+        .post(
+            "/v1beta/cachedContents",
+            json!({"model": "models/gemini-chat-fixture",
+                   "contents": [{"role": "user", "parts": [{"fileData": {"fileUri": "files/a-whole"}}]}]}),
+        )
+        .await;
+    assert_eq!(made.status(), 503);
+    let _ = made.bytes().await;
+    let learned = |ability| {
+        f.gateway
+            .view()
+            .providers
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .abilities[&ability]
+            .learned_unsupported_until
+    };
+    assert!(learned(super::model::Ability::CachedContents).is_some());
+    assert_eq!(learned(super::model::Ability::Files), None);
+    // The file it named is still asked for where it is.
+    let response = f
+        .send(reqwest::Method::GET, "/v1beta/files/a-whole", &[], None)
+        .await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    assert_eq!(
+        paths(&[&a]),
+        [vec![
+            "POST /upload/v1beta/files".to_owned(),
+            "POST /v1beta/cachedContents".into(),
+            "GET /v1beta/files/a-whole".into(),
+        ]]
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
 async fn pi_uploads_through_its_gemini_provider_and_names_the_file_there() {
     let life = Arc::new(Mutex::new(3600));
     let gemini = Upstream::new(keeping_answer("g", life)).await;

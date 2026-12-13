@@ -333,6 +333,74 @@ async fn a_fault_in_the_request_is_the_first_takers_answer_alone() {
     }
 }
 
+#[test]
+fn a_missing_endpoint_teaches_only_what_the_request_asked_for_itself() {
+    use super::lacking;
+    use crate::gateway::ability::Needs;
+    for asked in [
+        Needs::of(&[Ability::HostedSearch]),
+        Needs::of(&[Ability::XSearch]),
+        Needs::of(&[Ability::CachedContents]),
+        Needs::NONE,
+    ] {
+        assert_eq!(lacking(asked), asked);
+    }
+    // Which of two searches is missing the answer does not say: X's, which
+    // fewer providers have.
+    assert_eq!(
+        lacking(Needs::of(&[Ability::HostedSearch, Ability::XSearch])),
+        Needs::of(&[Ability::XSearch])
+    );
+}
+
+#[tokio::test]
+async fn a_fault_in_the_request_is_answered_at_once_in_endless_mode_too() {
+    const BAD: &str = r#"{"error":{"type":"invalid_request_error","message":"fixture bad query"}}"#;
+    const FAILED_FETCH: &str = r#"{"error":{"type":"invalid_request_error","message":"Failed to fetch the page content","code":"invalid_request_error"}}"#;
+    // The first taker of a queue that took the search over, and a provider
+    // whose risk-control codes list the status, both in endless mode.
+    for (status, body, takers, codes) in [
+        (400, BAD, true, json!(null)),
+        (404, FAILED_FETCH, true, json!(null)),
+        (400, BAD, false, json!([400])),
+    ] {
+        let (dir, gateway, ids, one, two) = two(
+            move || json_response(StatusCode::from_u16(status).unwrap(), body, None),
+            found,
+        )
+        .await;
+        if takers {
+            set(&gateway, &dir, &ids[1], json!({"takeWebSearch": true}));
+        }
+        set(
+            &gateway,
+            &dir,
+            &ids[0],
+            json!({
+                "takeWebSearch": takers, "riskCodes": codes,
+                "endlessMode": true, "upstreamRetrySeconds": 1, "normalRetrySeconds": 1,
+                "retryIntensity": 0, "limitRetrySeconds": 1, "limitRestSeconds": 0
+            }),
+        );
+        start(&gateway, &dir).await;
+        let (answered, sent) = tokio::time::timeout(
+            Duration::from_secs(5),
+            post(&gateway, SEARCH, SEARCH_REQUEST),
+        )
+        .await
+        .expect("the fault was retried");
+        assert_eq!(answered, status);
+        assert_eq!(sent, serde_json::from_str::<Value>(body).unwrap());
+        assert_eq!(
+            (one.load(Ordering::SeqCst), two.load(Ordering::SeqCst)),
+            (1, 0),
+            "{status} {takers}"
+        );
+        assert_eq!(learned(&gateway, &ids[0], Ability::AlphaSearch), None);
+        gateway.stop().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn pi_is_told_none_serves_it_in_the_protocol_it_asked_in() {
     let temp = tempfile::tempdir().unwrap();
@@ -495,6 +563,42 @@ async fn with_no_provider_that_searches_the_client_has_the_answer_it_got() {
     for id in &ids {
         assert!(learned(&gateway, id, Ability::HostedSearch).is_some());
     }
+    gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unsearched_answer_the_client_gets_after_all_is_followed_where_it_came_from() {
+    // The ordinary queue's first provider, and two that take searches over:
+    // the first of them answers without searching, the other fails.
+    let (first, first_hits) = upstream(searched).await;
+    let (taker, taker_hits) = upstream(unsearched).await;
+    let (failing, failing_hits) =
+        upstream(|| json_response(StatusCode::BAD_GATEWAY, "{}", None)).await;
+    let (dir, gateway) = fixture(vec![
+        format!("http://127.0.0.1:{first}/v1"),
+        format!("http://127.0.0.1:{taker}/v1"),
+        format!("http://127.0.0.1:{failing}/v1"),
+    ])
+    .await;
+    let ids = provider_ids(&gateway);
+    for id in &ids[1..] {
+        set(&gateway, &dir, id, json!({"takeWebSearch": true}));
+    }
+    start(&gateway, &dir).await;
+    let (status, body) = post(&gateway, "/v1/responses", FORCED).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["output"][0]["type"], "message");
+    assert_eq!(first_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(taker_hits.load(Ordering::SeqCst), 1);
+    assert!(failing_hits.load(Ordering::SeqCst) >= 1);
+    // The next turn follows the answer to the provider that gave it, not to
+    // the head of the ordinary queue.
+    let next = json!({"model": "fixture-model", "input": "fixture",
+                      "previous_response_id": body["id"]});
+    let (status, _) = post(&gateway, "/v1/responses", &next.to_string()).await;
+    assert_eq!(status, 200);
+    assert_eq!(first_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(taker_hits.load(Ordering::SeqCst), 2);
     gateway.stop().await.unwrap();
 }
 

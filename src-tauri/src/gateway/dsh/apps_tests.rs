@@ -430,6 +430,101 @@ async fn ocr_is_never_sent_twice_and_asr_is_when_nothing_came_back() {
     fixture.gateway.stop().await.unwrap();
 }
 
+/// A provider that reads each request to its end and hangs up without a
+/// word: its address, and how many requests it took in.
+async fn hanging_up() -> (String, Arc<AtomicUsize>) {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = taken.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte).await {
+                    Ok(1) => head.push(byte[0]),
+                    _ => break,
+                }
+            }
+            let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            let mut body = vec![0; length];
+            if head.starts_with("post ") && stream.read_exact(&mut body).await.is_ok() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    (base, taken)
+}
+
+#[tokio::test]
+async fn a_page_cut_off_once_it_may_have_arrived_is_never_sent_again() {
+    let vendors = Vendors::new(1, |asked| match asked.path.as_str() {
+        ASR => json(
+            200,
+            br#"{"request_id":"asr-fixture","text":"hi","duration_ms":1000}"#.to_vec(),
+        ),
+        _ => json(200, READ),
+    })
+    .await;
+    let next = vendors.bases()[0].clone();
+    let (cut, taken) = hanging_up().await;
+    let form = multipart(&[("purpose", b"text_recognition"), ("file", b"%PDF-fixture")]);
+    // Before another provider, alone, and in endless mode: the provider that
+    // took the page in has the one attempt, and the client the failure.
+    for (bases, endless) in [
+        (vec![cut.clone(), next.clone()], false),
+        (vec![cut.clone()], false),
+        (vec![cut.clone(), next.clone()], true),
+    ] {
+        let fixture = Fixture::new(&bases, false).await;
+        fixture.forgiving();
+        if endless {
+            endless_settings(&fixture, RetryClass::Normal, None);
+        }
+        let before = taken.load(Ordering::SeqCst);
+        let (status, body) = fixture
+            .answered(reqwest::Method::POST, OCR, MULTIPART, &form)
+            .await;
+        assert_eq!(status, 502, "{bases:?} {endless} {body:?}");
+        assert_eq!(
+            taken.load(Ordering::SeqCst) - before,
+            1,
+            "{bases:?} {endless}"
+        );
+        fixture.gateway.stop().await.unwrap();
+    }
+    assert!(vendors.asked().is_empty());
+    // Speech, which may arrive twice, goes on to the next provider; so does
+    // a page that never left, its connection refused.
+    let refused = {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", socket.local_addr().unwrap());
+        drop(socket);
+        base
+    };
+    let audio = multipart(&[("file", b"fixture-audio")]);
+    for (first, path, body) in [(cut.clone(), ASR, &audio), (refused, OCR, &form)] {
+        let fixture = Fixture::new(&[first, next.clone()], false).await;
+        fixture.forgiving();
+        let (status, answer) = fixture
+            .answered(reqwest::Method::POST, path, MULTIPART, body)
+            .await;
+        assert_eq!(status, 200, "{path} {answer:?}");
+        fixture.gateway.stop().await.unwrap();
+    }
+    assert_eq!(
+        vendors.asked(),
+        [asked(0, "POST", ASR), asked(0, "POST", OCR)]
+    );
+}
+
 #[tokio::test]
 async fn tts_relays_audio_as_it_comes_and_charges_the_characters_asked_for() {
     let gate = Arc::new(Notify::new());
