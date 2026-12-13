@@ -1664,6 +1664,8 @@ impl Gateway {
     /// Puts every attached profile back as it was, as stopping does. Unless
     /// `pi_only` is `None`, as Vela quits, the wish to come back attached is
     /// given up with that, keeping whether the gateway runs on for pi alone.
+    /// The wish changes with the last profile put back: where one is refused,
+    /// those left attached are still served, and come back with a restart.
     pub(super) fn hand_back_dsh(&self, s: &mut super::Inner, pi_only: Option<bool>) -> Result<()> {
         let preserve = pi_only.is_none();
         let wished = |next: &mut super::model::Store| {
@@ -1678,14 +1680,15 @@ impl Gateway {
             .home
             .clone()
             .or_else(|| s.store.resume.as_ref().map(|r| r.home.clone()));
+        let mut settled = false;
         if let Some(home) = &home {
             let mut next = s.store.clone();
             if settle_detached(home, &mut next)? {
-                // The loop below records the intent with each profile it
+                // The loop below records the intent with the last profile it
                 // restores; it may have none left to restore.
-                wished(&mut next);
                 s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
                 self.replace_store(s, next);
+                settled = true;
             }
         }
         let snapshots = s
@@ -1703,7 +1706,8 @@ impl Gateway {
                 .get(DEFAULT)
                 .and_then(|c| string(c.get("model")));
             restore(snapshot, &mut input)?;
-            if index + 1 < snapshots.len() {
+            let last = index + 1 == snapshots.len();
+            if !last {
                 input.environment.after = input.environment.before.clone().unwrap_or_default();
                 input.credentials.after = input.credentials.before.clone().unwrap_or_default();
                 for change in [&mut input.home_patch, &mut input.settings]
@@ -1726,17 +1730,18 @@ impl Gateway {
                 }
                 dsh.active = dsh.profiles.values().any(|p| p.active);
             }
-            wished(&mut next);
+            if last {
+                wished(&mut next);
+            }
             s.revision = commit(&self.0.data, home, &input, &next, &s.revision)?;
             self.replace_store(s, next);
         }
         // With no profile attached, the wish is kept on its own.
-        if let Some(pi_only) = pi_only.filter(|pi_only| *pi_only != s.store.pi_only) {
+        if snapshots.is_empty()
+            && (settled || pi_only.is_some_and(|pi_only| pi_only != s.store.pi_only))
+        {
             let mut next = s.store.clone();
-            next.pi_only = pi_only;
-            if let Some(resume) = next.resume.as_mut() {
-                resume.desired = false;
-            }
+            wished(&mut next);
             s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
             self.replace_store(s, next);
         }

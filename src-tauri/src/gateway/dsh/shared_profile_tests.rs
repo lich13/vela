@@ -417,6 +417,70 @@ async fn a_removed_route_is_named_where_the_profile_stays_attached() {
 }
 
 #[tokio::test]
+async fn the_run_for_pi_alone_waits_until_every_profile_is_given_back() {
+    let (home, _parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    // headless's route was changed by hand: it is not given back.
+    let path = patch_path(home.path(), "headless");
+    let written = fs::read_to_string(&path).unwrap();
+    let (file, rows) = patch_file(&written).unwrap();
+    owned_route(&rows)
+        .unwrap()
+        .unwrap()
+        .as_mapping()
+        .unwrap()
+        .set("baseURL", "https://other.example.invalid/v1");
+    let external = file.to_string();
+    fs::write(&path, &external).unwrap();
+    let saved = || -> serde_json::Value {
+        let raw = fs::read_to_string(home.path().join("data/dsh/gateway.json")).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let error = gateway
+        .set_pi_only(true, &gateway.view().revision, home.path())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, code::CONFLICT);
+    // desktop went back before headless was refused; headless and web stay
+    // attached, and the gateway goes on serving them as DSH's own.
+    assert!(!routed(home.path(), "desktop"));
+    assert_eq!(active(&gateway), ["headless", "web"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+    assert!(routed(home.path(), "web"));
+    let view = gateway.view();
+    assert!(view.running && !view.pi_only);
+    assert!(desired(&gateway));
+    assert_ne!(saved()["piOnly"], serde_json::json!(true));
+    assert_eq!(saved()["resume"]["desired"], true);
+    for file in [".env", ".credentials.yaml"] {
+        assert!(fs::read_to_string(home.path().join(file))
+            .unwrap()
+            .contains(KEY));
+    }
+
+    // With the route put back, the rest are given back and the gateway runs
+    // on for pi alone.
+    fs::write(&path, &written).unwrap();
+    let view = gateway
+        .set_pi_only(true, &gateway.view().revision, home.path())
+        .await
+        .unwrap();
+    // A run for pi alone is not shown as running for DSH.
+    assert!(!view.running && view.pi_only);
+    assert!(active(&gateway).is_empty() && !desired(&gateway));
+    for profile in ["desktop", "headless", "web"] {
+        assert!(!routed(home.path(), profile), "{profile} kept its route");
+    }
+    assert_eq!(saved()["piOnly"], true);
+    assert_eq!(saved()["resume"]["desired"], false);
+    gateway
+        .set_pi_only(false, &view.revision, home.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_patch_whose_only_route_was_restored_is_attached_again_on_resume() {
     // What a restore leaves where the owned route was the only provider.
     const RESTORED: &str = "# desktop comment\n- id: agent-default-model\n  name: \"@deepseek-ai/dsh-agent-default-model\"\n  config:\n    provider: \"relay\"\n    model: \"fixture-model\"\n    reasoningEffort: high\n- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    providers: {}\n";
