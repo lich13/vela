@@ -53,6 +53,10 @@ struct FileCursor {
     model_invalid: bool,
     purged_covered: usize,
     reading: u32,
+    /// How far the last reading went past a line it could not count, which
+    /// kept `offset` before that line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read: Option<u64>,
 }
 use super::model::{file_modified, file_settled, raw_file_identity as file_identity, tail_digest};
 fn local_file_stamp(path: &Path) -> String {
@@ -489,8 +493,7 @@ impl Learned {
     }
 }
 
-pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
-    let mut changed = false;
+pub(super) fn normalize_attempt(a: &mut Attempt) {
     if let Some((name, effort)) = a
         .model_display_name
         .as_deref()
@@ -507,43 +510,33 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
             }
             None => {}
         }
-        changed = true;
     }
     let mut resolved_alias = None;
     if let Some(alias) = resolve_model_alias(a.requested_model.as_deref()) {
         a.requested_model = Some(alias.canonical.to_owned());
         resolved_alias = Some(alias);
-        changed = true;
     }
     if let Some(alias) = resolve_model_alias(a.response_model.as_deref()) {
         a.response_model = Some(alias.canonical.to_owned());
         resolved_alias = Some(alias);
-        changed = true;
     }
     if let Some(alias) = resolve_model_alias(a.pricing_model.as_deref()) {
         if a.price.is_none() {
             a.pricing_model = Some(alias.canonical.to_owned());
-            changed = true;
         }
         resolved_alias.get_or_insert(alias);
     }
     if let Some(alias) = resolved_alias {
-        if a.model_display_name.is_none() {
-            a.model_display_name = Some(alias.display_name.to_owned());
-            changed = true;
-        }
+        a.model_display_name
+            .get_or_insert_with(|| alias.display_name.to_owned());
         if a.reasoning_effort.is_none() {
-            if let Some(effort) = alias.effort {
-                a.reasoning_effort = Some(effort.to_owned());
-                changed = true;
-            }
+            a.reasoning_effort = alias.effort.map(str::to_owned);
         }
         if a.price.is_none() && a.pricing_model.is_none() {
             a.pricing_model = a
                 .response_model
                 .clone()
                 .or_else(|| a.requested_model.clone());
-            changed = true;
         }
     }
     if a.requested_model.is_none() && a.response_model.is_none() {
@@ -556,7 +549,6 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
             if a.price.is_none() && a.pricing_model.is_none() {
                 a.pricing_model = Some(canonical.to_owned());
             }
-            changed = true;
         }
     }
     if a.reasoning_effort.as_deref() == Some("high")
@@ -564,7 +556,6 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
             || is_thinking_only_canonical_model(a.requested_model.as_deref()))
     {
         a.reasoning_effort = None;
-        changed = true;
     }
     if let Some(total) = a
         .first_token_ms
@@ -579,7 +570,6 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
             a.duration_ms = total;
             a.availability.insert("duration".into(), "reported".into());
             a.parse_reasons.retain(|s| s != "attempt_time_unreported");
-            changed = true;
         }
     } else if a.duration_ms == 0
         && a.availability
@@ -595,37 +585,24 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
         {
             a.parse_reasons.push("attempt_time_unreported".into());
         }
-        changed = true;
     }
 
     if let Some(inp) = a.tokens.input {
-        if a.tokens.cache_read.is_none() {
-            a.tokens.cache_read = Some(0);
-            changed = true;
-        }
+        let cache_read = *a.tokens.cache_read.get_or_insert(0);
         let inclusive = inp
-            .saturating_add(a.tokens.cache_read.unwrap_or(0))
+            .saturating_add(cache_read)
             .saturating_add(a.tokens.cache_write.unwrap_or(0));
-        if a.tokens.inclusive_input != Some(inclusive) {
-            a.tokens.inclusive_input = Some(inclusive);
-            changed = true;
-        }
-        if a.inclusive_input_tokens != Some(inclusive) {
-            a.inclusive_input_tokens = Some(inclusive);
-            changed = true;
-        }
+        a.tokens.inclusive_input = Some(inclusive);
+        a.inclusive_input_tokens = Some(inclusive);
     }
-
-    changed
 }
 
-pub(super) fn normalize_record(r: &mut Record) -> bool {
+pub(super) fn normalize_record(r: &mut Record) {
     if r.source != "antigravity" {
-        return false;
+        return;
     }
-    let mut changed = false;
     for a in &mut r.attempts {
-        changed |= normalize_attempt(a);
+        normalize_attempt(a);
     }
     let fallback = r.attempts.iter().rev().find_map(|a| {
         let model = a
@@ -650,7 +627,6 @@ pub(super) fn normalize_record(r: &mut Record) -> bool {
                 if a.price.is_none() {
                     a.pricing_model = pricing_model.clone();
                 }
-                changed = true;
             }
         }
     }
@@ -661,11 +637,9 @@ pub(super) fn normalize_record(r: &mut Record) -> bool {
                 .and_then(|d| a.started_at.checked_add(d))
             {
                 r.finished_at = Some(end);
-                changed = true;
             }
         }
     }
-    changed
 }
 #[derive(Default)]
 struct StepTime {
@@ -1019,21 +993,7 @@ fn record(
                     .then(|| resolve_model_alias(text(chat, &["responseModel"])))
                     .flatten()
             })
-            .or_else(|| resolve_model_alias(text(chat, &["model"])))
-            .or_else(|| {
-                explicit_attempt_model
-                    .is_none()
-                    .then(|| {
-                        resolve_model_alias(
-                            text(info, &["modelDisplayName"])
-                                .or_else(|| text(chat, &["modelDisplayName"]))
-                                .or_else(|| {
-                                    text(entry, &["StepMetadata", "chatModel", "modelDisplayName"])
-                                }),
-                        )
-                    })
-                    .flatten()
-            });
+            .or_else(|| resolve_model_alias(text(chat, &["model"])));
         // Only a backend name no list places keeps its own spelling, less the
         // effort suffix; that effort is then the attempt's.
         let (backend, suffix_effort) = match explicit_attempt_model.as_deref() {
@@ -1512,6 +1472,7 @@ impl Api {
         settings: &Settings,
         report: &mut Report,
         repair: bool,
+        timeline: &crate::antigravity::auth::ProviderTimeline,
     ) -> Result<()> {
         self.load_models(store).await?;
         let mut summaries: BTreeMap<String, (Option<usize>, Value)> = BTreeMap::new();
@@ -1577,20 +1538,11 @@ impl Api {
                 .entry(id.to_owned())
                 .or_insert_with(|| (None, json!({"localModifiedStamp": stamp})));
         }
-        let timeline = store
-            .data_dir()
-            .map(|d| {
-                crate::antigravity::auth::provider_timeline(
-                    d,
-                    brain.parent().and_then(Path::parent),
-                )
-            })
-            .unwrap_or_default();
         report.total_files = summaries.len() as u64;
         for (id, (owner, summary)) in &summaries {
             match self
                 .collect_session(
-                    id, *owner, summary, store, pricing, settings, report, repair, &timeline,
+                    id, *owner, summary, store, pricing, settings, report, repair, timeline,
                 )
                 .await
             {
@@ -1935,7 +1887,16 @@ fn transcript_files(root: &Path, out: &mut Vec<PathBuf>, depth: usize) -> Result
     Ok(())
 }
 
-pub(super) fn scan_file_list(
+/// The account each request of `home`'s readings ran on.
+fn timeline(store: &impl Repository, home: &Path) -> crate::antigravity::auth::ProviderTimeline {
+    store
+        .data_dir()
+        .map(|data| crate::antigravity::auth::provider_timeline(data, Some(home)))
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_file_list(
     store: &mut impl Repository,
     brain: &Path,
     files: &[PathBuf],
@@ -1943,17 +1904,12 @@ pub(super) fn scan_file_list(
     settings: &Settings,
     report: &mut Report,
     repair: bool,
+    timeline: &crate::antigravity::auth::ProviderTimeline,
+    learned: &Learned,
 ) -> Result<()> {
-    let timeline = store
-        .data_dir()
-        .map(|d| {
-            crate::antigravity::auth::provider_timeline(d, brain.parent().and_then(Path::parent))
-        })
-        .unwrap_or_default();
-    let learned = Learned::load(store)?;
     for path in files {
         if let Err(error) = scan_file(
-            store, brain, path, pricing, settings, report, repair, &timeline, &learned,
+            store, brain, path, pricing, settings, report, repair, timeline, learned,
         ) {
             report.failed(&error);
         }
@@ -2057,13 +2013,20 @@ fn scan_file(
     c.reading = HISTORY_READING;
     c.identity = identity;
     let start_offset = c.offset;
+    // The rows of the lines an earlier reading went past were counted then.
+    let counted = c.read.take().unwrap_or(0);
     file.seek(SeekFrom::Start(c.offset))
         .map_err(storage::io_error)?;
     let mut reader = BufReader::new(file);
+    let mut next = c.offset;
     let mut rows = Vec::new();
+    let mut fresh = 0;
     let mut bytes = Vec::new();
     let mut gap = false;
     let mut partial_tail = false;
+    // What the lines before `c.offset` left. Past a line that could not be
+    // counted the position stays put, and with it the model those lines chose.
+    let mut kept = (c.model.clone(), c.model_invalid);
     loop {
         bytes.clear();
         use std::io::Read;
@@ -2218,8 +2181,12 @@ fn scan_file(
             partial_tail = true;
             break;
         }
+        next += size as u64;
         match parsed {
-            Ok(Some(row)) => rows.push(row),
+            Ok(Some(row)) => {
+                fresh += u64::from(next > counted);
+                rows.push(row);
+            }
             Ok(None) => {}
             Err(error) => {
                 gap = true;
@@ -2227,15 +2194,20 @@ fn scan_file(
             }
         }
         if !gap {
-            c.offset = reader.stream_position().map_err(storage::io_error)?;
+            c.offset = next;
+            kept.0.clone_from(&c.model);
+            kept.1 = c.model_invalid;
         }
         if rows.len() >= 128 {
             store.write_batch(&rows, None)?;
-            report.imported += rows.len() as u64;
+            report.imported += fresh;
+            fresh = 0;
             rows.clear();
         }
     }
-    report.imported += rows.len() as u64;
+    (c.model, c.model_invalid) = kept;
+    c.read = gap.then_some(next);
+    report.imported += fresh;
     c.tail = match verified_tail.filter(|_| c.offset == start_offset) {
         Some(digest) => digest,
         None => tail_digest(reader.get_mut(), c.offset)?,
@@ -2276,9 +2248,10 @@ pub fn sync(
     let pricing = pricing.frozen();
     let brain = home.join("antigravity/brain");
     let files = collect_transcript_files(&brain)?;
+    let timeline = timeline(store, home);
     let runtime = tokio::runtime::Handle::try_current()
         .map_err(|_| failure("Antigravity 同步运行时不可用"))?;
-    let connected = runtime.block_on(async {
+    let mut connected = runtime.block_on(async {
         match Api::connect(home).await? {
             Some(api) => {
                 if let Some(data) = store.data_dir() {
@@ -2296,14 +2269,20 @@ pub fn sync(
                     settings,
                     &mut report,
                     repair,
+                    &timeline,
                 )
                 .await?;
-                Ok(true)
+                Ok(Some(api.models.into_inner().0))
             }
             None if repair => Err(failure("请启动 Antigravity app 后补全历史")),
-            None => Ok(false),
+            None => Ok(None),
         }
     });
+    // The model list as the app's reading left it, or else as stored.
+    let learned = match connected.as_mut().ok().and_then(Option::take) {
+        Some(learned) => learned,
+        None => Learned::load(store)?,
+    };
     // Already collected details remain available while the app is closed. Any
     // new uncorrelated file usage makes a complete export fail explicitly.
     scan_file_list(
@@ -2314,9 +2293,20 @@ pub fn sync(
         settings,
         &mut report,
         repair,
+        &timeline,
+        &learned,
     )?;
     // CLI sessions are files of their own and do not need the app running.
-    cli::scan(store, home, &pricing, settings, &mut report, repair);
+    cli::scan(
+        store,
+        home,
+        &pricing,
+        settings,
+        &mut report,
+        repair,
+        &timeline,
+        &learned,
+    );
     connected?;
     report.phase = if report.errors == 0 {
         "done"
@@ -2407,12 +2397,10 @@ pub struct AntigravityFamilyGroup {
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityUsageStats {
     pub requests: u64,
-    pub sessions: u64,
     pub cost_usd: String,
     pub unpriced_requests: u64,
     pub token_mix: AntigravityTokenMix,
     pub accounts: Vec<quota::AccountUsage>,
-    pub quota_error: Option<String>,
     #[serde(default)]
     pub providers: Vec<AntigravityProviderGroup>,
     pub families: Vec<AntigravityFamilyGroup>,
@@ -2549,7 +2537,6 @@ pub(super) struct UsageStatsAggregator {
     cache_savings: rust_decimal::Decimal,
     providers: BTreeMap<String, ProviderAcc>,
     families: BTreeMap<String, FamilyAcc>,
-    sessions: BTreeSet<String>,
 }
 
 impl UsageStatsAggregator {
@@ -2591,7 +2578,6 @@ impl UsageStatsAggregator {
             cache_savings: rust_decimal::Decimal::ZERO,
             providers: BTreeMap::new(),
             families: BTreeMap::new(),
-            sessions: BTreeSet::new(),
         }
     }
 
@@ -2745,10 +2731,6 @@ impl UsageStatsAggregator {
         fam.reasoning_tokens = fam.reasoning_tokens.saturating_add(tok_reasoning);
         fam.cost += row_cost;
         fam.reasoning_reported |= reported_reasoning;
-
-        if let Some(sid) = row.session_id.filter(|s| !s.is_empty()) {
-            self.sessions.insert(sid);
-        }
     }
 
     pub(super) fn finish(self) -> AntigravityUsageStats {
@@ -2807,11 +2789,8 @@ impl UsageStatsAggregator {
                 .then_with(|| a.family.cmp(&b.family))
         });
 
-        let total_sessions = self.sessions.len() as u64;
-
         AntigravityUsageStats {
             requests: self.requests,
-            sessions: total_sessions,
             cost_usd: fmt_usd(self.total_cost),
             unpriced_requests: self.unpriced_requests,
             token_mix: AntigravityTokenMix {
@@ -2834,7 +2813,6 @@ impl UsageStatsAggregator {
                 accounts.sort_by_key(|(order, _)| *order);
                 accounts.into_iter().map(|(_, a)| a.finish()).collect()
             },
-            quota_error: None,
             providers: provider_rows,
             families: family_rows,
         }
@@ -3000,6 +2978,8 @@ mod history_tests {
             &Settings::default(),
             &mut report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .unwrap();
         assert_eq!(report.imported, 1);
@@ -3017,6 +2997,8 @@ mod history_tests {
             &Settings::default(),
             &mut report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .unwrap();
         assert_eq!(report.imported, 1);
@@ -3039,6 +3021,8 @@ mod history_tests {
             &Settings::default(),
             &mut report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .is_ok());
         assert_eq!(report.errors, 1);
@@ -3089,6 +3073,8 @@ mod history_tests {
             &Settings::default(),
             &mut report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .unwrap();
         assert_eq!(report.errors, 0);
@@ -3140,6 +3126,8 @@ mod history_tests {
             &Settings::default(),
             &mut bad_report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .unwrap();
         assert_eq!(bad_report.errors, 1);

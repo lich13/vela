@@ -38,6 +38,10 @@ struct Position {
     /// it. A file that grew is read from there, so that step can time it.
     #[serde(skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
+    /// How far the last pass read past a line it could not count, which kept
+    /// `offset` before that line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read: Option<u64>,
 }
 
 /// A usage line waiting for the step after it.
@@ -72,6 +76,8 @@ struct Draft {
     step: u64,
     /// Read again from a saved `Open`: its row is stored already.
     stored: bool,
+    /// Its row was counted by an earlier pass, with what it has so far.
+    seen: bool,
     /// Milliseconds from the step's start to the tool result after it.
     estimate: Option<u64>,
     record: Record,
@@ -91,6 +97,9 @@ struct Pass<'a> {
     open: Option<((u64, u64), Open)>,
     /// Where the saved `Open` this pass started from begins.
     resumed: Option<u64>,
+    /// How far an earlier pass read: the rows of the lines before it were
+    /// counted then.
+    counted: u64,
 }
 
 /// Just enough of the protobuf wire format to pick fields out of a message.
@@ -388,6 +397,7 @@ impl Pass<'_> {
                     draft.estimate = time(&v["created_at"])
                         .and_then(|next| u64::try_from(next - draft.record.started_at).ok())
                         .filter(|ms| *ms > 0);
+                    draft.seen &= offset < self.counted;
                 }
             }
         }
@@ -434,6 +444,7 @@ impl Pass<'_> {
             rewinds: key.0,
             step,
             stored: self.resumed == Some(offset),
+            seen: offset < self.counted,
             estimate: None,
             record: self.record(&v, step, started),
         };
@@ -611,6 +622,7 @@ fn scan_session(
     }
     at.reading = READING;
     at.identity = identity;
+    let counted = at.read.take().unwrap_or(0);
     // A file that grew is read from the usage line still waiting for the
     // step after it, with the walk as it stood before that line.
     let grown = meta.len() > at.offset;
@@ -632,6 +644,7 @@ fn scan_session(
         rewound: Vec::new(),
         open: None,
         resumed,
+        counted,
     };
     let mut bytes = Vec::new();
     let mut gap = false;
@@ -662,6 +675,7 @@ fn scan_session(
             at.walk.clone_from(&pass.walk);
         }
     }
+    at.read = gap.then_some(next);
     if grown {
         at.open = pass
             .open
@@ -677,6 +691,7 @@ fn scan_session(
         unread: false,
     };
     let rewound = pass.rewound;
+    let mut fresh = 0;
     // Only now is every rewind of this pass known.
     let rows: Vec<Record> = pass
         .drafts
@@ -684,6 +699,7 @@ fn scan_session(
         // The stored row of the line read again only gains an estimate.
         .filter(|draft| !draft.stored || draft.estimate.is_some())
         .map(|draft| {
+            fresh += u64::from(!draft.seen);
             let replaced = rewound
                 .iter()
                 .any(|(count, to)| *count > draft.rewinds && *to <= draft.step);
@@ -702,7 +718,7 @@ fn scan_session(
     for batch in rows.chunks(128) {
         store.write_batch(batch, None)?;
     }
-    report.imported += rows.len() as u64;
+    report.imported += fresh;
     let cursor = serde_json::to_string(&at).map_err(|_| failure("Antigravity CLI 同步位置无效"))?;
     if saved.as_deref() != Some(cursor.as_str()) {
         store.write_batch(&[], Some((&key, &cursor)))?;
@@ -712,6 +728,7 @@ fn scan_session(
 
 /// Imports every CLI session under `home`. A session that cannot be read is
 /// reported and does not stop the others.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn scan(
     store: &mut impl Repository,
     home: &Path,
@@ -719,6 +736,8 @@ pub(super) fn scan(
     settings: &Settings,
     report: &mut Report,
     repair: bool,
+    timeline: &ProviderTimeline,
+    learned: &Learned,
 ) {
     // Resolved once: below it, nothing reached through a link is read.
     let Ok(root) = home.canonicalize() else {
@@ -737,17 +756,6 @@ pub(super) fn scan(
     };
     let conversations = root.join("conversations");
     let has_conversations = plain_dir(&conversations);
-    let timeline = store
-        .data_dir()
-        .map(|data| crate::antigravity::auth::provider_timeline(data, Some(home)))
-        .unwrap_or_default();
-    let learned = match Learned::load(store) {
-        Ok(learned) => learned,
-        Err(error) => {
-            report.failed(&error);
-            return;
-        }
-    };
     report.total_files += sessions.len() as u64;
     for (cascade, path) in &sessions {
         let database = has_conversations
@@ -762,8 +770,8 @@ pub(super) fn scan(
             settings,
             report,
             repair,
-            &timeline,
-            &learned,
+            timeline,
+            learned,
         ) {
             Ok(()) => report.files += 1,
             Err(error) => report.failed(&error),
