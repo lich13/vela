@@ -7,6 +7,7 @@ import { useInstance } from "./instance";
 import { useTransientError } from "./transient-error";
 import {
   errorOf,
+  type AgentSource,
   type AgentUpdateResult,
   type AgentVersion,
   type ClientId,
@@ -19,14 +20,36 @@ const statusLabel: Record<AgentVersion["status"], string> = {
   unknown: "无法获取",
   unchecked: "未检测",
 };
-const sourceLabel: Record<NonNullable<AgentVersion["source"]>, string> = {
+const sourceLabels: Record<AgentSource, string> = {
   npm: "npm",
+  pnpm: "pnpm",
+  yarn: "Yarn",
+  bun: "Bun",
+  volta: "Volta",
+  mise: "mise",
   homebrew: "Homebrew",
-  official: "官方安装",
+  macports: "MacPorts",
+  scoop: "Scoop",
+  chocolatey: "Chocolatey",
   winget: "WinGet",
+  apt: "APT",
+  dnf: "DNF",
+  apk: "APK",
+  pacman: "Pacman",
+  rpm: "RPM",
+  snap: "Snap",
+  nix: "Nix",
+  deno: "Deno",
+  official: "官方安装",
   app: "随 App 安装",
   unknown: "来源未知",
 };
+
+/** The source named, or unknown where an instance of another version names one this does not know. */
+const sourceLabel = (source: string) =>
+  Object.hasOwn(sourceLabels, source)
+    ? sourceLabels[source as AgentSource]
+    : sourceLabels.unknown;
 
 function resultLabel(result: AgentUpdateResult): string {
   switch (result.status) {
@@ -242,7 +265,7 @@ export default function AgentUpdates() {
                 </span>
                 {row.source && row.status !== "missing" && (
                   <span className="agent-update-source">
-                    {sourceLabel[row.source]}
+                    {sourceLabel(row.source)}
                   </span>
                 )}
                 <span className="agent-update-action">

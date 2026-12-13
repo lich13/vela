@@ -611,13 +611,38 @@ export const sortEfforts = (efforts: string[]) => {
   return [...efforts].sort((a, b) => rank(a) - rank(b));
 };
 
+/** What installed a platform's CLI, as this version tells them apart. */
+export type AgentSource =
+  | "npm"
+  | "pnpm"
+  | "yarn"
+  | "bun"
+  | "volta"
+  | "mise"
+  | "homebrew"
+  | "macports"
+  | "scoop"
+  | "chocolatey"
+  | "winget"
+  | "apt"
+  | "dnf"
+  | "apk"
+  | "pacman"
+  | "rpm"
+  | "snap"
+  | "nix"
+  | "deno"
+  | "official"
+  | "app"
+  | "unknown";
 /** One platform's CLI where the instance runs: versions, where it came from and what updates it. */
 export type AgentVersion = {
   client: ClientId;
   status: "upToDate" | "available" | "missing" | "unknown" | "unchecked";
   installed: string | null;
   latest: string | null;
-  source: "npm" | "homebrew" | "official" | "winget" | "app" | "unknown" | null;
+  /** An instance of another version may name one not listed. */
+  source: AgentSource | null;
   /** Whether `update_agent` runs its update. */
   updatable: boolean;
   /** What the user runs instead, where Vela does not. */

@@ -1538,6 +1538,51 @@ fn each_install_is_updated_by_what_updates_it() {
 }
 
 #[test]
+fn each_source_is_sent_under_the_name_the_window_knows() {
+    use Origin::*;
+    let sent = |origin: Origin| serde_json::to_value(origin).unwrap();
+    let names = [
+        (Npm, "npm"),
+        (Pnpm, "pnpm"),
+        (Yarn, "yarn"),
+        (Bun, "bun"),
+        (Volta, "volta"),
+        (Mise, "mise"),
+        (Homebrew, "homebrew"),
+        (MacPorts, "macports"),
+        (Scoop, "scoop"),
+        (Chocolatey, "chocolatey"),
+        (Winget, "winget"),
+        (Apt, "apt"),
+        (Dnf, "dnf"),
+        (Apk, "apk"),
+        (Pacman, "pacman"),
+        (Rpm, "rpm"),
+        (Snap, "snap"),
+        (Nix, "nix"),
+        (Deno, "deno"),
+        (Official, "official"),
+        (App, "app"),
+        (Unknown, "unknown"),
+    ];
+    for (origin, name) in names {
+        assert_eq!(sent(origin), name);
+    }
+    // A package of another program is not told as anything.
+    let other = Source::Other {
+        package: "dsh".into(),
+        by: "系统软件包",
+    };
+    assert_eq!(other.origin(), Unknown);
+    let system = |manager| Source::System {
+        manager,
+        package: None,
+    };
+    assert_eq!(system(Manager::Rpm).origin(), Rpm);
+    assert_eq!(system(Manager::Dnf).origin(), Dnf);
+}
+
+#[test]
 fn latest_versions_are_read_from_each_answer() {
     assert_eq!(
         npm(br#"{"latest":"0.177.4","alpha":"0.178.0-alpha.1"}"#),

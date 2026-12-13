@@ -41,6 +41,12 @@ const row = (
   error: null,
   ...over,
 });
+const claude = row("claude", {
+  status: "unknown",
+  installed: "2.1.346",
+  latest: null,
+  error: "无法获取最新版本",
+});
 const rows: AgentVersion[] = [
   row("codex", {
     status: "available",
@@ -48,12 +54,7 @@ const rows: AgentVersion[] = [
     latest: "0.177.4",
     source: "npm",
   }),
-  row("claude", {
-    status: "unknown",
-    installed: "2.1.346",
-    latest: null,
-    error: "无法获取最新版本",
-  }),
+  claude,
   row("agy", {
     status: "missing",
     installed: null,
@@ -173,6 +174,76 @@ it("checks the enabled platforms and shows each one's state", async () => {
   expect(within(panel).queryByRole("group", { name: "Claude Code" })).not.toBeInTheDocument();
   // Two can be updated here: both at once.
   expect(within(panel).getByRole("button", { name: "全部更新" })).toBeEnabled();
+});
+
+it("names what installed each platform, and an unknown name as unknown", async () => {
+  const told: [string, string][] = [
+    ["pnpm", "pnpm"],
+    ["yarn", "Yarn"],
+    ["bun", "Bun"],
+    ["volta", "Volta"],
+    ["mise", "mise"],
+    ["macports", "MacPorts"],
+    ["scoop", "Scoop"],
+    ["chocolatey", "Chocolatey"],
+    ["winget", "WinGet"],
+    ["apt", "APT"],
+    ["dnf", "DNF"],
+    ["apk", "APK"],
+    ["pacman", "Pacman"],
+    ["rpm", "RPM"],
+    ["snap", "Snap"],
+    ["nix", "Nix"],
+    ["deno", "Deno"],
+    ["app", "随 App 安装"],
+    ["unknown", "来源未知"],
+    // From an instance of a later version.
+    ["flatpak", "来源未知"],
+    ["constructor", "来源未知"],
+  ];
+  const clients: ClientId[] = ["codex", "claude", "agy", "grok", "dsh", "pi"];
+  for (const [source, label] of told) {
+    mock.command.mockImplementation(async (name: string) => {
+      if (name === "get_quick") return quick();
+      if (name === "check_agent_versions")
+        return clients.map((client) =>
+          row(client, { source: source as AgentVersion["source"] }),
+        );
+      throw new Error(`Unexpected command: ${name}`);
+    });
+    const { view, panel } = await open();
+    const codex = within(panel).getByRole("group", { name: "Codex" });
+    expect(codex.querySelector(".agent-update-source")).toHaveTextContent(label);
+    view.unmount();
+  }
+});
+
+it("shows the command of a system package, not an update", async () => {
+  rows[1] = row("claude", {
+    status: "available",
+    installed: "2.1.340",
+    latest: "2.1.346",
+    source: "apt",
+    updatable: false,
+    command: "sudo apt update && sudo apt install --only-upgrade claude-code",
+    note: "由系统软件包 claude-code 安装，需要管理员权限，请用 APT 更新",
+  });
+  try {
+    const { panel } = await open();
+    const claude = within(panel).getByRole("group", { name: "Claude Code" });
+    expect(claude).toHaveTextContent("APT");
+    expect(
+      within(claude).queryByRole("button", { name: "更新 Claude Code" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(claude).getByRole("button", {
+        name: "复制命令 sudo apt update && sudo apt install --only-upgrade claude-code",
+      }),
+    ).toBeInTheDocument();
+    expect(claude).toHaveTextContent("需要管理员权限");
+  } finally {
+    rows[1] = claude;
+  }
 });
 
 it("tells the platforms that cannot be told apart", async () => {
