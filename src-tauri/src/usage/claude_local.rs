@@ -17,7 +17,10 @@ use super::{
     query, storage_v12,
     store::{self, Store},
 };
-use crate::storage::Result;
+use crate::{
+    claude_auth::{UsageAccount, UsageTimeline},
+    storage::Result,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,16 +29,6 @@ use std::path::{Path, PathBuf};
 /// The name of the signed-in account where nothing tells a better one.
 const UNNAMED: &str = "当前账号";
 
-/// A saved account as the vault tells of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct VaultAccount {
-    /// `claude_auth::live::account_key` of the account.
-    pub key: String,
-    /// The name it is listed under: no token and no whole address.
-    pub name: String,
-    /// When its subscription began, as the vault last saw it recorded.
-    pub subscription_created_at: Option<i64>,
-}
 /// Which saved account Claude Code was signed in to when, as the vault
 /// recorded the changes.
 pub(super) trait Timeline {
@@ -45,12 +38,12 @@ pub(super) trait Timeline {
     /// from another's, and none are told apart.
     fn is_empty(&self) -> bool;
 }
-impl Timeline for crate::claude_auth::UsageTimeline {
+impl Timeline for UsageTimeline {
     fn account_at(&self, at: i64) -> Option<&str> {
-        crate::claude_auth::UsageTimeline::account_at(self, at)
+        UsageTimeline::account_at(self, at)
     }
     fn is_empty(&self) -> bool {
-        crate::claude_auth::UsageTimeline::is_empty(self)
+        UsageTimeline::is_empty(self)
     }
 }
 /// The timeline of a vault that recorded nothing.
@@ -65,25 +58,6 @@ impl Timeline for Unrecorded {
         true
     }
 }
-// The two functions below are all that reads the vault.
-
-/// The accounts saved in the vault under `data_dir`, in its order.
-fn vault_accounts(data_dir: &Path) -> Result<Vec<VaultAccount>> {
-    Ok(crate::claude_auth::usage_accounts(data_dir)?
-        .into_iter()
-        .map(|account| VaultAccount {
-            key: account.key,
-            name: account.name,
-            subscription_created_at: account.subscription_created_at,
-        })
-        .collect())
-}
-/// When each saved account was the one signed in, as the vault under
-/// `data_dir` recorded it.
-fn vault_timeline(data_dir: &Path) -> Result<crate::claude_auth::UsageTimeline> {
-    crate::claude_auth::usage_timeline(data_dir)
-}
-
 /// One period as it is kept: what a window is told of it, with the used
 /// share exact.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -415,7 +389,7 @@ fn restore(view: &mut View, (snapshot, at): (Snapshot, i64), now: i64) {
 /// The saved accounts as the view lists them. One that is signed in and not
 /// saved comes first, under the address of its login.
 fn options(
-    accounts: &[VaultAccount],
+    accounts: &[UsageAccount],
     current: Option<&str>,
     label: Option<String>,
 ) -> Vec<AccountOption> {
@@ -458,7 +432,7 @@ pub(super) fn compose(
     live: View,
     asked: Option<&str>,
     kept: Kept,
-    accounts: &[VaultAccount],
+    accounts: &[UsageAccount],
     refusals: &[Refusal],
     now: i64,
 ) -> Composed {
@@ -733,9 +707,11 @@ fn assemble(
     home: &Path,
     now: i64,
 ) -> View {
-    let data = &service.0.data_dir;
-    let accounts = vault_accounts(data).unwrap_or_default();
-    let timeline = vault_timeline(data).ok();
+    // Nothing but this reads the vault.
+    let (accounts, timeline) = match crate::claude_auth::usage_vault(&service.0.data_dir) {
+        Ok((accounts, timeline)) => (accounts, Some(timeline)),
+        Err(_) => (Vec::new(), None),
+    };
     assemble_with(
         service,
         live,
@@ -750,7 +726,7 @@ fn assemble_with(
     service: &super::Service,
     live: View,
     asked: Option<&str>,
-    accounts: &[VaultAccount],
+    accounts: &[UsageAccount],
     timeline: Option<&impl Timeline>,
     home: &Path,
     now: i64,
