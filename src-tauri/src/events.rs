@@ -437,7 +437,7 @@ impl Record {
             message: raw_log_message(text),
             pi: Some(PiDetails {
                 provider: provider.to_owned(),
-                through_vela: routes.through(provider, model.unwrap_or_default()),
+                through_vela: routes.through(provider, model.unwrap_or_default(), asked),
                 linked: crate::usage::pi_links::node_client(provider),
             }),
             ..Default::default()

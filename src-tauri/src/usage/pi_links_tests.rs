@@ -18,6 +18,12 @@ fn fixture() -> (tempfile::TempDir, Store, Pricing, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let pricing = Pricing::new(dir.path()).unwrap();
+    // Both links' nodes were written by the gateway, and are still on.
+    fs::create_dir_all(dir.path().join("pi")).unwrap();
+    let written =
+        |client: &str, key: &str| json!({"client": client, "keyId": key, "from": AT - 10_000});
+    let kept = json!({"piLinks": {"written": [written("claude", CLAUDE_KEY), written("codex", CODEX_KEY)]}});
+    fs::write(dir.path().join("pi").join("gateway.json"), kept.to_string()).unwrap();
     let home = dir.path().join("agent");
     fs::create_dir_all(home.join("sessions/--fixture-cwd--")).unwrap();
     fs::write(home.join("models.json"), models().to_string()).unwrap();
@@ -265,19 +271,70 @@ fn a_linked_request_read_after_its_link_is_gone_is_still_one_with_the_record() {
 }
 
 #[test]
-fn a_node_of_that_name_no_key_was_issued_for_is_told_by_models_json() {
-    issue_for_test(vec![(ClientId::Codex, CODEX_KEY.into())]);
+fn a_node_of_a_link_s_name_goes_through_vela_while_the_gateway_had_written_it() {
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
-    // The user's own provider, of the name a link to Claude Code would have.
+    let home = temp.path().join("agent");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(data.join("pi")).unwrap();
+    // The user's own provider, of the name a link to Claude Code would have:
+    // linking found it in place, so a key was handed out and taken back, and
+    // the node was never written.
     let own =
         json!({"providers": {"vela-claude": {"baseUrl": "https://relay.example.invalid/v1"}}});
     fs::write(home.join("models.json"), own.to_string()).unwrap();
-    let routes = pi_sessions::Routes::load(home, None);
-    assert!(!routes.through("vela-claude", "fixture-model"));
-    // Codex's node is gone from the file; its key is still on record.
-    assert!(routes.through("vela-codex", "fixture-model"));
-    assert!(!routes.through("vela-grok", "fixture-model"));
+    let kept = |written: Option<Value>| {
+        let mut links = json!({
+            "on": [],
+            "issued": [
+                {"client": "claude", "keyId": CLAUDE_KEY, "at": AT - 5000},
+                {"client": "codex", "keyId": CODEX_KEY, "at": AT - 5000},
+            ],
+        });
+        if let Some(written) = written {
+            links["written"] = written;
+        }
+        fs::write(
+            data.join("pi").join("gateway.json"),
+            json!({"piLinks": links}).to_string(),
+        )
+        .unwrap();
+        pi_sessions::Routes::load(&home, Some(&data))
+    };
+    // Codex's node was written from AT to AT + 1000, and is gone from the
+    // file since.
+    let routes = kept(Some(json!([
+        {"client": "codex", "keyId": CODEX_KEY, "from": AT, "until": AT + 1000},
+    ])));
+    let through = |provider: &str, at: i64| routes.through(provider, "fixture-model", at);
+    assert!(!through("vela-claude", AT + 10));
+    assert!(through("vela-codex", AT + 10));
+    assert!(!through("vela-codex", AT - 10));
+    assert!(!through("vela-codex", AT + 1000));
+    assert!(!through("vela-grok", AT + 10));
+    // What was kept before that was told counts each key from when it was
+    // handed out on, as it did.
+    let routes = kept(None);
+    assert!(routes.through("vela-claude", "fixture-model", AT + 10));
+    assert!(!routes.through("vela-claude", "fixture-model", AT - 6000));
+    // pi's records of the user's own node are its own: a failure is kept,
+    // and a summary counted; through the link's node, neither is.
+    let routes = pi_sessions::Routes::of(&json!({}), PORT).with_links(
+        crate::usage::pi_links::Written::from([("vela-codex", vec![(AT, Some(AT + 1000))])]),
+    );
+    let failure = |at: i64| {
+        let mut state = pi_sessions::State::default();
+        let session = json!({"type": "session", "id": "fixture-linked-session"});
+        pi_sessions::parse(&session, &mut state, at, &routes);
+        let mut failed = answer("a1", "vela-codex", "openai-responses", at, None);
+        failed["message"]["stopReason"] = "error".into();
+        pi_sessions::parse(&failed, &mut state, at + 950, &routes)
+    };
+    let own = failure(AT + 5000);
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].attempts[0].transport, pi_sessions::DIRECT);
+    assert_eq!(own[0].attempts[0].outcome, "failed");
+    assert!(failure(AT + 10).is_empty());
 }
 
 #[test]

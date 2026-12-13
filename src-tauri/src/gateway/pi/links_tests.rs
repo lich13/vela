@@ -517,6 +517,115 @@ async fn someone_else_s_node_or_login_under_a_link_s_name_keeps_that_link_alone_
 }
 
 #[tokio::test]
+async fn a_link_counts_as_written_from_when_its_node_was_until_it_goes() {
+    let f = fixture().await;
+    f.add_pi(&["p-one"]);
+    f.add_codex("https://codex.example.invalid/v1", &["c-one"], json!({}));
+    let data = f.temp.path().join("data");
+    let spans = || crate::gateway::pi::link_spans(&data);
+    let foreign = "{\"providers\": {\"vela-codex\": {\"baseUrl\": \"https://x.example.invalid\"}}}";
+    std::fs::write(f.home.join(MODELS_FILE), foreign).unwrap();
+    f.start().await.unwrap();
+    // Refused for someone else's node: a key was handed out, and no node
+    // written.
+    f.link(ClientId::Codex, true).await.err().unwrap();
+    assert_eq!(crate::gateway::pi::issued_link_keys(&data).len(), 1);
+    assert!(spans().is_empty());
+    // Linked while the gateway is off, the start leaves that node out.
+    f.pi.stop().await.unwrap();
+    f.link(ClientId::Codex, true).await.unwrap();
+    f.start().await.unwrap();
+    assert_eq!(f.link_info(ClientId::Codex).node, PiNodeState::Foreign);
+    assert!(spans().is_empty());
+    // Once the node is the gateway's, from then on.
+    f.pi.stop().await.unwrap();
+    std::fs::write(f.home.join(MODELS_FILE), "{}").unwrap();
+    let before = storage::now_ms();
+    f.start().await.unwrap();
+    assert!(f.node("vela-codex").is_some());
+    let written = spans();
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].0, ClientId::Codex);
+    assert!(written[0].1 >= before && written[0].2.is_none());
+    // The gateway stopped and started again: pi may still hold the node,
+    // and the key is still there.
+    f.pi.stop().await.unwrap();
+    assert_eq!(spans(), written);
+    f.start().await.unwrap();
+    assert_eq!(spans(), written);
+    // Taken back, it ends.
+    f.link(ClientId::Codex, false).await.unwrap();
+    let ended = spans();
+    assert_eq!(ended.len(), 1);
+    assert!(ended[0].2.is_some_and(|until| until >= written[0].1));
+    f.pi.stop().await.unwrap();
+}
+
+#[test]
+fn links_kept_before_spans_count_each_key_from_its_handing_out_until_tracked() {
+    let links: Links = serde_json::from_value(json!({
+        "on": [
+            {"client": "codex", "keyId": "k-codex"},
+            {"client": "claude", "keyId": "k-claude"},
+        ],
+        "issued": [
+            {"client": "codex", "keyId": "k-codex", "at": 10},
+            {"client": "claude", "keyId": "k-claude", "at": 20},
+            {"client": "grok", "keyId": "k-grok", "at": 30},
+        ],
+    }))
+    .unwrap();
+    assert_eq!(links.written, None);
+    let of = |links: &Links| {
+        links
+            .spans()
+            .into_iter()
+            .map(|span| (span.client, span.from, span.until))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of(&links),
+        [
+            (ClientId::Codex, 10, None),
+            (ClientId::Claude, 20, None),
+            (ClientId::Grok, 30, None)
+        ]
+    );
+    // Tracked once: a link whose node is written now goes on; one whose
+    // node is not, or that went, ends.
+    let nodes = BTreeMap::from([(
+        ClientId::Codex.pi_node().to_owned(),
+        Node::new(18_000, "gs_fixture", vec![]),
+    )]);
+    let mut tracked = links.clone();
+    tracked.track(&nodes, 100);
+    let once = [
+        (ClientId::Codex, 10, None),
+        (ClientId::Claude, 20, Some(100)),
+        (ClientId::Grok, 30, Some(100)),
+    ];
+    assert_eq!(of(&tracked), once);
+    let again: Links = serde_json::from_value(serde_json::to_value(&tracked).unwrap()).unwrap();
+    assert_eq!(again, tracked);
+    // Tracked again, nothing changes.
+    tracked.track(&nodes, 200);
+    assert_eq!(of(&tracked), once);
+    // Another key: the span of the one before ends, and the new one's
+    // begins.
+    tracked.on[0].key_id = "k-codex-2".into();
+    tracked.track(&nodes, 300);
+    assert_eq!(
+        of(&tracked),
+        [
+            (ClientId::Codex, 10, Some(300)),
+            (ClientId::Claude, 20, Some(100)),
+            (ClientId::Grok, 30, Some(100)),
+            (ClientId::Codex, 300, None),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_default_model_is_chosen_by_its_node_and_goes_with_its_link() {
     let f = fixture().await;
     f.add_pi(&["same", "p-only"]);

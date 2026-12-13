@@ -474,9 +474,13 @@ impl Gateway {
     /// Keeps `pi` in the store, and on disk.
     fn save_pi(&self, s: &mut Inner, pi: Snapshot) -> Result<()> {
         let mut next = s.store.clone();
+        // When each link's node was written goes with the nodes.
+        next.pi_links.track(&pi.nodes, storage::now_ms());
         next.pi = pi;
         s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
-        s.editable_mut().store.pi = next.pi;
+        let editable = s.editable_mut();
+        editable.store.pi = next.pi;
+        editable.store.pi_links = next.pi_links;
         Ok(())
     }
     /// Writes `edits` into pi's files in `home` and keeps `next`. Each edit

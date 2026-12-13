@@ -32,6 +32,23 @@ pub struct Issued {
     pub(in crate::gateway) at: i64,
 }
 
+/// When a link's node was in pi's `models.json` as the gateway wrote it:
+/// from the first time it was written with the key the link was handed to
+/// when the link went or was handed another key. What pi asked through a
+/// node of the link's name meanwhile went through the gateway, a node pi
+/// still holds after the gateway stopped included; at any other time it was
+/// someone else's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Span {
+    pub(in crate::gateway) client: ClientId,
+    pub(in crate::gateway) key_id: String,
+    /// Milliseconds since the epoch.
+    pub(in crate::gateway) from: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::gateway) until: Option<i64>,
+}
+
 /// pi's links, kept in its store.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -43,20 +60,73 @@ pub struct Links {
     /// gone, so that what was asked with it stays pi's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(in crate::gateway) issued: Vec<Issued>,
+    /// When each link's node was written; none in what was kept before
+    /// this was, where each key counts from when it was handed out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in crate::gateway) written: Option<Vec<Span>>,
 }
 impl Links {
     pub(in crate::gateway) fn is_empty(&self) -> bool {
-        self.on.is_empty() && self.issued.is_empty()
+        self.on.is_empty()
+            && self.issued.is_empty()
+            && self.written.as_ref().is_none_or(Vec::is_empty)
     }
     pub(in crate::gateway) fn get(&self, client: ClientId) -> Option<&Link> {
         self.on.iter().find(|link| link.client == client)
     }
+    /// When each link's node was written: in what was kept before that was,
+    /// each key from when it was handed out on.
+    fn spans(&self) -> Vec<Span> {
+        self.written.clone().unwrap_or_else(|| {
+            self.issued
+                .iter()
+                .map(|issued| Span {
+                    client: issued.client,
+                    key_id: issued.key_id.clone(),
+                    from: issued.at,
+                    until: None,
+                })
+                .collect()
+        })
+    }
+    /// Brings when each link's node was written up to `nodes`, pi's nodes
+    /// as now written, at `now`: a link whose node is written is from now
+    /// on, where it was not already, and one that went or was handed
+    /// another key ends now. Of what was kept before this was, a link
+    /// whose node is not written now ends too.
+    pub(in crate::gateway) fn track(&mut self, nodes: &BTreeMap<String, Node>, now: i64) {
+        let before = self.written.is_none();
+        let mut spans = self.spans();
+        let on = |span: &Span| {
+            self.on
+                .iter()
+                .any(|link| link.client == span.client && link.key_id == span.key_id)
+        };
+        for span in spans.iter_mut().filter(|span| span.until.is_none()) {
+            if !on(span) || (before && !nodes.contains_key(span.client.pi_node())) {
+                span.until = Some(now);
+            }
+        }
+        for link in &self.on {
+            let open = spans.iter().any(|span| {
+                span.until.is_none() && span.client == link.client && span.key_id == link.key_id
+            });
+            if !open && nodes.contains_key(link.client.pi_node()) {
+                spans.push(Span {
+                    client: link.client,
+                    key_id: link.key_id.clone(),
+                    from: now,
+                    until: None,
+                });
+            }
+        }
+        self.written = Some(spans);
+    }
 }
 
-/// Every key handed out for a link of pi's, by the gateway that handed it
-/// out, read from what pi's gateway keeps under `data_dir`, Vela's own
+/// pi's links as pi's gateway keeps them under `data_dir`, Vela's own
 /// directory, whether or not the gateway runs.
-pub fn issued_link_keys(data_dir: &Path) -> Vec<(ClientId, String)> {
+fn kept_links(data_dir: &Path) -> Links {
     #[derive(Default, Deserialize)]
     #[serde(default, rename_all = "camelCase")]
     struct Kept {
@@ -65,14 +135,28 @@ pub fn issued_link_keys(data_dir: &Path) -> Vec<(ClientId, String)> {
     std::fs::read(data_dir.join("pi").join("gateway.json"))
         .ok()
         .and_then(|raw| serde_json::from_slice::<Kept>(&raw).ok())
-        .map(|kept| {
-            kept.pi_links
-                .issued
-                .into_iter()
-                .map(|issued| (issued.client, issued.key_id))
-                .collect()
-        })
+        .map(|kept| kept.pi_links)
         .unwrap_or_default()
+}
+
+/// Every key handed out for a link of pi's, by the gateway that handed it
+/// out, as kept under `data_dir`.
+pub fn issued_link_keys(data_dir: &Path) -> Vec<(ClientId, String)> {
+    kept_links(data_dir)
+        .issued
+        .into_iter()
+        .map(|issued| (issued.client, issued.key_id))
+        .collect()
+}
+
+/// When each link's node was written, as kept under `data_dir`: the client
+/// linked to, from when, and until when where it is over.
+pub fn link_spans(data_dir: &Path) -> Vec<(ClientId, i64, Option<i64>)> {
+    kept_links(data_dir)
+        .spans()
+        .into_iter()
+        .map(|span| (span.client, span.from, span.until))
+        .collect()
 }
 
 /// One link as the view has it.
@@ -183,6 +267,7 @@ impl Gateway {
     fn save_links(&self, s: &mut Inner, links: Links, forget: Option<&str>) -> Result<()> {
         let mut next = s.store.clone();
         next.pi_links = links;
+        next.pi_links.track(&next.pi.nodes, storage::now_ms());
         if let Some(node) = forget {
             if next
                 .pi
