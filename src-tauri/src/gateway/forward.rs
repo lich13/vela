@@ -577,17 +577,27 @@ struct Relay {
     /// whole before the client had it.
     search: Option<super::special::Expected>,
 }
+/// The headers say the body is a stream of server-sent events.
+pub(super) fn event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+/// The content encoding the headers name, where they name one.
+pub(super) fn content_encoding(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|h| h.to_str().ok())
+}
 /// Whether a response may be ended at `message_stop`: only an uncompressed
 /// event stream whose length was never promised can be cut short unnoticed.
 fn ends_at_message_stop(route: &Route, status: StatusCode, headers: &HeaderMap) -> bool {
     route.provider.end_on_message_stop
         && status.as_u16() < 400
         && !headers.contains_key(header::CONTENT_LENGTH)
-        && headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|h| h.to_str().ok())
-            .and_then(|h| h.split(';').next())
-            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        && event_stream(headers)
         && headers.get(header::CONTENT_ENCODING).is_none_or(|h| {
             let encoding = h.as_bytes().trim_ascii();
             encoding.is_empty() || encoding.eq_ignore_ascii_case(b"identity")
@@ -1006,11 +1016,7 @@ async fn upstream_request(
         };
         (holder, level)
     });
-    let encoding = parts
-        .headers
-        .get(header::CONTENT_ENCODING)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("identity");
+    let encoding = content_encoding(&parts.headers).unwrap_or("identity");
     let mapped = if route.client_id == super::ClientId::Agy {
         // Antigravity labels every request for billing, which only Vertex AI
         // takes: the Gemini API refuses a request that carries the field. The
@@ -1226,11 +1232,7 @@ async fn plan(
     let tool = (!websocket)
         .then(|| super::delegation::dsh_tool(gateway.client_id(), &parts.method, parts.uri.path()))
         .flatten();
-    let encoding = parts
-        .headers
-        .get(header::CONTENT_ENCODING)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("identity");
+    let encoding = content_encoding(&parts.headers).unwrap_or("identity");
     // DeepSeek's files are DSH's, and so are its tools beside the models: an
     // upload asked to parse its document is a call of one.
     let files = (!websocket && gateway.client_id() == super::ClientId::Dsh)
@@ -3857,11 +3859,7 @@ impl Exchange<'_> {
             Ok(body) => {
                 let encoded = body.prefix(2 * 1024 * 1024).await.unwrap_or_default();
                 protocol.finish(Some(status.as_u16()), code::HTTP);
-                let encoding = response_parts
-                    .headers
-                    .get(header::CONTENT_ENCODING)
-                    .and_then(|h| h.to_str().ok())
-                    .unwrap_or("identity");
+                let encoding = content_encoding(&response_parts.headers).unwrap_or("identity");
                 let limit = 128 * 1024;
                 match replay::decode_prefix(&encoded, encoding, limit) {
                     Ok(text) => {
@@ -5044,20 +5042,8 @@ impl Exchange<'_> {
             Err(_) => return Err(self.headers_timeout(attempt).await),
         };
         let status = response.status();
-        let stream = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|h| h.to_str().ok())
-            .is_some_and(|h| {
-                h.split(';')
-                    .next()
-                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
-            });
-        let encoding = response
-            .headers()
-            .get(header::CONTENT_ENCODING)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
+        let stream = event_stream(response.headers());
+        let encoding = content_encoding(response.headers()).unwrap_or("");
         attempt.protocol.response(status.as_u16(), stream, encoding);
         attempt.protocol.response_headers(response.headers());
         if status == StatusCode::SWITCHING_PROTOCOLS && self.websocket {
