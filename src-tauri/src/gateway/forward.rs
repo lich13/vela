@@ -1664,19 +1664,12 @@ impl Plan {
     }
 }
 /// A fresh queue wait for the request as it is planned.
-fn admission_budget(
-    settings: &Settings,
-    mode: &str,
-    traffic: &super::freeze::Ticket,
-    plan: &Plan,
-) -> Budget {
+fn admission_budget(settings: &Settings, traffic: &super::freeze::Ticket, plan: &Plan) -> Budget {
     let mut budget = Budget::new(settings.queue_seconds);
     budget.traffic = Some(traffic.clone());
     budget.set_needs(plan.needs);
     budget.follow(plan.ownership.as_deref());
-    if mode == "auto" && plan.pinned.is_some() && !plan.unknown_affinity {
-        budget.hold_provider();
-    } else if plan.pinned.is_some() || plan.unknown_affinity {
+    if plan.pinned.is_some() || plan.unknown_affinity {
         budget.pin_provider();
     }
     budget
@@ -1994,7 +1987,7 @@ impl Exchange<'_> {
             ids: std::mem::replace(&mut self.ids, vec![id.clone()]),
             routes: std::mem::replace(&mut self.routes, [(id.clone(), route)].into()),
         });
-        self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
+        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
         if waits {
             // A queue wait, which ends before the request's own waiting
             // budget does.
@@ -2203,7 +2196,7 @@ impl Exchange<'_> {
             return false;
         }
         self.unfix();
-        self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
+        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
         self.ids = ids;
         self.ordinary_attempts = attempts;
         true
@@ -2290,7 +2283,7 @@ impl Exchange<'_> {
             .flatten();
         self.unfix();
         self.end_capacity_wait();
-        self.wait_budget = admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
+        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
         (self.ids, self.routes) = super::attempt::queue(
             self.gateway,
             self.plan.pinned.as_deref(),
@@ -2697,8 +2690,7 @@ impl Exchange<'_> {
                 if self.mode != next_mode || self.plan.pinned != next_pinned {
                     self.mode = next_mode;
                     self.plan.pinned = next_pinned;
-                    self.wait_budget =
-                        admission_budget(self.settings, &self.mode, &self.traffic, &self.plan);
+                    self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
                     if self.capacity_protected {
                         self.wait_budget.protect_capacity();
                     }
@@ -4981,12 +4973,7 @@ impl Exchange<'_> {
             }
             self.claude_owner = Some(route.provider.id.clone());
             self.set_unbounded(true);
-            if self.reselects() {
-                // Fixed for as long as the provider is in the queue.
-                self.wait_budget.hold_provider();
-            } else {
-                self.wait_budget.pin_provider();
-            }
+            self.wait_budget.pin_provider();
         }
         let (upstream, upstream_model) = match upstream_request(
             &route,
@@ -5512,7 +5499,7 @@ async fn forward_inner(
             }
         }
         request_budget.describe(plan.pinned.as_deref(), plan.model.as_deref(), "admission");
-        let wait_budget = admission_budget(&settings, &mode, &traffic, &plan);
+        let wait_budget = admission_budget(&settings, &traffic, &plan);
         let mut cx = Exchange {
             gateway: &gateway,
             settings: &settings,

@@ -323,10 +323,6 @@ impl Budget {
         self.reconnect_from = None;
         self.intake = None;
     }
-    /// Fixes the request to its provider while requiring live mode eligibility.
-    pub fn hold_provider(&mut self) {
-        self.pin_provider();
-    }
     pub fn new(seconds: u64) -> Self {
         Self {
             traffic: None,

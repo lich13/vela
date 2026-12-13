@@ -2240,9 +2240,7 @@ impl<'a> Session<'a> {
         // they are then set and were seen to answer.
         budget.set_needs(turn_needs(first_hints.as_ref()));
         budget.follow(ownership.as_deref());
-        if cursor_pinned && !manual {
-            budget.hold_provider();
-        } else if cursor_pinned || unknown_affinity {
+        if cursor_pinned || unknown_affinity {
             budget.pin_provider();
         }
         let mut attempts = 0usize;
@@ -2684,8 +2682,6 @@ impl<'a> Session<'a> {
                     budget.set_intake(intake, owner);
                 }
             }
-        } else if !self.manual && reselectable {
-            budget.hold_provider();
         } else {
             budget.pin_provider();
         }
