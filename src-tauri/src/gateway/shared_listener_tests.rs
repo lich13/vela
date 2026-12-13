@@ -66,6 +66,20 @@ fn routed(uri: &str) -> Option<(ClientId, String)> {
 }
 
 #[test]
+fn deepseeks_files_outside_v1_are_spoken_to_dsh_alone() {
+    for client in [ClientId::Codex, ClientId::Claude, ClientId::Grok] {
+        for path in ["/files", "/files/file-api-x", "/anthropic/v1/files"] {
+            assert_eq!(routed_for(client, path), None, "{client:?} {path}");
+        }
+    }
+    // Under `/v1` a path is any client's to be told it has no such thing.
+    assert_eq!(
+        routed("/v1/files"),
+        Some((ClientId::Codex, "/v1/files".into()))
+    );
+}
+
+#[test]
 fn routes_match_v1_boundaries_and_preserve_opaque_queries() {
     for (request, client) in [
         (

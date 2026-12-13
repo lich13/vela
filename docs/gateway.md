@@ -37,6 +37,8 @@ CC Switch 的 `app` 仅用于预选目标，`apiFormat` 用于预选兼容协议
 
 DSH 修改有效 profile 的 YAML 时保留注释、未知字段、其他 provider 和标签，不执行动态脚本。客户端固定展示 `deepseek-flash`（DeepSeek-V4.1-Flash）和 `deepseek-v4-pro`（DeepSeek-V4-Pro），每家供应商分别编辑 Flash／Pro 的实际模型 ID，支持下拉和手填；空映射表示该供应商不承接对应入口。供应商 token 不写入客户端；本地 token 只写入 DSH 的私有 `.env` 和版本正确的 `.credentials.yaml` 引用。外部修改会保留现场并提示。
 
+DSH 网关除对话外还转发 DeepSeek 的搜索、抓取、文字识别（OCR）、语音识别、语音合成与文件接口，见“DSH 的搜索与抓取”和“DSH 的文字识别、语音与文件”。
+
 主面板与快捷面板分别记住六个平台的选择，切换视图不改变实际连接。供应商、队列、并发、熔断、模型限制、额度缓存及启动恢复按客户端隔离，供应商请求统一直连。六个网关可同时运行。
 
 ## 上游连接
@@ -494,10 +496,10 @@ Codex 与 DSH 的“添加供应商”对话框有“类型”选择：普通供
 ### DeepSeek 账号
 
 - **登录来源**：使用 DeepSeek Harness 自己的 DeepSeek 账号登录（DSH 目录 `.credentials.yaml` 中的 `deepseek-account-platform` 记录），每个请求都重新读取（文件变化时重读）；不读、也不回落到 DSH 为供应商保存的 API Key。DSH 未登录时显示“请在 DeepSeek Harness 中重新登录”。
-- **转发范围**：只承接 DSH 的工具请求 `/v1/tools/search`（网络搜索）、`/v1/tools/fetch`（网页抓取）、`/v1/tools/asr`（语音识别）、`/v1/tools/tts`（语音合成），转到 `https://api.deepseek.com` 的同名路径；对话等其他请求不把它列为候选。语音识别与语音合成的路径接管在后续版本补上，本版只在类型与能力上允许。要让它优先承接搜索与抓取，可开启“接管网络搜索请求”“接管网页抓取请求”，或把它排在队列前面。
+- **转发范围**：只承接 DSH 的工具请求 `/v1/tools/search`（网络搜索）、`/v1/tools/fetch`（网页抓取）、`/v1/tools/asr`（语音识别）、`/v1/tools/tts`（语音合成），转到 `https://api.deepseek.com` 的同名路径；对话、文字识别、文件等其他请求不把它列为候选。语音识别与语音合成的成功判定、计量与重发同普通供应商，见“DSH 的文字识别、语音与文件”。要让它优先承接搜索与抓取，可开启“接管网络搜索请求”“接管网页抓取请求”，或把它排在队列前面。
 - **请求头**：去掉网关凭据，带 `x-dsh-auth-token: <账号令牌>`、`x-client-platform`（macOS 为 `desktop-mac`，Windows 为 `desktop-win`，服务器版为 `web`，取值同 DSH）与 `x-client-version`（本机安装的 DSH 版本，找不到时不带）。
 - **失效**：DeepSeek 回答 401，或错误中的业务码为 40003 时，这份登录标记为失效、不再发送，并提示“请在 DeepSeek Harness 中重新登录”；DSH 重新登录写入新令牌后自动恢复。那次失败照常计入供应商健康，熔断冷却结束后才会再被选用。
-- **计费**：不是订阅，按官方单价按次计费。
+- **计费**：不是订阅，按官方单价计费：搜索与抓取按次，语音识别按秒，语音合成按字。
 - **范围说明**：DSH 自己的 DeepSeek 账号模式另支持 Messages 与 Files 接口；Vela 的 DSH 网关走 Chat Completions，本版不承接这两类请求。
 
 ## 特殊接口能力
@@ -510,7 +512,9 @@ Codex 与 DSH 的“添加供应商”对话框有“类型”选择：普通供
 | `hosted_search` | 内置搜索 | 必须由上游搜索网页的请求：`tool_choice` 指名 `web_search`、`google_search` 或 `deepseek_web_search`，或为 `required`（Messages 的 `any`）且只声明了其中一种；或者声明的工具全是托管搜索（含 `x_search`）、其中有网页搜索，且 `tool_choice` 不是 `none`。搜索工具只是可选（`tool_choice` 为 `auto` 且还有别的工具）的对话不需要 |
 | `x_search` | X 搜索 | 声明了 `x_search` 的请求，不论是否强制 |
 | `tool_search`、`tool_fetch` | 搜索、抓取 | DSH 的 `POST /v1/tools/search`、`POST /v1/tools/fetch` |
-| `tool_ocr`、`tool_asr`、`tool_tts`、`images`、`embeddings`、`files`、`cached_contents` | OCR、语音识别、语音合成、图片、向量、文件、上下文缓存 | 调用对应接口的请求 |
+| `tool_ocr`、`tool_asr`、`tool_tts` | OCR、语音识别、语音合成 | DSH 的 `POST /v1/tools/ocr`、`POST /v1/tools/asr`、`POST /v1/tools/tts` |
+| `files` | 文件 | Antigravity 与 pi（Gemini 协议）的文件接口；DSH 的 `/v1/files`、`/files`、`/anthropic/v1/files` 及其下的单个文件（含文档解析上传），以及引用已上传文件的对话 |
+| `images`、`embeddings`、`cached_contents` | 图片、向量、上下文缓存 | 调用对应接口的请求 |
 
 Responses WebSocket 的每一轮按该轮的请求体单独计算需求，续接的轮次也一样。
 
@@ -634,6 +638,42 @@ Gemini 的可续传上传分两步：`POST /upload/v1beta/files`（`X-Goog-Uploa
 - 安全边界：令牌是随机 UUID（122 位随机），只在 URL 里出现；使用时仍需通过网关的本机 Key 或访问 Key 认证，并且只对开始上传的那把 Key 有效，令牌本身不能单独使用。供应商的上传地址可能本身就是凭据，网关不把它交给客户端，也不写入日志、用量或 `resources.json`。
 - 修正：上传地址只保留一次 API 版本，供应商地址填到 `/v1beta` 时不再拼成 `/v1beta/upload/v1beta/files`。
 - Antigravity 的计费标签 `labels` 只从对话请求中去掉，上传的文件内容原样转发。
+
+## DSH 的文字识别、语音与文件
+
+v0.60.0 起 DSH 网关转发 DeepSeek 的以下接口，各受对应的供应商能力控制（见“特殊接口能力”）：
+
+| 接口 | 路径 | 能力 | 用量 |
+| --- | --- | --- | --- |
+| 文字识别（OCR） | `POST /v1/tools/ocr`（multipart） | OCR | 记为“文字识别”，按页 |
+| 语音识别（ASR） | `POST /v1/tools/asr`（multipart） | 语音识别 | 记为“语音转写”，按秒 |
+| 语音合成（TTS） | `POST /v1/tools/tts`（JSON） | 语音合成 | 记为“语音合成”，按字 |
+| 文件 | `POST`／`GET /v1/files`，`GET`／`DELETE /v1/files/<file_id>`；根地址的 `/files…` 与 Anthropic 形式的 `/anthropic/v1/files…` 同样 | 文件 | 不记 |
+| 文档解析 | 上传文件时 `purpose` 为 `text_recognition` 或 `rich_layout_recognition` | 文件 | 记为“文档解析”，按页 |
+
+- **路径**：`/files…` 与 `/anthropic/v1/files…` 不在 `/v1` 下，共享监听只为 DSH 的令牌放行，其他平台访问返回 404。这几类请求不带模型，不经过 Flash／Pro 映射，也不受白名单限制；请求体原样转发，认证换成供应商 Key。上游地址与搜索、抓取相同：供应商地址去掉末尾的 `/anthropic` 与版本段后接 `/v1/tools/<接口>`、`/v1/files…`，Anthropic 形式的路径接成 `/anthropic/v1/files…`（供应商地址为 `https://api.deepseek.com/v1` 时即 `https://api.deepseek.com/v1/tools/ocr`、`https://api.deepseek.com/v1/files`、`https://api.deepseek.com/anthropic/v1/files`）。工具路径只接受 `POST`，其他方法和 WebSocket（包括 TTS 的流式输入 `wss://…/v1/tools/tts`）返回 503 `NO_PROVIDER`。
+- **健康**：与搜索、抓取一样按“供应商＋操作”单独冷却和熔断，在模型健康里以 `ocr`、`asr`、`tts`、`document_parse` 显示，不影响同一供应商的对话。带能力需求的请求遇到 400、413、422 与业务 404 直接返回客户端（见“直接返回客户端的错误”）。
+
+各接口的成功判定、计量与重发：
+
+- **文字识别**：识别期间 DeepSeek 先发换行保活，网关收到就原样转给客户端，不等整段 JSON；一旦有字节交给客户端，本次请求不再换家。HTTP 200 但 JSON 带 `error` 记为失败。按最终响应的 `page_count` 计页，响应里的 `usage` Token 只作参考，不记入 Token、不计费。DeepSeek 收到文件后即使连接断开也会识别完并计费，所以已发出的识别请求不自动重发：没有等到响应头时返回 504 `FIRST_BYTE_TIMEOUT`，中途断开以错误结束。
+- **语音识别**：响应为 JSON `{request_id, text, duration_ms}`。HTTP 200 但 JSON 带 `error`、响应中断都记为失败；带 `error` 的响应按上游业务错误处理，与其他请求相同（交给客户端之前读到时，不再原样交出）。按 `duration_ms` 向上取整到秒计费；响应缺 `duration_ms` 时记为成功但未定价，不从上传的音频推算时长。没有等到结果时可重发，规则同搜索。
+- **语音合成**：成功响应是二进制音频流（`audio/wav` 或 `audio/pcm`），网关逐块转发，不按 JSON 或 SSE 解析。HTTP 200 但 `Content-Type` 为 `application/json`（DSH 的语音插件同样把它当错误）、音频为空、传输中断都记为失败、不计费，已收到的内容照样交给客户端。计费字数在读取请求体时从 `text` 字段数出（汉字算 2，其他字符算 1），只保留字数，不保存文本；按请求原文计，`filter_markdown` 去掉的 Markdown 符号也计在内，可能略多于 DeepSeek 的计数。没有等到结果时可重发。本版只支持 `POST`，不支持 WebSocket 流式输入。
+- **文档解析**：网关只读 multipart 表单开头的 `purpose` 字段判断是否为文档解析（DeepSeek 要求 `purpose` 在 `file` 之前），不读文件内容。DeepSeek 解析完才回答，期间不发送任何内容，请把“首字节”时限设得足以覆盖上传与解析时间（DeepSeek 的解析上限为 120 秒）。按响应里的 `page_count` 计页；DeepSeek 目前的文件对象不带页数，此时记为成功但未定价。解析请求禁止自动重发：没有等到响应头时返回 504 `FIRST_BYTE_TIMEOUT`，不换家。DeepSeek 说明客户端断开后解析仍会完成、计费，文件出现在 `GET /files`；网关没有收到这次响应时，用量不计这笔费用，也登记不到这个文件的归属，经网关引用它会返回 400，需要重新上传，或直接在 DeepSeek 删除。
+
+### DeepSeek 文件的归属
+
+DeepSeek 的文件只存在于上传它的供应商那里，网关按“资源归属”的方式登记，保存在 DSH 网关的客户端数据目录的 `resources.json`（见[本地数据与恢复](data.md)）：
+
+- **登记**：上传（含文档解析）成功后按响应里的 `id`（`file-api-…`）登记，到期时间取 `expires_at`（Unix 秒）；没有 `expires_at` 的文件在 DeepSeek 长期保留，登记保留 10 年，删除后移除。单项 `GET` 成功时按响应更新到期时间，`DELETE` 成功后删除登记。
+- **固定到原供应商**：单项 `GET`／`DELETE`，以及 `POST /v1/chat/completions`（或 `/chat/completions`）请求体里 `messages[].content[]` 中 `type` 为 `file` 的 `file_id`，只发给登记的供应商。请求体按这个结构读取，不扫描其他内容。DSH 网关走 Chat Completions，Messages 与 Responses 的引用写法不识别。
+- **不换家**：找不到登记、原供应商不可用、对“文件”设为不支持，或一个请求引用的文件分属不同供应商时，返回 `400 RESOURCE_UNAVAILABLE`，规则同 Gemini。列表 `GET /files` 发给队列中第一家具备“文件”能力的供应商，只列出那一家的文件。
+
+### DSH 的语音插件
+
+DSH 自带的语音识别（`dsh-speech-to-text-deepseek`）与语音合成（`dsh-text-to-speech-deepseek`）插件没有地址设置：它们先用 DSH 的 DeepSeek 账号登录、其次用 API Key 选择部署，向所选部署地址的根（DeepSeek 官方地址，或 DSH 的账号路由、`deepseek-official` 路由、`DEEPSEEK_BASE_URL` 指定的地址）发 `/v1/tools/asr`、`/v1/tools/tts`。要让它们改走 Vela，只能改写 DSH 的 `deepseek-official` 路由或 `DEEPSEEK_BASE_URL`，这会把 DSH 的原生对话、文件请求和账号令牌一并转到 Vela，所以 Vela 不改写这些设置，DSH 的语音输入与朗读默认不经网关。
+
+经 Vela 的文字识别、语音识别、语音合成与文件接口，服务自行设置了地址的客户端：地址填 `http://127.0.0.1:<端口>/v1/tools/<ocr|asr|tts>` 或 `http://127.0.0.1:<端口>/v1/files`，用 DSH 网关的本机 Key 或访问 Key 认证（`Authorization: Bearer`）。
 
 ## 供应商模型白名单
 

@@ -312,8 +312,13 @@ pub fn routed(
     registry: &Registry,
 ) -> std::result::Result<(Routed, hyper::Uri), RouteError> {
     let path = uri.path();
-    let standard =
-        path == "/v1" || path.starts_with("/v1/") || path.trim_end_matches('/') == "/alpha/search";
+    // DeepSeek keeps its files outside `/v1` as well, where DSH alone is
+    // spoken to.
+    let deepseek = super::deepseek::beside_versions(path);
+    let standard = path == "/v1"
+        || path.starts_with("/v1/")
+        || path.trim_end_matches('/') == "/alpha/search"
+        || deepseek;
     let gemini = super::gemini::accepts(path) || super::gemini::telemetry(path);
     if !standard && !gemini {
         return Err(RouteError::NotFound);
@@ -346,6 +351,9 @@ pub fn routed(
     // speak: Antigravity at Gemini's alone, the others at the rest.
     let spoken = (client.speaks_gemini() && gemini) || (client.speaks_standard() && standard);
     if !spoken {
+        return Err(RouteError::NotFound);
+    }
+    if deepseek && client != ClientId::Dsh {
         return Err(RouteError::NotFound);
     }
     // Codex's search is Codex's alone, at either of its paths.

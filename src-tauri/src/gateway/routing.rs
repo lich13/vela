@@ -51,6 +51,10 @@ pub enum Requirement {
     /// the client has for it. It needs no model, and a provider keeps the
     /// health of each tool apart from that of its models.
     Tool(super::model::Delegated),
+    /// A call of one of DeepSeek's endpoints beside its models that DSH
+    /// asks for: OCR, ASR, TTS, or a document parsed on upload. Like a tool
+    /// it needs no model, and its health is kept apart from the models'.
+    App(super::deepseek::App),
     Model(String),
     /// A call of one of the provider's models at an endpoint beside its chat
     /// ones: images it makes, vectors it embeds. The model is the one asked
@@ -68,7 +72,9 @@ impl Requirement {
     }
     pub fn allows(&self, allowed: Option<&[String]>) -> bool {
         match (self, allowed) {
-            (Self::Resource | Self::Tool(_) | Self::Endpoint(_), _) | (_, None) => true,
+            (Self::Resource | Self::Tool(_) | Self::App(_) | Self::Endpoint(_), _) | (_, None) => {
+                true
+            }
             (Self::Model(model), Some(allowed)) => allowed.contains(model),
             (Self::Unknown, Some(_)) => false,
         }
@@ -105,6 +111,9 @@ pub fn resource(method: &hyper::Method, path: &str) -> bool {
     if super::gemini::upload(path) || super::gemini::kept(path).is_some() {
         return true;
     }
+    if super::deepseek::files(path).is_some() {
+        return true;
+    }
     let path = unversioned(path);
     ["/models", "/files", "/uploads"]
         .iter()
@@ -114,12 +123,15 @@ pub fn resource(method: &hyper::Method, path: &str) -> bool {
 /// What may be sent a second time when nothing says whether the first
 /// arrived: what a provider keeps as it is however often it is asked, and a
 /// call of a model, which makes nothing that would then be there twice.
-/// So does a web tool of DeepSeek Harness, which only reads what is there.
+/// So does a web tool of DeepSeek Harness, which only reads what is there,
+/// and speech written down or spoken (`super::deepseek::App::repeatable`).
 /// Whatever else is posted may have made a file, an upload or a batch already,
-/// and the bytes of a Gemini upload are not sent twice by whatever method.
+/// or read a document it charges for by the page, and the bytes of a Gemini
+/// upload are not sent twice by whatever method.
 pub fn repeatable(client: super::ClientId, method: &hyper::Method, path: &str) -> bool {
     (method.is_idempotent() && !super::gemini::upload(path))
         || super::delegation::dsh_tool(client, method, path).is_some()
+        || super::deepseek::tool(client, method, path).is_some_and(super::deepseek::App::repeatable)
         || (*method == hyper::Method::POST
             && (super::gemini::called(path).is_some()
                 || matches!(

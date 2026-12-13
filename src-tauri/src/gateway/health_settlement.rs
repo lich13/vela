@@ -365,7 +365,10 @@ impl Permits {
         Some(Self {
             provider: Some(provider),
             model,
-            tool: matches!(requirement, super::routing::Requirement::Tool(_)),
+            tool: matches!(
+                requirement,
+                super::routing::Requirement::Tool(_) | super::routing::Requirement::App(_)
+            ),
             scope,
             failure: None,
         })

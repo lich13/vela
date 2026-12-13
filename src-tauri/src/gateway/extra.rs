@@ -9,7 +9,9 @@
 //! the address it was made at, and what made one is read for where it is.
 //! An upload's bytes go on at an address of Vela's, which stands for the one
 //! the provider gave: that one is a credential of its own, and is never
-//! shown to the client.
+//! shown to the client. A file of DeepSeek's (`super::deepseek`) is kept the
+//! same way: the upload that made it, the requests for it and the
+//! conversations that name it go to the one provider.
 use super::{
     ability::Needs,
     forward::{error, EntryKeyId},
@@ -79,6 +81,7 @@ pub(super) fn needs(
     let ability = match operation(client, path) {
         Some(Operation::ImageGeneration) => Some(Ability::Images),
         Some(Operation::Embedding) => Some(Ability::Embeddings),
+        _ if client == ClientId::Dsh => super::deepseek::ability(path),
         _ if !gemini_request(client, path) => None,
         _ if gemini::upload(path) => Some(Ability::Files),
         _ => match gemini::kept(path) {
@@ -93,7 +96,7 @@ pub(super) fn needs(
 /// The ability that keeps resources of `kind`.
 fn keeps(kind: Kind) -> Ability {
     match kind {
-        Kind::GeminiFile => Ability::Files,
+        Kind::GeminiFile | Kind::DeepseekFile => Ability::Files,
         Kind::GeminiCache => Ability::CachedContents,
     }
 }
@@ -102,6 +105,7 @@ fn named(kind: Kind, name: &str) -> bool {
     let kept = match kind {
         Kind::GeminiFile => gemini::Kept::Files,
         Kind::GeminiCache => gemini::Kept::CachedContents,
+        Kind::DeepseekFile => return super::deepseek::file_id(name),
     };
     gemini::kept(&format!("/v1beta/{name}")) == Some((kept, Some(name.to_owned())))
 }
@@ -170,6 +174,8 @@ enum Answer {
     File(Option<String>),
     /// A cached content, made, renewed or asked for.
     Cache,
+    /// A file of DeepSeek's, uploaded or asked for.
+    DeepseekFile,
     /// What the request named is gone.
     Forget(Kind, String),
 }
@@ -254,6 +260,9 @@ pub(super) async fn keeping(
     replay: &Replay,
 ) -> Result<Option<Keeping>, AppError> {
     let path = parts.uri.path();
+    if gateway.client_id() == ClientId::Dsh {
+        return deepseek_keeping(gateway, parts, replay).await;
+    }
     if !gemini_request(gateway.client_id(), path) {
         return Ok(None);
     }
@@ -313,8 +322,25 @@ pub(super) async fn keeping(
     if let Some(naming) = replay.read::<Naming>(encoding, Naming::NEEDLES).await {
         naming.names(&mut names);
     }
+    let owner = owner(gateway, &names)?;
+    if owner.is_none() && matches!(answer, Answer::Nothing) {
+        return Ok(None);
+    }
+    Ok(Some(Keeping {
+        owner,
+        needs: names
+            .iter()
+            .fold(Needs::NONE, |needs, (kind, _)| needs.with(keeps(*kind))),
+        answer,
+    }))
+}
+
+/// The one provider that keeps everything named: `None` where nothing is.
+/// What was never seen made, or is kept by more than one provider, the
+/// request cannot be sent with.
+fn owner(gateway: &Gateway, names: &[(Kind, String)]) -> Result<Option<Owner>, AppError> {
     let mut owner: Option<Owner> = None;
-    for (kind, name) in &names {
+    for (kind, name) in names {
         let found = gateway
             .0
             .resources
@@ -333,15 +359,71 @@ pub(super) async fn keeping(
             None => owner = Some(found),
         }
     }
-    if owner.is_none() && matches!(answer, Answer::Nothing) {
-        return Ok(None);
+    Ok(owner)
+}
+
+/// What a request of DSH's does with DeepSeek's files: an upload is read
+/// for the file it made, a request for one goes where it is, and so does a
+/// conversation that names one, read for the `file` parts of its messages.
+async fn deepseek_keeping(
+    gateway: &Gateway,
+    parts: &request::Parts,
+    replay: &Replay,
+) -> Result<Option<Keeping>, AppError> {
+    let path = parts.uri.path();
+    match super::deepseek::files(path) {
+        Some(Some(id)) => {
+            let owner = gateway
+                .0
+                .resources
+                .owner(Kind::DeepseekFile, id)
+                .ok_or_else(resources::unavailable)?;
+            let answer = match parts.method {
+                Method::DELETE => Answer::Forget(Kind::DeepseekFile, id.to_owned()),
+                Method::GET => Answer::DeepseekFile,
+                _ => Answer::Nothing,
+            };
+            return Ok(Some(Keeping {
+                owner: Some(owner),
+                needs: Needs::NONE,
+                answer,
+            }));
+        }
+        Some(None) if parts.method == Method::POST => {
+            return Ok(Some(Keeping {
+                owner: None,
+                needs: Needs::NONE,
+                answer: Answer::DeepseekFile,
+            }))
+        }
+        // A list is of the provider it is asked of.
+        Some(None) => return Ok(None),
+        None if parts.method == Method::POST
+            && matches!(path, "/v1/chat/completions" | "/chat/completions") => {}
+        None => return Ok(None),
     }
+    let encoding = parts
+        .headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("identity");
+    let names: Vec<_> = replay
+        .read::<super::deepseek::Conversation>(encoding, super::deepseek::Conversation::NEEDLES)
+        .await
+        .map(|conversation| {
+            conversation
+                .files()
+                .map(|id| (Kind::DeepseekFile, id.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(owner) = owner(gateway, &names)? else {
+        return Ok(None);
+    };
     Ok(Some(Keeping {
-        owner,
-        needs: names
-            .iter()
-            .fold(Needs::NONE, |needs, (kind, _)| needs.with(keeps(*kind))),
-        answer,
+        owner: Some(owner),
+        needs: Needs::NONE.with(Ability::Files),
+        answer: Answer::Nothing,
     }))
 }
 
@@ -376,6 +458,7 @@ pub(super) fn answered(
         }
         Answer::Upload | Answer::File(_) => Kind::GeminiFile,
         Answer::Cache => Kind::GeminiCache,
+        Answer::DeepseekFile => Kind::DeepseekFile,
     };
     let upload = match &keeping.answer {
         Answer::File(upload) => upload.clone(),
@@ -495,10 +578,14 @@ fn upload_target(given: &str, base: &str) -> Option<String> {
     Some(target)
 }
 
-/// What an answer says of a file or a cached content.
+/// What an answer says of a file or a cached content. DeepSeek names its
+/// file by `id`, and says when it expires in `expires_at`: seconds since
+/// the epoch, or a time in Anthropic's shape.
 #[derive(Deserialize)]
 struct Resource {
     name: Option<String>,
+    id: Option<String>,
+    expires_at: Option<serde_json::Value>,
     #[serde(rename = "expirationTime")]
     expiration_time: Option<String>,
     #[serde(rename = "expireTime")]
@@ -539,7 +626,12 @@ impl Reading {
             Some(file) => *file,
             None => resource,
         };
-        let Some(name) = resource.name.filter(|name| named(self.kind, name)) else {
+        let name = if self.kind == Kind::DeepseekFile {
+            resource.id
+        } else {
+            resource.name
+        };
+        let Some(name) = name.filter(|name| named(self.kind, name)) else {
             return;
         };
         let expires = resource
@@ -547,6 +639,13 @@ impl Reading {
             .or(resource.expiration_time)
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
             .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
+            .or_else(|| match resource.expires_at? {
+                serde_json::Value::Number(at) => at.as_u64()?.checked_mul(1000),
+                serde_json::Value::String(at) => chrono::DateTime::parse_from_rfc3339(&at)
+                    .ok()
+                    .and_then(|at| u64::try_from(at.timestamp_millis()).ok()),
+                _ => None,
+            })
             .unwrap_or_else(|| {
                 crate::storage::now_ms().max(0) as u64 + self.kind.life().as_millis() as u64
             });

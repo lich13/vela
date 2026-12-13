@@ -1174,6 +1174,11 @@ struct Plan {
     operation: crate::usage::model::Operation,
     /// The web tool of DeepSeek Harness the request is a call of.
     tool: Option<Delegated>,
+    /// The endpoint of DeepSeek's beside its models it calls otherwise.
+    app: Option<super::deepseek::App>,
+    /// The characters a request for speech is charged by, as its text was
+    /// read.
+    characters: Option<u64>,
     requirement: Requirement,
     /// The abilities the request needs of its provider; whatever it is
     /// routed as, every provider it goes to has them (`super::ability`).
@@ -1198,7 +1203,8 @@ struct Plan {
     /// The kind of request this is, when a provider may take it over. A
     /// continuation stays where its conversation is.
     delegated: Option<Delegated>,
-    /// What the request does with what a Gemini provider keeps for the client.
+    /// What the request does with what a Gemini provider, or DeepSeek's,
+    /// keeps for the client.
     keeping: Option<super::extra::Keeping>,
 }
 /// Inspects the request and narrows `ids` to the providers it may use.
@@ -1221,21 +1227,46 @@ async fn plan(
     let tool = (!websocket)
         .then(|| super::delegation::dsh_tool(gateway.client_id(), &parts.method, parts.uri.path()))
         .flatten();
-    let hints = if tool.is_some() {
+    let encoding = parts
+        .headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("identity");
+    // DeepSeek's files are DSH's, and so are its tools beside the models: an
+    // upload asked to parse its document is a call of one.
+    let files = (!websocket && gateway.client_id() == super::ClientId::Dsh)
+        .then(|| super::deepseek::files(parts.uri.path()))
+        .flatten();
+    let app = match (!websocket)
+        .then(|| super::deepseek::tool(gateway.client_id(), &parts.method, parts.uri.path()))
+        .flatten()
+    {
+        Some(app) => Some(app),
+        None if files == Some(None) && parts.method == hyper::Method::POST => {
+            let purpose = replay
+                .form_field(encoding, content_type, super::deepseek::PURPOSE)
+                .await;
+            super::deepseek::parses(purpose.as_deref())
+                .then_some(super::deepseek::App::DocumentParse)
+        }
+        None => None,
+    };
+    // Speech is charged by the characters of its text, counted as the body
+    // is read; the text is not kept.
+    let characters = if app == Some(super::deepseek::App::Tts) {
+        replay
+            .read::<super::deepseek::Speech>(encoding, super::deepseek::Speech::NEEDLES)
+            .await
+            .and_then(|speech| speech.characters())
+    } else {
+        None
+    };
+    let hints = if tool.is_some() || app.is_some() || files.is_some() {
         // A call of a tool names no model and continues no conversation: what
-        // it holds is the provider's to read.
+        // it holds is the provider's to read. So does a file's request.
         Ok(replay::RequestHints::default())
     } else if content_type.contains("json") || content_type.starts_with("multipart/form-data") {
-        replay
-            .inspect(
-                parts
-                    .headers
-                    .get(header::CONTENT_ENCODING)
-                    .and_then(|h| h.to_str().ok())
-                    .unwrap_or("identity"),
-                content_type,
-            )
-            .await
+        replay.inspect(encoding, content_type).await
     } else {
         Ok(replay::RequestHints::default())
     };
@@ -1302,11 +1333,12 @@ async fn plan(
         }
         _ => false,
     };
-    let operation = match tool {
-        Some(Delegated::WebFetch) => crate::usage::model::Operation::WebFetch,
-        Some(_) => crate::usage::model::Operation::WebSearch,
-        None if compaction_trigger => crate::usage::model::Operation::Compaction,
-        None => super::extra::operation(gateway.client_id(), parts.uri.path())
+    let operation = match (tool, app) {
+        (Some(Delegated::WebFetch), _) => crate::usage::model::Operation::WebFetch,
+        (Some(_), _) => crate::usage::model::Operation::WebSearch,
+        (None, Some(app)) => app.operation(),
+        (None, None) if compaction_trigger => crate::usage::model::Operation::Compaction,
+        (None, None) => super::extra::operation(gateway.client_id(), parts.uri.path())
             .unwrap_or_else(|| crate::usage::model::Operation::for_path(parts.uri.path())),
     };
     let keeping = match super::extra::keeping(gateway, parts, replay).await {
@@ -1349,6 +1381,8 @@ async fn plan(
     }
     let requirement = if let Some(tool) = tool {
         Requirement::Tool(tool)
+    } else if let Some(app) = app {
+        Requirement::App(app)
     } else if super::extra::endpoint(operation) {
         // The model is kept as it was asked for; no list of chat models
         // stands in its way.
@@ -1577,6 +1611,8 @@ async fn plan(
         continuation,
         operation,
         tool,
+        app,
+        characters,
         requirement,
         needs,
         fixed_dsh,
@@ -1844,8 +1880,12 @@ impl Exchange<'_> {
         };
         // Without a model of the provider's own, a request that needs none
         // stays what it is there.
-        let unnamed =
-            Some(requirement).filter(|r| matches!(r, Requirement::Resource | Requirement::Tool(_)));
+        let unnamed = Some(requirement).filter(|r| {
+            matches!(
+                r,
+                Requirement::Resource | Requirement::Tool(_) | Requirement::App(_)
+            )
+        });
         let mut eligible = self.live_eligible_ids();
         eligible.retain(|id| {
             !self.unsupported.contains(id)
@@ -1934,7 +1974,7 @@ impl Exchange<'_> {
         // model of its own for it, and a call of a tool stays one anywhere.
         let requirement = if matches!(
             self.plan.requirement,
-            Requirement::Resource | Requirement::Tool(_)
+            Requirement::Resource | Requirement::Tool(_) | Requirement::App(_)
         ) && taker.model == self.plan.model
         {
             self.plan.requirement.clone()
@@ -2052,12 +2092,16 @@ impl Exchange<'_> {
     /// twice. What may have made something at the provider already ends as
     /// it does without them.
     fn asks_again(&self, route: &Route) -> bool {
-        (route.provider.buffer_complete_response || self.endless(route))
-            && routing::repeatable(
-                self.gateway.client_id(),
-                &self.parts.method,
-                self.parts.uri.path(),
-            )
+        (route.provider.buffer_complete_response || self.endless(route)) && self.repeatable()
+    }
+    /// Whether the request may be sent again when nothing says whether it
+    /// arrived (`routing::repeatable`).
+    fn repeatable(&self) -> bool {
+        routing::repeatable(
+            self.gateway.client_id(),
+            &self.parts.method,
+            self.parts.uri.path(),
+        )
     }
     /// `route` answers this request whole or not at all: a generation call
     /// to a provider that sends complete responses only.
@@ -3151,6 +3195,7 @@ impl Exchange<'_> {
             }));
         protocol.set_operation(self.plan.operation);
         protocol.set_tool(self.plan.tool.is_some());
+        protocol.set_app(self.plan.app, self.plan.characters);
         if self.plan.claude_threads {
             protocol.leaves_unnamed_window();
         }
@@ -3173,6 +3218,7 @@ impl Exchange<'_> {
         // and neither does a call of one of its tools.
         if self.parts.extensions.get::<EntryKeyId>().is_none()
             && self.plan.tool.is_none()
+            && self.plan.app.is_none()
             && !routing::resource(&self.parts.method, self.parts.uri.path())
         {
             protocol.business_request(self.gateway, &self.parts.headers);
@@ -3435,7 +3481,10 @@ impl Exchange<'_> {
             ..
         } = attempt;
         self.failover.failure(super::failover::Failure::Transport);
+        // DSH's requests go on to the next provider, those that may arrive
+        // twice without harm.
         let retry_dsh = route.client_id == super::ClientId::Dsh
+            && self.repeatable()
             && super::attempt::retained_fallback(
                 self.gateway,
                 &route.provider.id,
@@ -4144,6 +4193,10 @@ impl Exchange<'_> {
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.to_ascii_lowercase().contains("json"));
+        // DeepSeek's OCR keeps its connection alive with newlines until its
+        // JSON is read: they are handed on as they come, and from the first
+        // of them the answer is the client's, wherever it ends.
+        let kept_alive = self.plan.app == Some(super::deepseek::App::Ocr);
         let mut preinspected = false;
         let mut inspected_bytes = 0u64;
         let mut prefix = Vec::new();
@@ -4163,9 +4216,8 @@ impl Exchange<'_> {
                         prefix_bytes += bytes.len();
                         protocol.feed(bytes);
                         if !stream
-                            && !json
                             && !bytes.is_empty()
-                            && !protocol.possible_bare_capacity()
+                            && (kept_alive || (!json && !protocol.possible_bare_capacity()))
                         {
                             protocol.effective_output();
                         }
@@ -4268,6 +4320,7 @@ impl Exchange<'_> {
                         break;
                     }
                     if ended
+                        || (!stream && kept_alive)
                         || (!stream && !json && !protocol.possible_bare_capacity())
                         || (stream
                             && (protocol.search_content_observed()
@@ -4515,24 +4568,31 @@ impl Exchange<'_> {
         } = attempt;
         self.failover.failure(super::failover::Failure::Transport);
         let counted = !self.endless(&route);
-        let fallback = super::attempt::retained_fallback(
-            self.gateway,
-            &route.provider.id,
-            &self.ids,
-            &self.routes,
-            &self.plan.requirement,
-            self.plan.needs,
-            self.parts.uri.path(),
-            self.plan.ownership.as_deref(),
-            self.plan.threads && !self.plan.auxiliary,
-            super::attempt::may_fail_over(
-                self.mode == "manual",
-                self.plan.pinned.as_deref(),
-                self.plan.unknown_affinity,
-                self.ordinary_attempts,
-                self.settings.max_retries,
-            ),
-        );
+        // A page DSH asked to be read, or a document to be parsed, may be
+        // under way at the provider still: it is charged there, and is not
+        // asked for twice.
+        let fallback = if route.client_id == super::ClientId::Dsh && !self.repeatable() {
+            Action::Returned
+        } else {
+            super::attempt::retained_fallback(
+                self.gateway,
+                &route.provider.id,
+                &self.ids,
+                &self.routes,
+                &self.plan.requirement,
+                self.plan.needs,
+                self.parts.uri.path(),
+                self.plan.ownership.as_deref(),
+                self.plan.threads && !self.plan.auxiliary,
+                super::attempt::may_fail_over(
+                    self.mode == "manual",
+                    self.plan.pinned.as_deref(),
+                    self.plan.unknown_affinity,
+                    self.ordinary_attempts,
+                    self.settings.max_retries,
+                ),
+            )
+        };
         let mut event = admission.permits.prepare_report(
             self.gateway,
             &route,
@@ -4554,6 +4614,7 @@ impl Exchange<'_> {
             admission.permits.observed(self.settings);
         }
         let retry_delay = if failure_kind == code::STREAM_INTERRUPTED
+            && self.repeatable()
             && self.plan.fixed_dsh.as_deref() == Some(&route.provider.id)
             && !self.plan.unknown_affinity
             && self.ordinary_attempts <= self.settings.max_retries
@@ -5477,12 +5538,14 @@ async fn forward_inner(
         }
     }
     if gateway.client_id() == super::ClientId::Dsh
-        && super::delegation::dsh_tool_path(request.uri().path()).is_some()
+        && (super::delegation::dsh_tool_path(request.uri().path()).is_some()
+            || super::deepseek::tool_address(request.uri().path()))
         && (websocket || request.method() != hyper::Method::POST)
     {
-        // The addresses of DeepSeek Harness's web tools take a POST and
-        // nothing else: whatever else is asked of them finds no provider, as
-        // everything asked there did before providers answered it.
+        // The addresses of DeepSeek Harness's tools take a POST and nothing
+        // else: whatever else is asked of them finds no provider, as
+        // everything asked there did before providers answered it. Speech
+        // streamed in over a WebSocket is among it.
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             code::NO_PROVIDER,

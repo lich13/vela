@@ -40,6 +40,17 @@ export const TOOL_OPERATIONS: ReadonlySet<string> = new Set<UsageOperation>([
   "document_parse",
 ]);
 
+// What a tool's request is charged by where not by the request: the pages
+// DeepSeek's OCR and document parsing read, the seconds its ASR heard and the
+// characters its TTS was asked to speak.
+export type ToolUnit = "page" | "second" | "character";
+export const OPERATION_UNITS: Partial<Record<UsageOperation, ToolUnit>> = {
+  ocr: "page",
+  asr: "second",
+  tts: "character",
+  document_parse: "page",
+};
+
 // The full name of a kind of request other than a model's or a compaction's.
 export function operationName(operation: string | null | undefined) {
   return operation && operation !== "model" && operation !== "compaction"

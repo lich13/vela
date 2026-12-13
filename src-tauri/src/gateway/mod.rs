@@ -61,6 +61,7 @@ pub(crate) use compaction::HandoffWaiting;
 mod config_poll_tests;
 mod connector;
 mod declared;
+mod deepseek;
 mod delegation;
 #[cfg(test)]
 mod diagnostic_test_support;
@@ -696,9 +697,9 @@ impl Route {
         if self.vertex() {
             return vertex::accepts(path);
         }
-        // A provider of DeepSeek Harness answers the client's web tools too,
-        // at addresses beside those of its protocol.
-        if self.client_id == ClientId::Dsh && delegation::dsh_tool_path(path).is_some() {
+        // A provider of DeepSeek Harness answers the client's tools and
+        // DeepSeek's files too, at addresses beside those of its protocol.
+        if self.client_id == ClientId::Dsh && deepseek::accepts(path) {
             return true;
         }
         if self.client_id == ClientId::Pi {
@@ -715,9 +716,7 @@ impl Route {
         }
         let uri = if self.gemini() {
             gemini::target(&self.provider.base_url, incoming)?
-        } else if self.client_id == ClientId::Dsh
-            && delegation::dsh_tool_path(incoming.path()).is_some()
-        {
+        } else if self.client_id == ClientId::Dsh && deepseek::accepts(incoming.path()) {
             special::tool_target(&self.provider.base_url, incoming)?
         } else {
             forward::target(&self.provider.base_url, incoming)?
@@ -738,6 +737,7 @@ impl Route {
                 model.as_str()
             }
             routing::Requirement::Tool(tool) => delegation::tool_name(*tool)?,
+            routing::Requirement::App(app) => app.name(),
             _ => return None,
         };
         let circuit = self.model_circuits.circuit(model);

@@ -80,6 +80,10 @@ pub struct ToolUse {
     /// Milliseconds of audio DeepSeek's ASR heard (`duration_ms`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_ms: Option<u64>,
+    /// Characters DeepSeek's TTS was asked to speak, a Chinese one counted
+    /// twice, as the request's text was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub characters: Option<u64>,
     #[serde(skip_serializing_if = "Evidence::complete")]
     pub evidence: Evidence,
 }
@@ -122,6 +126,7 @@ impl ToolUse {
         self.upstream_cost_usd = sum(self.upstream_cost_usd, other.upstream_cost_usd);
         self.pages = sum(self.pages, other.pages);
         self.audio_ms = sum(self.audio_ms, other.audio_ms);
+        self.characters = sum(self.characters, other.characters);
         if other.evidence == Evidence::Partial {
             self.evidence = Evidence::Partial;
         }
@@ -144,6 +149,7 @@ struct Reported {
     cost_ticks: Option<u64>,
     pages: Option<u32>,
     audio_ms: Option<u64>,
+    characters: Option<u64>,
 }
 
 /// The tool use of one response as it is read, envelope by envelope.
@@ -179,6 +185,10 @@ fn high<T: Ord + Copy>(slot: &mut Option<T>, value: Option<T>) {
 }
 
 impl ToolTally {
+    /// The request asked for `characters` of speech.
+    pub fn spoke(&mut self, characters: u64) {
+        self.reported.characters = Some(characters);
+    }
     /// Reads one envelope of a response: the response itself, or an object
     /// it wraps (`response`, `message`, `data`, `result`). `outer` is the
     /// event or body as a whole.
@@ -294,6 +304,7 @@ impl ToolTally {
                 .map(|ticks| Decimal::from_i128_with_scale(i128::from(ticks), 10).normalize()),
             pages: r.pages,
             audio_ms: r.audio_ms,
+            characters: r.characters,
             evidence: if partial || self.partial {
                 Evidence::Partial
             } else {

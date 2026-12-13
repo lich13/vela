@@ -29,6 +29,8 @@ pub(crate) mod grok_quota;
 #[cfg(test)]
 mod grok_usage_tests;
 mod maintenance;
+#[cfg(test)]
+mod metered_tools_tests;
 pub mod model;
 #[cfg(test)]
 mod operations_v17_tests;
@@ -1195,7 +1197,11 @@ impl AttemptTrace {
         }
     }
     pub fn update(&mut self, m: &Meter, status: Option<u16>, outcome: Option<&str>) {
-        self.attempt.tokens.merge(&m.tokens);
+        // The tokens DeepSeek's OCR reports are for reference alone: it is
+        // charged by the page, and they are no use of a model of the client's.
+        if self.attempt.operation != Operation::Ocr {
+            self.attempt.tokens.merge(&m.tokens);
+        }
         match self.attempt.operation {
             // An image endpoint puts out images alone: what it says it put
             // out is image tokens, where it does not say which were.

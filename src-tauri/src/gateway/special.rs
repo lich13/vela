@@ -279,7 +279,9 @@ pub(super) fn unsupported(status: u16, body: &[u8]) -> bool {
 /// Where a call of one of DeepSeek Harness's tools goes at a provider whose
 /// API is at `base`: `/v1/tools/<tool>` under the provider's address, less
 /// the version and Anthropic-compatible path its conversations go to. Any
-/// other path, a relay's own prefix, is kept.
+/// other path, a relay's own prefix, is kept. So do DeepSeek's files: at
+/// `/v1/files` whether the client asked for them under `/v1` or not, and in
+/// Anthropic's shape at `/anthropic/v1/files`.
 pub(super) fn tool_target(
     base: &str,
     incoming: &hyper::Uri,
@@ -296,11 +298,15 @@ pub(super) fn tool_target(
         }
         path = rest.to_owned();
     }
-    let tool = incoming
-        .path()
-        .strip_prefix("/v1")
-        .unwrap_or(incoming.path());
-    url.set_path(&format!("{path}/v1{tool}"));
+    if incoming.path().starts_with("/anthropic/") {
+        url.set_path(&format!("{path}{}", incoming.path()));
+    } else {
+        let tool = incoming
+            .path()
+            .strip_prefix("/v1")
+            .unwrap_or(incoming.path());
+        url.set_path(&format!("{path}/v1{tool}"));
+    }
     url.set_query(incoming.query());
     Ok(url.as_str().parse()?)
 }
@@ -622,6 +628,31 @@ mod tests {
                 .to_string(),
             "https://relay.example.invalid/tenant/v1/tools/fetch?fixture=1"
         );
+        // DeepSeek's OCR, speech and files beside them, its Anthropic-shaped
+        // files where Anthropic's API is.
+        for (incoming, target) in [
+            ("/v1/tools/tts", "https://api.deepseek.com/v1/tools/tts"),
+            ("/files", "https://api.deepseek.com/v1/files"),
+            (
+                "/v1/files/file-api-x",
+                "https://api.deepseek.com/v1/files/file-api-x",
+            ),
+            (
+                "/anthropic/v1/files?limit=20",
+                "https://api.deepseek.com/anthropic/v1/files?limit=20",
+            ),
+        ] {
+            assert_eq!(
+                tool_target(
+                    "https://api.deepseek.com/anthropic",
+                    &incoming.parse().unwrap()
+                )
+                .unwrap()
+                .to_string(),
+                target,
+                "{incoming}"
+            );
+        }
     }
 
     #[test]

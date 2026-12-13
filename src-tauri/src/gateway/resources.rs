@@ -33,15 +33,20 @@ pub enum Kind {
     GeminiFile,
     /// A content cached with the Gemini API, `cachedContents/<id>`.
     GeminiCache,
+    /// A file uploaded to DeepSeek's Files API, `file-api-<id>`.
+    DeepseekFile,
 }
 impl Kind {
     /// How long a resource of the kind is taken to live when its provider
     /// does not say: the Gemini API keeps a file two days, and a cached
-    /// content an hour unless it is told otherwise.
+    /// content an hour unless it is told otherwise. DeepSeek keeps a file
+    /// uploaded with no lifetime until it is deleted: it is kept here for
+    /// ten years.
     pub fn life(self) -> Duration {
         match self {
             Self::GeminiFile => Duration::from_secs(48 * 60 * 60),
             Self::GeminiCache => Duration::from_secs(60 * 60),
+            Self::DeepseekFile => Duration::from_secs(10 * 365 * 24 * 60 * 60),
         }
     }
 }

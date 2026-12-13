@@ -1,7 +1,9 @@
 import {
   OPERATION_LABELS,
+  OPERATION_UNITS,
   operationName,
   TOOL_OPERATIONS,
+  type ToolUnit,
 } from "./usage-operations";
 import {
   routingReason,
@@ -279,6 +281,20 @@ const toolRates: Record<string, string> = {
   tool_code_execution: "每次代码执行",
   tool_grounding_queries: "每次 Grounding 查询",
   tool_grounded_request: "每次 Grounding 请求",
+  // A metered tool's rate is for many of its unit.
+  cost_per_1000_pages: "每千页",
+  cost_per_hour: "每小时",
+  cost_per_10000_characters: "每万字",
+};
+// What a tool's request is counted in, and how its price reads.
+const toolUnits: Record<
+  "request" | ToolUnit,
+  { name: string; basis: string }
+> = {
+  request: { name: "次", basis: "按次" },
+  page: { name: "页", basis: "按页" },
+  second: { name: "秒", basis: "按秒" },
+  character: { name: "字", basis: "按字" },
 };
 /**
  * The tools a model's provider ran for the response, as detail rows; those
@@ -307,6 +323,12 @@ function toolRows(
     ["网页抓取", !!t.webFetch && times(t.webFetch)],
     ["代码执行", !!t.codeExecution && times(t.codeExecution, "code_execution")],
     ["Grounding 查询", !!t.groundingQueries && times(t.groundingQueries)],
+    ["页数", t.pages != null && `${numeric(t.pages)} 页`],
+    ["音频时长", t.audioMs != null && seconds(t.audioMs, 3)],
+    [
+      "计费字数",
+      t.characters != null && `${numeric(t.characters)} 字（汉字按 2 字计）`,
+    ],
     [
       "工具提示 Token",
       t.toolPromptTokens != null && numeric(t.toolPromptTokens),
@@ -419,12 +441,21 @@ function AttemptDetails({
   const generatedSpeed = generationSpeed(a);
   const relation = modelRelation(a);
   // A tool's request (a search, a fetch, ...) is charged by the request, at
-  // what its price snapshot holds for one.
+  // what its price snapshot holds for one; DeepSeek's OCR, speech and
+  // document parsing by what each served, at a rate for many of its unit.
   const tool =
     a.operation && TOOL_OPERATIONS.has(a.operation)
       ? OPERATION_LABELS[a.operation].short
       : null;
+  const metered = a.operation
+    ? OPERATION_UNITS[a.operation as keyof typeof OPERATION_UNITS]
+    : undefined;
+  const unit = toolUnits[metered ?? "request"];
   const perRequest = tool ? a.price?.rates.cost_per_request : undefined;
+  const perMany =
+    metered && a.price?.basis?.per != null
+      ? Object.entries(a.price.rates).find(([key]) => toolRates[key])?.[1]
+      : undefined;
   const dollars = (value: string, scale = 1) =>
     `$${(Number(value) * scale).toLocaleString("zh-CN", { maximumFractionDigits: 8 })}`;
   const toolFees = a.price?.basis?.tool_fees;
@@ -825,7 +856,7 @@ function AttemptDetails({
       />
       {hosted.length > 0 && (
         <>
-          <h3>服务端工具</h3>
+          <h3>{metered ? "计量" : "服务端工具"}</h3>
           <DetailFields items={hosted} />
         </>
       )}
@@ -872,7 +903,7 @@ function AttemptDetails({
                     : a.pricingBasis === "request"
                       ? "请求模型（估算）"
                       : tool
-                        ? `${tool}按次`
+                        ? `${tool}${unit.basis}`
                         : "收到的响应模型（估算）",
           ],
           ["价格版本", a.price?.version],
@@ -908,7 +939,7 @@ function AttemptDetails({
         <details>
           <summary>
             {tool
-              ? "按次计费"
+              ? `${unit.basis}计费`
               : upstream != null
                 ? "上游报价"
                 : "单价 / 百万 Token"}
@@ -917,6 +948,12 @@ function AttemptDetails({
             <p>
               {a.price.basis?.quantity ?? 1} 次 × {dollars(perRequest)} ×{" "}
               {a.price.multiplier}
+            </p>
+          )}
+          {perMany != null && (
+            <p>
+              {a.price.basis?.quantity ?? 0} {unit.name} × {dollars(perMany)}{" "}
+              / {a.price.basis?.per} {unit.name} × {a.price.multiplier}
             </p>
           )}
           {upstream != null && (
