@@ -162,8 +162,31 @@ pub(super) struct Permits {
     tool: bool,
     scope: crate::events::HealthScope,
     failure: Option<(Option<u16>, crate::events::Details)>,
+    /// The scheduler that admitted the request, and its provider there. It is
+    /// told once when the permits are back.
+    admitted: Option<(super::admission::Scheduler, String)>,
+}
+impl Drop for Permits {
+    fn drop(&mut self) {
+        // Permits that were never settled go back before the scheduler looks.
+        self.provider = None;
+        self.model = None;
+        self.returned();
+    }
 }
 impl Permits {
+    /// Has `scheduler` look at the provider again once these permits are back.
+    pub(super) fn admitted_by(&mut self, scheduler: super::admission::Scheduler, provider: String) {
+        self.admitted = Some((scheduler, provider));
+    }
+
+    /// Both permits are back with their circuits.
+    fn returned(&mut self) {
+        if let Some((scheduler, provider)) = self.admitted.take() {
+            scheduler.settled(&provider);
+        }
+    }
+
     /// Where a failure that would be settled at `scope` is. A tool has limits
     /// and faults of its own: whatever goes wrong with a call of one stays on
     /// the tool's circuit, and the provider's conversations are not judged by
@@ -296,6 +319,7 @@ impl Permits {
             }
             HealthScope::Request => self.neutral(cfg),
         }
+        self.returned();
     }
     fn settle(&mut self, cfg: &Settings, outcome: Outcome) {
         let outcome = match (&self.failure, outcome) {
@@ -371,6 +395,7 @@ impl Permits {
             ),
             scope,
             failure: None,
+            admitted: None,
         })
     }
     pub(super) fn success(&mut self, cfg: &Settings) {
@@ -380,6 +405,7 @@ impl Permits {
         if let Some(p) = self.model.take() {
             p.finish(Outcome::Success, cfg);
         }
+        self.returned();
     }
     pub(super) fn neutral(&mut self, cfg: &Settings) {
         if let Some(p) = self.provider.take() {
@@ -388,6 +414,7 @@ impl Permits {
         if let Some(p) = self.model.take() {
             p.finish(Outcome::Neutral, cfg);
         }
+        self.returned();
     }
     pub(super) fn failure(&mut self, cfg: &Settings, retry: Option<Duration>) {
         self.settle(cfg, Outcome::Failure(retry));

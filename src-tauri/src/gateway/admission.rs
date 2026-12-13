@@ -45,7 +45,11 @@ struct Shared {
 }
 struct WaitingEntry {
     ticket: u64,
+    /// The providers it queues for: the ones that may take it now.
     providers: Vec<String>,
+    /// Every provider it came with. One that is not among `providers` it is
+    /// held out of, by that provider's health where nothing else rules it out.
+    routes: Vec<String>,
     wake: Arc<Notify>,
 }
 #[derive(Default)]
@@ -979,6 +983,27 @@ impl Scheduler {
         self.0.wake.notify_waiters();
         let _ = self.0.events.send(());
     }
+    /// The permits of a request admitted to `id` are back. While a recovery
+    /// probe is out its provider takes nothing else and gives no time to wait
+    /// for, so the requests held out of it look again now: they queue for no
+    /// provider that is not available, and a freed slot would not wake them.
+    pub(super) fn settled(&self, id: &str) {
+        let held: Vec<_> = self
+            .0
+            .state
+            .lock()
+            .waiting
+            .iter()
+            .filter(|entry| {
+                entry.routes.iter().any(|route| route == id)
+                    && !entry.providers.iter().any(|provider| provider == id)
+            })
+            .map(|entry| entry.wake.clone())
+            .collect();
+        for wake in held {
+            wake.notify_one();
+        }
+    }
     /// Completes at the next signal, which every provider edit sends. Enabled
     /// before the caller reads what an edit changes, it misses none made
     /// between that reading and the wait.
@@ -1077,9 +1102,11 @@ impl Scheduler {
                         }
                         s.next += 1;
                         let ticket = s.next;
+                        let ids: Vec<_> = routes.iter().map(|r| r.provider.id.clone()).collect();
                         s.waiting.push_back(WaitingEntry {
                             ticket,
-                            providers: routes.iter().map(|r| r.provider.id.clone()).collect(),
+                            providers: ids.clone(),
+                            routes: ids,
                             wake: waiter_wake.clone(),
                         });
                         waiting = Some(Waiting {
@@ -1332,7 +1359,7 @@ impl Scheduler {
                         }
                         break 'admission Err(Rejected::Reconnect);
                     }
-                    if let Some(permits) = Permits::acquire_for(route, requirement) {
+                    if let Some(mut permits) = Permits::acquire_for(route, requirement) {
                         if budget.traffic.as_ref().is_some_and(|t| !t.dispatch()) {
                             drop(permits);
                             drop(s);
@@ -1341,6 +1368,9 @@ impl Scheduler {
                             }
                             continue 'admission;
                         }
+                        // Only from here on: the permits dropped above went
+                        // back under this lock, which `settled` takes.
+                        permits.admitted_by(self.clone(), id.clone());
                         let limited = s.rpm_limits.get(id).is_some_and(|limit| *limit > 0);
                         let rpm = limited.then(|| RpmReservation {
                             scheduler: self.clone(),
@@ -1403,6 +1433,7 @@ impl Scheduler {
                             .filter(|r| r.health_for(requirement).available)
                             .map(|r| r.provider.id.clone())
                             .collect(),
+                        routes: routes.iter().map(|r| r.provider.id.clone()).collect(),
                         wake: waiter_wake.clone(),
                     });
                     waiting = Some(Waiting {

@@ -785,3 +785,86 @@ async fn admission_takes_only_a_provider_that_may_serve_what_the_request_needs()
         None
     );
 }
+
+/// Two requests for one provider whose rate-limit cooldown has just run out.
+/// The first goes out as the recovery probe and the second is held for it;
+/// once the probe's permits are back, settled or not, the second is admitted
+/// without waiting out its queue deadline. Counted as `traffic` or not, the
+/// requests change no phase after that, so nothing else wakes the second.
+async fn held_for_a_probe(traffic: bool, settled: bool) {
+    use crate::gateway::{circuit::Outcome, freeze, model::Settings, ClientId};
+    let provider = policy_provider(PROVIDER, false, false);
+    let scheduler = scheduler(&provider);
+    let route = route(provider);
+    let cfg = Settings {
+        rate_limit_seconds: 0,
+        ..Settings::default()
+    };
+    route
+        .provider_circuit
+        .acquire()
+        .unwrap()
+        .finish(Outcome::RateLimited(Some(Duration::ZERO)), &cfg);
+    let gate = freeze::Gate::default();
+    let budget = || {
+        let mut budget = Budget::new(300);
+        if traffic {
+            budget.traffic = Some(gate.request(freeze::Scope::Client(ClientId::Codex)));
+        }
+        budget
+    };
+    let mut first = budget();
+    let mut probe = scheduler
+        .acquire_live(
+            std::slice::from_ref(&route),
+            64,
+            &mut first,
+            &Requirement::Resource,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(route.provider_circuit.health().probe_in_flight);
+    let mut second = budget();
+    let held = tokio::spawn({
+        let (scheduler, route) = (scheduler.clone(), route.clone());
+        async move {
+            let admission = scheduler
+                .acquire_live(
+                    std::slice::from_ref(&route),
+                    64,
+                    &mut second,
+                    &Requirement::Resource,
+                    false,
+                )
+                .await;
+            // Its ticket is kept past the wait: releasing it is a change too.
+            (admission.map(|_| ()), second)
+        }
+    });
+    crate::gateway::test_support::until(|| scheduler.counts().1 == 1).await;
+    if settled {
+        probe.permits.success(&cfg);
+    }
+    drop(probe);
+    let (admitted, _second) = tokio::time::timeout(Duration::from_secs(1), held)
+        .await
+        .expect("held until its queue deadline")
+        .unwrap();
+    assert_eq!(admitted, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_held_for_a_recovery_probe_is_admitted_when_the_probe_succeeds() {
+    held_for_a_probe(false, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_counted_as_traffic_is_admitted_when_the_probe_succeeds_too() {
+    held_for_a_probe(true, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_held_for_a_recovery_probe_is_admitted_when_the_probe_is_given_up() {
+    held_for_a_probe(false, false).await;
+}
