@@ -1,6 +1,15 @@
 use super::*;
 use std::time::Duration;
 
+/// The clients detection runs for: no fingerprint bank holds Antigravity's models.
+const SCHEDULED: [ClientId; 5] = [
+    ClientId::Codex,
+    ClientId::Claude,
+    ClientId::Grok,
+    ClientId::Dsh,
+    ClientId::Pi,
+];
+
 pub(super) fn smart_interval(requests: u64, minimum: u32) -> Option<u32> {
     let minutes = match requests {
         0 => return None,
@@ -52,17 +61,11 @@ impl Service {
                 .filter(|(_, config)| config.enabled && config.mode == "smart")
                 .filter_map(|(key, _)| key.split_once(':').map(|(client, _)| client))
                 .collect();
-            [
-                ClientId::Codex,
-                ClientId::Claude,
-                ClientId::Grok,
-                ClientId::Dsh,
-                ClientId::Pi,
-            ]
-            .into_iter()
-            .filter(|client| enabled.contains(client_key(*client)))
-            .map(|client| (client, format!("{}:", client_key(client))))
-            .collect::<Vec<_>>()
+            SCHEDULED
+                .into_iter()
+                .filter(|client| enabled.contains(client_key(*client)))
+                .map(|client| (client, format!("{}:", client_key(client))))
+                .collect::<Vec<_>>()
         };
         for (client, prefix) in clients {
             let counts = self
@@ -311,66 +314,39 @@ impl Service {
             .freeze_gate()
             .subscribe_control();
         tokio::spawn(async move {
-            loop {
-                let Some(shared) = weak.upgrade() else {
-                    break;
-                };
-                let service = Self(shared.clone());
-                if service.sync_disabled_if_idle() {
-                    tokio::select! {
-                        _ = shared.scheduler_wake.notified() => {},
-                        changed = freeze.changed() => if changed.is_err() { break; },
-                    }
-                } else {
-                    let sleep_dur = service.next_due_sleep(now());
-                    let sleep_ms = sleep_dur.as_millis() as i64;
-                    let before_sleep = now();
-                    let expected_wake = before_sleep.saturating_add(sleep_ms);
-                    let mut timer_fired = false;
-                    tokio::select! {
-                        _ = tokio::time::sleep(sleep_dur) => { timer_fired = true; },
-                        _ = shared.scheduler_wake.notified() => {},
-                        changed = freeze.changed() => if changed.is_err() { break; },
-                    }
-                    let Some(shared) = weak.upgrade() else {
-                        break;
-                    };
-                    let service = Self(shared);
-                    let wall = now();
-                    let suspended = wall < before_sleep
-                        || (timer_fired && wall.saturating_sub(expected_wake) > 90_000);
-                    if !suspended && service.sync_disabled_if_idle() {
-                        continue;
-                    }
-                    let tick_service = service.clone();
-                    let result =
-                        tokio::task::spawn_blocking(move || tick_service.tick(wall, suspended))
-                            .await
-                            .map_err(|_| failure("定时检测调度失败"))
-                            .and_then(|r| r);
-                    if let Err(error) = result {
-                        let mut data = service.0.data.lock();
-                        if data.error.as_ref() != Some(&error.message) {
-                            data.error = Some(error.message);
-                            drop(data);
-                            service.changed();
-                        }
-                    }
-                    continue;
-                }
-                let Some(shared) = weak.upgrade() else {
-                    break;
-                };
+            while let Some(shared) = weak.upgrade() {
                 let service = Self(shared);
-                if service.sync_disabled_if_idle() {
-                    continue;
+                // With nothing due, only a change of settings or of the
+                // freeze starts a round.
+                let sleep =
+                    (!service.sync_disabled_if_idle()).then(|| service.next_due_sleep(now()));
+                let before_sleep = now();
+                let mut timer_fired = false;
+                tokio::select! {
+                    _ = async {
+                        match sleep {
+                            Some(sleep) => tokio::time::sleep(sleep).await,
+                            None => std::future::pending().await,
+                        }
+                    } => timer_fired = true,
+                    _ = service.0.scheduler_wake.notified() => {},
+                    changed = freeze.changed() => if changed.is_err() { break; },
                 }
                 let wall = now();
+                let expected_wake =
+                    before_sleep.saturating_add(sleep.map_or(0, |s| s.as_millis() as i64));
+                let suspended = sleep.is_some()
+                    && (wall < before_sleep
+                        || (timer_fired && wall.saturating_sub(expected_wake) > 90_000));
+                if !suspended && service.sync_disabled_if_idle() {
+                    continue;
+                }
                 let tick_service = service.clone();
-                let result = tokio::task::spawn_blocking(move || tick_service.tick(wall, false))
-                    .await
-                    .map_err(|_| failure("定时检测调度失败"))
-                    .and_then(|r| r);
+                let result =
+                    tokio::task::spawn_blocking(move || tick_service.tick(wall, suspended))
+                        .await
+                        .map_err(|_| failure("定时检测调度失败"))
+                        .and_then(|r| r);
                 if let Err(error) = result {
                     let mut data = service.0.data.lock();
                     if data.error.as_ref() != Some(&error.message) {
@@ -428,75 +404,18 @@ impl Service {
         Duration::from_millis(wait_ms)
     }
 
+    /// Whether no detection is on and no automatic round is left, so that
+    /// nothing is due. Every provider is then "disabled", which `state()`
+    /// says of one with no status of its own: the statuses are dropped.
     pub(super) fn sync_disabled_if_idle(&self) -> bool {
-        {
-            let data = self.0.data.lock();
-            if data.saved.detection.values().any(|c| c.enabled)
-                || data.saved.jobs.iter().any(|j| j.automatic && !j.terminal())
-            {
-                return false;
-            }
-        }
-        let mut live_candidates = Vec::new();
-        for client in [
-            ClientId::Codex,
-            ClientId::Claude,
-            ClientId::Grok,
-            ClientId::Dsh,
-            ClientId::Pi,
-        ] {
-            let Ok(candidates) = self
-                .gateway(client)
-                .and_then(|gateway| gateway.test_candidates())
-            else {
-                return false;
-            };
-            for provider in candidates {
-                live_candidates.push((client, provider.id));
-            }
-        }
         let mut data = self.0.data.lock();
         if data.saved.detection.values().any(|c| c.enabled)
             || data.saved.jobs.iter().any(|j| j.automatic && !j.terminal())
         {
             return false;
         }
-        let mut next_statuses = HashMap::with_capacity(live_candidates.len());
-        for (client, provider_id) in live_candidates {
-            let key = scope_key(client, &provider_id);
-            let config = data
-                .saved
-                .detection
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(|| Detection::for_client(client));
-            if config.enabled {
-                return false;
-            }
-            let last_started_at = data
-                .saved
-                .detection_timing
-                .get(&key)
-                .and_then(|t| t.last_started_at);
-            next_statuses.insert(
-                key,
-                DetectionStatus {
-                    provider_id,
-                    status: "disabled".into(),
-                    model: config.model,
-                    recent_requests: None,
-                    last_started_at,
-                    interval_minutes: None,
-                    next_at: None,
-                    cooldown_until: None,
-                    error: None,
-                },
-            );
-        }
-        let changed = data.detection_status != next_statuses;
-        if changed {
-            data.detection_status = next_statuses;
-        }
+        let changed = !data.detection_status.is_empty();
+        data.detection_status.clear();
         drop(data);
         if changed {
             self.changed();
@@ -516,13 +435,7 @@ impl Service {
         };
         let result: Result<()> = (|| {
             self.refresh_frequencies(at, suspended);
-            for client in [
-                ClientId::Codex,
-                ClientId::Claude,
-                ClientId::Grok,
-                ClientId::Dsh,
-                ClientId::Pi,
-            ] {
+            for client in SCHEDULED {
                 self.tick_client(client, at, suspended)?;
             }
             Ok(())

@@ -3561,25 +3561,34 @@ fn populates_disabled_detection_status_at_startup_and_when_providers_change_whil
     assert_eq!(initial.detection_status.len(), 1);
     assert_eq!(initial.detection_status[0].status, "disabled");
 
-    // First idle scheduler check populates detection_status in memory and emits change once.
+    // Idle scheduler checks keep it so, with no change to announce.
+    let mut events = service.subscribe();
+    assert!(service.sync_disabled_if_idle());
+    assert!(service.sync_disabled_if_idle());
+    assert!(events.try_recv().is_err());
+    let idle = service.state(ClientId::Codex, &first).unwrap();
+    assert_eq!(idle.detection_status.len(), 1);
+    assert_eq!(idle.detection_status[0].status, "disabled");
+
+    // A provider added while all detections remain disabled is "disabled" too.
+    let second = add(&service, dir.path(), ClientId::Claude, 18081, "messages");
+    assert!(service.sync_disabled_if_idle());
+    let added = service.state(ClientId::Claude, &second).unwrap();
+    assert_eq!(added.detection_status.len(), 1);
+    assert_eq!(added.detection_status[0].status, "disabled");
+
+    // Statuses a round left behind give way to the same once all is idle again.
+    service.tick(service.now(), false).unwrap();
+    assert!(!service.0.data.lock().detection_status.is_empty());
     let mut events = service.subscribe();
     assert!(service.sync_disabled_if_idle());
     assert!(events.try_recv().is_ok());
     assert_eq!(
-        service.0.data.lock().detection_status[&scope_key(ClientId::Codex, &first)].status,
-        "disabled"
-    );
-
-    // Subsequent idle checks short-circuit with zero spurious change events.
-    assert!(service.sync_disabled_if_idle());
-    assert!(events.try_recv().is_err());
-
-    // Adding a second provider while all detections remain disabled populates its "disabled" entry too.
-    let second = add(&service, dir.path(), ClientId::Claude, 18081, "messages");
-    assert!(service.sync_disabled_if_idle());
-    assert!(events.try_recv().is_ok());
-    assert_eq!(
-        service.0.data.lock().detection_status[&scope_key(ClientId::Claude, &second)].status,
+        service
+            .state(ClientId::Codex, &first)
+            .unwrap()
+            .detection_status[0]
+            .status,
         "disabled"
     );
 }
