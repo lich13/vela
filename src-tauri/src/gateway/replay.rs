@@ -18,15 +18,7 @@ pub(super) fn decode_prefix(
     limit: usize,
 ) -> Result<Vec<u8>, BoxError> {
     use std::io::Read;
-    let reader = std::io::Cursor::new(bytes);
-    let decoded: Box<dyn Read + '_> = match encoding.trim().to_ascii_lowercase().as_str() {
-        "" | "identity" => Box::new(reader),
-        "gzip" => Box::new(flate2::read::GzDecoder::new(reader)),
-        "deflate" => Box::new(flate2::read::ZlibDecoder::new(reader)),
-        "zstd" => Box::new(zstd::stream::read::Decoder::new(reader)?),
-        "br" => Box::new(brotli::Decompressor::new(reader, 4096)),
-        _ => return Err(io::Error::other("unsupported inspection encoding").into()),
-    };
+    let decoded = decoder(Box::new(std::io::Cursor::new(bytes)), encoding)?;
     let mut text = Vec::new();
     if let Err(error) = decoded.take(limit as u64).read_to_end(&mut text) {
         // Inspection may receive only a compressed prefix. Keep successfully
@@ -41,6 +33,32 @@ pub(super) fn decode_prefix(
 fn plain(encoding: &str) -> bool {
     let encoding = encoding.trim();
     encoding.is_empty() || encoding.eq_ignore_ascii_case("identity")
+}
+type Reader<'a> = Box<dyn std::io::Read + Send + 'a>;
+/// Reads what `reader` holds out of the content encoding it came in.
+fn decoder<'a>(reader: Reader<'a>, encoding: &str) -> Result<Reader<'a>, BoxError> {
+    Ok(match encoding.trim().to_ascii_lowercase().as_str() {
+        "" | "identity" => reader,
+        "gzip" => Box::new(flate2::read::GzDecoder::new(reader)),
+        "deflate" => Box::new(flate2::read::ZlibDecoder::new(reader)),
+        "zstd" => Box::new(zstd::stream::read::Decoder::new(reader)?),
+        "br" => Box::new(brotli::Decompressor::new(reader, 4096)),
+        _ => return Err(io::Error::other("unsupported inspection encoding").into()),
+    })
+}
+/// What a blocking reader holds, as the stream a multipart form is read from.
+fn chunks(
+    reader: impl std::io::Read + Send + 'static,
+) -> impl futures_util::Stream<Item = io::Result<Bytes>> + Send + 'static {
+    futures_util::stream::try_unfold(reader, |mut reader| async move {
+        let mut chunk = vec![0; 64 * 1024];
+        let count = reader.read(&mut chunk)?;
+        if count == 0 {
+            return Ok::<_, io::Error>(None);
+        }
+        chunk.truncate(count);
+        Ok(Some((Bytes::from(chunk), reader)))
+    })
 }
 /// `decode_prefix` of bytes held already: a plain body comes back as it is,
 /// uncopied.
@@ -458,6 +476,13 @@ impl Replay {
             length,
         })
     }
+    /// The bytes as they arrived, read from the start.
+    fn reader(&self) -> io::Result<Reader<'static>> {
+        Ok(match &self.payload {
+            Payload::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.clone())),
+            Payload::Disk(file) => Box::new(file.reopen()?),
+        })
+    }
     pub fn body(&self) -> WireBody {
         if self.trailers.is_none() {
             if let Payload::Memory(bytes) = &self.payload {
@@ -553,13 +578,11 @@ impl Replay {
         encoding: &str,
         content_type: &str,
     ) -> Result<RequestHints, BoxError> {
-        let trimmed_enc = encoding.trim();
-        let is_identity = trimmed_enc.is_empty() || trimmed_enc.eq_ignore_ascii_case("identity");
         let is_multipart = content_type
             .parse::<mime::Mime>()
             .ok()
             .is_some_and(|m| m.type_() == mime::MULTIPART && m.subtype() == mime::FORM_DATA);
-        if is_identity && !is_multipart {
+        if plain(encoding) && !is_multipart {
             if let Payload::Memory(bytes) = &self.payload {
                 if bytes.len() <= 128 * 1024 {
                     let mut projection = super::metadata::Projector::default();
@@ -574,25 +597,13 @@ impl Replay {
                 }
             }
         }
-        let reader: Box<dyn std::io::Read + Send> = match &self.payload {
-            Payload::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.clone())),
-            Payload::Disk(file) => Box::new(file.reopen()?),
-        };
+        let reader = self.reader()?;
         let encoding = encoding.to_owned();
         let content_type = content_type.to_owned();
         tokio::task::spawn_blocking(move || {
             use std::io::Read;
-            let decoded: Box<dyn Read + Send> = match encoding.trim().to_ascii_lowercase().as_str()
-            {
-                "" | "identity" => reader,
-                "gzip" => Box::new(flate2::read::GzDecoder::new(reader)),
-                "deflate" => Box::new(flate2::read::ZlibDecoder::new(reader)),
-                "zstd" => Box::new(zstd::stream::read::Decoder::new(reader)?),
-                "br" => Box::new(brotli::Decompressor::new(reader, 4096)),
-                _ => return Err(io::Error::other("unsupported inspection encoding").into()),
-            };
             // serde ignores unknown fields while streaming, including large input arrays.
-            let decoded = decoded.take(MAX_BODY + 1);
+            let decoded = decoder(reader, &encoding)?.take(MAX_BODY + 1);
             let mime = content_type.parse::<mime::Mime>().ok();
             let hints: RequestHints = if mime
                 .as_ref()
@@ -607,17 +618,7 @@ impl Replay {
                     return Err(io::Error::other("invalid boundary").into());
                 }
                 tokio::runtime::Handle::current().block_on(async move {
-                    let stream =
-                        futures_util::stream::try_unfold(decoded, |mut reader| async move {
-                            let mut chunk = vec![0; 64 * 1024];
-                            let count = reader.read(&mut chunk)?;
-                            if count == 0 {
-                                return Ok::<_, io::Error>(None);
-                            }
-                            chunk.truncate(count);
-                            Ok(Some((Bytes::from(chunk), reader)))
-                        });
-                    let mut parts = multer::Multipart::new(stream, boundary);
+                    let mut parts = multer::Multipart::new(chunks(decoded), boundary);
                     let mut hints = RequestHints::default();
                     while let Some(mut part) = parts.next_field().await? {
                         let name = part.name().unwrap_or("").to_owned();
@@ -763,8 +764,7 @@ impl Replay {
     where
         T: serde::de::DeserializeOwned + Send + 'static,
     {
-        let trimmed = encoding.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("identity") {
+        if plain(encoding) {
             if let Payload::Memory(bytes) = &self.payload {
                 if !needles
                     .iter()
@@ -774,22 +774,11 @@ impl Replay {
                 }
             }
         }
-        let reader: Box<dyn std::io::Read + Send> = match &self.payload {
-            Payload::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.clone())),
-            Payload::Disk(file) => Box::new(file.reopen().ok()?),
-        };
+        let reader = self.reader().ok()?;
         let encoding = encoding.to_owned();
         tokio::task::spawn_blocking(move || {
             use std::io::Read;
-            let decoded: Box<dyn Read + Send> = match encoding.trim().to_ascii_lowercase().as_str()
-            {
-                "" | "identity" => reader,
-                "gzip" => Box::new(flate2::read::GzDecoder::new(reader)),
-                "deflate" => Box::new(flate2::read::ZlibDecoder::new(reader)),
-                "zstd" => Box::new(zstd::stream::read::Decoder::new(reader).ok()?),
-                "br" => Box::new(brotli::Decompressor::new(reader, 4096)),
-                _ => return None,
-            };
+            let decoded = decoder(reader, &encoding).ok()?;
             serde_json::from_reader(std::io::BufReader::new(decoded.take(MAX_BODY + 1))).ok()
         })
         .await
@@ -813,34 +802,13 @@ impl Replay {
             .get_param(mime::BOUNDARY)
             .map(|b| b.as_str().to_owned())
             .filter(|b| b.len() <= 200)?;
-        let reader: Box<dyn std::io::Read + Send> = match &self.payload {
-            Payload::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.clone())),
-            Payload::Disk(file) => Box::new(file.reopen().ok()?),
-        };
+        let reader = self.reader().ok()?;
         let encoding = encoding.to_owned();
         tokio::task::spawn_blocking(move || {
             use std::io::Read;
-            let decoded: Box<dyn Read + Send> = match encoding.trim().to_ascii_lowercase().as_str()
-            {
-                "" | "identity" => reader,
-                "gzip" => Box::new(flate2::read::GzDecoder::new(reader)),
-                "deflate" => Box::new(flate2::read::ZlibDecoder::new(reader)),
-                "zstd" => Box::new(zstd::stream::read::Decoder::new(reader).ok()?),
-                "br" => Box::new(brotli::Decompressor::new(reader, 4096)),
-                _ => return None,
-            };
-            let decoded = decoded.take(MAX_BODY + 1);
+            let decoded = decoder(reader, &encoding).ok()?.take(MAX_BODY + 1);
             tokio::runtime::Handle::current().block_on(async move {
-                let stream = futures_util::stream::try_unfold(decoded, |mut reader| async move {
-                    let mut chunk = vec![0; 64 * 1024];
-                    let count = reader.read(&mut chunk)?;
-                    if count == 0 {
-                        return Ok::<_, io::Error>(None);
-                    }
-                    chunk.truncate(count);
-                    Ok(Some((Bytes::from(chunk), reader)))
-                });
-                let mut parts = multer::Multipart::new(stream, boundary);
+                let mut parts = multer::Multipart::new(chunks(decoded), boundary);
                 while let Some(mut part) = parts.next_field().await.ok()? {
                     if part.name() != Some(name) {
                         continue;
