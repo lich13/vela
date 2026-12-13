@@ -22,7 +22,7 @@ Windows 卸载时勾选“删除应用数据”，卸载程序先运行 `Vela.ex
 
 ## Claude 账号与官方额度
 
-`claude-accounts.json`（0600，未加密）是 Claude 账号库：每个账号的名称、账号与组织标识、邮箱、随账号走的登录凭据、Claude Code 记录的账号资料（`oauthAccount` 的快照）和更新时间，另有当前账号标记、各账号成为当前登录的时间记录、已删除账号的登录摘要，以及一次切换还没有写进 `.claude.json` 的账号。它由终端 `/login` 后的自动收录和导入写入；界面与事件只得到名称、遮蔽后的邮箱、组织、套餐和状态。
+`claude-accounts.json`（0600，未加密）是 Claude 账号库：每个账号的名称、账号与组织标识、邮箱、随账号走的登录凭据、Claude Code 记录的账号资料（`oauthAccount` 的快照）和更新时间，另有当前账号标记、各账号成为当前登录的时间记录、已删除账号的登录摘要，以及一次切换还没有写进 `.claude.json` 的账号。它由终端 `/login` 后的自动收录和导入写入；界面与事件只得到名称、邮箱、组织、套餐和状态。
 
 Vela 写入 Claude Code 自己的文件只在账号切换时：登录凭据（macOS 钥匙串项目或 `.credentials.json`）里随账号走的键，以及 `.claude.json` 的 `oauthAccount` 与随账号走的缓存键，其余内容不动（见[账号与客户端配置](clients.md)的“Claude 账号”）。切换期间会在 Claude Code 的配置目录旁短暂出现它自己也使用的锁目录：配置目录下的 `.oauth_refresh.lock`、`.storage-write.lock`，以及与配置目录、`.claude.json` 同名加 `.lock` 的目录；切换结束即移除，只移除自己建立的。服务以 root 代管其他用户目录时，写入的文件和锁目录沿用该目录的属主，不经过符号链接。
 
