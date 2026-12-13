@@ -158,6 +158,10 @@ const claudeEnvMap = (() => {
     if (field.path[0] === "env" && typeof field.path[1] === "string") {
       map.set(field.path[1], formatFieldDesc(field, field.path[1]));
     }
+    // The catalog words it; this is what puts it where its field is in the list.
+    if (field.override?.[0] === "env" && typeof field.override[1] === "string") {
+      map.set(field.override[1], formatFieldDesc(field, field.override[1]));
+    }
   }
   for (const [key, desc] of Object.entries(claudeEnvCatalog)) {
     map.set(key, desc);
