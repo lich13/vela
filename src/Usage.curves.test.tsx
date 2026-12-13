@@ -348,6 +348,29 @@ describe("provider curves", () => {
     expect(container.querySelector(".curve-blind")).not.toBeInTheDocument();
   });
 
+  it("marks midnight on the time axis by the day that begins there", () => {
+    const marks = (container: HTMLElement) =>
+      [...container.querySelectorAll(".curve-axis > span")].map(
+        (mark) => mark.textContent,
+      );
+    // A day by the half hour: the hours of the clock between two midnights.
+    const day = panel(fixture());
+    expect(marks(day.container)).toEqual([
+      "10-08",
+      "06:00",
+      "12:00",
+      "18:00",
+      "10-09",
+    ]);
+    day.unmount();
+    // Seven days by three hours: every mark is a midnight, and none says
+    // 00:00 for it.
+    const week = panel(
+      fixture({ end: start + 7 * 48 * half, step: 6 * half }),
+    );
+    expect(marks(week.container)).toEqual(["10-08", "10-10", "10-12", "10-14"]);
+  });
+
   it("reads nothing out where the pointer is far from every bucket", () => {
     const { container } = panel(fixture());
     const plot = container.querySelector('[data-plot="rate"]') as HTMLElement;

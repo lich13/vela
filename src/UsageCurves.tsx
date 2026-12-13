@@ -541,9 +541,6 @@ const Stage = memo(function Stage({
   );
   const daily = curves.step >= day;
   const within = date(curves.start) === date(curves.end - 1);
-  // A mark at midnight says which day begins there.
-  const mark = (at: number) =>
-    daily || clock(at) === "00:00" ? date(at) : clock(at);
   const when = (at: number) =>
     daily
       ? date(at)
@@ -918,7 +915,9 @@ const AxisStatic = memo(function AxisStatic({
   ticks: DrawnChart["ticks"];
   daily: boolean;
 }) {
-  const mark = (at: number) => (daily ? date(at) : clock(at));
+  // A mark at midnight says which day begins there.
+  const mark = (at: number) =>
+    daily || clock(at) === "00:00" ? date(at) : clock(at);
   return (
     <div className="curve-axis" aria-hidden="true">
       {ticks.map((tick) => (
