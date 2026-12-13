@@ -492,7 +492,9 @@ impl Sink {
     }
     fn sse_json_value(&mut self) -> Option<Value> {
         let reader = self.raw_wire.reader().ok()?;
-        serde_json::from_reader(SseDataReader::new(reader)).ok()
+        // serde_json reads a byte at a time, and each read looks ahead for
+        // the end of the line: unbuffered, a long line is scanned over and over.
+        serde_json::from_reader(std::io::BufReader::new(SseDataReader::new(reader))).ok()
     }
     fn sse_data_snippet(&mut self, limit: usize) -> Option<String> {
         use std::io::Read;
