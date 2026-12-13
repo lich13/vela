@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -60,6 +63,9 @@ pub struct Service {
     /// that the file is replaced in that order and a thread gets one first
     /// pin. `pins` is free while the disk works.
     writing: Mutex<()>,
+    /// Set while the file could not be read, or what it held could not be
+    /// kept beside it: no pin is saved over it until it is read again.
+    unread: AtomicBool,
     last_refresh_flush: Mutex<Option<Instant>>,
     diagnostics: Mutex<Option<(super::ClientId, crate::events::Service)>>,
     responses: Mutex<(HashMap<storage::DigestBytes, Pin>, Instant)>,
@@ -103,27 +109,31 @@ fn trim_pins(entries: &mut HashMap<storage::DigestBytes, Pin>, retention: u64) {
         }
     }
 }
+/// The pins the file holds within their week. A file that cannot be read,
+/// or holds what cannot be read and cannot be kept beside it, is an error:
+/// pins that know nothing of it must not replace it.
+fn load(path: &std::path::Path) -> Result<HashMap<storage::DigestBytes, Pin>> {
+    let mut pins = match storage::read_optional(path)? {
+        Some(raw) => match serde_json::from_slice(&raw) {
+            Ok(pins) => pins,
+            // The next first pin replaces the file: what could not be read
+            // is kept beside it before that happens.
+            Err(_) => storage::preserve_corrupt(path, &raw).map(|()| HashMap::new())?,
+        },
+        None => HashMap::new(),
+    };
+    trim_pins(&mut pins, PIN_RETENTION_MS);
+    Ok(pins)
+}
 impl Service {
     pub fn new(path: PathBuf) -> Self {
-        let mut pins = storage::read_optional(&path)
-            .ok()
-            .flatten()
-            .and_then(|raw| {
-                serde_json::from_slice::<HashMap<storage::DigestBytes, Pin>>(&raw)
-                    .inspect_err(|_| {
-                        // The next first pin replaces the file: what could
-                        // not be read is kept beside it before that happens.
-                        let _ = storage::preserve_corrupt(&path, &raw);
-                    })
-                    .ok()
-            })
-            .unwrap_or_default();
-        trim_pins(&mut pins, PIN_RETENTION_MS);
+        let loaded = load(&path);
         Self {
             samples: Mutex::new(HashMap::new()),
             flights: Mutex::new(HashMap::new()),
             permits: tokio::sync::Semaphore::new(4),
-            pins: Mutex::new(pins),
+            unread: AtomicBool::new(loaded.is_err()),
+            pins: Mutex::new(loaded.unwrap_or_default()),
             writing: Mutex::new(()),
             last_refresh_flush: Mutex::new(None),
             diagnostics: Mutex::new(None),
@@ -205,6 +215,24 @@ impl Service {
     }
     pub fn diagnostics(&self, client: super::ClientId, events: crate::events::Service) {
         *self.diagnostics.lock() = Some((client, events));
+    }
+    /// Why no new thread is pinned, for the gateway's page.
+    pub fn error(&self) -> Option<String> {
+        self.unread
+            .load(Ordering::Acquire)
+            .then(|| "端点归属记录无法读取或备份，已保留原文件，新线程暂不发送请求".into())
+    }
+    /// Reads the file again where it could not be read or kept before; until
+    /// that succeeds no pin is saved over it. Called with `writing` held.
+    fn read_unread(&self) -> Result<()> {
+        if self.unread.load(Ordering::Acquire) {
+            let loaded = load(&self.path).map_err(|_| {
+                AppError::new(code::ENDPOINT_AFFINITY, "端点归属记录无法保存，未发送请求")
+            })?;
+            self.pins.lock().extend(loaded);
+            self.unread.store(false, Ordering::Release);
+        }
+        Ok(())
     }
     fn refresh_failed(&self, provider: &Provider) {
         use crate::events::{Action, Details, ErrorCode, Level, Phase, Reason, Record};
@@ -317,6 +345,7 @@ impl Service {
         if let Some(thread) = thread {
             let key = pin_key(provider, "thread", thread);
             let writing = self.writing.lock();
+            self.read_unread()?;
             let mut pins = self.pins.lock();
             if let Some(pin) = pins.get_mut(&key) {
                 let url = Self::resolve_url(urls, pin.endpoint)?;
