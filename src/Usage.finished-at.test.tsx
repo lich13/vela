@@ -1,21 +1,14 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type {
-  Attempt,
-  Dashboard,
-  UsageFilter,
-  UsagePage,
-  UsageRecord,
-} from "./usage-types";
-import { calls, deferred, mock } from "./test-bridge";
+import type { Attempt, Dashboard, UsageRecord } from "./usage-types";
+import { answer, calls, deferred, mock } from "./test-bridge";
 import {
   detailValue,
+  serveUsage,
   usageAttempt,
   usageDashboard,
   usageRecord,
-  usageState,
-  showDocument,
 } from "./test-fixtures";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -80,47 +73,10 @@ function dashboard(): Dashboard {
 }
 
 let records: UsageRecord[];
-let usageLogsPending: Promise<void> | null = null;
 
 beforeEach(() => {
-  mock.command.mockReset();
-  mock.listeners.clear();
   records = [record()];
-  usageLogsPending = null;
-  showDocument();
-  mock.command.mockImplementation(
-    async (name: string, args: Record<string, unknown> = {}) => {
-      switch (name) {
-        case "get_gateway":
-          return {
-            providers: [{ id: "fixture-provider", name: "Fixture Provider" }],
-          };
-        case "get_usage_state":
-          return structuredClone(usageState);
-        case "get_usage_dashboard":
-          return dashboard();
-        case "get_usage_logs": {
-          if (usageLogsPending) await usageLogsPending;
-          const filter = args.filter as UsageFilter;
-          const page = filter.page ?? 1;
-          const rows: UsagePage["rows"] = records.slice(
-            (page - 1) * 20,
-            page * 20,
-          );
-          return {
-            rows: structuredClone(rows),
-            total: records.length,
-            page,
-            detailSince: 0,
-          } satisfies UsagePage;
-        }
-        case "get_usage_detail":
-          return structuredClone(records.find((item) => item.id === args.id));
-        default:
-          throw new Error(`Unexpected fixture command: ${name}`);
-      }
-    },
-  );
+  serveUsage(() => records, dashboard);
 });
 
 it("uses the second-level finishedAt value for rows and the cell title", async () => {
@@ -159,7 +115,11 @@ it("uses the second-level finishedAt value for rows and the cell title", async (
 it("opens one detail request and preserves protocol end precision and event-time basis", async () => {
   const user = userEvent.setup();
   const { promise, resolve: releaseUsageLogs } = deferred();
-  usageLogsPending = promise;
+  const usual = mock.command.getMockImplementation()!;
+  answer("get_usage_logs", async (args) => {
+    await promise;
+    return usual("get_usage_logs", args);
+  });
   render(<Usage />);
   const table = await screen.findByRole("table");
   expect(within(table).getAllByRole("row")).toHaveLength(1);

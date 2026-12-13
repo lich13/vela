@@ -1,4 +1,4 @@
-import { within } from "@testing-library/react";
+import { fireEvent, within } from "@testing-library/react";
 import type { InstanceState, Machine } from "./bridge-contracts";
 import type { EventRecord } from "./EventLog";
 import { mock } from "./test-bridge";
@@ -20,6 +20,7 @@ import {
   ownEntryKey,
   type Attempt,
   type Dashboard,
+  type PricingView,
   type UsageFilter,
   type UsagePage,
   type UsageRecord,
@@ -185,6 +186,41 @@ export function serveUsage(
       }
     },
   );
+}
+
+/**
+ * The page of `pricing`'s models whose names hold the query, by name, as
+ * `search_pricing` answers it.
+ */
+export function searchPricing(
+  pricing: PricingView,
+  args: Record<string, unknown>,
+) {
+  const rows = Object.entries(pricing.models)
+    .filter(([model]) =>
+      model.toLowerCase().includes(String(args.query).toLowerCase()),
+    )
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([model, data]) => ({
+      model,
+      name: null,
+      source: model in pricing.config.fixed ? "fixed" : "sub2api",
+      matchedModel: model,
+      matchedBy: "exact",
+      data,
+    }));
+  return {
+    rows: rows.slice(
+      Number(args.offset),
+      Number(args.offset) + Number(args.limit),
+    ),
+    total: rows.length,
+  };
+}
+
+/** Closes a dialog the way Escape does. */
+export function cancelDialog(dialog: HTMLElement) {
+  fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }));
 }
 
 /** The value beside a label in a detail dialog, outside its collapsed sections. */

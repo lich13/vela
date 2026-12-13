@@ -6,12 +6,11 @@ import type {
   Dashboard,
   Tokens,
   UsageFilter,
-  UsagePage,
   UsageRecord,
 } from "./usage-types";
-import { detailValue, usageState, showDocument } from "./test-fixtures";
+import { detailValue, serveUsage } from "./test-fixtures";
 
-import { answer, calls, mock } from "./test-bridge";
+import { answer, calls } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 import Usage from "./Usage";
@@ -119,33 +118,11 @@ const dashboard: Dashboard = {
 };
 
 beforeEach(() => {
-  mock.command.mockReset();
-  showDocument();
-  mock.command.mockImplementation(
-    async (name: string, args: Record<string, unknown> = {}) => {
-      switch (name) {
-        case "get_gateway":
-          return { providers: [] };
-        case "get_usage_dashboard":
-          return structuredClone(dashboard);
-        case "get_usage_logs": {
-          const filter = args.filter as UsageFilter;
-          return {
-            rows: [structuredClone(record)],
-            total: 1,
-            page: filter.page ?? 1,
-            detailSince: 0,
-          } satisfies UsagePage;
-        }
-        case "get_usage_detail":
-          return structuredClone(record);
-        case "get_usage_state":
-          return structuredClone(usageState);
-        default:
-          throw new Error(`Unexpected fixture command: ${name}`);
-      }
-    },
+  serveUsage(
+    () => [record],
+    () => structuredClone(dashboard),
   );
+  answer("get_gateway", () => ({ providers: [] }));
 });
 
 function lastFilter(name: string): UsageFilter {

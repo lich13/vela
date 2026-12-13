@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventRecord } from "./EventLog";
 
 import { answer, calls, deferred, mock } from "./test-bridge";
-import { eventRecord, showDocument } from "./test-fixtures";
+import { cancelDialog, eventRecord, showDocument } from "./test-fixtures";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 vi.mock("./confirmation", () => ({
@@ -309,7 +309,7 @@ describe("event log", () => {
     expect(within(dialog).getByText("MODEL_UNAVAILABLE")).toBeInTheDocument();
     expect(within(dialog).getByText("fixture-model")).toBeInTheDocument();
 
-    fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }));
+    cancelDialog(dialog);
     await waitFor(() =>
       expect(
         screen.queryByRole("dialog", { name: "模型不支持" }),
