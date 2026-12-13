@@ -1,29 +1,10 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-const mock = vi.hoisted(() => ({
-  command: vi.fn(),
-  listeners: new Map<string, (v: unknown) => void>(),
-}));
-vi.mock("./bridge", () => ({
+import { calls, mock } from "./test-bridge";
+vi.mock("./bridge", async () => ({
+  ...(await import("./test-bridge")).bridge,
   preview: true,
-  command: mock.command,
-  // A server's panel reads this machine's own look.
-  local: { command: mock.command },
-  subscribe: async (name: string, fn: (v: unknown) => void) => {
-    const previous = mock.listeners.get(name);
-    const listener = (v: unknown) => {
-      previous?.(v);
-      fn(v);
-    };
-    mock.listeners.set(name, listener);
-    return () => {
-      if (mock.listeners.get(name) === listener) {
-        if (previous) mock.listeners.set(name, previous);
-        else mock.listeners.delete(name);
-      }
-    };
-  },
 }));
 import QuickPanel from "./QuickPanel";
 import type { InstanceState } from "./bridge-contracts";
@@ -82,15 +63,13 @@ it("keeps a newer hide event when the initial visibility read resolves late", as
     expect(mock.listeners.has("panel-visibility")).toBe(true),
   );
   act(() => mock.listeners.get("panel-visibility")?.(false));
-  const reads = mock.command.mock.calls.filter(
-    ([name]) => name === "get_clamshell_state",
-  ).length;
+  const reads = calls("get_clamshell_state").length;
   await act(async () => {
     finish({ pinned: false, visible: true });
     await initial;
   });
   expect(
-    mock.command.mock.calls.filter(([name]) => name === "get_clamshell_state"),
+    calls("get_clamshell_state"),
   ).toHaveLength(reads);
 });
 it.each(["codex", "claude", "grok", "dsh"] as const)(
@@ -176,7 +155,7 @@ it("refreshes the waiting budget once on freeze and thaw", async () => {
   await screen.findByText("api.example.com");
   await waitFor(() => expect(mock.listeners.has("gateway-freeze")).toBe(true));
   const reads = () =>
-    mock.command.mock.calls.filter(([name]) => name === "get_gateway").length;
+    calls("get_gateway").length;
   const before = reads();
   await act(async () =>
     mock.listeners.get("gateway-freeze")?.({
@@ -745,9 +724,7 @@ it("refreshes a frozen wait when the panel first observes thaw", async () => {
   });
   render(<QuickPanel />);
   expect(await screen.findByText("已暂存")).toBeInTheDocument();
-  const before = mock.command.mock.calls.filter(
-    ([name]) => name === "get_gateway",
-  ).length;
+  const before = calls("get_gateway").length;
   thawed = true;
   await act(async () =>
     mock.listeners.get("gateway-freeze")!({
@@ -755,7 +732,7 @@ it("refreshes a frozen wait when the panel first observes thaw", async () => {
     }),
   );
   expect(
-    mock.command.mock.calls.filter(([name]) => name === "get_gateway"),
+    calls("get_gateway"),
   ).toHaveLength(before + 1);
   expect(screen.getByText("容量等待")).toBeInTheDocument();
   expect(
@@ -768,12 +745,12 @@ it("signals quick_ready once on top-level mount without repeating on client tab 
   render(<QuickPanel />);
   await screen.findByText(gatewayDemo.providers[0].name);
   expect(
-    mock.command.mock.calls.filter(([name]) => name === "quick_ready"),
+    calls("quick_ready"),
   ).toHaveLength(1);
   await user.click(screen.getByRole("button", { name: "Claude" }));
   await screen.findByText(claudeGatewayDemo.providers[0].name);
   expect(
-    mock.command.mock.calls.filter(([name]) => name === "quick_ready"),
+    calls("quick_ready"),
   ).toHaveLength(1);
 });
 
