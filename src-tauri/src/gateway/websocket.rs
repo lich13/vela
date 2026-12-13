@@ -2895,6 +2895,8 @@ impl<'a> Session<'a> {
                         admission.permits.capacity_limited(self.cfg, failure.retry);
                     } else if failure.model_unavailable {
                         admission.permits.neutral(self.cfg);
+                    } else if failure.status == Some(429) && !failure.hard_rejection() {
+                        admission.permits.rate_limited(self.cfg, failure.retry);
                     } else {
                         admission.permits.failure(self.cfg, failure.retry);
                     }

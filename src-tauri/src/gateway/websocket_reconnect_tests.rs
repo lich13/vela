@@ -938,6 +938,76 @@ async fn a_turn_leaving_the_queue_goes_back_to_a_provider_that_failed_it_in_pass
     g.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_bare_429_refusing_a_turn_on_its_way_to_another_provider_rests_it_as_a_rate_limit() {
+    // The first provider fails every turn with a service error.
+    let (port, state) = native_server(|_connection, mut ws, state| async move {
+        while let Some(frame) = ws.next().await {
+            if frame.opcode() == yawc::OpCode::Close {
+                break;
+            }
+            if frame.opcode().is_control() {
+                continue;
+            }
+            record_native_request(&state, &frame);
+            let _ = ws
+                .send(yawc::Frame::text(
+                    json!({"type": "response.failed", "response": {
+                        "id": "fixture-native-response", "status": "failed",
+                        "error": {"code": "server_error", "message": "fixture failure"},
+                    }})
+                    .to_string(),
+                ))
+                .await;
+        }
+    })
+    .await;
+    // The second refuses the connection with a 429 whose body says nothing
+    // that can be read, so the status is all there is to go by.
+    let refused = server(|_| async {
+        Response::builder()
+            .status(429)
+            .body(full(vec![0xff, 0xfe]))
+            .unwrap()
+    })
+    .await;
+    let (third, third_state) = answering().await;
+    let (t, g) = fixture(vec![
+        format!("http://127.0.0.1:{port}"),
+        format!("http://127.0.0.1:{refused}"),
+        format!("http://127.0.0.1:{third}"),
+    ])
+    .await;
+    native_retry_settings(&g, &t, 4, 600);
+    let mut settings = g.view().settings;
+    settings.rate_limit_seconds = 60;
+    update(&g, &t, Edit::Settings { settings });
+    start(&g, &t).await;
+    let mut client = concurrency::responses_client(&g).await;
+    turn(&mut client).await;
+    answered(&mut client).await;
+    assert_eq!(state.requests.lock().len(), 1);
+    assert_eq!(third_state.requests.lock().len(), 1);
+    // As a 429 is settled wherever else a connection is refused with one:
+    // the provider rests, and no fault is counted towards opening its
+    // circuit.
+    let view = g.view();
+    let health = &view.providers[1]
+        .model_health
+        .iter()
+        .find(|m| m.model == "fixture-model")
+        .expect("the model's health at the provider that refused")
+        .health;
+    assert_eq!(health.failures, 0);
+    assert_eq!(health.cooldown_reason.as_deref(), Some("rate_limit"));
+    client
+        .send(yawc::Frame::close(1000.into(), "fixture done"))
+        .await
+        .unwrap();
+    drop(client);
+    g.stop().await.unwrap();
+}
+
 fn auto_retry(g: &Gateway, t: &tempfile::TempDir) {
     update(
         g,
