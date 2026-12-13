@@ -51,6 +51,7 @@ pub(crate) async fn use_official_account(
     expected_config_revision: String,
 ) -> Result<ViewState> {
     let _official_guard = r.official_tx.lock().await;
+    r.refuse_if_leaving()?;
     let state = r.state()?;
     let account = state
         .accounts
@@ -595,6 +596,9 @@ pub(crate) async fn set_pi_link(
     expected_revision: String,
 ) -> Result<gateway::View> {
     let _official_guard = r.official_tx.lock().await;
+    if enabled {
+        r.refuse_if_leaving()?;
+    }
     let result =
         r.pi.set_pi_link(client_id, enabled, &expected_revision)
             .await
@@ -611,6 +615,9 @@ pub(crate) async fn set_gateway_pi_only(
     expected_revision: String,
 ) -> Result<gateway::View> {
     let _official_guard = r.official_tx.lock().await;
+    if enabled {
+        r.refuse_if_leaving()?;
+    }
     let home = r.home(client_id)?;
     let result = r
         .gateway(client_id)
@@ -680,6 +687,7 @@ pub(crate) async fn start_gateway_for(
     expected_config_revision: Option<&str>,
 ) -> Result<gateway::View> {
     let _official_guard = r.official_tx.lock().await;
+    r.refuse_if_leaving()?;
     if client_id == ClientId::Codex && official::blocks_gateway(&r.data) {
         return Err(AppError::new(
             code::OFFICIAL_MODE,

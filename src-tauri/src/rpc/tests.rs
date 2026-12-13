@@ -285,3 +285,64 @@ async fn pi_s_commands_answer_with_nothing_kept_and_refuse_every_change() {
     }
     assert!(!root.join(".pi").exists());
 }
+
+#[tokio::test]
+async fn nothing_takes_a_client_over_once_the_app_leaves() {
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = Arc::new(
+        crate::runtime::Runtime::at(
+            Arc::new(crate::runtime::Silent),
+            dir.path().to_path_buf(),
+            dir.path().join(".codex"),
+        )
+        .unwrap(),
+    );
+    let takeovers = [
+        (
+            "start_gateway",
+            json!({"clientId": "codex", "expectedRevision": "fixture"}),
+        ),
+        (
+            "set_gateway_pi_only",
+            json!({"clientId": "claude", "enabled": true, "expectedRevision": "fixture"}),
+        ),
+        (
+            "set_pi_link",
+            json!({"clientId": "claude", "enabled": true, "expectedRevision": "fixture"}),
+        ),
+        (
+            "use_official_account",
+            json!({"accountId": "a", "expectedAuthRevision": "x", "expectedConfigRevision": "y"}),
+        ),
+    ];
+    // Queued behind the stop that leaving makes, and let in only after it.
+    let stop = rt.official_tx.lock().await;
+    let queued: Vec<_> = takeovers
+        .iter()
+        .map(|(name, args)| {
+            let (rt, name, args) = (rt.clone(), *name, args.clone());
+            tokio::spawn(async move { call(&rt, name, args).await })
+        })
+        .collect();
+    tokio::task::yield_now().await;
+    rt.quit_pending.store(true, Ordering::Relaxed);
+    drop(stop);
+    for ((name, _), answer) in takeovers.iter().zip(queued) {
+        let error = answer.await.unwrap().unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            (code::BUSY, "Vela 正在退出"),
+            "{name}"
+        );
+    }
+    // Taking the pi link back is not a takeover and is not refused for it.
+    let back = call(
+        &rt,
+        "set_pi_link",
+        json!({"clientId": "claude", "enabled": false, "expectedRevision": "fixture"}),
+    )
+    .await;
+    assert!(back.err().is_none_or(|e| e.code != code::BUSY));
+}

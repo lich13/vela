@@ -961,6 +961,15 @@ impl Runtime {
         }
         error
     }
+    /// Refuses, under `official_tx`, what would take a client over once the
+    /// host has begun to leave: the gateways stop for good then, and a
+    /// request queued behind that stop must not start one again.
+    pub(crate) fn refuse_if_leaving(&self) -> Result<()> {
+        if self.quit_pending.load(Ordering::Relaxed) || self.quitting.load(Ordering::Relaxed) {
+            return Err(AppError::new(code::BUSY, "Vela 正在退出"));
+        }
+        Ok(())
+    }
     pub(crate) async fn stop_gateways(&self) -> Result<()> {
         let _official_guard = self.official_tx.lock().await;
         let a = self.gateway.stop_for_exit().await;
