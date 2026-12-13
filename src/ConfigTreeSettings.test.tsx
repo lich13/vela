@@ -12,7 +12,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { Field } from "./claude-settings";
 import { codexTables, type NamedTables } from "./config-fields";
 import { describeCodexPath, type PathDescriber } from "./config-descriptions";
-import type { ConfigTreeNode } from "./config-tree";
+import { edited, nodeAt, plain, type ConfigTreeNode } from "./config-tree";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import ConfigTreeSettings, { type ConfigTreeControl } from "./ConfigTreeSettings";
@@ -1020,6 +1020,101 @@ it("上一个补丁还没写完时再添加一项，不会盖掉刚添加的那�
       [["hosts", 2], "y"],
     ]),
   );
+});
+
+/**
+ * Patches the fixture tree the way `patch_config_tree` does, so a test reads
+ * back what the queue wrote; a value in `refused` is rejected.
+ */
+function patchTrees(refused: string[] = []) {
+  mock.local.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree") return trees[args.text];
+    if (name === "patch_config_tree") {
+      if (refused.includes(args.value))
+        throw { code: "CONFIG", message: "这个值写不进去" };
+      const next = `${args.text}+`;
+      trees[next] = edited(trees[args.text], args.path, args.value);
+      return next;
+    }
+    throw Error("unexpected fixture command");
+  });
+}
+const hostsIn = (text: string) =>
+  plain(nodeAt(trees[text], ["hosts"])!) as string[];
+const edit = (label: string, value: string) => {
+  const input = screen.getByLabelText(label);
+  fireEvent.change(input, { target: { value } });
+  fireEvent.blur(input);
+};
+
+it("上一个补丁还没写完时改一项、删掉它、再改补上来的那一项，最后的修改不会丢", async () => {
+  trees = { base: hostList("a", "b", "c") };
+  patchTrees();
+  const gate = { open: () => {} };
+  let held = false;
+  const patch = mock.local.getMockImplementation()!;
+  mock.local.mockImplementation(async (name, args) => {
+    if (name === "patch_config_tree" && !held) {
+      held = true;
+      await new Promise<void>((resolve) => (gate.open = resolve));
+    }
+    return patch(name, args);
+  });
+  const user = userEvent.setup();
+  render(<Host shown={{}} />);
+  await user.click(await screen.findByRole("button", { name: "hosts" }));
+  edit("hosts.0", "A");
+  await waitFor(() => expect(held).toBe(true));
+  // While "A" is on its way: "b" becomes "x", is removed, and "c" moves up.
+  edit("hosts.1", "x");
+  await user.click(rowOf("x").getByRole("button", { name: /^删除/ }));
+  expect(screen.getByLabelText("hosts.1")).toHaveValue("c");
+  edit("hosts.1", "y");
+  gate.open();
+  await waitFor(() =>
+    expect(screen.getByTestId("draft")).toHaveTextContent("base++++"),
+  );
+  expect(patches()).toEqual([
+    [["hosts", 0], "A"],
+    [["hosts", 1], "x"],
+    [["hosts", 1], null],
+    [["hosts", 1], "y"],
+  ]);
+  expect(hostsIn("base++++")).toEqual(["A", "y"]);
+  expect(screen.getByLabelText("hosts.1")).toHaveValue("y");
+  expect(screen.queryByLabelText("hosts.2")).toBeNull();
+});
+
+it("补丁卡在写不进去的修改后面时，列表的增删和编辑仍按点到的项写入", async () => {
+  trees = { base: hostList("a", "b", "c") };
+  patchTrees(["bad"]);
+  const user = userEvent.setup();
+  render(<Host shown={{}} />);
+  await user.click(await screen.findByRole("button", { name: "hosts" }));
+  const remove = (value: string) =>
+    user.click(rowOf(value).getByRole("button", { name: /^删除/ }));
+  edit("hosts.0", "bad");
+  expect(await screen.findByRole("alert")).toHaveTextContent("这个值写不进去");
+  // Everything after waits behind "bad", in the order it was made.
+  edit("hosts.2", "c1");
+  await remove("b");
+  await user.type(screen.getByLabelText("添加 hosts"), "d");
+  await user.click(screen.getByRole("button", { name: "确认添加 hosts" }));
+  expect(screen.getByLabelText("hosts.2")).toHaveValue("d");
+  edit("hosts.1", "c2");
+  await remove("c2");
+  edit("hosts.1", "d1");
+  expect(screen.getByTestId("draft")).toHaveTextContent(/^base$/);
+  // Fixing the first row lets the whole queue through.
+  edit("hosts.0", "a0");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  const draft = screen.getByTestId("draft").textContent!;
+  expect(hostsIn(draft)).toEqual(["a0", "d1"]);
+  await waitFor(() =>
+    expect(screen.getByLabelText("hosts.1")).toHaveValue("d1"),
+  );
+  expect(screen.getByLabelText("hosts.0")).toHaveValue("a0");
+  expect(screen.queryByLabelText("hosts.2")).toBeNull();
 });
 
 const withHosts = (enabled: boolean, host: string): ConfigTreeNode =>

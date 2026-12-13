@@ -612,14 +612,39 @@ function pathsOverlap(a: Path, b: Path): boolean {
   return true;
 }
 
+/**
+ * Whether `between`, queued after an edit of `path`, removes the item the
+ * path points at or one before it: the items after it move up, so a later
+ * edit of the same path lands on another item than the earlier one did.
+ */
+function moves(between: PendingPatch, path: Path): boolean {
+  if (!isArrayRemoval(between.path, between.value)) return false;
+  const at = between.path.length - 1;
+  const index = path[at];
+  return (
+    pathsOverlap(between.path.slice(0, at), path) &&
+    !(typeof index === "number" && index < (between.path[at] as number))
+  );
+}
+
+/** The queued edit a new edit of `path` can take the place of, if any. */
+function replaceable(
+  list: PendingPatch[],
+  key: string,
+  path: Path,
+): PendingPatch | undefined {
+  for (let i = list.length - 1; i >= 0; i--) {
+    const prev = list[i];
+    if (prev.key === key && !isArrayRemoval(prev.path, prev.value)) return prev;
+    if (moves(prev, path)) return undefined;
+  }
+}
+
 function coalescePatches(items: PendingPatch[]): PendingPatch[] {
   const merged: PendingPatch[] = [];
   for (const item of items) {
     if (!isArrayRemoval(item.path, item.value)) {
-      const existing = merged.find(
-        (prev) =>
-          prev.key === item.key && !isArrayRemoval(prev.path, prev.value),
-      );
+      const existing = replaceable(merged, item.key, item.path);
       if (existing) {
         existing.id = item.id;
         existing.path = item.path;
@@ -893,14 +918,11 @@ export default function ConfigTreeSettings({
       const display = value as ConfigTreeValue | undefined;
       const list = pendingList.current;
       const removable = isArrayRemoval(path, normalized);
-      const existing = !removable
-        ? list.find(
-            (prev) =>
-              !inFlightIds.current.has(prev.id) &&
-              prev.key === key &&
-              !isArrayRemoval(prev.path, prev.value),
-          )
-        : undefined;
+      const replaced = removable ? undefined : replaceable(list, key, path);
+      const existing =
+        replaced && !inFlightIds.current.has(replaced.id)
+          ? replaced
+          : undefined;
       const checkPath =
         typeof path.at(-1) === "number" ? path.slice(0, -1) : path;
       // A value equal to the file's (1 typed as 01) is no change: it drops a
