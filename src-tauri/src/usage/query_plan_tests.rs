@@ -974,7 +974,6 @@ fn selections(f: &Filter, unpriced: bool) -> ([String; 2], Vec<rusqlite::types::
         ""
     };
     let (now, args) = query::selection(f, extra);
-    let now = query::native_sql(now);
     let selected = &now[..now.find(", joined AS (").expect("selection reads by part")];
     let (rounds, subset) = if grok_model(f) {
         (",(SELECT max(turn.requests) FROM usage_metrics turn WHERE turn.kind=x.kind AND turn.owner=x.owner) matched_rounds", " WHERE x.model=?")

@@ -268,7 +268,7 @@ pub(super) fn projected(c: &Connection, owner: &str) -> Result<Vec<Sum>> {
 }
 
 fn gateway_kind(alias: &str) -> String {
-    format!("CASE WHEN EXISTS(SELECT 1 FROM usage_metrics original_kind WHERE original_kind.kind=2 AND original_kind.owner={alias}.id) THEN 2 ELSE 0 END")
+    format!("CASE WHEN EXISTS(SELECT 1 FROM v12_original o WHERE o.owner={alias}.rid AND o.metrics_changed) THEN 2 ELSE 0 END")
 }
 pub fn eligible(f: &Filter, alias: &str, review: bool) -> String {
     let effective = if review {
@@ -279,12 +279,11 @@ pub fn eligible(f: &Filter, alias: &str, review: bool) -> String {
     if f.source.as_deref() == Some("sessions") {
         return format!("{alias}.source_code NOT IN (0,3) AND ({effective} OR ({alias}.effective=0 AND (({alias}.duplicate IS NOT NULL AND EXISTS(SELECT 1 FROM v12_rows target WHERE target.rid={alias}.duplicate AND target.source=0) AND NOT EXISTS(SELECT 1 FROM v12_rows peer WHERE peer.source<>0 AND peer.duplicate={alias}.duplicate AND (peer.time<{alias}.time OR (peer.time={alias}.time AND usage_text(peer.key)<{alias}.id)))) OR ({alias}.duplicate IS NULL AND {alias}.archived_duplicate IS NOT NULL AND EXISTS(SELECT 1 FROM receipts target WHERE target.id=usage_key({alias}.archived_duplicate) AND target.source='proxy') AND NOT EXISTS(SELECT 1 FROM v12_rows peer WHERE peer.source<>0 AND peer.archived_duplicate={alias}.archived_duplicate AND (peer.time<{alias}.time OR (peer.time={alias}.time AND usage_text(peer.key)<{alias}.id)))))))");
     }
-    let sql = match f.source.as_deref() {
-        Some("proxy") => format!("{effective} AND {alias}.source='proxy'"),
-        Some("grok_sessions") => format!("{effective} AND {alias}.source='grok'"),
-        _ => format!("{effective} AND {alias}.source<>'grok'"),
-    };
-    native_sql(sql)
+    match f.source.as_deref() {
+        Some("proxy") => format!("{effective} AND {alias}.source_code=0"),
+        Some("grok_sessions") => format!("{effective} AND {alias}.source_code=3"),
+        _ => format!("{effective} AND {alias}.source_code<>3"),
+    }
 }
 pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>) {
     let mut terms = vec![format!("{alias}.time>=?"), format!("{alias}.time<=?")];
@@ -531,7 +530,6 @@ pub fn dashboard(c: &Connection, f: &Filter, detail_since: i64) -> Result<Dashbo
         }
         None => "1".to_owned(),
     };
-    let cte = native_sql(cte);
     // Each panel reads the same narrow materialized projection, rather than
     // repeating the indexed record/attempt join for every panel.
     let cte = cte.replace("m AS (", "m AS MATERIALIZED (");
@@ -629,7 +627,7 @@ pub fn calculator_totals(c: &Connection, filter: &Filter) -> Result<Totals> {
     } else {
         format!(" WHERE {}", conditions.join(" AND "))
     };
-    let sql = native_sql(format!("{cte} SELECT {SUM} FROM m{restriction}"));
+    let sql = format!("{cte} SELECT {SUM} FROM m{restriction}");
     db(
         c.query_row(&sql, rusqlite::params_from_iter(args.iter()), |row| {
             totals(row, 0)
@@ -643,12 +641,12 @@ pub fn calculator_models(c: &Connection, client: &str) -> Result<Vec<String>> {
         ..Filter::default()
     };
     let (cte, args) = selection(&scope, "");
-    let sql = native_sql(format!(
+    let sql = format!(
         "{cte} SELECT model, coalesce(sum(attempts), 0) AS n FROM m
          WHERE model IS NOT NULL AND model <> '' AND model <> 'unknown' AND model NOT IN ({})
          GROUP BY model ORDER BY n DESC, model ASC",
         Operation::sql_tools()
-    ));
+    );
     let mut stmt = db(c.prepare(&sql))?;
     let rows = db(
         stmt.query_map(rusqlite::params_from_iter(args.iter()), |row| {
@@ -700,25 +698,4 @@ pub fn version(c: &Connection) -> Result<u64> {
 }
 pub fn changed(c: &Connection) -> Result<()> {
     db(c.execute("INSERT INTO metadata(key,value) VALUES('data_version','1') ON CONFLICT(key) DO UPDATE SET value=cast(value as integer)+1",[])).map(|_|())
-}
-
-/// Only metric owners change internally; public IDs and sort ties stay stable.
-pub(super) fn native_sql(sql: String) -> String {
-    sql.replace(&gateway_kind("r"), "CASE WHEN EXISTS(SELECT 1 FROM v12_original o WHERE o.owner=r.rid AND o.metrics_changed) THEN 2 ELSE 0 END")
-    .replace(
-        "id owner,time,source FROM records",
-        "rid owner,time,source FROM records",
-    )
-    .replace("original.owner=r.id", "original.owner=r.rid")
-    .replace("native.owner=r.id", "native.owner=r.rid")
-    .replace("original_kind.owner=r.id", "original_kind.owner=r.rid")
-    .replace("r.client=?", "r.client_code=usage_label(?)")
-    .replace(
-        "usage_v11_session(r.body)=?",
-        "EXISTS(SELECT 1 FROM v12_rows srow WHERE srow.rid=r.rid AND srow.session=usage_key(?))",
-    )
-    .replace("r.source='proxy'", "r.source_code=0")
-    .replace("r.source='grok'", "r.source_code=3")
-    .replace("r.source<>'grok'", "r.source_code<>3")
-    .replace("r.source NOT IN ('proxy','grok')", "r.source_code NOT IN (0,3)")
 }

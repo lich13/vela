@@ -870,7 +870,6 @@ impl Store {
     pub fn logs(&self, f: &Filter) -> Result<Page> {
         let _snapshot = self.read_snapshot()?;
         let (condition, args) = query::conditions(f, "r", true);
-        let condition = query::native_sql(condition);
         // Ambiguous records remain inspectable, but are excluded from aggregates.
         let eligible = query::eligible(f, "r", true);
         let where_sql = format!("{eligible} AND {condition}");
