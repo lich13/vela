@@ -478,6 +478,30 @@ fn record_failure(
         details,
     )
 }
+/// Settles a failed attempt's slot with what the failure says of the
+/// provider. `false` is a failure no retry gets past: its slot is let go with
+/// no mark.
+fn settle_failure(
+    permits: &mut super::health_settlement::Permits,
+    cfg: &Settings,
+    failure: &AttemptFailure,
+) -> bool {
+    if failure.hard_rejection() {
+        permits.failure(cfg, failure.retry);
+    } else if failure.model_unavailable {
+        permits.neutral(cfg);
+    } else if failure.capacity {
+        permits.capacity_limited(cfg, failure.retry);
+    } else if failure.status == Some(429) {
+        permits.rate_limited(cfg, failure.retry);
+    } else if failure.retryable() {
+        permits.failure(cfg, failure.retry);
+    } else {
+        permits.neutral(cfg);
+        return false;
+    }
+    true
+}
 fn projected_value(frame: &Frame) -> Option<(serde_json::Value, bool)> {
     if !matches!(frame.opcode(), OpCode::Text | OpCode::Binary) {
         return None;
@@ -1845,18 +1869,7 @@ async fn connect(
                     continue;
                 }
                 last_model_payload = None;
-                if failure.hard_rejection() {
-                    admission.permits.failure(cfg, failure.retry);
-                } else if failure.capacity {
-                    admission.permits.capacity_limited(cfg, failure.retry);
-                } else if failure.status == Some(429) {
-                    admission.permits.rate_limited(cfg, failure.retry);
-                } else if retryable {
-                    admission.permits.failure(cfg, failure.retry);
-                } else {
-                    admission.permits.neutral(cfg);
-                }
-
+                settle_failure(&mut admission.permits, cfg, &failure);
                 if failure.capacity {
                     failure.retry = failure.retry.max(Some(Duration::from_secs(
                         admission.route.health_for(requirement).retry_in,
@@ -2830,20 +2843,7 @@ impl<'a> Session<'a> {
                     && hints
                         .as_ref()
                         .is_some_and(|h| h.previous_response_id.is_none());
-                let action = if wait_same {
-                    crate::events::Action::RetryingSame
-                } else if failure.capacity {
-                    crate::events::Action::Waiting
-                } else if !failure.model_unavailable
-                    && !failure.unsupported
-                    && !failure.hard_rejection()
-                    && failure.retryable()
-                    && self.ordinary_attempts <= self.cfg.max_retries
-                {
-                    crate::events::Action::Reconnecting
-                } else {
-                    crate::events::Action::Returned
-                };
+                let action = self.handshake_action(&failure, wait_same);
                 self.emit_turn_failure(
                     &mut admission,
                     &failure,
@@ -2863,15 +2863,7 @@ impl<'a> Session<'a> {
                         || failure.retryable())
                 {
                     self.record_failed_provider(failure.hard_rejection());
-                    if failure.capacity {
-                        admission.permits.capacity_limited(self.cfg, failure.retry);
-                    } else if failure.model_unavailable {
-                        admission.permits.neutral(self.cfg);
-                    } else if failure.status == Some(429) && !failure.hard_rejection() {
-                        admission.permits.rate_limited(self.cfg, failure.retry);
-                    } else {
-                        admission.permits.failure(self.cfg, failure.retry);
-                    }
+                    settle_failure(&mut admission.permits, self.cfg, &failure);
                     return Ok(Flow::Again);
                 }
                 if failure.model_unavailable
@@ -2889,13 +2881,7 @@ impl<'a> Session<'a> {
                     }
                     return Err((1008, "upstream rejected reconnected turn"));
                 }
-                if failure.capacity {
-                    admission.permits.capacity_limited(self.cfg, failure.retry);
-                } else if failure.status == Some(429) {
-                    admission.permits.rate_limited(self.cfg, failure.retry);
-                } else {
-                    admission.permits.failure(self.cfg, failure.retry);
-                }
+                settle_failure(&mut admission.permits, self.cfg, &failure);
                 if self.ordinary_attempts > self.cfg.max_retries {
                     return Err((1013, "websocket reconnect retries exhausted"));
                 }
@@ -3474,21 +3460,12 @@ impl<'a> Session<'a> {
                             self.record_failed_provider(failure.hard_rejection());
                         }
                         if let Some(mut admission) = self.turn.take() {
-                            let action = if wait_same {
-                                crate::events::Action::RetryingSame
-                            } else if can_fail_over {
+                            // A turn that can move on is never one to wait for
+                            // the same provider.
+                            let action = if can_fail_over {
                                 self.fallback_action(&failure)
-                            } else if failure.capacity {
-                                crate::events::Action::Waiting
-                            } else if !failure.model_unavailable
-                                && !failure.unsupported
-                                && !failure.hard_rejection()
-                                && failure.retryable()
-                                && self.ordinary_attempts <= self.cfg.max_retries
-                            {
-                                crate::events::Action::Reconnecting
                             } else {
-                                crate::events::Action::Returned
+                                self.handshake_action(&failure, wait_same)
                             };
                             self.emit_turn_failure(
                                 &mut admission,
@@ -3513,18 +3490,7 @@ impl<'a> Session<'a> {
                                 }
                                 return Err((1008, "upstream rejected websocket"));
                             }
-                            if failure.hard_rejection() {
-                                admission.permits.failure(self.cfg, failure.retry);
-                            } else if failure.model_unavailable {
-                                admission.permits.neutral(self.cfg);
-                            } else if failure.capacity {
-                                admission.permits.capacity_limited(self.cfg, failure.retry);
-                            } else if failure.status == Some(429) {
-                                admission.permits.rate_limited(self.cfg, failure.retry);
-                            } else if failure.retryable() {
-                                admission.permits.failure(self.cfg, failure.retry);
-                            } else {
-                                admission.permits.neutral(self.cfg);
+                            if !settle_failure(&mut admission.permits, self.cfg, &failure) {
                                 return Err((1008, "upstream rejected websocket"));
                             }
                         }
@@ -3824,13 +3790,7 @@ impl<'a> Session<'a> {
                         code::UPSTREAM_ERROR,
                         action,
                     );
-                    if failure.capacity {
-                        admission.permits.capacity_limited(self.cfg, failure.retry);
-                    } else if failure.model_unavailable {
-                        admission.permits.neutral(self.cfg);
-                    } else {
-                        admission.permits.failure(self.cfg, failure.retry);
-                    }
+                    settle_failure(&mut admission.permits, self.cfg, &failure);
                 } else {
                     drop(self.protocol.take());
                 }
@@ -4267,6 +4227,24 @@ impl<'a> Session<'a> {
                 self.route.provider.id.clone(),
                 self.route.provider.version.clone(),
             ));
+        }
+    }
+    /// The action reported for a failed handshake that keeps the turn on
+    /// this provider: `wait_same` waits out its capacity here.
+    fn handshake_action(&self, failure: &AttemptFailure, wait_same: bool) -> crate::events::Action {
+        if wait_same {
+            crate::events::Action::RetryingSame
+        } else if failure.capacity {
+            crate::events::Action::Waiting
+        } else if !failure.model_unavailable
+            && !failure.unsupported
+            && !failure.hard_rejection()
+            && failure.retryable()
+            && self.ordinary_attempts <= self.cfg.max_retries
+        {
+            crate::events::Action::Reconnecting
+        } else {
+            crate::events::Action::Returned
         }
     }
     /// The action reported for a failure that may move the turn to another
