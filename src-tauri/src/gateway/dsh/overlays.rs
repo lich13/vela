@@ -74,7 +74,10 @@ pub(super) fn prepare(
                 );
             }
         }
-        change.after = file.to_string();
+        change.after = refold(
+            change.before.as_deref().unwrap_or_default(),
+            file.to_string(),
+        );
     }
     Ok(())
 }
@@ -118,7 +121,7 @@ fn reconcile(raw: &str, snapshot: &Change, settings: bool, restore: bool) -> Res
             }
         }
     }
-    Ok(file.to_string())
+    Ok(refold(raw, file.to_string()))
 }
 
 pub(super) fn check(snapshot: &Snapshot, input: &Input) -> Result<()> {

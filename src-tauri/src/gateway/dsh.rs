@@ -111,59 +111,179 @@ fn mapping(parent: &Mapping, key: &str) -> Result<Mapping> {
         .get_mapping(key)
         .ok_or_else(|| error("受管配置必须是普通 YAML 映射，不能是标签或别名"))
 }
-/// The mappings the gateway edits in a DSH file, each with the mapping that
-/// holds it: in a patch the configs of its plugins' rows and the providers of
-/// the model plugin; in settings the configs of the two model plugins and
-/// those providers; in the credentials the references.
-fn edited(doc: &Document) -> Vec<(Mapping, &'static str)> {
+/// A mapping the gateway edits in a DSH file: in a patch the row it is in,
+/// by id and by which of the rows with that id, and the keys that lead to
+/// it from there.
+#[derive(Clone)]
+struct Spot {
+    row: Option<(String, usize)>,
+    keys: &'static [&'static str],
+}
+impl Spot {
+    /// The mapping that holds this one in `doc`, and its key there.
+    fn find(&self, doc: &Document) -> Option<(Mapping, &'static str)> {
+        let (key, path) = self.keys.split_last()?;
+        let mut map = match &self.row {
+            Some((id, nth)) => doc
+                .as_sequence()?
+                .values()
+                .filter_map(|node| node.as_mapping().cloned())
+                .filter(|row| string(row.get("id")).as_deref() == Some(id.as_str()))
+                .nth(*nth)?,
+            None => doc.as_mapping()?,
+        };
+        for key in path {
+            map = map.get_mapping(key)?;
+        }
+        Some((map, key))
+    }
+}
+/// The mappings the gateway edits in a DSH file: in a patch the configs of
+/// its plugins' rows and the providers of the model plugin; in settings the
+/// configs of the two model plugins and those providers; in the credentials
+/// the references.
+fn edited(doc: &Document) -> Vec<Spot> {
     let mut found = vec![];
     if let Some(rows) = doc.as_sequence() {
+        let mut seen = BTreeMap::<String, usize>::new();
         for row in rows.values().filter_map(|node| node.as_mapping().cloned()) {
             let id = string(row.get("id")).unwrap_or_default();
             if [PI, DEFAULT, web::WEB, web::WEB_API].contains(&id.as_str()) {
+                let nth = seen.entry(id.clone()).or_default();
+                let row = Some((id.clone(), *nth));
+                *nth += 1;
                 if id == PI {
-                    if let Some(config) = row.get_mapping("config") {
-                        found.push((config, "providers"));
-                    }
+                    found.push(Spot {
+                        row: row.clone(),
+                        keys: &["config", "providers"],
+                    });
                 }
-                found.push((row, "config"));
+                found.push(Spot {
+                    row,
+                    keys: &["config"],
+                });
             }
         }
-    } else if let Some(root) = doc.as_mapping() {
-        if let Some(config) = root.get_mapping(PI) {
-            found.push((config, "providers"));
-        }
-        for key in [PI, DEFAULT, "refs"] {
-            found.push((root.clone(), key));
+    } else if doc.as_mapping().is_some() {
+        let roots: [&'static [&'static str]; 4] =
+            [&[PI, "providers"], &[PI], &[DEFAULT], &["refs"]];
+        for keys in roots {
+            found.push(Spot { row: None, keys });
         }
     }
     found
 }
+/// A mapping `unfold` rewrote: where it is, and its text after its key and
+/// a comment there, as it was written and as it was rewritten.
+struct Unfolded {
+    spot: Spot,
+    folded: String,
+    unfolded: String,
+}
 /// `raw` with each mapping the gateway edits that is written flow over
-/// several lines rewritten as a block mapping, comments between its entries
-/// aside. DSH writes a flow mapping that way once it no longer fits on a
-/// line. yaml-edit puts an entry it adds to such a mapping, or what is left
-/// when it takes one out, at a column DSH's parser rejects, and it cannot move
-/// the entries into a block mapping either: it puts their continuation lines
-/// at the first column. So the text is rewritten before yaml-edit reads it.
+/// several lines rewritten as a block mapping. DSH writes a flow mapping that
+/// way once it no longer fits on a line. yaml-edit puts an entry it adds to
+/// such a mapping, or what is left when it takes one out, at a column DSH's
+/// parser rejects, and it cannot move the entries into a block mapping
+/// either: it puts their continuation lines at the first column. So the text
+/// is rewritten before yaml-edit reads it, and `refold` puts back what the
+/// edit then left alone.
 fn unfold(raw: &str) -> String {
+    unfolded(raw).0
+}
+fn unfolded(raw: &str) -> (String, Vec<Unfolded>) {
     let mut raw = raw.to_owned();
+    let mut done = vec![];
     // Each pass unfolds one mapping; a config and its providers may take two.
     for _ in 0..16 {
         let Some(doc) = YamlFile::from_str(&raw).ok().and_then(|f| f.document()) else {
             break;
         };
-        let Some(next) = edited(&doc)
-            .iter()
-            .find_map(|(parent, key)| unfold_one(&raw, parent, key))
-        else {
+        let Some((next, step)) = edited(&doc).into_iter().find_map(|spot| {
+            let (parent, key) = spot.find(&doc)?;
+            let (next, folded, unfolded) = unfold_one(&raw, &parent, key)?;
+            Some((
+                next,
+                Unfolded {
+                    spot,
+                    folded,
+                    unfolded,
+                },
+            ))
+        }) else {
             break;
         };
         raw = next;
+        done.push(step);
     }
-    raw
+    (raw, done)
 }
-fn unfold_one(raw: &str, parent: &Mapping, key: &str) -> Option<String> {
+/// `after`, made by editing what `unfold` made of `before`, with each mapping
+/// it unfolded and the edit left as it was written in `before` again: only a
+/// mapping the gateway changes is laid out anew.
+fn refold(before: &str, after: String) -> String {
+    let (_, done) = unfolded(before);
+    let Some(original) = YamlFile::from_str(before).ok().and_then(|f| f.document()) else {
+        return after;
+    };
+    let mut text = after;
+    for step in done.iter().rev() {
+        let Some(doc) = YamlFile::from_str(&text).ok().and_then(|f| f.document()) else {
+            break;
+        };
+        let (Some((parent, key)), Some((was, _))) =
+            (step.spot.find(&doc), step.spot.find(&original))
+        else {
+            continue;
+        };
+        if !equal(parent.get(key), was.get(key)) {
+            continue;
+        }
+        let Some(from) = parent
+            .find_entry_by_key(key)
+            .and_then(|entry| entry.key_node())
+            .and_then(|node| {
+                node.as_node()
+                    .map(|node| usize::from(node.text_range().end()))
+            })
+        else {
+            continue;
+        };
+        let Some(at) = text[from..].find(&step.unfolded).map(|i| from + i) else {
+            continue;
+        };
+        // Between the key and the mapping lie its colon and comments alone.
+        let head = text[from..at]
+            .trim_start()
+            .strip_prefix(':')
+            .is_some_and(|rest| {
+                rest.split('\n').all(|line| {
+                    let line = line.trim();
+                    line.is_empty() || line.starts_with('#')
+                })
+            });
+        if !head {
+            continue;
+        }
+        let next = format!(
+            "{}{}{}",
+            &text[..at],
+            step.folded,
+            &text[at + step.unfolded.len()..]
+        );
+        if strict(&next) || !strict(&text) {
+            text = next;
+        }
+    }
+    text
+}
+/// The mapping under `key` in `parent` unfolded: the text it makes of `raw`,
+/// and the mapping's text after its key and a comment there, as it was and
+/// as it is made. A comment between two entries stays with the entry after
+/// it, or with the one before it where it is on that entry's line. One on a
+/// line of its own after the last entry is left out: yaml-edit puts an entry
+/// it adds after such a line at a column DSH's parser rejects.
+fn unfold_one(raw: &str, parent: &Mapping, key: &str) -> Option<(String, String, String)> {
     let map = parent.get_mapping(key)?;
     let range = map.as_node()?.text_range();
     let text = &raw[usize::from(range.start())..usize::from(range.end())];
@@ -181,20 +301,49 @@ fn unfold_one(raw: &str, parent: &Mapping, key: &str) -> Option<String> {
             .start(),
     );
     let column = at - raw[..at].rfind('\n').map_or(0, |i| i + 1);
-    let node = |node: YamlNode| {
+    let span = |node: YamlNode| {
         let range = node.as_node()?.text_range();
-        Some(raw[usize::from(range.start())..usize::from(range.end())].trim())
+        Some(usize::from(range.start())..usize::from(range.end()))
     };
+    // Between entries a flow mapping holds commas, spaces and comments alone:
+    // the comment on the line the gap starts on, and those on lines of their own.
+    fn comments(gap: &str) -> (Option<&str>, Vec<&str>) {
+        let mut lines = gap
+            .split('\n')
+            .map(|line| line.find('#').map(|i| line[i..].trim_end()));
+        let same = lines.next().flatten();
+        (same, lines.flatten().collect())
+    }
     let mut entries = String::new();
+    let mut last = start + 1;
     for entry in map.entries() {
+        let key = span(entry.key_node()?)?;
+        let (same, mut own) = comments(&raw[last..key.start]);
+        match same {
+            Some(comment) if !entries.is_empty() => {
+                entries.push(' ');
+                entries.push_str(comment);
+            }
+            // One after `{` goes before the first entry.
+            Some(comment) => own.insert(0, comment),
+            None => {}
+        }
+        for comment in own {
+            entries.push('\n');
+            entries.push_str(&" ".repeat(column + 2));
+            entries.push_str(comment);
+        }
         entries.push('\n');
         entries.push_str(&" ".repeat(column + 2));
-        entries.push_str(node(entry.key_node()?)?);
+        entries.push_str(raw[key.clone()].trim());
         entries.push(':');
+        last = key.end;
         if let Some(value) = entry.value_node() {
+            let value = span(value)?;
+            last = value.end;
             // Indentation inside a flow node carries no meaning beyond
             // being deeper than the key that holds it.
-            let mut lines = node(value)?.lines();
+            let mut lines = raw[value].trim().lines();
             entries.push(' ');
             entries.push_str(lines.next().unwrap_or_default());
             let rest: Vec<_> = lines.collect();
@@ -215,10 +364,17 @@ fn unfold_one(raw: &str, parent: &Mapping, key: &str) -> Option<String> {
     }
     if entries.is_empty() {
         entries.push_str(" {}");
+    } else if let (Some(comment), _) = comments(&raw[last..end - 1]) {
+        entries.push(' ');
+        entries.push_str(comment);
     }
     // `key:` stays, and so does a comment after it.
     let head = raw[..start].trim_end();
-    Some(format!("{head}{entries}{}", &raw[end..]))
+    Some((
+        format!("{head}{entries}{}", &raw[end..]),
+        raw[head.len()..end].to_owned(),
+        entries,
+    ))
 }
 /// Whether a strict YAML parser, as DSH uses, reads `raw`.
 fn strict(raw: &str) -> bool {
@@ -844,7 +1000,7 @@ fn prepare_shared(
     }
     refs.set(KEY, token);
     let (web, missing) = web::settle(&patch, input, tools, &written, port, &rows)?;
-    input.patch.after = patch_file.to_string();
+    input.patch.after = refold(&raw, patch_file.to_string());
     let generated = sequence(&input.patch.after)?;
     if !equal(owned_route(&generated)?, owned_route(&patch)?)
         || !missing.is_empty()
@@ -863,7 +1019,10 @@ fn prepare_shared(
         input.environment.before.as_deref().unwrap_or(""),
         Some(&format!("{KEY}={token}")),
     )?;
-    input.credentials.after = credential_file.to_string();
+    input.credentials.after = refold(
+        input.credentials.before.as_deref().unwrap_or_default(),
+        credential_file.to_string(),
+    );
     if set_model {
         options.model = model.map(str::to_owned);
     }
@@ -1112,7 +1271,10 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
         0,
         &[],
     )?;
-    input.patch.after = patch_text(&patch_file, &current)?;
+    input.patch.after = refold(
+        input.patch.before.as_deref().unwrap_or("[]"),
+        patch_text(&patch_file, &current)?,
+    );
     input.environment.after = env_set(
         input.environment.before.as_deref().unwrap_or(""),
         env_value(snapshot.environment.before.as_deref().unwrap_or(""))?.as_deref(),
@@ -1124,7 +1286,10 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
         KEY,
         reference(snapshot.credentials.before.as_deref())?,
     );
-    input.credentials.after = credential_file.to_string();
+    input.credentials.after = refold(
+        input.credentials.before.as_deref().unwrap_or_default(),
+        credential_file.to_string(),
+    );
     overlays::restore(snapshot, input)?;
     check_written(input)
 }
@@ -1184,7 +1349,7 @@ fn release_web(home: &Path, profile: &ProfileSnapshot) -> Result<()> {
     };
     let (file, seq) = patch_file(raw)?;
     web::settle(&seq, &input, web::Wanted::default(), &profile.web, 0, &[])?;
-    let after = patch_text(&file, &seq)?;
+    let after = refold(raw, patch_text(&file, &seq)?);
     if after == raw {
         return Ok(());
     }
@@ -1664,6 +1829,8 @@ impl Gateway {
     /// Puts every attached profile back as it was, as stopping does. Unless
     /// `pi_only` is `None`, as Vela quits, the wish to come back attached is
     /// given up with that, keeping whether the gateway runs on for pi alone.
+    /// The wish changes with the last profile put back: where one is refused,
+    /// those left attached are still served, and come back with a restart.
     pub(super) fn hand_back_dsh(&self, s: &mut super::Inner, pi_only: Option<bool>) -> Result<()> {
         let preserve = pi_only.is_none();
         let wished = |next: &mut super::model::Store| {
@@ -1678,14 +1845,15 @@ impl Gateway {
             .home
             .clone()
             .or_else(|| s.store.resume.as_ref().map(|r| r.home.clone()));
+        let mut settled = false;
         if let Some(home) = &home {
             let mut next = s.store.clone();
             if settle_detached(home, &mut next)? {
-                // The loop below records the intent with each profile it
+                // The loop below records the intent with the last profile it
                 // restores; it may have none left to restore.
-                wished(&mut next);
                 s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
                 self.replace_store(s, next);
+                settled = true;
             }
         }
         let snapshots = s
@@ -1703,7 +1871,8 @@ impl Gateway {
                 .get(DEFAULT)
                 .and_then(|c| string(c.get("model")));
             restore(snapshot, &mut input)?;
-            if index + 1 < snapshots.len() {
+            let last = index + 1 == snapshots.len();
+            if !last {
                 input.environment.after = input.environment.before.clone().unwrap_or_default();
                 input.credentials.after = input.credentials.before.clone().unwrap_or_default();
                 for change in [&mut input.home_patch, &mut input.settings]
@@ -1726,17 +1895,18 @@ impl Gateway {
                 }
                 dsh.active = dsh.profiles.values().any(|p| p.active);
             }
-            wished(&mut next);
+            if last {
+                wished(&mut next);
+            }
             s.revision = commit(&self.0.data, home, &input, &next, &s.revision)?;
             self.replace_store(s, next);
         }
         // With no profile attached, the wish is kept on its own.
-        if let Some(pi_only) = pi_only.filter(|pi_only| *pi_only != s.store.pi_only) {
+        if snapshots.is_empty()
+            && (settled || pi_only.is_some_and(|pi_only| pi_only != s.store.pi_only))
+        {
             let mut next = s.store.clone();
-            next.pi_only = pi_only;
-            if let Some(resume) = next.resume.as_mut() {
-                resume.desired = false;
-            }
+            wished(&mut next);
             s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
             self.replace_store(s, next);
         }

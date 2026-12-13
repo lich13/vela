@@ -334,3 +334,51 @@ fn references_spread_over_lines_are_taken_out_in_strict_yaml() {
     let input = stop(dir.path(), &snapshot);
     assert_eq!(input.credentials.after, "version: 1\nrefs: {}\n");
 }
+
+/// Only a mapping the gateway changes is laid out again: the others keep
+/// their bytes, and comments between entries stay with the entries.
+#[test]
+fn only_mappings_the_gateway_changes_are_laid_out_again() {
+    const UNTOUCHED: &str = "- id: web\n  config: {\n    # fetch\n    enabled: true, # on\n    timeout: 30\n  }\n- id: agent-default-model\n  config: {\n    provider: relay, # mine\n    model: fixture-model\n  }\n";
+    const DEFAULT_SETTINGS: &str =
+        "agent-default-model: {\n    provider: relay, # mine\n    model: fixture-model\n  }\n";
+    let patch = format!(
+        "{UNTOUCHED}{NAMED}  config:\n    providers: {{ # relays\n      # main\n      relay: {{baseURL: 'https://relay.example.invalid/v1'}}, # first\n      # backup\n      other: {{\n        baseURL: 'https://other.example.invalid/v1'\n      }}, # second\n    }}\n- id: unrelated\n  config: {{keep: true}}\n"
+    );
+    let settings =
+        format!("{DEFAULT_SETTINGS}llm-pi-ai: {{\n    # home\n    extra: settings\n  }}\n");
+    assert!(strict(&patch) && strict(&settings));
+    let dir = home(&patch);
+    fs::write(dir.path().join("settings.yaml"), &settings).unwrap();
+    let comments = ["# relays", "# main", "# first", "# backup", "# second"];
+    let (input, snapshot) = attach(dir.path(), false, None);
+    let after = &input.patch.after;
+    assert!(after.starts_with(UNTOUCHED), "{after}");
+    assert!(comments.iter().all(|c| after.contains(c)), "{after}");
+    assert!(
+        after.contains(&format!("\n      vela: {}\n", route(after))),
+        "{after}"
+    );
+    assert!(
+        after.ends_with("\n- id: unrelated\n  config: {keep: true}\n"),
+        "{after}"
+    );
+    let after = &input.settings.as_ref().unwrap().after;
+    assert!(after.starts_with(DEFAULT_SETTINGS), "{after}");
+    assert!(
+        after.contains("\n  # home\n  extra: settings\n") && after.contains(&route(after)),
+        "{after}"
+    );
+    save(dir.path(), &input);
+
+    let input = stop(dir.path(), &snapshot);
+    let after = &input.patch.after;
+    assert!(after.starts_with(UNTOUCHED), "{after}");
+    assert!(comments.iter().all(|c| after.contains(c)), "{after}");
+    assert!(!after.contains("vela"), "{after}");
+    let after = &input.settings.as_ref().unwrap().after;
+    assert!(
+        after.starts_with(DEFAULT_SETTINGS) && !after.contains("vela"),
+        "{after}"
+    );
+}
