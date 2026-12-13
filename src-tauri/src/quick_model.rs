@@ -513,21 +513,11 @@ fn wait_phase_label(phase: &str) -> &str {
     }
 }
 
-fn derive_long_waits(
-    view: &gateway::View,
-    extra_elapsed_secs: u64,
-    cancelling: &HashSet<String>,
-) -> Vec<LongWaitModel> {
+fn derive_long_waits(view: &gateway::View, cancelling: &HashSet<String>) -> Vec<LongWaitModel> {
     view.pending_requests
         .iter()
         .filter_map(|r| {
-            let delta = if r.phase == "frozen" {
-                0
-            } else {
-                extra_elapsed_secs
-            };
-            let elapsed = r.elapsed_seconds.saturating_add(delta);
-            if elapsed < 60 {
+            if r.elapsed_seconds < 60 {
                 return None;
             }
             let provider_name = r
@@ -543,10 +533,12 @@ fn derive_long_waits(
                 .unwrap_or_default();
             // The attempt or wait in progress first, then the whole request,
             // which a resend or a retry does not start over.
-            let attempt = r.attempt_seconds.saturating_add(delta);
-            let mut timing_text = format!("本次 {attempt} 秒 · 总计 {elapsed} 秒");
+            let mut timing_text = format!(
+                "本次 {} 秒 · 总计 {} 秒",
+                r.attempt_seconds, r.elapsed_seconds
+            );
             if let Some(rem) = r.remaining_seconds {
-                timing_text.push_str(&format!(" · 剩余 {} 秒", rem.saturating_sub(delta)));
+                timing_text.push_str(&format!(" · 剩余 {rem} 秒"));
             }
             let received_text = r
                 .received_bytes
@@ -1056,7 +1048,6 @@ pub(crate) fn derive_gateway_card(
     view: &gateway::View,
     cached_quotas: &HashMap<String, QuotaView>,
     now_secs: u64,
-    extra_elapsed_secs: u64,
     cancelling_waits: &HashSet<String>,
 ) -> GatewayCardModel {
     let total_providers = view.providers.len();
@@ -1154,7 +1145,7 @@ pub(crate) fn derive_gateway_card(
         .into(),
         waiting_badge: (view.waiting_requests > 0)
             .then(|| format!("等待 {}", view.waiting_requests)),
-        long_waits: derive_long_waits(view, extra_elapsed_secs, cancelling_waits),
+        long_waits: derive_long_waits(view, cancelling_waits),
         providers,
     }
 }
@@ -1186,7 +1177,6 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
                 &view,
                 &HashMap::new(),
                 gateway::quota::now(),
-                0,
                 cancelling,
             )),
             error: view.error.clone(),

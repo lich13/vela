@@ -109,7 +109,9 @@ fn claude_code(executable: &Path, command: &[std::ffi::OsString]) -> bool {
     let package = |s: &str| s.contains("/node_modules/@anthropic-ai/claude-code/");
     if (matches!(filename, "claude" | "claude.exe") && package(&path))
         || path.contains("/.local/share/claude/versions/")
-        || (filename == "claude" && path.contains("/caskroom/claude-code/"))
+        || (filename == "claude"
+            && (path.contains("/caskroom/claude-code/")
+                || path.contains("/caskroom/claude-code@latest/")))
         || (matches!(filename, "claude" | "claude.exe")
             && (path.contains("/.local/bin/") || path.contains("/.claude/local/")))
     {

@@ -74,6 +74,7 @@ fn claude_code_matches_cli_installations_and_node_entry_not_desktop_or_prompt_te
         "/fixture/.local/bin/claude",
         "/fixture/.local/share/claude/versions/2.0.0",
         "/fixture/Caskroom/claude-code/2.0.0/claude",
+        "/fixture/Caskroom/claude-code@latest/2.1.346/claude",
         "/fixture/node_modules/@anthropic-ai/claude-code/claude.exe",
         "C:\\fixture\\.local\\bin\\claude.exe",
     ] {

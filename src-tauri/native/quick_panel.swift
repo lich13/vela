@@ -448,10 +448,10 @@ struct QuickPalette {
     var line: Color { isDark ? Self.rgba(148, 174, 219, 0.145) : Self.rgba(15, 23, 42, 0.095) }
     var lineStrong: Color { isDark ? Self.rgba(148, 174, 219, 0.26) : Self.rgba(15, 23, 42, 0.18) }
 
-    var accent: Color { isDark ? Self.hex(0x38BDF8) : Self.hex(0x0284C7) }
+    var accent: Color { isDark ? Self.hex(0x38BDF8) : Self.hex(0x0369A1) }
     var accentBlue: Color { isDark ? Self.hex(0x60A5FA) : Self.hex(0x2563EB) }
     var accentAmber: Color { isDark ? Self.hex(0xFBBF24) : Self.hex(0xB45309) }
-    var accentEmerald: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x059669) }
+    var accentEmerald: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x047857) }
     var accentViolet: Color { isDark ? Self.hex(0xA78BFA) : Self.hex(0x6D28D9) }
     var accentFuchsia: Color { isDark ? Self.hex(0xE879F9) : Self.hex(0xC026D3) }
     var accentSoft: Color { isDark ? Self.rgba(56, 189, 248, 0.14) : Self.rgba(2, 132, 199, 0.11) }
@@ -461,7 +461,7 @@ struct QuickPalette {
     var accentVioletSoft: Color { isDark ? Self.rgba(167, 139, 250, 0.15) : Self.rgba(109, 40, 217, 0.09) }
     var accentFuchsiaSoft: Color { isDark ? Self.rgba(232, 121, 249, 0.14) : Self.rgba(192, 38, 211, 0.10) }
 
-    var success: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x059669) }
+    var success: Color { isDark ? Self.hex(0x34D399) : Self.hex(0x047857) }
     var warning: Color { isDark ? Self.hex(0xFBBF24) : Self.hex(0xB45309) }
     var warningSoft: Color { isDark ? Self.rgba(251, 191, 36, 0.15) : Self.rgba(217, 119, 6, 0.11) }
     var error: Color { isDark ? Self.hex(0xFB7185) : Self.hex(0xE11D48) }

@@ -3,7 +3,6 @@
 //! `native/quick_panel.swift` is a pure renderer and window host.
 
 use crate::{
-    core::ViewState,
     gateway::{self, quota::QuotaView, ClientId, ProviderView},
     instances::{self, InstanceState},
     power, process_control, quick,
@@ -768,7 +767,6 @@ struct LensProvider {
     take_new_threads: bool,
 }
 
-type PendingSnapshotKey = (ClientId, Vec<(String, u64, String)>);
 type QuotaSchedulePlan = (ClientId, Vec<(String, String)>, Duration);
 
 #[derive(Default)]
@@ -785,12 +783,12 @@ struct EphemeralState {
     limit_close_seq: u64,
     /// Bumped by every one-off failure of a slot, so only its newest timer clears it.
     error_seqs: [u64; 3],
+    /// Why this machine's accounts could not be read, as the last state told.
+    accounts_error: Option<String>,
     cancelling_waits: HashSet<String>,
     quotas: HashMap<(ClientId, String), QuotaView>,
     in_flight_quotas: HashSet<(ClientId, String, String)>,
     quota_backoff_until: HashMap<(ClientId, String, String), u64>,
-    pending_snapshot_key: Option<PendingSnapshotKey>,
-    pending_snapshot_at: Option<Instant>,
     power_state: Option<power::State>,
     power_busy: bool,
     power_read_error: Option<String>,
@@ -1156,13 +1154,8 @@ impl Host {
         let selected_client = shown_client(&prefs, &visible_clients);
         let client_visible = selected_client.is_some();
 
-        let accounts: Option<ViewState> = r.state().ok();
-        let pref_theme = accounts
-            .as_ref()
-            .map(|a| a.preferences.theme.as_str())
-            .unwrap_or("system");
-        let appearance_mode = match pref_theme {
-            "dark" | "light" => pref_theme.to_owned(),
+        let appearance_mode = match r.core.lock().preferences().theme.as_str() {
+            theme @ ("dark" | "light") => theme.to_owned(),
             _ => "system".to_owned(),
         };
 
@@ -1200,20 +1193,6 @@ impl Host {
         let gateway_card = match (selected_client, gateway_result) {
             (Some(cid), Some(Ok(gw))) => {
                 gateway_err = gw.error.clone();
-                let sig: Vec<(String, u64, String)> = gw
-                    .pending_requests
-                    .iter()
-                    .map(|p| (p.request_id.clone(), p.elapsed_seconds, p.phase.clone()))
-                    .collect();
-                let key = (cid, sig);
-                if st.pending_snapshot_key.as_ref() != Some(&key) {
-                    st.pending_snapshot_key = Some(key);
-                    st.pending_snapshot_at = Some(now_inst);
-                }
-                let extra_secs = st
-                    .pending_snapshot_at
-                    .map(|t| now_inst.saturating_duration_since(t).as_secs())
-                    .unwrap_or(0);
                 let client_quotas: HashMap<String, QuotaView> = st
                     .quotas
                     .iter()
@@ -1224,7 +1203,6 @@ impl Host {
                     &gw,
                     &client_quotas,
                     now_secs,
-                    extra_secs,
                     &st.cancelling_waits,
                 ))
             }
@@ -1272,7 +1250,7 @@ impl Host {
             .local_error
             .clone()
             .or(gateway_err)
-            .or_else(|| accounts.filter(|_| server.is_none()).and_then(|a| a.error));
+            .or_else(|| st.accounts_error.clone().filter(|_| server.is_none()));
         let (instances, instance_status, instance_retry) = instance_row(st.instances.as_ref());
         // The dials rest until the shown instance has been read.
         let speed = speed_supported(st.instances.as_ref()).then(|| {
@@ -2432,7 +2410,13 @@ impl Host {
                     }
                     continue;
                 }
-                if !host.state.lock().power_busy {
+                // A server's lid is not this machine's, and a Mac without a
+                // battery does not grow one: neither is read.
+                let wanted = host.server().is_none() && {
+                    let st = host.state.lock();
+                    !st.power_busy && st.power_state.as_ref().is_none_or(|p| p.supported)
+                };
+                if wanted {
                     if let Some(r) = host
                         .app
                         .try_state::<Arc<Runtime>>()
@@ -2704,6 +2688,15 @@ pub fn hide(app: &tauri::AppHandle) {
     }
 }
 
+/// This machine's account state was told anew. Only why it could not be read
+/// is kept: the panel reads the rest where it lives.
+pub fn accounts_changed(app: &tauri::AppHandle, error: Option<String>) {
+    if let Some(host) = PANEL_HOST.get() {
+        host.state.lock().accounts_error = error;
+    }
+    notify_state_changed(app);
+}
+
 pub fn notify_state_changed(_app: &tauri::AppHandle) {
     if let Some(host) = PANEL_HOST.get() {
         if is_visible() {
@@ -2752,8 +2745,11 @@ pub fn on_freeze_changed(_app: &tauri::AppHandle) {
 
 pub fn push_quota(app: &tauri::AppHandle, client_id: ClientId, quota: QuotaView) {
     if let Some(host) = PANEL_HOST.get() {
+        // Hidden, the panel builds no view to check the version against:
+        // whatever reads the answer kept checks it again.
         let cur_providers = app
             .try_state::<Arc<Runtime>>()
+            .filter(|_| is_visible())
             .and_then(|r| r.gateway(client_id).try_view().ok())
             .map(|v| v.providers);
         let key = (client_id, quota.provider_id.clone());
@@ -3020,8 +3016,8 @@ mod tests {
                 provider_id: Some("p1".into()),
                 model: Some("claude-sonnet-4-5".into()),
                 started_at: 1_700_000_000,
-                elapsed_seconds: 58,
-                attempt_seconds: 12,
+                elapsed_seconds: 61,
+                attempt_seconds: 15,
                 remaining_seconds: None,
                 phase: "buffering".into(),
                 received_bytes: Some(735_846),
@@ -3059,9 +3055,9 @@ mod tests {
                 provider_id: Some("p1".into()),
                 model: None,
                 started_at: 1_700_000_000,
-                elapsed_seconds: 90,
-                attempt_seconds: 20,
-                remaining_seconds: Some(30),
+                elapsed_seconds: 93,
+                attempt_seconds: 23,
+                remaining_seconds: Some(27),
                 phase: "retry".into(),
                 received_bytes: None,
                 bytes_per_second: None,
@@ -3069,7 +3065,7 @@ mod tests {
             },
         ];
 
-        let card = derive_gateway_card(&view, &HashMap::new(), 1_700_000_100, 3, &HashSet::new());
+        let card = derive_gateway_card(&view, &HashMap::new(), 1_700_000_100, &HashSet::new());
         assert_eq!(
             card.providers[0].handoff_status.as_deref(),
             Some("待压缩后接管")
@@ -3084,8 +3080,8 @@ mod tests {
         );
         assert_eq!(card.providers[0].priority.as_deref(), Some("P1"));
 
-        // r-short reaches 58 + 3 = 61s (>= 60s) with buffering -> "缓冲响应";
-        // r-frozen does not advance elapsed while frozen (stays 59s < 60s).
+        // A wait is listed from 60s on: r-short at 61s with buffering ->
+        // "缓冲响应"; r-frozen at 59s is not yet.
         // The text counts the attempt in progress and the whole request.
         let waits = &card.long_waits;
         assert_eq!(
@@ -3316,7 +3312,7 @@ mod tests {
         let gw = gateway::Gateway::new(dir.path().to_path_buf()).unwrap();
         let mut view = gw.try_view().unwrap();
         let card = |view: &gateway::View| {
-            derive_gateway_card(view, &HashMap::new(), 1000, 0, &HashSet::new())
+            derive_gateway_card(view, &HashMap::new(), 1000, &HashSet::new())
         };
         view.running = false;
         view.recovery_pending = false;
