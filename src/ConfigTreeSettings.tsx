@@ -686,7 +686,6 @@ export default function ConfigTreeSettings({
   const shown = groups.includes(group) ? group : groups[0];
   // Patches run one after another, each on the text the one before it produced.
   const latest = useRef(text),
-    seen = useRef(text),
     textPropRef = useRef(text),
     treeTextRef = useRef<string | null>(
       initialTree && initialTree.text === text ? text : null,
@@ -715,26 +714,26 @@ export default function ConfigTreeSettings({
       ]),
     [],
   );
+  const stopTimer = () => {
+    window.clearTimeout(timerRef.current);
+    timerRef.current = undefined;
+  };
+  /** Drops everything queued or on its way; the draft is the text as given. */
   const discardPending = useCallback(() => {
     epochRef.current += 1;
-    if (timerRef.current !== undefined) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = undefined;
-    }
+    stopTimer();
     pendingList.current = [];
     settled.current = [];
     inFlightIds.current.clear();
     lastFlushError.current = null;
-    seen.current = latest.current = textPropRef.current;
-    setAhead([]);
+    latest.current = textPropRef.current;
+    setAhead((prev) => (prev.length ? [] : prev));
     setError("");
+    // The dropped queue must not leave the parent thinking a change is pending.
     pendingCb.current?.(false);
   }, []);
   const flushPending = useCallback((): Promise<string> => {
-    if (timerRef.current !== undefined) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = undefined;
-    }
+    stopTimer();
     const epoch = epochRef.current;
     const run = queue.current.then(async () => {
       // Changes made while a batch is applied join the next round; flushing
@@ -764,7 +763,6 @@ export default function ConfigTreeSettings({
             (item) => !appliedIds.has(item.id),
           );
           latest.current = cur;
-          seen.current = cur;
           changed.current(cur);
         };
         try {
@@ -833,37 +831,16 @@ export default function ConfigTreeSettings({
     if (controlRef) controlRef.current = ctrl;
     return () => {
       if (controlRef?.current === ctrl) controlRef.current = null;
-      epochRef.current += 1;
-      pendingList.current = [];
-      inFlightIds.current.clear();
-      if (timerRef.current !== undefined) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = undefined;
-      }
-      // The dropped queue must not leave the parent thinking a change is pending.
-      pendingCb.current?.(false);
+      discardPending();
     };
   }, [controlRef, flushPending, discardPending]);
 
   useEffect(() => {
-    if (seen.current !== text) {
-      if (seen.current.replace(/\r?\n/g, "\r\n") === text) {
-        seen.current = latest.current = text;
-      } else {
-        epochRef.current += 1;
-        if (timerRef.current !== undefined) {
-          window.clearTimeout(timerRef.current);
-          timerRef.current = undefined;
-        }
-        pendingList.current = [];
-        settled.current = [];
-        inFlightIds.current.clear();
-        lastFlushError.current = null;
-        seen.current = latest.current = text;
-        setAhead((prev) => (prev.length ? [] : prev));
-        setError("");
-        pendingCb.current?.(false);
-      }
+    if (latest.current !== text) {
+      // The draft given back with CRLF line ends is still the one patched.
+      if (latest.current.replace(/\r?\n/g, "\r\n") === text)
+        latest.current = text;
+      else discardPending();
     }
     // This tree has every patch written so far; what is queued stays ahead of it.
     const show = (next: ConfigTreeNode) => {
@@ -888,7 +865,13 @@ export default function ConfigTreeSettings({
     return () => {
       stale = true;
     };
-  }, [format, text, redraw]);
+  }, [format, text, redraw, discardPending]);
+  /** Writes what is queued: now, or once typing has paused. */
+  const schedule = (debounced?: boolean) => {
+    stopTimer();
+    if (debounced) timerRef.current = window.setTimeout(schedule, 180);
+    else void flushPending().catch(() => {});
+  };
   const editing: Editing = {
     guarded,
     get: (path) => {
@@ -896,9 +879,7 @@ export default function ConfigTreeSettings({
       return node ? plain(node) : undefined;
     },
     secret: (path) => (live && nodeAt(live, path))?.kind === "secret",
-    flush: () => {
-      void flushPending().catch(() => {});
-    },
+    flush: () => schedule(),
     change: (path, value, debounced) => {
       const key = JSON.stringify(path);
       const normalized =
@@ -944,22 +925,9 @@ export default function ConfigTreeSettings({
           lastFlushError.current = null;
           setError("");
           if (pendingList.current.length === 0) {
-            if (timerRef.current !== undefined) {
-              window.clearTimeout(timerRef.current);
-              timerRef.current = undefined;
-            }
+            stopTimer();
             pendingCb.current?.(false);
-          } else if (debounced) {
-            if (timerRef.current !== undefined) {
-              window.clearTimeout(timerRef.current);
-            }
-            timerRef.current = window.setTimeout(() => {
-              timerRef.current = undefined;
-              void flushPending().catch(() => {});
-            }, 180);
-          } else {
-            void flushPending().catch(() => {});
-          }
+          } else schedule(debounced);
           return;
         }
       }
@@ -973,17 +941,7 @@ export default function ConfigTreeSettings({
       }
       redraw();
       pendingCb.current?.(true);
-      if (debounced) {
-        if (timerRef.current !== undefined) {
-          window.clearTimeout(timerRef.current);
-        }
-        timerRef.current = window.setTimeout(() => {
-          timerRef.current = undefined;
-          void flushPending().catch(() => {});
-        }, 180);
-      } else {
-        void flushPending().catch(() => {});
-      }
+      schedule(debounced);
     },
   };
   return (
