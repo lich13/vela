@@ -1266,7 +1266,6 @@
 .copy-targets button {
   justify-content: flex-start;
 }
-}
 
 /* pi's links: the platform over what stands of its node, the switch on the right. */
 .pi-links-hint {
@@ -1296,4 +1295,5 @@
 .provider-form .account-provider-status {
   margin: 0;
   font-size: 12px;
+}
 }
