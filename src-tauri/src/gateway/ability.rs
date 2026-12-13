@@ -136,7 +136,7 @@ pub(crate) struct Learned(Arc<Mutex<HashMap<Key, SystemTime>>>);
 impl Learned {
     /// Whether `provider` serves `ability` as of `now`.
     // Routing asks `admits`; only the tests ask one ability at a time.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn able(
         &self,
         provider: &Provider,

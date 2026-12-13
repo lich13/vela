@@ -1,4 +1,5 @@
-//! The literal conditions here are shared by classification and the rule directory.
+//! The literal conditions classification reads, and the custom rules users
+//! add to them.
 use crate::{
     errors::code,
     events::ErrorBasis,
@@ -52,7 +53,6 @@ pub fn validate(rules: &[Rule]) -> Result<()> {
     }
     Ok(())
 }
-#[derive(Serialize)]
 pub struct Code {
     pub value: &'static str,
     pub category: ErrorBasis,

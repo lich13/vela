@@ -792,35 +792,11 @@ impl Scheduler {
     }
     #[cfg(test)]
     pub fn websocket_retries(&self) -> Vec<CapacityRetry> {
-        self.retries(WaitKind::Websocket)
+        self.view_data(&[]).websocket
     }
     #[cfg(test)]
     pub fn transient_retries(&self) -> Vec<CapacityRetry> {
-        self.retries(WaitKind::Transient)
-    }
-    #[cfg(test)]
-    fn retries(&self, kind: WaitKind) -> Vec<CapacityRetry> {
-        let s = self.0.state.lock();
-        let mut result: Vec<_> = s
-            .capacity_waits
-            .values()
-            .filter(|wait| wait.kind == kind)
-            .map(|wait| CapacityRetry {
-                provider_id: wait.provider.clone(),
-                existing_owner: kind == WaitKind::ExistingCapacity,
-                retry_in: wait
-                    .until
-                    .saturating_duration_since(Instant::now())
-                    .as_millis()
-                    .div_ceil(1000) as u64,
-            })
-            .collect();
-        result.sort_by(|a, b| {
-            a.provider_id
-                .cmp(&b.provider_id)
-                .then(a.retry_in.cmp(&b.retry_in))
-        });
-        result
+        self.view_data(&[]).transient
     }
     pub async fn wait_capacity(
         &self,

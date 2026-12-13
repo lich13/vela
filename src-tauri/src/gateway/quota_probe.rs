@@ -99,19 +99,7 @@ impl Service {
         id: &str,
         version: &str,
     ) -> (bool, Option<QuotaCheck>) {
-        let probes = self.0.probes.lock();
-        probes
-            .entries
-            .get(&(id.into(), version.into()))
-            .map_or((false, None), |entry| {
-                (
-                    entry
-                        .flight
-                        .upgrade()
-                        .is_some_and(|f| f.result.lock().is_none()),
-                    entry.last.clone(),
-                )
-            })
+        self.0.probes.lock().probe_view_in_lock(id, version)
     }
     pub(in crate::gateway) async fn probe(&self, input: Query) -> QuotaCheck {
         let deadline = Instant::now() + DEADLINE;
