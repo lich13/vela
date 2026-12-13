@@ -164,6 +164,7 @@ impl Service {
         self.save(&mut data, next)?;
         Self::cancel_automatic(&data, client, provider, false);
         data.detection_status.remove(&scope_key(client, provider));
+        data.failed_starts.remove(&scope_key(client, provider));
         drop(data);
         self.0.scheduler_wake.notify_one();
         self.changed();
@@ -379,10 +380,11 @@ impl Service {
                 needs_immediate_eval = true;
                 break;
             };
-            // A round that failed to start is tried again after the default
-            // wait, not at once, every second, while its time stays past.
-            if let Some(next_at) = status.next_at.filter(|_| status.error.is_none()) {
-                let rem = next_at.saturating_sub(wall).max(0);
+            // A round that failed to start is tried again at its own time,
+            // not at once, every second, while its due time stays past.
+            if let Some(next_at) = status.next_at {
+                let retry = data.failed_starts.get(key).map_or(next_at, |f| f.0);
+                let rem = next_at.max(retry).saturating_sub(wall).max(0);
                 earliest_ms = Some(earliest_ms.map_or(rem, |cur| cur.min(rem)));
             }
             if let Some(cooldown) = status.cooldown_until {
@@ -491,6 +493,7 @@ impl Service {
                 }
             }
             data.detection_status.retain(|key, _| !gone(key));
+            data.failed_starts.retain(|key, _| !gone(key));
             let platform = data
                 .saved
                 .platforms
@@ -605,9 +608,17 @@ impl Service {
                     .last_started_at
                     .map(|start| start + 300_000)
                     .filter(|until| *until > at);
+                // Until its time to try again, a round that failed to start
+                // keeps waiting with the reason it failed.
+                let start_error = data
+                    .failed_starts
+                    .get(&scope_key(client, &provider.id))
+                    .filter(|(retry, _)| *retry > at)
+                    .map(|(_, message)| message.clone());
                 let error = match status {
                     "statsUnavailable" => data.frequency_error.get(client_key(client)).cloned(),
                     "modelsUnavailable" => cache_error,
+                    "waiting" => start_error.clone(),
                     _ => None,
                 };
                 let status_value = DetectionStatus {
@@ -623,7 +634,10 @@ impl Service {
                 };
                 data.detection_status
                     .insert(scope_key(client, &provider.id), status_value);
-                if status == "waiting" && next_at.is_some_and(|due| due <= at) {
+                if status == "waiting"
+                    && start_error.is_none()
+                    && next_at.is_some_and(|due| due <= at)
+                {
                     launch.push((provider.id.clone(), config));
                 }
             }
@@ -663,15 +677,19 @@ impl Service {
                 },
                 true,
             );
-            if let Err(error) = started {
-                if let Some(status) = self
-                    .0
-                    .data
-                    .lock()
-                    .detection_status
-                    .get_mut(&scope_key(client, &provider_id))
-                {
-                    status.error = Some(error.message);
+            let key = scope_key(client, &provider_id);
+            let retry = self.now() + 60_000;
+            let mut data = self.0.data.lock();
+            match started {
+                Ok(_) => {
+                    data.failed_starts.remove(&key);
+                }
+                Err(error) => {
+                    data.failed_starts
+                        .insert(key.clone(), (retry, error.message.clone()));
+                    if let Some(status) = data.detection_status.get_mut(&key) {
+                        status.error = Some(error.message);
+                    }
                 }
             }
         }
