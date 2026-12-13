@@ -341,7 +341,7 @@ enum Scan {
     Failed,
     /// It is read on from its cursor: its key, the cursor as kept and read,
     /// and what the file was like.
-    Read(String, Option<String>, Option<Cursor>, std::fs::Metadata),
+    Read(Box<(String, Option<String>, Option<Cursor>, std::fs::Metadata)>),
 }
 pub fn sync(
     store: &mut impl Repository,
@@ -439,7 +439,7 @@ pub fn sync(
             metadata.insert(key.clone(), value);
             scans.push_back(match saved {
                 None => Scan::Settled,
-                Some(saved) => Scan::Read(key, saved_raw, saved, st),
+                Some(saved) => Scan::Read(Box::new((key, saved_raw, saved, st))),
             });
         }
     }
@@ -459,11 +459,16 @@ pub fn sync(
         let scan = match scans.pop_front() {
             Some(Scan::Failed) => continue,
             Some(Scan::Settled) => None,
-            Some(Scan::Read(key, _, _, _)) if rebuild => Some((key, None, None)),
-            Some(Scan::Read(key, raw, cursor, meta)) => cursor
-                .as_ref()
-                .is_none_or(|c| !untouched(&meta, c.complete, &c.identity, c.offset, &c.modified))
-                .then_some((key, raw, cursor)),
+            Some(Scan::Read(read)) if rebuild => Some((read.0, None, None)),
+            Some(Scan::Read(read)) => {
+                let (key, raw, cursor, meta) = *read;
+                cursor
+                    .as_ref()
+                    .is_none_or(|c| {
+                        !untouched(&meta, c.complete, &c.identity, c.offset, &c.modified)
+                    })
+                    .then_some((key, raw, cursor))
+            }
             None if rebuild => Some((key, None, None)),
             None => {
                 let raw = prefetched.remove(&key);
