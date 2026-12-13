@@ -128,6 +128,26 @@ async fn first_connection_failure_recovers_on_owner_without_touching_backup() {
 }
 
 #[tokio::test]
+async fn the_wait_before_an_owner_retry_is_listed_as_a_retry() {
+    let (_dir, gateway, port, _backup) = setup().await;
+    let g = gateway.clone();
+    let pending = tokio::spawn(async move { followup(&g).await });
+    waiting(&gateway).await;
+    assert!(gateway
+        .view()
+        .pending_requests
+        .iter()
+        .any(|p| p.phase == "retry"));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let restored = tokio::spawn(serve_once(listener, 200));
+    assert_eq!(pending.await.unwrap()["provider"], "owner");
+    restored.await.unwrap();
+    gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn persistent_connection_failures_retry_twice_before_safe_failover() {
     let (_dir, gateway, _port, backup) = setup().await;
     assert_eq!(followup(&gateway).await["provider"], "backup");
