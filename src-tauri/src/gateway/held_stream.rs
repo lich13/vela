@@ -320,20 +320,23 @@ pub(super) async fn waiting(
                 }
             }
         };
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            let _ = tx
-                .send(Ok(
-                    response_error_frame(call, response, status, client).await
-                ))
-                .await;
-            return;
-        }
-        // A streamed request must get events; JSON cannot be spliced into an SSE body.
-        if !super::forward::event_stream(response.headers()) {
-            let _ = tx
-                .send(Ok(response_error_frame(call, response, 502, client).await))
-                .await;
+        let failed = if !response.status().is_success() {
+            Some(response.status().as_u16())
+        } else if !super::forward::event_stream(response.headers()) {
+            // A streamed request must get events; JSON cannot be spliced into an SSE body.
+            Some(502)
+        } else {
+            None
+        };
+        if let Some(status) = failed {
+            // Its body is read to say why, and given back as soon as the client leaves.
+            tokio::select! {
+                biased;
+                _ = tx.closed() => {}
+                frame = response_error_frame(call, response, status, client) => {
+                    let _ = tx.send(Ok(frame)).await;
+                }
+            }
             return;
         }
         let encoding = super::forward::content_encoding(response.headers()).unwrap_or("");
@@ -493,5 +496,43 @@ mod tests {
                 "{chat}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_client_gone_while_an_answer_that_is_no_stream_is_read_gets_it_given_back() {
+        use http_body_util::{BodyExt, StreamBody};
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let (open, opened) = tokio::sync::oneshot::channel();
+        let (read, partly_read) = tokio::sync::oneshot::channel();
+        let (held, given_back) = tokio::sync::oneshot::channel::<()>();
+        // Some of the answer, then nothing: the relay behind a body frees its
+        // provider when the body is dropped.
+        let frames = async_stream::stream! {
+            let _held = held;
+            yield Ok::<_, super::BoxError>(super::Frame::data(super::Bytes::from_static(
+                b"partial fixture",
+            )));
+            let _ = read.send(());
+            std::future::pending::<()>().await;
+        };
+        open.send(()).unwrap();
+        let response = super::waiting(
+            Box::pin(async move { answered.await.unwrap() }),
+            opened,
+            Call::Messages,
+            super::ClientId::Claude,
+        )
+        .await;
+        let plain = super::Response::builder()
+            .header(super::header::CONTENT_TYPE, "text/plain")
+            .body(StreamBody::new(frames).boxed_unsync())
+            .unwrap();
+        assert!(answer.send(plain).is_ok());
+        partly_read.await.unwrap();
+        drop(response);
+        tokio::time::timeout(std::time::Duration::from_secs(2), given_back)
+            .await
+            .expect("the answer was kept after its client left")
+            .unwrap_err();
     }
 }
