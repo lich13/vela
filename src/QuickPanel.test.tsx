@@ -34,9 +34,11 @@ import {
   gatewayDemo,
   instanceState,
   piGatewayDemo,
+  quotaFixture,
+  quotaPlan,
   tokyo,
 } from "./test-fixtures";
-import type { GatewayState, ProviderQuota } from "./types";
+import type { GatewayState } from "./types";
 beforeEach(() => {
   localStorage.clear();
   mock.command.mockReset();
@@ -122,27 +124,16 @@ it.each(["codex", "claude", "grok", "dsh"] as const)(
 it("omits the provider/account tab row, hides wallet placeholder badges, and compacts large balances", async () => {
   const gateway = structuredClone(gatewayDemo);
   const p = gateway.providers[0];
-  p.quota = {
-    providerId: p.id,
-    version: p.quotaVersion,
-    state: "ok",
-    source: "sub2api",
+  p.quota = quotaFixture(p, {
     checkedAt: 1,
     successAt: 1,
-    retryAt: null,
-    stale: false,
-    error: null,
-    keyStatus: null,
     plans: [
-      {
+      quotaPlan({
         name: "钱包余额",
         remaining: 87495.917,
         used: null,
         total: null,
-        unit: "USD",
-        unlimited: false,
-        resetAt: null,
-      },
+      }),
     ],
     subscriptions: [
       {
@@ -153,11 +144,7 @@ it("omits the provider/account tab row, hides wallet placeholder badges, and com
         plans: [],
       },
     ],
-    expiresAt: null,
-    expiresAtUnix: null,
-    today: null,
-    totalUsage: null,
-  } as ProviderQuota;
+  });
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       if (name === "get_state" || name === "switch_account")
@@ -303,28 +290,10 @@ it("keeps provider settings HTTP/SSE-only and opens the API editor", async () =>
 it("keeps the provider quota beside the name in the quick panel", async () => {
   const gateway = structuredClone(gatewayDemo);
   const p = gateway.providers[0];
-  p.quota = {
-    providerId: p.id,
-    version: p.quotaVersion,
-    state: "ok",
-    source: "sub2api",
+  p.quota = quotaFixture(p, {
     checkedAt: 1,
     successAt: 1,
-    retryAt: null,
-    stale: false,
-    error: null,
-    keyStatus: null,
-    plans: [
-      {
-        name: "API Key 配额",
-        remaining: 8,
-        used: 2,
-        total: 10,
-        unit: "USD",
-        unlimited: false,
-        resetAt: null,
-      },
-    ],
+    plans: [quotaPlan({ name: "API Key 配额" })],
     subscriptions: [
       {
         name: "Pro",
@@ -334,11 +303,7 @@ it("keeps the provider quota beside the name in the quick panel", async () => {
         plans: [],
       },
     ],
-    expiresAt: null,
-    expiresAtUnix: null,
-    today: null,
-    totalUsage: null,
-  } as ProviderQuota;
+  });
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       if (name === "get_state" || name === "switch_account")

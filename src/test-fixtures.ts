@@ -12,6 +12,8 @@ import {
   type EntryKey,
   type GatewayState,
   type Provider,
+  type ProviderQuota,
+  type QuotaPlan,
   type ViewState,
 } from "./types";
 import {
@@ -485,6 +487,46 @@ export const piGatewayDemo: GatewayState = {
     ),
   },
 };
+
+/** A plan of a provider's quota: 8 of 10 USD left, with no reset. */
+export function quotaPlan(overrides: Partial<QuotaPlan> = {}): QuotaPlan {
+  return {
+    name: "每日",
+    remaining: 8,
+    used: 2,
+    total: 10,
+    unit: "USD",
+    unlimited: false,
+    resetAt: null,
+    ...overrides,
+  };
+}
+
+/** A provider's quota as last read, with one plan of {@link quotaPlan}. */
+export function quotaFixture(
+  provider: Provider,
+  overrides: Partial<ProviderQuota> = {},
+): ProviderQuota {
+  return {
+    providerId: provider.id,
+    version: provider.quotaVersion,
+    state: "ok",
+    source: "sub2api",
+    checkedAt: 1_800_000_000,
+    successAt: 1_800_000_000,
+    retryAt: null,
+    stale: false,
+    error: null,
+    keyStatus: null,
+    plans: [quotaPlan()],
+    subscriptions: [],
+    expiresAt: null,
+    expiresAtUnix: null,
+    today: null,
+    totalUsage: null,
+    ...overrides,
+  };
+}
 
 /** Has the document say it is shown, or with `false` hidden. */
 export function showDocument(shown = true) {

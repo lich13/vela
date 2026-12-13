@@ -1,45 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientId, Provider, ProviderQuota, QuotaPlan } from "./types";
+import type { ClientId, Provider, ProviderQuota } from "./types";
 import { deferred } from "./test-bridge";
-
-function quotaPlan(overrides: Partial<QuotaPlan> = {}): QuotaPlan {
-  return {
-    name: "每日",
-    remaining: 8,
-    used: 2,
-    total: 10,
-    unit: "USD",
-    unlimited: false,
-    resetAt: null,
-    ...overrides,
-  };
-}
-
-function quotaFixture(
-  provider: Provider,
-  overrides: Partial<ProviderQuota> = {},
-): ProviderQuota {
-  return {
-    providerId: provider.id,
-    version: provider.quotaVersion,
-    state: "ok",
-    source: "sub2api",
-    checkedAt: 1_800_000_000,
-    successAt: 1_800_000_000,
-    retryAt: null,
-    stale: false,
-    error: null,
-    keyStatus: null,
-    plans: [quotaPlan()],
-    subscriptions: [],
-    expiresAt: null,
-    expiresAtUnix: null,
-    today: null,
-    totalUsage: null,
-    ...overrides,
-  };
-}
 const mock = vi.hoisted(() => ({
   command: vi.fn(),
   freeze: vi.fn(),
@@ -53,7 +15,12 @@ vi.mock("./bridge", () => ({
   }),
 }));
 import { QuotaInfo, useProviderQuota } from "./Quota";
-import { gatewayDemo, showDocument } from "./test-fixtures";
+import {
+  gatewayDemo,
+  quotaFixture,
+  quotaPlan,
+  showDocument,
+} from "./test-fixtures";
 let provider: Provider;
 function result(p = provider): ProviderQuota {
   return {
