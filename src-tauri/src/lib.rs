@@ -1698,7 +1698,7 @@ pub fn run() {
                 })
                 .build(app)?;
             #[cfg(target_os = "macos")]
-            tray_macos::install(&tray)?;
+            tray_macos::install(&tray, quota.menu())?;
             // The first rows were made before there was a menu to draw them
             // in the way they are styled: see `tray_macos::style`.
             #[cfg(target_os = "macos")]
