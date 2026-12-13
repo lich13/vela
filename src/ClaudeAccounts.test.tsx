@@ -459,6 +459,98 @@ describe("ClaudeAccounts", () => {
     );
   });
 
+  it("holds the delete confirmation open while the request is out, so its failure shows there", async () => {
+    const setError = vi.fn();
+    let fail!: (error: unknown) => void;
+    answer({
+      delete_claude_account: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    });
+    render(<ClaudeAccounts notify={vi.fn()} setError={setError} />);
+    await screen.findByText("工作账号");
+    fireEvent.click(within(row("个人账号")).getByText("删除"));
+    const remove = screen.getByRole("dialog", { name: "删除账号" });
+    const cancel = within(remove).getByRole("button", { name: "取消" });
+    expect(cancel).toBeEnabled();
+    fireEvent.click(within(remove).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(cancel).toBeDisabled());
+    fireEvent.click(cancel);
+    await act(async () => {
+      fail({ code: "CONFLICT", message: "Claude 登录状态已变化，请刷新后重试" });
+    });
+    expect(await within(remove).findByRole("alert")).toHaveTextContent(
+      "Claude 登录状态已变化，请刷新后重试",
+    );
+    expect(setError).not.toHaveBeenCalledWith(
+      "Claude 登录状态已变化，请刷新后重试",
+    );
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
+    const notify = vi.fn();
+    const tokyo: InstanceState["machines"][number] = {
+      id: "m1",
+      name: "东京",
+      kind: "linux",
+      sshHost: "tokyo.example.invalid",
+      fallbackHost: null,
+      useSudo: false,
+    };
+    const server = (unsupported: string[]): InstanceState => ({
+      revision: "",
+      active: "m1",
+      machines: [tokyo],
+      connection: { status: "connected", version: null, error: null, unsupported },
+    });
+    const items = () =>
+      [...row("工作账号").querySelectorAll(".menu-popover button")].map(
+        (button) => button.textContent,
+      );
+    mockCommand.mockImplementation(async (name: string) =>
+      name === "copy_account"
+        ? "updated"
+        : name === "get_gateway"
+          ? { clientId: "claude", running: false }
+          : initialState,
+    );
+    render(<ClaudeAccounts notify={notify} setError={vi.fn()} />);
+    await screen.findByText("工作账号");
+    // This machine alone has nowhere to copy to.
+    expect(items()).toEqual(["重命名", "删除"]);
+    act(() => setInstanceState(server(["export_claude_account_document"])));
+    expect(items()).toEqual(["重命名", "删除"]);
+    act(() => setInstanceState(server([])));
+    expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
+    act(() => setInstanceState({ ...baseInstance, machines: [tokyo] }));
+    expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
+
+    fireEvent.click(within(row("工作账号")).getByText("复制到其他实例"));
+    const dialog = screen.getByRole("dialog", { name: "复制账号" });
+    // The login goes on being used here too.
+    expect(within(dialog).getByRole("note")).toHaveClass("banner", "warning");
+    fireEvent.click(within(dialog).getByRole("button", { name: "东京" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("「东京」已有此账号，已更新登录"));
+    expect(
+      mockCommand.mock.calls.filter(([name]) => name === "copy_account"),
+    ).toEqual([
+      [
+        "copy_account",
+        {
+          client: "claude",
+          accountId: "acct-1",
+          instance: "local",
+          target: "m1",
+        },
+      ],
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("auto-updates accounts from claude-auth-state events", async () => {
     const notify = vi.fn();
     answer();
@@ -598,7 +690,7 @@ describe("ClaudeAccounts", () => {
     ).toBeEnabled();
   });
 
-  it("warns of a login shared by two machines in the export picker only", async () => {
+  it("warns of a login shared by two machines in the export picker, not on the page", async () => {
     answer();
     render(<ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />);
     await screen.findByText("工作账号");

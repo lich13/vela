@@ -109,3 +109,16 @@ export function useInstance() {
         supports("stop_gateway")),
   };
 }
+/**
+ * Where else something on the instance `shown` can be copied to: this machine
+ * when a server is shown, then every other server.
+ */
+export const otherInstances = (
+  state: InstanceState,
+  shown: string,
+): { id: string; name: string }[] => [
+  ...(shown === "local" ? [] : [{ id: "local", name: "本机" }]),
+  ...state.machines
+    .filter((machine) => machine.id !== shown)
+    .map(({ id, name }) => ({ id, name })),
+];

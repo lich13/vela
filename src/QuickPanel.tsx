@@ -270,12 +270,9 @@ function QuickContent({
         setGateway(s);
       }
     });
-    let frozen: boolean | null = null;
-    watch("gateway-freeze", (state) => {
-      const selectedFrozen =
-        state.clients.find((c) => c.clientId === clientId)?.frozen ?? false;
-      if (frozen === selectedFrozen) return;
-      frozen = selectedFrozen;
+    // A read counts, whether it answers or fails, only while nothing newer
+    // has come: neither an event nor a later read.
+    const read = () => {
       const request = ++gatewaySequence;
       void command("get_gateway", { clientId })
         .then((next) => {
@@ -285,34 +282,21 @@ function QuickContent({
           }
         })
         .catch((e) => {
-          if (!disposed) readFailed(e);
+          if (!disposed && request === gatewaySequence) readFailed(e);
         });
+    };
+    let frozen: boolean | null = null;
+    watch("gateway-freeze", (state) => {
+      const selectedFrozen =
+        state.clients.find((c) => c.clientId === clientId)?.frozen ?? false;
+      if (frozen === selectedFrozen) return;
+      frozen = selectedFrozen;
+      read();
     });
     watch("panel-visibility", (value) => {
-      if (value) {
-        const request = ++gatewaySequence;
-        void command("get_gateway", { clientId })
-          .then((next) => {
-            if (!disposed && request === gatewaySequence) {
-              received = true;
-              setGateway(next);
-            }
-          })
-          .catch((e) => {
-            if (!disposed && request === gatewaySequence) readFailed(e);
-          });
-      }
+      if (value) read();
     });
-    void command("get_gateway", { clientId })
-      .then((g) => {
-        if (!disposed && gatewaySequence === 0) {
-          received = true;
-          setGateway(g);
-        }
-      })
-      .catch((e) => {
-        if (!disposed) readFailed(e);
-      });
+    read();
     return () => {
       disposed = true;
       events.dispose();

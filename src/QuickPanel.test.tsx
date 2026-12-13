@@ -519,6 +519,29 @@ it("keeps a gateway event that arrives before the initial panel reads", async ()
   ).toBeInTheDocument();
 });
 
+it("says nothing of a first panel read that fails after a gateway event has shown the state", async () => {
+  const original = mock.command.getMockImplementation()!;
+  let fail!: (error: unknown) => void;
+  mock.command.mockImplementation((name, args) =>
+    name === "get_gateway"
+      ? new Promise<GatewayState>((_, reject) => {
+          fail = reject;
+        })
+      : original(name, args),
+  );
+  render(<QuickPanel />);
+  await act(async () => {
+    mock.listeners.get("gateway-state")!(structuredClone(gatewayDemo));
+  });
+  await act(async () => {
+    fail({ code: "IO", message: "无法读取网关状态" });
+  });
+  expect(
+    await screen.findByText(gatewayDemo.providers[0].name),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("无法读取网关状态")).not.toBeInTheDocument();
+});
+
 it("shows a gateway run for pi alone as such, with its power still taking the client over", async () => {
   const original = mock.command.getMockImplementation()!;
   mock.command.mockImplementation((name, args) =>

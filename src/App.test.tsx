@@ -810,6 +810,124 @@ describe("user workflows", () => {
       screen.queryByRole("dialog", { name: "确认操作" }),
     ).not.toBeInTheDocument();
   });
+  it("holds a Codex account's delete dialog open while the request is out, so its failure shows there", async () => {
+    const user = userEvent.setup();
+    let fail!: (error: unknown) => void;
+    const answer = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(
+      async (name: string, args: Record<string, unknown>) =>
+        name === "delete_account"
+          ? new Promise((_, reject) => {
+              fail = reject;
+            })
+          : answer(name, args),
+    );
+    render(<App />);
+    await user.click(
+      within(
+        (await screen.findByText("工作账号")).closest<HTMLElement>(
+          ".account-row",
+        )!,
+      ).getByText("删除"),
+    );
+    const dialog = within(screen.getByRole("dialog", { name: "删除账号" }));
+    const close = dialog.getByRole("button", { name: "关闭对话框" });
+    expect(close).toBeEnabled();
+    await user.click(dialog.getByRole("button", { name: "删除账号" }));
+    expect(close).toBeDisabled();
+    await user.click(close);
+    await user.keyboard("{Escape}");
+    await act(async () => {
+      fail({ code: "ACCOUNT", message: "账号不存在" });
+    });
+    expect(await dialog.findByRole("alert")).toHaveTextContent("账号不存在");
+    expect(close).toBeEnabled();
+    await user.click(close);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+  it("offers a copy to another instance for a ChatGPT account only, where there is one and this one hands its accounts out", async () => {
+    const user = userEvent.setup();
+    mocks.local.mockImplementation(async () => structuredClone(state));
+    const answer = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(
+      async (name: string, args: Record<string, unknown>) =>
+        name === "copy_account" ? "updated" : answer(name, args),
+    );
+    const shown = (active: string, unsupported: string[] = []): InstanceState => ({
+      revision: "fixture",
+      active,
+      machines: [
+        {
+          id: "m1",
+          name: "东京",
+          kind: "linux",
+          sshHost: "tokyo.example.invalid",
+          fallbackHost: null,
+          useSudo: false,
+        },
+      ],
+      connection: {
+        status: active === "local" ? "local" : "connected",
+        version: null,
+        error: null,
+        unsupported,
+      },
+    });
+    const items = async (name: string) =>
+      [
+        ...(await screen.findByText(name))
+          .closest<HTMLElement>(".account-row")!
+          .querySelectorAll(".menu-popover button"),
+      ].map((button) => button.textContent);
+    const view = render(<App />);
+    try {
+      // This machine alone has nowhere to copy to.
+      expect(await items("个人账号")).toEqual(["重命名", "删除"]);
+      act(() => setInstanceState(shown("m1", ["export_account_documents"])));
+      expect(await items("个人账号")).toEqual(["重命名", "删除"]);
+      act(() => setInstanceState(shown("m1")));
+      expect(await items("个人账号")).toEqual([
+        "重命名",
+        "复制到其他实例",
+        "删除",
+      ]);
+      // An API key is not a login another instance takes.
+      expect(await items("工作账号")).toEqual(["重命名", "删除"]);
+
+      await user.click(
+        within(
+          screen.getByText("个人账号").closest<HTMLElement>(".account-row")!,
+        ).getByText("复制到其他实例"),
+      );
+      const dialog = within(screen.getByRole("dialog", { name: "复制账号" }));
+      expect(dialog.queryByRole("note")).not.toBeInTheDocument();
+      await user.click(dialog.getByRole("button", { name: "本机" }));
+      expect(mocks.command).toHaveBeenCalledWith("copy_account", {
+        client: "codex",
+        accountId: "a",
+        instance: "m1",
+        target: "local",
+      });
+      expect(
+        await screen.findByText("「本机」已有此账号，已更新登录"),
+      ).toHaveClass("toast");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      setInstanceState({
+        revision: "",
+        active: "local",
+        machines: [],
+        connection: {
+          status: "local",
+          version: null,
+          error: null,
+          unsupported: [],
+        },
+      });
+      mocks.local.mockReset();
+    }
+  });
   it("asks before a client switch drops the rename draft of the Claude or the Antigravity accounts", async () => {
     const user = userEvent.setup();
     withClientAccounts();

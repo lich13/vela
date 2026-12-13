@@ -516,6 +516,96 @@ describe("AntigravityAccounts", () => {
     expect(setError).not.toHaveBeenCalledWith("Antigravity 凭据状态已变更");
   });
 
+  it("holds the delete confirmation open while the request is out, so its failure shows there", async () => {
+    const setError = vi.fn();
+    let fail!: (error: unknown) => void;
+    mockCommand.mockImplementation(async (name: string) =>
+      name === "delete_antigravity_account"
+        ? new Promise((_, reject) => {
+            fail = reject;
+          })
+        : initialState,
+    );
+    render(<AntigravityAccounts notify={vi.fn()} setError={setError} />);
+    await screen.findByText("OAuth 主号");
+    fireEvent.click(within(row("OAuth 备号")).getByText("删除"));
+    const remove = screen.getByRole("dialog", { name: "删除账号" });
+    const cancel = within(remove).getByRole("button", { name: "取消" });
+    expect(cancel).toBeEnabled();
+    fireEvent.click(within(remove).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(cancel).toBeDisabled());
+    fireEvent.click(cancel);
+    await act(async () => {
+      fail({ code: "CONFLICT", message: "Antigravity 凭据状态已变更" });
+    });
+    expect(await within(remove).findByRole("alert")).toHaveTextContent(
+      "Antigravity 凭据状态已变更",
+    );
+    expect(setError).not.toHaveBeenCalledWith("Antigravity 凭据状态已变更");
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
+    const notify = vi.fn();
+    const tokyo: InstanceState["machines"][number] = {
+      id: "m1",
+      name: "东京",
+      kind: "linux",
+      sshHost: "tokyo.example.invalid",
+      fallbackHost: null,
+      useSudo: false,
+    };
+    const server = (unsupported: string[]): InstanceState => ({
+      revision: "",
+      active: "m1",
+      machines: [tokyo],
+      connection: { status: "connected", version: null, error: null, unsupported },
+    });
+    const items = () =>
+      [...row("OAuth 备号").querySelectorAll(".menu-popover button")].map(
+        (button) => button.textContent,
+      );
+    mockCommand.mockImplementation(async (name: string) =>
+      name === "copy_account"
+        ? "skipped"
+        : name === "get_gateway"
+          ? { clientId: "claude", running: false }
+          : initialState,
+    );
+    render(<AntigravityAccounts notify={notify} setError={vi.fn()} />);
+    await screen.findByText("OAuth 备号");
+    // This machine alone has nowhere to copy to.
+    expect(items()).toEqual(["重命名", "删除"]);
+    act(() => setInstanceState(server(["export_antigravity_account_document"])));
+    expect(items()).toEqual(["重命名", "删除"]);
+    act(() => setInstanceState(server([])));
+    expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
+    act(() => setInstanceState({ ...baseInstance, machines: [tokyo] }));
+    expect(items()).toEqual(["重命名", "复制到其他实例", "删除"]);
+
+    fireEvent.click(within(row("OAuth 备号")).getByText("复制到其他实例"));
+    const dialog = screen.getByRole("dialog", { name: "复制账号" });
+    expect(within(dialog).queryByRole("note")).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "东京" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("「东京」已有此账号，未改动"));
+    expect(
+      mockCommand.mock.calls.filter(([name]) => name === "copy_account"),
+    ).toEqual([
+      [
+        "copy_account",
+        {
+          client: "antigravity",
+          accountId: "oauth-2",
+          instance: "local",
+          target: "m1",
+        },
+      ],
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("explains how an account appears when none is saved", async () => {
     mockCommand.mockResolvedValue({
       ...initialState,

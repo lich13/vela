@@ -27,9 +27,9 @@ import {
   Search,
   Plus,
   Check,
+  Copy,
   KeyRound,
   UserRound,
-  MoreHorizontal,
   X,
   FileInput,
   FileOutput,
@@ -45,6 +45,8 @@ import { enabledClients, useQuickPreferences } from "./enabled-clients";
 import { useInstance } from "./instance";
 import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
+import AccountCopy, { useAccountCopies } from "./AccountCopy";
+import { AccountMenu, AccountMenuItem } from "./AccountLibrary";
 import AntigravityAccounts from "./AntigravityAccounts";
 import ClaudeAccounts from "./ClaudeAccounts";
 import PiAccounts from "./PiAccounts";
@@ -474,6 +476,11 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       setBusy(false);
     }
   };
+  // A rename or a delete that is out keeps its dialog open, where its failure
+  // is told.
+  const [editBusy, setEditBusy] = useState(false);
+  const copies = useAccountCopies("codex");
+  const [copying, setCopying] = useState<Account | null>(null);
   const switchAccount = (a: Account) =>
     void action(async () => {
       if (!state) return;
@@ -943,36 +950,34 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
                           设备码刷新
                         </button>
                       )}
-                      <details className="account-menu">
-                        <summary aria-label={"管理 " + a.name}>
-                          <MoreHorizontal size={18} />
-                        </summary>
-                        <div className="menu-popover">
-                          <button
-                            onClick={(e) => {
-                              e.currentTarget
-                                .closest("details")
-                                ?.removeAttribute("open");
-                              setDialog({ action: "rename", account: a });
-                            }}
+                      <AccountMenu name={a.name}>
+                        <AccountMenuItem
+                          icon={Pencil}
+                          onPick={() =>
+                            setDialog({ action: "rename", account: a })
+                          }
+                        >
+                          重命名
+                        </AccountMenuItem>
+                        {/* Only a ChatGPT login is handed to another instance. */}
+                        {copies && a.kind === "chatgpt" && (
+                          <AccountMenuItem
+                            icon={Copy}
+                            onPick={() => setCopying(a)}
                           >
-                            <Pencil size={14} />
-                            重命名
-                          </button>
-                          <button
-                            className="danger"
-                            onClick={(e) => {
-                              e.currentTarget
-                                .closest("details")
-                                ?.removeAttribute("open");
-                              setDialog({ action: "delete", account: a });
-                            }}
-                          >
-                            <Trash2 size={14} />
-                            删除
-                          </button>
-                        </div>
-                      </details>
+                            复制到其他实例
+                          </AccountMenuItem>
+                        )}
+                        <AccountMenuItem
+                          icon={Trash2}
+                          danger
+                          onPick={() =>
+                            setDialog({ action: "delete", account: a })
+                          }
+                        >
+                          删除
+                        </AccountMenuItem>
+                      </AccountMenu>
                     </div>
                   </div>
                 ))
@@ -1044,6 +1049,7 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
                     ? "重命名账号"
                     : "删除账号"
           }
+          busy={editBusy}
           onClose={() => {
             void (async () => {
               const needsCloseConfirm =
@@ -1111,6 +1117,8 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
           ) : (
             <AccountEdit
               dialog={dialog}
+              busy={editBusy}
+              setBusy={setEditBusy}
               onDirtyChange={draftChanged.dialog}
               onDone={(s) => {
                 setState(s);
@@ -1119,6 +1127,14 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
             />
           )}
         </AppModal>
+      )}
+      {copying && (
+        <AccountCopy
+          client="codex"
+          account={copying}
+          notify={notify}
+          close={() => setCopying(null)}
+        />
       )}
       {exchangeMode && (
         <Suspense fallback={null}>

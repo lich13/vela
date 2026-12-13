@@ -2,14 +2,9 @@ import { subscriptions } from "./subscriptions";
 import { useEffect, useRef, useState } from "react";
 import { Moon, SquarePower, X } from "lucide-react";
 import { command } from "./bridge";
+import type { PowerState } from "./PowerSettings";
 import { errorOf } from "./types";
 import { useTransientError } from "./transient-error";
-type State = {
-  supported: boolean;
-  enabled: boolean;
-  batterySleep: number;
-  revision: string;
-};
 export default function QuickControls({
   visible,
   notify,
@@ -19,7 +14,7 @@ export default function QuickControls({
   notify: (s: string) => void;
   error: (s: string) => void;
 }) {
-  const [state, setState] = useState<State | null>(null),
+  const [state, setState] = useState<PowerState | null>(null),
     [powerBusy, setPowerBusy] = useState(false),
     [quitBusy, setQuitBusy] = useState<"codex" | "claude" | null>(null),
     [readError, setReadError] = useState(""),

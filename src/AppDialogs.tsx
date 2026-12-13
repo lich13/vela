@@ -48,10 +48,13 @@ import { useTransientError } from "./transient-error";
 
 export function AppModal({
   title,
+  busy = false,
   onClose,
   children,
 }: {
   title: string;
+  /** A request is out: the dialog stays open until it is answered. */
+  busy?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -64,12 +67,13 @@ export function AppModal({
     onBackdropClick,
     onCompositionStart,
     onCompositionEnd,
-  } = useDialogFocus({ onClose });
+  } = useDialogFocus({ busy, onClose });
   return (
     <dialog
       ref={ref}
       className="modal shared-modal"
       aria-label={title}
+      aria-busy={busy || undefined}
       onKeyDown={onKeyDown}
       onCancel={onCancel}
       onCompositionStart={onCompositionStart}
@@ -84,6 +88,7 @@ export function AppModal({
         <button
           className="icon-button"
           aria-label="关闭对话框"
+          disabled={busy}
           onClick={onClose}
         >
           <X size={18} />
@@ -535,16 +540,20 @@ export function SettingsForm({
 
 export function AccountEdit({
   dialog,
+  busy,
+  setBusy,
   onDirtyChange,
   onDone,
 }: {
   dialog: { action: "rename" | "delete"; account: Account };
+  /** Held by the window, whose dialog stays open while the request is out. */
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onDone: (s: ViewState) => void;
 }) {
   const [name, setName] = useState(dialog.account.name),
-    [error, setError] = useTransientError(),
-    [busy, setBusy] = useState(false);
+    [error, setError] = useTransientError();
   const isDirty = dialog.action === "rename" && name !== dialog.account.name;
   useDirtyReport(isDirty, onDirtyChange);
   return (
