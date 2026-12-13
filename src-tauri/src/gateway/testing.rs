@@ -42,6 +42,13 @@ impl CodexIdentity {
     pub(super) fn matches_home(&self, home: Option<&Path>) -> bool {
         home.is_some_and(|home| self.home_digest == home_digest(home))
     }
+    /// The same program in the same directory: only the session and the
+    /// thread, which every conversation changes, may differ.
+    pub(super) fn same_client(&self, other: &Self) -> bool {
+        self.user_agent == other.user_agent
+            && self.originator == other.originator
+            && self.home_digest == other.home_digest
+    }
     fn headers(&self, home: Option<&Path>) -> Result<HeaderMap> {
         let missing = || {
             AppError::new(

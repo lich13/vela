@@ -512,6 +512,23 @@ mod inner_state {
             self.routes_cache = None;
         }
 
+        /// What the client sent with its last successful request: its user
+        /// agent, and for Codex the whole identity. No route and no digest
+        /// is made of either, so that, as with a checkpoint, changing them
+        /// discards neither.
+        pub(in crate::gateway) fn business_identity_mut(
+            &mut self,
+        ) -> (
+            &mut Option<Vec<u8>>,
+            &mut Option<super::testing::CodexIdentity>,
+        ) {
+            let store = &mut self.editable.store;
+            (
+                &mut store.successful_user_agent,
+                &mut store.successful_codex_identity,
+            )
+        }
+
         // Auto-routing checkpoints only record the recovery target on disk; they do
         // not alter editable provider/listener configuration or require endpoint re-probing.
         pub(in crate::gateway) fn save_resume_checkpoint(
@@ -1826,7 +1843,7 @@ impl Gateway {
             next.successful_codex_identity = None;
             match next.persist(&self.0.data.join("gateway.json"), &state.revision) {
                 Ok(revision) => {
-                    state.editable_mut().store = next;
+                    *state.business_identity_mut().1 = None;
                     state.revision = revision;
                 }
                 Err(e) => {
@@ -3688,10 +3705,20 @@ impl Gateway {
                 .codex
                 .as_ref()
                 .filter(|id| id.matches_home(s.home.as_deref()));
-            if s.effective_user_agent() == Some(raw)
-                && codex.is_none_or(|id| s.effective_codex_identity() == Some(id))
-            {
-                return;
+            if s.effective_user_agent() == Some(raw) {
+                let known = s.effective_codex_identity();
+                if codex.is_none_or(|id| known == Some(id)) {
+                    return;
+                }
+                // With nothing waiting to be saved, the identity known is the
+                // saved one, and another conversation of the same program is
+                // kept beside it without a write: see where it is saved.
+                if s.pending_business_identity.is_none()
+                    && known.is_some_and(|known| codex.is_some_and(|id| id.same_client(known)))
+                {
+                    *s.business_identity_mut().1 = codex.cloned();
+                    return;
+                }
             }
             s.pending_business_identity = Some(identity);
         }
@@ -3723,12 +3750,20 @@ impl Gateway {
         let codex = identity
             .codex
             .filter(|identity| identity.matches_home(s.home.as_deref()));
-        if s.store.successful_user_agent.as_deref() == Some(raw)
-            && codex
-                .as_ref()
-                .is_none_or(|identity| s.store.successful_codex_identity.as_ref() == Some(identity))
-        {
-            return;
+        if s.store.successful_user_agent.as_deref() == Some(raw) {
+            let known = s.store.successful_codex_identity.as_ref();
+            if codex.as_ref().is_none_or(|id| known == Some(id)) {
+                return;
+            }
+            // The file is written for another program or directory, not for
+            // another conversation of the same one. Its session and thread
+            // are kept for the tests of this run and reach the file with
+            // whatever is saved next: a restart before that tests as the
+            // conversation saved last, which is one request's whole identity.
+            if known.is_some_and(|known| codex.as_ref().is_some_and(|id| id.same_client(known))) {
+                *s.business_identity_mut().1 = codex;
+                return;
+            }
         }
         let mut next = s.store.clone();
         next.successful_user_agent = Some(raw.to_vec());
@@ -3737,7 +3772,9 @@ impl Gateway {
         }
         match next.persist(&self.0.data.join("gateway.json"), &s.revision) {
             Ok(revision) => {
-                s.editable_mut().store = next;
+                let (user_agent, codex) = s.business_identity_mut();
+                *user_agent = next.successful_user_agent;
+                *codex = next.successful_codex_identity;
                 s.revision = revision;
             }
             Err(e) => {
