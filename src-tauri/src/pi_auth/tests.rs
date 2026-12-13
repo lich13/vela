@@ -69,6 +69,30 @@ impl Profiles for Answers {
         self.google.get(token).cloned()
     }
 }
+/// Answers as its `answers` do, and counts what it was asked while pi's
+/// lock `lock` was there.
+struct Watched {
+    answers: Answers,
+    lock: std::path::PathBuf,
+    under_lock: AtomicUsize,
+}
+impl Watched {
+    fn note(&self) {
+        if self.lock.exists() {
+            self.under_lock.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+impl Profiles for Watched {
+    fn anthropic(&self, token: &str) -> Option<Profile> {
+        self.note();
+        self.answers.anthropic(token)
+    }
+    fn google(&self, token: &str) -> Option<GoogleAccount> {
+        self.note();
+        self.answers.google(token)
+    }
+}
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -438,6 +462,36 @@ fn an_anthropic_login_is_asked_about_once_and_without_an_answer_continuity_decid
     assert_eq!(answers.asked(), 4);
 }
 
+#[test]
+fn a_switch_asks_whose_a_new_login_is_before_it_holds_pis_lock() {
+    let f = fixture();
+    let now = now_ms();
+    let watched = Watched {
+        answers: Answers::default()
+            .with("t1", "a1")
+            .with("t2", "a2")
+            .with("t3", "a2"),
+        lock: f.lock(),
+        under_lock: AtomicUsize::new(0),
+    };
+    let login = |token: &str| json!({"anthropic": oauth(token, &format!("r-{token}"), now + HOUR)});
+    f.write(login("t1"));
+    let a1 = current(&f.state_by(&watched), "anthropic")
+        .unwrap()
+        .id
+        .clone();
+    f.write(login("t2"));
+    let seen = f.state_by(&watched);
+    // pi renewed a2's login since the window last looked: whose it is is
+    // asked once, and pi is not kept from its lock meanwhile.
+    f.write(login("t3"));
+    let switched =
+        switch_account_with(&f.paths, &f.file, &watched, &a1, &seen.revision, quick()).unwrap();
+    assert_eq!(current(&switched, "anthropic").unwrap().id, a1);
+    assert_eq!(watched.answers.asked(), 3);
+    assert_eq!(watched.under_lock.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn anthropic_is_asked_at_its_profile_endpoint_and_a_failure_falls_back() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -713,8 +767,9 @@ fn a_lock_taken_over_while_the_switch_holds_it_is_not_written_under() {
     let lock = f.lock();
     let taken = lock.clone();
     let meddling = Meddling {
+        // The read under the lock, after the one before it is taken.
         on_read: Some((
-            0,
+            1,
             Box::new(move || {
                 fs::remove_dir(&taken).unwrap();
                 fs::create_dir(&taken).unwrap();
@@ -860,7 +915,7 @@ fn accounts_go_out_with_their_logins_and_come_in_whole_or_not_at_all() {
     assert_eq!(document["accounts"].as_array().unwrap().len(), 3);
     // Written as a file of the user's alone.
     let out = f._dir.path().join("exported.json");
-    assert_eq!(write_accounts_file(document.clone(), &out).unwrap(), 3);
+    assert_eq!(EXCHANGE.write(document.clone(), &out).unwrap(), 3);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -869,7 +924,7 @@ fn accounts_go_out_with_their_logins_and_come_in_whole_or_not_at_all() {
             0o600
         );
     }
-    assert_eq!(read_accounts_file(&out).unwrap(), document);
+    assert_eq!(EXCHANGE.read(&out).unwrap(), document);
 
     let other = fixture();
     let import = |document: Value| {

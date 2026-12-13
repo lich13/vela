@@ -619,15 +619,15 @@ impl Core {
     pub fn exchange_prepare_template_doc(&self, document: Value) -> Result<template::Prepared> {
         self.exchange
             .templates
-            .prepare(document, &self.oauth_template_path(), "openai", "oauth")
+            .prepare(document, &self.oauth_template_path())
     }
     pub fn exchange_select_template(&self, token: &str, id: usize) -> Result<()> {
         self.exchange
             .templates
-            .select(token, id, &self.oauth_template_path(), "openai", "oauth")
+            .select(token, id, &self.oauth_template_path())
     }
     pub fn exchange_template_ready(&self, ids: &[String]) -> bool {
-        template::Service::load(&self.oauth_template_path(), "openai", "oauth").is_ok()
+        template::Service::load(&self.oauth_template_path()).is_ok()
             || (!ids.is_empty()
                 && ids.iter().all(|id| {
                     self.store
@@ -688,7 +688,7 @@ impl Core {
                 .map(|p| export_account(p, format, None))
                 .collect();
         }
-        let saved = template::Service::load(&self.oauth_template_path(), "openai", "oauth").ok();
+        let saved = template::Service::load(&self.oauth_template_path()).ok();
         let first_envelope = profiles
             .iter()
             .find_map(|p| source(p, format).and_then(|s| s.envelope.as_deref()));

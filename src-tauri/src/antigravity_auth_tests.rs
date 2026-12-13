@@ -1432,7 +1432,7 @@ fn an_exported_document_is_kept_as_a_private_file_and_read_back_whole() {
     let (first, second, state) = two_accounts(&paths);
     let document = export_accounts_document(&paths, &state.revision, &[first, second]).unwrap();
     let file = tmp.path().join("export").join("accounts.json");
-    assert_eq!(write_accounts_file(document.clone(), &file).unwrap(), 2);
+    assert_eq!(EXCHANGE.write(document.clone(), &file).unwrap(), 2);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1441,11 +1441,13 @@ fn an_exported_document_is_kept_as_a_private_file_and_read_back_whole() {
             0o600
         );
     }
-    assert_eq!(read_accounts_file(&file).unwrap(), document);
+    assert_eq!(EXCHANGE.read(&file).unwrap(), document);
 
     // An answer that is no such document leaves the chosen file as it was.
     let kept = fs::read(&file).unwrap();
-    let refused = write_accounts_file(serde_json::json!({"accounts": 1}), &file).unwrap_err();
+    let refused = EXCHANGE
+        .write(serde_json::json!({"accounts": 1}), &file)
+        .unwrap_err();
     assert_eq!(refused.code, code::EXPORT);
     assert_eq!(fs::read(&file).unwrap(), kept);
 
@@ -1455,7 +1457,7 @@ fn an_exported_document_is_kept_as_a_private_file_and_read_back_whole() {
         if write {
             fs::write(&unreadable, "{ not json").unwrap();
         }
-        let refused = read_accounts_file(&unreadable).unwrap_err();
+        let refused = EXCHANGE.read(&unreadable).unwrap_err();
         assert_eq!(refused.code, code::IMPORT);
         assert!(refused.message.contains("不是 Vela 导出"));
     }
@@ -1471,6 +1473,11 @@ fn a_document_vela_did_not_export_imports_nothing() {
         (serde_json::json!([]), "不是 Vela 导出"),
         (
             serde_json::json!({"schema": "other", "version": 1, "accounts": []}),
+            "不是 Vela 导出",
+        ),
+        (
+            // No version of Vela wrote this one.
+            serde_json::json!({"schema": EXCHANGE_SCHEMA, "version": 0, "accounts": []}),
             "不是 Vela 导出",
         ),
         (

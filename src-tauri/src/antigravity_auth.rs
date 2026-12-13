@@ -3,6 +3,7 @@ use crate::keychain::cached_keychain_read_with_ttl;
 #[cfg(target_os = "macos")]
 use crate::keychain::{keychain_fingerprint, KeychainCache};
 use crate::{
+    claude_auth::Exchange,
     errors::code,
     storage::{self, AppError, Result},
     Runtime,
@@ -1600,14 +1601,8 @@ mod retired {
 }
 pub(crate) use retired::migrate as migrate_retired_accounts;
 const EXCHANGE_SCHEMA: &str = "vela-antigravity-accounts";
-/// The saved accounts as one document, logins included, that Vela reads back.
-/// The desktop app keeps it as a file; a server reads and writes no such file.
-#[derive(Serialize, Deserialize)]
-struct ExchangeFile {
-    schema: String,
-    version: u32,
-    accounts: Vec<ExchangedAccount>,
-}
+static EXCHANGE: Exchange<ExchangedAccount> =
+    Exchange::new(EXCHANGE_SCHEMA, unwritable, not_exported);
 #[derive(Serialize, Deserialize)]
 struct ExchangedAccount {
     name: String,
@@ -1644,20 +1639,15 @@ pub fn export_accounts_document(paths: &Paths, rev: &str, ids: &[String]) -> Res
         {
             return Err(err(code::ACCOUNT, "所选 Antigravity 账号已不存在"));
         }
-        let file = ExchangeFile {
-            schema: EXCHANGE_SCHEMA.to_owned(),
-            version: 1,
-            accounts: vault
-                .entries
-                .iter()
-                .filter(|e| ids.contains(&e.id))
-                .map(|e| ExchangedAccount {
-                    name: e.name.clone(),
-                    payload: e.payload.clone(),
-                })
-                .collect(),
-        };
-        serde_json::to_value(&file).map_err(|_| unwritable())
+        let accounts = vault
+            .entries
+            .iter()
+            .filter(|e| ids.contains(&e.id))
+            .map(|e| ExchangedAccount {
+                name: e.name.clone(),
+                payload: e.payload.clone(),
+            });
+        EXCHANGE.document(accounts.collect())
     })
 }
 /// Adds the accounts of an exported document that are not saved yet. The
@@ -1667,15 +1657,8 @@ pub fn import_accounts_document(
     rev: &str,
     document: Value,
 ) -> Result<AntigravityImport> {
-    let file: ExchangeFile = serde_json::from_value(document).map_err(|_| not_exported())?;
-    if file.schema != EXCHANGE_SCHEMA {
-        return Err(not_exported());
-    }
-    if file.version != 1 {
-        return Err(err(code::IMPORT, "账号文件版本较新，请更新 Vela"));
-    }
-    let incoming = file
-        .accounts
+    let incoming = EXCHANGE
+        .accounts(document)?
         .into_iter()
         .map(|account| {
             if account.payload.len() as u64 > CREDENTIAL_LIMIT {
@@ -1790,27 +1773,8 @@ pub fn import_antigravity_account_document(
     r.emit(crate::runtime::Event::AntigravityAuth(&imported.state));
     Ok(imported)
 }
-/// Writes the document of an export as the file the user chose and answers
-/// how many accounts it holds. Only the desktop app writes one.
-#[cfg(any(feature = "desktop", test))]
-fn write_accounts_file(document: Value, target: &Path) -> Result<usize> {
-    // Written in Vela's own shape and order, whatever else was answered.
-    let file: ExchangeFile = serde_json::from_value(document).map_err(|_| unwritable())?;
-    let bytes = serde_json::to_vec_pretty(&file).map_err(|_| unwritable())?;
-    storage::atomic_write(target, &bytes, None)?;
-    Ok(file.accounts.len())
-}
-/// The document of the file the user picked for an import. Only the desktop
-/// app reads one.
-#[cfg(any(feature = "desktop", test))]
-fn read_accounts_file(source: &Path) -> Result<Value> {
-    let bytes = storage::read_optional(source)?.ok_or_else(not_exported)?;
-    serde_json::from_slice(&bytes).map_err(|_| not_exported())
-}
-/// Writes the chosen accounts of `instance` to the file the user chooses
-/// here. The document with their logins comes from that instance's Rust to
-/// this app's and reaches no window. It is asked for once; after a failure
-/// the user exports again.
+/// Writes the chosen Antigravity accounts of `instance` to a file the user
+/// chooses, as `Exchange::export` does.
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn export_antigravity_accounts(
@@ -1821,37 +1785,17 @@ pub async fn export_antigravity_accounts(
     ids: Vec<String>,
     expected_revision: String,
 ) -> Result<Option<usize>> {
-    use tauri_plugin_dialog::DialogExt;
-    let failed = || err(code::EXPORT, "账号导出失败");
-    let path = tauri::async_runtime::spawn_blocking(move || {
-        let Some(file) = app
-            .dialog()
-            .file()
-            .set_file_name("vela-antigravity-accounts.json")
-            .add_filter("JSON", &["json"])
-            .blocking_save_file()
-        else {
-            return Ok(None);
-        };
-        file.into_path()
-            .map(Some)
-            .map_err(|_| err(code::PATH, "请选择本地路径"))
-    })
-    .await
-    .map_err(|_| failed())??;
-    let Some(path) = path else {
-        return Ok(None);
-    };
     let args = serde_json::json!({ "ids": ids, "expectedRevision": expected_revision });
-    let name = "export_antigravity_account_document";
-    let document = crate::instances::on(&instances, &r, &instance, name, args).await?;
-    tauri::async_runtime::spawn_blocking(move || write_accounts_file(document, &path).map(Some))
+    let to = (
+        "vela-antigravity-accounts.json",
+        "export_antigravity_account_document",
+    );
+    EXCHANGE
+        .export(app, &r, &instances, &instance, args, to)
         .await
-        .map_err(|_| failed())?
 }
-/// Has `instance` take in the accounts of the file the user picks here. The
-/// document goes from this app's Rust to that instance's, once: after a
-/// failure the user looks at the accounts before importing again.
+/// Has `instance` take in the Antigravity accounts of a file the user picks,
+/// as `Exchange::import` does.
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn import_antigravity_accounts(
@@ -1861,32 +1805,13 @@ pub async fn import_antigravity_accounts(
     instance: String,
     expected_revision: String,
 ) -> Result<Option<Value>> {
-    use tauri_plugin_dialog::DialogExt;
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        let Some(file) = app
-            .dialog()
-            .file()
-            .set_title("选择 Vela 导出的 Antigravity 账号文件")
-            .add_filter("JSON", &["json"])
-            .blocking_pick_file()
-        else {
-            return Ok(None);
-        };
-        let path = file
-            .into_path()
-            .map_err(|_| err(code::PATH, "请选择本地 JSON 文件"))?;
-        read_accounts_file(&path).map(Some)
-    })
-    .await
-    .map_err(|_| err(code::IMPORT, "账号导入失败"))??;
-    let Some(document) = picked else {
-        return Ok(None);
-    };
-    let args = serde_json::json!({ "document": document, "expectedRevision": expected_revision });
-    let name = "import_antigravity_account_document";
-    crate::instances::on(&instances, &r, &instance, name, args)
+    let from = (
+        "选择 Vela 导出的 Antigravity 账号文件",
+        "import_antigravity_account_document",
+    );
+    EXCHANGE
+        .import(app, &r, &instances, &instance, expected_revision, from)
         .await
-        .map(Some)
 }
 #[cfg(test)]
 #[path = "antigravity_auth_tests.rs"]

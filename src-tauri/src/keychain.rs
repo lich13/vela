@@ -76,9 +76,24 @@ pub(crate) fn security(
     input: Option<&str>,
     timeout: Duration,
 ) -> std::result::Result<std::process::Output, SecurityFailure> {
-    use std::{io::Write, process::Stdio};
+    run("/usr/bin/security", args, input, timeout)
+}
+/// Runs `program` the way `security` is run. What it prints is read while it
+/// runs: more than a pipe holds would otherwise keep it waiting for its
+/// reader until the time is up.
+#[cfg(target_os = "macos")]
+fn run(
+    program: &str,
+    args: &[&str],
+    input: Option<&str>,
+    timeout: Duration,
+) -> std::result::Result<std::process::Output, SecurityFailure> {
+    use std::{
+        io::{Read, Write},
+        process::Stdio,
+    };
     let fail = |_| SecurityFailure::Unavailable;
-    let mut child = std::process::Command::new("/usr/bin/security")
+    let mut child = std::process::Command::new(program)
         .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -89,6 +104,12 @@ pub(crate) fn security(
         .stderr(Stdio::null())
         .spawn()
         .map_err(fail)?;
+    let mut stdout = child.stdout.take().ok_or(SecurityFailure::Unavailable)?;
+    // Ends once the program does, or once it is killed.
+    let printed = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
     if let Some(input) = input {
         let mut stdin = child.stdin.take().ok_or(SecurityFailure::Unavailable)?;
         stdin.write_all(input.as_bytes()).map_err(fail)?;
@@ -105,5 +126,31 @@ pub(crate) fn security(
         std::thread::sleep(Duration::from_millis(wait_ms).min(deadline - now_inst));
         wait_ms = (wait_ms * 2).min(10);
     }
-    child.wait_with_output().map_err(fail)
+    let status = child.wait().map_err(fail)?;
+    let stdout = printed
+        .join()
+        .map_err(|_| SecurityFailure::Unavailable)?
+        .map_err(fail)?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_printed_is_read_however_much_there_is() {
+        // Many times what a pipe holds.
+        let script = ["-c", "head -c 1000000 /dev/zero"];
+        let printed = run("/bin/sh", &script, None, Duration::from_secs(10)).unwrap();
+        assert!(printed.status.success());
+        assert_eq!(printed.stdout.len(), 1_000_000);
+        // Input is given as before.
+        let echoed = run("/bin/cat", &[], Some("fixture"), Duration::from_secs(10)).unwrap();
+        assert_eq!(echoed.stdout, b"fixture");
+    }
 }

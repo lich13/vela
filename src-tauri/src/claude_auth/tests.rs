@@ -173,6 +173,7 @@ enum Fault {
     Raced(Value),
 }
 const GARBLED: &str = r#"{"claudeAiOauth":{"accessToken":"fixture-garb"#;
+type Reread = Box<dyn FnOnce(&MemoryStore) + Send>;
 /// A login store kept in memory, with the faults and the outside writers a
 /// test asks for.
 #[derive(Default)]
@@ -187,10 +188,18 @@ struct MemoryStore {
     reads: AtomicUsize,
     writes: AtomicUsize,
     pace: Option<Duration>,
-    /// What the next write does first, as long as it takes.
+    /// What happens while the next write looks at the login again, before
+    /// it asks whether its locks are still held.
+    reread: Mutex<Option<Reread>>,
+    /// What the next write does first once it goes ahead, as long as it
+    /// takes.
     slow: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl MemoryStore {
+    /// Has `then` happen while the next write looks at the login again.
+    fn while_looking_again(&self, then: impl FnOnce(&MemoryStore) + Send + 'static) {
+        *self.reread.lock() = Some(Box::new(then));
+    }
     /// Has the next write do `first` before anything else.
     fn during_write(&self, first: impl FnOnce() + Send + 'static) {
         *self.slow.lock() = Some(Box::new(first));
@@ -233,8 +242,15 @@ impl LoginStore for MemoryStore {
         }
         Ok(self.document.lock().clone())
     }
-    fn write(&self, document: &str, expected: &str) -> Result<()> {
+    fn write(&self, document: &str, expected: &str, held: &dyn Fn() -> bool) -> Result<()> {
         self.writes.fetch_add(1, SeqCst);
+        let reread = self.reread.lock().take();
+        if let Some(then) = reread {
+            then(self);
+        }
+        if !held() {
+            return Err(busy(LOCK_LOST));
+        }
         let slow = self.slow.lock().take();
         if let Some(first) = slow {
             first();
@@ -826,6 +842,47 @@ fn a_write_that_fails_puts_nothing_back_under_a_lock_someone_else_took() {
 }
 
 #[test]
+fn nothing_is_written_under_a_lock_taken_while_the_store_looks_at_the_login_again() {
+    let f = fixture();
+    let (a, b) = f.two_accounts();
+    let before = f.state();
+    let storage = locks::storage_lock(&f.paths.home);
+    // The keychain is slow to answer the look the store takes before it
+    // writes: Claude Code takes the lock for abandoned, makes its own and
+    // renews its login under it. The locks are marked by nothing else here.
+    f.store.while_looking_again({
+        let storage = storage.clone();
+        move |store| {
+            fs::remove_dir(&storage).unwrap();
+            fs::create_dir(&storage).unwrap();
+            locks::touch(&storage, SystemTime::now() - Duration::from_secs(1)).unwrap();
+            store.set(Some(&login("b", 2)));
+        }
+    });
+    let unmarked = Waits {
+        beat: Duration::from_secs(60),
+        ..QUICK
+    };
+    let lost = switch_account_with(&f.paths, &f.store, &a, &before.revision, unmarked).unwrap_err();
+    assert_eq!(
+        (lost.code.as_str(), lost.message.as_str()),
+        (code::BUSY, LOCK_LOST)
+    );
+    // Nothing was written, so there is nothing to take back and nothing owed.
+    assert_eq!(f.store.writes(), 1);
+    assert_eq!(f.store.value(), login("b", 2));
+    assert_eq!(f.vault().pending_profile, None);
+    assert_eq!(f.locks_held(), std::slice::from_ref(&storage));
+    fs::remove_dir(&storage).unwrap();
+    // The renewed login is b's, saved like any other.
+    assert_eq!(current(&f.state()), [b.as_str()]);
+    assert_eq!(
+        f.saved(&b)["claudeAiOauth"]["accessToken"],
+        "fixture-access-b-2"
+    );
+}
+
+#[test]
 fn the_locks_are_marked_while_the_login_store_takes_its_time() {
     let f = fixture();
     let (a, _) = f.two_accounts();
@@ -1300,7 +1357,7 @@ fn an_exported_file_is_private_and_reads_back_as_the_document_it_holds() {
     let revision = f.state().revision;
     let document = export_accounts_document(&f.paths, &f.store, &revision, &[a, b]).unwrap();
     let target = f.root.path().join("vela-claude-accounts.json");
-    assert_eq!(write_accounts_file(document.clone(), &target).unwrap(), 2);
+    assert_eq!(EXCHANGE.write(document.clone(), &target).unwrap(), 2);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1310,12 +1367,12 @@ fn an_exported_file_is_private_and_reads_back_as_the_document_it_holds() {
     // Written for a person to look at, in Vela's own order.
     let text = fs::read_to_string(&target).unwrap();
     assert!(text.starts_with("{\n  \"schema\": \"vela-claude-accounts\",\n  \"version\": 1,\n"));
-    assert_eq!(read_accounts_file(&target).unwrap(), document);
+    assert_eq!(EXCHANGE.read(&target).unwrap(), document);
 
     // Taken in where nothing is saved, the accounts are what they were here.
     let elsewhere = fixture();
     let nobody = elsewhere.state();
-    let read = read_accounts_file(&target).unwrap();
+    let read = EXCHANGE.read(&target).unwrap();
     let imported =
         import_accounts_document(&elsewhere.paths, &elsewhere.store, &nobody.revision, read);
     let imported = imported.unwrap();
@@ -1336,12 +1393,12 @@ fn an_exported_file_is_private_and_reads_back_as_the_document_it_holds() {
 
     // What is no such document is not written, and nothing else reads.
     let other = f.root.path().join("other.json");
-    let unwritten = write_accounts_file(json!({"schema": 1}), &other).unwrap_err();
+    let unwritten = EXCHANGE.write(json!({"schema": 1}), &other).unwrap_err();
     assert_eq!(unwritten.code, code::EXPORT);
     assert!(!other.exists());
-    assert_eq!(read_accounts_file(&other).unwrap_err().code, code::IMPORT);
+    assert_eq!(EXCHANGE.read(&other).unwrap_err().code, code::IMPORT);
     fs::write(&other, "not json").unwrap();
-    let unread = read_accounts_file(&other).unwrap_err();
+    let unread = EXCHANGE.read(&other).unwrap_err();
     assert_eq!(unread.code, code::IMPORT);
     assert_eq!(unread.message, "所选文件不是 Vela 导出的 Claude 账号文件");
 }
