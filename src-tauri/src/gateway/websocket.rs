@@ -1257,6 +1257,20 @@ struct Connecting<'a> {
     usage_trace: &'a Option<crate::usage::Trace>,
     failover: &'a mut super::failover::Tracker,
 }
+/// The queue as the mode has it now, pinned to the provider a manual mode
+/// selects and to none otherwise.
+fn requeue(
+    g: &Gateway,
+    pinned: &mut Option<String>,
+    hard_denied: &std::collections::HashSet<(String, String)>,
+    path: &str,
+) -> (Vec<String>, HashMap<String, Route>) {
+    let manual = g.request_state().store.mode == "manual";
+    *pinned = manual
+        .then(|| g.routing_ids(None).into_iter().next())
+        .flatten();
+    super::attempt::queue(g, pinned.as_deref(), hard_denied, path)
+}
 /// Admits and connects the first provider for a session, moving through the
 /// queue on failures. `None` means the client went away while connecting.
 async fn connect(
@@ -1329,10 +1343,14 @@ async fn connect(
             *pinned = None;
             (ids, routes) = super::attempt::queue(g, None, hard_denied, uri.path());
         }
-        if *ordinary_attempts > cfg.max_retries
-            || (unknown_affinity && !*capacity_protected && *attempts > 0)
-        {
-            failover.finish(super::failover::Exit::AttemptsExhausted);
+        let attempts_spent = *ordinary_attempts > cfg.max_retries
+            || (unknown_affinity && !*capacity_protected && *attempts > 0);
+        if attempts_spent || (ids.is_empty() && !capacity_pending) {
+            failover.finish(if attempts_spent {
+                super::failover::Exit::AttemptsExhausted
+            } else {
+                super::failover::Exit::NoEligibleProvider
+            });
             g.record_final(
                 last_error.as_ref(),
                 failover.failure_reported(),
@@ -1352,26 +1370,6 @@ async fn connect(
             });
         }
         if ids.is_empty() {
-            if !capacity_pending {
-                failover.finish(super::failover::Exit::NoEligibleProvider);
-                g.record_final(
-                    last_error.as_ref(),
-                    failover.failure_reported(),
-                    previous_provider.as_deref(),
-                    current_model.as_deref(),
-                    None,
-                    *attempts,
-                );
-                if let Some(payload) = last_model_payload.take() {
-                    client.send(Frame::text(payload)).await?;
-                    return Err((1008, code::MODEL_UNAVAILABLE));
-                }
-                return Err(if unsupported_seen && !non_unsupported_failure {
-                    (1008, code::WS_UNSUPPORTED)
-                } else {
-                    (1013, "all providers failed")
-                });
-            }
             if *client.closed.borrow() {
                 return Ok(None);
             }
@@ -1407,8 +1405,7 @@ async fn connect(
                 capacity_wait_owner = None;
                 failover.failure(super::failover::Failure::AccountRejected);
             }
-            manual = g.request_state().store.mode == "manual";
-            if cursor_pinned || (unknown_affinity && *attempts > 0) {
+            (ids, routes) = if cursor_pinned || (unknown_affinity && *attempts > 0) {
                 if pinned
                     .as_deref()
                     .or(previous_provider.as_deref())
@@ -1417,12 +1414,10 @@ async fn connect(
                     failover.finish(super::failover::Exit::NoEligibleProvider);
                     return Err((1008, code::CONFLICT));
                 }
+                super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path())
             } else {
-                *pinned = manual
-                    .then(|| g.routing_ids(None).into_iter().next())
-                    .flatten();
-            }
-            (ids, routes) = super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+                requeue(g, pinned, hard_denied, uri.path())
+            };
             if unknown_affinity && *attempts == 0 {
                 ids.truncate(1);
             }
@@ -1620,11 +1615,7 @@ async fn connect(
                 failover.finish(super::failover::Exit::NoEligibleProvider);
                 return Err((1008, code::CONFLICT));
             }
-            manual = g.request_state().store.mode == "manual";
-            *pinned = manual
-                .then(|| g.routing_ids(None).into_iter().next())
-                .flatten();
-            (ids, routes) = super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+            (ids, routes) = requeue(g, pinned, hard_denied, uri.path());
             continue;
         }
         admission.commit_rpm();
@@ -1718,6 +1709,28 @@ async fn connect(
                         code::HTTP
                     },
                 );
+                // What is reported of a failure that may move the turn on,
+                // by the attempts counted against it when it is asked.
+                let fallback_action = |ordinary_attempts: usize| {
+                    super::attempt::retained_fallback(
+                        g,
+                        &admission.route.provider.id,
+                        &ids,
+                        &routes,
+                        requirement,
+                        needs,
+                        uri.path(),
+                        ownership.as_deref(),
+                        g.client_id() == super::ClientId::Codex && !auxiliary,
+                        super::attempt::may_fail_over(
+                            manual,
+                            pinned.as_deref(),
+                            unknown_affinity,
+                            ordinary_attempts,
+                            cfg.max_retries,
+                        ),
+                    )
+                };
                 if failure.context_incompatible {
                     *last_error = Some(failover.report_failure(Some(&attempt_protocol), || {
                         record_failure(
@@ -1726,24 +1739,7 @@ async fn connect(
                             &admission.route,
                             current_model.as_deref(),
                             &failure,
-                            super::attempt::retained_fallback(
-                                g,
-                                &admission.route.provider.id,
-                                &ids,
-                                &routes,
-                                requirement,
-                                needs,
-                                uri.path(),
-                                ownership.as_deref(),
-                                g.client_id() == super::ClientId::Codex && !auxiliary,
-                                super::attempt::may_fail_over(
-                                    manual,
-                                    pinned.as_deref(),
-                                    unknown_affinity,
-                                    *ordinary_attempts,
-                                    cfg.max_retries,
-                                ),
-                            ),
+                            fallback_action(*ordinary_attempts),
                             *attempts,
                         )
                     }));
@@ -1774,24 +1770,7 @@ async fn connect(
                             &admission.route,
                             current_model.as_deref(),
                             &failure,
-                            super::attempt::retained_fallback(
-                                g,
-                                &admission.route.provider.id,
-                                &ids,
-                                &routes,
-                                requirement,
-                                needs,
-                                uri.path(),
-                                ownership.as_deref(),
-                                g.client_id() == super::ClientId::Codex && !auxiliary,
-                                super::attempt::may_fail_over(
-                                    manual,
-                                    pinned.as_deref(),
-                                    unknown_affinity,
-                                    *ordinary_attempts,
-                                    cfg.max_retries,
-                                ),
-                            ),
+                            fallback_action(*ordinary_attempts),
                             *attempts,
                         )
                     }));
@@ -1834,24 +1813,7 @@ async fn connect(
                     None
                 };
                 let fallback = retryable
-                    && super::attempt::retained_fallback(
-                        g,
-                        &admission.route.provider.id,
-                        &ids,
-                        &routes,
-                        requirement,
-                        needs,
-                        uri.path(),
-                        ownership.as_deref(),
-                        g.client_id() == super::ClientId::Codex && !auxiliary,
-                        super::attempt::may_fail_over(
-                            manual,
-                            pinned.as_deref(),
-                            unknown_affinity,
-                            *ordinary_attempts,
-                            cfg.max_retries,
-                        ),
-                    ) == crate::events::Action::TryingNext;
+                    && fallback_action(*ordinary_attempts) == crate::events::Action::TryingNext;
                 let mut failure = failure;
                 failure.details.wait_seconds = if wait_same {
                     Some(forward::capacity_delay(cfg, failure.retry).as_secs())
@@ -1932,16 +1894,7 @@ async fn connect(
                                     failover.finish(super::failover::Exit::NoEligibleProvider);
                                     return Err((1008, code::CONFLICT));
                                 }
-                                manual = g.request_state().store.mode == "manual";
-                                *pinned = manual
-                                    .then(|| g.routing_ids(None).into_iter().next())
-                                    .flatten();
-                                (ids, routes) = super::attempt::queue(
-                                    g,
-                                    pinned.as_deref(),
-                                    hard_denied,
-                                    uri.path(),
-                                );
+                                (ids, routes) = requeue(g, pinned, hard_denied, uri.path());
                                 if unknown_affinity {
                                     ids.truncate(1);
                                 }
@@ -1979,12 +1932,7 @@ async fn connect(
                         failover.finish(super::failover::Exit::NoEligibleProvider);
                         return Err((1008, code::CONFLICT));
                     } else if !fixed_context && !g.is_mode_eligible(&provider_id) {
-                        manual = g.request_state().store.mode == "manual";
-                        *pinned = manual
-                            .then(|| g.routing_ids(None).into_iter().next())
-                            .flatten();
-                        (ids, routes) =
-                            super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+                        (ids, routes) = requeue(g, pinned, hard_denied, uri.path());
                     }
                     continue;
                 }
