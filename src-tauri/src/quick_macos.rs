@@ -767,7 +767,6 @@ struct LensProvider {
     take_new_threads: bool,
 }
 
-type PendingSnapshotKey = (ClientId, Vec<(String, u64, String)>);
 type QuotaSchedulePlan = (ClientId, Vec<(String, String)>, Duration);
 
 #[derive(Default)]
@@ -790,8 +789,6 @@ struct EphemeralState {
     quotas: HashMap<(ClientId, String), QuotaView>,
     in_flight_quotas: HashSet<(ClientId, String, String)>,
     quota_backoff_until: HashMap<(ClientId, String, String), u64>,
-    pending_snapshot_key: Option<PendingSnapshotKey>,
-    pending_snapshot_at: Option<Instant>,
     power_state: Option<power::State>,
     power_busy: bool,
     power_read_error: Option<String>,
@@ -1196,20 +1193,6 @@ impl Host {
         let gateway_card = match (selected_client, gateway_result) {
             (Some(cid), Some(Ok(gw))) => {
                 gateway_err = gw.error.clone();
-                let sig: Vec<(String, u64, String)> = gw
-                    .pending_requests
-                    .iter()
-                    .map(|p| (p.request_id.clone(), p.elapsed_seconds, p.phase.clone()))
-                    .collect();
-                let key = (cid, sig);
-                if st.pending_snapshot_key.as_ref() != Some(&key) {
-                    st.pending_snapshot_key = Some(key);
-                    st.pending_snapshot_at = Some(now_inst);
-                }
-                let extra_secs = st
-                    .pending_snapshot_at
-                    .map(|t| now_inst.saturating_duration_since(t).as_secs())
-                    .unwrap_or(0);
                 let client_quotas: HashMap<String, QuotaView> = st
                     .quotas
                     .iter()
@@ -1220,7 +1203,6 @@ impl Host {
                     &gw,
                     &client_quotas,
                     now_secs,
-                    extra_secs,
                     &st.cancelling_waits,
                 ))
             }
@@ -3034,8 +3016,8 @@ mod tests {
                 provider_id: Some("p1".into()),
                 model: Some("claude-sonnet-4-5".into()),
                 started_at: 1_700_000_000,
-                elapsed_seconds: 58,
-                attempt_seconds: 12,
+                elapsed_seconds: 61,
+                attempt_seconds: 15,
                 remaining_seconds: None,
                 phase: "buffering".into(),
                 received_bytes: Some(735_846),
@@ -3073,9 +3055,9 @@ mod tests {
                 provider_id: Some("p1".into()),
                 model: None,
                 started_at: 1_700_000_000,
-                elapsed_seconds: 90,
-                attempt_seconds: 20,
-                remaining_seconds: Some(30),
+                elapsed_seconds: 93,
+                attempt_seconds: 23,
+                remaining_seconds: Some(27),
                 phase: "retry".into(),
                 received_bytes: None,
                 bytes_per_second: None,
@@ -3083,7 +3065,7 @@ mod tests {
             },
         ];
 
-        let card = derive_gateway_card(&view, &HashMap::new(), 1_700_000_100, 3, &HashSet::new());
+        let card = derive_gateway_card(&view, &HashMap::new(), 1_700_000_100, &HashSet::new());
         assert_eq!(
             card.providers[0].handoff_status.as_deref(),
             Some("待压缩后接管")
@@ -3098,8 +3080,8 @@ mod tests {
         );
         assert_eq!(card.providers[0].priority.as_deref(), Some("P1"));
 
-        // r-short reaches 58 + 3 = 61s (>= 60s) with buffering -> "缓冲响应";
-        // r-frozen does not advance elapsed while frozen (stays 59s < 60s).
+        // A wait is listed from 60s on: r-short at 61s with buffering ->
+        // "缓冲响应"; r-frozen at 59s is not yet.
         // The text counts the attempt in progress and the whole request.
         let waits = &card.long_waits;
         assert_eq!(
@@ -3330,7 +3312,7 @@ mod tests {
         let gw = gateway::Gateway::new(dir.path().to_path_buf()).unwrap();
         let mut view = gw.try_view().unwrap();
         let card = |view: &gateway::View| {
-            derive_gateway_card(view, &HashMap::new(), 1000, 0, &HashSet::new())
+            derive_gateway_card(view, &HashMap::new(), 1000, &HashSet::new())
         };
         view.running = false;
         view.recovery_pending = false;
