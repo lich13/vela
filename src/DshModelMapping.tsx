@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { command } from "./bridge";
+import { useRef, useState } from "react";
 import { useBusyReport, useDirtyReport } from "./draft-report";
 import type { GatewayEdit } from "./bridge-contracts";
 import type { EditRevision } from "./gateway-edit";
@@ -7,6 +6,7 @@ import { errorOf, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
 import { useDshCatalog } from "./dsh-catalog";
+import { useProviderModels } from "./provider-models";
 
 const MANUAL = "__manual_model__";
 export default function DshModelMapping({
@@ -29,42 +29,17 @@ export default function DshModelMapping({
     ...provider.dshModels,
   });
   const [manual, setManual] = useState<Set<string>>(new Set());
-  const [models, setModels] = useState<string[]>([]);
+  const {
+    models,
+    loading,
+    error: listError,
+    load,
+  } = useProviderModels("dsh", provider.id);
   const [error, setError] = useTransientError();
-  // What the last read of the provider's models said; it stays until a read
-  // succeeds.
-  const [listError, setListError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(false);
   const baseline = useRef<EditRevision>(revision);
   const initial = useRef(JSON.stringify(mapping));
   const dirty = JSON.stringify(mapping) !== initial.current;
-  const generation = useRef(0);
-  async function load(force: boolean) {
-    const seq = ++generation.current;
-    setLoading(true);
-    try {
-      const result = await command("list_provider_models", {
-        clientId: "dsh",
-        providerId: provider.id,
-        force,
-      });
-      if (seq === generation.current) {
-        setModels(result.models);
-        setListError(result.error ?? "");
-      }
-    } catch (e) {
-      if (seq === generation.current) setListError(errorOf(e).message);
-    } finally {
-      if (seq === generation.current) setLoading(false);
-    }
-  }
-  useEffect(() => {
-    void load(false);
-    return () => {
-      generation.current++;
-    };
-  }, [provider.id]);
   useDirtyReport(dirty, onDirtyChange);
   useBusyReport(busy, onBusyChange);
   const leave = async () => {

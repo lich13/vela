@@ -1,14 +1,14 @@
 import DshModelMapping from "./DshModelMapping";
 import type { GatewayEdit } from "./bridge-contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import type { EditRevision } from "./gateway-edit";
 import { confirmAction } from "./confirmation";
-import { command } from "./bridge";
 import { useBusyReport, useDirtyReport } from "./draft-report";
+import { useProviderModels } from "./provider-models";
 import { errorOf, isInvalidModelId, sortEfforts } from "./types";
 import { useTransientError } from "./transient-error";
-import type { ClientId, ModelCatalog, Provider } from "./types";
+import type { ClientId, Provider } from "./types";
 
 type Rule = { limited: boolean; selected: string[] };
 
@@ -44,11 +44,14 @@ function StandardProviderSettings({
   >(null);
   const [custom, setCustom] = useState("");
   const [query, setQuery] = useState("");
-  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
-  const [loading, setLoading] = useState(false);
+  const {
+    catalog,
+    loading,
+    error: catalogError,
+    load,
+  } = useProviderModels(clientId, provider.id, runtime.quotaVersion);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useTransientError();
-  const [catalogError, setCatalogError] = useState("");
   const snapshot = (models: string[] | null) => JSON.stringify(models);
   const savedBase = draft?.saved ?? snapshot(runtime.allowedModels);
   const limited = draft ? draft.limited : runtime.allowedModels != null;
@@ -67,35 +70,8 @@ function StandardProviderSettings({
           },
     );
   const selectedSet = useMemo(() => new Set(selected), [selected]);
-  const generation = useRef(0);
   useDirtyReport(dirty, onDirtyChange);
   useBusyReport(saving, onBusyChange);
-  const load = async (force: boolean) => {
-    const current = ++generation.current;
-    setLoading(true);
-    try {
-      const result = await command("list_provider_models", {
-        clientId,
-        providerId: provider.id,
-        force,
-      });
-      if (current === generation.current) {
-        setCatalog(result);
-        setCatalogError("");
-      }
-    } catch (e) {
-      if (current === generation.current) setCatalogError(errorOf(e).message);
-    } finally {
-      if (current === generation.current) setLoading(false);
-    }
-  };
-  useEffect(() => {
-    setCatalog(null);
-    void load(false);
-    return () => {
-      generation.current++;
-    };
-  }, [provider.id, clientId, runtime.quotaVersion]);
   const leave = async () => {
     if (!saving && (!dirty || (await confirmAction("放弃未保存的修改？"))))
       close();
@@ -200,9 +176,9 @@ function StandardProviderSettings({
           <RefreshCw size={15} className={loading ? "spin" : ""} />
         </button>
       </div>
-      {(catalogError || catalog?.error) && (
+      {catalogError && (
         <div className="form-error" role="status">
-          {catalogError || catalog?.error}
+          {catalogError}
         </div>
       )}
       {catalog?.stale && (
