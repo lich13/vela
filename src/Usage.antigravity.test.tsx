@@ -1290,6 +1290,15 @@ describe("Usage Antigravity statistics tab", () => {
     expect(calls(speedCommand)).toHaveLength(left);
   });
 
+  it("does not read how fast an instance spends where it has no account to show a dial for", async () => {
+    statsPayload = buildStats({ accounts: [] });
+    const user = userEvent.setup();
+    await open(user);
+    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
+    expect(screen.queryByRole("meter", { name: /速率$/ })).toBeNull();
+    expect(calls(speedCommand)).toHaveLength(0);
+  });
+
   it("shows no dials for a server that cannot say how fast it spends, and asks it nothing", async () => {
     act(() => setInstanceState(instances("m1", [speedCommand])));
     const user = userEvent.setup();

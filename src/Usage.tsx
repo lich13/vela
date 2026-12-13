@@ -191,7 +191,12 @@ function UsageAntigravityWithSpeed({
   speedSupported: boolean;
 }) {
   const speed = useUsageSpeed(
-    visible && props.client === "antigravity" && speedSupported,
+    visible &&
+      props.client === "antigravity" &&
+      speedSupported &&
+      // The dials are the tracks': an instance with no account has none.
+      props.stats?.accounts.some((account) => account.tracks.length > 0) ===
+        true,
   );
   return <UsageAntigravity {...props} speed={speed?.accounts} />;
 }
