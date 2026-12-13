@@ -17,6 +17,7 @@ import type {
 } from "./bridge-contracts";
 import {
   GATEWAY_CLIENTS,
+  type AppInstall,
   type ClientId,
   type ViewState,
   type ConfigDocument,
@@ -34,6 +35,11 @@ const previewUpdate = previewParams.has("update")
       date: "2026-01-01T00:00:00Z",
     }
   : { hasUpdate: false, latestVersion: "0.12.1", notes: null, date: null };
+let previewInstall: AppInstall | null = null;
+function installMoved(install: AppInstall) {
+  previewInstall = install;
+  emit("app-update-install", install);
+}
 const freezePreview = previewParams.get("freeze");
 const freezeScopes = GATEWAY_CLIENTS.map((clientId, i) => ({
     clientId,
@@ -354,19 +360,26 @@ export async function run(
     return previewUpdate;
   }
   if (name === "get_app_update")
-    return { update: previewUpdate, relaunch: null };
-  if (name === "install_update") {
-    // Plays a download through the channel; the preview cannot restart.
-    const report = (args.channel as { onmessage: (p: unknown) => void })
-      .onmessage;
+    return { update: previewUpdate, install: previewInstall, relaunch: null };
+  if (name === "download_update") {
+    // Plays a download; the preview cannot restart.
+    const version = String(args.version);
     const total = 24 * 1024 * 1024;
     for (let received = 0; received < total; received += total / 8) {
-      report({ phase: "downloading", received, total });
+      installMoved({ phase: "downloading", version, received, total });
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    report({ phase: "installing" });
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    throw { code: "UPDATE", message: "预览模式不能安装更新" };
+    installMoved({ phase: "downloaded", version });
+    return;
+  }
+  if (name === "install_update") {
+    const error = { code: "UPDATE", message: "预览模式不能安装更新" };
+    installMoved({
+      phase: "failed",
+      version: String(args.version),
+      error: error.message,
+    });
+    throw error;
   }
   if (name === "open_github" || name === "open_update_release") return;
   if (usageCommands.includes(name)) return usagePreview(name, args, emit);

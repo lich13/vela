@@ -38,6 +38,7 @@ import StartupSettings from "./StartupSettings";
 import {
   errorOf,
   type Account,
+  type AppInstall,
   type LoginState,
   type Preferences,
   type UpdateInfo,
@@ -338,6 +339,7 @@ export function SettingsForm({
   onCloseDirtyChange,
   confirmPlatformChange,
   appUpdate = null,
+  appInstall = null,
   onDone,
 }: {
   preferences: Preferences;
@@ -348,6 +350,8 @@ export function SettingsForm({
   confirmPlatformChange?: () => Promise<boolean>;
   /** The latest answer of an update check, the app's own included. */
   appUpdate?: UpdateInfo | null;
+  /** Where an install of Vela stands, as the app keeps it. */
+  appInstall?: AppInstall | null;
   onDone: (s: ViewState) => void;
 }) {
   const [prefs, setPrefs] = useState(preferences),
@@ -357,8 +361,10 @@ export function SettingsForm({
     // Set by a check from this page, which alone says the app is current.
     [checked, setChecked] = useState(false),
     [update, setUpdate] = useState<UpdateInfo | null>(appUpdate),
-    [updateOpen, setUpdateOpen] = useState(false),
-    [installing, setInstalling] = useState(false);
+    // An install under way, done or failed shows as the settings open.
+    [updateOpen, setUpdateOpen] = useState(appInstall !== null);
+  const installing =
+    appInstall?.phase === "downloading" || appInstall?.phase === "installing";
   useEffect(() => {
     if (appUpdate) setUpdate(appUpdate);
   }, [appUpdate]);
@@ -524,7 +530,7 @@ export function SettingsForm({
         <AppUpdate
           key={update.latestVersion}
           update={update}
-          onBusyChange={setInstalling}
+          install={appInstall}
         />
       )}
     </form>

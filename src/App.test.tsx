@@ -216,7 +216,7 @@ beforeEach(() => {
             date: null,
           };
         case "get_app_update":
-          return { update: null, relaunch: null };
+          return { update: null, install: null, relaunch: null };
         case "notification_permission":
           return { permission: "granted", error: null };
         case "open_github":
@@ -299,11 +299,13 @@ describe("settings presentation", () => {
       notes: "- 应用内更新\n- 修复问题",
       date: "2026-01-01T00:00:00Z",
     };
-    type Progress = { onmessage: (p: unknown) => void };
-    /** Answers the update commands; `install` stands for `install_update`. */
+    type Commands = Partial<
+      Record<"download_update" | "install_update", (args: never) => unknown>
+    >;
+    /** Answers the update commands with `view` and `commands`. */
     const updates = (
-      install: (args: { version: string; channel: Progress }) => unknown,
-      view: unknown = { update: null, relaunch: null },
+      commands: Commands,
+      view: unknown = { update: null, install: null, relaunch: null },
     ) => {
       const answer = mocks.command.getMockImplementation()!;
       mocks.command.mockImplementation(
@@ -312,61 +314,83 @@ describe("settings presentation", () => {
             ? newer
             : name === "get_app_update"
               ? view
-              : name === "install_update"
-                ? install(args as never)
+              : name === "download_update" || name === "install_update"
+                ? commands[name]?.(args as never)
                 : answer(name, args),
       );
     };
-    const openUpdate = async (user: ReturnType<typeof userEvent.setup>) => {
-      render(<App />);
-      await screen.findByRole("heading", { name: "账号", level: 1 });
+    const openSettings = async (user: ReturnType<typeof userEvent.setup>) => {
       await user.click(screen.getByRole("button", { name: /^设置/ }));
       await user.click(screen.getByRole("button", { name: "检查更新" }));
       await user.click(
         await screen.findByRole("button", { name: /更新到 v9\.9\.0/ }),
       );
     };
+    const openUpdate = async (user: ReturnType<typeof userEvent.setup>) => {
+      render(<App />);
+      await screen.findByRole("heading", { name: "账号", level: 1 });
+      await openSettings(user);
+    };
+    const moved = (install: unknown) =>
+      act(() => mocks.listeners.get("app-update-install")!(install));
+    const confirm = async (
+      user: ReturnType<typeof userEvent.setup>,
+      choice: string,
+    ) => {
+      const ask = await screen.findByRole("dialog", { name: "确认操作" });
+      const text = ask.textContent;
+      await user.click(within(ask).getByRole("button", { name: choice }));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "确认操作" }),
+        ).not.toBeInTheDocument(),
+      );
+      return text;
+    };
 
     it("shows the notes, asks first, reports the download and restarts", async () => {
       const user = userEvent.setup();
-      let progress: Progress | undefined;
       let finish: () => void = () => {};
-      updates(({ channel }) => {
-        progress = channel;
-        return new Promise<void>((resolve) => (finish = resolve));
+      updates({
+        download_update: () => new Promise<void>((resolve) => (finish = resolve)),
+        install_update: () => new Promise<void>(() => {}),
       });
       await openUpdate(user);
       expect(screen.getByText(/应用内更新/)).toHaveClass("app-update-notes");
       await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
-      const ask = await screen.findByRole("dialog", { name: "确认操作" });
-      expect(ask).toHaveTextContent("会停止网关并重新启动 Vela，进行中的请求会中断");
-      await user.click(within(ask).getByRole("button", { name: "下载并重新启动" }));
+      const asked = await confirm(user, "下载并重新启动");
+      expect(asked).toContain("会停止网关并重新启动 Vela，进行中的请求会中断");
+      expect(asked).not.toContain("未保存的修改会丢失");
       await waitFor(() =>
-        expect(mocks.command).toHaveBeenCalledWith("install_update", {
+        expect(mocks.command).toHaveBeenCalledWith("download_update", {
           version: "9.9.0",
-          channel: expect.anything(),
         }),
       );
+      moved({ phase: "downloading", version: "9.9.0", received: 25, total: 100 });
       expect(screen.getByRole("button", { name: "下载并重新启动" })).toBeDisabled();
-      act(() =>
-        progress!.onmessage({ phase: "downloading", received: 25, total: 100 }),
-      );
+      expect(screen.getByRole("button", { name: "检查更新" })).toBeDisabled();
       expect(screen.getByRole("progressbar", { name: "下载进度" })).toHaveAttribute(
         "value",
         "25",
       );
       expect(screen.getByText("25%")).toBeInTheDocument();
-      act(() =>
-        progress!.onmessage({
-          phase: "downloading",
-          received: 3 * 1024 * 1024,
-          total: null,
+      moved({
+        phase: "downloading",
+        version: "9.9.0",
+        received: 3 * 1024 * 1024,
+        total: null,
+      });
+      expect(screen.getByText("已下载 3.0 MB")).toBeInTheDocument();
+      moved({ phase: "downloaded", version: "9.9.0" });
+      await act(async () => finish());
+      // Nothing unsaved: the restart follows without asking again.
+      await waitFor(() =>
+        expect(mocks.command).toHaveBeenCalledWith("install_update", {
+          version: "9.9.0",
         }),
       );
-      expect(screen.getByText("已下载 3.0 MB")).toBeInTheDocument();
-      act(() => progress!.onmessage({ phase: "installing" }));
-      expect(screen.getByText("正在安装并重新启动…")).toBeInTheDocument();
-      await act(async () => finish());
+      expect(screen.queryByRole("dialog", { name: "确认操作" })).not.toBeInTheDocument();
+      moved({ phase: "installing", version: "9.9.0" });
       expect(screen.getByText("正在安装并重新启动…")).toBeInTheDocument();
       expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -374,35 +398,119 @@ describe("settings presentation", () => {
 
     it("does nothing when the restart is not confirmed", async () => {
       const user = userEvent.setup();
-      updates(() => undefined);
+      updates({});
       await openUpdate(user);
       await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
-      await user.click(
-        within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
-          "button",
-          { name: "取消" },
-        ),
-      );
+      await confirm(user, "取消");
       expect(mocks.command).not.toHaveBeenCalledWith(
-        "install_update",
+        "download_update",
         expect.anything(),
       );
       expect(screen.getByRole("button", { name: "下载并重新启动" })).toBeEnabled();
     });
 
+    it("says unsaved edits are lost, and asks again for those made during the download", async () => {
+      const user = userEvent.setup();
+      let finish: () => void = () => {};
+      updates({
+        download_update: () => new Promise<void>((resolve) => (finish = resolve)),
+      });
+      await openUpdate(user);
+      // An edit in the settings themselves.
+      await user.click(screen.getByRole("checkbox", { name: "自动检查更新" }));
+      await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
+      expect(await confirm(user, "取消")).toContain("未保存的修改会丢失");
+
+      await user.click(screen.getByRole("checkbox", { name: "自动检查更新" }));
+      await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
+      expect(await confirm(user, "下载并重新启动")).not.toContain(
+        "未保存的修改会丢失",
+      );
+      moved({ phase: "downloading", version: "9.9.0", received: 1, total: 4 });
+      // Edited while it downloads.
+      await user.click(screen.getByRole("checkbox", { name: "自动检查更新" }));
+      moved({ phase: "downloaded", version: "9.9.0" });
+      await act(async () => finish());
+      const asked = await confirm(user, "取消");
+      expect(asked).toContain("更新已下载");
+      expect(asked).toContain("未保存的修改会丢失");
+      expect(mocks.command).not.toHaveBeenCalledWith(
+        "install_update",
+        expect.anything(),
+      );
+      expect(screen.getByRole("checkbox", { name: "自动检查更新" })).not.toBeChecked();
+      expect(screen.getByText("已下载，重新启动后完成更新")).toBeInTheDocument();
+      // Kept for later: restarting from it always asks.
+      await user.click(screen.getByRole("checkbox", { name: "自动检查更新" }));
+      await user.click(screen.getByRole("button", { name: "重新启动并安装" }));
+      expect(await confirm(user, "重新启动")).not.toContain("未保存的修改会丢失");
+      await waitFor(() =>
+        expect(mocks.command).toHaveBeenCalledWith("install_update", {
+          version: "9.9.0",
+        }),
+      );
+    });
+
+    it("shows where an install stands after the settings are closed and opened again", async () => {
+      const user = userEvent.setup();
+      updates({ download_update: () => new Promise<void>(() => {}) });
+      await openUpdate(user);
+      // The check tells every window, as the app does.
+      act(() => mocks.listeners.get("app-update")!(newer));
+      await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
+      await confirm(user, "下载并重新启动");
+      moved({ phase: "downloading", version: "9.9.0", received: 50, total: 100 });
+      await user.click(screen.getByRole("button", { name: "关闭对话框" }));
+      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      // Open on its own, and no second download can start.
+      expect(screen.getByRole("button", { name: /更新到 v9\.9\.0/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(screen.getByText("50%")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "下载并重新启动" })).toBeDisabled();
+      moved({
+        phase: "failed",
+        version: "9.9.0",
+        error: "下载更新失败，请检查网络后重试",
+      });
+      await user.click(screen.getByRole("button", { name: "关闭对话框" }));
+      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "下载更新失败，请检查网络后重试",
+      );
+      expect(screen.getByRole("button", { name: "下载并重新启动" })).toBeEnabled();
+    });
+
+    it("picks up an install the app holds when the window opens", async () => {
+      const user = userEvent.setup();
+      updates(
+        {},
+        {
+          update: newer,
+          install: { phase: "downloaded", version: "9.9.0" },
+          relaunch: null,
+        },
+      );
+      render(<App />);
+      await screen.findByRole("img", { name: "新版本 v9.9.0" });
+      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      expect(
+        await screen.findByText("已下载，重新启动后完成更新"),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "重新启动并安装" })).toBeEnabled();
+    });
+
     it("keeps the release page after a failed update", async () => {
       const user = userEvent.setup();
-      updates(() => {
-        throw { code: "UPDATE", message: "更新包签名校验失败，已停止更新" };
+      updates({
+        download_update: () => {
+          throw { code: "UPDATE", message: "更新包签名校验失败，已停止更新" };
+        },
       });
       await openUpdate(user);
       await user.click(screen.getByRole("button", { name: "下载并重新启动" }));
-      await user.click(
-        within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
-          "button",
-          { name: "下载并重新启动" },
-        ),
-      );
+      await confirm(user, "下载并重新启动");
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "更新包签名校验失败，已停止更新",
       );
@@ -414,7 +522,7 @@ describe("settings presentation", () => {
 
     it("marks the version in the sidebar from a check made before the window opened", async () => {
       const user = userEvent.setup();
-      updates(() => undefined, { update: newer, relaunch: null });
+      updates({}, { update: newer, install: null, relaunch: null });
       render(<App />);
       const dot = await screen.findByRole("img", { name: "新版本 v9.9.0" });
       expect(dot).toHaveAttribute("title", "新版本 v9.9.0");
@@ -442,6 +550,7 @@ describe("settings presentation", () => {
       await act(async () =>
         answer({
           update: { ...newer, hasUpdate: false, latestVersion: "0.60.0" },
+          install: null,
           relaunch: null,
         }),
       );
@@ -449,19 +558,27 @@ describe("settings presentation", () => {
     });
 
     it("tells what the update before this launch came to", async () => {
-      updates(() => undefined, {
-        update: null,
-        relaunch: { version: "9.9.0", error: null },
-      });
+      updates(
+        {},
+        {
+          update: null,
+          install: null,
+          relaunch: { version: "9.9.0", error: null },
+        },
+      );
       render(<App />);
       expect(await screen.findByText("已更新到 v9.9.0")).toBeInTheDocument();
     });
 
     it("shows why the update before this launch failed", async () => {
-      updates(() => undefined, {
-        update: null,
-        relaunch: { version: "9.9.0", error: "安装更新失败，仍在使用当前版本" },
-      });
+      updates(
+        {},
+        {
+          update: null,
+          install: null,
+          relaunch: { version: "9.9.0", error: "安装更新失败，仍在使用当前版本" },
+        },
+      );
       render(<App />);
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "安装更新失败，仍在使用当前版本",
@@ -490,6 +607,102 @@ describe("settings presentation", () => {
           }),
         }),
       );
+    });
+
+    describe("with a server shown", () => {
+      const server = (
+        status: InstanceState["connection"]["status"],
+      ): InstanceState => ({
+        revision: "server",
+        active: "m1",
+        machines: [
+          {
+            id: "m1",
+            name: "东京",
+            kind: "linux",
+            sshHost: "tokyo",
+            fallbackHost: null,
+            useSudo: false,
+          },
+        ],
+        connection: {
+          status,
+          version: status === "connected" ? "0.61.0" : null,
+          error: status === "connected" ? null : "无法连接",
+          unsupported: [],
+        },
+      });
+      const leave = () => {
+        setInstanceState({
+          revision: "",
+          active: "local",
+          machines: [],
+          connection: {
+            status: "local",
+            version: null,
+            error: null,
+            unsupported: [],
+          },
+        });
+        mocks.local.mockReset();
+      };
+
+      it("still marks this app's own update when the server does not answer", async () => {
+        updates({}, { update: newer, install: null, relaunch: null });
+        const answer = mocks.command.getMockImplementation()!;
+        mocks.command.mockImplementation(
+          async (name: string, args: Record<string, unknown>) => {
+            if (name === "get_state")
+              throw { code: "INSTANCE", message: "无法连接东京" };
+            return answer(name, args);
+          },
+        );
+        mocks.local.mockImplementation(async () => structuredClone(state));
+        setInstanceState(server("offline"));
+        const view = render(<App />);
+        try {
+          expect(
+            await screen.findByRole("img", { name: "新版本 v9.9.0" }),
+          ).toBeInTheDocument();
+          expect(await screen.findByText("无法连接东京")).toBeInTheDocument();
+        } finally {
+          view.unmount();
+          leave();
+        }
+      });
+
+      it("opens the settings from this machine's own preferences only", async () => {
+        const user = userEvent.setup();
+        const remote = structuredClone(state);
+        remote.preferences = { ...remote.preferences, autoCheckUpdates: false };
+        const own = structuredClone(state);
+        let ownRead: (s: ViewState) => void = () => {};
+        mocks.local.mockImplementation(
+          () => new Promise<ViewState>((resolve) => (ownRead = resolve)),
+        );
+        const answer = mocks.command.getMockImplementation()!;
+        mocks.command.mockImplementation(
+          async (name: string, args: Record<string, unknown>) =>
+            name === "get_state" ? structuredClone(remote) : answer(name, args),
+        );
+        setInstanceState(server("connected"));
+        const view = render(<App />);
+        try {
+          await screen.findByRole("heading", { name: "账号", level: 1 });
+          await user.click(screen.getByRole("button", { name: /^设置/ }));
+          expect(screen.getByText("正在读取本机设置…")).toBeInTheDocument();
+          expect(
+            screen.queryByRole("checkbox", { name: "自动检查更新" }),
+          ).not.toBeInTheDocument();
+          await act(async () => ownRead(own));
+          expect(
+            await screen.findByRole("checkbox", { name: "自动检查更新" }),
+          ).toBeChecked();
+        } finally {
+          view.unmount();
+          leave();
+        }
+      });
     });
   });
 });

@@ -1396,11 +1396,12 @@ async fn prepare_exit(r: &Runtime) -> Result<()> {
     r.poll_wake.notify_one();
     Ok(())
 }
-/// Starts leaving for an update as `quit` does. It is refused, with nothing
-/// changed, while the app already leaves or a sign-in runs: a sign-in that
-/// ends while the app leaves exits it, which would cut the update short.
+/// Marks the app as leaving for an update, as `quit` does before it stops the
+/// gateways. It is refused, with nothing changed, while the app already
+/// leaves or a sign-in runs: a sign-in that ends while the app leaves exits
+/// it, which would cut the update short.
 #[cfg(feature = "desktop")]
-async fn leave_for_update(r: &Runtime) -> Result<()> {
+pub(crate) fn claim_exit_for_update(r: &Runtime) -> Result<()> {
     if r.quit_pending.swap(true, Ordering::Relaxed) {
         return Err(AppError::new(code::UPDATE, "Vela 正在退出"));
     }
@@ -1411,7 +1412,7 @@ async fn leave_for_update(r: &Runtime) -> Result<()> {
             "请先完成或取消正在进行的登录，再更新",
         ));
     }
-    prepare_exit(r).await
+    Ok(())
 }
 #[cfg(feature = "desktop")]
 fn quit(app: &tauri::AppHandle, r: &Arc<Runtime>) {
@@ -1515,19 +1516,25 @@ pub fn uninstall_cleanup() -> i32 {
 }
 #[cfg(feature = "desktop")]
 #[derive(Debug, PartialEq, Eq)]
-enum ExitRequest {
+pub(crate) enum ExitRequest {
     Allow,
     /// The last window closed: the app stays in the tray.
     Stay,
     /// Asked for in code: `quit` restores the clients first.
     Quit,
 }
-/// What an exit request comes to. Once the app is leaving it goes ahead, as
-/// does a restart, which Tauri lets no one prevent; the `Exit` event then
-/// stops whatever gateway still runs.
+/// What an exit request comes to. A restart goes ahead, which Tauri lets no
+/// one prevent. While an update installs nothing else ends the app, not even
+/// the last window closing: the app must live to restart. Once the app is
+/// leaving otherwise it goes ahead, and the `Exit` event then stops whatever
+/// gateway still runs.
 #[cfg(feature = "desktop")]
-fn exit_request(quitting: bool, code: Option<i32>) -> ExitRequest {
-    if quitting || code == Some(tauri::RESTART_EXIT_CODE) {
+pub(crate) fn exit_request(quitting: bool, updating: bool, code: Option<i32>) -> ExitRequest {
+    if code == Some(tauri::RESTART_EXIT_CODE) {
+        ExitRequest::Allow
+    } else if updating {
+        ExitRequest::Stay
+    } else if quitting {
         ExitRequest::Allow
     } else if code.is_some() {
         ExitRequest::Quit
@@ -1834,6 +1841,7 @@ pub fn run() {
             copy_login_value,
             check_for_updates,
             update::get_app_update,
+            update::download_update,
             update::install_update,
             open_github,
             open_update_release,
@@ -1854,7 +1862,8 @@ pub fn run() {
             }
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
                 let r = app.state::<Arc<Runtime>>();
-                match exit_request(r.quitting.load(Ordering::Relaxed), *code) {
+                let updating = app.state::<Arc<update::Service>>().leaving();
+                match exit_request(r.quitting.load(Ordering::Relaxed), updating, *code) {
                     ExitRequest::Allow => {}
                     ExitRequest::Stay => api.prevent_exit(),
                     ExitRequest::Quit => {
@@ -2154,37 +2163,16 @@ mod page_whitelist_tests {
         let restart = Some(tauri::RESTART_EXIT_CODE);
         // An update stops the gateways, marks the app as leaving and then
         // restarts it: that must not turn into a second quit.
-        assert_eq!(exit_request(true, restart), ExitRequest::Allow);
-        assert_eq!(exit_request(true, Some(0)), ExitRequest::Allow);
-        assert_eq!(exit_request(true, None), ExitRequest::Allow);
-        assert_eq!(exit_request(false, restart), ExitRequest::Allow);
-        assert_eq!(exit_request(false, Some(0)), ExitRequest::Quit);
-        assert_eq!(exit_request(false, None), ExitRequest::Stay);
-    }
-
-    #[tokio::test]
-    async fn an_update_leaves_only_while_no_sign_in_runs_and_nothing_else_leaves() {
-        use std::sync::atomic::Ordering;
-        let home = tempfile::tempdir().unwrap();
-        let r = crate::runtime::Runtime::at(
-            Arc::new(crate::runtime::Silent),
-            home.path().to_path_buf(),
-            home.path().join(".codex"),
-        )
-        .unwrap();
-        r.shell.login.lock().state.phase = "waiting".into();
-        let refused = super::leave_for_update(&r).await.unwrap_err();
-        assert_eq!(refused.code, crate::errors::code::UPDATE);
-        assert!(!r.quit_pending.load(Ordering::Relaxed));
-        assert!(!r.quitting.load(Ordering::Relaxed));
-
-        r.shell.login.lock().state.phase = "success".into();
-        super::leave_for_update(&r).await.unwrap();
-        assert!(r.quitting.load(Ordering::Relaxed));
-        assert_eq!(
-            super::leave_for_update(&r).await.unwrap_err().message,
-            "Vela 正在退出"
-        );
+        assert_eq!(exit_request(true, false, restart), ExitRequest::Allow);
+        assert_eq!(exit_request(true, false, Some(0)), ExitRequest::Allow);
+        assert_eq!(exit_request(true, false, None), ExitRequest::Allow);
+        assert_eq!(exit_request(false, false, restart), ExitRequest::Allow);
+        assert_eq!(exit_request(false, false, Some(0)), ExitRequest::Quit);
+        assert_eq!(exit_request(false, false, None), ExitRequest::Stay);
+        // While it installs, only its restart ends the app.
+        assert_eq!(exit_request(true, true, None), ExitRequest::Stay);
+        assert_eq!(exit_request(true, true, Some(0)), ExitRequest::Stay);
+        assert_eq!(exit_request(true, true, restart), ExitRequest::Allow);
     }
 
     #[test]

@@ -89,15 +89,25 @@ export type UpdateInfo = {
   /** When the release was published, RFC 3339. */
   date: string | null;
 };
+/** Where the install of a release stands, whichever window asked for it. */
+export type AppInstall =
+  | {
+      phase: "downloading";
+      version: string;
+      received: number;
+      total: number | null;
+    }
+  /** Verified, waiting for the restart that installs it. */
+  | { phase: "downloaded"; version: string }
+  | { phase: "installing"; version: string }
+  | { phase: "failed"; version: string; error: string };
 export type AppUpdate = {
   /** `null` until a check has answered since the app started. */
   update: UpdateInfo | null;
+  install: AppInstall | null;
   /** What the update before this launch came to, told to the main window once. */
   relaunch: { version: string; error: string | null } | null;
 };
-export type UpdateProgress =
-  | { phase: "downloading"; received: number; total: number | null }
-  | { phase: "installing" };
 /** Endless mode: wait after a status listed in the provider's risk codes. */
 export const DEFAULT_UPSTREAM_RETRY_SECONDS = 33;
 /** Endless mode: wait after a rate limit. */

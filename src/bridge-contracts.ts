@@ -7,12 +7,12 @@ import type {
 } from "./usage-types";
 // IPC contracts mirror the registered Rust commands. Credentials only cross
 // the explicit reveal/login commands and are never added to shared state.
-import type { Channel } from "@tauri-apps/api/core";
 import type {
   AbilityMode,
   AgentUpdateResult,
   AgentVersion,
   AppError,
+  AppInstall,
   AppUpdate,
   ClientId,
   ConfigClientId,
@@ -34,7 +34,6 @@ import type {
   ProviderQuota,
   StartupState,
   UpdateInfo,
-  UpdateProgress,
   ViewState,
 } from "./types";
 import type {
@@ -884,12 +883,12 @@ type DesktopCommands = {
   /** The last check's answer; the main window also gets, once, what the
    *  update before this launch came to. */
   get_app_update: Call<None, AppUpdate>;
-  /** Downloads the release the last check found (refused when it is no
-   *  longer `version`), stops the gateways and restarts the app. */
-  install_update: Call<
-    { version: string; channel: Channel<UpdateProgress> },
-    void
-  >;
+  /** Downloads and verifies the release the last check found (refused when
+   *  it is no longer `version`); the app runs on as it was. */
+  download_update: Call<{ version: string }, void>;
+  /** Stops the gateways and restarts the app to install the downloaded
+   *  `version`. */
+  install_update: Call<{ version: string }, void>;
   open_github: Call<None, void>;
   open_update_release: Call<None, void>;
   open_pricing_directory: Call<None, void>;
@@ -1302,6 +1301,7 @@ export const desktopCommands = names<DesktopCommands>()([
   "export_accounts",
   "check_for_updates",
   "get_app_update",
+  "download_update",
   "install_update",
   "open_github",
   "open_update_release",
@@ -1532,6 +1532,8 @@ type DesktopEvents = {
   navigate: string;
   /** A check of Vela's own releases answered. */
   "app-update": UpdateInfo;
+  /** An install of Vela's own moved on. */
+  "app-update-install": AppInstall;
 };
 export const sharedEvents = names<SharedEvents>()([
   "switch-state",
@@ -1566,6 +1568,7 @@ const desktopEvents = names<DesktopEvents>()([
   "main-close-requested",
   "navigate",
   "app-update",
+  "app-update-install",
 ]);
 void desktopEvents;
 export type EventMap = SharedEvents & DesktopEvents;

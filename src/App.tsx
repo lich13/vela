@@ -3,6 +3,7 @@ import { flushTestPrompt } from "./provider-test-prompt";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
 import { confirmAction } from "./confirmation";
+import { watchDrafts } from "./app-update";
 import {
   Suspense,
   lazy,
@@ -59,6 +60,7 @@ import {
   type ViewState,
   type Preferences,
   type LoginState,
+  type AppInstall,
   type UpdateInfo,
 } from "./types";
 const AccountExchange = lazy(() => import("./AccountExchange"));
@@ -128,7 +130,8 @@ function Shell() {
       window.matchMedia("(prefers-color-scheme: dark)").matches,
     ),
     [login, setLogin] = useState(emptyLogin),
-    [appUpdate, setAppUpdate] = useState<UpdateInfo | null>(null);
+    [appUpdate, setAppUpdate] = useState<UpdateInfo | null>(null),
+    [appInstall, setAppInstall] = useState<AppInstall | null>(null);
   useEffect(() => {
     if (!state?.error) setDismissedStateError(null);
   }, [state?.error]);
@@ -168,6 +171,22 @@ function Shell() {
   const providerImportDraftChanged = useCallback((value: boolean) => {
     providerImportDirty.current = value;
   }, []);
+  // Restarting for an update asks first when any of these holds an edit.
+  useEffect(
+    () =>
+      watchDrafts(
+        () =>
+          gatewayDirty.current ||
+          usageDirty.current ||
+          dirtyRef.current ||
+          dialogDirty.current ||
+          accountsDirty.current ||
+          exchangeDirty.current ||
+          instanceDirty.current ||
+          providerImportDirty.current,
+      ),
+    [],
+  );
   const [focusEvent, setFocusEvent] = useState<{
     id: string;
     clientId: ClientId;
@@ -267,6 +286,7 @@ function Shell() {
     let receivedAccountState = false;
     let receivedLoginState = false;
     let receivedAppUpdate = false;
+    let receivedAppInstall = false;
     const events = subscriptions((e) => setError(errorOf(e).message));
     const hasUnsavedDraft = () =>
       gatewayDirty.current ||
@@ -345,6 +365,10 @@ function Shell() {
         receivedAppUpdate = true;
         setAppUpdate(next);
       }),
+      events.watch("app-update-install", (next) => {
+        receivedAppInstall = true;
+        setAppInstall(next);
+      }),
       events.watch("main-close-requested", async (payload) => {
         if (disposed) return;
         void command("ack_main_close").catch(() => {});
@@ -388,16 +412,6 @@ function Shell() {
             .catch((e) => {
               if (!disposed) setError(errorOf(e).message);
             });
-          // A check that answered before this window opened, and what the
-          // update before this launch came to.
-          void command("get_app_update")
-            .then(({ update, relaunch }) => {
-              if (disposed) return;
-              if (update && !receivedAppUpdate) setAppUpdate(update);
-              if (relaunch?.error) setError(relaunch.error);
-              else if (relaunch) setMessage(`已更新到 v${relaunch.version}`);
-            })
-            .catch(() => {});
         }
       })
       .catch((e) => {
@@ -408,6 +422,19 @@ function Shell() {
           });
         }
       });
+    // This app's own updates, read here whether or not the instance shown
+    // answers: a check that answered before this window opened, an install
+    // under way, and what the update before this launch came to.
+    void readyWatches
+      .then(() => command("get_app_update"))
+      .then(({ update, install, relaunch }) => {
+        if (disposed) return;
+        if (update && !receivedAppUpdate) setAppUpdate(update);
+        if (install && !receivedAppInstall) setAppInstall(install);
+        if (relaunch?.error) setError(relaunch.error);
+        else if (relaunch) setMessage(`已更新到 v${relaunch.version}`);
+      })
+      .catch(() => {});
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const change = () => setSystemDark(media.matches);
     media.addEventListener("change", change);
@@ -1062,21 +1089,30 @@ function Shell() {
               }}
             />
           ) : dialog === "settings" ? (
-            <SettingsForm
-              preferences={preferences ?? state.preferences}
-              onThemePreview={setThemePreview}
-              onDirtyChange={dialogDraftChanged}
-              onCloseDirtyChange={dialogCloseDraftChanged}
-              confirmPlatformChange={confirmPlatformChange}
-              appUpdate={appUpdate}
-              onDone={(s) => {
-                // Saved on this machine, which is not what a server's pages show.
-                if (remote) keepPreferences(s.preferences);
-                else setState(s);
-                setThemePreview(null);
-                setDialog(null);
-              }}
-            />
+            // With a server shown, the form waits for this machine's own
+            // preferences rather than starting from the server's.
+            preferences ? (
+              <SettingsForm
+                preferences={preferences}
+                onThemePreview={setThemePreview}
+                onDirtyChange={dialogDraftChanged}
+                onCloseDirtyChange={dialogCloseDraftChanged}
+                confirmPlatformChange={confirmPlatformChange}
+                appUpdate={appUpdate}
+                appInstall={appInstall}
+                onDone={(s) => {
+                  // Saved on this machine, which is not what a server's pages show.
+                  if (remote) keepPreferences(s.preferences);
+                  else setState(s);
+                  setThemePreview(null);
+                  setDialog(null);
+                }}
+              />
+            ) : (
+              <p className="settings-update-status" role="status">
+                正在读取本机设置…
+              </p>
+            )
           ) : (
             <AccountEdit
               dialog={dialog}

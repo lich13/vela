@@ -20,6 +20,8 @@ pub const REPOSITORY_URL: &str = "https://github.com/lich13/vela";
 pub const RELEASES_URL: &str = "https://github.com/lich13/vela/releases";
 /// Told to the windows whenever a check answers.
 pub const EVENT: &str = "app-update";
+/// Told to the windows whenever an install moves on.
+pub const INSTALL_EVENT: &str = "app-update-install";
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 /// The plugin sets no limit on the download, which only a check's does not cover.
@@ -68,23 +70,44 @@ pub struct Relaunched {
     pub error: Option<String>,
 }
 
+/// Where the install of a release stands. Kept here, not in a window, so a
+/// window opened later shows it too.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub enum Install {
+    /// `total` is `None` when the server gives no length.
+    Downloading {
+        version: String,
+        received: u64,
+        total: Option<u64>,
+    },
+    /// Verified, and waiting to be told to restart and install it.
+    Downloaded {
+        version: String,
+    },
+    /// The app leaves to install it.
+    Installing {
+        version: String,
+    },
+    Failed {
+        version: String,
+        error: String,
+    },
+}
+impl Install {
+    fn busy(&self) -> bool {
+        matches!(self, Self::Downloading { .. } | Self::Installing { .. })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     /// `None` until a check has answered since the app started.
     pub update: Option<Info>,
+    pub install: Option<Install>,
     /// Handed to the main window once.
     pub relaunch: Option<Relaunched>,
-}
-
-/// How a download goes, for the window that asked for it.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(tag = "phase", rename_all = "camelCase")]
-pub enum Progress {
-    /// `total` is `None` when the server gives no length.
-    Downloading { received: u64, total: Option<u64> },
-    /// The download is verified and the app leaves to install it.
-    Installing,
 }
 
 /// The note an install leaves for the launch after it.
@@ -159,7 +182,7 @@ fn download_failed(error: tauri_plugin_updater::Error) -> AppError {
     })
 }
 
-/// What decides whether an install may start. Reading it changes nothing.
+/// What decides whether a download may start. Reading it changes nothing.
 #[derive(Debug, Default)]
 struct Readiness<'a> {
     debug_build: bool,
@@ -168,7 +191,7 @@ struct Readiness<'a> {
     signing_in: bool,
     /// macOS: the bundle runs outside the Applications folders.
     misplaced: bool,
-    /// Windows: started with arguments the installer would hand on again.
+    /// Started with arguments the restart would hand on again.
     launched_with_arguments: bool,
     /// The version the last check found.
     found: Option<&'a str>,
@@ -221,22 +244,19 @@ fn misplaced() -> bool {
 }
 
 /// Whether the app was started with nothing but the login-start argument.
-/// The Windows installer starts the new version with the arguments of this
-/// one, and anything else, such as an import link, would run a second time.
-#[cfg(any(windows, test))]
+/// The restart after an update, the Windows installer's as Tauri's on macOS,
+/// starts the app with the arguments of this run, and anything else, such as
+/// an import link, would run a second time. Older macOS hands a Finder launch
+/// a process serial number, which is no such argument.
 fn only_login_argument<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
-    args.iter()
-        .skip(1)
-        .all(|arg| arg.as_ref() == crate::startup::LOGIN_ARG)
+    args.iter().skip(1).all(|arg| {
+        let arg = arg.as_ref();
+        arg == crate::startup::LOGIN_ARG || arg.to_str().is_some_and(|a| a.starts_with("-psn_"))
+    })
 }
 
-#[cfg(windows)]
 fn launched_with_arguments() -> bool {
     !only_login_argument(&std::env::args_os().collect::<Vec<_>>())
-}
-#[cfg(not(windows))]
-fn launched_with_arguments() -> bool {
-    false
 }
 
 #[derive(Default)]
@@ -245,34 +265,97 @@ struct Found {
     update: Option<Update>,
 }
 
+/// The install under way and the package it downloaded, `P`.
+struct Stage<P> {
+    install: Option<Install>,
+    package: Option<P>,
+}
+impl<P> Default for Stage<P> {
+    fn default() -> Self {
+        Self {
+            install: None,
+            package: None,
+        }
+    }
+}
+impl<P> Stage<P> {
+    fn busy(&self) -> bool {
+        self.install.as_ref().is_some_and(Install::busy)
+    }
+    /// Starts downloading `version`: `Ok(false)` when it is downloaded already.
+    fn begin_download(&mut self, version: &str) -> Result<bool> {
+        if self.busy() {
+            return Err(refused("更新正在进行"));
+        }
+        if self.package.is_some()
+            && matches!(&self.install, Some(Install::Downloaded { version: v }) if v == version)
+        {
+            return Ok(false);
+        }
+        self.package = None;
+        self.install = Some(Install::Downloading {
+            version: version.into(),
+            received: 0,
+            total: None,
+        });
+        Ok(true)
+    }
+    /// Hands over the package downloaded for `version`, to install it.
+    fn take(&mut self, version: &str) -> Result<P> {
+        match (&self.install, self.package.take()) {
+            (Some(Install::Downloaded { version: v }), Some(package)) if v == version => {
+                self.install = Some(Install::Installing {
+                    version: version.into(),
+                });
+                Ok(package)
+            }
+            (_, package) => {
+                self.package = package;
+                Err(refused(if self.busy() {
+                    "更新正在进行"
+                } else {
+                    "请先下载更新"
+                }))
+            }
+        }
+    }
+    /// Keeps a downloaded package for a later restart.
+    fn keep(&mut self, version: &str, package: P) {
+        self.package = Some(package);
+        self.install = Some(Install::Downloaded {
+            version: version.into(),
+        });
+    }
+    fn fail(&mut self, version: &str, error: &AppError) {
+        self.package = None;
+        self.install = Some(Install::Failed {
+            version: version.into(),
+            error: error.message.clone(),
+        });
+    }
+}
+
+/// How leaving for an install went.
+enum Left {
+    /// Nothing changed: the app runs on as it was.
+    Refused(AppError),
+    /// The gateways are stopped and the app is marked as leaving.
+    Stopped,
+    /// Some gateway did not stop; the app is marked as leaving all the same.
+    StopFailed(AppError),
+}
+
 /// The releases checks found and the install under way, kept for the life
 /// of the app.
 pub(crate) struct Service {
     found: Mutex<Found>,
     relaunch: Mutex<Option<Relaunched>>,
-    installing: AtomicBool,
+    stage: Mutex<Stage<(Update, Vec<u8>)>>,
+    /// An install has begun to leave: nothing but its restart ends the app.
+    leaving: AtomicBool,
     /// The Windows installer hook ran: the windows and the tray are gone.
     #[cfg(windows)]
     cleaned_up: Arc<AtomicBool>,
-}
-
-/// Holds the one install at a time, and lets go of it unless kept.
-struct Installing<'a> {
-    flag: &'a AtomicBool,
-    kept: bool,
-}
-impl Installing<'_> {
-    /// Past this the app leaves; nothing installs again in this process.
-    fn keep(mut self) {
-        self.kept = true;
-    }
-}
-impl Drop for Installing<'_> {
-    fn drop(&mut self) {
-        if !self.kept {
-            self.flag.store(false, Ordering::Release);
-        }
-    }
 }
 
 impl Service {
@@ -280,16 +363,26 @@ impl Service {
         Self {
             found: Mutex::default(),
             relaunch: Mutex::new(relaunch),
-            installing: AtomicBool::new(false),
+            stage: Mutex::default(),
+            leaving: AtomicBool::new(false),
             #[cfg(windows)]
             cleaned_up: Arc::default(),
         }
     }
 
+    /// Whether an install has begun to leave, which only its restart may end.
+    pub(crate) fn leaving(&self) -> bool {
+        self.leaving.load(Ordering::Acquire)
+    }
+
     pub(crate) fn view(&self, main: bool) -> View {
-        let found = self.found.lock();
+        let update = {
+            let found = self.found.lock();
+            found.checked.then(|| Info::of(found.update.as_ref()))
+        };
         View {
-            update: found.checked.then(|| Info::of(found.update.as_ref())),
+            update,
+            install: self.stage.lock().install.clone(),
             relaunch: if main {
                 self.relaunch.lock().take()
             } else {
@@ -327,13 +420,14 @@ impl Service {
         Ok(info)
     }
 
-    /// The release to install, when nothing stands in the way.
+    /// The release to download, when nothing stands in the way.
     fn ready(&self, r: &Runtime, version: &str) -> Result<Update> {
         let signing_in = crate::login_active(&r.shell.login.lock().state);
+        let installing = self.stage.lock().busy();
         let found = self.found.lock();
         let readiness = Readiness {
             debug_build: cfg!(debug_assertions),
-            installing: self.installing.load(Ordering::Acquire),
+            installing,
             leaving: r.quit_pending.load(Ordering::Relaxed) || r.quitting.load(Ordering::Relaxed),
             signing_in,
             misplaced: misplaced(),
@@ -346,14 +440,98 @@ impl Service {
         found.update.clone().ok_or_else(|| refused("请先检查更新"))
     }
 
-    fn begin(&self) -> Option<Installing<'_>> {
-        self.installing
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Installing {
-                flag: &self.installing,
-                kept: false,
-            })
+    /// Changes the stage and tells the windows where the install stands.
+    fn change<T>(
+        &self,
+        app: &tauri::AppHandle,
+        f: impl FnOnce(&mut Stage<(Update, Vec<u8>)>) -> T,
+    ) -> T {
+        let (outcome, install) = {
+            let mut stage = self.stage.lock();
+            let outcome = f(&mut stage);
+            (outcome, stage.install.clone())
+        };
+        if let Some(install) = install {
+            let _ = app.emit(INSTALL_EVENT, &install);
+        }
+        outcome
+    }
+
+    /// Stops the gateways for the install as quitting does, once no sign-in
+    /// runs and nothing else leaves; from `Stopped` on, the app leaves.
+    async fn leave(&self, r: &Runtime) -> Left {
+        if let Err(error) = crate::claim_exit_for_update(r) {
+            return Left::Refused(error);
+        }
+        self.leaving.store(true, Ordering::Release);
+        let stopped = r.stop_gateways().await;
+        // Neither the gateways nor the poll start again in this process:
+        // whatever comes next ends in a restart.
+        r.quitting.store(true, Ordering::Relaxed);
+        r.poll_wake.notify_one();
+        match stopped {
+            Ok(()) => Left::Stopped,
+            Err(error) => Left::StopFailed(error),
+        }
+    }
+
+    /// Restarts this version, which tells what went wrong once it is back.
+    /// The gateways come back as they were with it.
+    fn restart_after(&self, app: &tauri::AppHandle, data: &Path, version: &str, error: String) {
+        let _ = write_note(
+            data,
+            &Note {
+                version: version.into(),
+                created_at: storage::now_secs(),
+                error: Some(error),
+            },
+        );
+        // The installer hook already took the windows and the tray down, after
+        // which Tauri is not to be used: only the instance lock is let go.
+        #[cfg(windows)]
+        if self.cleaned_up.load(Ordering::Acquire) {
+            tauri_plugin_single_instance::destroy(app);
+            tauri::process::restart(&tauri::Manager::env(app));
+        }
+        app.request_restart();
+    }
+
+    /// macOS could not put the old bundle back after a failed install, so
+    /// there is nothing to restart: says where it is and ends the app once
+    /// that is read.
+    fn stranded(self: &Arc<Self>, app: &tauri::AppHandle, message: &str) {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let service = self.clone();
+        let handle = app.clone();
+        app.dialog()
+            .message(format!("{message}。点“退出”后 Vela 会退出。"))
+            .title("Vela 更新失败")
+            .kind(MessageDialogKind::Error)
+            .buttons(MessageDialogButtons::OkCustom("退出".into()))
+            .show(move |_| {
+                service.leaving.store(false, Ordering::Release);
+                handle.exit(0);
+            });
+    }
+}
+
+/// What the background check does on one of its rounds.
+#[derive(Debug, PartialEq, Eq)]
+enum Round {
+    Check,
+    Skip,
+    /// The app is past leaving: the check ends with it.
+    End,
+}
+
+fn round(quitting: bool, quit_pending: bool, wanted: bool) -> Round {
+    if quitting {
+        Round::End
+    } else if quit_pending || !wanted {
+        // A quit whose stop fails leaves the app running, checks included.
+        Round::Skip
+    } else {
+        Round::Check
     }
 }
 
@@ -365,16 +543,21 @@ pub(crate) fn watch(app: tauri::AppHandle, r: Arc<Runtime>, service: Arc<Service
         tokio::time::sleep(FIRST_CHECK_DELAY).await;
         let mut last = None;
         loop {
-            if r.quit_pending.load(Ordering::Relaxed) || r.quitting.load(Ordering::Relaxed) {
-                return;
-            }
             let now = storage::now_secs();
-            if r.core.lock().preferences().auto_check_updates
+            let wanted = r.core.lock().preferences().auto_check_updates
                 && due(last, now)
-                && !service.installing.load(Ordering::Acquire)
-            {
-                last = Some(now);
-                let _ = service.check(&app).await;
+                && !service.stage.lock().busy();
+            match round(
+                r.quitting.load(Ordering::Relaxed),
+                r.quit_pending.load(Ordering::Relaxed),
+                wanted,
+            ) {
+                Round::End => return,
+                Round::Skip => {}
+                Round::Check => {
+                    last = Some(now);
+                    let _ = service.check(&app).await;
+                }
             }
             tokio::time::sleep(CHECK_TICK).await;
         }
@@ -387,7 +570,7 @@ fn due(last: Option<u64>, now: u64) -> bool {
     last.is_none_or(|last| now < last || now - last >= CHECK_INTERVAL_SECS)
 }
 
-async fn download(update: &Update, channel: &tauri::ipc::Channel<Progress>) -> Result<Vec<u8>> {
+async fn download(update: &Update, mut progress: impl FnMut(u64, Option<u64>)) -> Result<Vec<u8>> {
     let mut received = 0u64;
     let mut told = 0u64;
     let downloading = update.download(
@@ -395,7 +578,7 @@ async fn download(update: &Update, channel: &tauri::ipc::Channel<Progress>) -> R
             received += chunk as u64;
             if received - told >= PROGRESS_STEP || total == Some(received) {
                 told = received;
-                let _ = channel.send(Progress::Downloading { received, total });
+                progress(received, total);
             }
         },
         // Called before the download is verified, so it says nothing.
@@ -408,74 +591,107 @@ async fn download(update: &Update, channel: &tauri::ipc::Channel<Progress>) -> R
     }
 }
 
-/// Downloads the release the last check found, stops the gateways as quitting
-/// does and installs it. The app restarts as the new version, or as this one
-/// with the reason when the install fails.
+/// Downloads and verifies the release the last check found, and keeps it
+/// until `install_update` is called. Nothing of the running app changes.
+#[tauri::command]
+pub(crate) async fn download_update(
+    app: tauri::AppHandle,
+    r: tauri::State<'_, Arc<Runtime>>,
+    service: tauri::State<'_, Arc<Service>>,
+    version: String,
+) -> Result<()> {
+    let service = service.inner().clone();
+    let update = service.ready(&r, &version)?;
+    if !service.change(&app, |stage| stage.begin_download(&version))? {
+        return Ok(());
+    }
+    let downloaded = download(&update, |received, total| {
+        service.change(&app, |stage| {
+            stage.install = Some(Install::Downloading {
+                version: version.clone(),
+                received,
+                total,
+            });
+        });
+    })
+    .await;
+    match downloaded {
+        Ok(bytes) => {
+            service.change(&app, |stage| stage.keep(&version, (update, bytes)));
+            Ok(())
+        }
+        Err(error) => {
+            service.change(&app, |stage| stage.fail(&version, &error));
+            Err(error)
+        }
+    }
+}
+
+/// Stops the gateways as quitting does and installs the release
+/// `download_update` kept. The app restarts as the new version, or as this
+/// one with the reason when the install fails.
 #[tauri::command]
 pub(crate) async fn install_update(
     app: tauri::AppHandle,
     r: tauri::State<'_, Arc<Runtime>>,
     service: tauri::State<'_, Arc<Service>>,
     version: String,
-    channel: tauri::ipc::Channel<Progress>,
 ) -> Result<()> {
     let r = r.inner().clone();
     let service = service.inner().clone();
-    let update = service.ready(&r, &version)?;
-    let installing = service.begin().ok_or_else(|| refused("更新正在进行"))?;
-    let bytes = download(&update, &channel).await?;
-    let _ = channel.send(Progress::Installing);
+    let (update, bytes) = service.change(&app, |stage| stage.take(&version))?;
     let data = r.data.clone();
-    write_note(
-        &data,
-        &Note {
-            version: update.version.clone(),
-            created_at: storage::now_secs(),
-            error: None,
+    let note = Note {
+        version: version.clone(),
+        created_at: storage::now_secs(),
+        error: None,
+    };
+    let refusal = match write_note(&data, &note) {
+        Err(error) => Some(error),
+        Ok(()) => match service.leave(&r).await {
+            Left::Refused(error) => {
+                remove_note(&data);
+                Some(error)
+            }
+            Left::Stopped => None,
+            Left::StopFailed(error) => {
+                service.restart_after(
+                    &app,
+                    &data,
+                    &version,
+                    format!("停止网关失败（{}），没有安装更新", error.message),
+                );
+                return Ok(());
+            }
         },
-    )?;
-    if let Err(error) = crate::leave_for_update(&r).await {
-        remove_note(&data);
+    };
+    if let Some(error) = refusal {
+        // Nothing changed: the download stays for a later restart.
+        service.change(&app, |stage| stage.keep(&version, (update, bytes)));
         return Err(error);
     }
-    // The gateways are stopped and the poll has ended, neither to be started
-    // again in this process: from here every way out is a restart.
-    installing.keep();
-    let package = update.clone();
-    let installed = tauri::async_runtime::spawn_blocking(move || package.install(bytes)).await;
+    let installed = tauri::async_runtime::spawn_blocking(move || update.install(bytes)).await;
     let error = match installed {
         // macOS: the new bundle is in place. Windows never returns here.
         Ok(Ok(())) => {
             app.request_restart();
             return Ok(());
         }
-        // The old bundle could not be put back, so there is nothing to restart.
         Ok(Err(tauri_plugin_updater::Error::PreviousAppNotRestored(kept))) => {
             remove_note(&data);
-            return Err(refused(&format!(
-                "安装更新失败，原来的 Vela 保留在 {}，请把它移回“应用程序”文件夹后重新打开",
+            let message = format!(
+                "安装更新失败，原来的 Vela 没能放回原处，现在保留在 {}，请把它移回“应用程序”文件夹后重新打开",
                 kept.display()
-            )));
+            );
+            let error = refused(&message);
+            service.change(&app, |stage| stage.fail(&version, &error));
+            service.stranded(&app, &message);
+            return Err(error);
         }
         Ok(Err(error)) => format!("安装更新失败（{error}），仍在使用当前版本"),
         Err(_) => "安装更新失败，仍在使用当前版本".to_owned(),
     };
-    let _ = write_note(
-        &data,
-        &Note {
-            version: update.version.clone(),
-            created_at: storage::now_secs(),
-            error: Some(error),
-        },
-    );
-    // The installer hook already took the windows and the tray down, after
-    // which Tauri is not to be used: only the instance lock is let go.
-    #[cfg(windows)]
-    if service.cleaned_up.load(Ordering::Acquire) {
-        tauri_plugin_single_instance::destroy(&app);
-        tauri::process::restart(&tauri::Manager::env(&app));
-    }
-    app.request_restart();
+    service.restart_after(&app, &data, &version, error);
     Ok(())
 }
 
@@ -664,16 +880,21 @@ mod tests {
     }
 
     #[test]
-    fn only_the_login_argument_may_be_handed_to_the_installer() {
-        let exe = r"C:\Users\fixture\AppData\Local\Vela\vela.exe";
-        assert!(only_login_argument(&[exe]));
-        assert!(only_login_argument(&[exe, crate::startup::LOGIN_ARG]));
-        assert!(!only_login_argument(&[exe, "ccswitch://v1/import?x=1"]));
-        assert!(!only_login_argument(&[
-            exe,
-            crate::startup::LOGIN_ARG,
-            "--other"
-        ]));
+    fn only_the_login_argument_may_be_handed_to_the_restarted_app() {
+        for exe in [
+            r"C:\Users\fixture\AppData\Local\Vela\vela.exe",
+            "/Applications/Vela.app/Contents/MacOS/vela",
+        ] {
+            assert!(only_login_argument(&[exe]));
+            assert!(only_login_argument(&[exe, crate::startup::LOGIN_ARG]));
+            assert!(only_login_argument(&[exe, "-psn_0_12345"]));
+            assert!(!only_login_argument(&[exe, "ccswitch://v1/import?x=1"]));
+            assert!(!only_login_argument(&[
+                exe,
+                crate::startup::LOGIN_ARG,
+                "--other"
+            ]));
+        }
     }
 
     #[test]
@@ -686,14 +907,112 @@ mod tests {
     }
 
     #[test]
-    fn the_install_slot_is_released_unless_kept() {
+    fn a_background_check_skips_a_quit_that_may_fail_and_ends_with_the_app() {
+        assert_eq!(round(false, false, true), Round::Check);
+        assert_eq!(round(false, false, false), Round::Skip);
+        // A quit stopping the gateways may fail and leave the app running.
+        assert_eq!(round(false, true, true), Round::Skip);
+        assert_eq!(round(true, true, true), Round::End);
+        assert_eq!(round(true, false, false), Round::End);
+    }
+
+    #[test]
+    fn one_install_at_a_time_and_a_download_waits_for_its_restart() {
+        let mut stage = Stage::<Vec<u8>>::default();
+        fn busy<T>(result: Result<T>) -> Option<String> {
+            result.err().map(|e| e.message)
+        }
+        assert_eq!(
+            busy(stage.take("0.62.0")),
+            Some("请先下载更新".into()),
+            "nothing to install before a download"
+        );
+        assert!(stage.begin_download("0.62.0").unwrap());
+        assert_eq!(
+            busy(stage.begin_download("0.62.0")),
+            Some("更新正在进行".into())
+        );
+        assert_eq!(busy(stage.take("0.62.0")), Some("更新正在进行".into()));
+        stage.keep("0.62.0", vec![1, 2, 3]);
+        assert!(
+            !stage.begin_download("0.62.0").unwrap(),
+            "a verified download is not fetched again"
+        );
+        assert_eq!(
+            busy(stage.take("0.63.0")),
+            Some("请先下载更新".into()),
+            "only the version downloaded installs"
+        );
+        assert_eq!(stage.package.as_deref(), Some(&[1, 2, 3][..]));
+        assert_eq!(stage.take("0.62.0").unwrap(), vec![1, 2, 3]);
+        assert_eq!(
+            stage.install,
+            Some(Install::Installing {
+                version: "0.62.0".into()
+            })
+        );
+        assert_eq!(
+            busy(stage.begin_download("0.62.0")),
+            Some("更新正在进行".into())
+        );
+        // Refused before the app changed: kept for a later restart.
+        stage.keep("0.62.0", vec![4]);
+        assert_eq!(stage.take("0.62.0").unwrap(), vec![4]);
+
+        let mut failed = Stage::<Vec<u8>>::default();
+        failed.begin_download("0.62.0").unwrap();
+        failed.fail("0.62.0", &refused("下载更新失败"));
+        assert_eq!(
+            failed.install,
+            Some(Install::Failed {
+                version: "0.62.0".into(),
+                error: "下载更新失败".into()
+            })
+        );
+        assert!(
+            failed.begin_download("0.62.0").unwrap(),
+            "a failed download may be tried again"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_install_leaves_only_with_no_sign_in_and_then_holds_every_exit_but_its_restart() {
+        use crate::{exit_request, ExitRequest};
+        let home = tempfile::tempdir().unwrap();
+        let r = crate::runtime::Runtime::at(
+            Arc::new(crate::runtime::Silent),
+            home.path().to_path_buf(),
+            home.path().join(".codex"),
+        )
+        .unwrap();
         let service = Service::new(None);
-        let first = service.begin().expect("free");
-        assert!(service.begin().is_none(), "one install at a time");
-        drop(first);
-        let second = service.begin().expect("released on a failure");
-        second.keep();
-        assert!(service.begin().is_none(), "kept once the app leaves");
+
+        r.shell.login.lock().state.phase = "waiting".into();
+        let Left::Refused(error) = service.leave(&r).await else {
+            panic!("a sign-in under way holds the install back");
+        };
+        assert_eq!(error.code, code::UPDATE);
+        assert!(!r.quit_pending.load(Ordering::Relaxed));
+        assert!(!r.quitting.load(Ordering::Relaxed));
+        assert!(!service.leaving());
+
+        r.shell.login.lock().state.phase = "success".into();
+        assert!(matches!(service.leave(&r).await, Left::Stopped));
+        assert!(r.quitting.load(Ordering::Relaxed) && service.leaving());
+        let exit = |code| exit_request(r.quitting.load(Ordering::Relaxed), service.leaving(), code);
+        // The last window closing while the package installs must not end
+        // the app before it restarts.
+        assert_eq!(exit(None), ExitRequest::Stay);
+        assert_eq!(exit(Some(0)), ExitRequest::Stay);
+        assert_eq!(exit(Some(tauri::RESTART_EXIT_CODE)), ExitRequest::Allow);
+        // Nothing else leaves meanwhile.
+        let Left::Refused(error) = service.leave(&r).await else {
+            panic!("one install at a time");
+        };
+        assert_eq!(error.message, "Vela 正在退出");
+        // An install that leaves nothing to restart lets the app end.
+        service.leaving.store(false, Ordering::Release);
+        assert_eq!(exit(Some(0)), ExitRequest::Allow);
     }
 
     #[test]
@@ -707,6 +1026,7 @@ mod tests {
             service.view(false),
             View {
                 update: None,
+                install: None,
                 relaunch: None
             }
         );
@@ -715,18 +1035,30 @@ mod tests {
     }
 
     #[test]
-    fn progress_and_views_serialize_for_the_window() {
+    fn installs_and_views_serialize_for_the_window() {
         assert_eq!(
-            serde_json::to_value(Progress::Downloading {
+            serde_json::to_value(Install::Downloading {
+                version: "0.62.0".into(),
                 received: 10,
                 total: None
             })
             .unwrap(),
-            serde_json::json!({"phase": "downloading", "received": 10, "total": null})
+            serde_json::json!({"phase": "downloading", "version": "0.62.0", "received": 10, "total": null})
         );
         assert_eq!(
-            serde_json::to_value(Progress::Installing).unwrap(),
-            serde_json::json!({"phase": "installing"})
+            serde_json::to_value(Install::Failed {
+                version: "0.62.0".into(),
+                error: "下载更新失败".into()
+            })
+            .unwrap(),
+            serde_json::json!({"phase": "failed", "version": "0.62.0", "error": "下载更新失败"})
+        );
+        assert_eq!(
+            serde_json::to_value(Install::Downloaded {
+                version: "0.62.0".into()
+            })
+            .unwrap(),
+            serde_json::json!({"phase": "downloaded", "version": "0.62.0"})
         );
         assert_eq!(
             serde_json::to_value(Info::default()).unwrap(),
