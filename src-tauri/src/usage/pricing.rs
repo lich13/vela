@@ -656,10 +656,15 @@ impl Pricing {
             }
         }
         let (data, price_source) = if quote.source == "models.dev" || quote.data.is_none() {
-            (
-                self.models_dev.price_from(model, source)?.0,
-                "models.dev".to_owned(),
-            )
+            let (card, _) = self.models_dev.price_from(model, source)?;
+            // An excluded models.dev row gives no reference under any name, as in `quote_at`.
+            if card["models_dev_match"]["model"]
+                .as_str()
+                .is_some_and(|m| self.state.read().config.excluded.contains(m))
+            {
+                return None;
+            }
+            (card, "models.dev".to_owned())
         } else {
             (quote.data?, quote.source)
         };
@@ -1278,6 +1283,13 @@ mod tests {
         }
         assert!(p.quote(Some("model"), "1").data.is_none());
         assert!(p.quote(Some("fixture/model"), "1").data.is_none());
+        // A name that only reaches the excluded row by normalization has no reference either.
+        assert!(p.quote(Some("relay-model"), "1").data.is_none());
+        assert!(p.reference("relay-model", None).is_none());
+        assert_eq!(
+            p.reference("relay-unpriced", None).unwrap().source,
+            "models.dev"
+        );
         assert!(p
             .quote(Some("primary"), "1")
             .calculate(&tokens, None)
