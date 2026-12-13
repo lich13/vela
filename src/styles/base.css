@@ -599,52 +599,44 @@ p {
   white-space: nowrap;
 }
 
-.client-selection button[data-client="codex"][aria-pressed="true"] {
-  color: var(--accent);
-  background: linear-gradient(180deg, var(--accent-soft), var(--surface));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent),
-    var(--shadow-sm);
+/* The platforms' colours, in one place: whatever names its client with
+   data-client reads its tone and its soft ground from here. */
+[data-client="codex"] {
+  --client-tone: var(--accent);
+  --client-soft: var(--accent-soft);
 }
 
-.client-selection button[data-client="claude"][aria-pressed="true"] {
-  color: var(--accent-blue);
-  background: linear-gradient(180deg, var(--accent-blue-soft), var(--surface));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--accent-blue) 28%, transparent),
-    var(--shadow-sm);
+[data-client="claude"] {
+  --client-tone: var(--accent-blue);
+  --client-soft: var(--accent-blue-soft);
 }
 
-.client-selection button[data-client="antigravity"][aria-pressed="true"],
-.client-selection button[data-client="agy"][aria-pressed="true"] {
-  color: var(--accent-violet);
-  background: linear-gradient(180deg, var(--accent-violet-soft), var(--surface));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--accent-violet) 30%, transparent),
-    var(--shadow-sm);
+[data-client="agy"],
+[data-client="antigravity"] {
+  --client-tone: var(--accent-violet);
+  --client-soft: var(--accent-violet-soft);
 }
 
-.client-selection button[data-client="grok"][aria-pressed="true"] {
-  color: var(--accent-amber);
-  background: linear-gradient(180deg, var(--accent-amber-soft), var(--surface));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--accent-amber) 30%, transparent),
-    var(--shadow-sm);
+[data-client="grok"] {
+  --client-tone: var(--accent-amber);
+  --client-soft: var(--accent-amber-soft);
 }
 
-.client-selection button[data-client="dsh"][aria-pressed="true"] {
-  color: var(--accent-emerald);
-  background: linear-gradient(180deg, var(--accent-emerald-soft), var(--surface));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--accent-emerald) 30%, transparent),
-    var(--shadow-sm);
+[data-client="dsh"] {
+  --client-tone: var(--accent-emerald);
+  --client-soft: var(--accent-emerald-soft);
 }
 
-.client-selection button[data-client="pi"][aria-pressed="true"] {
-  color: var(--accent-fuchsia);
-  background: linear-gradient(180deg, var(--accent-fuchsia-soft), var(--surface));
+[data-client="pi"] {
+  --client-tone: var(--accent-fuchsia);
+  --client-soft: var(--accent-fuchsia-soft);
+}
+
+.client-selection button[data-client][aria-pressed="true"] {
+  color: var(--client-tone);
+  background: linear-gradient(180deg, var(--client-soft), var(--surface));
   box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--accent-fuchsia) 30%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--client-tone) 30%, transparent),
     var(--shadow-sm);
 }
 
@@ -691,53 +683,22 @@ p {
 
 /* A healthy capsule wears its client's accent; one that names no client keeps
    the tone's own colour. */
-.quota-compact[data-client="codex"] {
-  --quota-client: var(--accent);
-  --quota-client-soft: var(--accent-soft);
-}
-
-.quota-compact[data-client="claude"] {
-  --quota-client: var(--accent-blue);
-  --quota-client-soft: var(--accent-blue-soft);
-}
-
-.quota-compact[data-client="agy"],
-.quota-compact[data-client="antigravity"] {
-  --quota-client: var(--accent-violet);
-  --quota-client-soft: var(--accent-violet-soft);
-}
-
-.quota-compact[data-client="grok"] {
-  --quota-client: var(--accent-amber);
-  --quota-client-soft: var(--accent-amber-soft);
-}
-
-.quota-compact[data-client="dsh"] {
-  --quota-client: var(--accent-emerald);
-  --quota-client-soft: var(--accent-emerald-soft);
-}
-
-.quota-compact[data-client="pi"] {
-  --quota-client: var(--accent-fuchsia);
-  --quota-client-soft: var(--accent-fuchsia-soft);
-}
-
 .quota-compact[data-tone="good"] .quota-value {
-  color: var(--quota-client, var(--accent-emerald));
-  background: var(--quota-client-soft, var(--accent-emerald-soft));
+  color: var(--client-tone, var(--accent-emerald));
+  background: var(--client-soft, var(--accent-emerald-soft));
   border-color: color-mix(
     in srgb,
-    var(--quota-client, var(--accent-emerald)) 30%,
+    var(--client-tone, var(--accent-emerald)) 30%,
     var(--line)
   );
 }
 
 .quota-compact[data-tone="normal"] .quota-value {
-  color: var(--quota-client, var(--accent));
-  background: var(--quota-client-soft, var(--accent-soft));
+  color: var(--client-tone, var(--accent));
+  background: var(--client-soft, var(--accent-soft));
   border-color: color-mix(
     in srgb,
-    var(--quota-client, var(--accent)) 28%,
+    var(--client-tone, var(--accent)) 28%,
     var(--line)
   );
 }

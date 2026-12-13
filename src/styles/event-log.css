@@ -147,35 +147,14 @@
 
 .event-table td:nth-child(2) span {
   display: block;
-  color: var(--muted);
+  color: var(--client-tone, var(--muted));
   margin: 0;
   font-size: 11.5px;
 }
 
-.event-table td:nth-child(2) span[data-client="codex"] {
-  color: var(--accent);
-}
-
-.event-table td:nth-child(2) span[data-client="claude"],
+/* The Claude Code session log names its client in its own way. */
 .event-table td:nth-child(2) span[data-client="claude_code"] {
   color: var(--accent-blue);
-}
-
-.event-table td:nth-child(2) span[data-client="grok"] {
-  color: var(--accent-amber);
-}
-
-.event-table td:nth-child(2) span[data-client="dsh"] {
-  color: var(--accent-emerald);
-}
-
-.event-table td:nth-child(2) span[data-client="pi"] {
-  color: var(--accent-fuchsia);
-}
-
-.event-table td:nth-child(2) span[data-client="agy"],
-.event-table td:nth-child(2) span[data-client="antigravity"] {
-  color: var(--accent-violet);
 }
 
 .event-table td:nth-child(2) strong {
