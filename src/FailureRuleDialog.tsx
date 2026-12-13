@@ -14,7 +14,8 @@ export default function FailureRuleDialog({
   clientId: ClientId;
   initial?: Partial<FailureRule>;
   close: () => void;
-  saved?: (state: GatewayState) => void;
+  /** The state the rule was saved into, and the revision it was saved over. */
+  saved?: (state: GatewayState, from: string) => void;
 }) {
   const [rule, setRule] = useState<FailureRule>(() => ({
     id: crypto.randomUUID(),
@@ -69,7 +70,7 @@ export default function FailureRuleDialog({
                 rule: { ...rule, value: rule.value.trim() },
               },
             });
-            saved?.(state);
+            saved?.(state, expectedRevision);
             close();
           } catch (e) {
             setRevision(null);

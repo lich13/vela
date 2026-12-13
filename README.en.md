@@ -58,7 +58,7 @@ Designed for developers working across **Codex**, **Claude Code**, **Grok Build*
 - **Adaptive Scheduled Inspections**: Configure fixed intervals or traffic-aware dynamic schedules (5–30 minutes based on last-hour request volume, auto-pausing when idle). When statistical attribution results trigger locally configured degradation threshold rules (supporting strict/lenient modes), Vela automatically flags the endpoint and removes it from the active routing queue.
 
 ### 6. Atomic Configuration Transactions & Compact Local Storage
-- **Self-Healing Cross-File Transactions**: Every client configuration takeover and restore is guarded by private transaction journals (`gateway-takeover.json`, etc.) and optimistic revision locks—automatically rolling back or completing interrupted writes on startup before services initialize, never corrupting original user configurations.
+- **Self-Healing Cross-File Transactions**: Every client configuration takeover and restore is guarded by private transaction journals (`gateway-recovery.json`, etc.) and optimistic revision locks—automatically rolling back or completing interrupted writes on startup before services initialize, never corrupting original user configurations.
 - **Zstd Dictionary-Compressed SQLite**: Separates hot metric columns from deduplicated pricing snapshots and Zstd-compressed diagnostic blobs, maintaining the main database and WAL around an `~80 MiB` steady-state target (archiving routine diagnostics after 7 days and compacting daily rollups after 30 days).
 
 ### 7. In-App Updates & Agent Version Management

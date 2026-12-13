@@ -34,39 +34,31 @@ export default function ProviderEndpoints({
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
 }) {
-  const [urls, setUrls] = useState(provider.extraBaseUrls);
-  const [saved, setSaved] = useState(JSON.stringify(provider.extraBaseUrls));
+  // The list as the user changed it; without changes it is the gateway's own.
+  const [draft, setDraft] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [probing, setProbing] = useState(false);
   const [error, setError] = useTransientError();
   const [notice, setNotice] = useState("");
   const [failedSwap, setFailedSwap] = useState<string | null>(null);
   const baseline = useRef<EditRevision>(revision);
-  const mounted = useRef(true);
-  const dirty = JSON.stringify(urls) !== saved;
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const dirty = draft !== null;
+  const urls = draft ?? runtime.extraBaseUrls;
+  // A list put back as the gateway has it is no longer a draft.
+  const setUrls = (next: string[]) =>
+    setDraft(
+      JSON.stringify(next) === JSON.stringify(runtime.extraBaseUrls)
+        ? null
+        : next,
+    );
   useDirtyReport(dirty, onDirtyChange);
   useBusyReport(busy, onBusyChange);
   useEffect(() => {
     if (!dirty && !busy && !error) {
-      const values = runtime.extraBaseUrls;
-      setUrls(values);
-      setSaved(JSON.stringify(values));
       baseline.current = revision;
+      setFailedSwap(null);
     }
-  }, [
-    JSON.stringify(runtime.extraBaseUrls),
-    runtime.baseUrl,
-    revision,
-    dirty,
-    busy,
-    error,
-  ]);
+  }, [revision, dirty, busy, error]);
   const leave = async () => {
     if (!busy && (!dirty || (await confirmAction("放弃未保存的端点修改？"))))
       close();
@@ -80,7 +72,7 @@ export default function ProviderEndpoints({
       await save(edit, baseline.current);
       setFailedSwap(null);
       if (closing) {
-        setSaved(JSON.stringify(urls));
+        setDraft(null);
         close();
       } else setNotice("主副端点已互换");
     } catch (e) {
@@ -88,7 +80,7 @@ export default function ProviderEndpoints({
       setFailedSwap(edit.op === "swapEndpoint" ? String(edit.baseUrl) : null);
       setError(errorOf(e).message);
     } finally {
-      if (mounted.current) setBusy(false);
+      setBusy(false);
     }
   };
   const measure = async () => {
@@ -99,11 +91,11 @@ export default function ProviderEndpoints({
         clientId,
         providerId: provider.id,
       });
-      if (mounted.current) update(state);
+      update(state);
     } catch (e) {
-      if (mounted.current) setError(errorOf(e).message);
+      setError(errorOf(e).message);
     } finally {
-      if (mounted.current) setProbing(false);
+      setProbing(false);
     }
   };
   const result = (url: string) => {

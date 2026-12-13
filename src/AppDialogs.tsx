@@ -48,12 +48,10 @@ import { useTransientError } from "./transient-error";
 
 export function AppModal({
   title,
-  busy = false,
   onClose,
   children,
 }: {
   title: string;
-  busy?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -66,13 +64,12 @@ export function AppModal({
     onBackdropClick,
     onCompositionStart,
     onCompositionEnd,
-  } = useDialogFocus({ busy, onClose });
+  } = useDialogFocus({ onClose });
   return (
     <dialog
       ref={ref}
       className="modal shared-modal"
       aria-label={title}
-      aria-busy={busy || undefined}
       onKeyDown={onKeyDown}
       onCancel={onCancel}
       onCompositionStart={onCompositionStart}
@@ -87,7 +84,6 @@ export function AppModal({
         <button
           className="icon-button"
           aria-label="关闭对话框"
-          disabled={busy}
           onClick={onClose}
         >
           <X size={18} />

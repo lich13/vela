@@ -695,6 +695,47 @@ impl Service {
         answer
     }
 
+    /// Reaches a machine of the list for several commands this app's Rust
+    /// asks for itself, one after another: the selected one over its channel,
+    /// any other over one channel of its own, which is closed when what this
+    /// answers is dropped. The handshake has to list every one of `needed`,
+    /// or the machine is asked for none of them.
+    pub(crate) async fn reach(&self, machine: &str, needed: &[&str]) -> Result<Reached> {
+        let (selected, channel) = {
+            let inner = self.loaded()?;
+            match &inner.channel {
+                Some((number, channel)) if inner.stored.active == machine => {
+                    (Some(*number), channel.clone())
+                }
+                _ => {
+                    let target = inner.stored.machine(machine).ok_or_else(missing)?.target();
+                    let listener = Arc::new(remote::Silent);
+                    let channel = Channel::new(target, self.dialer.clone(), listener);
+                    (None, Arc::new(channel))
+                }
+            }
+        };
+        let reached = Reached {
+            channel,
+            own: selected.is_none(),
+        };
+        // An offline channel connects here, once, before anything is sent.
+        let capabilities = match reached.channel.connect().await {
+            Ok(capabilities) => capabilities,
+            Err(error) => {
+                if let Some(number) = selected {
+                    self.lost(number, &error);
+                }
+                return Err(error);
+            }
+        };
+        let listed = |name: &&str| capabilities.commands.iter().any(|known| known == *name);
+        if !needed.iter().all(listed) {
+            return Err(unsupported());
+        }
+        Ok(reached)
+    }
+
     /// The state, read from the file the first time. A file that selects a
     /// server starts the connection to it.
     fn loaded(&self) -> Result<MutexGuard<'_, Inner>> {
@@ -847,6 +888,30 @@ impl Service {
     }
 }
 
+/// A machine that `Service::reach` reached: its handshake listed every
+/// command it was reached for.
+pub(crate) struct Reached {
+    channel: Arc<Channel>,
+    /// Opened for this alone, and closed with it.
+    own: bool,
+}
+
+impl Reached {
+    /// Runs a command the machine was reached for. The request says it is
+    /// internal and, like every other, is sent once.
+    pub(crate) async fn ask(&self, name: &str, args: Value) -> Result<Value> {
+        self.channel.call(name, args, true).await
+    }
+}
+
+impl Drop for Reached {
+    fn drop(&mut self) {
+        if self.own {
+            self.channel.close();
+        }
+    }
+}
+
 fn unsupported() -> AppError {
     AppError::new(
         code::UNSUPPORTED,
@@ -956,6 +1021,214 @@ pub(crate) async fn copy_provider(
     let handed = serde_json::json!({"clientId": client_id, "copy": copy});
     on(&service, &runtime, &target, "import_provider_copy", handed).await?;
     Ok(())
+}
+
+/// The clients whose saved accounts one instance hands to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum AccountClient {
+    Codex,
+    Claude,
+    Antigravity,
+    Pi,
+}
+
+/// What became of an account on the instance it was copied to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Copied {
+    /// It is saved there as a new account.
+    Added,
+    /// It was saved there already, and its login gave way to this one.
+    Updated,
+    /// It was saved there already, and stays as it was.
+    Skipped,
+}
+
+/// An instance for the length of one copy: this machine's table, or another
+/// machine over the one channel it was reached by.
+enum Place<'a> {
+    Here(&'a Arc<crate::runtime::Runtime>),
+    There(Reached),
+}
+
+impl<'a> Place<'a> {
+    /// `instance`, once it is known to answer every one of `needed`, as this
+    /// machine does.
+    async fn of(
+        service: &Service,
+        runtime: &'a Arc<crate::runtime::Runtime>,
+        instance: &str,
+        needed: &[&str],
+    ) -> Result<Self> {
+        if instance == LOCAL {
+            Ok(Self::Here(runtime))
+        } else {
+            service.reach(instance, needed).await.map(Self::There)
+        }
+    }
+
+    async fn ask(&self, name: &str, args: Value) -> Result<Value> {
+        match self {
+            Self::Here(runtime) => crate::rpc::call(runtime, name, args).await,
+            Self::There(reached) => reached.ask(name, args).await,
+        }
+    }
+}
+
+/// Saves an account of one instance on another, by the commands either has
+/// for the files of an export and an import: the account is taken in there as
+/// from a file, and nobody is signed in by it. The login goes from one Rust to
+/// the other, over SSH where either is a server; it is written to no file of
+/// this machine and the window hears only what became of the account.
+#[tauri::command]
+pub(crate) async fn copy_account(
+    service: tauri::State<'_, Arc<Service>>,
+    runtime: tauri::State<'_, Arc<crate::runtime::Runtime>>,
+    instance: String,
+    client: AccountClient,
+    account_id: String,
+    target: String,
+) -> Result<Copied> {
+    copy_account_between(&service, &runtime, &instance, client, &account_id, &target).await
+}
+
+/// The target is asked first, and for nothing unless it answers all the copy
+/// needs of it: one that is offline or from before these commands ends the
+/// copy with the login still where it was. Every request is sent once.
+pub(crate) async fn copy_account_between(
+    service: &Service,
+    runtime: &Arc<crate::runtime::Runtime>,
+    instance: &str,
+    client: AccountClient,
+    account_id: &str,
+    target: &str,
+) -> Result<Copied> {
+    use serde_json::json;
+    if instance == target {
+        return Err(AppError::new(code::STALE, "请选择另一个实例"));
+    }
+    let (state, export, import) = match client {
+        AccountClient::Codex => {
+            return copy_codex_account(service, runtime, instance, account_id, target).await
+        }
+        AccountClient::Claude => (
+            "get_claude_auth_state",
+            "export_claude_account_document",
+            "import_claude_account_document",
+        ),
+        AccountClient::Antigravity => (
+            "get_antigravity_auth_state",
+            "export_antigravity_account_document",
+            "import_antigravity_account_document",
+        ),
+        AccountClient::Pi => (
+            "get_pi_auth_state",
+            "export_pi_account_document",
+            "import_pi_account_document",
+        ),
+    };
+    // Either side changes its accounts only against the revision it has now.
+    let revision = |state: Value| match state.get("revision") {
+        Some(Value::String(revision)) => Ok(revision.clone()),
+        _ => Err(crate::rpc::unsupported()),
+    };
+    let to = Place::of(service, runtime, target, &[state, import]).await?;
+    let expected = revision(to.ask(state, json!({})).await?)?;
+    let from = Place::of(service, runtime, instance, &[state, export]).await?;
+    let read = revision(from.ask(state, json!({})).await?)?;
+    let named = json!({"ids": [account_id], "expectedRevision": read});
+    let document = from.ask(export, named).await?;
+    let handed = json!({"document": document, "expectedRevision": expected});
+    // The answer lists the target's accounts, which the window reads itself.
+    let taken = to.ask(import, handed).await?;
+    Ok(if taken["added"] == 1 {
+        Copied::Added
+    } else if taken["updated"] == 1 {
+        Copied::Updated
+    } else {
+        Copied::Skipped
+    })
+}
+
+/// A Codex account goes as the file CLIProxyAPI reads, which only a ChatGPT
+/// account has, and is taken in by the two steps of an import: listed, then
+/// committed. An account the target has saved gets this login, unless the one
+/// it has is the later.
+async fn copy_codex_account(
+    service: &Service,
+    runtime: &Arc<crate::runtime::Runtime>,
+    instance: &str,
+    account_id: &str,
+    target: &str,
+) -> Result<Copied> {
+    use serde_json::json;
+    let misshapen = crate::rpc::unsupported;
+    let refused = |row: &Value| {
+        let reason = row["error"].as_str()?;
+        Some(AppError::new(code::ACCOUNT_EXCHANGE, reason))
+    };
+    let takes = [
+        "preview_account_documents",
+        "commit_account_import",
+        "cancel_account_exchange",
+    ];
+    let to = Place::of(service, runtime, target, &takes).await?;
+    let gives = ["preview_account_export", "export_account_documents"];
+    let from = Place::of(service, runtime, instance, &gives).await?;
+    let listed = from.ask("preview_account_export", json!({})).await?;
+    let row = listed["rows"]
+        .as_array()
+        .ok_or_else(misshapen)?
+        .iter()
+        .find(|row| row["id"] == account_id)
+        .ok_or_else(|| AppError::new(code::ACCOUNT, "账号不存在"))?;
+    if let Some(error) = refused(row) {
+        return Err(error);
+    }
+    let named = json!({
+        "ids": [account_id],
+        "expectedRevision": listed["revision"],
+        "format": "cliproxyapi",
+    });
+    let mut document = match from.ask("export_account_documents", named).await? {
+        Value::Array(mut documents) if documents.len() == 1 => documents.remove(0),
+        _ => return Err(misshapen()),
+    };
+    // The file has no name of the account in it; an import reads one.
+    document
+        .as_object_mut()
+        .ok_or_else(misshapen)?
+        .insert("name".into(), row["name"].clone());
+    let read = json!({"documents": [document]});
+    let preview = to.ask("preview_account_documents", read).await?;
+    let token = preview["token"].as_str().ok_or_else(misshapen)?;
+    let committed = async {
+        let row = &preview["rows"][0];
+        if let Some(error) = refused(row) {
+            return Err(error);
+        }
+        let update = row["duplicate"].as_bool().ok_or_else(misshapen)?;
+        let chosen = json!({
+            "token": token,
+            "selected": [{"id": 0, "update": update}],
+            "expectedRevision": preview["revision"],
+        });
+        to.ask("commit_account_import", chosen).await?;
+        Ok(if update {
+            Copied::Updated
+        } else {
+            Copied::Added
+        })
+    }
+    .await;
+    if committed.is_err() {
+        // What the target kept for the commit holds the login. Whether or
+        // not it lets go of it, the copy failed for the reason it already has.
+        let cancelled = json!({"token": token});
+        let _ = to.ask("cancel_account_exchange", cancelled).await;
+    }
+    committed
 }
 
 /// Puts one of the keys an instance handed out on this machine's clipboard.

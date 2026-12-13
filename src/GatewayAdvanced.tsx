@@ -2,7 +2,7 @@ import { command } from "./bridge";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import FailureRuleDialog from "./FailureRuleDialog";
 import { failureCategories, type FailureRule } from "./failure-policy-types";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import {
   errorOf,
   type ClientId,
@@ -10,6 +10,7 @@ import {
   type GatewayListener,
 } from "./types";
 import { useTransientError } from "./transient-error";
+import { useDirtyReport } from "./draft-report";
 import type { EditRevision } from "./gateway-edit";
 
 type NumberField = Exclude<
@@ -50,13 +51,12 @@ export default function Advanced({
     [rawValues, setRawValues] = useState<DraftValues>({}),
     [retrySave, setRetrySave] = useState(false),
     [error, setError] = useTransientError();
-  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const editing = localDraft !== null || Object.keys(rawValues).length > 0;
+  useDirtyReport(editing, onDirtyChange);
   const draft = localDraft ?? settings;
-  const baseRevision = useRef<EditRevision>(revision);
-  useEffect(() => {
-    if (!editing && !error && !retrySave) baseRevision.current = revision;
-  }, [editing, error, retrySave, revision]);
+  // The revision the draft was begun from; an unedited form saves over the
+  // one it shows.
+  const baseRevision = useRef(revision);
   const formId = useId();
   const basic: [NumberField, string][] = [
     ["port", "共享本地端口"],
@@ -125,14 +125,10 @@ export default function Advanced({
       if (editing) {
         setLocalDraft(null);
         setRawValues({});
-        onDirtyChange?.(false);
       }
       return;
     }
-    if (!editing) {
-      baseRevision.current = revision;
-      onDirtyChange?.(true);
-    }
+    if (!editing) baseRevision.current = revision;
     setRawValues(nextRaw);
     setLocalDraft(next);
   };
@@ -230,6 +226,9 @@ export default function Advanced({
           clientId={clientId}
           rules={settings.customFailureRules}
           revision={revision}
+          moved={(from, to) => {
+            if (baseRevision.current === from) baseRevision.current = to;
+          }}
         />
         {groups.map((group) => (
           <section
@@ -261,18 +260,15 @@ export default function Advanced({
           setError("");
           void save(
             { ...draft, customFailureRules: settings.customFailureRules },
-            retrySave ? null : baseRevision.current,
+            retrySave ? null : editing ? baseRevision.current : revision,
           )
             .then(() => {
               setLocalDraft(null);
               setRawValues({});
               setRetrySave(false);
-              onDirtyChange?.(false);
             })
             .catch((e) => {
-              if (!editing) onDirtyChange?.(true);
               setLocalDraft((prev) => prev ?? settings);
-              baseRevision.current = null;
               setRetrySave(true);
               setError(errorOf(e).message);
             });
@@ -295,10 +291,16 @@ function FailureRules({
   clientId,
   rules,
   revision,
+  moved,
 }: {
   clientId: ClientId;
   rules: FailureRule[];
   revision: string;
+  /**
+   * A rule written here took the gateway from one revision to the next. The
+   * parameters' draft was not written over, so its baseline goes along.
+   */
+  moved: (from: string, to: string) => void;
 }) {
   const [editing, setEditing] = useState<Partial<FailureRule> | null>(null),
     [deleting, setDeleting] = useState(""),
@@ -331,11 +333,12 @@ function FailureRules({
               setDeleting(rule.id);
               setError("");
               try {
-                await command("update_gateway", {
+                const next = await command("update_gateway", {
                   clientId,
                   expectedRevision: revision,
                   edit: { op: "deleteFailureRule", id: rule.id },
                 });
+                moved(revision, next.revision);
               } catch (e) {
                 setError(errorOf(e).message);
               } finally {
@@ -360,6 +363,7 @@ function FailureRules({
           clientId={clientId}
           initial={editing}
           close={() => setEditing(null)}
+          saved={(state, from) => moved(from, state.revision)}
         />
       )}
     </div>

@@ -20,6 +20,7 @@ export const instanceCommands = [
   "test_instance",
   "list_ssh_hosts",
   "copy_provider",
+  "copy_account",
 ];
 export function instancePreview(
   name: string,
@@ -29,6 +30,7 @@ export function instancePreview(
   if (name === "get_instances") return structuredClone(state);
   if (name === "list_ssh_hosts") return ["tokyo", "tokyo-lan"];
   if (name === "copy_provider") return null;
+  if (name === "copy_account") return "added";
   if (name === "test_instance") {
     // An alias named `unreachable` previews the failure.
     if (args.sshHost === "unreachable")
