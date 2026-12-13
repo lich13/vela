@@ -1,5 +1,10 @@
 import { fireEvent, within } from "@testing-library/react";
-import type { InstanceState, Machine } from "./bridge-contracts";
+import type {
+  AntigravityAuthState,
+  ClaudeAuthState,
+  InstanceState,
+  Machine,
+} from "./bridge-contracts";
 import type { EventRecord } from "./EventLog";
 import { mock } from "./test-bridge";
 import {
@@ -628,3 +633,61 @@ export const viewState = (overrides: Partial<ViewState> = {}): ViewState => ({
   },
   ...overrides,
 });
+
+/** Two saved Claude logins, the first of them in use. */
+export const claudeAuthState: ClaudeAuthState = {
+  revision: "rev-1",
+  loginPresent: true,
+  loginUnidentified: false,
+  accounts: [
+    {
+      id: "acct-1",
+      name: "工作账号",
+      email: "w@example.invalid",
+      organization: "Example Org",
+      plan: "Max 20x",
+      current: true,
+      expired: false,
+      updatedAt: 1710000000,
+    },
+    {
+      id: "acct-2",
+      name: "个人账号",
+      email: "p@example.invalid",
+      organization: null,
+      plan: "Pro",
+      current: false,
+      expired: false,
+      updatedAt: 1710000010,
+    },
+  ],
+};
+
+/** Two saved Antigravity OAuth logins, the first of them in use. */
+export const antigravityAuthState: AntigravityAuthState = {
+  revision: "rev-1",
+  oauthPresent: true,
+  oauthEmail: "user1@example.invalid",
+  oauthAuthMethod: "google-oauth",
+  appRestarted: false,
+  accounts: [
+    {
+      id: "oauth-1",
+      name: "OAuth 主号",
+      email: "user1@example.invalid",
+      sourceType: "google-oauth",
+      updatedAt: 1710000000,
+      current: true,
+      credentialRevision: "cred-1",
+    },
+    {
+      id: "oauth-2",
+      name: "OAuth 备号",
+      email: "user2@example.invalid",
+      sourceType: "jetski-sso",
+      updatedAt: 1710000010,
+      current: false,
+      credentialRevision: "cred-2",
+    },
+  ],
+};

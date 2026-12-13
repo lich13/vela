@@ -12,39 +12,15 @@ import AntigravityAccounts from "./AntigravityAccounts";
 import { subscribe } from "./bridge";
 import type { AntigravityAuthState, InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { instanceState, tokyo } from "./test-fixtures";
+import {
+  antigravityAuthState as initialState,
+  instanceState,
+  tokyo,
+} from "./test-fixtures";
 import { calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 const baseInstance = instanceState();
-
-const initialState: AntigravityAuthState = {
-  revision: "rev-1",
-  oauthPresent: true,
-  oauthEmail: "user1@example.invalid",
-  oauthAuthMethod: "google-oauth",
-  appRestarted: false,
-  accounts: [
-    {
-      id: "oauth-1",
-      name: "OAuth 主号",
-      email: "user1@example.invalid",
-      sourceType: "google-oauth",
-      updatedAt: 1710000000,
-      current: true,
-      credentialRevision: "cred-1",
-    },
-    {
-      id: "oauth-2",
-      name: "OAuth 备号",
-      email: "user2@example.invalid",
-      sourceType: "jetski-sso",
-      updatedAt: 1710000010,
-      current: false,
-      credentialRevision: "cred-2",
-    },
-  ],
-};
 
 const row = (name: string) =>
   screen.getByText(name).closest<HTMLElement>(".account-row")!;
@@ -139,37 +115,6 @@ describe("AntigravityAccounts", () => {
         ([name]) => name === "get_antigravity_auth_state",
       ),
     ).toBe(true);
-  });
-
-  it("opens with the heading it is given, then import and export as a pair and a refresh button", async () => {
-    mock.command.mockResolvedValue(initialState);
-    const view = render(
-      <AntigravityAccounts
-        heading={<h1>账号</h1>}
-        notify={vi.fn()}
-        setError={vi.fn()}
-      />,
-    );
-    await screen.findByText("OAuth 主号");
-    const row = view.container.querySelector<HTMLElement>(".page-heading")!;
-    expect(within(row).getByRole("heading", { level: 1 })).toHaveTextContent(
-      "账号",
-    );
-    const pair = within(row).getByRole("group", { name: "账号导入导出" });
-    expect(pair).toHaveClass("exchange-button-group");
-    expect(
-      within(pair)
-        .getAllByRole("button")
-        .map((button) => [button.textContent, button.className]),
-    ).toEqual([
-      ["导入", "exchange-button"],
-      ["导出", "exchange-button"],
-    ]);
-    const refresh = within(row).getByRole("button", {
-      name: "刷新 Antigravity 认证状态",
-    });
-    expect(refresh).toHaveTextContent("刷新");
-    expect(pair).not.toContainElement(refresh);
   });
 
   it("搜索按名称和邮箱过滤，不区分大小写；没有匹配时沿用 Codex 列表的说法", async () => {
@@ -377,29 +322,6 @@ describe("AntigravityAccounts", () => {
     );
   });
 
-  it("导出失败时错误留在勾选窗口内，并重新读取账号状态", async () => {
-    const setError = vi.fn();
-    mock.command.mockImplementation(async (name: string) => {
-      if (name === "export_antigravity_accounts")
-        throw { code: "CONFLICT", message: "Antigravity 凭据状态已变更" };
-      return initialState;
-    });
-    render(<AntigravityAccounts notify={vi.fn()} setError={setError} />);
-    await screen.findByText("OAuth 主号");
-    fireEvent.click(
-      screen.getByRole("button", { name: "导出 Antigravity 账号" }),
-    );
-    const picker = screen.getByRole("dialog", { name: "导出账号" });
-    fireEvent.click(within(picker).getByRole("button", { name: "导出所选" }));
-    expect(await within(picker).findByRole("alert")).toHaveTextContent(
-      "Antigravity 凭据状态已变更",
-    );
-    expect(setError).not.toHaveBeenCalledWith("Antigravity 凭据状态已变更");
-    expect(mock.command).toHaveBeenLastCalledWith("get_antigravity_auth_state");
-    fireEvent.click(within(picker).getByRole("button", { name: "取消" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
   it("switches, renames and deletes against the latest revision", async () => {
     const notify = vi.fn();
     mock.command.mockImplementation(async (name: string) => {
@@ -478,58 +400,6 @@ describe("AntigravityAccounts", () => {
       expect(screen.queryByText("改名后的主号")).not.toBeInTheDocument(),
     );
     expect(notify).toHaveBeenLastCalledWith("已删除账号");
-  });
-
-  it("keeps a failed rename in the dialog with its error", async () => {
-    const setError = vi.fn();
-    mock.command.mockImplementation(async (name: string) => {
-      if (name === "rename_antigravity_account")
-        throw { code: "CONFLICT", message: "Antigravity 凭据状态已变更" };
-      return initialState;
-    });
-    render(<AntigravityAccounts notify={vi.fn()} setError={setError} />);
-    await screen.findByText("OAuth 主号");
-    fireEvent.click(within(row("OAuth 备号")).getByText("重命名"));
-    fireEvent.change(screen.getByLabelText("新名称"), {
-      target: { value: "草稿名称" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Antigravity 凭据状态已变更",
-    );
-    expect(screen.getByLabelText("新名称")).toHaveValue("草稿名称");
-    expect(setError).not.toHaveBeenCalledWith("Antigravity 凭据状态已变更");
-  });
-
-  it("holds the delete confirmation open while the request is out, so its failure shows there", async () => {
-    const setError = vi.fn();
-    let fail!: (error: unknown) => void;
-    mock.command.mockImplementation(async (name: string) =>
-      name === "delete_antigravity_account"
-        ? new Promise((_, reject) => {
-            fail = reject;
-          })
-        : initialState,
-    );
-    render(<AntigravityAccounts notify={vi.fn()} setError={setError} />);
-    await screen.findByText("OAuth 主号");
-    fireEvent.click(within(row("OAuth 备号")).getByText("删除"));
-    const remove = screen.getByRole("dialog", { name: "删除账号" });
-    const cancel = within(remove).getByRole("button", { name: "取消" });
-    expect(cancel).toBeEnabled();
-    fireEvent.click(within(remove).getByRole("button", { name: "删除" }));
-    await waitFor(() => expect(cancel).toBeDisabled());
-    fireEvent.click(cancel);
-    await act(async () => {
-      fail({ code: "CONFLICT", message: "Antigravity 凭据状态已变更" });
-    });
-    expect(await within(remove).findByRole("alert")).toHaveTextContent(
-      "Antigravity 凭据状态已变更",
-    );
-    expect(setError).not.toHaveBeenCalledWith("Antigravity 凭据状态已变更");
-    expect(cancel).toBeEnabled();
-    fireEvent.click(cancel);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {

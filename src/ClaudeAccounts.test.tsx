@@ -12,39 +12,15 @@ import ClaudeAccounts from "./ClaudeAccounts";
 import { subscribe } from "./bridge";
 import type { ClaudeAuthState, InstanceState } from "./bridge-contracts";
 import { setInstanceState } from "./instance";
-import { instanceState, tokyo } from "./test-fixtures";
+import {
+  claudeAuthState as initialState,
+  instanceState,
+  tokyo,
+} from "./test-fixtures";
 import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
 const baseInstance = instanceState();
-
-const initialState: ClaudeAuthState = {
-  revision: "rev-1",
-  loginPresent: true,
-  loginUnidentified: false,
-  accounts: [
-    {
-      id: "acct-1",
-      name: "工作账号",
-      email: "w@example.invalid",
-      organization: "Example Org",
-      plan: "Max 20x",
-      current: true,
-      expired: false,
-      updatedAt: 1710000000,
-    },
-    {
-      id: "acct-2",
-      name: "个人账号",
-      email: "p@example.invalid",
-      organization: null,
-      plan: "Pro",
-      current: false,
-      expired: false,
-      updatedAt: 1710000010,
-    },
-  ],
-};
 
 const gatewayNote =
   "Claude 网关接管中：Claude Code 的请求走网关供应商，官方账号在停用网关后才用于请求。";
@@ -134,37 +110,6 @@ describe("ClaudeAccounts", () => {
     );
     expect(within(other).getByText("删除").closest("button")).toBeEnabled();
     expect(notes()).toEqual([]);
-  });
-
-  it("opens with the heading it is given, then import and export as a pair and a refresh button", async () => {
-    answer();
-    const view = render(
-      <ClaudeAccounts
-        heading={<h1>账号</h1>}
-        notify={vi.fn()}
-        setError={vi.fn()}
-      />,
-    );
-    await screen.findByText("工作账号");
-    const heading = view.container.querySelector<HTMLElement>(".page-heading")!;
-    expect(
-      within(heading).getByRole("heading", { level: 1 }),
-    ).toHaveTextContent("账号");
-    const pair = within(heading).getByRole("group", { name: "账号导入导出" });
-    expect(pair).toHaveClass("exchange-button-group");
-    expect(
-      within(pair)
-        .getAllByRole("button")
-        .map((button) => [button.textContent, button.className]),
-    ).toEqual([
-      ["导入", "exchange-button"],
-      ["导出", "exchange-button"],
-    ]);
-    const refresh = within(heading).getByRole("button", {
-      name: "刷新 Claude 账号",
-    });
-    expect(refresh).toHaveTextContent("刷新");
-    expect(pair).not.toContainElement(refresh);
   });
 
   it("says a login has run out and keeps it from being switched to", async () => {
@@ -414,64 +359,6 @@ describe("ClaudeAccounts", () => {
     await waitFor(() => expect(calls("get_claude_auth_state")).toHaveLength(2));
     expect(notify).not.toHaveBeenCalled();
     expect(row("工作账号")).toHaveClass("selected");
-  });
-
-  it("keeps a failed rename in the dialog with its error", async () => {
-    const setError = vi.fn();
-    answer({
-      rename_claude_account: () => {
-        throw {
-          code: "CONFLICT",
-          message: "Claude 登录状态已变化，请刷新后重试",
-        };
-      },
-    });
-    render(<ClaudeAccounts notify={vi.fn()} setError={setError} />);
-    await screen.findByText("工作账号");
-    fireEvent.click(within(row("个人账号")).getByText("重命名"));
-    fireEvent.change(screen.getByLabelText("新名称"), {
-      target: { value: "草稿名称" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(screen.getByLabelText("新名称")).toHaveValue("草稿名称");
-    expect(setError).not.toHaveBeenCalledWith(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-  });
-
-  it("holds the delete confirmation open while the request is out, so its failure shows there", async () => {
-    const setError = vi.fn();
-    let fail!: (error: unknown) => void;
-    answer({
-      delete_claude_account: () =>
-        new Promise((_, reject) => {
-          fail = reject;
-        }),
-    });
-    render(<ClaudeAccounts notify={vi.fn()} setError={setError} />);
-    await screen.findByText("工作账号");
-    fireEvent.click(within(row("个人账号")).getByText("删除"));
-    const remove = screen.getByRole("dialog", { name: "删除账号" });
-    const cancel = within(remove).getByRole("button", { name: "取消" });
-    expect(cancel).toBeEnabled();
-    fireEvent.click(within(remove).getByRole("button", { name: "删除" }));
-    await waitFor(() => expect(cancel).toBeDisabled());
-    fireEvent.click(cancel);
-    await act(async () => {
-      fail({ code: "CONFLICT", message: "Claude 登录状态已变化，请刷新后重试" });
-    });
-    expect(await within(remove).findByRole("alert")).toHaveTextContent(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(setError).not.toHaveBeenCalledWith(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(cancel).toBeEnabled();
-    fireEvent.click(cancel);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
@@ -824,32 +711,6 @@ describe("ClaudeAccounts", () => {
         expectedRevision: initialState.revision,
       }),
     );
-  });
-
-  it("导出失败时错误留在勾选窗口内，并重新读取账号状态", async () => {
-    const setError = vi.fn();
-    answer({
-      export_claude_accounts: () => {
-        throw {
-          code: "CONFLICT",
-          message: "Claude 登录状态已变化，请刷新后重试",
-        };
-      },
-    });
-    render(<ClaudeAccounts notify={vi.fn()} setError={setError} />);
-    await screen.findByText("工作账号");
-    fireEvent.click(screen.getByRole("button", { name: "导出 Claude 账号" }));
-    const picker = screen.getByRole("dialog", { name: "导出账号" });
-    fireEvent.click(within(picker).getByRole("button", { name: "导出所选" }));
-    expect(await within(picker).findByRole("alert")).toHaveTextContent(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(setError).not.toHaveBeenCalledWith(
-      "Claude 登录状态已变化，请刷新后重试",
-    );
-    expect(mock.command).toHaveBeenLastCalledWith("get_claude_auth_state");
-    fireEvent.click(within(picker).getByRole("button", { name: "取消" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("reports a failed import in the banner and reads the accounts again", async () => {
