@@ -518,6 +518,80 @@ function ProviderApiForm({
   ]);
   const initialDraft = useRef(snapshot);
   useDirtyReport(snapshot !== initialDraft.current, onDirtyChange);
+  // The model and effort a takeover sends its requests with. A search has no
+  // thread whose effort it would otherwise keep.
+  const takeoverModel = (
+    name: string,
+    requests: string,
+    [model, setModel]: [string, (value: string) => void],
+    [effort, setEffort]: [string, (value: string) => void],
+    savedEffort: string,
+    threaded = true,
+  ) => (
+    <div className="provider-retry-settings">
+      <label
+        className="provider-retry-setting provider-takeover-model"
+        title={`填写后，不论客户端请求什么模型，${requests}都改用该模型；留空则沿用客户端请求的模型`}
+      >
+        <span>{name}模型</span>
+        <input
+          type="text"
+          list={models.length ? suggestions : undefined}
+          maxLength={256}
+          spellCheck={false}
+          value={model}
+          disabled={busy}
+          placeholder="留空则沿用客户端模型"
+          onChange={(e) => setModel(e.target.value)}
+        />
+      </label>
+      <label
+        className="provider-retry-setting provider-takeover-model"
+        title={`选定后，${requests}改用该思考强度${threaded ? "，不沿用原线程的" : ""}；跟随客户端则不改动`}
+      >
+        <span>思考强度</span>
+        <select
+          aria-label={`${name}思考强度`}
+          value={effort}
+          disabled={busy}
+          onChange={(e) => setEffort(e.target.value)}
+        >
+          <option value="">跟随客户端</option>
+          {efforts(savedEffort).map((effort) => (
+            <option key={effort} value={effort}>
+              {effort}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+  // One of the endless mode's whole-number settings.
+  const retryField = (
+    name: string,
+    title: string,
+    [value, setValue]: [string, (value: string) => void],
+    {
+      min = "1",
+      max,
+      unit = "秒",
+    }: { min?: string; max?: string; unit?: string } = {},
+  ) => (
+    <label className="provider-retry-setting" title={title}>
+      <span>{name}</span>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        step="1"
+        required
+        value={value}
+        disabled={busy}
+        onChange={(e) => setValue(e.target.value)}
+      />
+      <span>{unit}</span>
+    </label>
+  );
   return (
     <form
       className="gateway-form provider-form"
@@ -1035,45 +1109,14 @@ function ProviderApiForm({
               />
               <span>接管压缩请求</span>
             </label>
-            {takeCompaction && (
-              <div className="provider-retry-settings">
-                <label
-                  className="provider-retry-setting provider-takeover-model"
-                  title="填写后，不论客户端请求什么模型，压缩请求都改用该模型；留空则沿用客户端请求的模型"
-                >
-                  <span>压缩模型</span>
-                  <input
-                    type="text"
-                    list={models.length ? suggestions : undefined}
-                    maxLength={256}
-                    spellCheck={false}
-                    value={compactionModel}
-                    disabled={busy}
-                    placeholder="留空则沿用客户端模型"
-                    onChange={(e) => setCompactionModel(e.target.value)}
-                  />
-                </label>
-                <label
-                  className="provider-retry-setting provider-takeover-model"
-                  title="选定后，压缩请求改用该思考强度，不沿用原线程的；跟随客户端则不改动"
-                >
-                  <span>思考强度</span>
-                  <select
-                    aria-label="压缩思考强度"
-                    value={compactionEffort}
-                    disabled={busy}
-                    onChange={(e) => setCompactionEffort(e.target.value)}
-                  >
-                    <option value="">跟随客户端</option>
-                    {efforts(savedTakeover.compactionEffort).map((effort) => (
-                      <option key={effort} value={effort}>
-                        {effort}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            )}
+            {takeCompaction &&
+              takeoverModel(
+                "压缩",
+                "压缩请求",
+                [compactionModel, setCompactionModel],
+                [compactionEffort, setCompactionEffort],
+                savedTakeover.compactionEffort,
+              )}
             <label
               className="provider-search-setting"
               title="开启后，本供应商加入辅助队列：自动审批、标题、摘要、记忆等非主对话请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列"
@@ -1086,45 +1129,14 @@ function ProviderApiForm({
               />
               <span>接管辅助请求</span>
             </label>
-            {takeAuxiliary && (
-              <div className="provider-retry-settings">
-                <label
-                  className="provider-retry-setting provider-takeover-model"
-                  title="填写后，不论客户端请求什么模型，辅助请求都改用该模型；留空则沿用客户端请求的模型"
-                >
-                  <span>辅助模型</span>
-                  <input
-                    type="text"
-                    list={models.length ? suggestions : undefined}
-                    maxLength={256}
-                    spellCheck={false}
-                    value={auxiliaryModel}
-                    disabled={busy}
-                    placeholder="留空则沿用客户端模型"
-                    onChange={(e) => setAuxiliaryModel(e.target.value)}
-                  />
-                </label>
-                <label
-                  className="provider-retry-setting provider-takeover-model"
-                  title="选定后，辅助请求改用该思考强度，不沿用原线程的；跟随客户端则不改动"
-                >
-                  <span>思考强度</span>
-                  <select
-                    aria-label="辅助思考强度"
-                    value={auxiliaryEffort}
-                    disabled={busy}
-                    onChange={(e) => setAuxiliaryEffort(e.target.value)}
-                  >
-                    <option value="">跟随客户端</option>
-                    {efforts(savedTakeover.auxiliaryEffort).map((effort) => (
-                      <option key={effort} value={effort}>
-                        {effort}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            )}
+            {takeAuxiliary &&
+              takeoverModel(
+                "辅助",
+                "辅助请求",
+                [auxiliaryModel, setAuxiliaryModel],
+                [auxiliaryEffort, setAuxiliaryEffort],
+                savedTakeover.auxiliaryEffort,
+              )}
           </>
         )}
         {searchOffered && (
@@ -1149,45 +1161,16 @@ function ProviderApiForm({
                 接管网络搜索请求
               </span>
             </label>
-            {takeWebSearch && searchModelOffered && (
-              <div className="provider-retry-settings">
-                <label
-                  className="provider-retry-setting provider-takeover-model"
-                  title="填写后，不论客户端请求什么模型，网络搜索请求都改用该模型；留空则沿用客户端请求的模型"
-                >
-                  <span>搜索模型</span>
-                  <input
-                    type="text"
-                    list={models.length ? suggestions : undefined}
-                    maxLength={256}
-                    spellCheck={false}
-                    value={webSearchModel}
-                    disabled={busy}
-                    placeholder="留空则沿用客户端模型"
-                    onChange={(e) => setWebSearchModel(e.target.value)}
-                  />
-                </label>
-                <label
-                  className="provider-retry-setting provider-takeover-model"
-                  title="选定后，网络搜索请求改用该思考强度；跟随客户端则不改动"
-                >
-                  <span>思考强度</span>
-                  <select
-                    aria-label="搜索思考强度"
-                    value={webSearchEffort}
-                    disabled={busy}
-                    onChange={(e) => setWebSearchEffort(e.target.value)}
-                  >
-                    <option value="">跟随客户端</option>
-                    {efforts(savedTakeover.webSearchEffort).map((effort) => (
-                      <option key={effort} value={effort}>
-                        {effort}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            )}
+            {takeWebSearch &&
+              searchModelOffered &&
+              takeoverModel(
+                "搜索",
+                "网络搜索请求",
+                [webSearchModel, setWebSearchModel],
+                [webSearchEffort, setWebSearchEffort],
+                savedTakeover.webSearchEffort,
+                false,
+              )}
           </>
         )}
         {toolsOffered && (
@@ -1217,22 +1200,10 @@ function ProviderApiForm({
         )}
         {endlessOffered && endlessMode && (
           <div className="provider-retry-settings">
-            <label
-              className="provider-retry-setting"
-              title="上游状态码在风控代码内时的重试间隔"
-            >
-              <span>风控重试</span>
-              <input
-                type="number"
-                min="1"
-                step="1"
-                required
-                value={upstreamRetrySeconds}
-                disabled={busy}
-                onChange={(e) => setUpstreamRetrySeconds(e.target.value)}
-              />
-              <span>秒</span>
-            </label>
+            {retryField("风控重试", "上游状态码在风控代码内时的重试间隔", [
+              upstreamRetrySeconds,
+              setUpstreamRetrySeconds,
+            ])}
             {riskOptions.length > 0 && (
               <fieldset
                 className="provider-risk-options"
@@ -1286,72 +1257,28 @@ function ProviderApiForm({
                 暂无已遇到的报错
               </small>
             )}
-            <label
-              className="provider-retry-setting"
-              title="上游返回 429（余额不足等永久拒绝除外），或内容判定为限流的拒绝时的重试间隔"
-            >
-              <span>限流重试</span>
-              <input
-                type="number"
-                min="1"
-                step="1"
-                required
-                value={limitRetrySeconds}
-                disabled={busy}
-                onChange={(e) => setLimitRetrySeconds(e.target.value)}
-              />
-              <span>秒</span>
-            </label>
-            <label
-              className="provider-retry-setting"
-              title="供应商返回 429 等限流后，至少隔这么多秒才向它发出下一个请求：重试和新请求都等待，期间再次限流则重新计时；0 为不限制"
-            >
-              <span>限流静默</span>
-              <input
-                type="number"
-                min="0"
-                max="86400"
-                step="1"
-                required
-                value={limitRestSeconds}
-                disabled={busy}
-                onChange={(e) => setLimitRestSeconds(e.target.value)}
-              />
-              <span>秒</span>
-            </label>
-            <label
-              className="provider-retry-setting"
-              title="其余会重试的失败（连接失败、超时、5xx 等）的重试间隔"
-            >
-              <span>普通重试</span>
-              <input
-                type="number"
-                min="1"
-                step="1"
-                required
-                value={normalRetrySeconds}
-                disabled={busy}
-                onChange={(e) => setNormalRetrySeconds(e.target.value)}
-              />
-              <span>秒</span>
-            </label>
-            <label
-              className="provider-retry-setting"
-              title="风控与限流重试的间隔随该供应商处理中与等待重试的请求数变化的幅度：0 为固定间隔；5 时 3 个以内约为设定值的 1/5，6～7 个为设定值，10 个以上为 5/3；数值越大变化越陡。大于 0 时每次重试的间隔和限流静默另随机延长 0–20%，只延长不缩短"
-            >
-              <span>动态强度</span>
-              <input
-                type="number"
-                min="0"
-                max="10"
-                step="1"
-                required
-                value={retryIntensity}
-                disabled={busy}
-                onChange={(e) => setRetryIntensity(e.target.value)}
-              />
-              <span>0–10</span>
-            </label>
+            {retryField(
+              "限流重试",
+              "上游返回 429（余额不足等永久拒绝除外），或内容判定为限流的拒绝时的重试间隔",
+              [limitRetrySeconds, setLimitRetrySeconds],
+            )}
+            {retryField(
+              "限流静默",
+              "供应商返回 429 等限流后，至少隔这么多秒才向它发出下一个请求：重试和新请求都等待，期间再次限流则重新计时；0 为不限制",
+              [limitRestSeconds, setLimitRestSeconds],
+              { min: "0", max: "86400" },
+            )}
+            {retryField(
+              "普通重试",
+              "其余会重试的失败（连接失败、超时、5xx 等）的重试间隔",
+              [normalRetrySeconds, setNormalRetrySeconds],
+            )}
+            {retryField(
+              "动态强度",
+              "风控与限流重试的间隔随该供应商处理中与等待重试的请求数变化的幅度：0 为固定间隔；5 时 3 个以内约为设定值的 1/5，6～7 个为设定值，10 个以上为 5/3；数值越大变化越陡。大于 0 时每次重试的间隔和限流静默另随机延长 0–20%，只延长不缩短",
+              [retryIntensity, setRetryIntensity],
+              { min: "0", max: "10", unit: "0–10" },
+            )}
           </div>
         )}
         {abilities.element}
