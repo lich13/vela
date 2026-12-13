@@ -1528,16 +1528,7 @@ async fn plan(
         && !unknown_affinity
         && !auxiliary
     {
-        let mut queued = match super::compaction::queued(gateway) {
-            Ok(queued) => queued,
-            Err(e) => {
-                return Err(Box::new(error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &e.code,
-                    &e.message,
-                )))
-            }
-        };
+        let mut queued = super::compaction::queued(gateway);
         if pi_threads {
             // A pi conversation is kept among the providers of its protocol.
             queued.retain(|provider| routes.contains_key(&provider.id));

@@ -32,7 +32,7 @@ impl Gateway {
         }
         let (running, pi_only) = {
             let s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected {
+            if self.view_revision(&s) != expected {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
             (s.running, s.pi_only())
@@ -60,7 +60,7 @@ impl Gateway {
         let _lifecycle = self.0.lifecycle.lock().await;
         let token = {
             let s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected {
+            if self.view_revision(&s) != expected {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
             if s.running {
@@ -75,7 +75,7 @@ impl Gateway {
             s.store.local_token.clone()
         };
         let listener = self.0.registry.listener.prepare().await?;
-        self.0.registry.update_ports()?;
+        self.0.registry.update_ports();
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(self.0.client, &token);
         {
@@ -128,7 +128,7 @@ impl Gateway {
         let _lifecycle = self.0.lifecycle.lock().await;
         {
             let s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected || !s.taken_over() {
+            if self.view_revision(&s) != expected || !s.taken_over() {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
         }
@@ -177,15 +177,8 @@ impl Gateway {
         if held {
             return;
         }
-        let revision = {
-            let s = pi.0.inner.lock();
-            pi.view_revision(&s)
-        };
-        let linked = match revision {
-            Ok(revision) => pi.set_pi_link(self.0.client, true, &revision).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = linked {
+        let revision = pi.revision();
+        if let Err(error) = pi.set_pi_link(self.0.client, true, &revision).await {
             self.0.inner.lock().error = Some(format!("未能打开 pi 接入：{}", error.message));
             self.changed();
         }

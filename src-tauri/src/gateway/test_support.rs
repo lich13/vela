@@ -21,15 +21,12 @@ impl Gateway {
             }
         }
         self.0.registry.listener.set_port(port, expected)?;
-        self.0.registry.update_ports()?;
+        self.0.registry.update_ports();
         self.0.registry.changed();
-        self.try_listener_view()
+        Ok(self.listener_view())
     }
     pub fn view(&self) -> View {
         self.try_view().expect("healthy test gateway")
-    }
-    pub fn listener_view(&self) -> ListenerView {
-        self.try_listener_view().expect("healthy test listener")
     }
     pub async fn stop(&self) -> Result<View> {
         self.stop_checked(None).await

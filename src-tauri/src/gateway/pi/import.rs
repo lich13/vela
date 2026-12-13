@@ -125,7 +125,7 @@ impl Gateway {
                 notes.insert(PiImportSource::CcSwitch, e.message);
             }
         }
-        let port = self.try_listener_view()?.port;
+        let port = self.listener_view().port;
         let revision = {
             let s = self.0.inner.lock();
             let mut store = s.store.clone();
@@ -133,7 +133,7 @@ impl Gateway {
             for candidate in &mut candidates {
                 candidate.settle(&store);
             }
-            self.view_revision(&s)?
+            self.view_revision(&s)
         };
         // CC Switch keeps what pi's own `models.json` has, and often one
         // provider for several apps: what is listed already is not again.
@@ -214,7 +214,7 @@ impl Gateway {
         // Each copy taken is added to this one too, so that the next is told
         // apart from it as from those pi's gateway had.
         let mut after = self.0.inner.lock().store.clone();
-        after.settings.port = self.try_listener_view()?.port;
+        after.settings.port = self.listener_view().port;
         let mut copies = Vec::new();
         let mut results = Vec::new();
         let mut seen = std::collections::BTreeSet::new();

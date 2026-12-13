@@ -1640,7 +1640,7 @@ async fn concurrent_business_identity_persist_and_entry_key_revocation_never_los
 fn the_revision_is_the_one_a_view_carries_without_the_view() {
     let t = tempfile::tempdir().unwrap();
     let g = Gateway::new(t.path().to_path_buf()).unwrap();
-    let empty = g.revision().unwrap();
+    let empty = g.revision();
     assert_eq!(empty, g.view().revision);
     g.edit(
         form(serde_json::json!({
@@ -1651,7 +1651,7 @@ fn the_revision_is_the_one_a_view_carries_without_the_view() {
         t.path(),
     )
     .unwrap();
-    let edited = g.revision().unwrap();
+    let edited = g.revision();
     assert_ne!(edited, empty);
     assert_eq!(edited, g.view().revision);
     // A stale revision is still refused for an edit.

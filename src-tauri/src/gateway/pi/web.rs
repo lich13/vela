@@ -831,7 +831,7 @@ impl Gateway {
         let _settings = self.pi_guard(None, false)?;
         {
             let mut s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected {
+            if self.view_revision(&s) != expected {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
             if let Some(error) = &s.recovery_error {

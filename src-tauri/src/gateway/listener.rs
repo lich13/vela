@@ -83,20 +83,19 @@ impl Listener {
             }),
         })
     }
-    pub(super) fn request_port(&self) -> Result<u16> {
-        Ok(self.state.lock().port)
+    pub(super) fn request_port(&self) -> u16 {
+        self.state.lock().port
     }
-    pub fn view(&self) -> Result<View> {
+    pub fn view(&self) -> View {
         let s = self.state.lock();
-        Ok(View {
+        View {
             port: s.port,
             revision: s.revision.clone(),
             running_clients: s.clients.clone(),
-        })
+        }
     }
     pub fn check_revision(&self) -> Result<()> {
-        if storage::revision(storage::read_optional(&self.path)?.as_deref())
-            != self.view()?.revision
+        if storage::revision(storage::read_optional(&self.path)?.as_deref()) != self.view().revision
         {
             return Err(AppError::new(
                 code::CONFLICT,
@@ -131,7 +130,7 @@ impl Listener {
     }
     /// Caller holds Registry::lifecycle until config commit and activation finish.
     pub async fn prepare(&self) -> Result<Prepared> {
-        let view = self.view()?;
+        let view = self.view();
         if storage::revision(storage::read_optional(&self.path)?.as_deref()) != view.revision {
             return Err(AppError::new(
                 code::CONFLICT,

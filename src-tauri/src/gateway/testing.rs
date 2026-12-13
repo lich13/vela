@@ -321,10 +321,7 @@ impl Gateway {
             crate::pi_version::user_agent()
         };
         let state = self.request_state();
-        if expected.is_some_and(|expected| {
-            self.view_revision(&state)
-                .map_or(true, |rev| rev != expected)
-        }) {
+        if expected.is_some_and(|expected| self.view_revision(&state) != expected) {
             return Err(AppError::new(
                 code::CONFLICT,
                 "供应商配置已变化，请刷新测试窗口",

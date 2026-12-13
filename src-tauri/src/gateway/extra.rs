@@ -541,12 +541,7 @@ fn upload_started(
         .and_then(|host| host.to_str().ok())
         .and_then(|host| host.parse::<hyper::http::uri::Authority>().ok())
         .map(|authority| authority.to_string())
-        .or_else(|| {
-            gateway
-                .try_listener_view()
-                .ok()
-                .map(|listener| format!("127.0.0.1:{}", listener.port))
-        });
+        .or_else(|| Some(format!("127.0.0.1:{}", gateway.listener_view().port)));
     if let Some(value) = authority.and_then(|authority| {
         format!("http://{authority}{path}?{TOKEN}={token}")
             .parse()

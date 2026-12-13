@@ -2184,7 +2184,7 @@ impl<'a> Session<'a> {
             && !unknown_affinity
             && !auxiliary
         {
-            let queued = super::compaction::queued(g).map_err(|_| (1011, code::STORE))?;
+            let queued = super::compaction::queued(g);
             if let Some(session) = conversation.clone().filter(|_| {
                 queued
                     .iter()
@@ -3039,7 +3039,7 @@ impl<'a> Session<'a> {
             && enabled
             && !hints.as_ref().is_some_and(|h| h.auxiliary)
         {
-            let queued = super::compaction::queued(self.g).map_err(|_| (1011, code::STORE))?;
+            let queued = super::compaction::queued(self.g);
             let latest_ids = self.g.routing_ids(None);
             let latest_routes = self.g.routes_snapshot(Some(&latest_ids));
             let latest: Vec<_> = latest_ids

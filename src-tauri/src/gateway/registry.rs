@@ -32,7 +32,7 @@ pub struct Registry {
 impl Registry {
     pub fn new(data: PathBuf, port: Option<u16>) -> Result<Self> {
         let listener = Listener::load(data.join("gateway-listener.json"), port)?;
-        let port = listener.view()?.port;
+        let port = listener.view().port;
         Ok(Self {
             mutation: Mutex::new(()),
             tokens: RwLock::new(Arc::new(Vec::new())),
@@ -98,13 +98,8 @@ impl Registry {
             let _ = gateway.events.send(());
         }
     }
-    pub(super) fn register(
-        &self,
-        shared: &Arc<Shared>,
-        token: &str,
-        keys: &[EntryKey],
-    ) -> Result<()> {
-        self.update_ports()?;
+    pub(super) fn register(&self, shared: &Arc<Shared>, token: &str, keys: &[EntryKey]) {
+        self.update_ports();
         self.update_tokens(|entries| {
             entries.retain(|entry| entry.client != shared.client);
             entries.push(TokenEntry {
@@ -114,7 +109,6 @@ impl Registry {
                 shared: Arc::downgrade(shared),
             });
         });
-        Ok(())
     }
     /// Publish only after the private store transaction has committed or reloaded.
     pub(super) fn publish_token(&self, shared: &Arc<Shared>, token: &str, keys: &[EntryKey]) {
@@ -134,10 +128,9 @@ impl Registry {
             entries.retain(|entry| !std::ptr::eq(entry.shared.as_ptr(), shared));
         });
     }
-    pub fn update_ports(&self) -> Result<()> {
+    pub fn update_ports(&self) {
         // Published as a whole after a listener transaction; never mutate in place.
-        let port = self.listener.view()?.port;
+        let port = self.listener.view().port;
         self.port.store(port, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
     }
 }

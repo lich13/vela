@@ -866,7 +866,7 @@ impl Gateway {
         if !self.0.inner.lock().running {
             return Ok(false);
         }
-        let port = self.try_listener_view()?.port;
+        let port = self.listener_view().port;
         let nodes = self.pi_nodes(port)?;
         let _settings = self.pi_guard(None, false)?;
         let mut s = self.0.inner.lock();
@@ -900,12 +900,12 @@ impl Gateway {
         if !self.0.inner.lock().running {
             return Err(AppError::new(code::GATEWAY_STOPPED, "请先启用 pi 网关"));
         }
-        let port = self.try_listener_view()?.port;
+        let port = self.listener_view().port;
         let nodes = self.pi_nodes(port)?;
         let _settings = self.pi_guard(None, false)?;
         {
             let mut s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected {
+            if self.view_revision(&s) != expected {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
             if !s.running {
@@ -978,7 +978,7 @@ impl Gateway {
         let _settings = self.pi_guard(None, true)?;
         {
             let mut s = self.0.inner.lock();
-            if self.view_revision(&s)? != expected {
+            if self.view_revision(&s) != expected {
                 return Err(AppError::new(code::CONFLICT, "网关设置已变化，请重试"));
             }
             if !s.running {
