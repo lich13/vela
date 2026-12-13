@@ -1,6 +1,6 @@
 use super::*;
 use latest::{agy_platform, combined, manifest, npm, pi, pointer, Latest, Told};
-use locate::{by_path, by_script, dsh_source, refusal, written, Absent, Found};
+use locate::{by_path, by_script, classify, dsh_source, refusal, started, written, Absent, Found};
 use output::{clean, fit, homes_of, masked, report, shown, LEFT_OUT};
 use process::{kept, Capture, Ran};
 
@@ -251,6 +251,108 @@ fn the_install_is_told_by_where_the_cli_really_lives() {
         dsh_source(Path::new("/Users/fixture/.dsh/runtime/package.json")),
         Source::Unknown
     );
+}
+
+// The names looked for are Unix's here.
+#[cfg(unix)]
+#[test]
+fn a_script_is_read_for_the_copies_of_the_cli_it_starts() {
+    let home = Path::new("/home/fixture");
+    // One put in a shared directory for other users: root goes through sudo.
+    let shared = "#!/bin/sh\nset -eu\nif [ \"$(id -u)\" -eq 0 ]; then\n    exec sudo -u fixture -H --preserve-env=TERM,HTTPS_PROXY /home/fixture/.local/bin/claude \"$@\"\nfi\nexport PATH=\"/home/fixture/.local/bin:/usr/local/bin:$PATH\"\nexec /home/fixture/.local/bin/claude \"$@\"\n";
+    assert_eq!(
+        started(ClientId::Claude, shared, Some(home)),
+        vec![PathBuf::from("/home/fixture/.local/bin/claude")]
+    );
+    assert!(started(ClientId::Codex, shared, Some(home)).is_empty());
+    // Under `$HOME`, with braces or without; comments are passed over.
+    let homed =
+        "#!/bin/sh\n# exec /opt/old/codex \"$@\"\nexec \"$HOME/.local/bin/codex\" \"$@\"\nexec ${HOME}/bin/codex\n";
+    assert_eq!(
+        started(ClientId::Codex, homed, Some(home)),
+        vec![home.join(".local/bin/codex"), home.join("bin/codex")]
+    );
+    assert!(started(ClientId::Codex, homed, None).is_empty());
+    // A relative path, or a file not named as the CLI, is no copy of it.
+    assert!(started(
+        ClientId::Codex,
+        "#!/bin/sh\nexec node /opt/fixture/cli.js \"$@\"\nexec bin/codex\nexec /opt/codex-old\n",
+        Some(home)
+    )
+    .is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wrapper_is_told_by_the_one_copy_it_starts_and_still_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let release =
+        home.join(".codex/packages/standalone/releases/0.174.0-x86_64-unknown-linux-musl/bin");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(release.join("codex"), "fixture").unwrap();
+    let local = home.join(".local/bin");
+    std::fs::create_dir_all(&local).unwrap();
+    std::os::unix::fs::symlink(release.join("codex"), local.join("codex")).unwrap();
+    let shared = root.join("usr/local/bin");
+    std::fs::create_dir_all(&shared).unwrap();
+    let wrapper = shared.join("codex");
+    let write = |text: String| std::fs::write(&wrapper, text).unwrap();
+    write(format!(
+        "#!/bin/sh\nexec {} \"$@\"\n",
+        local.join("codex").display()
+    ));
+    let places = Places {
+        codex: home.join(".codex"),
+        ..places()
+    };
+    let classified = |places: &Places| classify(ClientId::Codex, &wrapper, &wrapper, places, None);
+    assert_eq!(
+        classified(&places),
+        (Source::Official, release.join("codex"))
+    );
+    // It is still run through the script, and written beside the copy.
+    let found = locate::find(
+        ClientId::Codex,
+        &Places {
+            codex_cli: Some(wrapper.clone()),
+            ..places.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(found.entry, wrapper);
+    assert_eq!(found.source, Source::Official);
+    assert!(found.writable);
+    // A copy that is itself not known leaves the script not known.
+    let plain = root.join("opt/codex");
+    std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
+    std::fs::write(&plain, "fixture").unwrap();
+    write(format!("#!/bin/sh\nexec {} \"$@\"\n", plain.display()));
+    assert_eq!(classified(&places), (Source::Unknown, wrapper.clone()));
+    // Two copies leave which one runs to the script; the same one twice is one.
+    write(format!(
+        "#!/bin/sh\n[ -x /x ] && exec {} \"$@\"\nexec {} \"$@\"\n",
+        local.join("codex").display(),
+        plain.display()
+    ));
+    assert_eq!(classified(&places), (Source::Unknown, wrapper.clone()));
+    write(format!(
+        "#!/bin/sh\n[ -x /x ] && exec {} \"$@\"\nexec {} \"$@\"\n",
+        local.join("codex").display(),
+        release.join("codex").display()
+    ));
+    assert_eq!(
+        classified(&places),
+        (Source::Official, release.join("codex"))
+    );
+    // One that starts nothing that is there, or only itself, is not known.
+    write(format!(
+        "#!/bin/sh\nexec {} \"$@\"\nexec {} \"$@\"\n",
+        root.join("gone/codex").display(),
+        wrapper.display()
+    ));
+    assert_eq!(classified(&places), (Source::Unknown, wrapper.clone()));
 }
 
 #[test]

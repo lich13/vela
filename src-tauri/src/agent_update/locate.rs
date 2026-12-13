@@ -101,16 +101,10 @@ pub(super) fn find(client: ClientId, places: &Places) -> Result<Found, Absent> {
         _ => crate::login::find_cli(spec(client).names).ok_or(Absent::Nowhere)?,
     };
     let real = std::fs::canonicalize(&entry).unwrap_or_else(|_| entry.clone());
-    let source = match by_path(client, &entry, &real, places, |package| {
-        entry
-            .parent()
-            .is_some_and(|dir| dir.join("node_modules").join(package).is_dir())
-    }) {
-        Source::Unknown => script(&real).map_or(Source::Unknown, |text| by_script(client, &text)),
-        known => known,
-    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let (source, target) = classify(client, &entry, &real, places, home.as_deref());
     let refused = refusal(&entry, &real, &source, euid());
-    let writable = real.parent().is_some_and(writable);
+    let writable = target.parent().is_some_and(writable);
     let brew = match &source {
         Source::Brew { prefix, .. } => {
             Some(Path::new(prefix).join("bin").join("brew")).filter(|brew| brew.is_file())
@@ -124,6 +118,92 @@ pub(super) fn find(client: ClientId, places: &Places) -> Result<Found, Absent> {
         writable,
         brew,
     })
+}
+
+/// Where a CLI reached through `entry` came from, and the file an update of
+/// it writes beside. A script that only starts another copy of the CLI, as
+/// one put in a shared directory for other users does, is told by that copy,
+/// one step deep; it is still run through the script.
+pub(super) fn classify(
+    client: ClientId,
+    entry: &Path,
+    real: &Path,
+    places: &Places,
+    home: Option<&Path>,
+) -> (Source, PathBuf) {
+    let source = known(client, entry, real, places);
+    if source != Source::Unknown {
+        return (source, real.to_owned());
+    }
+    let Some(text) = script(real) else {
+        return (Source::Unknown, real.to_owned());
+    };
+    let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for path in started(client, &text, home) {
+        let Ok(target) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        if target != real && target.is_file() && copies.iter().all(|(_, seen)| *seen != target) {
+            copies.push((path, target));
+        }
+    }
+    // More than one copy started leaves which one runs to the script.
+    match copies.as_slice() {
+        [(path, target)] => match known(client, path, target, places) {
+            Source::Unknown => (Source::Unknown, real.to_owned()),
+            source => (source, target.clone()),
+        },
+        _ => (Source::Unknown, real.to_owned()),
+    }
+}
+
+/// Where a CLI came from, told by its entry and the file it leads to alone.
+fn known(client: ClientId, entry: &Path, real: &Path, places: &Places) -> Source {
+    match by_path(client, entry, real, places, |package| {
+        entry
+            .parent()
+            .is_some_and(|dir| dir.join("node_modules").join(package).is_dir())
+    }) {
+        Source::Unknown => script(real).map_or(Source::Unknown, |text| by_script(client, &text)),
+        known => known,
+    }
+}
+
+/// The copies of the CLI a script names by path: absolute paths, or paths
+/// under `$HOME`, that end in one of the CLI's names. Comments are passed
+/// over, and a `$HOME` with no home to stand for.
+pub(super) fn started(client: ClientId, text: &str, home: Option<&Path>) -> Vec<PathBuf> {
+    static PATH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?:^|[\s"'=(])((?:\$\{HOME\}|\$HOME)?/[^\s"'`;|&<>()$:]+)"#).unwrap()
+    });
+    let names = spec(client).names;
+    let mut found: Vec<PathBuf> = Vec::new();
+    for line in text.lines().map(str::trim_start) {
+        if line.starts_with('#') {
+            continue;
+        }
+        for capture in PATH.captures_iter(line) {
+            let token = &capture[1];
+            let path = match token
+                .strip_prefix("${HOME}")
+                .or_else(|| token.strip_prefix("$HOME"))
+            {
+                Some(rest) => match home {
+                    Some(home) => home.join(rest.trim_start_matches('/')),
+                    None => continue,
+                },
+                None => PathBuf::from(token),
+            };
+            let named = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| names.contains(&name));
+            if named && !found.contains(&path) {
+                found.push(path);
+            }
+        }
+    }
+    found
 }
 
 /// A path as one string with forward slashes, for telling it apart.
