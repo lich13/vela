@@ -1069,7 +1069,9 @@ button.exchange-button[aria-pressed="true"] {
   color: var(--success);
 }
 
-.agent-update-result.unchanged {
+.agent-update-result.unchanged,
+.agent-update-result.downgraded,
+.agent-update-result.unverified {
   color: var(--warning);
 }
 

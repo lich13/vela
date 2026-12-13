@@ -617,13 +617,26 @@ export type AgentVersion = {
   /** What could not be told, and why. */
   error: string | null;
 };
-/** An update run: `updated` only where the version went up. */
+/**
+ * An update run: `updated` only where both versions were read and the one
+ * after is higher; `unverified` where one could not be read.
+ */
 export type AgentUpdateResult = {
   client: ClientId;
-  status: "updated" | "unchanged" | "failed" | "timedOut";
+  status:
+    | "updated"
+    | "unchanged"
+    | "downgraded"
+    | "unverified"
+    | "failed"
+    | "timedOut";
   before: string | null;
   after: string | null;
   code: number | null;
   /** The end of what it printed, masked, where it did not update. */
   output: string | null;
+  /** Which version could not be read, and why. */
+  error: string | null;
+  /** The platform checked again after the update: its row from then on. */
+  version: AgentVersion | null;
 };
