@@ -1388,24 +1388,6 @@ fn the_import_s_edit_is_never_read_from_a_request() {
 }
 
 #[test]
-fn jsonc_is_blanked_in_place() {
-    let text = "{\r\n  // note, \"x\"\r\n  \"a\": \"//not /* a comment */\", /* block\n , */\n  \"b\": [1, 2, /* c */ ],\n  \"c\": \"\\\"//\", // 注释\n}";
-    let blank = blank_jsonc(text);
-    assert_eq!(blank.len(), text.len());
-    assert_eq!(blank.matches('\n').count(), text.matches('\n').count());
-    let value: Value = serde_json::from_str(&blank).unwrap();
-    assert_eq!(
-        value,
-        json!({"a": "//not /* a comment */", "b": [1, 2], "c": "\"//"})
-    );
-    // Where something parses, it is where it was.
-    let at = text.find("\"b\"").unwrap();
-    assert_eq!(&blank[at..at + 3], "\"b\"");
-    // An unclosed comment runs to the end.
-    assert_eq!(blank_jsonc("{} /* open"), format!("{{}}{}", " ".repeat(8)));
-}
-
-#[test]
 fn values_are_read_as_pi_reads_them_without_running_anything() {
     let value = |text: &str| resolve(text, &env);
     let literal = |text: &str| Resolved::Value(text.to_owned());

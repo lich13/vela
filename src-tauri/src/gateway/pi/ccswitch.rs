@@ -450,7 +450,7 @@ fn read(app: &str, settings: &Value, meta: &Value) -> Option<Read> {
         "pi" | "omp" | "openclaw" => Read {
             base_url: at(&["/baseUrl"]),
             key: at(&["/apiKey"]),
-            protocol: protocol_of(&at(&["/api"])?)?,
+            protocol: models::protocol(&at(&["/api"])?)?,
             bearer: s.get("authHeader").and_then(Value::as_bool) == Some(true),
             models: distinct(models(s, "/models", "id")),
             headers: s
@@ -462,7 +462,7 @@ fn read(app: &str, settings: &Value, meta: &Value) -> Option<Read> {
         "mcode" | "dsh" => Read {
             base_url: at(&["/options/baseURL"]),
             key: at(&["/options/apiKey"]),
-            protocol: protocol_of(&at(&["/api"])?)?,
+            protocol: models::protocol(&at(&["/api"])?)?,
             models: distinct(models(s, "/models", "id")),
             ..Read::default()
         },

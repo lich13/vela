@@ -29,6 +29,15 @@ fn comments_and_trailing_commas_turn_to_spaces_of_the_same_length_and_strings_st
     // An escaped quote does not end a string.
     let escaped = r#"{"a": "\" // ,}"}"#;
     assert_eq!(blank(escaped).0, escaped);
+    // A block comment left open runs to the end.
+    let (open, blocks) = blank("{\"a\": [1, /* open");
+    assert!(blocks);
+    assert_eq!(open, format!("{{\"a\": [1,{}", " ".repeat(8)));
+    // A comma that is not the last stays.
+    assert_eq!(
+        blank("[1, // x\n 2]").0,
+        format!("[1,{}\n 2]", " ".repeat(5))
+    );
 }
 
 #[test]

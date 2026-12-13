@@ -297,17 +297,6 @@ fn take(
     Ok(copy)
 }
 
-/// The protocol of a pi `api` that one of the gateway's providers can speak.
-fn protocol_of(api: &str) -> Option<Protocol> {
-    Some(match api {
-        "openai-responses" => Protocol::Responses,
-        "openai-completions" => Protocol::ChatCompletions,
-        "anthropic-messages" => Protocol::Messages,
-        "google-generative-ai" => Protocol::GeminiNative,
-        _ => return None,
-    })
-}
-
 /// The providers of pi's own `models.json` but Vela's nodes, as many items as
 /// each has ways of reaching it.
 fn nodes(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Candidate>> {
@@ -321,8 +310,7 @@ fn nodes(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Candid
         )
     };
     let text = String::from_utf8(raw).map_err(|_| unreadable())?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let value: Value = serde_json::from_str(&blank_jsonc(text)).map_err(|_| unreadable())?;
+    let value: Value = serde_json::from_str(&blank_jsonc(&text).0).map_err(|_| unreadable())?;
     let Some(providers) = value.get("providers").and_then(Value::as_object) else {
         return Ok(Vec::new());
     };
@@ -434,7 +422,7 @@ fn group_candidate(
     credential: &std::result::Result<String, String>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Candidate {
-    let protocol = group.api.as_deref().and_then(protocol_of);
+    let protocol = group.api.as_deref().and_then(models::protocol);
     let item = PiImportItem {
         id,
         source: PiImportSource::Pi,
@@ -696,12 +684,6 @@ fn template(value: &str) -> Vec<Part> {
     }
     literal(&mut parts, rest);
     parts
-}
-
-/// `text` as JSON, read the way the gateway reads `models.json` when it
-/// writes its node (`super::document::blank`).
-pub(crate) fn blank_jsonc(text: &str) -> String {
-    super::document::blank(text).0
 }
 
 #[cfg(test)]
