@@ -1474,6 +1474,11 @@ fn a_document_vela_did_not_export_imports_nothing() {
             "不是 Vela 导出",
         ),
         (
+            // No version of Vela wrote this one.
+            serde_json::json!({"schema": EXCHANGE_SCHEMA, "version": 0, "accounts": []}),
+            "不是 Vela 导出",
+        ),
+        (
             serde_json::json!({"schema": EXCHANGE_SCHEMA, "version": 2, "accounts": []}),
             "版本较新",
         ),

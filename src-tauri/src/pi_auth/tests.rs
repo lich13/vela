@@ -69,6 +69,30 @@ impl Profiles for Answers {
         self.google.get(token).cloned()
     }
 }
+/// Answers as its `answers` do, and counts what it was asked while pi's
+/// lock `lock` was there.
+struct Watched {
+    answers: Answers,
+    lock: std::path::PathBuf,
+    under_lock: AtomicUsize,
+}
+impl Watched {
+    fn note(&self) {
+        if self.lock.exists() {
+            self.under_lock.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+impl Profiles for Watched {
+    fn anthropic(&self, token: &str) -> Option<Profile> {
+        self.note();
+        self.answers.anthropic(token)
+    }
+    fn google(&self, token: &str) -> Option<GoogleAccount> {
+        self.note();
+        self.answers.google(token)
+    }
+}
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -436,6 +460,33 @@ fn an_anthropic_login_is_asked_about_once_and_without_an_answer_continuity_decid
     f.write(login("t5", now - MINUTE));
     f.state_by(&answers);
     assert_eq!(answers.asked(), 4);
+}
+
+#[test]
+fn a_switch_asks_whose_a_new_login_is_before_it_holds_pis_lock() {
+    let f = fixture();
+    let now = now_ms();
+    let watched = Watched {
+        answers: Answers::default()
+            .with("t1", "a1")
+            .with("t2", "a2")
+            .with("t3", "a2"),
+        lock: f.lock(),
+        under_lock: AtomicUsize::new(0),
+    };
+    let login = |token: &str| json!({"anthropic": oauth(token, &format!("r-{token}"), now + HOUR)});
+    f.write(login("t1"));
+    let a1 = current(&f.state_by(&watched), "anthropic").unwrap().id.clone();
+    f.write(login("t2"));
+    let seen = f.state_by(&watched);
+    // pi renewed a2's login since the window last looked: whose it is is
+    // asked once, and pi is not kept from its lock meanwhile.
+    f.write(login("t3"));
+    let switched =
+        switch_account_with(&f.paths, &f.file, &watched, &a1, &seen.revision, quick()).unwrap();
+    assert_eq!(current(&switched, "anthropic").unwrap().id, a1);
+    assert_eq!(watched.answers.asked(), 3);
+    assert_eq!(watched.under_lock.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

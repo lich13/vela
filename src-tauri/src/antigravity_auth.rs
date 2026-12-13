@@ -1668,10 +1668,10 @@ pub fn import_accounts_document(
     document: Value,
 ) -> Result<AntigravityImport> {
     let file: ExchangeFile = serde_json::from_value(document).map_err(|_| not_exported())?;
-    if file.schema != EXCHANGE_SCHEMA {
+    if file.schema != EXCHANGE_SCHEMA || file.version == 0 {
         return Err(not_exported());
     }
-    if file.version != 1 {
+    if file.version > 1 {
         return Err(err(code::IMPORT, "账号文件版本较新，请更新 Vela"));
     }
     let incoming = file
