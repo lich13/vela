@@ -866,26 +866,6 @@ fn resolve_candidates<'a>(
     id: &str,
     pricing: bool,
 ) -> Option<(Vec<Matched<'a>>, &'static str)> {
-    let exact = |needle: &str, canonical: bool| {
-        index
-            .providers
-            .iter()
-            .flat_map(|(provider, p)| {
-                p.models.iter().filter_map(move |(key, m)| {
-                    let found = if canonical {
-                        m.canonical_model_id.as_deref() == Some(needle)
-                    } else {
-                        key == needle
-                            || needle
-                                .strip_prefix(provider.as_str())
-                                .and_then(|rest| rest.strip_prefix('/'))
-                                .is_some_and(|rest| rest == key)
-                    };
-                    found.then_some((provider.as_str(), key.as_str(), m))
-                })
-            })
-            .collect::<Vec<_>>()
-    };
     // A qualified source wins over homonymous offerings elsewhere.
     if let Some((provider, key)) = id.split_once('/') {
         if let Some(p) = index.providers.get(provider) {
@@ -901,30 +881,48 @@ fn resolve_candidates<'a>(
             }
         }
     }
-    let matches = exact(id, false);
+    // Each provider's key itself, or spelled `provider/key`: looked up, not walked.
+    let mut matches = Vec::new();
+    for (provider, p) in &index.providers {
+        let spelled = id
+            .strip_prefix(provider.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rest| p.models.get_key_value(rest));
+        let mut hits = [p.models.get_key_value(id), spelled];
+        // In key order, as a walk of the provider's models meets them.
+        hits.sort_by_key(|hit| hit.map(|(key, _)| key));
+        matches.extend(
+            hits.into_iter()
+                .flatten()
+                .map(|(key, m)| (provider.as_str(), key.as_str(), m)),
+        );
+    }
     if !matches.is_empty() {
         return Some((matches, "exact"));
     }
-    if !pricing || !id.contains(":free") {
-        let matches = exact(id, true);
-        if !matches.is_empty() {
-            return Some((matches, "canonical"));
-        }
-    }
+    // One walk serves the two remaining rules; a canonical declaration wins.
+    let declared = !pricing || !id.contains(":free");
     let variants = names(id, pricing);
-    let mut found = Vec::new();
+    let (mut canonical, mut found) = (Vec::new(), Vec::new());
     for (provider, p) in &index.providers {
         for (key, m) in &p.models {
-            if variants.iter().any(|name| {
-                name.eq_ignore_ascii_case(key)
-                    || (!pricing
-                        && m.canonical_model_id
-                            .as_ref()
-                            .is_some_and(|id| name.eq_ignore_ascii_case(id)))
-            }) {
+            if declared && m.canonical_model_id.as_deref() == Some(id) {
+                canonical.push((provider.as_str(), key.as_str(), m));
+            } else if canonical.is_empty()
+                && variants.iter().any(|name| {
+                    name.eq_ignore_ascii_case(key)
+                        || (!pricing
+                            && m.canonical_model_id
+                                .as_ref()
+                                .is_some_and(|id| name.eq_ignore_ascii_case(id)))
+                })
+            {
                 found.push((provider.as_str(), key.as_str(), m));
             }
         }
+    }
+    if !canonical.is_empty() {
+        return Some((canonical, "canonical"));
     }
     (!found.is_empty()).then_some((found, "normalized"))
 }
