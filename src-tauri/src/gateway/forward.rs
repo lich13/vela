@@ -1183,6 +1183,11 @@ struct Plan {
     /// The abilities the request needs of its provider; whatever it is
     /// routed as, every provider it goes to has them (`super::ability`).
     needs: super::ability::Needs,
+    /// Those of them it asks for itself: the endpoint it calls and the
+    /// hosted tools it declares, not what keeps the resources it names.
+    /// They are what an answer that the provider has no such endpoint is
+    /// evidence of.
+    requested: super::ability::Needs,
     fixed_dsh: Option<String>,
     responses: bool,
     thread: Option<String>,
@@ -1351,10 +1356,16 @@ async fn plan(
             )))
         }
     };
-    let needs = super::extra::needs(
+    let requested = super::extra::needs(
         gateway.client_id(),
         parts.uri.path(),
         super::special::needs(tool, operation, hints.as_ref().ok()),
+        None,
+    );
+    let needs = super::extra::needs(
+        gateway.client_id(),
+        parts.uri.path(),
+        requested,
         keeping.as_ref(),
     );
     if !needs.is_empty() {
@@ -1615,6 +1626,7 @@ async fn plan(
         characters,
         requirement,
         needs,
+        requested,
         fixed_dsh,
         responses,
         thread,
@@ -3648,11 +3660,12 @@ impl Exchange<'_> {
     }
     /// The provider answered with an error status.
     /// `route` answered that it has no endpoint or hosted tool this request
-    /// needs. It is taken not to have them, where it is set to tell, and has
-    /// no more of this request either way; the request goes on to the next
-    /// provider that may, as though this one had never been tried, and
-    /// nothing is held against the provider's health. With none left the
-    /// client is told that no provider serves the request.
+    /// needs. It is taken not to have the one the answer shows it lacks,
+    /// where it is set to tell, and has no more of this request either way;
+    /// the request goes on to the next provider that may, as though this one
+    /// had never been tried, and nothing is held against the provider's
+    /// health. With none left the client is told that no provider serves the
+    /// request.
     fn unsupported_by(
         &mut self,
         route: &Route,
@@ -3662,7 +3675,7 @@ impl Exchange<'_> {
         mut details: crate::events::Details,
     ) -> End {
         let now = std::time::SystemTime::now();
-        for ability in self.plan.needs.iter() {
+        for ability in super::special::lacking(self.plan.requested).iter() {
             self.gateway
                 .abilities()
                 .learn_unsupported(&route.provider, ability, now);

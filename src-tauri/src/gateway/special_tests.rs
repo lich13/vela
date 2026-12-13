@@ -333,6 +333,26 @@ async fn a_fault_in_the_request_is_the_first_takers_answer_alone() {
     }
 }
 
+#[test]
+fn a_missing_endpoint_teaches_only_what_the_request_asked_for_itself() {
+    use super::lacking;
+    use crate::gateway::ability::Needs;
+    for asked in [
+        Needs::of(&[Ability::HostedSearch]),
+        Needs::of(&[Ability::XSearch]),
+        Needs::of(&[Ability::CachedContents]),
+        Needs::NONE,
+    ] {
+        assert_eq!(lacking(asked), asked);
+    }
+    // Which of two searches is missing the answer does not say: X's, which
+    // fewer providers have.
+    assert_eq!(
+        lacking(Needs::of(&[Ability::HostedSearch, Ability::XSearch])),
+        Needs::of(&[Ability::XSearch])
+    );
+}
+
 #[tokio::test]
 async fn a_fault_in_the_request_is_answered_at_once_in_endless_mode_too() {
     const BAD: &str = r#"{"error":{"type":"invalid_request_error","message":"fixture bad query"}}"#;

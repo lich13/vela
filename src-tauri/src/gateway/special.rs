@@ -276,6 +276,23 @@ pub(super) fn unsupported(status: u16, body: &[u8]) -> bool {
         || (text("type") == "not_found_error" && message.contains("tools api"))
 }
 
+/// What a provider that answered it has no endpoint or hosted tool a request
+/// needs (`unsupported`) is taken to lack, of what the request `asked` for
+/// itself: the ability of the endpoint it calls, or of the hosted tools it
+/// declares. What keeps the resources it names is no part of it. Where it
+/// declares X's search beside a search of the web, the answer cannot tell
+/// which of the two is missing: X's, which far fewer providers have, is
+/// taken to be, and the web's is left to a request that asks for it alone.
+pub(super) fn lacking(asked: Needs) -> Needs {
+    if !asked.contains(Ability::XSearch) {
+        return asked;
+    }
+    asked
+        .iter()
+        .filter(|ability| *ability != Ability::HostedSearch)
+        .fold(Needs::NONE, Needs::with)
+}
+
 /// Where a call of one of DeepSeek Harness's tools goes at a provider whose
 /// API is at `base`: `/v1/tools/<tool>` under the provider's address, less
 /// the version and Anthropic-compatible path its conversations go to. Any
