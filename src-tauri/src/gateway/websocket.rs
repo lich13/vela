@@ -2303,7 +2303,9 @@ impl<'a> Session<'a> {
         let mut protocol = Some(initial_protocol);
         let pending = None;
         let pending_traffic: Option<super::freeze::Ticket> = None;
-        let freeze_changes = g.0.registry.freeze.subscribe();
+        // Only a freeze or a thaw moves the session's own deadline: another
+        // request moving along does not, and its own steps it takes itself.
+        let freeze_changes = g.0.registry.freeze.subscribe_control();
         let pending_received_at = turn_received_at;
         let pending_started = tokio::time::Instant::now();
         let confirmed_model: Option<String> = None;
