@@ -78,7 +78,7 @@ fn key(s: &str) -> Vec<u8> {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     {
         let mut out = vec![1];
-        for pair in s.as_bytes().chunks_exact(2) {
+        for pair in s.as_bytes().as_chunks::<2>().0 {
             out.push(
                 (pair[0] as char).to_digit(16).unwrap() as u8 * 16
                     + (pair[1] as char).to_digit(16).unwrap() as u8,

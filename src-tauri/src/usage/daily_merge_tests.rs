@@ -972,7 +972,7 @@ fn observed(i: u64) -> Record {
         &format!("0.{:03}", 7 + i),
     );
     row.session_id = Some(format!("fixture-observed-session-{i}"));
-    row.detail_archived = i % 2 == 0;
+    row.detail_archived = i.is_multiple_of(2);
     row.failover_evidence = Some(crate::gateway::failover::Evidence {
         eligible_candidates: 1 + i as u32,
         ..Default::default()
@@ -1010,7 +1010,7 @@ fn observed(i: u64) -> Record {
     attempt.end = Some(EndMetadata {
         cause: EndCause::Completed,
         terminal_received: true,
-        response_started: i % 2 == 0,
+        response_started: i.is_multiple_of(2),
     });
     attempt.transfer = Some(TransferMetadata {
         connection: Some(ConnectionEvidence {

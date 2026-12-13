@@ -194,11 +194,13 @@ pub(crate) fn printed_secret(output: &[u8]) -> Vec<u8> {
         char::from(byte).to_digit(16).map(|digit| digit as u8)
     }
     let printed = output.strip_suffix(b"\n").unwrap_or(output);
-    if printed.is_empty() || printed.len() % 2 != 0 {
+    if printed.is_empty() || !printed.len().is_multiple_of(2) {
         return printed.to_vec();
     }
     printed
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| Some((digit(pair[0])? << 4) | digit(pair[1])?))
         .collect::<Option<Vec<u8>>>()
         .unwrap_or_else(|| printed.to_vec())

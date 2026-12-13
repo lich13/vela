@@ -1559,11 +1559,9 @@ pub fn run() {
                 .tooltip("Vela");
             #[cfg(target_os = "macos")]
             {
-                tray = tray
-                    .icon(tauri::image::Image::from_bytes(include_bytes!(
-                        "../icons/tray.png"
-                    ))?)
-                    .icon_as_template(true);
+                tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+                    "../icons/tray.png"
+                ))?);
             }
             #[cfg(windows)]
             {

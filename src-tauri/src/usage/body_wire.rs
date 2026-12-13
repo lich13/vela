@@ -149,7 +149,7 @@ fn encode_version(value: &Value, compact_uuid: bool, exact_numbers: bool) -> Vec
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
             {
                 out.push(7);
-                for pair in s.as_bytes().chunks_exact(2) {
+                for pair in s.as_bytes().as_chunks::<2>().0 {
                     let nibble = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
                     out.push((nibble(pair[0]) << 4) | nibble(pair[1]));
                 }

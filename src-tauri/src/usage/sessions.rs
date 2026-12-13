@@ -391,7 +391,7 @@ pub fn sync(
         let (key, saved_raw, saved, scanned_meta) = match scans.pop_front() {
             Some(None) => {
                 report.files += 1;
-                if report.files % 16 == 0 {
+                if report.files.is_multiple_of(16) {
                     store.progress(&report);
                 }
                 continue;
@@ -426,7 +426,7 @@ pub fn sync(
                     && file_settled(&st)
                 {
                     report.files += 1;
-                    if report.files % 16 == 0 {
+                    if report.files.is_multiple_of(16) {
                         store.progress(&report);
                     }
                     continue;
@@ -598,7 +598,7 @@ pub fn sync(
                 }
             }
         }
-        if report.files % 16 == 0 {
+        if report.files.is_multiple_of(16) {
             store.progress(&report);
         }
     }
