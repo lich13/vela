@@ -1403,7 +1403,7 @@ async fn connect(
                 } else {
                     super::failover::WaitKind::CapacityRetry
                 },
-                forward::capacity_delay(cfg, capacity_retry_after).as_secs(),
+                Some(forward::capacity_delay(cfg, capacity_retry_after).as_secs()),
             );
             let owner_route = capacity_wait_owner
                 .as_deref()
@@ -1490,7 +1490,10 @@ async fn connect(
                 && super::routing::capacity_cooling(&health)
             {
                 budget.protect_capacity();
-                failover.wait(super::failover::WaitKind::CapacityRetry, health.retry_in);
+                failover.wait(
+                    super::failover::WaitKind::CapacityRetry,
+                    health.retry_seconds(),
+                );
                 let cause = g.capacity_cause(&owner.provider.id, current_model.as_deref(), &health);
                 let exhausted = while_connecting(
                     client,
@@ -1921,7 +1924,10 @@ async fn connect(
                     }
                 }
                 if let Some(delay) = retry_delay {
-                    failover.wait(super::failover::WaitKind::TransientRetry, delay.as_secs());
+                    failover.wait(
+                        super::failover::WaitKind::TransientRetry,
+                        Some(delay.as_secs()),
+                    );
                     let source = CapacitySource {
                         provider_id: admission.route.provider.id.clone(),
                         reset_generation: admission.reset_generation,
@@ -2537,16 +2543,15 @@ impl<'a> Session<'a> {
             }
             return Err((1013, "all eligible providers failed"));
         }
-        let delay = if self.retry_immediately || self.retry_capacity {
+        let least = if self.retry_immediately || self.retry_capacity {
             0
         } else {
             self.cfg.websocket_retry_seconds
-        }
-        .max(
-            self.route
-                .health_for(&Requirement::model(self.current_model.as_deref()))
-                .retry_in,
-        );
+        };
+        let health = self
+            .route
+            .health_for(&Requirement::model(self.current_model.as_deref()));
+        let delay = least.max(health.retry_in);
         self.retry_immediately = false;
         if !alternative {
             self.failover.wait(
@@ -2555,7 +2560,7 @@ impl<'a> Session<'a> {
                 } else {
                     super::failover::WaitKind::TransientRetry
                 },
-                delay,
+                health.retry_seconds().map(|seconds| least.max(seconds)),
             );
         }
         self.request_budget.describe(

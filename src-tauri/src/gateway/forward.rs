@@ -2373,8 +2373,8 @@ impl Exchange<'_> {
         // The resend does not skip a cooldown: with every provider still
         // cooling, the queue wait also covers the first one to recover, so
         // the request is not answered with the failure it was waiting out.
-        // A cooldown without end (`u64::MAX`) is over when it is reset by
-        // hand, and no wait covers it.
+        // A cooldown without end is over when it is reset by hand, and no
+        // wait covers it.
         let cooling = self
             .ids
             .iter()
@@ -2384,13 +2384,13 @@ impl Exchange<'_> {
                 if health.available {
                     Some(0)
                 } else {
-                    (health.retry_in != u64::MAX).then_some(health.retry_in.max(1))
+                    health.retry_seconds().map(|seconds| seconds.max(1))
                 }
             })
             .min()
             .unwrap_or(0);
         self.wait_budget
-            .restart(self.settings.queue_seconds + cooling);
+            .restart(self.settings.queue_seconds.saturating_add(cooling));
         self.request_budget.describe(
             self.claude_owner.as_deref().or(self.plan.pinned.as_deref()),
             self.plan.model.as_deref(),
@@ -2578,7 +2578,7 @@ impl Exchange<'_> {
         let restored = verdict == super::connectivity::Verdict::Restored;
         self.failover.wait(
             super::failover::WaitKind::TransientRetry,
-            if restored { 0 } else { wait_seconds },
+            Some(if restored { 0 } else { wait_seconds }),
         );
         self.request_budget.describe(
             Some(&route.provider.id),
@@ -2633,7 +2633,7 @@ impl Exchange<'_> {
                 } else {
                     super::failover::WaitKind::CapacityRetry
                 },
-                delay.as_secs(),
+                Some(delay.as_secs()),
             );
             let owner_route = self
                 .capacity_wait_owner
@@ -2798,8 +2798,10 @@ impl Exchange<'_> {
                 && routing::capacity_cooling(&health)
             {
                 self.wait_budget.protect_capacity();
-                self.failover
-                    .wait(super::failover::WaitKind::CapacityRetry, health.retry_in);
+                self.failover.wait(
+                    super::failover::WaitKind::CapacityRetry,
+                    health.retry_seconds(),
+                );
                 let cause = self.gateway.capacity_cause(
                     &owner.provider.id,
                     self.plan.model.as_deref(),
@@ -3438,8 +3440,10 @@ impl Exchange<'_> {
         reset_generation: u64,
         delay: Duration,
     ) -> Result<(), End> {
-        self.failover
-            .wait(super::failover::WaitKind::TransientRetry, delay.as_secs());
+        self.failover.wait(
+            super::failover::WaitKind::TransientRetry,
+            Some(delay.as_secs()),
+        );
         self.request_budget
             .describe(None, self.plan.model.as_deref(), "retry");
         let id = &route.provider.id;
