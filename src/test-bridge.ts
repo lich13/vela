@@ -80,16 +80,40 @@ export function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
+type Listener = (value?: unknown) => void;
+/** One event's listeners, told together by calling it. */
+type Told = Listener & { all: Set<Listener> };
+
+function tellAll(): Told {
+  const all = new Set<Listener>();
+  return Object.assign(
+    (value?: unknown) => {
+      for (const one of [...all]) one(value);
+    },
+    { all },
+  );
+}
+
 export const bridge = {
   preview: false,
   command: mock.command,
   local: { command: mock.local },
-  subscribe: vi.fn(
-    async (name: string, listener: (value: unknown) => void) => {
-      mock.listeners.set(name, listener);
-      return () => mock.listeners.delete(name);
-    },
-  ),
+  /**
+   * Every listener of an event hears it, as in the app: `mock.listeners` holds
+   * one function per event that tells them all, until the last one leaves.
+   */
+  subscribe: vi.fn(async (name: string, listener: Listener) => {
+    const known = mock.listeners.get(name) as Told | undefined;
+    const told = known?.all ? known : tellAll();
+    mock.listeners.set(name, told);
+    told.all.add(listener);
+    return () => {
+      told.all.delete(listener);
+      if (!told.all.size && mock.listeners.get(name) === told) {
+        mock.listeners.delete(name);
+      }
+    };
+  }),
 };
 
 /** `bridge` for pages that also read the freeze state: no client is frozen. */
