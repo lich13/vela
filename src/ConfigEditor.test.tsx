@@ -52,6 +52,7 @@ beforeEach(() => {
   localStorage.setItem("vela.config.client", "claude");
   mocks.listeners.clear();
   mocks.command.mockReset();
+  mocks.local.mockReset();
   doc = {
     clientId: "claude",
     path: "/fixture/settings.json",
@@ -151,6 +152,24 @@ it("keeps invalid source, and protects drafts from other-client and external eve
     ),
   ).toBeInTheDocument();
   expect(source).toHaveValue('{"env":');
+});
+it("格式化 JSON 只重排版，大整数、数字和转义的写法原样保留", async () => {
+  const u = userEvent.setup();
+  doc.text =
+    '{"big":12345678901234567890,"ratio":1.0,"limit":1e3,"name":"caf\\u00e9","empty":{ }}';
+  mount();
+  await screen.findByLabelText("默认模型");
+  await u.click(screen.getByRole("button", { name: "JSON" }));
+  const source = await screen.findByLabelText("JSON 编辑器");
+  await u.click(screen.getByLabelText("格式化 JSON"));
+  expect(source).toHaveValue(
+    '{\n  "big": 12345678901234567890,\n  "ratio": 1.0,\n  "limit": 1e3,\n  "name": "caf\\u00e9",\n  "empty": {}\n}\n',
+  );
+  // A draft that does not parse is left as it is, with the reason.
+  fireEvent.change(source, { target: { value: '{"env":' } });
+  await u.click(screen.getByLabelText("格式化 JSON"));
+  expect(source).toHaveValue('{"env":');
+  expect(screen.getByRole("alert")).toBeInTheDocument();
 });
 it("locks managed connection fields and keeps preferences editable", async () => {
   doc.guarded = true;
@@ -485,6 +504,103 @@ it.each([["codex"], ["grok"]])(
     );
   },
 );
+
+it("结构树在本机读取和修改，所选实例只读写文件", async () => {
+  const u = userEvent.setup();
+  localStorage.setItem("vela.config.client", "codex");
+  const toml: ConfigDocument = {
+    ...doc,
+    clientId: "codex",
+    path: "/fixture/config.toml",
+    text: "enabled = false\n",
+  };
+  // The instance shown is one that does not know the tree commands.
+  mocks.command.mockImplementation(async (name, args) => {
+    if (name === "read_config") return { ...toml };
+    if (name === "save_config") return { ...toml, text: args.text };
+    throw { code: "UNSUPPORTED", message: "此实例不支持该操作" };
+  });
+  mocks.local.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree")
+      return {
+        kind: "table",
+        entries: [
+          ["enabled", { kind: "boolean", value: args.text.includes("true") }],
+        ],
+      };
+    if (name === "patch_config_tree")
+      return `${args.path[0]} = ${args.value}\n`;
+    throw Error("unexpected local command");
+  });
+  mount();
+  await u.click(await screen.findByRole("button", { name: "全部设置" }));
+  await u.click(await screen.findByRole("switch", { name: "enabled" }));
+  await waitFor(() => expect(screen.getByText("未保存")).toBeInTheDocument());
+  await u.click(screen.getByRole("button", { name: "原文" }));
+  expect(await screen.findByLabelText("TOML 编辑器")).toHaveValue(
+    "enabled = true\n",
+  );
+  await u.click(screen.getByRole("button", { name: "可视化" }));
+  await u.click(await screen.findByRole("button", { name: "全部设置" }));
+  expect(await screen.findByRole("switch", { name: "enabled" })).toBeChecked();
+  await u.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(mocks.command).toHaveBeenCalledWith("save_config", {
+      clientId: "codex",
+      text: "enabled = true\n",
+      expectedRevision: "r1",
+    }),
+  );
+  expect(new Set(names())).toEqual(new Set(["read_config", "save_config"]));
+  expect(new Set(mocks.local.mock.calls.map(([name]) => name))).toEqual(
+    new Set(["read_config_tree", "patch_config_tree"]),
+  );
+});
+
+it("表单的修改还在写入草稿时连按两次保存，只保存一次", async () => {
+  const u = userEvent.setup();
+  localStorage.setItem("vela.config.client", "codex");
+  doc = {
+    ...doc,
+    clientId: "codex",
+    path: "/fixture/config.toml",
+    text: "enabled = false\n",
+  };
+  const gate: { open?: () => void } = {};
+  mocks.command.mockImplementation(async (name, args) => {
+    if (name === "read_config") return { ...doc };
+    if (name === "read_config_tree")
+      return {
+        kind: "table",
+        entries: [
+          ["enabled", { kind: "boolean", value: args.text.includes("true") }],
+        ],
+      };
+    if (name === "patch_config_tree") {
+      await new Promise<void>((resolve) => (gate.open = resolve));
+      return `${args.path[0]} = ${args.value}\n`;
+    }
+    if (name === "save_config") {
+      if (args.expectedRevision !== doc.revision)
+        throw { code: "CONFLICT", message: "配置已变化，草稿已保留" };
+      doc = { ...doc, text: args.text, revision: "r2" };
+      return { ...doc };
+    }
+  });
+  mount();
+  await u.click(await screen.findByRole("button", { name: "全部设置" }));
+  await u.click(await screen.findByRole("switch", { name: "enabled" }));
+  await waitFor(() => expect(gate.open).toBeDefined());
+  fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  await act(async () => gate.open!());
+  await waitFor(() =>
+    expect(screen.queryByText("未保存")).not.toBeInTheDocument(),
+  );
+  expect(names().filter((name) => name === "save_config")).toHaveLength(1);
+  expect(doc.text).toBe("enabled = true\n");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
 
 it("结构树读不出来时 Codex 留在原文模式并显示原因", async () => {
   localStorage.setItem("vela.config.client", "codex");

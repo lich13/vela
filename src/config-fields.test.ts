@@ -4,7 +4,6 @@ import {
   codexTables,
   credentialKey,
   credentialPath,
-  dshFields,
   grokFields,
 } from "./config-fields";
 import {
@@ -71,7 +70,6 @@ it("env_http_headers 之下的请求头名称不算凭据，其他凭据键之�
 describe.each([
   ["Codex", codexFields],
   ["Grok", grokFields],
-  ["DSH", dshFields],
   ...codexTables.map((spec): [string, typeof codexFields] => [
     `Codex ${spec.label}`,
     { [spec.label]: spec.fields },

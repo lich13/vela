@@ -4,7 +4,6 @@ import {
   Eye,
   EyeOff,
   History,
-  ListChecks,
   RotateCcw,
   Save,
   UserRound,
@@ -12,24 +11,22 @@ import {
 import { command } from "./bridge";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
 import ClientSelection from "./ClientSelection";
-import { changes } from "./claude-settings";
+import { formatJson } from "./claude-settings";
+import {
+  useChangesPreview,
+  useDraftErrors,
+  useSaveShortcut,
+  withLineEnds,
+} from "./config-draft";
 import { configClients } from "./config-fields";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
 import { confirmAction } from "./confirmation";
 import { useDirtyReport } from "./draft-report";
-import Modal from "./Modal";
 import PiModels from "./PiModels";
 import PiSettings from "./PiSettings";
-import {
-  jsonc,
-  piFormat,
-  piSecret,
-  piSecretKey,
-  piSyntax,
-} from "./pi-config";
+import { jsonc, piSecret, piSecretKey, piSyntax } from "./pi-config";
 import { subscriptions } from "./subscriptions";
-import { useTransientError } from "./transient-error";
-import { errorOf, type AppError, type ConfigClientId } from "./types";
+import { errorOf, type ConfigClientId } from "./types";
 
 const files: PiFileKey[] = ["settings", "models", "auth"];
 const names: Record<PiFileKey, string> = {
@@ -131,16 +128,12 @@ export default function PiConfigEditor({
   const [key, setKey] = useState<PiFileKey>("settings");
   const [doc, setDoc] = useState<PiFileView | null>(null);
   const [text, setText] = useState("");
-  // What is wrong with the file or the draft stays until the text changes or
-  // reads cleanly; a failed action goes after a while.
-  const [problem, setProblem] = useState<AppError | null>(null);
-  const [failure, setFailure] = useTransientError<AppError | null>(null);
-  const error = failure ?? problem;
+  const { error, setProblem, setFailure, fail, clearErrors } =
+    useDraftErrors(draftCodes);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [visual, setVisual] = useState(true);
   const [revealed, setRevealed] = useState(false);
-  const [diff, setDiff] = useState(false);
   const docRef = useRef(doc),
     textRef = useRef(text),
     keyRef = useRef(key),
@@ -155,22 +148,9 @@ export default function PiConfigEditor({
   const editable = !!doc && !doc.readOnly;
   const dirty = editable && text !== doc.text;
   useDirtyReport(dirty, onDirty);
-  const clearErrors = useCallback(() => {
-    setProblem(null);
-    setFailure(null);
-  }, [setFailure]);
-  const fail = useCallback(
-    (e: unknown) => {
-      const found = errorOf(e);
-      if (found.line != null || draftCodes.includes(found.code))
-        setProblem(found);
-      else setFailure(found);
-    },
-    [setFailure],
-  );
   const handleEditorLoadError = useCallback(
     (e: unknown) => setProblem(errorOf(e)),
-    [],
+    [setProblem],
   );
   const Surface = useCodeMirrorSurface(
     editable && !visual,
@@ -187,7 +167,7 @@ export default function PiConfigEditor({
       if (unreadable) setVisual(false);
       setFailure(null);
     },
-    [setFailure],
+    [setFailure, setProblem],
   );
   const load = useCallback(
     async (file: PiFileKey) => {
@@ -204,7 +184,7 @@ export default function PiConfigEditor({
         }
       }
     },
-    [show],
+    [show, setProblem],
   );
   useEffect(() => {
     void load(key);
@@ -272,26 +252,9 @@ export default function PiConfigEditor({
       }
     }
   }, [clearErrors, fail, onMessage, verify]);
-  const saveRef = useRef(save);
-  saveRef.current = save;
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (
-        !e.defaultPrevented &&
-        (e.metaKey || e.ctrlKey) &&
-        e.key.toLowerCase() === "s"
-      ) {
-        e.preventDefault();
-        if (dirty && !busy) void saveRef.current();
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [dirty, busy]);
+  useSaveShortcut(dirty && !busy, () => void save());
   const update = (value: string) => {
-    setText(
-      doc?.text.includes("\r\n") ? value.replace(/\r?\n/g, "\r\n") : value,
-    );
+    setText(withLineEnds(doc?.text, value));
     clearErrors();
   };
   const validateText = useCallback(async (candidate: string) => {
@@ -317,13 +280,13 @@ export default function PiConfigEditor({
     clearErrors();
     setKey(next);
   }
-  let delta: ReturnType<typeof changes> = [];
-  if (diff && doc)
-    try {
-      delta = changes(doc.text, text, piSecret, jsonc(key));
-    } catch {
-      /* Invalid drafts remain in the source editor. */
-    }
+  const preview = useChangesPreview(
+    doc?.text,
+    text,
+    setProblem,
+    piSecret,
+    jsonc(key),
+  );
   return (
     <section className="config-page dsh-config-page pi-config-page">
       <div className="config-heading">
@@ -388,24 +351,7 @@ export default function PiConfigEditor({
           {dirty && <span className="status amber"> · 未保存</span>}
         </span>
         <div className="inline">
-          {editable && dirty && (
-            <button
-              className="icon-button"
-              aria-label="查看改动"
-              title="查看改动"
-              onClick={() => {
-                try {
-                  changes(doc!.text, text, piSecret, jsonc(key));
-                  setDiff(true);
-                } catch (e) {
-                  // Only a draft that does not parse fails here.
-                  setProblem(errorOf(e));
-                }
-              }}
-            >
-              <ListChecks size={16} />
-            </button>
-          )}
+          {editable && dirty && preview.button}
           {editable && !visual && (
             <>
               <button
@@ -415,7 +361,7 @@ export default function PiConfigEditor({
                 onClick={() => {
                   const wrong = piSyntax(text, key);
                   if (wrong) setProblem(wrong);
-                  else update(piFormat(text));
+                  else update(formatJson(text));
                 }}
               >
                 <Braces size={16} />
@@ -507,7 +453,7 @@ export default function PiConfigEditor({
             editable={!busy}
             maskSecrets={!revealed}
             secretKey={piSecretKey}
-            onSave={() => void saveRef.current()}
+            onSave={() => void save()}
             validateText={validateText}
             onChange={update}
           />
@@ -515,19 +461,7 @@ export default function PiConfigEditor({
           <div className="empty">正在加载编辑器…</div>
         )}
       </div>
-      {diff && (
-        <Modal title="配置改动" close={() => setDiff(false)}>
-          <div className="config-diff">
-            {delta.map((d) => (
-              <div key={d.path}>
-                <strong>{d.path}</strong>
-                <del>{d.before}</del>
-                <ins>{d.after}</ins>
-              </div>
-            ))}
-          </div>
-        </Modal>
-      )}
+      {preview.modal}
     </section>
   );
 }

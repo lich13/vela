@@ -1,5 +1,7 @@
 import {
+  applyEdits,
   findNodeAtLocation,
+  format,
   getNodeValue,
   parseTree,
   type Node,
@@ -280,7 +282,7 @@ let lastTreeNode: Node | null = null;
  * commas as well, for files such as pi's models.json; they stay in the text
  * through every patch.
  */
-export function tree(text: string, jsonc = false): Node {
+function tree(text: string, jsonc = false): Node {
   if (lastTreeText === text && lastTreeJsonc === jsonc && lastTreeNode !== null)
     return lastTreeNode;
   const errors: ParseError[] = [];
@@ -401,6 +403,18 @@ export function patch(
     offset,
     (last ? "," : "") + (multiline ? eol + indent : last ? " " : "") + content,
   );
+}
+/**
+ * The draft laid out again without reading its values: numbers and escapes
+ * stay as they were written, and so do comments and the order of the keys.
+ */
+export function formatJson(text: string): string {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const laid = applyEdits(
+    text,
+    format(text, undefined, { tabSize: 2, insertSpaces: true, eol }),
+  );
+  return laid.endsWith(eol) ? laid : laid + eol;
 }
 export const sensitive = (path: Path) =>
   path.some((p) =>

@@ -3,8 +3,12 @@ import { EditorView } from "@codemirror/view";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { beforeAll, expect, it, vi } from "vitest";
-import CodeMirrorSurface, { maskedJson, maskedJsonBy } from "./CodeMirrorSurface";
+import { sensitive } from "./claude-settings";
+import CodeMirrorSurface, { maskedJsonBy } from "./CodeMirrorSurface";
 import { piSecretKey } from "./pi-config";
+
+// The masking the editor applies where no rule of its own is handed in.
+const maskedJson = maskedJsonBy((key) => sensitive([key]));
 
 beforeAll(() => {
   if (typeof Range !== "undefined") {

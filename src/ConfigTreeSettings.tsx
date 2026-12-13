@@ -1,15 +1,17 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MutableRefObject,
 } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import { command } from "./bridge";
+import { local } from "./bridge";
 import { errorOf } from "./types";
 import type { Field, Path } from "./claude-settings";
 import {
+  GroupTabs,
   Scalar,
   Setting,
   Settings,
@@ -25,6 +27,7 @@ import {
 } from "./config-fields";
 import type { PathDescriber } from "./config-descriptions";
 import {
+  edited,
   nodeAt,
   plain,
   type ConfigTreeFormat,
@@ -491,7 +494,7 @@ function Tables({
   const named = entries.flatMap(([name, node]) =>
     node.kind === "table" ? [[name, node] as const] : [],
   );
-  // A table that was just added, or was removed, is not among them.
+  // A table that was removed is not among them.
   const current = named.find(([name]) => name === picked) ?? named[0];
   return (
     <>
@@ -595,7 +598,6 @@ type PendingPatch = {
   key: string;
   path: Path;
   value: ConfigTreeValue | null;
-  display: ConfigTreeValue | undefined;
 };
 
 function isArrayRemoval(path: Path, value: ConfigTreeValue | null): boolean {
@@ -622,7 +624,6 @@ function coalescePatches(items: PendingPatch[]): PendingPatch[] {
         existing.id = item.id;
         existing.path = item.path;
         existing.value = item.value;
-        existing.display = item.display;
         continue;
       }
     }
@@ -631,13 +632,16 @@ function coalescePatches(items: PendingPatch[]): PendingPatch[] {
   return merged;
 }
 
-/** The visual form over a TOML or YAML draft; Rust reads and patches the text. */
+/**
+ * The visual form over a TOML or YAML draft. Rust reads and patches the text,
+ * on this machine whichever instance the file is on: both only take the text.
+ */
 export default function ConfigTreeSettings({
   format,
   text,
   initialTree = null,
   onChange,
-  fields,
+  fields = {},
   tables = [],
   describe,
   guarded = false,
@@ -648,8 +652,8 @@ export default function ConfigTreeSettings({
   text: string;
   initialTree?: { text: string; tree: ConfigTreeNode } | null;
   onChange: (text: string) => void;
-  /** Curated settings: group name → fields. */
-  fields: Record<string, Field[]>;
+  /** Curated settings: group name → fields. Without any, the form is the tree. */
+  fields?: Record<string, Field[]>;
   /** Tabs that list the named sub-tables of one table. */
   tables?: NamedTables[];
   /** Optional Chinese description resolver for tree nodes and extra table keys. */
@@ -669,13 +673,20 @@ export default function ConfigTreeSettings({
     ),
     [unreadable, setUnreadable] = useState(""),
     [error, setError] = useState(""),
-    [pendingValues, setPendingValues] = useState<
-      Record<string, ConfigTreeValue | undefined>
-    >({});
+    // The edits `tree` was read without, oldest first: queued, on their way,
+    // or written to a draft whose tree has not come back yet.
+    [ahead, setAhead] = useState<PendingPatch[]>([]);
+  // What the form shows is the draft with every edit made, so a row's index
+  // is the one its patch will find and a value never falls back to the old one.
+  const live = useMemo(
+    () =>
+      tree &&
+      ahead.reduce((node, edit) => edited(node, edit.path, edit.value), tree),
+    [tree, ahead],
+  );
   const shown = groups.includes(group) ? group : groups[0];
   // Patches run one after another, each on the text the one before it produced.
   const latest = useRef(text),
-    seen = useRef(text),
     textPropRef = useRef(text),
     treeTextRef = useRef<string | null>(
       initialTree && initialTree.text === text ? text : null,
@@ -689,30 +700,45 @@ export default function ConfigTreeSettings({
     changed = useRef(onChange),
     pendingCb = useRef(onPendingChange),
     pendingList = useRef<PendingPatch[]>([]),
+    // Patches written since `tree` was read.
+    settled = useRef<PendingPatch[]>([]),
     timerRef = useRef<number | undefined>(undefined);
   textPropRef.current = text;
   changed.current = onChange;
   pendingCb.current = onPendingChange;
   initialTreeRef.current = initialTree;
-  const discardPending = useCallback(() => {
+  const redraw = useCallback(
+    () =>
+      setAhead([
+        ...settled.current,
+        ...pendingList.current.map((edit) => ({ ...edit })),
+      ]),
+    [],
+  );
+  const stopTimer = () => {
+    window.clearTimeout(timerRef.current);
+    timerRef.current = undefined;
+  };
+  /** Stops what is queued or on its way from being written. */
+  const drop = useCallback(() => {
     epochRef.current += 1;
-    if (timerRef.current !== undefined) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = undefined;
-    }
+    stopTimer();
     pendingList.current = [];
     inFlightIds.current.clear();
-    lastFlushError.current = null;
-    seen.current = latest.current = textPropRef.current;
-    setPendingValues({});
-    setError("");
+    // The dropped queue must not leave the parent thinking a change is pending.
     pendingCb.current?.(false);
   }, []);
+  /** Drops the queue and what it showed; the draft is the text as given. */
+  const discardPending = useCallback(() => {
+    drop();
+    settled.current = [];
+    lastFlushError.current = null;
+    latest.current = textPropRef.current;
+    setAhead((prev) => (prev.length ? [] : prev));
+    setError("");
+  }, [drop]);
   const flushPending = useCallback((): Promise<string> => {
-    if (timerRef.current !== undefined) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = undefined;
-    }
+    stopTimer();
     const epoch = epochRef.current;
     const run = queue.current.then(async () => {
       // Changes made while a batch is applied join the next round; flushing
@@ -734,30 +760,21 @@ export default function ConfigTreeSettings({
         let failedItem: PendingPatch | null = null;
         const syncApplied = () => {
           if (appliedIds.size === 0) return;
+          // The form keeps showing them until the tree of this draft is read.
+          settled.current.push(
+            ...snapshot.filter((item) => appliedIds.has(item.id)),
+          );
           pendingList.current = pendingList.current.filter(
             (item) => !appliedIds.has(item.id),
           );
           latest.current = cur;
-          seen.current = cur;
-          setPendingValues((prev) => {
-            const next = { ...prev };
-            for (const item of snapshot) {
-              if (
-                appliedIds.has(item.id) &&
-                !pendingList.current.some((p) => p.key === item.key)
-              ) {
-                delete next[item.key];
-              }
-            }
-            return next;
-          });
           changed.current(cur);
         };
         try {
           for (const item of snapshot) {
             if (epoch !== epochRef.current) return latest.current;
             failedItem = item;
-            cur = await command("patch_config_tree", {
+            cur = await local.command("patch_config_tree", {
               format,
               text: cur,
               path: item.path,
@@ -790,6 +807,7 @@ export default function ConfigTreeSettings({
               pendingList.current = pendingList.current.filter(
                 (p) => p.id !== failedItem!.id,
               );
+              redraw();
             } else {
               lastFlushError.current = e;
               setError(errorOf(e).message);
@@ -808,7 +826,7 @@ export default function ConfigTreeSettings({
       () => undefined,
     );
     return run;
-  }, [format]);
+  }, [format, redraw]);
 
   useEffect(() => {
     const ctrl: ConfigTreeControl = {
@@ -818,74 +836,56 @@ export default function ConfigTreeSettings({
     if (controlRef) controlRef.current = ctrl;
     return () => {
       if (controlRef?.current === ctrl) controlRef.current = null;
-      epochRef.current += 1;
-      pendingList.current = [];
-      inFlightIds.current.clear();
-      if (timerRef.current !== undefined) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = undefined;
-      }
-      // The dropped queue must not leave the parent thinking a change is pending.
-      pendingCb.current?.(false);
+      // A flush still waited for hands back what was written: `latest` stays.
+      drop();
     };
-  }, [controlRef, flushPending, discardPending]);
+  }, [controlRef, flushPending, discardPending, drop]);
 
   useEffect(() => {
-    if (seen.current !== text) {
-      if (seen.current.replace(/\r?\n/g, "\r\n") === text) {
-        seen.current = latest.current = text;
-      } else {
-        epochRef.current += 1;
-        if (timerRef.current !== undefined) {
-          window.clearTimeout(timerRef.current);
-          timerRef.current = undefined;
-        }
-        pendingList.current = [];
-        inFlightIds.current.clear();
-        lastFlushError.current = null;
-        seen.current = latest.current = text;
-        setPendingValues((prev) => (Object.keys(prev).length ? {} : prev));
-        setError("");
-        pendingCb.current?.(false);
-      }
+    if (latest.current !== text) {
+      // The draft given back with CRLF line ends is still the one patched.
+      if (latest.current.replace(/\r?\n/g, "\r\n") === text)
+        latest.current = text;
+      else discardPending();
     }
+    // This tree has every patch written so far; what is queued stays ahead of it.
+    const show = (next: ConfigTreeNode) => {
+      treeTextRef.current = text;
+      settled.current = [];
+      redraw();
+      setTree(next);
+      setUnreadable("");
+    };
     const seed = initialTreeRef.current;
     if (seed && seed.text === text) {
-      if (treeTextRef.current === text) return;
-      treeTextRef.current = text;
-      setTree(seed.tree);
-      setUnreadable("");
+      if (treeTextRef.current !== text) show(seed.tree);
       return;
     }
     let stale = false;
-    command("read_config_tree", { format, text }).then(
-      (next) => {
-        if (stale) return;
-        treeTextRef.current = text;
-        setTree(next);
-        setUnreadable("");
-      },
+    local.command("read_config_tree", { format, text }).then(
+      // A draft patched again since is read again; its tree is the one to show.
+      (next) => stale || latest.current !== text || show(next),
       // The last tree that was read stays on screen.
       (e) => stale || setUnreadable(errorOf(e).message),
     );
     return () => {
       stale = true;
     };
-  }, [format, text]);
+  }, [format, text, redraw, discardPending]);
+  /** Writes what is queued: now, or once typing has paused. */
+  const schedule = (debounced?: boolean) => {
+    stopTimer();
+    if (debounced) timerRef.current = window.setTimeout(schedule, 180);
+    else void flushPending().catch(() => {});
+  };
   const editing: Editing = {
     guarded,
     get: (path) => {
-      const key = JSON.stringify(path);
-      if (Object.prototype.hasOwnProperty.call(pendingValues, key)) {
-        return pendingValues[key];
-      }
-      const node = tree && nodeAt(tree, path);
+      const node = live && nodeAt(live, path);
       return node ? plain(node) : undefined;
     },
-    secret: (path) => (tree && nodeAt(tree, path))?.kind === "secret",
-    flush: () => {
-      void flushPending().catch(() => {});
-    },
+    secret: (path) => (live && nodeAt(live, path))?.kind === "secret",
+    flush: () => schedule(),
     change: (path, value, debounced) => {
       const key = JSON.stringify(path);
       const normalized =
@@ -927,31 +927,13 @@ export default function ConfigTreeSettings({
         if (matchesCommitted && !existing) return;
         if (matchesCommitted && existing) {
           pendingList.current = list.filter((p) => p.id !== existing.id);
-          setPendingValues((prev) => {
-            if (!Object.prototype.hasOwnProperty.call(prev, key)) return prev;
-            const next = { ...prev };
-            delete next[key];
-            return next;
-          });
+          redraw();
           lastFlushError.current = null;
           setError("");
           if (pendingList.current.length === 0) {
-            if (timerRef.current !== undefined) {
-              window.clearTimeout(timerRef.current);
-              timerRef.current = undefined;
-            }
+            stopTimer();
             pendingCb.current?.(false);
-          } else if (debounced) {
-            if (timerRef.current !== undefined) {
-              window.clearTimeout(timerRef.current);
-            }
-            timerRef.current = window.setTimeout(() => {
-              timerRef.current = undefined;
-              void flushPending().catch(() => {});
-            }, 180);
-          } else {
-            void flushPending().catch(() => {});
-          }
+          } else schedule(debounced);
           return;
         }
       }
@@ -960,44 +942,23 @@ export default function ConfigTreeSettings({
         existing.id = nextId;
         existing.path = path;
         existing.value = normalized;
-        existing.display = display;
       } else {
-        list.push({ id: nextId, key, path, value: normalized, display });
+        list.push({ id: nextId, key, path, value: normalized });
       }
-      if (!removable) {
-        setPendingValues((prev) => ({
-          ...prev,
-          [key]: display,
-        }));
-      }
+      redraw();
       pendingCb.current?.(true);
-      if (debounced) {
-        if (timerRef.current !== undefined) {
-          window.clearTimeout(timerRef.current);
-        }
-        timerRef.current = window.setTimeout(() => {
-          timerRef.current = undefined;
-          void flushPending().catch(() => {});
-        }, 180);
-      } else {
-        void flushPending().catch(() => {});
-      }
+      schedule(debounced);
     },
   };
   return (
     <div className="claude-settings config-tree-settings">
       {groups.length > 1 && (
-        <nav className="settings-tabs" aria-label="配置分组">
-          {groups.map((g) => (
-            <button
-              key={g}
-              aria-pressed={shown === g}
-              onClick={() => setGroup(g)}
-            >
-              {g}
-            </button>
-          ))}
-        </nav>
+        <GroupTabs
+          label="配置分组"
+          groups={groups}
+          shown={shown}
+          onPick={setGroup}
+        />
       )}
       <div className="settings-content">
         {unreadable && (
@@ -1010,7 +971,7 @@ export default function ConfigTreeSettings({
             {error}
           </div>
         )}
-        {!tree ? (
+        {!live ? (
           !unreadable && <div className="empty">正在读取配置结构…</div>
         ) : fields[shown] ? (
           <Settings
@@ -1022,17 +983,17 @@ export default function ConfigTreeSettings({
           <Tables
             key={shown}
             spec={tables.find((spec) => spec.label === shown)!}
-            tree={tree}
+            tree={live}
             editing={editing}
             describe={describe}
           />
-        ) : tree.kind !== "table" && tree.kind !== "array" ? (
+        ) : live.kind !== "table" && live.kind !== "array" ? (
           <Row path={["配置"]}>{sourceOnly}</Row>
-        ) : tree.kind === "table" ? (
-          <Everything tree={tree} editing={editing} describe={describe} />
-        ) : tree.items.length ? (
+        ) : live.kind === "table" ? (
+          <Everything tree={live} editing={editing} describe={describe} />
+        ) : live.items.length ? (
           <Children
-            node={tree}
+            node={live}
             path={[]}
             editing={editing}
             describe={describe}

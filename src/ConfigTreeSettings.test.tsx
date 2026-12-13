@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -41,13 +42,13 @@ const fields: Record<string, Field[]> = {
 };
 const changed = vi.fn();
 const patches = () =>
-  mock.command.mock.calls
+  mock.local.mock.calls
     .filter(([name]) => name === "patch_config_tree")
     .map(([, args]) => [args.path, args.value]);
 beforeEach(() => {
   changed.mockReset();
   trees = { base };
-  mock.command.mockReset().mockImplementation(async (name, args) => {
+  mock.local.mockReset().mockImplementation(async (name, args) => {
     if (name === "read_config_tree") {
       if (!trees[args.text]) throw { code: "TOML", message: "第 1 行格式错误" };
       return trees[args.text];
@@ -97,6 +98,20 @@ it("布尔开关写回布尔值，0/1 开关沿用原来的写法", async () => 
   expect(patches()).toEqual([[["enabled"], true]]);
 });
 
+it("结构树只在本机读取和打补丁，不跟随所选实例", async () => {
+  const user = await everything();
+  await user.click(screen.getByRole("switch", { name: "enabled" }));
+  // The draft is read, patched, and read again as patched.
+  await waitFor(() =>
+    expect(mock.local.mock.calls.map(([name]) => name)).toEqual([
+      "read_config_tree",
+      "patch_config_tree",
+      "read_config_tree",
+    ]),
+  );
+  expect(mock.command).not.toHaveBeenCalled();
+});
+
 it("数字 0/1 写回数字，字符串 0/1 写回字符串", async () => {
   const user = await everything();
   expect(screen.getByRole("switch", { name: "legacy" })).toBeChecked();
@@ -111,7 +126,7 @@ it("数字 0/1 写回数字，字符串 0/1 写回字符串", async () => {
     [["quoted"], "1"],
   ]);
   // The second patch is made on the text the first one returned.
-  expect(mock.command).toHaveBeenCalledWith(
+  expect(mock.local).toHaveBeenCalledWith(
     "patch_config_tree",
     expect.objectContaining({ text: "base+", path: ["quoted"] }),
   );
@@ -172,7 +187,7 @@ it("凭据只显示已设置，特殊值和列表里的表留给原文", async (
 
 it("补丁失败时草稿不变并显示错误", async () => {
   const user = await everything();
-  mock.command.mockImplementation(async (name) => {
+  mock.local.mockImplementation(async (name) => {
     if (name === "read_config_tree") return base;
     throw { code: "CONFIG", message: "不能在这里修改凭据" };
   });
@@ -185,7 +200,7 @@ it("补丁失败时草稿不变并显示错误", async () => {
 });
 
 it("结构树命令报 CONFIG 时显示消息并提示改用原文", async () => {
-  mock.command.mockRejectedValue({
+  mock.local.mockRejectedValue({
     code: "CONFIG",
     message: "浏览器预览不解析 TOML／YAML",
   });
@@ -498,7 +513,7 @@ it("controlRef 丢弃或组件卸载不会补发待刷写草稿，显式 flush �
   await new Promise((r) => setTimeout(r, 220));
   expect(patches()).toEqual([]);
 
-  mock.command.mockImplementation(async (name) => {
+  mock.local.mockImplementation(async (name) => {
     if (name === "read_config_tree") return base;
     throw { code: "CONFIG", message: "写入冲突" };
   });
@@ -520,7 +535,7 @@ it("字段 A 补丁失败后编辑字段 B 不会掩盖或丢弃字段 A，修�
     current: { flush: async () => "", discard: () => {} },
   };
   let rejectBadA = true;
-  mock.command.mockImplementation(async (name, args) => {
+  mock.local.mockImplementation(async (name, args) => {
     if (name === "read_config_tree") return trees[args.text] ?? base;
     if (name === "patch_config_tree") {
       if (
@@ -604,7 +619,7 @@ it("不可视化修改的字段报错后还原回已提交原值可解除阻塞�
       ["hosts", { kind: "array", items: [] }],
     ]),
   };
-  mock.command.mockImplementation(async (name, args) => {
+  mock.local.mockImplementation(async (name, args) => {
     if (name === "read_config_tree") return trees[args.text] ?? base;
     if (name === "patch_config_tree") {
       // Simulate an inline-table / alias path that `patch_config_tree` always rejects.
@@ -800,7 +815,7 @@ function PendingHost({
 
 it("一次 flush 会处理刷写期间新加入的修改", async () => {
   let release: (() => void) | null = null;
-  mock.command.mockImplementation(async (name, args) => {
+  mock.local.mockImplementation(async (name, args) => {
     if (name === "read_config_tree") return base;
     if (name === "patch_config_tree") {
       if (args.value === "slow")
@@ -834,6 +849,36 @@ it("卸载时丢弃待刷写修改并告知没有待处理修改", async () => {
   expect(pending.at(-1)).toBe(true);
   unmount();
   expect(pending.at(-1)).toBe(false);
+});
+
+it("表单卸载时已写入草稿的修改，排在后面的 flush 仍会交回", async () => {
+  let release: (() => void) | null = null;
+  mock.local.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree") return base;
+    if (name === "patch_config_tree") {
+      await new Promise<void>((resolve) => (release = resolve));
+      return `${args.text}+[${args.path.join(".")}=${JSON.stringify(args.value)}]`;
+    }
+    throw Error("unexpected fixture command");
+  });
+  const controlRef: { current: ConfigTreeControl | null } = { current: null };
+  const { unmount } = render(
+    <PendingHost controlRef={controlRef} pending={[]} />,
+  );
+  fireEvent.change(await screen.findByLabelText("名称"), {
+    target: { value: "kept" },
+  });
+  // Switching to the source waits for the write and then takes the form
+  // away; a save asked for meanwhile waits behind it.
+  const leaving = controlRef.current!.flush().then((text) => {
+    unmount();
+    return text;
+  });
+  const saving = controlRef.current!.flush();
+  await waitFor(() => expect(release).not.toBeNull());
+  release!();
+  await expect(leaving).resolves.toBe('base+[name="kept"]');
+  await expect(saving).resolves.toBe('base+[name="kept"]');
 });
 
 it("与文件相同的值（1 写成 01）不算修改", async () => {
@@ -891,4 +936,137 @@ it("表单字段遇到表值时指向“全部设置”，而不是原文", asyn
       name: "approval_policy.granular.sandbox_approval",
     }),
   ).toBeChecked();
+});
+
+const hostList = (...values: string[]) =>
+  table([
+    [
+      "hosts",
+      { kind: "array", items: values.map((value) => ({ kind: "string", value })) },
+    ],
+  ]);
+/** The first patch waits until the test lets it through; later ones do not. */
+function slowFirstPatch() {
+  const gate: { open?: () => void } = {};
+  let held = false;
+  mock.local.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree") {
+      if (!trees[args.text]) throw { code: "TOML", message: "第 1 行格式错误" };
+      return trees[args.text];
+    }
+    if (name === "patch_config_tree") {
+      if (!held) {
+        held = true;
+        await new Promise<void>((resolve) => (gate.open = resolve));
+      }
+      return `${args.text}+`;
+    }
+    throw Error("unexpected fixture command");
+  });
+  return gate;
+}
+const rowOf = (value: string) =>
+  within(
+    screen.getByDisplayValue(value).closest<HTMLElement>(".setting-row")!,
+  );
+
+it("上一个补丁还没写完时再删一项，删的是点到的那一项", async () => {
+  trees = {
+    base: hostList("a", "b", "c"),
+    "base+": hostList("b", "c"),
+    "base++": hostList("c"),
+  };
+  const gate = slowFirstPatch();
+  const user = userEvent.setup();
+  render(<Host shown={{}} />);
+  await user.click(await screen.findByRole("button", { name: "hosts" }));
+  await user.click(rowOf("a").getByRole("button", { name: /^删除/ }));
+  await waitFor(() => expect(gate.open).toBeDefined());
+  // The first removal is still on its way; the row clicked now is "b".
+  await user.click(rowOf("b").getByRole("button", { name: /^删除/ }));
+  gate.open!();
+  await waitFor(() =>
+    expect(patches()).toEqual([
+      [["hosts", 0], null],
+      [["hosts", 0], null],
+    ]),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("draft")).toHaveTextContent("base++"),
+  );
+  expect(screen.getByLabelText("hosts.0")).toHaveValue("c");
+  expect(screen.queryByLabelText("hosts.1")).toBeNull();
+});
+
+it("上一个补丁还没写完时再添加一项，不会盖掉刚添加的那一项", async () => {
+  trees = {
+    base: hostList("a"),
+    "base+": hostList("a", "x"),
+    "base++": hostList("a", "x", "y"),
+  };
+  const gate = slowFirstPatch();
+  const user = userEvent.setup();
+  render(<Host shown={{}} />);
+  await user.click(await screen.findByRole("button", { name: "hosts" }));
+  await user.type(screen.getByLabelText("添加 hosts"), "x");
+  await user.click(screen.getByRole("button", { name: "确认添加 hosts" }));
+  await waitFor(() => expect(gate.open).toBeDefined());
+  await user.type(screen.getByLabelText("添加 hosts"), "y");
+  await user.click(screen.getByRole("button", { name: "确认添加 hosts" }));
+  gate.open!();
+  await waitFor(() =>
+    expect(patches()).toEqual([
+      [["hosts", 1], "x"],
+      [["hosts", 2], "y"],
+    ]),
+  );
+});
+
+const withHosts = (enabled: boolean, host: string): ConfigTreeNode =>
+  table([
+    ["enabled", { kind: "boolean", value: enabled }],
+    ["hosts", { kind: "array", items: [{ kind: "string", value: host }] }],
+  ]);
+/** The tree of a patched draft comes back only when the test lets it. */
+function slowReads() {
+  const reads: Record<string, () => void> = {};
+  mock.local.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree") {
+      if (args.text !== "base")
+        await new Promise<void>((resolve) => (reads[args.text] = resolve));
+      return trees[args.text];
+    }
+    if (name === "patch_config_tree") return `${args.text}+`;
+    throw Error("unexpected fixture command");
+  });
+  return reads;
+}
+
+it("补丁已写入、新的结构树还没读回时，开关不退回旧值", async () => {
+  trees = { base: withHosts(false, "a"), "base+": withHosts(true, "a") };
+  const reads = slowReads();
+  const user = await everything();
+  const toggle = screen.getByRole("switch", { name: "enabled" });
+  await user.click(toggle);
+  await waitFor(() => expect(reads["base+"]).toBeDefined());
+  expect(screen.getByTestId("draft")).toHaveTextContent("base+");
+  expect(toggle).toBeChecked();
+  await act(async () => reads["base+"]());
+  expect(toggle).toBeChecked();
+});
+
+it("精选列表的一项改完离开输入框后显示新值，不等结构树读回", async () => {
+  trees = { base: withHosts(false, "a"), "base+": withHosts(false, "b") };
+  const reads = slowReads();
+  render(
+    <Host shown={{ 功能: [{ label: "主机", path: ["hosts"], kind: "list" }] }} />,
+  );
+  const item = await screen.findByLabelText("主机 1");
+  fireEvent.change(item, { target: { value: "b" } });
+  expect(item).toHaveValue("b");
+  fireEvent.blur(item);
+  await waitFor(() => expect(reads["base+"]).toBeDefined());
+  expect(item).toHaveValue("b");
+  await act(async () => reads["base+"]());
+  expect(item).toHaveValue("b");
 });

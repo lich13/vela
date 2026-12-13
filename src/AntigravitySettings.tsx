@@ -1,7 +1,5 @@
-import { useState } from "react";
-import { useTransientError } from "./transient-error";
-import { get, type Field, type Json, type Path } from "./claude-settings";
-import { JsonRoot, Settings, jsonEditing } from "./ClaudeSettings";
+import { get, type Field, type Path } from "./claude-settings";
+import { JsonRoot, JsonSettings, Settings } from "./ClaudeSettings";
 import { describeFromFields } from "./config-descriptions";
 
 const antigravityGroups = [
@@ -179,53 +177,31 @@ export default function AntigravitySettings({
   text: string;
   onChange: (text: string) => void;
 }) {
-  const [group, setGroup] =
-      useState<(typeof antigravityGroups)[number]>("外观与交互"),
-    [error, setError] = useTransientError();
-  let value: Json;
-  try {
-    value = get(text, [])!;
-  } catch {
-    return (
-      <div className="banner error" role="alert">
-        请在 JSON 编辑器中修正配置
-      </div>
-    );
-  }
-  const editing = jsonEditing(text, onChange, setError);
   return (
-    <div className="claude-settings antigravity-settings">
-      <nav className="settings-tabs" aria-label="Antigravity 配置分组">
-        {antigravityGroups.map((g) => (
-          <button
-            key={g}
-            aria-pressed={group === g}
-            onClick={() => setGroup(g)}
-          >
-            {g}
-          </button>
-        ))}
-      </nav>
-      <div className="settings-content">
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-          </div>
-        )}
-        <Settings
-          fields={antigravityFields[group] ?? []}
-          editing={editing}
-          flagUnknown
-        />
-        {group === "远程与插件" && <PluginsOverview text={text} />}
-        {group === "高级" && (
-          <JsonRoot
-            value={value}
+    <JsonSettings
+      label="Antigravity 配置分组"
+      className="antigravity-settings"
+      groups={antigravityGroups}
+      text={text}
+      onChange={onChange}
+    >
+      {({ group, value, editing }) => (
+        <>
+          <Settings
+            fields={antigravityFields[group] ?? []}
             editing={editing}
-            describe={describeAntigravityAppPath}
+            flagUnknown
           />
-        )}
-      </div>
-    </div>
+          {group === "远程与插件" && <PluginsOverview text={text} />}
+          {group === "高级" && (
+            <JsonRoot
+              value={value}
+              editing={editing}
+              describe={describeAntigravityAppPath}
+            />
+          )}
+        </>
+      )}
+    </JsonSettings>
   );
 }

@@ -1,14 +1,11 @@
 import {
-  applyEdits,
-  format,
   parseTree,
   printParseErrorCode,
   type ParseError,
 } from "jsonc-parser";
 import type { PiFileKey } from "./bridge-contracts";
-import { get, patch, sensitive, type Json, type Path } from "./claude-settings";
-import type { Editing } from "./ClaudeSettings";
-import { errorOf, type AppError } from "./types";
+import { get, sensitive, type Json, type Path } from "./claude-settings";
+import type { AppError } from "./types";
 
 /** models.json takes `//` comments and trailing commas; the other two are JSON. */
 export const jsonc = (key: PiFileKey) => key === "models";
@@ -22,29 +19,6 @@ export const piSecret = (path: Path) =>
 /** The same by key alone, for the source editor: a headers table is masked whole. */
 export const piSecretKey = (key: string) =>
   sensitive([key]) || key === "headers";
-
-/** Controls over one of pi's files: every change is one patch of the text, comments kept. */
-export function piEditing(
-  text: string,
-  key: PiFileKey,
-  onChange: (text: string) => void,
-  setError: (message: string) => void,
-): Editing {
-  const loose = jsonc(key);
-  return {
-    guarded: false,
-    get: (path) => get(text, path, loose),
-    secret: piSecret,
-    change: (path, next) => {
-      try {
-        onChange(patch(text, path, next, loose));
-        setError("");
-      } catch (e) {
-        setError(errorOf(e).message);
-      }
-    },
-  };
-}
 
 /** The draft as an object, or undefined where it does not parse as one. */
 export function piDocument(
@@ -83,14 +57,4 @@ export function piSyntax(text: string, key: PiFileKey): AppError | null {
     line,
     column: first.offset - before.lastIndexOf("\n"),
   };
-}
-
-/** The draft laid out again, its comments and the order of its keys kept. */
-export function piFormat(text: string): string {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const laid = applyEdits(
-    text,
-    format(text, undefined, { tabSize: 2, insertSpaces: true, eol }),
-  );
-  return laid.endsWith(eol) ? laid : laid + eol;
 }

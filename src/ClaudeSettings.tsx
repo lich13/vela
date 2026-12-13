@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import {
   Plus,
   RotateCcw,
@@ -1072,28 +1072,119 @@ function Environment({ editing }: { editing: Editing }) {
     </>
   );
 }
+type JsonRules = {
+  /** The gateway is running: the fields it manages are not changed here. */
+  guarded?: boolean;
+  /** The file takes comments and trailing commas, and keeps them. */
+  jsonc?: boolean;
+  secret?: Editing["secret"];
+};
 /** Controls over a JSON draft: every change is one lossless patch of the text. */
 export function jsonEditing(
   text: string,
   onChange: (text: string) => void,
   setError: (message: string) => void,
-  guarded = false,
+  { guarded = false, jsonc = false, secret = sensitive }: JsonRules = {},
 ): Editing {
   return {
     guarded,
-    get: (path) => get(text, path),
-    secret: sensitive,
+    get: (path) => get(text, path, jsonc),
+    secret,
     change: (path, next) => {
       try {
         if (guarded && managed(path))
           throw new Error("网关运行中，连接字段由网关管理");
-        onChange(patch(text, path, next));
+        onChange(patch(text, path, next, jsonc));
         setError("");
       } catch (e) {
         setError(errorOf(e).message);
       }
     },
   };
+}
+/** The first row of tabs: the groups a file's settings are shown in. */
+export function GroupTabs<Group extends string>({
+  label,
+  groups,
+  shown,
+  onPick,
+}: {
+  label: string;
+  groups: readonly Group[];
+  shown: Group;
+  onPick: (group: Group) => void;
+}) {
+  return (
+    <nav className="settings-tabs" aria-label={label}>
+      {groups.map((g) => (
+        <button key={g} aria-pressed={shown === g} onClick={() => onPick(g)}>
+          {g}
+        </button>
+      ))}
+    </nav>
+  );
+}
+/**
+ * The frame of a JSON file's form: its groups, the change that was last
+ * refused, and whatever `children` draws for the group shown. A draft that
+ * does not parse is left to the source editor.
+ */
+export function JsonSettings<Group extends string>({
+  text,
+  onChange,
+  label,
+  className = "",
+  groups,
+  guarded,
+  secret,
+  children,
+}: Omit<JsonRules, "jsonc"> & {
+  text: string;
+  onChange: (text: string) => void;
+  /** Names the group tabs. */
+  label: string;
+  /** The form's own class, beside the one every form has. */
+  className?: string;
+  groups: readonly Group[];
+  children: (shown: {
+    group: Group;
+    value: { [key: string]: Json };
+    editing: Editing;
+    setError: (message: string) => void;
+  }) => ReactNode;
+}) {
+  const [group, setGroup] = useState(groups[0]),
+    [error, setError] = useTransientError();
+  let value;
+  try {
+    // A document that parses is an object: nothing else is read as one.
+    value = get(text, []) as { [key: string]: Json };
+  } catch {
+    return (
+      <div className="banner error" role="alert">
+        请在 JSON 编辑器中修正配置
+      </div>
+    );
+  }
+  const editing = jsonEditing(text, onChange, setError, { guarded, secret });
+  return (
+    <div className={`claude-settings ${className}`.trimEnd()}>
+      <GroupTabs
+        label={label}
+        groups={groups}
+        shown={group}
+        onPick={setGroup}
+      />
+      <div className="settings-content">
+        {error && (
+          <div className="inline-error" role="alert">
+            {error}
+          </div>
+        )}
+        {children({ group, value, editing, setError })}
+      </div>
+    </div>
+  );
 }
 const claudePresenceFields = new Map<string, Field>([
   ...Object.values(fields)
@@ -1129,22 +1220,9 @@ export default function ClaudeSettings({
   onChange: (text: string) => void;
   guarded: boolean;
 }) {
-  const [group, setGroup] = useState<(typeof groups)[number]>("模型"),
-    [error, setError] = useTransientError(),
-    [models, setModels] = useState<string[]>([]),
+  const [models, setModels] = useState<string[]>([]),
     [loading, setLoading] = useState(false);
-  let value: Json;
-  try {
-    value = get(text, [])!;
-  } catch {
-    return (
-      <div className="banner error" role="alert">
-        请在 JSON 编辑器中修正配置
-      </div>
-    );
-  }
-  const editing = jsonEditing(text, onChange, setError, guarded);
-  const loadModels = async () => {
+  const loadModels = async (setError: (message: string) => void) => {
     setLoading(true);
     setError("");
     try {
@@ -1166,76 +1244,68 @@ export default function ClaudeSettings({
     }
   };
   return (
-    <div className="claude-settings">
-      <nav className="settings-tabs" aria-label="Claude 配置分组">
-        {groups.map((g) => (
-          <button
-            key={g}
-            aria-pressed={group === g}
-            onClick={() => setGroup(g)}
-          >
-            {g}
-          </button>
-        ))}
-      </nav>
-      <div className="settings-content">
-        {error && (
-          <div className="inline-error" role="alert">
-            {error}
-          </div>
-        )}
-        {group === "模型" && (
-          <div className="config-group-action">
-            <button
-              className="text-button"
-              disabled={loading}
-              onClick={() => void loadModels()}
-            >
-              <RefreshCw size={14} className={loading ? "spin" : ""} />
-              读取模型
-            </button>
-          </div>
-        )}
-        <datalist id="claude-models">
-          {[...new Set(["opus", "sonnet", "haiku", "opusplan", ...models])].map(
-            (m) => (
-              <option key={m} value={m} />
-            ),
+    <JsonSettings
+      label="Claude 配置分组"
+      groups={groups}
+      text={text}
+      onChange={onChange}
+      guarded={guarded}
+    >
+      {({ group, value, editing, setError }) => (
+        <>
+          {group === "模型" && (
+            <div className="config-group-action">
+              <button
+                className="text-button"
+                disabled={loading}
+                onClick={() => void loadModels(setError)}
+              >
+                <RefreshCw size={14} className={loading ? "spin" : ""} />
+                读取模型
+              </button>
+            </div>
           )}
-        </datalist>
-        <Settings fields={fields[group] ?? []} editing={editing} />
-        {group === "权限" && (
-          <Rules
-            editing={editing}
-            path={["permissions"]}
-            tools={[
-              ["Bash", "Bash · 终端命令"],
-              ["Read", "Read · 读取文件"],
-              ["Edit", "Edit · 编辑文件"],
-              ["Write", "Write · 写入文件"],
-              ["WebFetch", "WebFetch · 读取网页"],
-              ["Agent", "Agent · 启动子代理"],
-            ]}
-            bare
-            lists={[
-              [
-                "additionalDirectories",
-                "额外访问目录",
-                "允许在当前工作区之外访问的目录路径",
-              ],
-            ]}
-          />
-        )}
-        {group === "环境变量" && <Environment editing={editing} />}
-        {group === "高级" && (
-          <JsonRoot
-            value={value}
-            editing={editing}
-            describe={describeClaudePath}
-            fieldFor={claudeTreeField}
-          />
-        )}
-      </div>
-    </div>
+          <datalist id="claude-models">
+            {[
+              ...new Set(["opus", "sonnet", "haiku", "opusplan", ...models]),
+            ].map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+          <Settings fields={fields[group] ?? []} editing={editing} />
+          {group === "权限" && (
+            <Rules
+              editing={editing}
+              path={["permissions"]}
+              tools={[
+                ["Bash", "Bash · 终端命令"],
+                ["Read", "Read · 读取文件"],
+                ["Edit", "Edit · 编辑文件"],
+                ["Write", "Write · 写入文件"],
+                ["WebFetch", "WebFetch · 读取网页"],
+                ["Agent", "Agent · 启动子代理"],
+              ]}
+              bare
+              lists={[
+                [
+                  "additionalDirectories",
+                  "额外访问目录",
+                  "允许在当前工作区之外访问的目录路径",
+                ],
+              ]}
+            />
+          )}
+          {group === "环境变量" && <Environment editing={editing} />}
+          {group === "高级" && (
+            <JsonRoot
+              value={value}
+              editing={editing}
+              describe={describeClaudePath}
+              fieldFor={claudeTreeField}
+            />
+          )}
+        </>
+      )}
+    </JsonSettings>
   );
 }

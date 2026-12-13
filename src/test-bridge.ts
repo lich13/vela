@@ -1,11 +1,16 @@
 import { vi } from "vitest";
 import { GATEWAY_CLIENTS } from "./types";
 
+const command = vi.fn();
+
 /** What a test drives: the stubs and the listeners the page registered. */
 export const mock = {
-  command: vi.fn(),
-  /** `local.command`: this machine whichever instance is shown. */
-  local: vi.fn(),
+  command,
+  /**
+   * `local.command`: this machine whichever instance is shown. It answers as
+   * `command` does until a test gives it answers of its own.
+   */
+  local: vi.fn((...args: any[]): any => command(...args)),
   /** For `vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }))`. */
   confirm: vi.fn(),
   listeners: new Map<string, (value?: unknown) => void>(),

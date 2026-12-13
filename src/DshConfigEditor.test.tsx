@@ -47,6 +47,7 @@ beforeEach(() => {
     canRestore: true,
   };
   mock.confirm.mockReset().mockResolvedValue(false);
+  mock.local.mockReset();
   mock.command.mockReset().mockImplementation(async (name, args) => {
     if (name === "read_dsh_file")
       return {
@@ -132,6 +133,31 @@ it("keeps a YAML error of a failed save until the draft changes", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+it("原文编辑保留文件原有的 CRLF 换行", async () => {
+  doc.text = "a: 1\r\nb: 2\r\n";
+  const fixture = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(async (name, args) => {
+    if (name === "save_dsh_file") {
+      doc = { ...doc, text: args.text, revision: "r2" };
+      return doc;
+    }
+    return fixture(name, args);
+  });
+  mount();
+  const user = userEvent.setup();
+  const source = await screen.findByRole("textbox", { name: "DSH 配置内容" });
+  // The editor hands its text back with LF line ends.
+  fireEvent.change(source, { target: { value: "a: 1\nb: 3\n" } });
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(mock.command).toHaveBeenCalledWith("save_dsh_file", {
+      profile: "desktop",
+      key: "profilePatch",
+      expectedRevision: "r1",
+      text: "a: 1\r\nb: 3\r\n",
+    }),
+  );
 });
 it("restores through the revision-checked command and makes credentials readonly", async () => {
   mount();
@@ -281,6 +307,68 @@ it("YAML 文件有可视化模式，并与原文共用草稿", async () => {
   expect(
     mock.command.mock.calls.some(([name]) => name === "save_dsh_file"),
   ).toBe(false);
+});
+
+it("YAML 结构树在本机读取和修改，所选实例只读写文件", async () => {
+  doc.text = "enabled: false\n";
+  // The instance shown answers the file commands only.
+  mock.local.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree")
+      return {
+        kind: "table",
+        entries: [
+          ["enabled", { kind: "boolean", value: args.text.includes("true") }],
+        ],
+      };
+    if (name === "patch_config_tree") return `${args.path[0]}: ${args.value}\n`;
+    throw Error("unexpected local command");
+  });
+  mount();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("switch", { name: "enabled" }));
+  await user.click(screen.getByRole("button", { name: "原文" }));
+  expect(
+    await screen.findByRole("textbox", { name: "DSH 配置内容" }),
+  ).toHaveValue("enabled: true\n");
+  await user.click(screen.getByRole("button", { name: "可视化" }));
+  expect(await screen.findByRole("switch", { name: "enabled" })).toBeChecked();
+  expect(new Set(mock.command.mock.calls.map(([name]) => name))).toEqual(
+    new Set(["read_dsh_file"]),
+  );
+  expect(new Set(mock.local.mock.calls.map(([name]) => name))).toEqual(
+    new Set(["read_config_tree", "patch_config_tree"]),
+  );
+});
+
+it("表单的修改还在写入草稿时连按两次保存，只保存一次", async () => {
+  doc.text = "enabled: false\n";
+  withTree();
+  const fixture = mock.command.getMockImplementation()!;
+  const gate: { open?: () => void } = {};
+  mock.command.mockImplementation(async (name, args) => {
+    if (name === "patch_config_tree")
+      await new Promise<void>((resolve) => (gate.open = resolve));
+    if (name === "save_dsh_file") {
+      if (args.expectedRevision !== doc.revision)
+        throw { message: "文件已被其他程序修改" };
+      doc = { ...doc, text: args.text, revision: "r2" };
+      return doc;
+    }
+    return fixture(name, args);
+  });
+  mount();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("switch", { name: "enabled" }));
+  await waitFor(() => expect(gate.open).toBeDefined());
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  await act(async () => gate.open!());
+  await waitFor(() => expect(screen.queryByText(/未保存/)).toBeNull());
+  expect(
+    mock.command.mock.calls.filter(([name]) => name === "save_dsh_file"),
+  ).toHaveLength(1);
+  expect(doc.text).toBe("enabled: true\n");
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("does not enable CodeMirror and reads config tree once when opening valid visual YAML", async () => {

@@ -1,11 +1,12 @@
 import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Save, RotateCcw, History } from "lucide-react";
-import { command } from "./bridge";
+import { command, local } from "./bridge";
+import { withLineEnds } from "./config-draft";
 import { useDirtyReport } from "./draft-report";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
 import ClientSelection from "./ClientSelection";
-import { configClients, dshFields } from "./config-fields";
+import { configClients } from "./config-fields";
 import ConfigTreeSettings, {
   type ConfigTreeControl,
 } from "./ConfigTreeSettings";
@@ -79,10 +80,11 @@ export default function DshConfigEditor({
     else setFailure(found.message);
   };
   const edit = (next: string) => {
-    setText(next);
+    setText(withLineEnds(doc?.text, next));
     setProblem("");
   };
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   const [loading, setLoading] = useState(false);
   const [previous, setPrevious] = useState<string | null>(null);
   const handleEditorLoadError = useCallback(
@@ -110,7 +112,10 @@ export default function DshConfigEditor({
     }
     if (next)
       try {
-        const tree = await command("read_config_tree", { format: "yaml", text });
+        const tree = await local.command("read_config_tree", {
+          format: "yaml",
+          text,
+        });
         setInitialTree({ text, tree });
         clearErrors();
       } catch (e) {
@@ -137,7 +142,7 @@ export default function DshConfigEditor({
         let unreadable = "";
         if (isYaml) {
           try {
-            const tree = await command("read_config_tree", {
+            const tree = await local.command("read_config_tree", {
               format: "yaml",
               text: value.text,
             });
@@ -202,29 +207,32 @@ export default function DshConfigEditor({
     setKey(selectedKey);
   }
   async function save(restore = false) {
-    if (!doc || busy || loading || doc.readOnly) return;
-    let currentText = text;
-    if (!restore && treeControlRef.current) {
-      try {
-        currentText = await treeControlRef.current.flush();
-      } catch {
-        return;
-      }
-    }
-    if (
-      restore &&
-      !(await confirmAction(
-        "恢复上一版会替换当前文件和未保存草稿，是否继续？",
-        "恢复",
-      ))
-    )
-      return;
-    if (restore) {
-      treeControlRef.current?.discard();
-    }
-    setBusy(true);
-    clearErrors();
+    if (!doc || busy || loading || doc.readOnly || saving.current) return;
+    // Taken before the first wait: a second save started meanwhile would send
+    // the revision this one is about to replace.
+    saving.current = true;
     try {
+      let currentText = text;
+      if (!restore && treeControlRef.current) {
+        try {
+          currentText = await treeControlRef.current.flush();
+        } catch {
+          return;
+        }
+      }
+      if (
+        restore &&
+        !(await confirmAction(
+          "恢复上一版会替换当前文件和未保存草稿，是否继续？",
+          "恢复",
+        ))
+      )
+        return;
+      if (restore) {
+        treeControlRef.current?.discard();
+      }
+      setBusy(true);
+      clearErrors();
       const args = {
         profile: profile || null,
         key,
@@ -242,6 +250,7 @@ export default function DshConfigEditor({
     } catch (e) {
       fail(e);
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -397,7 +406,6 @@ export default function DshConfigEditor({
             text={text}
             initialTree={initialTree}
             onChange={edit}
-            fields={key === "settings" ? {} : dshFields}
             controlRef={treeControlRef}
             onPendingChange={setTreePending}
           />
