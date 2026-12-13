@@ -2397,16 +2397,18 @@ impl Exchange<'_> {
         // The resend does not skip a cooldown: with every provider still
         // cooling, the queue wait also covers the first one to recover, so
         // the request is not answered with the failure it was waiting out.
+        // A cooldown without end (`u64::MAX`) is over when it is reset by
+        // hand, and no wait covers it.
         let cooling = self
             .ids
             .iter()
             .filter_map(|id| self.routes.get(id))
-            .map(|route| {
+            .filter_map(|route| {
                 let health = route.health_for(&self.plan.requirement);
                 if health.available {
-                    0
+                    Some(0)
                 } else {
-                    health.retry_in.max(1)
+                    (health.retry_in != u64::MAX).then_some(health.retry_in.max(1))
                 }
             })
             .min()

@@ -1022,6 +1022,56 @@ async fn panel_cancel_capacity_backoff_keeps_the_cooldown_and_sends_when_it_ends
 }
 
 #[tokio::test]
+async fn panel_cancel_resends_while_the_only_provider_cools_without_end() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_dir, gateway) = fixture(vec![format!(
+        "http://{}/v1",
+        upstream.local_addr().unwrap()
+    )])
+    .await;
+    let mut downstream = downstream_http(&gateway, REQUEST_BODY).await;
+    let _socket = accepted(&upstream).await;
+    // A Retry-After no clock can hold leaves the provider cooling until it
+    // is reset by hand.
+    let view = gateway.view();
+    gateway
+        .route(&view.providers[0].id)
+        .unwrap()
+        .provider_circuit
+        .acquire()
+        .unwrap()
+        .finish(
+            super::circuit::Outcome::RateLimited(Some(Duration::from_secs(u64::MAX))),
+            &view.settings,
+        );
+    assert!(!gateway.view().providers[0].health.available);
+    assert!(gateway.cancel_wait(&view.pending_requests[0].request_id));
+    // The resend has no end of a cooldown to wait for: it takes its turn in
+    // the queue and is answered by the gateway.
+    let answer = tokio::time::timeout(WAIT, async {
+        let mut bytes = Vec::new();
+        loop {
+            let mut chunk = [0; 2048];
+            let read = downstream.read(&mut chunk).await.unwrap();
+            bytes.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&bytes);
+            if read == 0 || text.contains("vela_gateway") {
+                return text.into_owned();
+            }
+        }
+    })
+    .await
+    .expect("the resent request was not answered");
+    assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), upstream.accept())
+            .await
+            .is_err()
+    );
+    gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn panel_cancel_websocket_admission_keeps_neighbor_running() {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (dir, gateway) = fixture(vec![format!(
