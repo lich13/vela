@@ -3,7 +3,7 @@
 use super::rpm::Ledger;
 use super::{
     ability::{Learned, Needs},
-    circuit::Circuit,
+    circuit::{Circuit, Health},
     health_settlement::Permits,
     model::{Ability, AbilityMode, Provider, RetryClass},
     routing::Requirement,
@@ -763,8 +763,11 @@ impl Scheduler {
         (s.active.clone(), s.waiting.len() + s.capacity_waits.len())
     }
     fn gate(s: &mut State, route: &Route, requirement: &Requirement) -> Gate {
+        Self::gate_of(s, route, &route.health_for(requirement))
+    }
+    /// As `gate`, where the circuits of `route` were already read as `health`.
+    fn gate_of(s: &mut State, route: &Route, health: &Health) -> Gate {
         let id = &route.provider.id;
-        let health = route.health_for(requirement);
         if !health.available {
             return Gate::Health(health.retry_seconds());
         }
@@ -1241,6 +1244,19 @@ impl Scheduler {
                         eligible.retain(|r| r.provider.id == *owner);
                     }
                 }
+                // The circuits are read once: the timer, the queue entry and
+                // the gates of this round all go by the same reading.
+                let healths: Vec<Health> = eligible
+                    .iter()
+                    .map(|route| route.health_for(requirement))
+                    .collect();
+                let healthy = || {
+                    eligible
+                        .iter()
+                        .zip(&healths)
+                        .filter(|(_, health)| health.available)
+                        .map(|(route, _)| &route.provider.id)
+                };
                 let mut any_ready = false;
                 let now = Instant::now();
                 let rested = eligible
@@ -1248,11 +1264,10 @@ impl Scheduler {
                     .filter_map(|r| Self::rested(&s, &r.provider.id))
                     .filter(|rested| *rested > now)
                     .min();
-                next_wake = eligible
+                next_wake = healths
                     .iter()
-                    .filter_map(|route| {
-                        route
-                            .health_for(requirement)
+                    .filter_map(|health| {
+                        health
                             .retry_seconds()
                             .filter(|seconds| *seconds > 0)
                             .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)))
@@ -1271,20 +1286,13 @@ impl Scheduler {
                 if let Some(ticket) = ticket {
                     if let Some(pos) = s.waiting.iter().position(|e| e.ticket == ticket) {
                         let unchanged = {
-                            let mut avail = eligible
-                                .iter()
-                                .filter(|r| r.health_for(requirement).available)
-                                .map(|r| r.provider.id.as_str());
+                            let mut avail = healthy();
                             let current = &s.waiting[pos].providers;
-                            current.iter().all(|id| avail.next() == Some(id.as_str()))
+                            current.iter().all(|id| avail.next() == Some(id))
                                 && avail.next().is_none()
                         };
                         if !unchanged {
-                            let next_providers: Vec<String> = eligible
-                                .iter()
-                                .filter(|r| r.health_for(requirement).available)
-                                .map(|r| r.provider.id.clone())
-                                .collect();
+                            let next_providers: Vec<String> = healthy().cloned().collect();
                             let prev =
                                 std::mem::replace(&mut s.waiting[pos].providers, next_providers);
                             for dropped in prev {
@@ -1304,9 +1312,9 @@ impl Scheduler {
                     .intake
                     .as_ref()
                     .is_some_and(|(intake, _)| *intake == super::compaction::Intake::NewThread);
-                for route in &eligible {
+                for (route, health) in eligible.iter().zip(&healths) {
                     let id = &route.provider.id;
-                    let gate = Self::gate(&mut s, route, requirement);
+                    let gate = Self::gate_of(&mut s, route, health);
                     if let Gate::Health(recovers_in) = gate {
                         if first_turn && route.provider.take_new_threads {
                             intake_skip = Some(if route.provider_circuit.health().available {
@@ -1440,11 +1448,7 @@ impl Scheduler {
                     let ticket = s.next;
                     s.waiting.push_back(WaitingEntry {
                         ticket,
-                        providers: eligible
-                            .iter()
-                            .filter(|r| r.health_for(requirement).available)
-                            .map(|r| r.provider.id.clone())
-                            .collect(),
+                        providers: healthy().cloned().collect(),
                         routes: routes.iter().map(|r| r.provider.id.clone()).collect(),
                         wake: waiter_wake.clone(),
                     });
