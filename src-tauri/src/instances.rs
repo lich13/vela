@@ -696,10 +696,11 @@ impl Service {
     }
 
     /// Reaches a machine of the list for several commands this app's Rust
-    /// asks for itself, one after another: the selected one over its channel,
-    /// any other over one channel of its own, which is closed when what this
-    /// answers is dropped. The handshake has to list every one of `needed`,
-    /// or the machine is asked for none of them.
+    /// asks for itself, one after another, all over the one connection whose
+    /// handshake listed every one of `needed`, or the machine is asked for
+    /// none of them: the selected machine's connection, connected first when
+    /// it is offline, or one of its own for any other machine, ended when
+    /// what this answers is dropped.
     pub(crate) async fn reach(&self, machine: &str, needed: &[&str]) -> Result<Reached> {
         let (selected, channel) = {
             let inner = self.loaded()?;
@@ -715,13 +716,9 @@ impl Service {
                 }
             }
         };
-        let reached = Reached {
-            channel,
-            own: selected.is_none(),
-        };
         // An offline channel connects here, once, before anything is sent.
-        let capabilities = match reached.channel.connect().await {
-            Ok(capabilities) => capabilities,
+        let held = match channel.hold().await {
+            Ok(held) => held,
             Err(error) => {
                 if let Some(number) = selected {
                     self.lost(number, &error);
@@ -729,11 +726,14 @@ impl Service {
                 return Err(error);
             }
         };
-        let listed = |name: &&str| capabilities.commands.iter().any(|known| known == *name);
-        if !needed.iter().all(listed) {
+        let commands = &held.capabilities().commands;
+        if !needed
+            .iter()
+            .all(|name| commands.iter().any(|known| known == name))
+        {
             return Err(unsupported());
         }
-        Ok(reached)
+        Ok(Reached(held))
     }
 
     /// The state, read from the file the first time. A file that selects a
@@ -888,27 +888,18 @@ impl Service {
     }
 }
 
-/// A machine that `Service::reach` reached: its handshake listed every
-/// command it was reached for.
-pub(crate) struct Reached {
-    channel: Arc<Channel>,
-    /// Opened for this alone, and closed with it.
-    own: bool,
-}
+/// A machine that `Service::reach` reached, by the connection whose
+/// handshake listed every command it was reached for. A connection of its
+/// own ends with this, the last to hold it.
+pub(crate) struct Reached(remote::Held);
 
 impl Reached {
     /// Runs a command the machine was reached for. The request says it is
-    /// internal and, like every other, is sent once.
+    /// internal and, like every other, is sent once, and only over that
+    /// connection: once it ended, the answer is the error it ended with,
+    /// with no other connection made, which could reach another server.
     pub(crate) async fn ask(&self, name: &str, args: Value) -> Result<Value> {
-        self.channel.call(name, args, true).await
-    }
-}
-
-impl Drop for Reached {
-    fn drop(&mut self) {
-        if self.own {
-            self.channel.close();
-        }
+        self.0.call(name, args, true).await
     }
 }
 

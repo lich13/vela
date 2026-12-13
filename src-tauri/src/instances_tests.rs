@@ -32,6 +32,8 @@ struct Fleet {
     commands: Mutex<Vec<&'static str>>,
     /// The answers given in place of the echo, by command.
     given: Mutex<HashMap<&'static str, Result<Value>>>,
+    /// The aliases cut off before a command is answered, by command.
+    cuts: Mutex<HashMap<&'static str, &'static str>>,
     dialed: Mutex<Vec<(String, Program)>>,
     /// Every request after the handshake, as `alias command`.
     asked: Mutex<Vec<String>>,
@@ -48,6 +50,7 @@ impl Fleet {
             protocol: Mutex::new(wire::PROTOCOL),
             commands: Mutex::new(vec!["get_state", "refuse"]),
             given: Mutex::new(HashMap::new()),
+            cuts: Mutex::new(HashMap::new()),
             dialed: Mutex::new(Vec::new()),
             asked: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
@@ -152,6 +155,22 @@ impl Fleet {
         }
     }
 
+    /// Ends every connection to `alias` from the server's side and takes the
+    /// alias down, then lets the app hear of it.
+    async fn cut(&self, alias: &'static str) {
+        self.down.lock().push(alias);
+        let ended: Vec<Line> = {
+            let mut lines = self.lines.lock();
+            let (ended, kept) = lines.drain(..).partition(|line| line.alias == alias);
+            *lines = kept;
+            ended
+        };
+        for line in ended {
+            line.task.abort();
+        }
+        settle().await;
+    }
+
     /// The aliases whose connection the app has not ended.
     async fn connected(&self) -> Vec<String> {
         settle().await;
@@ -181,6 +200,10 @@ async fn serve(
                 (Some(capabilities), None)
             }
             command => {
+                let cut = fleet.cuts.lock().get(command).copied();
+                if let Some(cut) = cut {
+                    fleet.cut(cut).await;
+                }
                 fleet.asked.lock().push(format!("{alias} {command}"));
                 let heard = (command.to_string(), request.args.clone(), request.internal);
                 fleet.requests.lock().push(heard);
@@ -1611,6 +1634,72 @@ async fn a_codex_account_is_listed_on_the_target_then_committed_or_let_go_of() {
     // Every copy reached the target by one connection, ended with it.
     assert_eq!(fleet.dialed(), [OTHER; 6]);
     assert!(fleet.connected().await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_copy_ends_with_the_targets_connection_and_never_connects_to_it_again() {
+    let claude = &kept()[0];
+    let codex = ("export_account_documents", "preview_account_documents");
+    for (client, export, import) in [
+        (AccountClient::Claude, claude.export, claude.import),
+        (AccountClient::Codex, codex.0, codex.1),
+    ] {
+        // The target as the selected machine and as any other.
+        for selected in [true, false] {
+            let bench = Bench::new();
+            let (_home, runtime) = this_machine();
+            let fleet = &bench.fleet;
+            fleet.answers(claude.state, Ok(json!({"revision": "fixture-revision"})));
+            fleet.answers(claude.export, Ok(json!({"fixture": claude.export})));
+            fleet.answers(claude.import, Ok(json!({"added": 1})));
+            let rows = json!([{"id": "fixture-id", "name": "Work", "error": null}]);
+            let exports = json!({"revision": "fixture-revision", "rows": rows});
+            fleet.answers("preview_account_export", Ok(exports));
+            fleet.answers("export_account_documents", Ok(json!([{"type": "codex"}])));
+            fleet.answers("preview_account_documents", listed(false, Value::Null));
+            fleet.answers("commit_account_import", Ok(json!({"accounts": []})));
+            fleet.answers("cancel_account_exchange", Ok(Value::Null));
+            // The target has an alias to fall back on, which another
+            // connection could reach.
+            let spare = MachineInput {
+                fallback_host: Some(SPARE.into()),
+                ..input(None, "Tokyo", HOST)
+            };
+            let saved = bench.service.save(&bench.state().revision, spare).await;
+            let tokyo = saved.unwrap().machines[0].id.clone();
+            let osaka = bench.add("Osaka", OTHER).await;
+            bench
+                .select(if selected { &tokyo } else { &osaka })
+                .await
+                .unwrap();
+
+            // The target's connection ends while the source exports the
+            // account, and its first alias with it.
+            fleet.cuts.lock().insert(export, HOST);
+            let failed = copy(&bench, &runtime, client, &osaka, "fixture-id", &tokyo).await;
+            let failed = failed.unwrap_err();
+            let case = format!("{client:?} selected {selected}");
+            assert_eq!(
+                (failed.code.as_str(), failed.message.as_str()),
+                (
+                    remote::SSH,
+                    &*format!("与 {HOST} 的连接已断开：fixture: closed")
+                ),
+                "{case}"
+            );
+            // The login went nowhere: the target was neither connected to
+            // again nor asked to take it.
+            let asked = fleet.asked();
+            assert_eq!(asked.last(), Some(&format!("{OTHER} {export}")), "{case}");
+            assert!(!asked.iter().any(|asked| asked.ends_with(import)), "{case}");
+            let dialed = if selected {
+                [HOST, OTHER]
+            } else {
+                [OTHER, HOST]
+            };
+            assert_eq!(fleet.dialed(), dialed, "{case}");
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
