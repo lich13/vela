@@ -1,8 +1,13 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Speedometer from "./Speedometer";
 import { date } from "./usage-format";
 import { idleRate, speedColors } from "./usage-speed";
-import { formatRemainingPercent, quotaTone } from "./UsageClaudeQuota";
+import {
+  formatRemainingPercent,
+  quotaTone,
+  RemainingBar,
+  WindowStats,
+} from "./UsageQuotaWindow";
 import {
   clientName as formatClientName,
   compact,
@@ -67,39 +72,89 @@ function TrackWindowBlock({
         </div>
       </div>
       {remaining != null && tone && (
-        <div
-          className={`usage-ag-family-bar usage-quota-dual-bar is-${tone}`}
-          role="meter"
-          aria-label={`${title} 配额剩余`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Number(remaining.toFixed(1))}
-        >
-          <span
-            className="usage-quota-fill-remaining"
-            style={{ width: `${remaining}%` }}
-          />
-        </div>
+        <RemainingBar
+          label={`${title} 配额剩余`}
+          remaining={remaining}
+          tone={tone}
+        />
       )}
       <p className="usage-ag-period">
         {date(w.period.start)} — {date(w.period.end)}
       </p>
-      <dl className="usage-ag-window-stats">
-        <div>
-          <dt>请求</dt>
-          <dd title={numeric(w.requests)}>{compact(w.requests)}</dd>
-        </div>
-        <div>
-          <dt>Token</dt>
-          <dd title={numeric(w.tokens)}>{compact(w.tokens)}</dd>
-        </div>
+      <WindowStats usage={w}>
         <div>
           <dt>思考</dt>
           <dd title={numeric(w.reasoningTokens)}>
             {compact(w.reasoningTokens)}
           </dd>
         </div>
-      </dl>
+      </WindowStats>
+    </div>
+  );
+}
+
+/**
+ * One row of a distribution: its share of the whole as a bar, and what it
+ * used. A row with an `action`, or with null for one it might have had, lays
+ * its share out in a group with it.
+ */
+function ShareRow({
+  label,
+  row,
+  cost,
+  action,
+  ...where
+}: {
+  label: string;
+  row: {
+    sharePercent: number;
+    requests: number;
+    tokens: number;
+    reasoningTokens: number;
+    reasoningReported?: boolean;
+    costUsd: string;
+  };
+  cost: string;
+  action?: ReactNode;
+  "data-provider"?: string;
+  "data-family"?: string;
+}) {
+  const share = <span>{row.sharePercent.toFixed(1)}%</span>;
+  return (
+    <div className="usage-ag-family-item" {...where}>
+      <div className="usage-ag-family-top">
+        <strong title={label}>{label}</strong>
+        {action === undefined ? (
+          share
+        ) : (
+          <div className="usage-ag-family-actions">
+            {share}
+            {action}
+          </div>
+        )}
+      </div>
+      <div className="usage-ag-family-bar" aria-hidden="true">
+        <span
+          style={{
+            width: `${Math.min(100, Math.max(0, row.sharePercent))}%`,
+          }}
+        />
+      </div>
+      <div className="usage-ag-family-meta">
+        <span title={`${numeric(row.requests)} 次请求`}>
+          {compact(row.requests)} 请求
+        </span>
+        <span title={`${numeric(row.tokens)} Token`}>
+          {compact(row.tokens)} Token
+        </span>
+        <span
+          title={`思考 ${row.reasoningReported === false ? "—" : numeric(row.reasoningTokens)}`}
+        >
+          思考{" "}
+          {row.reasoningReported === false ? "—" : compact(row.reasoningTokens)}
+        </span>
+        <b title={row.costUsd}>{cost}</b>
+      </div>
     </div>
   );
 }
@@ -374,63 +429,32 @@ export default function UsageAntigravity({
                     : prov.id);
               const active = selectedProvider === prov.id;
               return (
-                <div
+                <ShareRow
                   key={prov.id}
-                  className="usage-ag-family-item"
                   data-provider={prov.id}
-                >
-                  <div className="usage-ag-family-top">
-                    <strong title={label}>{label}</strong>
-                    <div className="usage-ag-family-actions">
-                      <span>{prov.sharePercent.toFixed(1)}%</span>
-                      {onSelectProvider && (
-                        <button
-                          type="button"
-                          className={`usage-ag-filter-btn${active ? " is-active" : ""}`}
-                          aria-pressed={active}
-                          aria-label={
-                            active ? `取消按 ${label} 筛选` : `按 ${label} 筛选`
-                          }
-                          onClick={() =>
-                            onSelectProvider(active ? "" : prov.id)
-                          }
-                        >
-                          {active ? "已筛选" : "筛选"}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="usage-ag-family-bar" aria-hidden="true">
-                    <span
-                      style={{
-                        width: `${Math.min(100, Math.max(0, prov.sharePercent))}%`,
-                      }}
-                    />
-                  </div>
-                  <div className="usage-ag-family-meta">
-                    <span title={`${numeric(prov.requests)} 次请求`}>
-                      {compact(prov.requests)} 请求
-                    </span>
-                    <span title={`${numeric(prov.tokens)} Token`}>
-                      {compact(prov.tokens)} Token
-                    </span>
-                    <span
-                      title={`思考 ${prov.reasoningReported === false ? "—" : numeric(prov.reasoningTokens)}`}
-                    >
-                      思考{" "}
-                      {prov.reasoningReported === false
-                        ? "—"
-                        : compact(prov.reasoningTokens)}
-                    </span>
-                    <b title={prov.costUsd}>
-                      {formatCostOrUnpriced(
-                        prov.costUsd,
-                        prov.unpricedRequests,
-                        prov.requests,
-                      )}
-                    </b>
-                  </div>
-                </div>
+                  label={label}
+                  row={prov}
+                  cost={formatCostOrUnpriced(
+                    prov.costUsd,
+                    prov.unpricedRequests,
+                    prov.requests,
+                  )}
+                  action={
+                    onSelectProvider ? (
+                      <button
+                        type="button"
+                        className={`usage-ag-filter-btn${active ? " is-active" : ""}`}
+                        aria-pressed={active}
+                        aria-label={
+                          active ? `取消按 ${label} 筛选` : `按 ${label} 筛选`
+                        }
+                        onClick={() => onSelectProvider(active ? "" : prov.id)}
+                      >
+                        {active ? "已筛选" : "筛选"}
+                      </button>
+                    ) : null
+                  }
+                />
               );
             })}
           </div>
@@ -447,40 +471,13 @@ export default function UsageAntigravity({
           </h2>
           <div className="usage-ag-families">
             {stats.families.map((fam) => (
-              <div
+              <ShareRow
                 key={fam.family}
-                className="usage-ag-family-item"
                 data-family={fam.family}
-              >
-                <div className="usage-ag-family-top">
-                  <strong title={fam.label}>{fam.label}</strong>
-                  <span>{fam.sharePercent.toFixed(1)}%</span>
-                </div>
-                <div className="usage-ag-family-bar" aria-hidden="true">
-                  <span
-                    style={{
-                      width: `${Math.min(100, Math.max(0, fam.sharePercent))}%`,
-                    }}
-                  />
-                </div>
-                <div className="usage-ag-family-meta">
-                  <span title={`${numeric(fam.requests)} 次请求`}>
-                    {compact(fam.requests)} 请求
-                  </span>
-                  <span title={`${numeric(fam.tokens)} Token`}>
-                    {compact(fam.tokens)} Token
-                  </span>
-                  <span
-                    title={`思考 ${fam.reasoningReported === false ? "—" : numeric(fam.reasoningTokens)}`}
-                  >
-                    思考{" "}
-                    {fam.reasoningReported === false
-                      ? "—"
-                      : compact(fam.reasoningTokens)}
-                  </span>
-                  <b title={fam.costUsd}>{money(fam.costUsd)}</b>
-                </div>
-              </div>
+                label={fam.label}
+                row={fam}
+                cost={money(fam.costUsd)}
+              />
             ))}
           </div>
         </section>

@@ -1,4 +1,9 @@
 import { date } from "./usage-format";
+import QuotaWindow, {
+  formatRemainingPercent,
+  quotaTone,
+  WindowStats,
+} from "./UsageQuotaWindow";
 import {
   compact,
   formatCostOrUnpriced,
@@ -6,19 +11,6 @@ import {
   type ClaudeQuotaWindow,
   type ClaudeUsageQuota,
 } from "./usage-types";
-
-export function quotaTone(
-  remainingPercent: number,
-): "healthy" | "warning" | "danger" {
-  if (remainingPercent >= 50) return "healthy";
-  if (remainingPercent >= 20) return "warning";
-  return "danger";
-}
-
-export function formatRemainingPercent(value: number): string {
-  const clamped = Math.max(0, Math.min(100, value));
-  return `${clamped.toFixed(1)}%`;
-}
 
 const clamp = (value: number) => Math.max(0, Math.min(100, value));
 /** A share as Claude gives it: whole where it is whole. */
@@ -29,7 +21,7 @@ const amount = (value: string, currency: string) =>
 
 type Share = NonNullable<ClaudeUsageQuota["breakdown"]>[number];
 
-function QuotaWindow({
+function ClaudeWindow({
   window,
   shares,
 }: {
@@ -38,90 +30,33 @@ function QuotaWindow({
   shares: Share[];
 }) {
   const used = clamp(window.usedPercent);
-  const remaining = clamp(100 - used);
-  const tone = quotaTone(remaining);
   const usage = window.usage;
   return (
-    <div
-      className={`usage-ag-window usage-claude-window is-${tone}`}
-      data-tone={tone}
+    <QuotaWindow
+      label={window.label}
+      remaining={clamp(100 - used)}
+      used={used}
+      starts={window.startsAt}
+      ends={window.resetsAt}
+      restartedAt={window.restartedAt}
+      remainingTitle={
+        window.severity ? `官方状态：${window.severity}` : undefined
+      }
+      locked={window.lockedReason}
+      cost={
+        usage && (
+          <strong title={usage.costUsd}>
+            {formatCostOrUnpriced(
+              usage.costUsd,
+              usage.unpricedRequests,
+              usage.requests,
+            )}
+          </strong>
+        )
+      }
     >
-      <div className="usage-ag-window-head">
-        <span>
-          {window.label}
-          {window.restartedAt != null && (
-            <small
-              className="usage-claude-restarted"
-              title={`本周期曾提前重置，用量自 ${date(window.startsAt ?? window.restartedAt)} 起计`}
-            >
-              已重置
-            </small>
-          )}
-        </span>
-        <div className="usage-ag-window-badges">
-          {window.lockedReason && (
-            <span className="usage-claude-locked" title={window.lockedReason}>
-              已锁定
-            </span>
-          )}
-          <span
-            className={`usage-quota-remaining-pill is-${tone}`}
-            title={
-              window.severity ? `官方状态：${window.severity}` : undefined
-            }
-          >
-            剩余 {formatRemainingPercent(remaining)}
-          </span>
-          {usage && (
-            <strong title={usage.costUsd}>
-              {formatCostOrUnpriced(
-                usage.costUsd,
-                usage.unpricedRequests,
-                usage.requests,
-              )}
-            </strong>
-          )}
-        </div>
-      </div>
-      <div
-        className={`usage-ag-family-bar usage-quota-dual-bar is-${tone}`}
-        role="meter"
-        aria-label={window.label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Number(remaining.toFixed(1))}
-      >
-        <span
-          className="usage-quota-fill-remaining"
-          style={{
-            width: `${remaining}%`,
-          }}
-        />
-      </div>
-      <div className="usage-claude-window-foot">
-        <span>已用 {used.toFixed(1)}%</span>
-        <span>
-          {window.resetsAt == null
-            ? "未返回重置时间"
-            : window.startsAt == null
-              ? // An instance that says no more than when the period ends.
-                `重置 ${date(window.resetsAt)}`
-              : `${date(window.startsAt)} — ${date(window.resetsAt)}`}
-        </span>
-      </div>
       {usage && (
-        <dl
-          className="usage-ag-window-stats"
-          title="本机直连会话在此周期内的用量"
-        >
-          <div>
-            <dt>请求</dt>
-            <dd title={numeric(usage.requests)}>{compact(usage.requests)}</dd>
-          </div>
-          <div>
-            <dt>Token</dt>
-            <dd title={numeric(usage.tokens)}>{compact(usage.tokens)}</dd>
-          </div>
+        <WindowStats usage={usage} title="本机直连会话在此周期内的用量">
           <div>
             <dt>思考</dt>
             {/* Thinking the sessions did not report is unknown, not none. */}
@@ -133,7 +68,7 @@ function QuotaWindow({
               <dd>—</dd>
             )}
           </div>
-        </dl>
+        </WindowStats>
       )}
       {shares.length > 0 && (
         <ul className="usage-claude-shares" aria-label={`${window.label} 来源`}>
@@ -145,7 +80,7 @@ function QuotaWindow({
           ))}
         </ul>
       )}
-    </div>
+    </QuotaWindow>
   );
 }
 
@@ -271,7 +206,7 @@ export default function UsageClaudeQuota({
       {windows.length > 0 && (
         <div className="usage-claude-windows">
           {windows.map((window) => (
-            <QuotaWindow
+            <ClaudeWindow
               key={window.id}
               window={window}
               shares={window.id === "seven_day" ? sources : []}
