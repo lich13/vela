@@ -230,6 +230,9 @@ export default function Advanced({
           clientId={clientId}
           rules={settings.customFailureRules}
           revision={revision}
+          moved={(from, to) => {
+            if (baseRevision.current === from) baseRevision.current = to;
+          }}
         />
         {groups.map((group) => (
           <section
@@ -295,10 +298,16 @@ function FailureRules({
   clientId,
   rules,
   revision,
+  moved,
 }: {
   clientId: ClientId;
   rules: FailureRule[];
   revision: string;
+  /**
+   * A rule written here took the gateway from one revision to the next. The
+   * parameters' draft was not written over, so its baseline goes along.
+   */
+  moved: (from: string, to: string) => void;
 }) {
   const [editing, setEditing] = useState<Partial<FailureRule> | null>(null),
     [deleting, setDeleting] = useState(""),
@@ -331,11 +340,12 @@ function FailureRules({
               setDeleting(rule.id);
               setError("");
               try {
-                await command("update_gateway", {
+                const next = await command("update_gateway", {
                   clientId,
                   expectedRevision: revision,
                   edit: { op: "deleteFailureRule", id: rule.id },
                 });
+                moved(revision, next.revision);
               } catch (e) {
                 setError(errorOf(e).message);
               } finally {
@@ -360,6 +370,7 @@ function FailureRules({
           clientId={clientId}
           initial={editing}
           close={() => setEditing(null)}
+          saved={(state, from) => moved(from, state.revision)}
         />
       )}
     </div>

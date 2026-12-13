@@ -166,6 +166,125 @@ describe("gateway advanced settings", () => {
     );
     expect(dirty).toHaveBeenLastCalledWith(false);
   });
+
+  it("saves parameters edited before its own rule changes without a conflict", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    const rule = {
+      id: "fixture-rule",
+      matchKind: "code" as const,
+      value: "fixture_code",
+      category: "capacity",
+    };
+    const props = {
+      clientId: "codex" as const,
+      settings: { ...codexState.settings, customFailureRules: [rule] },
+      listener: codexState.listener,
+      revision: "original",
+      busy: false,
+      save,
+    };
+    // Each rule write moves the gateway on by one revision.
+    const next: Record<string, string> = {
+      original: "after-delete",
+      "after-delete": "after-add",
+    };
+    let revision = "original";
+    mock.command.mockImplementation(
+      async (name: string, args: Record<string, unknown> = {}) => {
+        if (name === "update_gateway") {
+          if (args.expectedRevision !== revision) throw new Error("版本冲突");
+          revision = next[revision];
+        }
+        return { ...codexState, revision };
+      },
+    );
+    const { rerender } = render(<Advanced {...props} />);
+    await user.click(screen.getByText("故障策略"));
+    const cooldown = screen.getByRole("spinbutton", {
+      name: "额度／认证冷却 / 秒",
+    });
+    await user.clear(cooldown);
+    await user.type(cooldown, "420");
+
+    await user.click(screen.getByRole("button", { name: "删除 fixture_code" }));
+    await waitFor(() => expect(revision).toBe("after-delete"));
+    rerender(
+      <Advanced
+        {...props}
+        settings={codexState.settings}
+        revision="after-delete"
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "添加匹配条件" }));
+    await user.type(screen.getByLabelText("错误码"), "fixture_added");
+    await user.selectOptions(screen.getByLabelText("错误类别"), "capacity");
+    await user.click(await screen.findByRole("button", { name: "保存规则" }));
+    await waitFor(() => expect(revision).toBe("after-add"));
+    rerender(
+      <Advanced {...props} settings={codexState.settings} revision="after-add" />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    await waitFor(() =>
+      expect(save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ hardFailureCooldownSeconds: 420 }),
+        "after-add",
+      ),
+    );
+  });
+
+  it("still reports a conflict when someone else changed the gateway before its own rule change", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    const rule = {
+      id: "fixture-rule",
+      matchKind: "code" as const,
+      value: "fixture_code",
+      category: "capacity",
+    };
+    const props = {
+      clientId: "codex" as const,
+      settings: { ...codexState.settings, customFailureRules: [rule] },
+      listener: codexState.listener,
+      revision: "original",
+      busy: false,
+      save,
+    };
+    mock.command.mockResolvedValue({ ...codexState, revision: "after-delete" });
+    const { rerender } = render(<Advanced {...props} />);
+    await user.click(screen.getByText("故障策略"));
+    const cooldown = screen.getByRole("spinbutton", {
+      name: "额度／认证冷却 / 秒",
+    });
+    await user.clear(cooldown);
+    await user.type(cooldown, "420");
+    rerender(<Advanced {...props} revision="external" />);
+
+    await user.click(screen.getByRole("button", { name: "删除 fixture_code" }));
+    await waitFor(() =>
+      expect(mock.command).toHaveBeenCalledWith("update_gateway", {
+        clientId: "codex",
+        expectedRevision: "external",
+        edit: { op: "deleteFailureRule", id: "fixture-rule" },
+      }),
+    );
+    rerender(
+      <Advanced
+        {...props}
+        settings={codexState.settings}
+        revision="after-delete"
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    await waitFor(() =>
+      expect(save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ hardFailureCooldownSeconds: 420 }),
+        "original",
+      ),
+    );
+  });
   it("shows the Codex WebSocket retry default and persists edits", async () => {
     localStorage.setItem("vela.main.client", "codex");
     const user = userEvent.setup();
