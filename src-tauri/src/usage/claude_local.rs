@@ -327,10 +327,10 @@ fn turned_away(home: &Path, then: i64, at: i64) -> Vec<Turned> {
 }
 /// The requests of the account `key` that Claude itself turned away for a
 /// used-up limit after `then` and no later than `at`: those written down
-/// while the account was the one signed in, where the timeline tells who was
-/// when, as a session's use is counted; and not those a gateway sent on,
-/// which another provider turned away. Whatever cannot be read tells of
-/// none.
+/// while the timeline tells the account was the one signed in, and not those
+/// a gateway sent on, which another provider turned away. Where nothing was
+/// recorded, whose request it was cannot be told and none is the account's.
+/// Whatever cannot be read tells of none.
 fn refusals(
     service: &super::Service,
     home: &Path,
@@ -341,7 +341,7 @@ fn refusals(
 ) -> Vec<Refusal> {
     let found: Vec<_> = turned_away(home, then, at)
         .into_iter()
-        .filter(|turned| timeline.is_empty() || timeline.account_at(turned.refusal.at) == Some(key))
+        .filter(|turned| timeline.account_at(turned.refusal.at) == Some(key))
         .collect();
     if found.is_empty() {
         return Vec::new();

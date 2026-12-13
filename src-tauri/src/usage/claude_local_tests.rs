@@ -1565,13 +1565,12 @@ fn the_requests_claude_turned_an_account_away_with_are_read_from_its_session_fil
     assert_eq!(of("a", &switches), of_a);
     assert_eq!(of("b", &switches), of_b);
     assert!(of("c", &switches).is_empty());
-    // Nothing recorded tells no account from another: all that went
-    // straight to Claude are whoever's is asked for.
-    let all = sorted(refusals(&service, &home, "a", &Unrecorded, then, at));
-    assert_eq!(all, [&of_a[..], &of_b[..]].concat());
+    // Nothing recorded tells no account from another: whose request any was
+    // cannot be said, and none is whoever's is asked for.
+    assert!(refusals(&service, &home, "a", &Unrecorded, then, at).is_empty());
     // No session file at all.
     let nowhere = no_sessions(&service).join("nowhere");
-    assert!(refusals(&service, &nowhere, "a", &Unrecorded, then, at).is_empty());
+    assert!(refusals(&service, &nowhere, "a", &switches, then, at).is_empty());
 
     // A sync makes of each such line the record that the way it went is
     // asked of, and keeps those that went straight to Claude: the same ones.
