@@ -2186,6 +2186,48 @@ async fn statistics_failure_is_not_zero_and_never_dispatches() {
     assert!(status.error.unwrap().contains("用量数据库操作失败"));
     assert!(service.state(ClientId::Codex, &id).unwrap().jobs.is_empty());
 }
+#[test]
+fn deleting_a_provider_with_detection_on_lets_the_scheduler_rest_and_drops_what_was_kept_for_it() {
+    let (dir, service) = fixture();
+    let id = add(&service, dir.path(), ClientId::Codex, 1, "responses");
+    let other = add(&service, dir.path(), ClientId::Codex, 2, "responses");
+    enable_detection(&service, dir.path(), &id, "fixed", 5);
+    seed_catalog(&service, &other, &["gpt-6-sol"]);
+    {
+        let mut data = service.0.data.lock();
+        let mut next = data.saved.clone();
+        let mut job = bulky_job("fixture-finished", "completed", 0);
+        job.provider_id = id.clone();
+        next.jobs.push(job);
+        next.last_models
+            .insert(scope_key(ClientId::Codex, &id), LastModels::default());
+        service.save(&mut data, next).unwrap();
+    }
+    service.tick(service.now(), false).unwrap();
+    let gateway = service.gateway(ClientId::Codex).unwrap();
+    gateway
+        .edit(
+            Edit::DeleteProvider { id: id.clone() },
+            &gateway.view().revision,
+            dir.path(),
+        )
+        .unwrap();
+    assert!(!service.sync_disabled_if_idle());
+    service.tick(service.now() + 1_000, false).unwrap();
+    assert!(service.sync_disabled_if_idle());
+    let data = service.0.data.lock();
+    let saved = &data.saved;
+    let kept = |key: &String| key.contains(&id);
+    assert!(!saved.detection.keys().any(kept));
+    assert!(!saved.detection_timing.keys().any(kept));
+    assert!(!saved.models.keys().any(kept));
+    assert!(saved.jobs.is_empty());
+    assert!(saved.last_models.is_empty());
+    assert!(saved.models.keys().any(|key| key.contains(&other)));
+    assert!(saved
+        .detection_timing
+        .contains_key(&scope_key(ClientId::Codex, &other)));
+}
 #[tokio::test]
 async fn endpoint_selection_is_fixed_and_catalogs_are_isolated() {
     let primary = Arc::new(std::sync::atomic::AtomicUsize::new(0));

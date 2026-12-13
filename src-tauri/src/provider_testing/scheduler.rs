@@ -539,14 +539,32 @@ impl Service {
     }
     fn tick_client(&self, client: ClientId, at: i64, suspended: bool) -> Result<()> {
         let gateway = self.gateway(client)?;
-        let candidates = gateway.test_candidates()?;
         let frozen = gateway.freeze_gate().is_frozen(client);
         let mut launch = vec![];
         {
             let mut data = self.0.data.lock();
+            // Read under the lock: anything kept for a provider was kept while
+            // it was there, so one missing now has been deleted.
+            let candidates = gateway.test_candidates()?;
             let mut next_timing = data.saved.detection_timing.clone();
             let live: std::collections::HashSet<_> =
                 candidates.iter().map(|p| p.id.as_str()).collect();
+            let scope = format!("{}:", client_key(client));
+            let gone = |key: &str| {
+                key.strip_prefix(&scope)
+                    .is_some_and(|id| !live.contains(id))
+            };
+            let catalog = format!("{client:?}:");
+            let catalog_gone = |key: &str| {
+                key.strip_prefix(&catalog)
+                    .and_then(|rest| rest.rsplit_once(':'))
+                    .is_some_and(|(id, _)| !live.contains(id))
+            };
+            let job_gone = |job: &Job| {
+                job.client_id == client
+                    && job.terminal()
+                    && !live.contains(job.provider_id.as_str())
+            };
             for job in data.saved.jobs.iter().filter(|j| {
                 j.automatic
                     && j.client_id == client
@@ -557,10 +575,7 @@ impl Service {
                     cancel.send_replace(true);
                 }
             }
-            data.detection_status.retain(|key, _| {
-                !key.starts_with(&format!("{}:", client_key(client)))
-                    || live.iter().any(|id| scope_key(client, id) == *key)
-            });
+            data.detection_status.retain(|key, _| !gone(key));
             let platform = data
                 .saved
                 .platforms
@@ -697,9 +712,24 @@ impl Service {
                     launch.push((provider.id.clone(), config));
                 }
             }
-            if next_timing != data.saved.detection_timing {
+            // What was kept for a deleted provider goes with it: an enabled
+            // detection left behind would otherwise keep the scheduler awake.
+            next_timing.retain(|key, _| !gone(key));
+            let saved = &data.saved;
+            let stale = saved.jobs.iter().any(job_gone)
+                || (saved.detection.keys())
+                    .chain(saved.last_models.keys())
+                    .chain(saved.degraded.keys())
+                    .any(|key| gone(key))
+                || saved.models.keys().any(|key| catalog_gone(key));
+            if stale || next_timing != saved.detection_timing {
                 let mut next = data.saved.clone();
                 next.detection_timing = next_timing;
+                next.jobs.retain(|job| !job_gone(job));
+                next.detection.retain(|key, _| !gone(key));
+                next.last_models.retain(|key, _| !gone(key));
+                next.degraded.retain(|key, _| !gone(key));
+                next.models.retain(|key, _| !catalog_gone(key));
                 self.save(&mut data, next)?;
             }
         }
