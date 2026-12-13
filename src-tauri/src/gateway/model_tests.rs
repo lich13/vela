@@ -1311,14 +1311,22 @@ fn a_store_that_cannot_be_read_is_refused_and_left_as_it_is() {
     let path = dir.path().join("gateway.json");
     let mut mistyped = serde_json::to_value(Store::default()).unwrap();
     mistyped["settings"] = json!({"port": "43999"});
-    for bytes in [
-        br#"{"schema": 2, "settings": {"port": 43999"#.to_vec(),
-        serde_json::to_vec(&mistyped).unwrap(),
+    for (bytes, message) in [
+        // Text that is not JSON says where it stops.
+        (
+            br#"{"schema": 2, "settings": {"port": 43999"#.to_vec(),
+            "网关存储无法读取，请保留原文件（第 1 行第 40 列）",
+        ),
+        (
+            serde_json::to_vec(&mistyped).unwrap(),
+            "网关存储无法读取，请保留原文件",
+        ),
     ] {
         fs::write(&path, &bytes).unwrap();
         let error = Store::load(&path).err().unwrap();
         assert_eq!(error.code, "STORE");
-        assert_eq!(error.message, "网关存储无法读取，请保留原文件");
+        assert_eq!(error.message, message);
+        assert_eq!((error.line, error.column), (None, None));
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }

@@ -568,88 +568,37 @@ pub(super) const USAGE_TAIL_DEADLINE: std::time::Duration = std::time::Duration:
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    #[serde(default)]
     pub custom_failure_rules: Vec<super::failure_rules::Rule>,
     pub port: u16,
     pub max_retries: usize,
     pub failure_threshold: u32,
-    #[serde(default = "default_transient_failure_threshold")]
     pub transient_failure_threshold: u32,
     pub success_threshold: u32,
     pub cooldown_seconds: u64,
-    #[serde(default = "default_rate_limit_seconds")]
     pub rate_limit_seconds: u64,
-    #[serde(default = "default_request_seconds")]
     pub hard_failure_cooldown_seconds: u64,
-    #[serde(default = "default_capacity_retry_seconds")]
     pub capacity_retry_seconds: u64,
-    #[serde(default = "default_request_seconds")]
     pub websocket_retry_seconds: u64,
-    #[serde(default = "default_endpoint_probe_seconds")]
     pub endpoint_probe_seconds: u64,
     pub first_byte_seconds: u64,
     /// How long a dispatched compaction may stay without output.
-    #[serde(default = "default_compaction_seconds")]
     pub compaction_seconds: u64,
     pub idle_seconds: u64,
-    #[serde(default = "default_request_seconds")]
     pub retry_budget_seconds: u64,
     pub connect_seconds: u64,
-    #[serde(default = "default_wait_seconds")]
     pub queue_seconds: u64,
-    #[serde(default = "default_max_waiting")]
     pub max_waiting: usize,
     /// After a failed connection, probe the provider's model list before the
     /// request is sent again, and hold the request while the network is down.
-    #[serde(default = "default_network_probe")]
     pub network_probe: bool,
     /// Failed probes in a row that mean the network is down.
-    #[serde(default = "default_network_probe_attempts")]
     pub network_probe_attempts: u32,
     /// How long a Claude stream may go without upstream data once the model
     /// has started writing. The other clients keep to `idle_seconds`.
-    #[serde(default = "default_stall_seconds")]
     pub stall_seconds: u64,
     /// How long a started response may go without upstream data while its
     /// endpoint is held for a network outage.
-    #[serde(default = "default_hold_idle_seconds")]
     pub hold_idle_seconds: u64,
-}
-fn default_network_probe() -> bool {
-    true
-}
-fn default_network_probe_attempts() -> u32 {
-    3
-}
-fn default_stall_seconds() -> u64 {
-    300
-}
-fn default_hold_idle_seconds() -> u64 {
-    60
-}
-fn default_endpoint_probe_seconds() -> u64 {
-    300
-}
-fn default_request_seconds() -> u64 {
-    300
-}
-fn default_wait_seconds() -> u64 {
-    default_request_seconds()
-}
-fn default_transient_failure_threshold() -> u32 {
-    6
-}
-fn default_rate_limit_seconds() -> u64 {
-    5
-}
-fn default_compaction_seconds() -> u64 {
-    400
-}
-fn default_capacity_retry_seconds() -> u64 {
-    60
-}
-fn default_max_waiting() -> usize {
-    100
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -658,25 +607,25 @@ impl Default for Settings {
             port: super::client::DEFAULT_SHARED_PORT,
             max_retries: DEFAULT_MAX_RETRIES,
             failure_threshold: DEFAULT_FAILURE_THRESHOLD,
-            transient_failure_threshold: default_transient_failure_threshold(),
+            transient_failure_threshold: 6,
             success_threshold: DEFAULT_SUCCESS_THRESHOLD,
             cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
-            rate_limit_seconds: default_rate_limit_seconds(),
-            hard_failure_cooldown_seconds: default_request_seconds(),
-            capacity_retry_seconds: default_capacity_retry_seconds(),
-            websocket_retry_seconds: default_request_seconds(),
-            endpoint_probe_seconds: default_endpoint_probe_seconds(),
+            rate_limit_seconds: 5,
+            hard_failure_cooldown_seconds: 300,
+            capacity_retry_seconds: 60,
+            websocket_retry_seconds: 300,
+            endpoint_probe_seconds: 300,
             first_byte_seconds: DEFAULT_FIRST_BYTE_SECONDS,
-            compaction_seconds: default_compaction_seconds(),
+            compaction_seconds: 400,
             idle_seconds: DEFAULT_IDLE_SECONDS,
             retry_budget_seconds: DEFAULT_RETRY_BUDGET_SECONDS,
             connect_seconds: DEFAULT_CONNECT_SECONDS,
-            queue_seconds: default_wait_seconds(),
-            max_waiting: default_max_waiting(),
-            network_probe: default_network_probe(),
-            network_probe_attempts: default_network_probe_attempts(),
-            stall_seconds: default_stall_seconds(),
-            hold_idle_seconds: default_hold_idle_seconds(),
+            queue_seconds: 300,
+            max_waiting: 100,
+            network_probe: true,
+            network_probe_attempts: 3,
+            stall_seconds: 300,
+            hold_idle_seconds: 60,
         }
     }
 }
@@ -1155,6 +1104,32 @@ pub enum Edit {
     },
     Import,
 }
+impl Edit {
+    /// The form of a new provider that says only how it is reached and,
+    /// maybe, its name: everything else is as a form that leaves it out.
+    pub(super) fn new_provider(base_url: String, token: String, name: Option<String>) -> Self {
+        Self::SaveProvider {
+            delegate: Default::default(),
+            end_on_message_stop: None,
+            filter_count_tokens: None,
+            buffer_complete_response: None,
+            endless_mode: None,
+            upstream_retry_seconds: None,
+            normal_retry_seconds: None,
+            risk_codes: None,
+            retry_intensity: None,
+            limit_retry_seconds: None,
+            limit_rest_seconds: None,
+            id: None,
+            base_url,
+            token,
+            quota_access_token: None,
+            name,
+            kind: None,
+            account: None,
+        }
+    }
+}
 /// A field that was given, as null or as a value; with `default`, one left
 /// out is `None`.
 fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
@@ -1438,8 +1413,18 @@ impl Store {
         let invalid = || AppError::new(code::STORE, "网关存储无法读取，请保留原文件");
         let mut store = match &raw {
             Some(raw) => {
-                let mut value: serde_json::Value =
-                    serde_json::from_slice(raw).map_err(|_| invalid())?;
+                // Where the text stops being JSON, not what stands there: the
+                // parser's own words may repeat a token.
+                let mut value: serde_json::Value = serde_json::from_slice(raw).map_err(|e| {
+                    AppError::new(
+                        code::STORE,
+                        &format!(
+                            "网关存储无法读取，请保留原文件（第 {} 行第 {} 列）",
+                            e.line(),
+                            e.column()
+                        ),
+                    )
+                })?;
                 // A provider once kept for web searches alone now takes them
                 // over, on the model and effort the request names.
                 let searching: Vec<String> = value
@@ -1823,26 +1808,7 @@ impl Store {
                 }
                 let selected = self.selected.clone();
                 self.edit(
-                    Edit::SaveProvider {
-                        delegate: Default::default(),
-                        end_on_message_stop: None,
-                        filter_count_tokens: None,
-                        buffer_complete_response: None,
-                        endless_mode: None,
-                        upstream_retry_seconds: None,
-                        normal_retry_seconds: None,
-                        risk_codes: None,
-                        retry_intensity: None,
-                        limit_retry_seconds: None,
-                        limit_rest_seconds: None,
-                        id: None,
-                        base_url: raw.clone(),
-                        token,
-                        quota_access_token: None,
-                        name: Some(display_name),
-                        kind: None,
-                        account: None,
-                    },
+                    Edit::new_provider(raw.clone(), token, Some(display_name)),
                     running,
                 )?;
                 if let Some(p) = self.providers.last_mut() {

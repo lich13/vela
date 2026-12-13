@@ -660,3 +660,41 @@ async fn committed_token_rotation_rejects_old_token_and_routes_with_reloaded_sto
 
     codex.stop().await.unwrap();
 }
+
+#[test]
+fn a_listener_file_that_cannot_be_read_says_where_and_repeats_none_of_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("gateway-listener.json");
+    let bytes = b"{\"version\": 2,\n\"port\": \"fixture-not-a-port\"}";
+    fs::write(&path, bytes).unwrap();
+
+    let error = super::Listener::load(path.clone(), None).err().unwrap();
+
+    assert_eq!(error.code, crate::errors::code::SETTINGS);
+    assert!(
+        error.message.starts_with("共享网关配置损坏（第 2 行第 ")
+            && error.message.ends_with(" 列），已保留原文件"),
+        "{}",
+        error.message
+    );
+    assert!(!error.message.contains("fixture-not-a-port"));
+    assert_eq!((error.line, error.column), (None, None));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn a_port_that_cannot_be_bound_says_what_kept_it() {
+    let held = StdTcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+
+    let error = super::Listener::bind(port).await.err().unwrap();
+
+    assert_eq!(error.code, crate::errors::code::PORT);
+    assert_eq!(
+        error.message,
+        format!(
+            "无法绑定共享本地端口（{}），请检查端口占用或修改端口",
+            std::io::ErrorKind::AddrInUse
+        )
+    );
+}

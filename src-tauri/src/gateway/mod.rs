@@ -51,6 +51,8 @@ mod attempt;
 #[cfg(test)]
 mod business_ua_tests;
 pub mod catalog;
+#[cfg(test)]
+mod checkpoint_tests;
 pub(crate) mod circuit;
 mod compaction;
 #[cfg(all(test, feature = "desktop", target_os = "macos"))]
@@ -312,7 +314,7 @@ pub struct DirectoryClientView {
 mod inner_state {
     use super::{model, model_health, storage, AppError, Circuit, ClientId, Route, Store};
     use std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         ops::Deref,
         path::{Path, PathBuf},
         sync::{Arc, OnceLock},
@@ -354,6 +356,10 @@ mod inner_state {
         pub(in crate::gateway) affinity: HashMap<[u8; 32], (String, Option<String>, Instant)>,
         pub(in crate::gateway) affinity_last_trim: Option<Instant>,
         pub(in crate::gateway) last_successful: Option<String>,
+        /// The targets whose recovery checkpoint could not be written. One is
+        /// not tried again for every answer of its provider, only once what
+        /// is edited or another checkpoint has changed.
+        pub(in crate::gateway) failed_checkpoints: HashSet<String>,
         pub(in crate::gateway) pending_business_identity: Option<super::testing::BusinessIdentity>,
     }
 
@@ -390,6 +396,7 @@ mod inner_state {
                 affinity: HashMap::new(),
                 affinity_last_trim: None,
                 last_successful: None,
+                failed_checkpoints: HashSet::new(),
                 pending_business_identity: None,
             }
         }
@@ -428,6 +435,7 @@ mod inner_state {
             self.quota_versions.take();
             self.pair_hashes.take();
             self.routes_cache = None;
+            self.failed_checkpoints.clear();
             &mut self.editable
         }
 
@@ -504,6 +512,23 @@ mod inner_state {
             self.routes_cache = None;
         }
 
+        /// What the client sent with its last successful request: its user
+        /// agent, and for Codex the whole identity. No route and no digest
+        /// is made of either, so that, as with a checkpoint, changing them
+        /// discards neither.
+        pub(in crate::gateway) fn business_identity_mut(
+            &mut self,
+        ) -> (
+            &mut Option<Vec<u8>>,
+            &mut Option<super::testing::CodexIdentity>,
+        ) {
+            let store = &mut self.editable.store;
+            (
+                &mut store.successful_user_agent,
+                &mut store.successful_codex_identity,
+            )
+        }
+
         // Auto-routing checkpoints only record the recovery target on disk; they do
         // not alter editable provider/listener configuration or require endpoint re-probing.
         pub(in crate::gateway) fn save_resume_checkpoint(
@@ -513,6 +538,7 @@ mod inner_state {
         ) {
             self.editable.store.resume = resume;
             self.revision = revision;
+            self.failed_checkpoints.clear();
         }
 
         pub(in crate::gateway) fn editable_digest(&self, client: ClientId) -> &str {
@@ -1132,29 +1158,7 @@ impl Gateway {
                     .port
                     .load(std::sync::atomic::Ordering::Relaxed),
             )?;
-            next.edit(
-                Edit::SaveProvider {
-                    delegate: Default::default(),
-                    end_on_message_stop: None,
-                    filter_count_tokens: None,
-                    buffer_complete_response: None,
-                    endless_mode: None,
-                    upstream_retry_seconds: None,
-                    normal_retry_seconds: None,
-                    risk_codes: None,
-                    retry_intensity: None,
-                    limit_retry_seconds: None,
-                    limit_rest_seconds: None,
-                    quota_access_token: None,
-                    id: None,
-                    base_url,
-                    token,
-                    name: None,
-                    kind: None,
-                    account: None,
-                },
-                false,
-            )?;
+            next.edit(Edit::new_provider(base_url, token, None), false)?;
         }
         next.initialized = true;
         s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
@@ -1248,6 +1252,20 @@ impl Gateway {
         }
         read(&state.store)
     }
+    /// The revision a view carries, without the view.
+    pub fn revision(&self) -> Result<String> {
+        self.view_revision(&self.request_state())
+    }
+    /// Whether a request is receiving its response, without the view that
+    /// shows how much of it. Nothing outside the tests asks yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn receiving_response(&self) -> bool {
+        self.0
+            .pending_requests
+            .view()
+            .iter()
+            .any(|request| request.received_bytes.is_some())
+    }
     fn view_revision(&self, s: &Inner) -> Result<String> {
         Ok(self.view_revision_with_listener(s, &self.try_listener_view()?.revision))
     }
@@ -1306,7 +1324,7 @@ impl Gateway {
         let endpoint_rows = self.0.endpoints.view_batch(&endpoint_inputs);
         let health = |key: &str| s.circuits.get(key).cloned().unwrap_or_default().health();
         let official = self.0.official.lock().clone();
-        let view = View {
+        let mut view = View {
             listener: listener.clone(),
             grok_managed: s.store.grok_api_model.is_some(),
             dsh_profile: s.store.dsh.as_ref().map(|d| d.options.clone()),
@@ -1442,12 +1460,7 @@ impl Gateway {
                             std::time::SystemTime::now(),
                         ),
                         kind: p.kind,
-                        account: account::status(
-                            p,
-                            &self.0.accounts,
-                            &self.0.data,
-                            s.home.as_deref(),
-                        ),
+                        account: None,
                     }
                 })
                 .collect(),
@@ -1480,12 +1493,7 @@ impl Gateway {
             model_catalog_official_error: official.1,
             model_catalog_error: self.0.catalog_error.lock().clone(),
             entry_keys: s.store.entry_keys.iter().map(EntryKeyView::from).collect(),
-            accounts: account::view(
-                self.0.client,
-                &self.0.accounts,
-                &self.0.data,
-                s.home.as_deref(),
-            ),
+            accounts: None,
         };
         // Selection readers need only connection identity and provider matching data.
         let mut config = Store::view_skeleton(
@@ -1498,7 +1506,21 @@ impl Gateway {
         config.pi = s.store.pi.clone();
         config.pi_links = s.store.pi_links.clone();
         config.pi_web = s.store.pi_web.clone();
-        Ok((view, s.home.clone(), config))
+        let home = s.home.clone();
+        drop(s);
+        // The logins are files, read with the state unlocked: for the home
+        // and the providers this view was made of.
+        view.accounts = account::view(
+            self.0.client,
+            &self.0.accounts,
+            &self.0.data,
+            home.as_deref(),
+        );
+        for (row, provider) in view.providers.iter_mut().zip(&config.providers) {
+            row.account =
+                account::status(provider, &self.0.accounts, &self.0.data, home.as_deref());
+        }
+        Ok((view, home, config))
     }
     fn collect_path_stamps(
         paths: &[PathBuf],
@@ -1795,8 +1817,7 @@ impl Gateway {
         for _ in 0..2 {
             let (mut view, home, store) = self.view_snapshot()?;
             read(self, &mut view, home.as_deref(), &store);
-            let state = self.request_state();
-            if self.view_revision(&state)? == view.revision {
+            if self.revision()? == view.revision {
                 return Ok(view);
             }
         }
@@ -1817,11 +1838,11 @@ impl Gateway {
             next.successful_codex_identity = None;
             match next.persist(&self.0.data.join("gateway.json"), &state.revision) {
                 Ok(revision) => {
-                    state.editable_mut().store = next;
+                    *state.business_identity_mut().1 = None;
                     state.revision = revision;
                 }
-                Err(_) => {
-                    state.error = Some("客户端身份失效状态保存失败，请重试切换 Codex 目录".into());
+                Err(e) => {
+                    state.error = Some(format!("客户端身份失效状态保存失败：{}", e.message));
                 }
             }
         }
@@ -1952,74 +1973,23 @@ impl Gateway {
         }
     }
     pub fn guarded_home(&self) -> bool {
-        self.try_view().is_err()
+        self.revision().is_err()
             || self.request_state().running
             || self.0.data.join("gateway-recovery.json").exists()
     }
     /// The edit a client's provider form sends, with a new provider that
     /// names nothing to take over set to take every kind the client has.
-    pub fn with_new_provider_defaults(&self, edit: Edit) -> Edit {
-        match edit {
-            Edit::SaveProvider {
-                delegate,
-                id: None,
-                end_on_message_stop,
-                filter_count_tokens,
-                buffer_complete_response,
-                endless_mode,
-                upstream_retry_seconds,
-                normal_retry_seconds,
-                risk_codes,
-                retry_intensity,
-                limit_retry_seconds,
-                limit_rest_seconds,
-                base_url,
-                token,
-                quota_access_token,
-                name,
-                kind,
-                account,
-            } => Edit::SaveProvider {
-                delegate: delegate.or_everything(self.0.client),
-                id: None,
-                end_on_message_stop,
-                filter_count_tokens,
-                buffer_complete_response,
-                endless_mode,
-                upstream_retry_seconds,
-                normal_retry_seconds,
-                risk_codes,
-                retry_intensity,
-                limit_retry_seconds,
-                limit_rest_seconds,
-                base_url,
-                token,
-                quota_access_token,
-                name,
-                kind,
-                account,
-            },
-            Edit::SaveGrokProvider {
-                buffer_complete_response,
-                delegate,
-                id: None,
-                base_url,
-                token,
-                quota_access_token,
-                name,
-                protocol,
-            } => Edit::SaveGrokProvider {
-                buffer_complete_response,
-                delegate: delegate.or_everything(self.0.client),
-                id: None,
-                base_url,
-                token,
-                quota_access_token,
-                name,
-                protocol,
-            },
-            edit => edit,
+    pub fn with_new_provider_defaults(&self, mut edit: Edit) -> Edit {
+        if let Edit::SaveProvider {
+            delegate, id: None, ..
         }
+        | Edit::SaveGrokProvider {
+            delegate, id: None, ..
+        } = &mut edit
+        {
+            *delegate = std::mem::take(delegate).or_everything(self.0.client);
+        }
+        edit
     }
     /// The provider `id` with its tokens, for another instance to add.
     pub fn provider_copy(&self, id: &str) -> Result<ProviderCopy> {
@@ -2387,29 +2357,7 @@ impl Gateway {
                     ));
                 }
                 let (base_url, token) = Self::import_pair(self.0.client, home, &next.connection)?;
-                next.edit(
-                    Edit::SaveProvider {
-                        delegate: Default::default(),
-                        end_on_message_stop: None,
-                        filter_count_tokens: None,
-                        buffer_complete_response: None,
-                        endless_mode: None,
-                        upstream_retry_seconds: None,
-                        normal_retry_seconds: None,
-                        risk_codes: None,
-                        retry_intensity: None,
-                        limit_retry_seconds: None,
-                        limit_rest_seconds: None,
-                        quota_access_token: None,
-                        id: None,
-                        base_url,
-                        token,
-                        name: None,
-                        kind: None,
-                        account: None,
-                    },
-                    s.running,
-                )?;
+                next.edit(Edit::new_provider(base_url, token, None), s.running)?;
             }
             edit => next.edit(edit, s.running)?,
         }
@@ -2508,11 +2456,10 @@ impl Gateway {
             next.persist(&self.0.data.join("gateway.json"), &s.revision)?
         };
         if s.last_successful.as_ref().is_some_and(|id| {
-            if next.mode == "manual" {
-                next.selected.as_ref() != Some(id) || !next.providers.iter().any(|p| &p.id == id)
-            } else {
-                !next.providers.iter().any(|p| &p.id == id && p.queued)
-            }
+            !next
+                .providers
+                .iter()
+                .any(|p| &p.id == id && next.routes_to(p))
         }) {
             s.last_successful = None;
         }
@@ -2616,20 +2563,14 @@ impl Gateway {
         self.0.registry.update_ports()?;
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(self.0.client, &token);
+        let (tx, _rx) = watch::channel(false);
         {
-            let s = self.0.inner.lock();
+            let mut s = self.0.inner.lock();
             if self.view_revision_with_listener(&s, &listener.revision) != expected {
                 return Err(AppError::new(
                     code::CONFLICT,
                     "绑定端口期间设置已变化，请重试",
                 ));
-            }
-        }
-        let (tx, _rx) = watch::channel(false);
-        {
-            let mut s = self.0.inner.lock();
-            if self.view_revision_with_listener(&s, &listener.revision) != expected {
-                return Err(AppError::new(code::CONFLICT, "设置已变化，请重试"));
             }
             let (current, original_pair) =
                 takeover::read_connection(self.0.client, home, &s.store.connection)?;
@@ -2979,12 +2920,7 @@ impl Gateway {
             else {
                 return;
             };
-            let eligible = if s.store.mode == "manual" {
-                s.store.selected.as_deref() == Some(provider.id.as_str())
-            } else {
-                canonical.queued
-            };
-            if !s.running || !eligible {
+            if !s.running || !s.store.routes_to(canonical) {
                 return;
             }
             // A gateway run for pi alone has no client file to follow the
@@ -3001,6 +2937,13 @@ impl Gateway {
                     .resume
                     .as_ref()
                     .is_some_and(|r| r.pair_hash == s.cached_pair_hash(canonical));
+            if needs_disk
+                && s.failed_checkpoints
+                    .contains(&s.cached_pair_hash(canonical))
+            {
+                // It was refused for this target and nothing has changed since.
+                return;
+            }
             if !needs_disk {
                 if s.last_successful.as_deref() != Some(provider.id.as_str()) {
                     s.last_successful = Some(provider.id.clone());
@@ -3027,12 +2970,7 @@ impl Gateway {
         else {
             return;
         };
-        let eligible = if s.store.mode == "manual" {
-            s.store.selected.as_deref() == Some(provider.id.as_str())
-        } else {
-            canonical.queued
-        };
-        if !s.running || !eligible {
+        if !s.running || !s.store.routes_to(&canonical) {
             return;
         }
         let mut changed = false;
@@ -3047,11 +2985,12 @@ impl Gateway {
             // Routes may use an auxiliary URL. Client configuration and recovery
             // always restore the canonical primary URL saved by the user.
             let target = takeover::Pair::new(&canonical.base_url, &canonical.token);
+            let pair_hash = target.fingerprint();
             let update = (|| -> Result<bool> {
                 if s.store
                     .resume
                     .as_ref()
-                    .is_some_and(|r| r.pair_hash == target.fingerprint())
+                    .is_some_and(|r| r.pair_hash == pair_hash)
                 {
                     return Ok(false);
                 }
@@ -3063,7 +3002,7 @@ impl Gateway {
                 next.resume = Some(model::Resume {
                     home: home.clone(),
                     desired: true,
-                    pair_hash: target.fingerprint(),
+                    pair_hash: pair_hash.clone(),
                 });
                 let before = storage::read_optional(&self.0.data.join("gateway.json"))?;
                 if storage::revision(before.as_deref()) != s.revision {
@@ -3092,6 +3031,7 @@ impl Gateway {
                 Ok(wrote) => changed |= wrote,
                 Err(e) => {
                     s.error = Some(e.message);
+                    s.failed_checkpoints.insert(pair_hash);
                     drop(s);
                     self.changed();
                     return;
@@ -3644,11 +3584,10 @@ impl Gateway {
     }
     pub(super) fn is_mode_eligible(&self, id: &str) -> bool {
         let s = self.0.inner.lock();
-        if s.store.mode == "manual" {
-            s.store.selected.as_deref() == Some(id) && s.store.providers.iter().any(|p| p.id == id)
-        } else {
-            s.store.providers.iter().any(|p| p.id == id && p.queued)
-        }
+        s.store
+            .providers
+            .iter()
+            .any(|p| p.id == id && s.store.routes_to(p))
     }
     fn routing_ids(&self, pinned: Option<&str>) -> Vec<String> {
         let s = self.0.inner.lock();
@@ -3670,10 +3609,20 @@ impl Gateway {
                 .codex
                 .as_ref()
                 .filter(|id| id.matches_home(s.home.as_deref()));
-            if s.effective_user_agent() == Some(raw)
-                && codex.is_none_or(|id| s.effective_codex_identity() == Some(id))
-            {
-                return;
+            if s.effective_user_agent() == Some(raw) {
+                let known = s.effective_codex_identity();
+                if codex.is_none_or(|id| known == Some(id)) {
+                    return;
+                }
+                // With nothing waiting to be saved, the identity known is the
+                // saved one, and another conversation of the same program is
+                // kept beside it without a write: see where it is saved.
+                if s.pending_business_identity.is_none()
+                    && known.is_some_and(|known| codex.is_some_and(|id| id.same_client(known)))
+                {
+                    *s.business_identity_mut().1 = codex.cloned();
+                    return;
+                }
             }
             s.pending_business_identity = Some(identity);
         }
@@ -3705,12 +3654,20 @@ impl Gateway {
         let codex = identity
             .codex
             .filter(|identity| identity.matches_home(s.home.as_deref()));
-        if s.store.successful_user_agent.as_deref() == Some(raw)
-            && codex
-                .as_ref()
-                .is_none_or(|identity| s.store.successful_codex_identity.as_ref() == Some(identity))
-        {
-            return;
+        if s.store.successful_user_agent.as_deref() == Some(raw) {
+            let known = s.store.successful_codex_identity.as_ref();
+            if codex.as_ref().is_none_or(|id| known == Some(id)) {
+                return;
+            }
+            // The file is written for another program or directory, not for
+            // another conversation of the same one. Its session and thread
+            // are kept for the tests of this run and reach the file with
+            // whatever is saved next: a restart before that tests as the
+            // conversation saved last, which is one request's whole identity.
+            if known.is_some_and(|known| codex.as_ref().is_some_and(|id| id.same_client(known))) {
+                *s.business_identity_mut().1 = codex;
+                return;
+            }
         }
         let mut next = s.store.clone();
         next.successful_user_agent = Some(raw.to_vec());
@@ -3719,11 +3676,13 @@ impl Gateway {
         }
         match next.persist(&self.0.data.join("gateway.json"), &s.revision) {
             Ok(revision) => {
-                s.editable_mut().store = next;
+                let (user_agent, codex) = s.business_identity_mut();
+                *user_agent = next.successful_user_agent;
+                *codex = next.successful_codex_identity;
                 s.revision = revision;
             }
-            Err(_) => {
-                s.error = Some("最近成功请求的客户端身份保存失败，请重试正常请求".into());
+            Err(e) => {
+                s.error = Some(format!("最近成功请求的客户端身份保存失败：{}", e.message));
             }
         }
     }

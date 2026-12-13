@@ -19,6 +19,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_PINS: usize = 8192;
 const PIN_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const PIN_REFRESH: Duration = Duration::from_secs(60);
+/// How long the times refreshed in memory may wait for a write of their own.
+/// A process that ends before it loses at most this much of a pin's week.
+const PIN_FLUSH: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +56,10 @@ pub struct Service {
     flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     permits: tokio::sync::Semaphore,
     pins: Mutex<HashMap<storage::DigestBytes, Pin>>,
+    /// Held from taking what the file is to hold until the file holds it, so
+    /// that the file is replaced in that order and a thread gets one first
+    /// pin. `pins` is free while the disk works.
+    writing: Mutex<()>,
     last_refresh_flush: Mutex<Option<Instant>>,
     diagnostics: Mutex<Option<(super::ClientId, crate::events::Service)>>,
     responses: Mutex<(HashMap<storage::DigestBytes, Pin>, Instant)>,
@@ -101,7 +108,15 @@ impl Service {
         let mut pins = storage::read_optional(&path)
             .ok()
             .flatten()
-            .and_then(|raw| serde_json::from_slice::<HashMap<storage::DigestBytes, Pin>>(&raw).ok())
+            .and_then(|raw| {
+                serde_json::from_slice::<HashMap<storage::DigestBytes, Pin>>(&raw)
+                    .inspect_err(|_| {
+                        // The next first pin replaces the file: what could
+                        // not be read is kept beside it before that happens.
+                        let _ = storage::preserve_corrupt(&path, &raw);
+                    })
+                    .ok()
+            })
             .unwrap_or_default();
         trim_pins(&mut pins, PIN_RETENTION_MS);
         Self {
@@ -109,6 +124,7 @@ impl Service {
             flights: Mutex::new(HashMap::new()),
             permits: tokio::sync::Semaphore::new(4),
             pins: Mutex::new(pins),
+            writing: Mutex::new(()),
             last_refresh_flush: Mutex::new(None),
             diagnostics: Mutex::new(None),
             responses: Mutex::new((HashMap::new(), Instant::now())),
@@ -227,7 +243,7 @@ impl Service {
     }
     fn should_flush_refresh(&self) -> bool {
         let mut last = self.last_refresh_flush.lock();
-        if last.is_none_or(|at| at.elapsed() >= PIN_REFRESH) {
+        if last.is_none_or(|at| at.elapsed() >= PIN_FLUSH) {
             *last = Some(Instant::now());
             true
         } else {
@@ -235,8 +251,8 @@ impl Service {
         }
     }
     /// Pure in-memory fast path when no on-disk initial pin write is needed.
-    /// Existing-pin timestamp refreshes are coalesced to at most one write per
-    /// `PIN_REFRESH` interval across all threads.
+    /// Existing-pin timestamps are refreshed in memory once per `PIN_REFRESH`
+    /// and written at most once per `PIN_FLUSH` across all threads.
     fn select_fast(
         &self,
         provider: &Provider,
@@ -300,14 +316,18 @@ impl Service {
         }
         if let Some(thread) = thread {
             let key = pin_key(provider, "thread", thread);
+            let writing = self.writing.lock();
             let mut pins = self.pins.lock();
             if let Some(pin) = pins.get_mut(&key) {
                 let url = Self::resolve_url(urls, pin.endpoint)?;
                 let time = now();
                 if time.saturating_sub(pin.updated) >= PIN_REFRESH.as_millis() as u64 {
                     pin.updated = time;
-                    if Self::write_pins(&self.path, &pins).is_err() {
-                        drop(pins);
+                    let saved = pins.clone();
+                    drop(pins);
+                    let written = Self::write_pins(&self.path, &saved);
+                    drop(writing);
+                    if written.is_err() {
                         self.refresh_failed(provider);
                     } else {
                         *self.last_refresh_flush.lock() = Some(Instant::now());
@@ -315,6 +335,7 @@ impl Service {
                 }
                 return Ok(url);
             }
+            drop(pins);
             let url = if previous.is_none() && fresh {
                 self.preferred(provider, urls)
             } else {
@@ -325,7 +346,17 @@ impl Service {
                 updated: now(),
             };
             let url = Self::resolve_url(urls, pin.endpoint)?;
-            Self::persist_pin(&self.path, &mut pins, key, pin)?;
+            // The pin enters `pins` only once the file holds it: until then no
+            // request of the thread is sent, and a failed write leaves `pins`
+            // as it was. Meanwhile only the times in `pins` move.
+            let mut saved = self.pins.lock().clone();
+            trim_pins(&mut saved, PIN_RETENTION_MS);
+            saved.insert(key, pin.clone());
+            Self::write_pins(&self.path, &saved)?;
+            let mut pins = self.pins.lock();
+            pins.retain(|kept, _| saved.contains_key(kept));
+            pins.insert(key, pin);
+            drop(pins);
             *self.last_refresh_flush.lock() = Some(Instant::now());
             return Ok(url);
         }
@@ -343,33 +374,6 @@ impl Service {
             .map_err(|_| AppError::new(code::ENDPOINT_AFFINITY, "端点归属记录无法保存"))?;
         storage::atomic_write(path, &raw, None)
             .map_err(|_| AppError::new(code::ENDPOINT_AFFINITY, "端点归属记录无法保存，未发送请求"))
-    }
-    fn persist_pin(
-        path: &std::path::Path,
-        pins: &mut HashMap<storage::DigestBytes, Pin>,
-        key: storage::DigestBytes,
-        pin: Pin,
-    ) -> Result<()> {
-        let time = now();
-        let needs_trim = pins.len() >= MAX_PINS
-            || pins.values().any(|p| {
-                time.saturating_sub(p.updated) >= PIN_RETENTION_MS
-                    || p.updated > time.saturating_add(60_000)
-            });
-        let backup = needs_trim.then(|| pins.clone());
-        if needs_trim {
-            trim_pins(pins, PIN_RETENTION_MS);
-        }
-        pins.insert(key, pin);
-        if let Err(err) = Self::write_pins(path, pins) {
-            if let Some(backup) = backup {
-                *pins = backup;
-            } else {
-                pins.remove(&key);
-            }
-            return Err(err);
-        }
-        Ok(())
     }
     pub fn remember(&self, provider: &Provider, response: &str) {
         if response.is_empty() || response.len() > 1024 {
@@ -481,7 +485,7 @@ impl Gateway {
         previous: Option<&str>,
         fresh: bool,
     ) -> Result<Route> {
-        let (provider, urls) = {
+        let urls = {
             let s = self.request_state();
             let provider = s
                 .store
@@ -489,17 +493,22 @@ impl Gateway {
                 .iter()
                 .find(|p| p.id == route.provider.id && p.version == route.provider.version)
                 .ok_or_else(|| AppError::new(code::PROVIDER, "供应商配置已变化"))?;
-            let urls = Self::endpoint_urls(&s.store, provider);
-            if let Some(fast) = self
-                .0
-                .endpoints
-                .select_fast(provider, &urls, thread, previous)
-            {
-                route.provider.base_url = fast?;
-                return Ok(route);
-            }
-            (provider.clone(), urls)
+            Self::endpoint_urls(&s.store, provider)
         };
+        // The pin is looked up with the gateway's state unlocked: a lookup
+        // that waits must not hold every other request up. The route's
+        // provider is the saved one by id and version; its address may be an
+        // endpoint chosen before, and the saved one comes first in `urls`.
+        route.provider.base_url.clone_from(&urls[0]);
+        if let Some(fast) = self
+            .0
+            .endpoints
+            .select_fast(&route.provider, &urls, thread, previous)
+        {
+            route.provider.base_url = fast?;
+            return Ok(route);
+        }
+        let provider = route.provider.clone();
         let gateway = self.clone();
         let thread = thread.map(str::to_owned);
         let previous = previous.map(str::to_owned);
@@ -517,6 +526,13 @@ impl Gateway {
         Ok(route)
     }
     pub async fn probe_endpoints(&self, id: &str, force: bool) -> Result<super::View> {
+        self.measure_endpoints(id, force).await?;
+        self.try_view()
+    }
+    /// Measures the endpoints of provider `id` when they are due, or with
+    /// `force` whenever asked, and keeps what was measured. A view is for
+    /// whoever asks for one: the prober that runs unasked reads none.
+    async fn measure_endpoints(&self, id: &str, force: bool) -> Result<()> {
         if !self
             .request_state()
             .store
@@ -561,7 +577,7 @@ impl Gateway {
             || (!force
                 && (!self.is_mode_eligible(id) || !self.0.endpoints.due(&provider, &urls, seconds)))
         {
-            return self.try_view();
+            return Ok(());
         }
         let client = self
             .0
@@ -619,32 +635,26 @@ impl Gateway {
             _ = stopping => return Err(AppError::new(code::GATEWAY_STOPPED, "网关已停止，测速已取消")),
         };
         let Some(rows) = rows.into_iter().collect::<Option<Vec<_>>>() else {
-            return self.try_view();
+            return Ok(());
         };
         let s = self.request_state();
-        let eligible = force
-            || if s.store.mode == "manual" {
-                s.store.selected.as_deref() == Some(id)
-            } else {
-                s.store.providers.iter().any(|p| p.id == id && p.queued)
-            };
-        if eligible {
-            if let Some(current) = s.store.providers.iter().find(|p| p.id == id) {
-                if Service::config(current, &Self::endpoint_urls(&s.store, current)) == config {
-                    self.0.endpoints.samples.lock().insert(
-                        id.to_owned(),
-                        Batch {
-                            config,
-                            checked: Instant::now(),
-                            rows,
-                        },
-                    );
-                }
+        if let Some(current) = s.store.providers.iter().find(|p| p.id == id) {
+            if (force || s.store.routes_to(current))
+                && Service::config(current, &Self::endpoint_urls(&s.store, current)) == config
+            {
+                self.0.endpoints.samples.lock().insert(
+                    id.to_owned(),
+                    Batch {
+                        config,
+                        checked: Instant::now(),
+                        rows,
+                    },
+                );
             }
         }
         drop(s);
         self.changed();
-        self.try_view()
+        Ok(())
     }
     pub fn next_endpoint_probe_wait(&self) -> Option<Duration> {
         if self.0.registry.freeze.is_frozen(self.client_id()) {
@@ -657,13 +667,7 @@ impl Gateway {
         s.store
             .providers
             .iter()
-            .filter(|p| {
-                if s.store.mode == "manual" {
-                    s.store.selected.as_deref() == Some(p.id.as_str())
-                } else {
-                    p.queued
-                }
-            })
+            .filter(|p| s.store.routes_to(p))
             .filter_map(|p| {
                 self.0.endpoints.wait_until_due(
                     p,
@@ -686,12 +690,7 @@ impl Gateway {
                 .providers
                 .iter()
                 .filter(|p| {
-                    let eligible = if s.store.mode == "manual" {
-                        s.store.selected.as_deref() == Some(p.id.as_str())
-                    } else {
-                        p.queued
-                    };
-                    eligible
+                    s.store.routes_to(p)
                         && self.0.endpoints.due(
                             p,
                             &Self::endpoint_urls(&s.store, p),
@@ -703,7 +702,7 @@ impl Gateway {
         };
         stream::iter(ids)
             .for_each_concurrent(4, |id| async move {
-                let _ = self.probe_endpoints(&id, false).await;
+                let _ = self.measure_endpoints(&id, false).await;
             })
             .await;
     }
