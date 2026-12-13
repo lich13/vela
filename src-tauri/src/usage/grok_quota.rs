@@ -35,12 +35,10 @@ pub(crate) struct Quota {
     /// account, or this one signed in again. It is never shown.
     pub login: String,
     /// The percentage left of the week's credits, where the service said.
-    pub week: Option<f64>,
     pub week_remaining: Option<rust_decimal::Decimal>,
     pub week_period: Option<(i64, i64)>,
     /// The percentage left of what the plan includes for the month, where
     /// the service said. A plan without a monthly limit has none.
-    pub month: Option<f64>,
     pub month_remaining: Option<rust_decimal::Decimal>,
     pub month_end: Option<i64>,
     /// Why a period is missing, where a question was not answered. Without
@@ -90,10 +88,8 @@ impl Billing {
         if limited {
             return Some(Quota {
                 login,
-                week: None,
                 week_remaining: None,
                 week_period: None,
-                month: None,
                 month_remaining: None,
                 month_end: None,
                 failed: Some(LIMITED.to_owned()),
@@ -111,15 +107,11 @@ impl Billing {
                 .map(|answer| &answer["config"])
                 .find_map(of)
         }
-        let week_remaining = left(week_decimal, [&credits, &money]);
-        let month_remaining = left(month_decimal, [&money, &credits]);
         let mut quota = Quota {
             login,
-            week: week_remaining.and_then(|d| d.to_string().parse::<f64>().ok()),
-            week_remaining,
+            week_remaining: left(week_decimal, [&credits, &money]),
             week_period: left(week_period, [&credits, &money]),
-            month: month_remaining.and_then(|d| d.to_string().parse::<f64>().ok()),
-            month_remaining,
+            month_remaining: left(month_decimal, [&money, &credits]),
             month_end: left(month_end, [&money, &credits]),
             failed: None,
         };
@@ -178,11 +170,6 @@ fn token(home: &Path) -> Option<String> {
 }
 
 /// The percentage left of the week's credits.
-#[cfg(test)]
-fn week(config: &Value) -> Option<f64> {
-    week_decimal(config).and_then(|d| d.to_string().parse::<f64>().ok())
-}
-
 fn week_decimal(config: &Value) -> Option<rust_decimal::Decimal> {
     use rust_decimal::Decimal;
     let used = decimal_number(named(config, "creditUsagePercent", "credit_usage_percent"))?;
@@ -209,11 +196,6 @@ fn week_period(config: &Value) -> Option<(i64, i64)> {
 
 /// The percentage left of what the plan includes for the month. A plan
 /// without a monthly limit has no such period.
-#[cfg(test)]
-fn month(config: &Value) -> Option<f64> {
-    month_decimal(config).and_then(|d| d.to_string().parse::<f64>().ok())
-}
-
 fn month_decimal(config: &Value) -> Option<rust_decimal::Decimal> {
     use rust_decimal::Decimal;
     let limit = decimal_amount(named(config, "monthlyLimit", "monthly_limit"))?;

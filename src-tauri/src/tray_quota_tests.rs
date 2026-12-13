@@ -505,10 +505,8 @@ fn grok(
 ) -> grok_quota::Quota {
     grok_quota::Quota {
         login: login.into(),
-        week,
         week_remaining: week.and_then(decimal_from_f64),
         week_period: None,
-        month,
         month_remaining: month.and_then(decimal_from_f64),
         month_end: None,
         failed: failed.map(str::to_owned),

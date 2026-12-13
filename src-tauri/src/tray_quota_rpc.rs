@@ -9,7 +9,7 @@ use crate::{
     usage::{
         antigravity::quota::{Periods, Without},
         claude_quota, codex_quota, commands, grok_quota,
-        model::{decimal_from_f64, failure, now as now_ms},
+        model::{failure, now as now_ms},
         Remaining,
     },
 };
@@ -424,12 +424,8 @@ async fn grok(runtime: &Arc<Runtime>, ask: bool) -> Result<TrayQuotaResponse> {
 /// The account Grok Build is signed in to, as its service answered at
 /// `fetched_at`.
 pub(crate) fn grok_account(quota: grok_quota::Quota, fetched_at: i64) -> TrayQuotaAccount {
-    let week_rem = quota
-        .week_remaining
-        .or_else(|| quota.week.and_then(decimal_from_f64));
-    let month_rem = quota
-        .month_remaining
-        .or_else(|| quota.month.and_then(decimal_from_f64));
+    let week_rem = quota.week_remaining;
+    let month_rem = quota.month_remaining;
     let expired = quota.failed.as_deref() == Some(grok_quota::OVER);
     let refreshed_at = (!expired
         && (week_rem.is_some() || month_rem.is_some() || quota.failed.is_none()))

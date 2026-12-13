@@ -1,6 +1,7 @@
 use super::*;
 // The tests of every quota asked of a service share the one loopback service.
 use crate::usage::quota_fixture::{serve, Reply, Service};
+use rust_decimal::Decimal;
 use serde_json::json;
 
 impl Service {
@@ -19,8 +20,12 @@ fn signed_in(key: &str) -> tempfile::TempDir {
     home(&json!({SIGN_IN: {"key": key}}))
 }
 /// What is left of the week and of the month, and why either is missing.
-fn said(quota: &Quota) -> (Option<f64>, Option<f64>, Option<&str>) {
-    (quota.week, quota.month, quota.failed.as_deref())
+fn said(quota: &Quota) -> (Option<Decimal>, Option<Decimal>, Option<&str>) {
+    (
+        quota.week_remaining,
+        quota.month_remaining,
+        quota.failed.as_deref(),
+    )
 }
 /// What the account is told where the service answers the week's question
 /// with `week` and the month's with `month`.
@@ -88,7 +93,10 @@ async fn the_week_is_read_from_its_credits_and_the_month_from_its_limit() {
     .await;
     let home = signed_in("fixture-key");
     let quota = service.billing().quota(home.path()).await.unwrap();
-    assert_eq!(said(&quota), (Some(66.0), Some(88.0), None));
+    assert_eq!(
+        said(&quota),
+        (Some(Decimal::from(66)), Some(Decimal::from(88)), None)
+    );
 
     // Both are asked for, each once, as the CLI asks.
     let mut paths = service.paths();
@@ -109,23 +117,35 @@ async fn the_week_is_read_from_its_credits_and_the_month_from_its_limit() {
 
 #[test]
 fn amounts_are_read_however_the_service_writes_them() {
-    assert_eq!(week(&json!({"creditUsagePercent": "12.5"})), Some(87.5));
-    assert_eq!(week(&json!({"credit_usage_percent": 100})), Some(0.0));
+    assert_eq!(
+        week_decimal(&json!({"creditUsagePercent": "12.5"})),
+        Some(Decimal::new(875, 1))
+    );
+    assert_eq!(
+        week_decimal(&json!({"credit_usage_percent": 100})),
+        Some(Decimal::ZERO)
+    );
     // What is left is never less than nothing or more than all of it.
-    assert_eq!(week(&json!({"creditUsagePercent": 250})), Some(0.0));
-    assert_eq!(week(&json!({"creditUsagePercent": -1})), Some(100.0));
+    assert_eq!(
+        week_decimal(&json!({"creditUsagePercent": 250})),
+        Some(Decimal::ZERO)
+    );
+    assert_eq!(
+        week_decimal(&json!({"creditUsagePercent": -1})),
+        Some(Decimal::ONE_HUNDRED)
+    );
     for unsaid in [json!(null), json!("soon"), json!("NaN"), json!({"val": 5})] {
-        assert_eq!(week(&json!({"creditUsagePercent": unsaid})), None);
+        assert_eq!(week_decimal(&json!({"creditUsagePercent": unsaid})), None);
     }
 
     assert_eq!(
-        month(&json!({"monthlyLimit": 2000, "used": 500})),
-        Some(75.0)
+        month_decimal(&json!({"monthlyLimit": 2000, "used": 500})),
+        Some(Decimal::from(75))
     );
     // Used beyond what the plan includes is paid for apart.
     assert_eq!(
-        month(&json!({"monthly_limit": {"val": 2000}, "used": {"val": "3000"}})),
-        Some(0.0)
+        month_decimal(&json!({"monthly_limit": {"val": 2000}, "used": {"val": "3000"}})),
+        Some(Decimal::ZERO)
     );
     // A plan without a monthly limit has no month to show.
     for config in [
@@ -134,7 +154,7 @@ fn amounts_are_read_however_the_service_writes_them() {
         json!({"used": 5}),
         json!({"monthlyLimit": 2000}),
     ] {
-        assert_eq!(month(&config), None, "{config}");
+        assert_eq!(month_decimal(&config), None, "{config}");
     }
 }
 
@@ -196,7 +216,7 @@ async fn a_limited_login_is_left_alone_until_the_time_has_passed_or_another_sign
     let other = signed_in("fixture-key");
     let quota = billing.quota(other.path()).await.unwrap();
     // Both answered, so the month that is missing is one the plan lacks.
-    assert_eq!(said(&quota), (Some(90.0), None, None));
+    assert_eq!(said(&quota), (Some(Decimal::from(90)), None, None));
     assert_eq!(service.paths().len(), 4);
     assert!(billing
         .quota(limited.path())
@@ -221,15 +241,24 @@ async fn a_limited_login_is_left_alone_until_the_time_has_passed_or_another_sign
 async fn what_one_answer_gives_is_told_and_the_failure_of_the_other_is_why_the_rest_is_missing() {
     let month = json!({"config": {"monthlyLimit": {"val": "1000"}, "used": {"val": "250"}}});
     let quota = told((500, "", json!({})), (200, "", month)).await;
-    assert_eq!(said(&quota), (None, Some(75.0), Some("额度服务暂不可用")));
+    assert_eq!(
+        said(&quota),
+        (None, Some(Decimal::from(75)), Some("额度服务暂不可用"))
+    );
     let week = json!({"config": {"creditUsagePercent": 40}});
     let quota = told((200, "", week), (0, "", json!({}))).await;
-    assert_eq!(said(&quota), (Some(60.0), None, Some("额度服务没有应答")));
+    assert_eq!(
+        said(&quota),
+        (Some(Decimal::from(60)), None, Some("额度服务没有应答"))
+    );
     // Either answer may carry what the other was asked for, and with both
     // periods told nothing is missing.
     let both = json!({"config": {"creditUsagePercent": 40, "monthlyLimit": 1000, "used": 100}});
     let quota = told((503, "", json!({})), (200, "", both)).await;
-    assert_eq!(said(&quota), (Some(60.0), Some(90.0), None));
+    assert_eq!(
+        said(&quota),
+        (Some(Decimal::from(60)), Some(Decimal::from(90)), None)
+    );
 
     // With nothing told, the first failure is the reason.
     for (week, month, message) in [
