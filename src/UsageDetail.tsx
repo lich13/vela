@@ -106,6 +106,8 @@ export default function Detail({
 }) {
   const last = r.attempts.at(-1);
   if (!last) return null;
+  // Every attempt, each one that stands for several counted as that many.
+  const tries = r.attempts.reduce((sum, a) => sum + (a.repeatCount ?? 1), 0);
   const a: Attempt =
     r.source === "grok" && r.attempts.length > 1
       ? {
@@ -114,10 +116,7 @@ export default function Detail({
           requestedModel: null,
           responseModel: null,
           durationMs: r.finishedAt == null ? 0 : r.finishedAt - r.startedAt,
-          repeatCount: r.attempts.reduce(
-            (sum, a) => sum + (a.repeatCount ?? 1),
-            0,
-          ),
+          repeatCount: tries,
         }
       : last;
   const total = r.attempts.reduce(
@@ -160,17 +159,7 @@ export default function Detail({
             : []),
           [r.source === "grok" ? "轮次 ID" : "请求 ID", r.id],
           ...(r.source === "grok"
-            ? ([
-                [
-                  "模型调用",
-                  numeric(
-                    r.attempts.reduce(
-                      (sum, a) => sum + (a.repeatCount ?? 1),
-                      0,
-                    ),
-                  ),
-                ],
-              ] as [string, React.ReactNode][])
+            ? ([["模型调用", numeric(tries)]] as [string, React.ReactNode][])
             : []),
           ...(r.failoverEvidence
             ? ([
@@ -247,11 +236,7 @@ export default function Detail({
               {r.source === "grok" ? "—" : money(String(total))}
             </dd>
             <dt>{r.source === "grok" ? "模型调用" : "实际尝试"}</dt>
-            <dd>
-              {numeric(
-                r.attempts.reduce((sum, a) => sum + (a.repeatCount ?? 1), 0),
-              )}
-            </dd>
+            <dd>{numeric(tries)}</dd>
           </dl>
           {(r.source === "grok" ? r.attempts : r.attempts.slice(0, -1)).map(
             (attempt, i) => (

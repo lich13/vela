@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import { Drawer } from "./Drawer";
 import { useInstance } from "./instance";
-import { billTime, localSecond } from "./UsageBill";
+import { billTime } from "./UsageBill";
+import { localSecond } from "./usage-format";
 import {
   errorOf,
   type ClientId,
