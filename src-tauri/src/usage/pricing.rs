@@ -53,11 +53,27 @@ impl Default for Config {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Cache {
-    catalog: Catalog,
+    /// Shared, so that a flag changed beside a held snapshot copies a
+    /// pointer and not the table.
+    #[serde(with = "shared")]
+    catalog: Arc<Catalog>,
     catalog_hash: String,
     hash: String,
     checked_at: Option<i64>,
     updated_at: Option<i64>,
+}
+/// The table as it is written, without the `Arc` around it.
+mod shared {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
+    pub fn serialize<T: Serialize, S: Serializer>(v: &Arc<T>, to: S) -> Result<S::Ok, S::Error> {
+        v.as_ref().serialize(to)
+    }
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Arc<T>, D::Error> {
+        T::deserialize(from).map(Arc::new)
+    }
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -341,7 +357,7 @@ impl Pricing {
                     serde_json::from_reader(reader).map_err(|_| failure("初始价格库无效"))?;
                 Cache {
                     catalog_hash: catalog_hash(&seed_catalog),
-                    catalog: seed_catalog,
+                    catalog: Arc::new(seed_catalog),
                     hash: include_str!("../../resources/usage-prices.sha256")
                         .trim()
                         .into(),
@@ -656,10 +672,15 @@ impl Pricing {
             }
         }
         let (data, price_source) = if quote.source == "models.dev" || quote.data.is_none() {
-            (
-                self.models_dev.price_from(model, source)?.0,
-                "models.dev".to_owned(),
-            )
+            let (card, _) = self.models_dev.price_from(model, source)?;
+            // An excluded models.dev row gives no reference under any name, as in `quote_at`.
+            if card["models_dev_match"]["model"]
+                .as_str()
+                .is_some_and(|m| self.state.read().config.excluded.contains(m))
+            {
+                return None;
+            }
+            (card, "models.dev".to_owned())
         } else {
             (quote.data?, quote.source)
         };
@@ -832,7 +853,7 @@ impl Pricing {
     }
     fn view_unlocked(&self, s: &Inner) -> View {
         let mut models = builtin_pricing::catalog().clone();
-        models.extend(s.cache.catalog.clone());
+        models.extend(s.cache.catalog.as_ref().clone());
         models.extend(s.config.fixed.clone());
         models.remove("sample_spec");
         View {
@@ -889,7 +910,7 @@ impl Pricing {
         let next_catalog_hash = catalog_hash(&catalog);
         if cache.catalog_hash != next_catalog_hash {
             cache.catalog_hash = next_catalog_hash;
-            cache.catalog = catalog;
+            cache.catalog = Arc::new(catalog);
             cache.updated_at = Some(now());
         }
         cache.hash = hash;
@@ -1238,6 +1259,19 @@ mod tests {
         }
     }
     #[test]
+    fn a_flag_changed_beside_a_held_snapshot_shares_the_price_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Pricing::new(dir.path()).unwrap();
+        let held = p.frozen();
+        // As `sync_only` marks a check under way while an attempt holds its snapshot.
+        Arc::make_mut(&mut p.state.write()).syncing = true;
+        assert!(p.view().syncing && !held.view().syncing);
+        assert!(Arc::ptr_eq(
+            &p.state.read().cache.catalog,
+            &held.state.read().cache.catalog
+        ));
+    }
+    #[test]
     fn fallback_respects_exclusions_partial_primary_tariffs_ttl_and_fast() {
         let dir = tempfile::tempdir().unwrap();
         let public = json!({"schema":1,"updated_at":1,"providers":{"fixture":{"name":"Fixture","models":{"model":{"cost":{"input":1,"output":2,"cache_write":3}},"primary":{"cost":{"input":1,"output":2}},"unpriced":{"cost":{"input":1,"output":2}}}}}});
@@ -1268,16 +1302,22 @@ mod tests {
             let mut state = p.state.write();
             let s = Arc::make_mut(&mut state);
             s.config.excluded.insert("model".into());
-            s.cache
-                .catalog
-                .insert("primary".into(), json!({"input_cost_per_token":"0.1"}));
-            s.cache.catalog.insert(
+            let catalog = Arc::make_mut(&mut s.cache.catalog);
+            catalog.insert("primary".into(), json!({"input_cost_per_token":"0.1"}));
+            catalog.insert(
                 "claude-opus-4-6".into(),
                 json!({"input_cost_per_token":"0.1","output_cost_per_token":"0.2"}),
             );
         }
         assert!(p.quote(Some("model"), "1").data.is_none());
         assert!(p.quote(Some("fixture/model"), "1").data.is_none());
+        // A name that only reaches the excluded row by normalization has no reference either.
+        assert!(p.quote(Some("relay-model"), "1").data.is_none());
+        assert!(p.reference("relay-model", None).is_none());
+        assert_eq!(
+            p.reference("relay-unpriced", None).unwrap().source,
+            "models.dev"
+        );
         assert!(p
             .quote(Some("primary"), "1")
             .calculate(&tokens, None)
@@ -1346,9 +1386,7 @@ mod tests {
             );
         }
         let card = json!({"input_cost_per_token":"0.1","output_cost_per_token":"0.2"});
-        Arc::make_mut(&mut p.state.write())
-            .cache
-            .catalog
+        Arc::make_mut(&mut Arc::make_mut(&mut p.state.write()).cache.catalog)
             .insert("gemini-4-neon".into(), card.clone());
         assert_eq!(
             source("gemini-4-neon-xhigh"),
