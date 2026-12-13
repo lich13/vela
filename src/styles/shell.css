@@ -335,7 +335,7 @@ label.search input:focus-visible {
     var(--surface);
   border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
   box-shadow:
-    0 6px 20px color-mix(in srgb, var(--accent) 11%, transparent),
+    var(--shadow-selected),
     var(--shadow-sm);
 }
 

@@ -315,7 +315,7 @@ body:has(.quick-panel),
     var(--surface);
   border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
   box-shadow:
-    0 4px 16px color-mix(in srgb, var(--accent) 12%, transparent),
+    var(--shadow-selected),
     var(--shadow-sm);
 }
 
