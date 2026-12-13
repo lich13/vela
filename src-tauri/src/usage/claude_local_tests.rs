@@ -1827,3 +1827,48 @@ fn the_session_files_are_read_only_once_a_period_of_the_signed_in_account_fell()
     assert_eq!(fell(&failed(Some("a"), UNAVAILABLE), None, &kept), None);
     assert_eq!(fell(&failed(None, SIGNED_OUT), None, &kept), None);
 }
+
+#[test]
+fn a_read_put_together_after_a_later_one_was_kept_leaves_that_one_kept() {
+    let (_dir, service) = service();
+    let week = (NOW - 3 * DAY, NOW + 4 * DAY);
+    let live = |used: &str, at: i64| {
+        read(
+            "a",
+            at,
+            vec![window("seven_day", used, Some(week.0), Some(week.1))],
+        )
+    };
+    told(&service, live("80", NOW), None, &[], NOW);
+    // The tray and the page read the quota a moment apart, and both set what
+    // they read against the read kept before either is kept. The first takes
+    // longer to put together, and the later read is kept first.
+    let before = service.read(|db| kept(db, "a")).unwrap();
+    let first = compose(
+        live("0", NOW + HOUR),
+        None,
+        before.clone(),
+        &[],
+        &[],
+        NOW + HOUR,
+    );
+    let second = compose(
+        live("1", NOW + HOUR + MINUTE),
+        None,
+        before,
+        &[],
+        &[],
+        NOW + HOUR + MINUTE,
+    );
+    for composed in [&second, &first] {
+        service
+            .query(|db| keep(db, "a", composed.snapshot.as_ref(), None))
+            .unwrap();
+    }
+    let now_kept = service.read(|db| kept(db, "a")).unwrap();
+    assert_eq!(now_kept.snapshot, second.snapshot);
+    assert_eq!(
+        metadata(&service, "claude_quota_refreshed:a"),
+        Some((NOW + HOUR + MINUTE).to_string())
+    );
+}
