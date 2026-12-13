@@ -2456,11 +2456,10 @@ impl Gateway {
             next.persist(&self.0.data.join("gateway.json"), &s.revision)?
         };
         if s.last_successful.as_ref().is_some_and(|id| {
-            if next.mode == "manual" {
-                next.selected.as_ref() != Some(id) || !next.providers.iter().any(|p| &p.id == id)
-            } else {
-                !next.providers.iter().any(|p| &p.id == id && p.queued)
-            }
+            !next
+                .providers
+                .iter()
+                .any(|p| &p.id == id && next.routes_to(p))
         }) {
             s.last_successful = None;
         }
@@ -2927,12 +2926,7 @@ impl Gateway {
             else {
                 return;
             };
-            let eligible = if s.store.mode == "manual" {
-                s.store.selected.as_deref() == Some(provider.id.as_str())
-            } else {
-                canonical.queued
-            };
-            if !s.running || !eligible {
+            if !s.running || !s.store.routes_to(canonical) {
                 return;
             }
             // A gateway run for pi alone has no client file to follow the
@@ -2982,12 +2976,7 @@ impl Gateway {
         else {
             return;
         };
-        let eligible = if s.store.mode == "manual" {
-            s.store.selected.as_deref() == Some(provider.id.as_str())
-        } else {
-            canonical.queued
-        };
-        if !s.running || !eligible {
+        if !s.running || !s.store.routes_to(&canonical) {
             return;
         }
         let mut changed = false;
@@ -3601,11 +3590,10 @@ impl Gateway {
     }
     pub(super) fn is_mode_eligible(&self, id: &str) -> bool {
         let s = self.0.inner.lock();
-        if s.store.mode == "manual" {
-            s.store.selected.as_deref() == Some(id) && s.store.providers.iter().any(|p| p.id == id)
-        } else {
-            s.store.providers.iter().any(|p| p.id == id && p.queued)
-        }
+        s.store
+            .providers
+            .iter()
+            .any(|p| p.id == id && s.store.routes_to(p))
     }
     fn routing_ids(&self, pinned: Option<&str>) -> Vec<String> {
         let s = self.0.inner.lock();

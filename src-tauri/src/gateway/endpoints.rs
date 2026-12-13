@@ -638,24 +638,18 @@ impl Gateway {
             return Ok(());
         };
         let s = self.request_state();
-        let eligible = force
-            || if s.store.mode == "manual" {
-                s.store.selected.as_deref() == Some(id)
-            } else {
-                s.store.providers.iter().any(|p| p.id == id && p.queued)
-            };
-        if eligible {
-            if let Some(current) = s.store.providers.iter().find(|p| p.id == id) {
-                if Service::config(current, &Self::endpoint_urls(&s.store, current)) == config {
-                    self.0.endpoints.samples.lock().insert(
-                        id.to_owned(),
-                        Batch {
-                            config,
-                            checked: Instant::now(),
-                            rows,
-                        },
-                    );
-                }
+        if let Some(current) = s.store.providers.iter().find(|p| p.id == id) {
+            if (force || s.store.routes_to(current))
+                && Service::config(current, &Self::endpoint_urls(&s.store, current)) == config
+            {
+                self.0.endpoints.samples.lock().insert(
+                    id.to_owned(),
+                    Batch {
+                        config,
+                        checked: Instant::now(),
+                        rows,
+                    },
+                );
             }
         }
         drop(s);
@@ -673,13 +667,7 @@ impl Gateway {
         s.store
             .providers
             .iter()
-            .filter(|p| {
-                if s.store.mode == "manual" {
-                    s.store.selected.as_deref() == Some(p.id.as_str())
-                } else {
-                    p.queued
-                }
-            })
+            .filter(|p| s.store.routes_to(p))
             .filter_map(|p| {
                 self.0.endpoints.wait_until_due(
                     p,
@@ -702,12 +690,7 @@ impl Gateway {
                 .providers
                 .iter()
                 .filter(|p| {
-                    let eligible = if s.store.mode == "manual" {
-                        s.store.selected.as_deref() == Some(p.id.as_str())
-                    } else {
-                        p.queued
-                    };
-                    eligible
+                    s.store.routes_to(p)
                         && self.0.endpoints.due(
                             p,
                             &Self::endpoint_urls(&s.store, p),
