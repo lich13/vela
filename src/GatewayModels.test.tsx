@@ -9,7 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import type { GatewayModels as View } from "./bridge-contracts";
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import GatewayModels from "./GatewayModels";
 
@@ -125,9 +125,7 @@ it("debounces searches for 250ms, cancels older queries and distinguishes an una
     target: { value: "second" },
   });
   await act(() => vi.advanceTimersByTimeAsync(249));
-  expect(
-    mock.command.mock.calls.some(([name]) => name === "search_models_dev"),
-  ).toBe(false);
+  expect(calls("search_models_dev")).toHaveLength(0);
   mock.command.mockImplementation(async (name) =>
     name === "search_models_dev" ? { hits: [], error: "索引不可用" } : view,
   );

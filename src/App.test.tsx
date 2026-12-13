@@ -1396,9 +1396,7 @@ describe("user workflows", () => {
         within(dialog).getByRole("textbox", { name: "测试文案" }),
       ).toHaveValue("Reply with a short greeting. fixture draft"),
     );
-    expect(
-      mocks.command.mock.calls.some(([name]) => name === "provider_test_start"),
-    ).toBe(false);
+    expect(calls("provider_test_start")).toHaveLength(0);
   });
 
   it("queues a provider import behind the active API draft without replacing it", async () => {
@@ -1449,11 +1447,7 @@ describe("user workflows", () => {
       await screen.findByRole("heading", { name: "导入供应商" }),
     ).toBeInTheDocument();
     expect(screen.getByText("链接供应商")).toBeInTheDocument();
-    expect(
-      mocks.command.mock.calls.some(
-        ([name]) => name === "confirm_provider_import",
-      ),
-    ).toBe(false);
+    expect(calls("confirm_provider_import")).toHaveLength(0);
   });
   it("preserves Windows CRLF when the editor changes content", async () => {
     doc.text = '# keep\r\nmodel = "original"\r\n';
@@ -1506,11 +1500,7 @@ describe("user workflows", () => {
       text: draft,
       expectedRevision: "cfg-1",
     });
-    expect(
-      mocks.command.mock.calls.some(
-        ([name]) => name === "confirm_provider_import",
-      ),
-    ).toBe(false);
+    expect(calls("confirm_provider_import")).toHaveLength(0);
   });
   it("asks before another instance takes over from an import being confirmed", async () => {
     const u = userEvent.setup();
@@ -1553,9 +1543,7 @@ describe("user workflows", () => {
       expect(
         screen.getByRole("heading", { name: "导入供应商" }),
       ).toBeInTheDocument();
-      expect(
-        mocks.command.mock.calls.some(([name]) => name === "select_instance"),
-      ).toBe(false);
+      expect(calls("select_instance")).toHaveLength(0);
     } finally {
       view.unmount();
       setInstanceState({ ...local, revision: "", machines: [] });
@@ -1575,9 +1563,7 @@ describe("user workflows", () => {
       "role",
       "status",
     );
-    expect(mocks.command.mock.calls.some((c) => c[0] === "save_config")).toBe(
-      false,
-    );
+    expect(calls("save_config")).toHaveLength(0);
   });
   it("preserves unsaved drafts when external state changes and blocks conflicting saves", async () => {
     const u = userEvent.setup();
@@ -1849,17 +1835,13 @@ describe("window lifecycle and close draft guard", () => {
       name: "确认操作",
     });
     expect(mocks.command).toHaveBeenCalledWith("open_main", {});
-    expect(
-      mocks.command.mock.calls.some(([name]) => name === "close_main"),
-    ).toBe(false);
+    expect(calls("close_main")).toHaveLength(0);
 
     // Cancel keeps draft open
     await user.click(
       within(confirmDialog).getByRole("button", { name: "取消" }),
     );
-    expect(
-      mocks.command.mock.calls.some(([name]) => name === "close_main"),
-    ).toBe(false);
+    expect(calls("close_main")).toHaveLength(0);
 
     // Confirming close invokes close_main
     await act(async () => {

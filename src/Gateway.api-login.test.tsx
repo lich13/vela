@@ -102,11 +102,7 @@ describe("Codex API login gateway controls", () => {
         expect(edit.quotaAccessToken).toBe(
           action === "clear" ? "" : "fixture-account-access",
         );
-      expect(
-        mock.command.mock.calls.some(
-          ([name]) => name === "reveal_provider_token",
-        ),
-      ).toBe(false);
+      expect(calls("reveal_provider_token")).toHaveLength(0);
     },
   );
 
@@ -121,9 +117,7 @@ describe("Codex API login gateway controls", () => {
         screen.queryByRole("combobox", { name: "Codex 连接方式" }),
       ).not.toBeInTheDocument();
       expect(codexState.connectionMode).toBe(connectionMode);
-      expect(
-        mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-      ).toBe(false);
+      expect(calls("update_gateway")).toHaveLength(0);
     },
   );
 
@@ -300,9 +294,7 @@ it("edits search policy only inside the API form and discards a cancelled draft"
   await user.click(
     within(dialog).getByRole("checkbox", { name: "接管网络搜索请求" }),
   );
-  expect(
-    mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-  ).toBe(false);
+  expect(calls("update_gateway")).toHaveLength(0);
   await user.click(within(dialog).getByRole("button", { name: "取消" }));
   await user.click(
     within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(

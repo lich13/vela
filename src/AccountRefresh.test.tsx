@@ -203,9 +203,7 @@ describe("targeted account credential refresh", () => {
       expect(
         within(dialog).queryByRole("button", { name: "API Key" }),
       ).not.toBeInTheDocument();
-      expect(
-        mocks.command.mock.calls.some(([name]) => name === "switch_account"),
-      ).toBe(false);
+      expect(calls("switch_account")).toHaveLength(0);
       expect(login.targetAccountId).toBe(account.id);
       for (const other of state.accounts.filter(
         (item) => item.kind === "chatgpt",
@@ -412,9 +410,7 @@ describe("targeted account credential refresh", () => {
       ["start_login", expectedRequest(account)],
       ["start_login", expectedRequest(account)],
     ]);
-    expect(
-      mocks.command.mock.calls.some(([name]) => name === "import_current"),
-    ).toBe(false);
+    expect(calls("import_current")).toHaveLength(0);
   });
 
   it("cancels a targeted login when its dialog closes and releases refresh after cancellation", async () => {

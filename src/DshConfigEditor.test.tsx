@@ -301,9 +301,7 @@ it("YAML 文件有可视化模式，并与原文共用草稿", async () => {
   expect(
     await screen.findByRole("switch", { name: "enabled" }),
   ).not.toBeChecked();
-  expect(
-    mock.command.mock.calls.some(([name]) => name === "save_dsh_file"),
-  ).toBe(false);
+  expect(calls("save_dsh_file")).toHaveLength(0);
 });
 
 it("YAML 结构树在本机读取和修改，所选实例只读写文件", async () => {

@@ -313,9 +313,7 @@ describe("gateway controls", () => {
         name: `编辑供应商 · ${state.providers[0].name}`,
       }),
     ).toBeInTheDocument();
-    expect(
-      mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-    ).toBe(false);
+    expect(calls("update_gateway")).toHaveLength(0);
   });
 
   it("waits for the requested client before consuming connection-test navigation", async () => {
@@ -350,9 +348,7 @@ describe("gateway controls", () => {
       clientId: "claude",
       providerId: target.id,
     });
-    expect(
-      mock.command.mock.calls.some(([name]) => name === "provider_test_start"),
-    ).toBe(false);
+    expect(calls("provider_test_start")).toHaveLength(0);
   });
 
   it("accepts an optional display name without adding model settings", async () => {
@@ -669,9 +665,7 @@ describe("client isolation", () => {
     expect(
       calls("get_gateway").map(([, args]) => args.clientId),
     ).toEqual(["codex", "claude", "codex"]);
-    expect(
-      mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-    ).toBe(false);
+    expect(calls("update_gateway")).toHaveLength(0);
   });
 
   it("keeps an unsaved settings draft when switching is refused and discards it only after confirmation", async () => {
@@ -710,9 +704,7 @@ describe("client isolation", () => {
     expect(
       screen.getByRole("spinbutton", { name: "共享本地端口" }),
     ).toHaveValue(claudeState.settings.port);
-    expect(
-      mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-    ).toBe(false);
+    expect(calls("update_gateway")).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Codex" }));
     await screen.findByLabelText(`${state.providers[0].name} 操作`);
     expect(
@@ -994,9 +986,7 @@ it("asks before a tab switch drops an unsaved draft", async () => {
   await waitFor(() =>
     expect(tab("端点")).toHaveAttribute("aria-pressed", "true"),
   );
-  expect(
-    mock.command.mock.calls.some(([command]) => command === "update_gateway"),
-  ).toBe(false);
+  expect(calls("update_gateway")).toHaveLength(0);
 });
 
 describe("saving a draft from the tab bar", () => {
@@ -1334,9 +1324,7 @@ it("opens the API editor on request and starts it afresh for each request", asyn
   // App confirms discarding before emitting this new navigation sequence.
   rerender(focus(2));
   await waitFor(() => expect(address()).toHaveValue(baseUrl));
-  expect(
-    mock.command.mock.calls.some(([name]) => name === "update_gateway"),
-  ).toBe(false);
+  expect(calls("update_gateway")).toHaveLength(0);
 });
 
 it.each(["codex", "claude", "grok", "dsh"] as const)(
