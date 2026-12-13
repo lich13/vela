@@ -1,8 +1,8 @@
 use super::*;
 use latest::{agy_platform, combined, manifest, npm, pi, pointer, Latest, Told};
 use locate::{
-    by_path, by_script, classify, dsh_action, dsh_source, located, refusal, started, written,
-    Absent, Found, Install,
+    by_path, by_script, classify, dsh_action, dsh_source, located, refusal, written, Absent, Found,
+    Install,
 };
 use output::{clean, fit, homes_of, masked, report, shown, LEFT_OUT};
 use process::{kept, Capture, Ran};
@@ -296,20 +296,20 @@ fn a_script_is_read_for_the_copies_of_the_cli_it_starts() {
     // One put in a shared directory for other users: root goes through sudo.
     let shared = "#!/bin/sh\nset -eu\nif [ \"$(id -u)\" -eq 0 ]; then\n    exec sudo -u fixture -H --preserve-env=TERM,HTTPS_PROXY /home/fixture/.local/bin/claude \"$@\"\nfi\nexport PATH=\"/home/fixture/.local/bin:/usr/local/bin:$PATH\"\nexec /home/fixture/.local/bin/claude \"$@\"\n";
     assert_eq!(
-        started(ClientId::Claude, shared, Some(home)),
+        locate::started(ClientId::Claude, shared, Some(home)),
         vec![PathBuf::from("/home/fixture/.local/bin/claude")]
     );
-    assert!(started(ClientId::Codex, shared, Some(home)).is_empty());
+    assert!(locate::started(ClientId::Codex, shared, Some(home)).is_empty());
     // Under `$HOME`, with braces or without; comments are passed over.
     let homed =
         "#!/bin/sh\n# exec /opt/old/codex \"$@\"\nexec \"$HOME/.local/bin/codex\" \"$@\"\nexec ${HOME}/bin/codex\n";
     assert_eq!(
-        started(ClientId::Codex, homed, Some(home)),
+        locate::started(ClientId::Codex, homed, Some(home)),
         vec![home.join(".local/bin/codex"), home.join("bin/codex")]
     );
-    assert!(started(ClientId::Codex, homed, None).is_empty());
+    assert!(locate::started(ClientId::Codex, homed, None).is_empty());
     // A relative path, or a file not named as the CLI, is no copy of it.
-    assert!(started(
+    assert!(locate::started(
         ClientId::Codex,
         "#!/bin/sh\nexec node /opt/fixture/cli.js \"$@\"\nexec bin/codex\nexec /opt/codex-old\n",
         Some(home)
