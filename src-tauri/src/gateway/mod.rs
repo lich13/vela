@@ -1158,29 +1158,7 @@ impl Gateway {
                     .port
                     .load(std::sync::atomic::Ordering::Relaxed),
             )?;
-            next.edit(
-                Edit::SaveProvider {
-                    delegate: Default::default(),
-                    end_on_message_stop: None,
-                    filter_count_tokens: None,
-                    buffer_complete_response: None,
-                    endless_mode: None,
-                    upstream_retry_seconds: None,
-                    normal_retry_seconds: None,
-                    risk_codes: None,
-                    retry_intensity: None,
-                    limit_retry_seconds: None,
-                    limit_rest_seconds: None,
-                    quota_access_token: None,
-                    id: None,
-                    base_url,
-                    token,
-                    name: None,
-                    kind: None,
-                    account: None,
-                },
-                false,
-            )?;
+            next.edit(Edit::new_provider(base_url, token, None), false)?;
         }
         next.initialized = true;
         s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
@@ -2379,29 +2357,7 @@ impl Gateway {
                     ));
                 }
                 let (base_url, token) = Self::import_pair(self.0.client, home, &next.connection)?;
-                next.edit(
-                    Edit::SaveProvider {
-                        delegate: Default::default(),
-                        end_on_message_stop: None,
-                        filter_count_tokens: None,
-                        buffer_complete_response: None,
-                        endless_mode: None,
-                        upstream_retry_seconds: None,
-                        normal_retry_seconds: None,
-                        risk_codes: None,
-                        retry_intensity: None,
-                        limit_retry_seconds: None,
-                        limit_rest_seconds: None,
-                        quota_access_token: None,
-                        id: None,
-                        base_url,
-                        token,
-                        name: None,
-                        kind: None,
-                        account: None,
-                    },
-                    s.running,
-                )?;
+                next.edit(Edit::new_provider(base_url, token, None), s.running)?;
             }
             edit => next.edit(edit, s.running)?,
         }

@@ -1155,6 +1155,32 @@ pub enum Edit {
     },
     Import,
 }
+impl Edit {
+    /// The form of a new provider that says only how it is reached and,
+    /// maybe, its name: everything else is as a form that leaves it out.
+    pub(super) fn new_provider(base_url: String, token: String, name: Option<String>) -> Self {
+        Self::SaveProvider {
+            delegate: Default::default(),
+            end_on_message_stop: None,
+            filter_count_tokens: None,
+            buffer_complete_response: None,
+            endless_mode: None,
+            upstream_retry_seconds: None,
+            normal_retry_seconds: None,
+            risk_codes: None,
+            retry_intensity: None,
+            limit_retry_seconds: None,
+            limit_rest_seconds: None,
+            id: None,
+            base_url,
+            token,
+            quota_access_token: None,
+            name,
+            kind: None,
+            account: None,
+        }
+    }
+}
 /// A field that was given, as null or as a value; with `default`, one left
 /// out is `None`.
 fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
@@ -1833,26 +1859,7 @@ impl Store {
                 }
                 let selected = self.selected.clone();
                 self.edit(
-                    Edit::SaveProvider {
-                        delegate: Default::default(),
-                        end_on_message_stop: None,
-                        filter_count_tokens: None,
-                        buffer_complete_response: None,
-                        endless_mode: None,
-                        upstream_retry_seconds: None,
-                        normal_retry_seconds: None,
-                        risk_codes: None,
-                        retry_intensity: None,
-                        limit_retry_seconds: None,
-                        limit_rest_seconds: None,
-                        id: None,
-                        base_url: raw.clone(),
-                        token,
-                        quota_access_token: None,
-                        name: Some(display_name),
-                        kind: None,
-                        account: None,
-                    },
+                    Edit::new_provider(raw.clone(), token, Some(display_name)),
                     running,
                 )?;
                 if let Some(p) = self.providers.last_mut() {
