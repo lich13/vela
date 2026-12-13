@@ -1,5 +1,5 @@
 //! Observed account quota boundaries. Never extrapolate a new window.
-use super::{time, AntigravityQuotaTrack, AntigravityTrackWindow, Api, WindowAcc};
+use super::{time, AntigravityQuotaTrack, Api, WindowAcc};
 use crate::{
     antigravity::auth,
     storage::{AppError, Result},
@@ -118,8 +118,6 @@ pub struct AccountUsage {
     pub id: String,
     pub name: String,
     pub tracks: Vec<AntigravityQuotaTrack>,
-    /// Always zero: every account is shown by its current quota periods.
-    pub total: AntigravityTrackWindow,
 }
 fn parse_remaining_decimal(bucket: &Value) -> Option<rust_decimal::Decimal> {
     use crate::usage::model::json_decimal;
@@ -402,7 +400,6 @@ impl AccountAccumulator {
             id: self.account.id,
             name: self.account.name,
             tracks,
-            total: WindowAcc::default().into_view(),
         }
     }
 }

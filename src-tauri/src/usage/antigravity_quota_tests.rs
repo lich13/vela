@@ -121,7 +121,6 @@ fn account_periods_ignore_history_filters_and_expire_without_extrapolation() {
             vec!["b", "a"]
         );
         let a = stats.accounts.iter().find(|a| a.id == "a").unwrap();
-        assert_eq!(a.total.requests, 0);
         assert_eq!(a.tracks[0].burst_5h.requests, 2);
         assert_eq!(a.tracks[0].burst_5h.tokens, 240);
         assert_eq!(a.tracks[0].weekly_7d.requests, 3);
@@ -397,9 +396,8 @@ fn hourly_cost_is_the_period_spend_over_the_time_since_it_began() {
     assert_eq!(gemini.burst_5h.cost_per_hour, "1.5");
     // The weekly period began six days before the five-hour one: 3 / 146.
     assert_eq!(gemini.weekly_7d.cost_per_hour, "0.0205");
-    // A period without spend, and the account as a whole.
+    // A period without spend.
     assert_eq!(two_hours_in.tracks[1].burst_5h.cost_per_hour, "0");
-    assert_eq!(two_hours_in.total.cost_per_hour, "0");
     assert_eq!(
         serde_json::to_value(&gemini.burst_5h).unwrap()["costPerHour"],
         "1.5"

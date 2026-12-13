@@ -89,7 +89,6 @@ fn independent_stats_keep_dedup_retries_model_ids_and_filters_aligned() {
         };
         let all = store.claude_stats(&filter, AT + 2000).unwrap();
         assert_eq!(all.requests, 4);
-        assert_eq!(all.sessions, 1);
         assert_eq!(all.unpriced_requests, 1);
         assert_eq!(
             all.providers

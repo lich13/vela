@@ -493,8 +493,7 @@ impl Learned {
     }
 }
 
-pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
-    let mut changed = false;
+pub(super) fn normalize_attempt(a: &mut Attempt) {
     if let Some((name, effort)) = a
         .model_display_name
         .as_deref()
@@ -511,43 +510,33 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
             }
             None => {}
         }
-        changed = true;
     }
     let mut resolved_alias = None;
     if let Some(alias) = resolve_model_alias(a.requested_model.as_deref()) {
         a.requested_model = Some(alias.canonical.to_owned());
         resolved_alias = Some(alias);
-        changed = true;
     }
     if let Some(alias) = resolve_model_alias(a.response_model.as_deref()) {
         a.response_model = Some(alias.canonical.to_owned());
         resolved_alias = Some(alias);
-        changed = true;
     }
     if let Some(alias) = resolve_model_alias(a.pricing_model.as_deref()) {
         if a.price.is_none() {
             a.pricing_model = Some(alias.canonical.to_owned());
-            changed = true;
         }
         resolved_alias.get_or_insert(alias);
     }
     if let Some(alias) = resolved_alias {
-        if a.model_display_name.is_none() {
-            a.model_display_name = Some(alias.display_name.to_owned());
-            changed = true;
-        }
+        a.model_display_name
+            .get_or_insert_with(|| alias.display_name.to_owned());
         if a.reasoning_effort.is_none() {
-            if let Some(effort) = alias.effort {
-                a.reasoning_effort = Some(effort.to_owned());
-                changed = true;
-            }
+            a.reasoning_effort = alias.effort.map(str::to_owned);
         }
         if a.price.is_none() && a.pricing_model.is_none() {
             a.pricing_model = a
                 .response_model
                 .clone()
                 .or_else(|| a.requested_model.clone());
-            changed = true;
         }
     }
     if a.requested_model.is_none() && a.response_model.is_none() {
@@ -560,7 +549,6 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
             if a.price.is_none() && a.pricing_model.is_none() {
                 a.pricing_model = Some(canonical.to_owned());
             }
-            changed = true;
         }
     }
     if a.reasoning_effort.as_deref() == Some("high")
@@ -568,7 +556,6 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
             || is_thinking_only_canonical_model(a.requested_model.as_deref()))
     {
         a.reasoning_effort = None;
-        changed = true;
     }
     if let Some(total) = a
         .first_token_ms
@@ -583,7 +570,6 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
             a.duration_ms = total;
             a.availability.insert("duration".into(), "reported".into());
             a.parse_reasons.retain(|s| s != "attempt_time_unreported");
-            changed = true;
         }
     } else if a.duration_ms == 0
         && a.availability
@@ -599,37 +585,24 @@ pub(super) fn normalize_attempt(a: &mut Attempt) -> bool {
         {
             a.parse_reasons.push("attempt_time_unreported".into());
         }
-        changed = true;
     }
 
     if let Some(inp) = a.tokens.input {
-        if a.tokens.cache_read.is_none() {
-            a.tokens.cache_read = Some(0);
-            changed = true;
-        }
+        let cache_read = *a.tokens.cache_read.get_or_insert(0);
         let inclusive = inp
-            .saturating_add(a.tokens.cache_read.unwrap_or(0))
+            .saturating_add(cache_read)
             .saturating_add(a.tokens.cache_write.unwrap_or(0));
-        if a.tokens.inclusive_input != Some(inclusive) {
-            a.tokens.inclusive_input = Some(inclusive);
-            changed = true;
-        }
-        if a.inclusive_input_tokens != Some(inclusive) {
-            a.inclusive_input_tokens = Some(inclusive);
-            changed = true;
-        }
+        a.tokens.inclusive_input = Some(inclusive);
+        a.inclusive_input_tokens = Some(inclusive);
     }
-
-    changed
 }
 
-pub(super) fn normalize_record(r: &mut Record) -> bool {
+pub(super) fn normalize_record(r: &mut Record) {
     if r.source != "antigravity" {
-        return false;
+        return;
     }
-    let mut changed = false;
     for a in &mut r.attempts {
-        changed |= normalize_attempt(a);
+        normalize_attempt(a);
     }
     let fallback = r.attempts.iter().rev().find_map(|a| {
         let model = a
@@ -654,7 +627,6 @@ pub(super) fn normalize_record(r: &mut Record) -> bool {
                 if a.price.is_none() {
                     a.pricing_model = pricing_model.clone();
                 }
-                changed = true;
             }
         }
     }
@@ -665,11 +637,9 @@ pub(super) fn normalize_record(r: &mut Record) -> bool {
                 .and_then(|d| a.started_at.checked_add(d))
             {
                 r.finished_at = Some(end);
-                changed = true;
             }
         }
     }
-    changed
 }
 #[derive(Default)]
 struct StepTime {
@@ -1023,21 +993,7 @@ fn record(
                     .then(|| resolve_model_alias(text(chat, &["responseModel"])))
                     .flatten()
             })
-            .or_else(|| resolve_model_alias(text(chat, &["model"])))
-            .or_else(|| {
-                explicit_attempt_model
-                    .is_none()
-                    .then(|| {
-                        resolve_model_alias(
-                            text(info, &["modelDisplayName"])
-                                .or_else(|| text(chat, &["modelDisplayName"]))
-                                .or_else(|| {
-                                    text(entry, &["StepMetadata", "chatModel", "modelDisplayName"])
-                                }),
-                        )
-                    })
-                    .flatten()
-            });
+            .or_else(|| resolve_model_alias(text(chat, &["model"])));
         // Only a backend name no list places keeps its own spelling, less the
         // effort suffix; that effort is then the attempt's.
         let (backend, suffix_effort) = match explicit_attempt_model.as_deref() {
@@ -2441,12 +2397,10 @@ pub struct AntigravityFamilyGroup {
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityUsageStats {
     pub requests: u64,
-    pub sessions: u64,
     pub cost_usd: String,
     pub unpriced_requests: u64,
     pub token_mix: AntigravityTokenMix,
     pub accounts: Vec<quota::AccountUsage>,
-    pub quota_error: Option<String>,
     #[serde(default)]
     pub providers: Vec<AntigravityProviderGroup>,
     pub families: Vec<AntigravityFamilyGroup>,
@@ -2583,7 +2537,6 @@ pub(super) struct UsageStatsAggregator {
     cache_savings: rust_decimal::Decimal,
     providers: BTreeMap<String, ProviderAcc>,
     families: BTreeMap<String, FamilyAcc>,
-    sessions: BTreeSet<String>,
 }
 
 impl UsageStatsAggregator {
@@ -2625,7 +2578,6 @@ impl UsageStatsAggregator {
             cache_savings: rust_decimal::Decimal::ZERO,
             providers: BTreeMap::new(),
             families: BTreeMap::new(),
-            sessions: BTreeSet::new(),
         }
     }
 
@@ -2779,10 +2731,6 @@ impl UsageStatsAggregator {
         fam.reasoning_tokens = fam.reasoning_tokens.saturating_add(tok_reasoning);
         fam.cost += row_cost;
         fam.reasoning_reported |= reported_reasoning;
-
-        if let Some(sid) = row.session_id.filter(|s| !s.is_empty()) {
-            self.sessions.insert(sid);
-        }
     }
 
     pub(super) fn finish(self) -> AntigravityUsageStats {
@@ -2841,11 +2789,8 @@ impl UsageStatsAggregator {
                 .then_with(|| a.family.cmp(&b.family))
         });
 
-        let total_sessions = self.sessions.len() as u64;
-
         AntigravityUsageStats {
             requests: self.requests,
-            sessions: total_sessions,
             cost_usd: fmt_usd(self.total_cost),
             unpriced_requests: self.unpriced_requests,
             token_mix: AntigravityTokenMix {
@@ -2868,7 +2813,6 @@ impl UsageStatsAggregator {
                 accounts.sort_by_key(|(order, _)| *order);
                 accounts.into_iter().map(|(_, a)| a.finish()).collect()
             },
-            quota_error: None,
             providers: provider_rows,
             families: family_rows,
         }

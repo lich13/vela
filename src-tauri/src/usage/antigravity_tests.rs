@@ -143,7 +143,7 @@ fn historical_repair_preserves_prices_and_identity_in_both_storage_formats() {
     .calculate(&old.attempts[0].tokens, None)
     .unwrap();
     old.attempts[0].price = Some(price.clone());
-    assert!(normalize_record(&mut old));
+    normalize_record(&mut old);
     store.write_batch(&[old.clone()], None).unwrap();
     let repaired = store.detail(&old.id).unwrap();
     assert_eq!(repaired.attempts[0].id, old.attempts[0].id);
@@ -1098,7 +1098,7 @@ fn known_placeholders_and_enums_resolve_pricing_and_effort_while_unknown_stays_u
         duration_ms: 1000,
         ..Attempt::default()
     };
-    assert!(normalize_attempt(&mut legacy));
+    normalize_attempt(&mut legacy);
     assert_eq!(
         legacy.model_display_name.as_deref(),
         Some("Claude Opus 4.6")
@@ -1402,7 +1402,6 @@ fn antigravity_stats_aggregate_token_mix_savings_dual_tracks_and_sessions() {
             .unwrap();
 
         assert_eq!(stats.requests, 3);
-        assert_eq!(stats.sessions, 2);
         assert_eq!(stats.token_mix.input, 23_000);
         assert_eq!(stats.token_mix.cache_read, 77_000);
         assert_eq!(stats.token_mix.output, 6_000);
@@ -1428,7 +1427,6 @@ fn antigravity_stats_aggregate_token_mix_savings_dual_tracks_and_sessions() {
         assert_eq!(stats.accounts[0].tracks[1].weekly_7d.requests, 1);
 
         assert_eq!(stats.families.len(), 2);
-        assert_eq!(stats.sessions, 2);
 
         // Verify session_id filter isolates logs cleanly in both v11 and v12.
         let alpha_logs = store
@@ -1606,8 +1604,10 @@ fn migration_cleans_up_legacy_thinking_high_effort_and_streaming_stats_match_bat
         gemini_high.attempts[0].model_display_name = Some("Gemini 3.1 Pro".into());
         gemini_high.attempts[0].reasoning_effort = Some("high".into());
 
-        assert!(normalize_record(&mut polluted));
-        assert!(!normalize_record(&mut gemini_high));
+        normalize_record(&mut polluted);
+        let clean = serde_json::to_value(&gemini_high).unwrap();
+        normalize_record(&mut gemini_high);
+        assert_eq!(serde_json::to_value(&gemini_high).unwrap(), clean);
         store
             .write_batch(&[polluted.clone(), gemini_high.clone()], None)
             .unwrap();
@@ -2309,8 +2309,10 @@ fn retry_attempt_without_model_inherits_final_attempt_model_and_repairs_existing
     legacy.attempts[0].requested_model = None;
     legacy.attempts[0].response_model = None;
     legacy.attempts[0].pricing_model = None;
-    assert!(normalize_record(&mut legacy));
-    assert!(!normalize_record(&mut legacy));
+    normalize_record(&mut legacy);
+    let once = serde_json::to_value(&legacy).unwrap();
+    normalize_record(&mut legacy);
+    assert_eq!(serde_json::to_value(&legacy).unwrap(), once);
     assert_eq!(
         legacy.attempts[0].response_model.as_deref(),
         Some("gemini-3.1-pro")
