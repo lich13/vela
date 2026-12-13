@@ -441,14 +441,13 @@ fn write_pair(
         ClientId::Dsh => return Err(AppError::new(code::CONFIG, "请使用 DSH profile 接入")),
         ClientId::Agy => return Err(unmanaged()),
         ClientId::Pi => return Err(pi_node()),
+        // Every Grok record carries its snapshot, which writes the file.
+        ClientId::Grok => return Err(AppError::new(code::RECOVERY, "缺少 Grok 配置事务")),
         ClientId::Codex => {
             let completed = complete(text, &parse(text)?)?;
             patch(completed.as_deref().unwrap_or(text), target)?
         }
         ClientId::Claude => super::claude_config::patch(text, target)?,
-        ClientId::Grok => super::grok_config::Snapshot::new(text, target)?
-            .applied()
-            .to_owned(),
     };
     let output = if let Some((hint, apply)) = hint {
         hint.patch(&output, apply)?

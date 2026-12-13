@@ -19,7 +19,6 @@ use toml_edit::{value, DocumentMut, Item, Table};
 const ENV_FILE: &str = "endpoint.env";
 const FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const PENDING_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-// Three bounded files, before/after images, and JSON string escaping.
 #[derive(Default)]
 pub struct Service(Mutex<Option<Pending>>);
 struct Pending {
@@ -255,10 +254,7 @@ fn migrate(text: &str, p: &Profile, known_managed: bool) -> Result<String> {
         "model_provider",
         "env_key",
         "env_http_headers",
-        "auth_provider",
-        "auth_provider_command",
         "api_base_url",
-        "mtls_cert_dir",
     ] {
         table.remove(field);
     }

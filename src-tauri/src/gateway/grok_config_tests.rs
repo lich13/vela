@@ -301,7 +301,7 @@ fn restore_keeps_external_edits_outside_the_managed_selector_and_model() {
     let original = config_with_model_fields(
         "api_backend = \"responses\"\nbase_url = \"https://upstream.example.invalid/v1\"\napi_key = \"fixture-original-key\"",
     );
-    let snapshot = grok_config::Snapshot::new(&original, &target).unwrap();
+    let snapshot = grok_config::Snapshot::with_protocol(&original, &target, None).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.toml");
     fs::write(&path, &original).unwrap();
@@ -346,7 +346,7 @@ fn restore_reports_managed_external_edits_and_preserves_the_file() {
     let original = config_with_model_fields(
         "api_backend = \"responses\"\nbase_url = \"https://upstream.example.invalid/v1\"\napi_key = \"fixture-original-key\"",
     );
-    let snapshot = grok_config::Snapshot::new(&original, &target).unwrap();
+    let snapshot = grok_config::Snapshot::with_protocol(&original, &target, None).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.toml");
     fs::write(&path, &original).unwrap();
