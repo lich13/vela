@@ -385,15 +385,16 @@ export const gatewayDemo: GatewayState = {
   modelCatalogError: null,
 };
 
-export const claudeGatewayDemo: GatewayState = {
-  ...structuredClone(gatewayDemo),
+/** Claude Code's gateway, made of `base`: its providers under Claude's names. */
+export const claudeGatewayOf = (base: GatewayState): GatewayState => ({
+  ...structuredClone(base),
   clientId: "claude",
   revision: "preview-claude",
   address: "http://127.0.0.1:43721",
-  settings: { ...gatewayDemo.settings },
+  settings: { ...base.settings },
   selected: "claude-primary",
   configProvider: "claude-primary",
-  providers: gatewayDemo.providers.map((p, i) => ({
+  providers: base.providers.map((p, i) => ({
     ...structuredClone(p),
     id: `claude-${p.id}`,
     name: i ? "Claude 备用供应商" : "claude.example.com",
@@ -401,22 +402,25 @@ export const claudeGatewayDemo: GatewayState = {
     allowedModels: null,
     riskCodes: [...DEFAULT_RISK_CODES.claude],
   })),
-};
+});
+export const claudeGatewayDemo = claudeGatewayOf(gatewayDemo);
 
-export const grokGatewayDemo: GatewayState = {
-  ...structuredClone(gatewayDemo),
+/** Grok Build's gateway, made of `base`: its providers on Responses, none handing off. */
+export const grokGatewayOf = (base: GatewayState): GatewayState => ({
+  ...structuredClone(base),
   clientId: "grok",
   revision: "preview-grok",
   address: "http://127.0.0.1:43721/v1",
-  settings: { ...gatewayDemo.settings },
+  settings: { ...base.settings },
   handoffWaiting: [],
-  providers: gatewayDemo.providers.map((p) => ({
+  providers: base.providers.map((p) => ({
     ...structuredClone(p),
     protocol: "responses",
     handoffAfterCompaction: false,
     takeNewThreads: false,
   })),
-};
+});
+export const grokGatewayDemo = grokGatewayOf(gatewayDemo);
 
 /** pi's gateway: a provider on each of three protocols, and its node written. */
 export const piGatewayDemo: GatewayState = {
