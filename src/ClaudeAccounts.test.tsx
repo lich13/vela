@@ -459,6 +459,38 @@ describe("ClaudeAccounts", () => {
     );
   });
 
+  it("holds the delete confirmation open while the request is out, so its failure shows there", async () => {
+    const setError = vi.fn();
+    let fail!: (error: unknown) => void;
+    answer({
+      delete_claude_account: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    });
+    render(<ClaudeAccounts notify={vi.fn()} setError={setError} />);
+    await screen.findByText("工作账号");
+    fireEvent.click(within(row("个人账号")).getByText("删除"));
+    const remove = screen.getByRole("dialog", { name: "删除账号" });
+    const cancel = within(remove).getByRole("button", { name: "取消" });
+    expect(cancel).toBeEnabled();
+    fireEvent.click(within(remove).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(cancel).toBeDisabled());
+    fireEvent.click(cancel);
+    await act(async () => {
+      fail({ code: "CONFLICT", message: "Claude 登录状态已变化，请刷新后重试" });
+    });
+    expect(await within(remove).findByRole("alert")).toHaveTextContent(
+      "Claude 登录状态已变化，请刷新后重试",
+    );
+    expect(setError).not.toHaveBeenCalledWith(
+      "Claude 登录状态已变化，请刷新后重试",
+    );
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("auto-updates accounts from claude-auth-state events", async () => {
     const notify = vi.fn();
     answer();

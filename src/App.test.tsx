@@ -810,6 +810,41 @@ describe("user workflows", () => {
       screen.queryByRole("dialog", { name: "确认操作" }),
     ).not.toBeInTheDocument();
   });
+  it("holds a Codex account's delete dialog open while the request is out, so its failure shows there", async () => {
+    const user = userEvent.setup();
+    let fail!: (error: unknown) => void;
+    const answer = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(
+      async (name: string, args: Record<string, unknown>) =>
+        name === "delete_account"
+          ? new Promise((_, reject) => {
+              fail = reject;
+            })
+          : answer(name, args),
+    );
+    render(<App />);
+    await user.click(
+      within(
+        (await screen.findByText("工作账号")).closest<HTMLElement>(
+          ".account-row",
+        )!,
+      ).getByText("删除"),
+    );
+    const dialog = within(screen.getByRole("dialog", { name: "删除账号" }));
+    const close = dialog.getByRole("button", { name: "关闭对话框" });
+    expect(close).toBeEnabled();
+    await user.click(dialog.getByRole("button", { name: "删除账号" }));
+    expect(close).toBeDisabled();
+    await user.click(close);
+    await user.keyboard("{Escape}");
+    await act(async () => {
+      fail({ code: "ACCOUNT", message: "账号不存在" });
+    });
+    expect(await dialog.findByRole("alert")).toHaveTextContent("账号不存在");
+    expect(close).toBeEnabled();
+    await user.click(close);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
   it("asks before a client switch drops the rename draft of the Claude or the Antigravity accounts", async () => {
     const user = userEvent.setup();
     withClientAccounts();

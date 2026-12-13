@@ -561,7 +561,7 @@ export default function PiAccounts({
                 </p>
               )}
               <div className="modal-actions">
-                <button type="button" onClick={closeDialog}>
+                <button type="button" disabled={busy} onClick={closeDialog}>
                   取消
                 </button>
                 {dialog.type === "delete" ? (

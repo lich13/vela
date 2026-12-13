@@ -539,16 +539,20 @@ export function SettingsForm({
 
 export function AccountEdit({
   dialog,
+  busy,
+  setBusy,
   onDirtyChange,
   onDone,
 }: {
   dialog: { action: "rename" | "delete"; account: Account };
+  /** Held by the window, whose dialog stays open while the request is out. */
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onDone: (s: ViewState) => void;
 }) {
   const [name, setName] = useState(dialog.account.name),
-    [error, setError] = useTransientError(),
-    [busy, setBusy] = useState(false);
+    [error, setError] = useTransientError();
   const isDirty = dialog.action === "rename" && name !== dialog.account.name;
   useDirtyReport(isDirty, onDirtyChange);
   return (

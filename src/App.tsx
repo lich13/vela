@@ -479,6 +479,9 @@ function Shell() {
       setBusy(false);
     }
   };
+  // A rename or a delete that is out keeps its dialog open, where its failure
+  // is told.
+  const [editBusy, setEditBusy] = useState(false);
   const switchAccount = (a: Account) =>
     void action(async () => {
       if (!state) return;
@@ -1049,6 +1052,7 @@ function Shell() {
                     ? "重命名账号"
                     : "删除账号"
           }
+          busy={editBusy}
           onClose={() => {
             void (async () => {
               const needsCloseConfirm =
@@ -1116,6 +1120,8 @@ function Shell() {
           ) : (
             <AccountEdit
               dialog={dialog}
+              busy={editBusy}
+              setBusy={setEditBusy}
               onDirtyChange={dialogDraftChanged}
               onDone={(s) => {
                 setState(s);

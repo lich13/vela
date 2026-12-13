@@ -516,6 +516,37 @@ describe("AntigravityAccounts", () => {
     expect(setError).not.toHaveBeenCalledWith("Antigravity 凭据状态已变更");
   });
 
+  it("holds the delete confirmation open while the request is out, so its failure shows there", async () => {
+    const setError = vi.fn();
+    let fail!: (error: unknown) => void;
+    mockCommand.mockImplementation(async (name: string) =>
+      name === "delete_antigravity_account"
+        ? new Promise((_, reject) => {
+            fail = reject;
+          })
+        : initialState,
+    );
+    render(<AntigravityAccounts notify={vi.fn()} setError={setError} />);
+    await screen.findByText("OAuth 主号");
+    fireEvent.click(within(row("OAuth 备号")).getByText("删除"));
+    const remove = screen.getByRole("dialog", { name: "删除账号" });
+    const cancel = within(remove).getByRole("button", { name: "取消" });
+    expect(cancel).toBeEnabled();
+    fireEvent.click(within(remove).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(cancel).toBeDisabled());
+    fireEvent.click(cancel);
+    await act(async () => {
+      fail({ code: "CONFLICT", message: "Antigravity 凭据状态已变更" });
+    });
+    expect(await within(remove).findByRole("alert")).toHaveTextContent(
+      "Antigravity 凭据状态已变更",
+    );
+    expect(setError).not.toHaveBeenCalledWith("Antigravity 凭据状态已变更");
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("explains how an account appears when none is saved", async () => {
     mockCommand.mockResolvedValue({
       ...initialState,

@@ -293,6 +293,42 @@ it("splits off a login that was taken for a renewal", async () => {
   expect(screen.queryByRole("button", { name: "拆分" })).toBeNull();
 });
 
+it("holds the split and the delete confirmations open while the request is out, so a failure shows there", async () => {
+  const user = userEvent.setup();
+  let fail!: (error: unknown) => void;
+  const held = () =>
+    new Promise((_, reject) => {
+      fail = reject;
+    });
+  answers.split_pi_account = held;
+  answers.delete_pi_account = held;
+  page();
+  await screen.findByRole("region", { name: "Anthropic" });
+  for (const [entry, title, submit] of [
+    ["不是同一个账号", "不是同一个账号", "拆分"],
+    ["删除", "删除账号", "删除"],
+  ]) {
+    await user.click(
+      (await menu(user, "个人账号")).getByRole("button", { name: entry }),
+    );
+    const dialog = within(screen.getByRole("dialog", { name: title }));
+    const cancel = dialog.getByRole("button", { name: "取消" });
+    expect(cancel).toBeEnabled();
+    await user.click(dialog.getByRole("button", { name: submit }));
+    expect(cancel).toBeDisabled();
+    await user.click(cancel);
+    await act(async () => {
+      fail({ code: "BUSY", message: "pi 正在更新登录，请稍后重试" });
+    });
+    expect(await dialog.findByRole("alert")).toHaveTextContent(
+      "pi 正在更新登录，请稍后重试",
+    );
+    expect(setError).not.toHaveBeenCalledWith("pi 正在更新登录，请稍后重试");
+    await user.click(cancel);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  }
+});
+
 it("renames an account and deletes one that is not signed in", async () => {
   const user = userEvent.setup();
   answers.rename_pi_account = () =>
