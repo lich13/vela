@@ -2245,6 +2245,9 @@ impl<'a> Session<'a> {
             super::routing::capacity_owner(g.client_id(), manual, ownership.as_deref());
         let mut budget = Budget::new(cfg.queue_seconds);
         budget.traffic = Some(traffic.clone());
+        // Admission asks it again, as the turn waits, of the providers as
+        // they are then set and were seen to answer.
+        budget.set_needs(turn_needs(first_hints.as_ref()));
         budget.follow(ownership.as_deref());
         if cursor_pinned && !manual {
             budget.hold_provider();
@@ -2456,6 +2459,7 @@ impl<'a> Session<'a> {
         self.manual = self.g.request_state().store.mode == "manual";
         let requirement = Requirement::model(self.current_model.as_deref());
         let hints = self.replay_hints.clone();
+        let needs = turn_needs(hints.as_ref());
         let cursor_bound = self.unknown_affinity
             || hints
                 .as_ref()
@@ -2491,6 +2495,7 @@ impl<'a> Session<'a> {
                             .contains(&(r.provider.id.clone(), r.provider.version.clone()))
                         && r.accepts_protocol(self.uri.path())
                         && requirement.allows(r.provider.allowed_models.as_deref())
+                        && self.g.admits(r, needs)
                 })
                 .collect();
             if manual {
@@ -2675,6 +2680,7 @@ impl<'a> Session<'a> {
         )?;
         let mut budget = Budget::new(self.cfg.queue_seconds);
         budget.traffic = Some(self.traffic.clone());
+        budget.set_needs(needs);
         budget.handoff_owner = self
             .ownership
             .as_ref()
@@ -3047,6 +3053,7 @@ impl<'a> Session<'a> {
             .describe(Some(&self.route.provider.id), model.as_deref(), "admission");
         let speed = crate::usage::model::speed(&frame_value["speed"]);
         let hints = super::replay::RequestHints::from_value(frame_value, false).ok();
+        let needs = turn_needs(hints.as_ref());
         let enabled = {
             let state = self.g.request_state();
             self.manual = state.store.mode == "manual";
@@ -3227,7 +3234,7 @@ impl<'a> Session<'a> {
             let refreshed = match self.g.route(&self.route.provider.id).filter(|r| {
                 self.g.is_mode_eligible(&r.provider.id)
                     && requirement.allows(r.provider.allowed_models.as_deref())
-                    && self.g.admits(r, turn_needs(hints.as_ref()))
+                    && self.g.admits(r, needs)
             }) {
                 Some(refreshed) => refreshed,
                 None if !self.g.is_mode_eligible(&self.route.provider.id) => {
@@ -3247,6 +3254,7 @@ impl<'a> Session<'a> {
         self.tail_deadline = None;
         let mut budget = Budget::new(self.cfg.queue_seconds);
         budget.traffic = Some(self.traffic.clone());
+        budget.set_needs(needs);
         budget.follow(self.ownership.as_deref());
         if let Some(lease) = &self.ownership {
             let (intake, owner) = lease.admission_policy();
@@ -3268,7 +3276,7 @@ impl<'a> Session<'a> {
                 .filter(|r| {
                     r.accepts_protocol(self.uri.path())
                         && requirement.allows(r.provider.allowed_models.as_deref())
-                        && self.g.admits(r, turn_needs(hints.as_ref()))
+                        && self.g.admits(r, needs)
                 })
                 .collect();
             admission_routes =
