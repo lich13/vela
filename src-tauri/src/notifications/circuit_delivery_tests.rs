@@ -4,7 +4,10 @@ use crate::{
     events::{Action, HealthScope, Reason, Record},
     gateway::ClientId,
 };
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 const PROVIDER: &str = "00000000-0000-0000-0000-000000000001";
 
@@ -93,6 +96,53 @@ fn circuit_keys_follow_health_scope_and_suppress_provider_duplicates_for_300_sec
     assert!(gate.begin(&provider_model_b, now + Duration::from_secs(300)));
     assert!(gate.begin(&model_a, now + Duration::from_secs(1)));
     assert!(gate.begin(&model_b, now + Duration::from_secs(1)));
+}
+
+#[test]
+fn unscoped_circuit_keys_split_by_model_and_other_reasons_keep_their_own_keys() {
+    let provider_wide = key(&circuit(
+        "fixture-model",
+        HealthScope::Provider,
+        ClientId::Codex,
+        PROVIDER,
+    ));
+    let mut unscoped = circuit(
+        "fixture-model",
+        HealthScope::Provider,
+        ClientId::Codex,
+        PROVIDER,
+    );
+    unscoped.details.health_scope = None;
+    let unscoped_key = key(&unscoped);
+    unscoped.model = Some("fixture-other-model".into());
+    assert_ne!(key(&unscoped), unscoped_key);
+
+    let mut seen = HashSet::new();
+    for (reason, action) in [
+        (Reason::ModelUnavailable, Action::TryingNext),
+        (Reason::Authentication, Action::Returned),
+        (Reason::FailoverExhausted, Action::Returned),
+        (Reason::Network, Action::Returned),
+        (Reason::UpstreamService, Action::Returned),
+        (Reason::ProtocolError, Action::Returned),
+        (Reason::Capacity, Action::Returned),
+        (Reason::RateLimit, Action::Returned),
+    ] {
+        let mut record = Record::new(
+            Some(ClientId::Codex),
+            Some(PROVIDER),
+            Some("fixture-model"),
+            reason,
+            action,
+            Some(429),
+            Some(8),
+        );
+        record.details.upstream_code = Some("fixture-terminal".into());
+        let other = key(&record);
+        assert_ne!(other, provider_wide);
+        assert_ne!(other, unscoped_key);
+        assert!(seen.insert(other));
+    }
 }
 
 #[test]

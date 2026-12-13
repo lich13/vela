@@ -13,9 +13,6 @@ use std::sync::{
 use tauri::Manager;
 pub(crate) mod delivery;
 mod native;
-#[cfg(test)]
-#[path = "events_notification_scope_tests.rs"]
-mod notification_scope_tests;
 use native::permission;
 static ASKING: AtomicBool = AtomicBool::new(false);
 static DELIVERY: Mutex<delivery::Status> = Mutex::new(delivery::Status::Idle);
