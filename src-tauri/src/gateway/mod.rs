@@ -2001,68 +2001,17 @@ impl Gateway {
     }
     /// The edit a client's provider form sends, with a new provider that
     /// names nothing to take over set to take every kind the client has.
-    pub fn with_new_provider_defaults(&self, edit: Edit) -> Edit {
-        match edit {
-            Edit::SaveProvider {
-                delegate,
-                id: None,
-                end_on_message_stop,
-                filter_count_tokens,
-                buffer_complete_response,
-                endless_mode,
-                upstream_retry_seconds,
-                normal_retry_seconds,
-                risk_codes,
-                retry_intensity,
-                limit_retry_seconds,
-                limit_rest_seconds,
-                base_url,
-                token,
-                quota_access_token,
-                name,
-                kind,
-                account,
-            } => Edit::SaveProvider {
-                delegate: delegate.or_everything(self.0.client),
-                id: None,
-                end_on_message_stop,
-                filter_count_tokens,
-                buffer_complete_response,
-                endless_mode,
-                upstream_retry_seconds,
-                normal_retry_seconds,
-                risk_codes,
-                retry_intensity,
-                limit_retry_seconds,
-                limit_rest_seconds,
-                base_url,
-                token,
-                quota_access_token,
-                name,
-                kind,
-                account,
-            },
-            Edit::SaveGrokProvider {
-                buffer_complete_response,
-                delegate,
-                id: None,
-                base_url,
-                token,
-                quota_access_token,
-                name,
-                protocol,
-            } => Edit::SaveGrokProvider {
-                buffer_complete_response,
-                delegate: delegate.or_everything(self.0.client),
-                id: None,
-                base_url,
-                token,
-                quota_access_token,
-                name,
-                protocol,
-            },
-            edit => edit,
+    pub fn with_new_provider_defaults(&self, mut edit: Edit) -> Edit {
+        if let Edit::SaveProvider {
+            delegate, id: None, ..
         }
+        | Edit::SaveGrokProvider {
+            delegate, id: None, ..
+        } = &mut edit
+        {
+            *delegate = std::mem::take(delegate).or_everything(self.0.client);
+        }
+        edit
     }
     /// The provider `id` with its tokens, for another instance to add.
     pub fn provider_copy(&self, id: &str) -> Result<ProviderCopy> {
