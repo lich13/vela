@@ -4,33 +4,22 @@
 //!
 //! Every fixture is synthetic and lives in a private temporary directory.
 
-use super::{model::*, pricing::Pricing, query, storage_v12, store::Store, Service};
+use super::{
+    model::*,
+    pricing::Pricing,
+    query, storage_v12,
+    store::Store,
+    test_support::{self, counted, version},
+    Service,
+};
 use rusqlite::Connection;
-use std::path::Path;
 
 const AT: i64 = 1_793_900_000_000;
 
 fn request(id: &str, client: &str, operation: Operation, billable: Option<bool>) -> Record {
-    Record {
-        id: safe_id(id),
-        client: client.into(),
-        source: "proxy".into(),
-        started_at: AT,
-        finished_at: Some(AT + 1000),
-        completed: true,
-        attempts: vec![Attempt {
-            id: safe_id(&format!("{id}-attempt")),
-            provider: Some("fixture-provider".into()),
-            started_at: AT,
-            duration_ms: 1000,
-            status: Some(200),
-            outcome: "success".into(),
-            operation,
-            billable,
-            ..Default::default()
-        }],
-        ..Default::default()
-    }
+    let mut record = test_support::request(id, client, operation, AT);
+    record.attempts[0].billable = billable;
+    record
 }
 fn model_request(id: &str, operation: Operation) -> Record {
     let mut record = request(id, "dsh", operation, None);
@@ -45,36 +34,11 @@ fn model_request(id: &str, operation: Operation) -> Record {
     };
     record
 }
-fn version(dir: &Path) -> i64 {
-    Connection::open(dir.join("usage.sqlite"))
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap()
-}
 /// The ids of the requests a filter on `operation` lists, in order.
 fn listed(store: &Store, operation: &str) -> Vec<String> {
-    let mut ids: Vec<_> = store
-        .logs(&Filter {
-            operation: Some(operation.into()),
-            ..Filter::default()
-        })
-        .unwrap()
-        .rows
-        .into_iter()
-        .map(|row| row.id)
-        .collect();
+    let mut ids = test_support::listed(store, operation);
     ids.sort();
     ids
-}
-fn counted(store: &Store, operation: &str) -> u64 {
-    store
-        .dashboard(&Filter {
-            operation: Some(operation.into()),
-            ..Filter::default()
-        })
-        .unwrap()
-        .totals
-        .requests
 }
 fn ids(names: &[&str]) -> Vec<String> {
     let mut ids: Vec<_> = names.iter().map(|name| safe_id(name)).collect();

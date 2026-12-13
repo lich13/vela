@@ -5,7 +5,7 @@ use super::{
     pricing::Pricing,
     sessions,
     store::Store,
-    Service,
+    test_support, Service,
 };
 use serde_json::json;
 use std::{
@@ -152,48 +152,26 @@ fn claude_message(content: String, output: u64) -> serde_json::Value {
 
 fn attempt(id: &str, source: &str, tokens: Tokens) -> Attempt {
     Attempt {
-        id: format!("{id}-attempt"),
-        provider: (source == "proxy").then(|| "fixture-provider".into()),
         requested_model: Some("fixture-request-model".into()),
         response_model: Some("fixture-response-model".into()),
         pricing_model: Some("fixture-response-model".into()),
-        response_id: Some(safe_id(id)),
-        status: (source == "proxy").then_some(200),
-        outcome: "success".into(),
-        started_at: BASE,
-        duration_ms: 100,
-        stream: source == "proxy",
-        transport: if source == "proxy" { "http" } else { "session" }.into(),
-        tokens,
-        ..Attempt::default()
+        ..test_support::attempt(id, source, BASE, tokens)
     }
 }
 
 fn price_snapshot(cost: &str) -> PriceSnapshot {
     PriceSnapshot {
-        version: "fixture-price-v1".into(),
-        source: "fixture-catalog".into(),
         model: "fixture-response-model".into(),
         multiplier: "1.25".into(),
-        rates: [("input".into(), "0.00001".into())].into_iter().collect(),
-        cost: cost.into(),
-        basis: Some(json!({"input_cost_per_token":"0.00001"})),
+        ..test_support::price("fixture-price-v1", cost)
     }
 }
 
 fn record(id: &str, source: &str, tokens: Tokens) -> Record {
     Record {
-        id: id.into(),
-        client: if source == "proxy" {
-            "codex".into()
-        } else {
-            source.into()
-        },
-        source: source.into(),
-        started_at: BASE,
+        client: if source == "proxy" { "codex" } else { source }.into(),
         completed: source == "proxy",
-        attempts: vec![attempt(id, source, tokens)],
-        ..Record::default()
+        ..test_support::record(id, source, BASE, vec![attempt(id, source, tokens)])
     }
 }
 

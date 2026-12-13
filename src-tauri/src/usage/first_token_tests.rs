@@ -1,5 +1,5 @@
 // 覆盖首 Token 延迟与会话统计来源。
-use super::{model::*, store::Store, Service};
+use super::{model::*, store::Store, test_support, Service};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -7,52 +7,35 @@ const DAY: i64 = 86_400_000;
 const BASE: i64 = 20_000 * DAY;
 
 fn record(id: &str, first_token_ms: Option<u64>) -> Record {
-    Record {
-        id: id.into(),
-        client: "codex".into(),
-        source: "proxy".into(),
-        started_at: BASE,
-        completed: true,
-        attempts: vec![Attempt {
-            id: format!("{id}-attempt"),
-            provider: Some("fixture-provider".into()),
-            requested_model: Some("fixture-model".into()),
-            response_model: Some("fixture-model".into()),
-            pricing_model: Some("fixture-model".into()),
-            response_id: Some(format!("{id}-response")),
-            status: Some(200),
-            outcome: "success".into(),
-            started_at: BASE,
-            duration_ms: 1_000,
-            first_token_ms,
-            stream: true,
-            transport: "http".into(),
-            tokens: Tokens {
-                input: Some(10),
-                output: Some(2),
-                ..Tokens::default()
-            },
-            price: Some(PriceSnapshot {
-                version: "fixture-price-v1".into(),
-                source: "fixed".into(),
-                model: "fixture-model".into(),
-                multiplier: "1".into(),
-                rates: [
-                    ("input".into(), "0.1".into()),
-                    ("output".into(), "0.2".into()),
-                ]
-                .into_iter()
-                .collect(),
-                cost: "1.4".into(),
-                basis: Some(json!({
-                    "input_cost_per_token": "0.1",
-                    "output_cost_per_token": "0.2"
-                })),
-            }),
-            ..Attempt::default()
-        }],
-        ..Record::default()
-    }
+    let tokens = Tokens {
+        input: Some(10),
+        output: Some(2),
+        ..Tokens::default()
+    };
+    let attempt = Attempt {
+        response_id: Some(format!("{id}-response")),
+        duration_ms: 1_000,
+        first_token_ms,
+        price: Some(PriceSnapshot {
+            version: "fixture-price-v1".into(),
+            source: "fixed".into(),
+            model: "fixture-model".into(),
+            multiplier: "1".into(),
+            rates: [
+                ("input".into(), "0.1".into()),
+                ("output".into(), "0.2".into()),
+            ]
+            .into_iter()
+            .collect(),
+            cost: "1.4".into(),
+            basis: Some(json!({
+                "input_cost_per_token": "0.1",
+                "output_cost_per_token": "0.2"
+            })),
+        }),
+        ..test_support::attempt(id, "proxy", BASE, tokens)
+    };
+    test_support::record(id, "proxy", BASE, vec![attempt])
 }
 
 fn filter(source: Option<&str>) -> Filter {

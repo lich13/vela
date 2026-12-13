@@ -3,6 +3,7 @@ use super::{
     pricing::{Config, Pricing, Quote},
     sessions,
     store::Store,
+    test_support::{self, between, fixture, local_boundary},
     Service,
 };
 use serde_json::{json, Value};
@@ -17,24 +18,6 @@ const DAY: i64 = 86_400_000;
 const BASE: i64 = 20_000 * DAY;
 const DEDUP_WINDOW: i64 = 10 * 60_000;
 const OUTSIDE_DEDUP_WINDOW: i64 = DEDUP_WINDOW + 1;
-
-fn local_boundary(at: i64, day_offset: i64, hour: u32) -> i64 {
-    use chrono::TimeZone;
-    let local = chrono::Local.timestamp_millis_opt(at).single().unwrap();
-    let date = local.date_naive() + chrono::Duration::days(day_offset);
-    chrono::Local
-        .from_local_datetime(&date.and_hms_opt(hour, 0, 0).unwrap())
-        .earliest()
-        .unwrap()
-        .timestamp_millis()
-}
-
-fn fixture() -> (tempfile::TempDir, Store, Pricing) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let prices = Pricing::new(dir.path()).unwrap();
-    (dir, store, prices)
-}
 
 fn write_jsonl(path: &Path, rows: &[Value]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -96,11 +79,7 @@ fn import(store: &mut Store, prices: &Pricing, client: &str, home: &Path) -> ses
 }
 
 fn all_time() -> Filter {
-    Filter {
-        start: Some(BASE),
-        end: Some(BASE + 100 * DAY),
-        ..Filter::default()
-    }
+    between(BASE, BASE + 100 * DAY)
 }
 
 fn record(id: &str, client: &str, source: &str, at: i64) -> Record {
@@ -159,13 +138,8 @@ fn cost(snapshot: Option<PriceSnapshot>) -> String {
 
 fn price_snapshot(cost: &str) -> PriceSnapshot {
     PriceSnapshot {
-        version: "fixture-price-v1".into(),
-        source: "fixture-catalog".into(),
-        model: "fixture-model".into(),
-        multiplier: "1".into(),
-        rates: BTreeMap::from([("input".into(), "0.00001".into())]),
-        cost: cost.into(),
         basis: None,
+        ..test_support::price("fixture-price-v1", cost)
     }
 }
 

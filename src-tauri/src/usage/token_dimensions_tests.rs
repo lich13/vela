@@ -3,52 +3,24 @@
 use super::{
     model::{safe_id, Attempt, Meter, PriceSnapshot, Record, Tokens},
     store::Store,
+    test_support,
 };
 use serde_json::json;
-use std::collections::BTreeMap;
 
 const BASE: i64 = 40_000 * 86_400_000;
 
 fn price(cost: &str) -> PriceSnapshot {
-    PriceSnapshot {
-        version: "fixture-price-v020".into(),
-        source: "fixture-catalog".into(),
-        model: "fixture-model".into(),
-        multiplier: "1".into(),
-        rates: BTreeMap::from([("input".into(), "0.00001".into())]),
-        cost: cost.into(),
-        basis: Some(json!({"input_cost_per_token":"0.00001"})),
-    }
+    test_support::price("fixture-price-v020", cost)
 }
 
 fn attempt(id: &str, source: &str, tokens: Tokens) -> Attempt {
-    Attempt {
-        id: format!("{id}-attempt"),
-        provider: (source == "proxy").then(|| "fixture-provider".into()),
-        requested_model: Some("fixture-model".into()),
-        response_model: Some("fixture-model".into()),
-        pricing_model: Some("fixture-model".into()),
-        response_id: Some(safe_id(id)),
-        status: (source == "proxy").then_some(200),
-        outcome: "success".into(),
-        started_at: BASE,
-        duration_ms: 100,
-        stream: source == "proxy",
-        transport: if source == "proxy" { "http" } else { "session" }.into(),
-        tokens,
-        ..Attempt::default()
-    }
+    test_support::attempt(id, source, BASE, tokens)
 }
 
 fn record(id: &str, source: &str, tokens: Tokens) -> Record {
     Record {
-        id: id.into(),
-        client: "codex".into(),
-        source: source.into(),
-        started_at: BASE,
         completed: source == "proxy",
-        attempts: vec![attempt(id, source, tokens)],
-        ..Record::default()
+        ..test_support::record(id, source, BASE, vec![attempt(id, source, tokens)])
     }
 }
 

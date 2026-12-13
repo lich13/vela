@@ -1,7 +1,12 @@
 //! pi's session files, as pi 1.9.0 wrote them against a fake upstream on
 //! the loopback (`fixtures/pi`, every text replaced), read as a sync reads
 //! them and set against the gateway's records.
-use super::super::{pricing::Pricing, sessions, store::Store};
+use super::super::{
+    pricing::Pricing,
+    sessions,
+    store::Store,
+    test_support::{between, fixture},
+};
 use super::*;
 use serde_json::json;
 use std::fs;
@@ -23,12 +28,6 @@ const COMPACTION_VELA: &str = include_str!("fixtures/pi/compaction-vela.jsonl");
 const COMPACTION_DIRECT: &str = include_str!("fixtures/pi/compaction-direct.jsonl");
 const VELA_PORT: u16 = crate::gateway::DEFAULT_SHARED_PORT;
 
-fn fixture() -> (tempfile::TempDir, Store, Pricing) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let pricing = Pricing::new(dir.path()).unwrap();
-    (dir, store, pricing)
-}
 /// pi's agent directory under `dir`, with `relay` at `relay`.
 fn home(dir: &Path, relay: &str) -> PathBuf {
     let home = dir.join("agent");
@@ -55,11 +54,7 @@ fn sync(store: &mut Store, pricing: &Pricing, home: &Path) -> sessions::Report {
     sessions::sync(store, pricing, &Settings::default(), "pi", home, false).unwrap()
 }
 fn all_time() -> Filter {
-    Filter {
-        start: Some(1_700_000_000_000),
-        end: Some(1_900_000_000_000),
-        ..Filter::default()
-    }
+    between(1_700_000_000_000, 1_900_000_000_000)
 }
 fn requests(store: &Store) -> u64 {
     store.dashboard(&all_time()).unwrap().totals.requests

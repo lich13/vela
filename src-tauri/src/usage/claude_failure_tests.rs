@@ -1,6 +1,12 @@
 //! Claude Code writes an API error into its session file in place of an
 //! answer. These read such files as a sync does and say what is left of them.
-use super::super::{model::*, pricing::Pricing, query, storage_v12, store::Store};
+use super::super::{
+    model::*,
+    pricing::Pricing,
+    query, storage_v12,
+    store::Store,
+    test_support::{between, fixture},
+};
 use super::{sync, Report};
 use serde_json::{json, Value};
 use std::{fs, io::Write, path::Path};
@@ -14,13 +20,6 @@ const SESSION: &str = include_str!("fixtures/v015/claude-api-error.jsonl");
 /// The session of that file.
 const FIXTURE: &str = "fixture-claude-session";
 
-fn fixture() -> (tempfile::TempDir, Store, Pricing) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let prices = Pricing::new(dir.path()).unwrap();
-    (dir, store, prices)
-}
-
 fn write(home: &Path, relative: &str, contents: &str) {
     let path = home.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -32,11 +31,7 @@ fn read(store: &mut Store, prices: &Pricing, home: &Path, rebuild: bool) -> Repo
 }
 
 fn all_time() -> Filter {
-    Filter {
-        start: Some(BASE - DAY),
-        end: Some(BASE + 100 * DAY),
-        ..Filter::default()
-    }
+    between(BASE - DAY, BASE + 100 * DAY)
 }
 
 fn rows(store: &Store) -> Vec<Record> {

@@ -6,20 +6,16 @@ use super::{
     bodies,
     model::{Attempt, Filter, PriceSnapshot, Record, Tokens, TransferMetadata},
     store::Store,
+    test_support,
 };
 use rusqlite::Connection;
 use serde_json::json;
-use std::collections::BTreeMap;
 
 fn price(cost: &str) -> PriceSnapshot {
     PriceSnapshot {
-        version: "fixture-price-v022".into(),
-        source: "fixture-catalog".into(),
-        model: "fixture-model".into(),
         multiplier: "1.5".into(),
-        rates: BTreeMap::from([("input".into(), "0.00001".into())]),
-        cost: cost.into(),
         basis: Some(json!({"input_cost_per_token":"0.00001","fixture":true})),
+        ..test_support::price("fixture-price-v022", cost)
     }
 }
 
@@ -30,25 +26,15 @@ fn attempt(
     terminal_at: Option<i64>,
     price: Option<PriceSnapshot>,
 ) -> Attempt {
+    let tokens = Tokens {
+        input: Some(10),
+        output: Some(2),
+        inclusive_input: Some(10),
+        ..Tokens::default()
+    };
     Attempt {
-        id: format!("{id}-attempt"),
-        provider: (source == "proxy").then(|| "fixture-provider".into()),
-        requested_model: Some("fixture-model".into()),
-        response_model: Some("fixture-model".into()),
-        pricing_model: Some("fixture-model".into()),
         response_id: Some(format!("{id}-response")),
-        status: (source == "proxy").then_some(200),
-        outcome: "success".into(),
-        started_at,
         duration_ms: 1_000,
-        stream: source == "proxy",
-        transport: if source == "proxy" { "http" } else { "session" }.into(),
-        tokens: Tokens {
-            input: Some(10),
-            output: Some(2),
-            inclusive_input: Some(10),
-            ..Tokens::default()
-        },
         transfer: (source == "proxy").then(|| TransferMetadata {
             sent_at: started_at,
             terminal_at,
@@ -57,7 +43,7 @@ fn attempt(
             ..TransferMetadata::default()
         }),
         price,
-        ..Attempt::default()
+        ..test_support::attempt(id, source, started_at, tokens)
     }
 }
 
@@ -69,15 +55,10 @@ fn record(
     terminal_at: Option<i64>,
     price: Option<PriceSnapshot>,
 ) -> Record {
+    let attempt = attempt(id, source, started_at, terminal_at, price);
     Record {
-        id: id.into(),
-        client: "codex".into(),
-        source: source.into(),
-        started_at,
         finished_at,
-        completed: true,
-        attempts: vec![attempt(id, source, started_at, terminal_at, price)],
-        ..Record::default()
+        ..test_support::record(id, source, started_at, vec![attempt])
     }
 }
 

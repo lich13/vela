@@ -4,7 +4,13 @@
 //! directory.  The tests exercise the public Store API; physical v12 tables
 //! are not part of the contract.
 
-use super::{model::*, pricing::Pricing, sessions, store::Store};
+use super::{
+    model::*,
+    pricing::Pricing,
+    sessions,
+    store::Store,
+    test_support::{self, between, local_boundary},
+};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -25,31 +31,18 @@ fn attempt(
     input: u64,
     output: u64,
 ) -> Attempt {
+    let proxy = source == "proxy";
+    let tokens = Tokens {
+        input: Some(input),
+        output: Some(output),
+        ..Tokens::default()
+    };
     Attempt {
         id: id.into(),
-        provider: (source == "proxy").then(|| "fixture-provider".into()),
-        requested_model: Some("fixture-model".into()),
-        response_model: Some("fixture-model".into()),
-        pricing_model: Some("fixture-model".into()),
         response_id: response_id.map(str::to_owned),
-        status: (source == "proxy").then_some(200),
-        outcome: if source == "proxy" {
-            "success"
-        } else {
-            "completed"
-        }
-        .into(),
-        started_at: at,
-        duration_ms: 100,
-        first_token_ms: (source == "proxy").then_some(10),
-        stream: source == "proxy",
-        transport: if source == "proxy" { "http" } else { "session" }.into(),
-        tokens: Tokens {
-            input: Some(input),
-            output: Some(output),
-            ..Tokens::default()
-        },
-        ..Attempt::default()
+        outcome: if proxy { "success" } else { "completed" }.into(),
+        first_token_ms: proxy.then_some(10),
+        ..test_support::attempt(id, source, at, tokens)
     }
 }
 
@@ -61,22 +54,17 @@ fn record(
     input: u64,
     output: u64,
 ) -> Record {
+    let attempt = attempt(
+        &format!("{id}-attempt"),
+        source,
+        at,
+        response_id,
+        input,
+        output,
+    );
     Record {
-        id: id.into(),
-        client: "codex".into(),
-        source: source.into(),
-        started_at: at,
         finished_at: Some(at),
-        attempts: vec![attempt(
-            &format!("{id}-attempt"),
-            source,
-            at,
-            response_id,
-            input,
-            output,
-        )],
-        completed: true,
-        ..Record::default()
+        ..test_support::record(id, source, at, vec![attempt])
     }
 }
 
@@ -128,23 +116,8 @@ fn priced_record(id: &str, event_at: i64, input: u64, output: u64, cost: &str) -
     record
 }
 
-fn local_boundary(at: i64, day_offset: i64) -> i64 {
-    use chrono::TimeZone;
-    let local = chrono::Local.timestamp_millis_opt(at).single().unwrap();
-    let date = local.date_naive() + chrono::Duration::days(day_offset);
-    chrono::Local
-        .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
-        .earliest()
-        .unwrap()
-        .timestamp_millis()
-}
-
 fn all_time() -> Filter {
-    Filter {
-        start: Some(BASE - DAY),
-        end: Some(BASE + 100 * DAY),
-        ..Filter::default()
-    }
+    between(BASE - DAY, BASE + 100 * DAY)
 }
 
 fn page_value(store: &Store, filter: &Filter) -> Value {
@@ -521,8 +494,8 @@ fn v12_donor_cache_does_not_recompute_reported_input_or_gateway_view() {
 fn v12_filter_and_compaction_keep_seven_and_thirty_day_boundaries_inclusive() {
     let (_dir, mut store) = empty_store();
     let at = BASE + 80 * DAY + 1234;
-    let cutoff_30 = local_boundary(at - 30 * DAY, 0);
-    let cutoff_7 = local_boundary(at - 7 * DAY, 0);
+    let cutoff_30 = local_boundary(at - 30 * DAY, 0, 0);
+    let cutoff_7 = local_boundary(at - 7 * DAY, 0, 0);
     let rows = [
         record(
             "fixture-v12-before-30",

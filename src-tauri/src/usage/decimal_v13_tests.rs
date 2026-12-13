@@ -2,7 +2,13 @@
 //!
 //! All databases in this module live below `tempfile`; no user usage database is
 //! opened or copied.
-use super::{body_wire, model::*, storage_v12, store::Store};
+use super::{
+    body_wire,
+    model::*,
+    storage_v12,
+    store::Store,
+    test_support::{self, version as user_version},
+};
 use rusqlite::Connection;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -32,13 +38,6 @@ fn migrate_to_ready(store: &mut Store) {
     panic!("v13 storage migration did not finish");
 }
 
-fn user_version(path: &Path) -> i64 {
-    Connection::open(path.join("usage.sqlite"))
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap()
-}
-
 fn storage_state(path: &Path) -> Option<String> {
     Connection::open(path.join("usage.sqlite"))
         .unwrap()
@@ -51,40 +50,25 @@ fn storage_state(path: &Path) -> Option<String> {
 }
 
 fn attempt(id: &str, price: Option<PriceSnapshot>) -> Attempt {
+    let tokens = Tokens {
+        input: Some(10),
+        output: Some(2),
+        ..Tokens::default()
+    };
     Attempt {
         id: id.into(),
-        provider: Some("fixture-provider".into()),
-        requested_model: Some("fixture-model".into()),
-        response_model: Some("fixture-model".into()),
-        pricing_model: Some("fixture-model".into()),
         response_id: Some(format!("{id}-response")),
-        status: Some(200),
-        outcome: "success".into(),
-        started_at: 1_700_000_000_000,
-        duration_ms: 100,
         first_token_ms: Some(10),
-        stream: true,
-        transport: "http".into(),
-        tokens: Tokens {
-            input: Some(10),
-            output: Some(2),
-            ..Tokens::default()
-        },
         price,
-        ..Attempt::default()
+        ..test_support::attempt(id, "proxy", 1_700_000_000_000, tokens)
     }
 }
 
 fn record(id: &str, price: Option<PriceSnapshot>) -> Record {
+    let attempt = attempt(&format!("{id}-attempt"), price);
     Record {
-        id: id.into(),
-        client: "codex".into(),
-        source: "proxy".into(),
-        started_at: 1_700_000_000_000,
         finished_at: Some(1_700_000_000_100),
-        completed: true,
-        attempts: vec![attempt(&format!("{id}-attempt"), price)],
-        ..Record::default()
+        ..test_support::record(id, "proxy", 1_700_000_000_000, vec![attempt])
     }
 }
 

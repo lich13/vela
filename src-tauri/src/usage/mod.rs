@@ -1414,4 +1414,153 @@ mod test_support {
             self.begin_operation(client, model, Operation::Model, None)
         }
     }
+
+    /// An empty store and price table in a temporary directory of their own.
+    pub fn fixture() -> (tempfile::TempDir, store::Store, Pricing) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::Store::open(dir.path()).unwrap();
+        let pricing = Pricing::new(dir.path()).unwrap();
+        (dir, store, pricing)
+    }
+
+    /// A filter on the time from `start` to `end` and on nothing else.
+    pub fn between(start: i64, end: i64) -> Filter {
+        Filter {
+            start: Some(start),
+            end: Some(end),
+            ..Filter::default()
+        }
+    }
+
+    /// `hour` o'clock of the local day `day_offset` days after the one holding `at`.
+    pub fn local_boundary(at: i64, day_offset: i64, hour: u32) -> i64 {
+        use chrono::TimeZone;
+        let local = chrono::Local.timestamp_millis_opt(at).single().unwrap();
+        let date = local.date_naive() + chrono::Duration::days(day_offset);
+        chrono::Local
+            .from_local_datetime(&date.and_hms_opt(hour, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    /// `cost` for `fixture-model` at an input rate of 0.00001 and multiplier 1.
+    pub fn price(version: &str, cost: &str) -> PriceSnapshot {
+        PriceSnapshot {
+            version: version.into(),
+            source: "fixture-catalog".into(),
+            model: "fixture-model".into(),
+            multiplier: "1".into(),
+            rates: std::collections::BTreeMap::from([("input".into(), "0.00001".into())]),
+            cost: cost.into(),
+            basis: Some(serde_json::json!({"input_cost_per_token":"0.00001"})),
+        }
+    }
+
+    /// A successful attempt on `fixture-model`, sent through the gateway when
+    /// `source` is "proxy" and read from a session file otherwise.
+    pub fn attempt(id: &str, source: &str, at: i64, tokens: Tokens) -> Attempt {
+        let proxy = source == "proxy";
+        Attempt {
+            id: format!("{id}-attempt"),
+            provider: proxy.then(|| "fixture-provider".into()),
+            requested_model: Some("fixture-model".into()),
+            response_model: Some("fixture-model".into()),
+            pricing_model: Some("fixture-model".into()),
+            response_id: Some(safe_id(id)),
+            status: proxy.then_some(200),
+            outcome: "success".into(),
+            started_at: at,
+            duration_ms: 100,
+            stream: proxy,
+            transport: if proxy { "http" } else { "session" }.into(),
+            tokens,
+            ..Attempt::default()
+        }
+    }
+
+    /// A completed Codex request of `attempts`.
+    pub fn record(id: &str, source: &str, at: i64, attempts: Vec<Attempt>) -> Record {
+        Record {
+            id: id.into(),
+            client: "codex".into(),
+            source: source.into(),
+            started_at: at,
+            completed: true,
+            attempts,
+            ..Record::default()
+        }
+    }
+
+    /// A gateway request of `client` that did `operation` at `at` and took a
+    /// second, with nothing counted.
+    pub fn request(id: &str, client: &str, operation: Operation, at: i64) -> Record {
+        Record {
+            id: safe_id(id),
+            client: client.into(),
+            source: "proxy".into(),
+            started_at: at,
+            finished_at: Some(at + 1000),
+            completed: true,
+            attempts: vec![Attempt {
+                id: safe_id(&format!("{id}-attempt")),
+                provider: Some("fixture-provider".into()),
+                started_at: at,
+                duration_ms: 1000,
+                status: Some(200),
+                outcome: "success".into(),
+                operation,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// What `trace` keeps of `attempt` once it is dropped.
+    pub fn finish_attempt(trace: &Trace, attempt: AttemptTrace) -> Attempt {
+        let id = attempt.attempt.id.clone();
+        drop(attempt);
+        trace
+            .0
+            .attempts
+            .lock()
+            .iter()
+            .find(|attempt| attempt.id == id)
+            .cloned()
+            .expect("dropped attempt was not retained on its trace")
+    }
+
+    /// The schema version of the usage database in `dir`.
+    pub fn version(dir: &Path) -> i64 {
+        rusqlite::Connection::open(dir.join("usage.sqlite"))
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// How many requests a filter on `operation` counts.
+    pub fn counted(store: &store::Store, operation: &str) -> u64 {
+        store
+            .dashboard(&Filter {
+                operation: Some(operation.into()),
+                ..Filter::default()
+            })
+            .unwrap()
+            .totals
+            .requests
+    }
+
+    /// The ids of the requests a filter on `operation` lists, in its order.
+    pub fn listed(store: &store::Store, operation: &str) -> Vec<String> {
+        store
+            .logs(&Filter {
+                operation: Some(operation.into()),
+                ..Filter::default()
+            })
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    }
 }

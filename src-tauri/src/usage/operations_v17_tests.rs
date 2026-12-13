@@ -5,75 +5,34 @@
 //!
 //! Every fixture is synthetic and lives in a private temporary directory.
 
-use super::{model::*, query, storage_v12, store::Store, Service};
+use super::{
+    model::*,
+    query, storage_v12,
+    store::Store,
+    test_support::{self, counted, listed, version},
+    Service,
+};
 use rusqlite::Connection;
 use rust_decimal::Decimal;
-use std::path::Path;
 
 const AT: i64 = 1_793_900_000_000;
 
 fn request(id: &str, operation: Operation, response: Option<&str>) -> Record {
+    let mut record = test_support::request(id, "codex", operation, AT);
+    let attempt = &mut record.attempts[0];
     let model = (!operation.tool()).then(|| "fixture-model".to_string());
-    Record {
-        id: safe_id(id),
-        client: "codex".into(),
-        source: "proxy".into(),
-        started_at: AT,
-        finished_at: Some(AT + 1000),
-        completed: true,
-        attempts: vec![Attempt {
-            id: safe_id(&format!("{id}-attempt")),
-            provider: Some("fixture-provider".into()),
-            requested_model: model.clone(),
-            response_model: model.clone(),
-            pricing_model: model,
-            response_id: response.map(safe_id),
-            started_at: AT,
-            duration_ms: 1000,
-            status: Some(200),
-            outcome: "success".into(),
-            operation,
-            tokens: if operation.tool() {
-                Tokens::default()
-            } else {
-                Tokens {
-                    input: Some(100),
-                    output: Some(20),
-                    ..Default::default()
-                }
-            },
+    attempt.requested_model = model.clone();
+    attempt.response_model = model.clone();
+    attempt.pricing_model = model;
+    attempt.response_id = response.map(safe_id);
+    if !operation.tool() {
+        attempt.tokens = Tokens {
+            input: Some(100),
+            output: Some(20),
             ..Default::default()
-        }],
-        ..Default::default()
+        };
     }
-}
-fn version(dir: &Path) -> i64 {
-    Connection::open(dir.join("usage.sqlite"))
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap()
-}
-fn counted(store: &Store, operation: &str) -> u64 {
-    store
-        .dashboard(&Filter {
-            operation: Some(operation.into()),
-            ..Filter::default()
-        })
-        .unwrap()
-        .totals
-        .requests
-}
-fn listed(store: &Store, operation: &str) -> Vec<String> {
-    store
-        .logs(&Filter {
-            operation: Some(operation.into()),
-            ..Filter::default()
-        })
-        .unwrap()
-        .rows
-        .into_iter()
-        .map(|row| row.id)
-        .collect()
+    record
 }
 /// How the `records` view names the operation of each request.
 fn named(c: &Connection) -> Vec<(String, String)> {

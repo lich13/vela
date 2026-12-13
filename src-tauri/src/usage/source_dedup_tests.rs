@@ -1,5 +1,11 @@
 // 覆盖网关与会话来源的去重和用量汇总。
-use super::{model::*, pricing::Pricing, sessions, store::Store};
+use super::{
+    model::*,
+    pricing::Pricing,
+    sessions,
+    store::Store,
+    test_support::{self, between, fixture},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -15,19 +21,8 @@ const FIXTURE_CLAUDE_CACHE: &str = include_str!("fixtures/v015/claude-cache-comp
 const FIXTURE_CLAUDE_SUBAGENT: &str =
     include_str!("fixtures/v015/claude-subagent-interrupted.jsonl");
 
-fn fixture() -> (tempfile::TempDir, Store, Pricing) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let pricing = Pricing::new(dir.path()).unwrap();
-    (dir, store, pricing)
-}
-
 fn all_time() -> Filter {
-    Filter {
-        start: Some(BASE - DAY),
-        end: Some(BASE + 100 * DAY),
-        ..Filter::default()
-    }
+    between(BASE - DAY, BASE + 100 * DAY)
 }
 
 fn write_fixture(root: &Path, relative: &str, contents: &str) -> PathBuf {
@@ -123,13 +118,8 @@ fn codex_snapshot(at: i64, total: [u64; 3], last: [u64; 3]) -> String {
 
 fn price_snapshot(cost: &str) -> PriceSnapshot {
     PriceSnapshot {
-        version: "fixture-price-v1".into(),
-        source: "fixture-catalog".into(),
-        model: "fixture-model".into(),
         multiplier: "1.25".into(),
-        rates: std::collections::BTreeMap::from([("input".into(), "0.00001".into())]),
-        cost: cost.into(),
-        basis: Some(serde_json::json!({"input_cost_per_token":"0.00001"})),
+        ..test_support::price("fixture-price-v1", cost)
     }
 }
 

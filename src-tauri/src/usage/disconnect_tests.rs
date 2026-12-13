@@ -3,64 +3,43 @@
 use super::{
     model::{safe_id, Attempt, Record, Tokens},
     store::Store,
+    test_support,
 };
-use serde_json::json;
-use std::collections::BTreeMap;
 
 const BASE: i64 = 40_000 * 86_400_000;
 
 fn price(cost: &str) -> super::model::PriceSnapshot {
-    super::model::PriceSnapshot {
-        version: "fixture-price-v02513".into(),
-        source: "fixture-catalog".into(),
-        model: "fixture-model".into(),
-        multiplier: "1".into(),
-        rates: BTreeMap::from([("input".into(), "0.00001".into())]),
-        cost: cost.into(),
-        basis: Some(json!({"input_cost_per_token":"0.00001"})),
-    }
+    test_support::price("fixture-price-v02513", cost)
 }
 
 fn attempt(id: &str, source: &str, response: &str, tokens: Tokens) -> Attempt {
     Attempt {
-        id: format!("{id}-attempt"),
-        provider: (source == "proxy").then(|| "fixture-provider".into()),
-        requested_model: Some("fixture-model".into()),
-        response_model: Some("fixture-model".into()),
-        pricing_model: Some("fixture-model".into()),
         response_id: Some(response.into()),
-        status: (source == "proxy").then_some(200),
-        outcome: "success".into(),
-        started_at: BASE,
-        duration_ms: 100,
-        stream: source == "proxy",
-        transport: if source == "proxy" { "http" } else { "session" }.into(),
-        tokens,
-        ..Attempt::default()
+        ..test_support::attempt(id, source, BASE, tokens)
     }
 }
 
 fn gateway(id: &str, response: &str, tokens: Tokens) -> Record {
     Record {
-        id: id.into(),
-        client: "codex".into(),
-        source: "proxy".into(),
-        started_at: BASE,
         completed: false,
-        attempts: vec![attempt(id, "proxy", response, tokens)],
-        ..Record::default()
+        ..test_support::record(
+            id,
+            "proxy",
+            BASE,
+            vec![attempt(id, "proxy", response, tokens)],
+        )
     }
 }
 
 fn donor(id: &str, response: &str, tokens: Tokens) -> Record {
     let mut record = Record {
-        id: id.into(),
-        client: "codex".into(),
-        source: "codex".into(),
-        started_at: BASE,
         completed: false,
-        attempts: vec![attempt(id, "codex", response, tokens)],
-        ..Record::default()
+        ..test_support::record(
+            id,
+            "codex",
+            BASE,
+            vec![attempt(id, "codex", response, tokens)],
+        )
     };
     let attempt = record.attempts.first_mut().unwrap();
     attempt.provider = None;

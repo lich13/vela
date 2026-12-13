@@ -6,31 +6,14 @@
 //!
 //! Every fixture is synthetic and lives in a private temporary directory.
 
-use super::{model::*, pricing::Pricing, store::Store, tool_use::ToolUse};
+use super::{model::*, pricing::Pricing, store::Store, test_support, tool_use::ToolUse};
 
 const AT: i64 = 1_793_900_000_000;
 
 fn request(id: &str, operation: Operation, counted: Option<ToolUse>) -> Record {
-    Record {
-        id: safe_id(id),
-        client: "dsh".into(),
-        source: "proxy".into(),
-        started_at: AT,
-        finished_at: Some(AT + 1000),
-        completed: true,
-        attempts: vec![Attempt {
-            id: safe_id(&format!("{id}-attempt")),
-            provider: Some("fixture-provider".into()),
-            started_at: AT,
-            duration_ms: 1000,
-            status: Some(200),
-            outcome: "success".into(),
-            operation,
-            tool_use: counted,
-            ..Default::default()
-        }],
-        ..Default::default()
-    }
+    let mut record = test_support::request(id, "dsh", operation, AT);
+    record.attempts[0].tool_use = counted;
+    record
 }
 fn pages(n: u32) -> Option<ToolUse> {
     Some(ToolUse {

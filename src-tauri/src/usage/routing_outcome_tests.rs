@@ -1,30 +1,16 @@
 //! Routing outcome persistence and completion-handle lifetimes.
 //! All service data and identifiers are synthetic fixtures.
 use super::{
-    model::{
-        Attempt, EndCause, EndMetadata, Meter, PriceSnapshot, Record, Tokens, TransferMetadata,
-    },
+    model::{Attempt, EndCause, EndMetadata, Meter, Record, Tokens, TransferMetadata},
     pricing::Config,
-    Service,
+    test_support, Service,
 };
 use crate::events::RoutingOutcome;
 use serde_json::json;
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 const DAY: i64 = 86_400_000;
 const BASE: i64 = 40_000 * DAY;
-
-fn fixture_price() -> PriceSnapshot {
-    PriceSnapshot {
-        version: "fixture-routing-price".into(),
-        source: "fixture-catalog".into(),
-        model: "fixture-model".into(),
-        multiplier: "1".into(),
-        rates: BTreeMap::from([("input".into(), "0.00001".into())]),
-        cost: "0.00042".into(),
-        basis: Some(json!({"input_cost_per_token":"0.00001"})),
-    }
-}
 
 fn configure_fixed_price(service: &Service) {
     let pricing = service.prices().unwrap();
@@ -42,24 +28,14 @@ fn configure_fixed_price(service: &Service) {
 }
 
 fn stored_attempt(id: &str, outcome: RoutingOutcome) -> Attempt {
+    let tokens = Tokens {
+        input: Some(3),
+        output: Some(5),
+        ..Tokens::default()
+    };
     Attempt {
-        id: format!("{id}-attempt"),
-        provider: Some("fixture-provider".into()),
-        requested_model: Some("fixture-model".into()),
-        response_model: Some("fixture-model".into()),
-        pricing_model: Some("fixture-model".into()),
         response_id: Some(format!("{id}-response")),
-        status: Some(200),
-        outcome: "success".into(),
-        started_at: BASE,
         duration_ms: 321,
-        stream: true,
-        transport: "http".into(),
-        tokens: Tokens {
-            input: Some(3),
-            output: Some(5),
-            ..Tokens::default()
-        },
         usage_status: "reported".into(),
         routing_outcome: Some(outcome),
         end: Some(EndMetadata {
@@ -67,8 +43,8 @@ fn stored_attempt(id: &str, outcome: RoutingOutcome) -> Attempt {
             terminal_received: true,
             response_started: true,
         }),
-        price: Some(fixture_price()),
-        ..Attempt::default()
+        price: Some(test_support::price("fixture-routing-price", "0.00042")),
+        ..test_support::attempt(id, "proxy", BASE, tokens)
     }
 }
 
@@ -76,14 +52,8 @@ fn record(id: &str, outcome: RoutingOutcome, at: i64) -> Record {
     let mut attempt = stored_attempt(id, outcome);
     attempt.started_at = at;
     Record {
-        id: id.into(),
-        client: "codex".into(),
-        source: "proxy".into(),
-        started_at: at,
         finished_at: Some(at + attempt.duration_ms as i64),
-        attempts: vec![attempt],
-        completed: true,
-        ..Record::default()
+        ..test_support::record(id, "proxy", at, vec![attempt])
     }
 }
 

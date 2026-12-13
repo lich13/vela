@@ -1,7 +1,7 @@
 //! Claude Code writes one line for each block of an answer, and a line for
 //! the request it answers. These read such files as a sync does and say how
 //! long each message took and when its first block began.
-use super::super::{model::*, pricing::Pricing, store::Store};
+use super::super::{model::*, pricing::Pricing, store::Store, test_support::fixture};
 use super::{claude, line, sync, timestamp, Cursor, Report};
 use serde_json::{json, Value};
 use std::{
@@ -162,13 +162,6 @@ fn third() -> Value {
         json!({"requestRef": "fixture-request", "apiBlockIndex": 2,
             "toolInputStreamMs": 600, "effort": "xhigh", "perTurnEffort": "xhigh"}),
     )
-}
-
-fn fixture() -> (tempfile::TempDir, Store, Pricing) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let prices = Pricing::new(dir.path()).unwrap();
-    (dir, store, prices)
 }
 
 fn read(store: &mut Store, prices: &Pricing, home: &Path) -> Report {

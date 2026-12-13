@@ -3,6 +3,7 @@ use super::{
     model::*,
     pricing::{Config, Pricing, ProviderMapping},
     store::Store,
+    test_support::finish_attempt,
     Service,
 };
 use serde_json::{json, Value};
@@ -55,19 +56,6 @@ fn meter(model: &str, input: u64, output: u64) -> Meter {
         },
         ..Meter::default()
     }
-}
-
-fn finish_attempt(trace: &super::Trace, attempt: super::AttemptTrace) -> Attempt {
-    let id = attempt.attempt.id.clone();
-    drop(attempt);
-    trace
-        .0
-        .attempts
-        .lock()
-        .iter()
-        .find(|attempt| attempt.id == id)
-        .cloned()
-        .expect("dropped attempt was not retained on its trace")
 }
 
 #[test]

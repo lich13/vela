@@ -1,6 +1,8 @@
 //! pi's requests through Vela's nodes for other clients, set against those
 //! clients' gateway records of them.
-use super::super::{model::*, pi_sessions, pricing::Pricing, sessions, store::Store};
+use super::super::{
+    model::*, pi_sessions, pricing::Pricing, sessions, store::Store, test_support::between,
+};
 use super::*;
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
@@ -112,11 +114,7 @@ fn sync(store: &mut Store, pricing: &Pricing, home: &std::path::Path) {
     assert_eq!(report.errors, 0);
 }
 fn all_time() -> Filter {
-    Filter {
-        start: Some(1_700_000_000_000),
-        end: Some(1_900_000_000_000),
-        ..Filter::default()
-    }
+    between(1_700_000_000_000, 1_900_000_000_000)
 }
 fn groups(store: &Store) -> Vec<(String, u64)> {
     let stats = store.pi_stats(&all_time(), 1_900_000_000_000).unwrap();

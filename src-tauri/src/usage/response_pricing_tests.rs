@@ -1,7 +1,8 @@
 // 覆盖响应模型、价格映射与旧用量兼容。
 use super::{
-    model::{Attempt, Meter, Operation, Record, Settings, Tokens, Totals},
+    model::{Meter, Operation, Record, Settings, Tokens, Totals},
     pricing::Config,
+    test_support::finish_attempt,
     Service,
 };
 use serde_json::{json, Value};
@@ -53,19 +54,6 @@ fn fixed_prices(service: &Service) {
         }),
     );
     pricing.configure(config, &view.revision).unwrap();
-}
-
-fn finish_attempt(trace: &super::Trace, attempt: super::AttemptTrace) -> Attempt {
-    let id = attempt.attempt.id.clone();
-    drop(attempt);
-    trace
-        .0
-        .attempts
-        .lock()
-        .iter()
-        .find(|attempt| attempt.id == id)
-        .cloned()
-        .expect("dropped attempt was not retained on its trace")
 }
 
 fn priced_attempt(service: &Service, selection: &str) -> (String, String, String, String) {
