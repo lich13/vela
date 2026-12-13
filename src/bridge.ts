@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   desktopCommands,
@@ -38,6 +38,14 @@ export async function command<K extends CommandName>(
       CommandResult<K>
     >;
   throw new Error("请在 Vela 桌面客户端中打开");
+}
+/**
+ * A channel a desktop command reports its progress on. The preview has no
+ * IPC: its stand-in only carries the handler, which it calls itself.
+ */
+export function channel<T>(onMessage: (message: T) => void): Channel<T> {
+  if (native) return new Channel<T>(onMessage);
+  return { onmessage: onMessage } as unknown as Channel<T>;
 }
 /**
  * A shared command on this machine whichever instance is shown, for what

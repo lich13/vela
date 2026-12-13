@@ -25,6 +25,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
+import AppUpdate from "./AppUpdate";
 import { command, local } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import { useInstance } from "./instance";
@@ -335,6 +336,7 @@ export function SettingsForm({
   onDirtyChange,
   onCloseDirtyChange,
   confirmPlatformChange,
+  appUpdate = null,
   onDone,
 }: {
   preferences: Preferences;
@@ -343,17 +345,27 @@ export function SettingsForm({
   onCloseDirtyChange?: (dirty: boolean) => void;
   /** Asked before the platforms of the instance shown change under its pages. */
   confirmPlatformChange?: () => Promise<boolean>;
+  /** The latest answer of an update check, the app's own included. */
+  appUpdate?: UpdateInfo | null;
   onDone: (s: ViewState) => void;
 }) {
   const [prefs, setPrefs] = useState(preferences),
     [error, setError] = useTransientError(),
     [busy, setBusy] = useState(false),
     [checking, setChecking] = useState(false),
-    [update, setUpdate] = useState<UpdateInfo | null>(null);
+    // Set by a check from this page, which alone says the app is current.
+    [checked, setChecked] = useState(false),
+    [update, setUpdate] = useState<UpdateInfo | null>(appUpdate),
+    [updateOpen, setUpdateOpen] = useState(false),
+    [installing, setInstalling] = useState(false);
+  useEffect(() => {
+    if (appUpdate) setUpdate(appUpdate);
+  }, [appUpdate]);
   const { remote } = useInstance();
   const nonThemeDirty =
     prefs.systemNotifications !== preferences.systemNotifications ||
-    prefs.remoteControl !== preferences.remoteControl;
+    prefs.remoteControl !== preferences.remoteControl ||
+    prefs.autoCheckUpdates !== preferences.autoCheckUpdates;
   const isDirty = prefs.theme !== preferences.theme || nonThemeDirty;
   useDirtyReport(isDirty, onDirtyChange);
   useDirtyReport(nonThemeDirty, onCloseDirtyChange);
@@ -362,19 +374,16 @@ export function SettingsForm({
     setChecking(true);
     setError("");
     void command("check_for_updates")
-      .then(setUpdate)
+      .then((found) => {
+        setUpdate(found);
+        setChecked(true);
+      })
       .catch((e) => setError(errorOf(e).message))
       .finally(() => setChecking(false));
   };
   const openGitHub = () => {
     setError("");
     void command("open_github").catch((e) => setError(errorOf(e).message));
-  };
-  const openUpdate = () => {
-    setError("");
-    void command("open_update_release").catch((e) =>
-      setError(errorOf(e).message),
-    );
   };
   return (
     <form
@@ -427,6 +436,19 @@ export function SettingsForm({
           />
         </label>
         <NotificationPermission />
+        <label
+          className="setting-row"
+          title="启动后和之后每天检查一次 GitHub 上的新版本；下载只在你确认后进行。"
+        >
+          <span>自动检查更新</span>
+          <input
+            type="checkbox"
+            checked={prefs.autoCheckUpdates}
+            onChange={(e) =>
+              setPrefs({ ...prefs, autoCheckUpdates: e.target.checked })
+            }
+          />
+        </label>
         {/* Only a Mac's app can be the far end of another machine. */}
         {navigator.userAgent.includes("Macintosh") && (
           <label
@@ -460,7 +482,7 @@ export function SettingsForm({
         <button
           type="button"
           className="secondary"
-          disabled={checking}
+          disabled={checking || installing}
           onClick={checkForUpdates}
         >
           <RefreshCw
@@ -474,16 +496,35 @@ export function SettingsForm({
           GitHub
         </button>
         {update?.hasUpdate && (
-          <button type="button" className="text-button" onClick={openUpdate}>
-            更新 v{update.latestVersion}
+          <button
+            type="button"
+            className="text-button"
+            aria-expanded={updateOpen}
+            disabled={installing}
+            onClick={() => setUpdateOpen(!updateOpen)}
+          >
+            更新到 v{update.latestVersion}
+            <ChevronRight
+              size={14}
+              className={
+                updateOpen ? "app-update-chevron open" : "app-update-chevron"
+              }
+            />
           </button>
         )}
-        {update && !update.hasUpdate && (
+        {checked && update && !update.hasUpdate && (
           <span className="settings-update-status" role="status">
             已是最新版本
           </span>
         )}
       </div>
+      {update?.hasUpdate && updateOpen && (
+        <AppUpdate
+          key={update.latestVersion}
+          update={update}
+          onBusyChange={setInstalling}
+        />
+      )}
     </form>
   );
 }

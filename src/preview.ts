@@ -24,6 +24,15 @@ import {
 import { densePreview } from "./preview-fixtures";
 const previewParams = new URLSearchParams(location.search);
 const previewTheme = previewParams.get("theme");
+/** `?update=1` shows a newer release than this one. */
+const previewUpdate = previewParams.has("update")
+  ? {
+      hasUpdate: true,
+      latestVersion: "9.9.0",
+      notes: "- 应用内直接更新\n- 修复若干问题",
+      date: "2026-01-01T00:00:00Z",
+    }
+  : { hasUpdate: false, latestVersion: "0.12.1", notes: null, date: null };
 const freezePreview = previewParams.get("freeze");
 const freezeScopes = GATEWAY_CLIENTS.map((clientId, i) => ({
     clientId,
@@ -339,11 +348,25 @@ export async function run(
     emit("provider-imports", null);
     return;
   }
-  if (name === "check_for_updates")
-    return {
-      hasUpdate: false,
-      latestVersion: "0.12.1",
-    };
+  if (name === "check_for_updates") {
+    emit("app-update", previewUpdate);
+    return previewUpdate;
+  }
+  if (name === "get_app_update")
+    return { update: previewUpdate, relaunch: null };
+  if (name === "install_update") {
+    // Plays a download through the channel; the preview cannot restart.
+    const report = (args.channel as { onmessage: (p: unknown) => void })
+      .onmessage;
+    const total = 24 * 1024 * 1024;
+    for (let received = 0; received < total; received += total / 8) {
+      report({ phase: "downloading", received, total });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    report({ phase: "installing" });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    throw { code: "UPDATE", message: "预览模式不能安装更新" };
+  }
   if (name === "open_github" || name === "open_update_release") return;
   if (usageCommands.includes(name)) return usagePreview(name, args, emit);
   if (powerCommands.includes(name)) return powerPreview(name, args, emit);

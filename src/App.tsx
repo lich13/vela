@@ -59,6 +59,7 @@ import {
   type ViewState,
   type Preferences,
   type LoginState,
+  type UpdateInfo,
 } from "./types";
 const AccountExchange = lazy(() => import("./AccountExchange"));
 const Usage = lazy(() => import("./Usage"));
@@ -126,7 +127,8 @@ function Shell() {
     [systemDark, setSystemDark] = useState(
       window.matchMedia("(prefers-color-scheme: dark)").matches,
     ),
-    [login, setLogin] = useState(emptyLogin);
+    [login, setLogin] = useState(emptyLogin),
+    [appUpdate, setAppUpdate] = useState<UpdateInfo | null>(null);
   useEffect(() => {
     if (!state?.error) setDismissedStateError(null);
   }, [state?.error]);
@@ -264,6 +266,7 @@ function Shell() {
     let disposed = false;
     let receivedAccountState = false;
     let receivedLoginState = false;
+    let receivedAppUpdate = false;
     const events = subscriptions((e) => setError(errorOf(e).message));
     const hasUnsavedDraft = () =>
       gatewayDirty.current ||
@@ -338,6 +341,10 @@ function Shell() {
         receivedLoginState = true;
         setLogin(next);
       }),
+      events.watch("app-update", (next) => {
+        receivedAppUpdate = true;
+        setAppUpdate(next);
+      }),
       events.watch("main-close-requested", async (payload) => {
         if (disposed) return;
         void command("ack_main_close").catch(() => {});
@@ -381,6 +388,16 @@ function Shell() {
             .catch((e) => {
               if (!disposed) setError(errorOf(e).message);
             });
+          // A check that answered before this window opened, and what the
+          // update before this launch came to.
+          void command("get_app_update")
+            .then(({ update, relaunch }) => {
+              if (disposed) return;
+              if (update && !receivedAppUpdate) setAppUpdate(update);
+              if (relaunch?.error) setError(relaunch.error);
+              else if (relaunch) setMessage(`已更新到 v${relaunch.version}`);
+            })
+            .catch(() => {});
         }
       })
       .catch((e) => {
@@ -601,7 +618,18 @@ function Shell() {
             }}
           >
             <Settings size={17} />
-            设置<span className="version">v{version}</span>
+            设置
+            <span className="version">
+              {appUpdate?.hasUpdate && (
+                <span
+                  className="update-dot"
+                  role="img"
+                  aria-label={`新版本 v${appUpdate.latestVersion}`}
+                  title={`新版本 v${appUpdate.latestVersion}`}
+                />
+              )}
+              v{version}
+            </span>
           </button>
         </div>
       </aside>
@@ -1040,6 +1068,7 @@ function Shell() {
               onDirtyChange={dialogDraftChanged}
               onCloseDirtyChange={dialogCloseDraftChanged}
               confirmPlatformChange={confirmPlatformChange}
+              appUpdate={appUpdate}
               onDone={(s) => {
                 // Saved on this machine, which is not what a server's pages show.
                 if (remote) keepPreferences(s.preferences);

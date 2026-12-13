@@ -53,6 +53,8 @@ export const bridge = {
   preview: false,
   command: mock.command,
   local: { command: mock.local },
+  /** A test sends progress with `args.channel.onmessage(...)`. */
+  channel: (onmessage: (message: unknown) => void) => ({ onmessage }),
   subscribe: vi.fn(
     async (name: string, listener: (value: unknown) => void) => {
       mock.listeners.set(name, listener);

@@ -187,10 +187,20 @@
 }
 
 .version {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 10.5px;
   color: var(--muted);
   margin-left: auto;
   font-variant-numeric: tabular-nums;
+}
+
+.update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
 }
 
 .app-shell main {
@@ -904,6 +914,58 @@ button.exchange-button[aria-pressed="true"] {
 .settings-update-status {
   color: var(--muted);
   font-size: 12px;
+}
+
+.app-update-chevron {
+  transition: transform 0.15s ease;
+}
+
+.app-update-chevron.open {
+  transform: rotate(90deg);
+}
+
+.app-update {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.app-update-notes {
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.app-update-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-progress progress {
+  flex: 1;
+  height: 6px;
+  accent-color: var(--accent);
+}
+
+.app-update-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.app-update-actions button {
+  min-height: 32px;
 }
 
 /* Shared main-window helpers: FailureRuleDialog */
