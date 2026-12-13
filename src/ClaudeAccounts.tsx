@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertTriangle, Info, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, Copy, Info, Pencil, Trash2 } from "lucide-react";
+import AccountCopy, { useAccountCopies } from "./AccountCopy";
 import {
   AccountConfirm,
   AccountExport,
@@ -52,6 +53,8 @@ export default function ClaudeAccounts({
   } | null>(null);
   const closeDialog = () => setDialog(null);
   const [exporting, setExporting] = useState(false);
+  const copies = useAccountCopies("claude");
+  const [copying, setCopying] = useState<ClaudeAccountItem | null>(null);
   const [search, setSearch] = useState("");
 
   useEffect(() => {
@@ -191,6 +194,11 @@ export default function ClaudeAccounts({
               >
                 重命名
               </AccountMenuItem>
+              {copies && (
+                <AccountMenuItem icon={Copy} onPick={() => setCopying(item)}>
+                  复制到其他实例
+                </AccountMenuItem>
+              )}
               <AccountMenuItem
                 icon={Trash2}
                 danger
@@ -260,6 +268,16 @@ export default function ClaudeAccounts({
               expectedRevision: state.revision,
             })
           }
+        />
+      )}
+
+      {copying && (
+        <AccountCopy
+          client="claude"
+          account={copying}
+          sharedLogin
+          notify={notify}
+          close={() => setCopying(null)}
         />
       )}
     </>

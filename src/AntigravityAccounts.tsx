@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { Info, Pencil, Trash2 } from "lucide-react";
+import { Copy, Info, Pencil, Trash2 } from "lucide-react";
+import AccountCopy, { useAccountCopies } from "./AccountCopy";
 import {
   AccountConfirm,
   AccountExport,
@@ -45,6 +46,8 @@ export default function AntigravityAccounts({
   } | null>(null);
   const closeDialog = () => setDialog(null);
   const [exporting, setExporting] = useState(false);
+  const copies = useAccountCopies("antigravity");
+  const [copying, setCopying] = useState<AntigravityAccountItem | null>(null);
   const [search, setSearch] = useState("");
 
   /** Any change may restart Antigravity, and its notice says when that failed. */
@@ -161,6 +164,11 @@ export default function AntigravityAccounts({
               >
                 重命名
               </AccountMenuItem>
+              {copies && (
+                <AccountMenuItem icon={Copy} onPick={() => setCopying(item)}>
+                  复制到其他实例
+                </AccountMenuItem>
+              )}
               {/* The account in use is refused where it is kept, not here. */}
               <AccountMenuItem
                 icon={Trash2}
@@ -228,6 +236,15 @@ export default function AntigravityAccounts({
               expectedRevision: state.revision,
             })
           }
+        />
+      )}
+
+      {copying && (
+        <AccountCopy
+          client="antigravity"
+          account={copying}
+          notify={notify}
+          close={() => setCopying(null)}
         />
       )}
     </>

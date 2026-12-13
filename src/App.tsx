@@ -27,6 +27,7 @@ import {
   Search,
   Plus,
   Check,
+  Copy,
   KeyRound,
   UserRound,
   X,
@@ -44,6 +45,7 @@ import { enabledClients, useQuickPreferences } from "./enabled-clients";
 import { useInstance } from "./instance";
 import { useOwnPreferences } from "./own-preferences";
 import InstanceSwitch from "./InstanceSwitch";
+import AccountCopy, { useAccountCopies } from "./AccountCopy";
 import { AccountMenu, AccountMenuItem } from "./AccountLibrary";
 import AntigravityAccounts from "./AntigravityAccounts";
 import ClaudeAccounts from "./ClaudeAccounts";
@@ -477,6 +479,8 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
   // A rename or a delete that is out keeps its dialog open, where its failure
   // is told.
   const [editBusy, setEditBusy] = useState(false);
+  const copies = useAccountCopies("codex");
+  const [copying, setCopying] = useState<Account | null>(null);
   const switchAccount = (a: Account) =>
     void action(async () => {
       if (!state) return;
@@ -955,6 +959,15 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
                         >
                           重命名
                         </AccountMenuItem>
+                        {/* Only a ChatGPT login is handed to another instance. */}
+                        {copies && a.kind === "chatgpt" && (
+                          <AccountMenuItem
+                            icon={Copy}
+                            onPick={() => setCopying(a)}
+                          >
+                            复制到其他实例
+                          </AccountMenuItem>
+                        )}
                         <AccountMenuItem
                           icon={Trash2}
                           danger
@@ -1114,6 +1127,14 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
             />
           )}
         </AppModal>
+      )}
+      {copying && (
+        <AccountCopy
+          client="codex"
+          account={copying}
+          notify={notify}
+          close={() => setCopying(null)}
+        />
       )}
       {exchangeMode && (
         <Suspense fallback={null}>

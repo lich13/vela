@@ -1,10 +1,11 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { PiAuthState } from "./bridge-contracts";
+import type { InstanceState, PiAuthState } from "./bridge-contracts";
 import type { PiUsageQuota } from "./usage-types";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
+import { setInstanceState } from "./instance";
 import PiAccounts from "./PiAccounts";
 
 type Item = PiAuthState["groups"][number]["accounts"][number];
@@ -326,6 +327,74 @@ it("holds the split and the delete confirmations open while the request is out, 
     expect(setError).not.toHaveBeenCalledWith("pi 正在更新登录，请稍后重试");
     await user.click(cancel);
     expect(screen.queryByRole("dialog")).toBeNull();
+  }
+});
+
+it("offers a copy to another instance only where there is one and this one hands its accounts out", async () => {
+  const user = userEvent.setup();
+  const tokyo: InstanceState["machines"][number] = {
+    id: "m1",
+    name: "东京",
+    kind: "linux",
+    sshHost: "tokyo.example.invalid",
+    fallbackHost: null,
+    useSudo: false,
+  };
+  const shown = (active: string, unsupported: string[] = []): InstanceState => ({
+    revision: "",
+    active,
+    machines: [tokyo],
+    connection: {
+      status: active === "local" ? "local" : "connected",
+      version: null,
+      error: null,
+      unsupported,
+    },
+  });
+  const items = (name: string) =>
+    [
+      ...screen
+        .getByLabelText("管理 " + name)
+        .closest("details")!
+        .querySelectorAll(".menu-popover button"),
+    ].map((button) => button.textContent);
+  answers.copy_account = () => "added";
+  try {
+    page();
+    await screen.findByRole("region", { name: "Anthropic" });
+    // This machine alone has nowhere to copy to.
+    expect(items("个人账号")).toEqual(["重命名", "不是同一个账号", "删除"]);
+    act(() => setInstanceState(shown("m1", ["export_pi_account_document"])));
+    expect(items("个人账号")).toEqual(["重命名", "不是同一个账号", "删除"]);
+    act(() => setInstanceState(shown("m1")));
+    expect(items("工作账号")).toEqual(["重命名", "复制到其他实例", "删除"]);
+    act(() => setInstanceState(shown("local")));
+    expect(items("个人账号")).toEqual([
+      "重命名",
+      "不是同一个账号",
+      "复制到其他实例",
+      "删除",
+    ]);
+
+    await user.click(
+      (await menu(user, "个人账号")).getByRole("button", {
+        name: "复制到其他实例",
+      }),
+    );
+    const dialog = within(screen.getByRole("dialog", { name: "复制账号" }));
+    // The login goes on being used here too.
+    expect(dialog.getByRole("note")).toHaveClass("banner", "warning");
+    await user.click(dialog.getByRole("button", { name: "东京" }));
+    expect(calls("copy_account")).toEqual([
+      [
+        "copy_account",
+        { client: "pi", accountId: "fixture-a2", instance: "local", target: "m1" },
+      ],
+    ]);
+    expect(notify).toHaveBeenCalledWith("已复制到「东京」");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  } finally {
+    setInstanceState({ ...shown("local"), machines: [] });
   }
 });
 
