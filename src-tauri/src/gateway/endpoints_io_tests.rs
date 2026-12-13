@@ -574,3 +574,57 @@ async fn frozen_queued_probes_preserve_complete_samples_and_manual_probes_still_
     gateway.probe_endpoints(&id, true).await.unwrap();
     assert_eq!(hits.load(Ordering::SeqCst), 10);
 }
+
+/// Leaves beside `path` a file it cannot be read from, at a place where
+/// its copy cannot be made: a directory stands where the copy would go.
+fn unreadable_and_unkept(path: &Path) -> std::path::PathBuf {
+    fs::write(path, b"{corrupt").unwrap();
+    let kept = path.with_file_name(format!(
+        "endpoint-owners.json.corrupt-{}",
+        crate::storage::digest(b"{corrupt")
+    ));
+    fs::create_dir(&kept).unwrap();
+    kept
+}
+
+#[test]
+fn a_file_that_can_be_neither_read_nor_kept_is_not_replaced_until_it_is_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("endpoint-owners.json");
+    let kept = unreadable_and_unkept(&path);
+    let service = Service::new(path.clone());
+    assert!(service.error().is_some());
+    let provider = provider_at("https://primary.example.invalid/v1");
+    let urls = vec![provider.base_url.clone()];
+    let thread = "fixture-thread";
+
+    let error = service
+        .select(&provider, &urls, Some(thread), None, false)
+        .unwrap_err();
+    assert_eq!(error.code, code::ENDPOINT_AFFINITY);
+    assert_eq!(fs::read(&path).unwrap(), b"{corrupt");
+    assert!(service.pins.lock().is_empty());
+
+    // Once the copy can be made, it is, and the first pin is saved.
+    fs::remove_dir(&kept).unwrap();
+    assert_eq!(
+        service
+            .select(&provider, &urls, Some(thread), None, false)
+            .unwrap(),
+        provider.base_url
+    );
+    assert_eq!(fs::read(&kept).unwrap(), b"{corrupt");
+    assert_eq!(read_snapshot(&path), pin_snapshot(&service.pins.lock()));
+    assert_eq!(service.error(), None);
+}
+
+#[tokio::test]
+async fn the_gateway_page_tells_of_endpoint_owners_that_cannot_be_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    unreadable_and_unkept(&dir.path().join("endpoint-owners.json"));
+    let gateway = Gateway::new(dir.path().to_path_buf()).unwrap();
+    assert_eq!(
+        gateway.view().error.as_deref(),
+        Some("端点归属记录无法读取或备份，已保留原文件，新线程暂不发送请求")
+    );
+}

@@ -1488,7 +1488,11 @@ impl Gateway {
             } else {
                 vec![]
             },
-            error: s.error.clone().or_else(|| self.0.compaction.error()),
+            error: s
+                .error
+                .clone()
+                .or_else(|| self.0.compaction.error())
+                .or_else(|| self.0.endpoints.error()),
             recovery_pending: s.recovery_error.is_some(),
             model_catalog: s.store.model_catalog,
             model_catalog_official: s.store.model_catalog_official,
