@@ -604,7 +604,9 @@ describe("request takeover", () => {
     async (clientId) => {
       const user = userEvent.setup();
       const save = open(clientId, { protocol: "responses" });
-      expect(screen.getByRole("checkbox", { name: search })).toBeInTheDocument();
+      expect(
+        screen.getByRole("checkbox", { name: search }),
+      ).toBeInTheDocument();
       expect(screen.queryByRole("checkbox", { name: fetch })).toBeNull();
       await user.click(screen.getByRole("button", { name: "保存" }));
       expect(save.mock.calls[0][0]).not.toHaveProperty("takeWebFetch");
@@ -940,7 +942,9 @@ describe("pi provider", () => {
       "接管网页抓取请求",
     ])
       expect(screen.queryByRole("checkbox", { name })).toBeNull();
-    expect(screen.getByRole("checkbox", { name: "无尽模式" })).not.toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "无尽模式" }),
+    ).not.toBeChecked();
     expect(
       screen.getByRole("checkbox", { name: "接管新线程" }),
     ).not.toBeChecked();
@@ -1092,5 +1096,40 @@ describe("pi provider", () => {
       }),
       "fixture-revision",
     );
+  });
+});
+
+describe("Antigravity search takeover", () => {
+  it("offers the switch, with no model or effort of its own", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="agy"
+        connectionMode="bearer"
+        dialog={{
+          kind: "provider",
+          item: { ...claudeGatewayDemo.providers[0], takeWebSearch: false },
+        }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+      />,
+    );
+    const search = screen.getByRole("checkbox", { name: "接管网络搜索请求" });
+    expect(search).not.toBeChecked();
+    await user.click(search);
+    expect(screen.queryByLabelText("搜索模型")).toBeNull();
+    expect(screen.queryByLabelText("搜索思考强度")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "saveProvider", takeWebSearch: true }),
+      "fixture-revision",
+    );
+    for (const field of ["webSearchModel", "webSearchEffort"])
+      expect(save.mock.calls[0][0]).not.toHaveProperty(field);
+    expect(command).not.toHaveBeenCalled();
   });
 });

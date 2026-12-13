@@ -1107,6 +1107,38 @@
 .provider-retry-settings:not(:last-child) {
   margin-bottom: 4px;
 }
+/* The special endpoints fold below the switches, their heading a row of the
+   same height; opened, each ability is a row of the same bordered block, the
+   modes of every row in one column. */
+.provider-abilities > summary {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.provider-ability-list {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  font-size: 13px;
+  color: var(--muted);
+}
+.provider-ability {
+  display: contents;
+}
+.provider-ability > small {
+  grid-column: 2;
+  margin-top: -4px;
+  font-size: 12px;
+}
 
 /* The provider dialog: wide enough for the model mapping rows, with its tabs
    flush against the heading. */

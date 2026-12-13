@@ -25,6 +25,7 @@ import { confirmAction, confirmSave } from "./confirmation";
 import ProviderSettings from "./ProviderSettings";
 import ClaudeModelMapping from "./ClaudeModelMapping";
 import ProviderEndpoints from "./ProviderEndpoints";
+import { useProviderAbilities } from "./ProviderAbilities";
 import { limitLabel } from "./limit-labels";
 
 /** Status codes split on spaces or commas; null unless all are 400–599 and at most 16. */
@@ -277,6 +278,7 @@ function ProviderApiForm({
   // DSH's search and fetch tools call endpoints of their own, which name no
   // model and which few providers have: a new provider starts with both off.
   const toolsOffered = clientId === "dsh";
+  const abilities = useProviderAbilities(clientId, protocol, dialog.item, busy);
   const searchModelOffered = !toolsOffered && clientId !== "agy";
   // Grok and pi name a protocol for each provider; Grok's saves carry no
   // endless mode.
@@ -409,7 +411,9 @@ function ProviderApiForm({
         // The codes stay typeable without the list.
       }
     };
-    const timer = providerId ? undefined : window.setTimeout(() => void run(), 250);
+    const timer = providerId
+      ? undefined
+      : window.setTimeout(() => void run(), 250);
     if (providerId) void run();
     return () => {
       gone = true;
@@ -493,6 +497,7 @@ function ProviderApiForm({
     takeWebFetch,
     messagesAuth,
     takeNewThreads,
+    abilities.snapshot,
   ]);
   const initialDraft = useRef(snapshot);
   useEffect(() => {
@@ -525,6 +530,7 @@ function ProviderApiForm({
           token,
           ...(quotaAccessToken !== undefined ? { quotaAccessToken } : {}),
           ...(!dialog.item ? { name } : {}),
+          ...abilities.payload,
         };
         const endless = endlessMode
           ? {
@@ -1291,6 +1297,7 @@ function ProviderApiForm({
             </label>
           </div>
         )}
+        {abilities.element}
       </div>
       {error && (
         <div className="banner error" role="alert">
