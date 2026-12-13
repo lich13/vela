@@ -1181,6 +1181,25 @@ fn cc_switch_s_older_keeping_is_read_too() {
 }
 
 #[test]
+fn a_card_whose_id_cannot_be_read_is_not_listed() {
+    let f = fixture();
+    let card = |host: &str| json!({"env": {"ANTHROPIC_BASE_URL": format!("https://{host}.example.invalid"), "ANTHROPIC_AUTH_TOKEN": "fixture-claude"}});
+    let db = f.database(&[row("claude", "relay", card("relay"))]);
+    // Ids that are not text: read as none, both would be the same item.
+    for (id, name) in [(vec![1u8], "one"), (vec![2u8], "two")] {
+        db.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES (?1, 'claude', ?2, ?3)",
+            rusqlite::params![id, name, card(name).to_string()],
+        )
+        .unwrap();
+    }
+    drop(db);
+    let preview = f.preview();
+    let ids: Vec<&str> = preview.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["ccswitch:claude/relay"]);
+}
+
+#[test]
 fn cc_switch_s_group_says_why_it_lists_nothing() {
     let f = fixture();
     f.models_json(

@@ -109,19 +109,26 @@ fn database_cards(path: &Path) -> Result<Vec<Card>> {
                     .and_then(|text| serde_json::from_str(&text).ok())
                     .unwrap_or_default()
             };
-            Ok(Card {
-                id: text("id").unwrap_or_default(),
+            // A card is told from the others by its id: one with no id to
+            // read is left out.
+            let Some(id) = text("id") else {
+                return Ok(None);
+            };
+            Ok(Some(Card {
+                id,
                 app: text("app_type").unwrap_or_default(),
                 name: text("name").unwrap_or_default(),
                 settings: json("settings_config"),
                 meta: json("meta"),
                 category: text("category"),
                 order: (number("sort_index"), number("created_at")),
-            })
+            }))
         })
         .map_err(|_| unreadable())?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| unreadable())
+    let cards = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| unreadable())?;
+    Ok(cards.into_iter().flatten().collect())
 }
 
 /// Opens CC Switch's database without writing to it or beside it. CC Switch
