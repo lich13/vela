@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GatewayState, Provider } from "./types";
@@ -100,6 +100,43 @@ it("submits a one-click swap and reflects the returned runtime endpoints", async
   expect(
     screen.getByRole("textbox", { name: "辅助 base_url 1" }),
   ).toHaveValue("https://primary.fixture.invalid/v1");
+});
+
+it("forgets a failed swap once its error has gone, so saving does not replay it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const provider = fixtureProvider();
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce({ code: "CONFLICT", message: "网关设置已变化" })
+      .mockResolvedValue(undefined);
+    const harness = { ...props(provider), save };
+    const { rerender } = render(<ProviderEndpoints {...harness} />);
+
+    await user.click(
+      screen.getByRole("button", { name: "辅助端点 1 设为主端点" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("网关设置已变化");
+    act(() => vi.advanceTimersByTime(8000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // Any later state event redraws the form.
+    rerender(<ProviderEndpoints {...harness} />);
+
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(harness.close).toHaveBeenCalledOnce());
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith(
+      {
+        op: "endpointsProvider",
+        id: provider.id,
+        baseUrls: ["https://secondary.fixture.invalid/v1"],
+      },
+      "fixture-revision",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps the endpoint draft after a conflict and retries with a null baseline", async () => {

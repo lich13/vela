@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { command } from "./bridge";
 import type { DshPreview } from "./bridge-contracts";
 import { errorOf, type GatewayState } from "./types";
@@ -54,8 +54,8 @@ export default function DshProfile({
 }) {
   const catalog = useDshCatalog();
   const [changeModel, setChangeModel] = useState(false);
+  // The profile asked for. The one read in its place is the preview's.
   const [profile, setProfile] = useState(preferredDshProfile);
-  const normalizedProfile = useRef<string | null>(null);
   const [preview, setPreview] = useState<DshPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useTransientError();
@@ -63,9 +63,6 @@ export default function DshProfile({
   // another profile is read.
   const [previewError, setPreviewError] = useState("");
   useEffect(() => {
-    const normalized = normalizedProfile.current;
-    normalizedProfile.current = null;
-    if (normalized !== null && normalized === profile) return;
     let gone = false;
     setPreview(null);
     setChangeModel(false);
@@ -75,12 +72,7 @@ export default function DshProfile({
       profile,
     })
       .then((next) => {
-        if (!gone) {
-          const nextProfile = next.profile || "";
-          if (nextProfile !== profile) normalizedProfile.current = nextProfile;
-          setPreview(next);
-          setProfile(nextProfile);
-        }
+        if (!gone) setPreview(next);
       })
       .catch((e) => {
         if (!gone) setPreviewError(errorOf(e).message);
@@ -119,7 +111,7 @@ export default function DshProfile({
           配置来源
           <select
             aria-label="DSH 配置来源"
-            value={profile}
+            value={preview?.profile || profile}
             disabled={busy}
             onChange={(e) => {
               rememberDshProfile(e.target.value);

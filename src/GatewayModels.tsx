@@ -41,13 +41,6 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
   const pi = clientId === "pi";
   useEffect(() => {
     let gone = false;
-    setCustom(null);
-    setPicker(null);
-    setAdding(false);
-    setSearch("");
-    setManual("");
-    setError("");
-    setReadError("");
     void command("get_gateway_models", { clientId })
       .then((value) => {
         if (!gone) setView(value);
@@ -128,14 +121,11 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
   return (
     <section className="gateway-models" aria-label="网关模型列表">
       <div className="model-panel-heading">
-        <div>
-          <h3>模型列表</h3>
-          <p className="muted">
-            {view
-              ? `${view.models.length} 个模型 · ${view.providers.length} 家在队供应商`
-              : "读取模型列表…"}
-          </p>
-        </div>
+        <p className="muted">
+          {view
+            ? `${view.models.length} 个模型 · ${view.providers.length} 家在队供应商`
+            : "读取模型列表…"}
+        </p>
         <div className="model-actions">
           <button
             disabled={busy || !view?.providers.length}

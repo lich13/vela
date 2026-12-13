@@ -33,7 +33,7 @@ export default function ProviderImports({
   const { knowsPi } = useInstance();
   const refresh = useCallback(() => {
     void command("get_provider_imports")
-      .then((q) => setQueue(q ?? []))
+      .then(setQueue)
       .catch((e) => setError(errorOf(e).message));
   }, []);
   useDirtyReport(active !== null, onDirtyChange);

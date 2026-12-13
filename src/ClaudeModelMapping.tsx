@@ -14,6 +14,7 @@ import { confirmAction } from "./confirmation";
 import type { EditRevision } from "./gateway-edit";
 import { errorOf, isInvalidModelId, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
+import { useProviderModels } from "./provider-models";
 
 const MANUAL = "__manual_model__";
 const FAMILY_PREFIX = "family:";
@@ -107,17 +108,20 @@ export default function ClaudeModelMapping({
   const nextKey = useRef(rows.length);
   const [exactOpen, setExactOpen] = useState(rows.length > 0);
   // The provider's own catalog: what an upstream model is picked from.
-  const [models, setModels] = useState<string[]>([]);
+  const {
+    models,
+    loading,
+    error: catalogError,
+    load,
+  } = useProviderModels("claude", provider.id);
   // Every model the Claude gateway lists: what a client may ask for.
   const [known, setKnown] = useState<string[]>([]);
   // What Claude clients did ask for lately; null until that is known.
   const [requested, setRequested] = useState<
     { model: string; count: number; family?: string | null }[] | null
   >(null);
-  const [catalogError, setCatalogError] = useState("");
   const [error, setError] = useTransientError();
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(false);
   const baseline = useRef<EditRevision>(revision);
   const draft = JSON.stringify([
     FAMILIES.map(([family]) => families[family].to),
@@ -125,34 +129,8 @@ export default function ClaudeModelMapping({
   ]);
   const initial = useRef(draft);
   const dirty = draft !== initial.current;
-  const generation = useRef(0);
   const suggestions = useId();
   const exactPanel = useId();
-  async function load(force: boolean) {
-    const seq = ++generation.current;
-    setLoading(true);
-    try {
-      const result = await command("list_provider_models", {
-        clientId: "claude",
-        providerId: provider.id,
-        force,
-      });
-      if (seq === generation.current) {
-        setModels(result.models);
-        setCatalogError(result.error ?? "");
-      }
-    } catch (e) {
-      if (seq === generation.current) setCatalogError(errorOf(e).message);
-    } finally {
-      if (seq === generation.current) setLoading(false);
-    }
-  }
-  useEffect(() => {
-    void load(false);
-    return () => {
-      generation.current++;
-    };
-  }, [provider.id]);
   useEffect(() => {
     let gone = false;
     void command("get_gateway_models", { clientId: "claude" })
@@ -300,9 +278,6 @@ export default function ClaudeModelMapping({
       </button>
       {exactOpen && (
         <div className="model-mapping-exact" id={exactPanel}>
-          <p className="muted model-mapping-note">
-            单独指定的模型优先于所属系列的映射
-          </p>
           {rows.length > 0 && (
             <div className="model-mapping-list">
               <div className="model-mapping-row model-mapping-head">
