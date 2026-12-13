@@ -603,7 +603,7 @@ impl Service {
             .cloned()
             .unwrap_or_else(|| PlatformSettings::for_client(request.client_id));
         let lm = if request.kind == Kind::Fingerprint && platform.engine == Engine::LmDetector {
-            Some(self.lm_resource_for(!automatic)?)
+            Some(self.lm_resource_for(request.tokenizer)?)
         } else {
             None
         };
@@ -999,7 +999,7 @@ impl Service {
             && base_context.engine == Engine::LmDetector
             && base_context.lm.is_none()
         {
-            let need_tok = base_context.detection_revision.is_none();
+            let need_tok = base_context.request.tokenizer;
             let mut lm = self.lm_resource_for(need_tok)?;
             if lm.version() != wanted_version {
                 if let Ok(builtin) = Self::lm_builtin_resource_for(need_tok) {

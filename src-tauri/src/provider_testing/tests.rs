@@ -2659,12 +2659,14 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             let job = service.start(req).unwrap();
             assert_eq!(job.sample_count, samples);
             assert_eq!(job.engine, Engine::LmDetector);
-            let resource = service.lm_resource().unwrap();
+            let resource = service.lm_resource_for(false).unwrap();
             {
                 let data = service.0.data.lock();
                 let context = &data.contexts[&job.id];
                 assert!(context.bank.is_none());
                 assert!(Arc::ptr_eq(context.lm.as_ref().unwrap(), &resource));
+                // Not asked for, the tokenizer bank is not loaded.
+                assert!(resource.tokenizer.is_none());
             }
             // Reloading the shared cache cannot replace a queued job's resource.
             *service.0.lm.lock() = None;
@@ -3530,6 +3532,13 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
             .map(|c| c.challenges.clone()),
         Some(original_challenges)
     );
+    // A retry without the tokenizer reloads no tokenizer bank either.
+    assert!(service.0.data.lock().contexts[&job.id]
+        .lm
+        .as_ref()
+        .unwrap()
+        .tokenizer
+        .is_none());
     let done = completed(&service, &job.id).await;
     assert_eq!(done.job.status, "completed");
     assert_eq!(
