@@ -274,9 +274,10 @@ fn without_request_id(text: &str) -> &str {
 }
 
 fn positive_message(text: &str) -> bool {
+    let text = text.to_lowercase();
     !super::failure_rules::QUOTA_NEGATIVES
         .iter()
-        .any(|p| text.to_lowercase().contains(p))
+        .any(|p| text.contains(p))
 }
 
 /// Some compatible providers return this rejection without an error envelope.
@@ -585,35 +586,20 @@ fn classification(error: &Value) -> (Option<ErrorBasis>, Option<HealthScope>) {
     };
     let scope = if quota.is_some() && (explicit.is_none() || quota.map(|q| q.0) == explicit) {
         quota.and_then(|q| q.1)
-    } else if matches!(basis, Some(ErrorBasis::ModelUnavailable))
-        || (basis == Some(ErrorBasis::Permission) && about_model(error))
+    } else if (basis == Some(ErrorBasis::Permission) && about_model(error))
         || (basis == Some(ErrorBasis::QuotaExhausted) && metered_model(error))
     {
         Some(HealthScope::Model)
-    } else if matches!(
-        basis,
-        Some(
-            ErrorBasis::InvalidRequest | ErrorBasis::RequestTooLarge | ErrorBasis::SafetyRejection
-        )
-    ) {
-        Some(HealthScope::Request)
-    } else if matches!(
-        basis,
-        Some(
-            ErrorBasis::Rpm
-                | ErrorBasis::Rps
-                | ErrorBasis::QuotaExhausted
-                | ErrorBasis::Billing
-                | ErrorBasis::Authentication
-                | ErrorBasis::Permission
-        )
-    ) || (basis.is_some()
+    } else if let Some(scope) = basis.and_then(default_scope) {
+        Some(scope)
+    } else if basis.is_some()
         && error
             .get("message")
             .and_then(Value::as_str)
             .is_some_and(|message| {
+                let lower = message.to_lowercase();
                 positive_message(message)
-                    && pool_kind(&message.to_lowercase()).is_none()
+                    && pool_kind(&lower).is_none()
                     && [
                         "organization",
                         "project",
@@ -625,14 +611,27 @@ fn classification(error: &Value) -> (Option<ErrorBasis>, Option<HealthScope>) {
                         "账号",
                     ]
                     .iter()
-                    .any(|s| message.to_lowercase().contains(s))
-            }))
+                    .any(|s| lower.contains(s))
+            })
     {
         Some(HealthScope::Provider)
     } else {
         None
     };
     (basis, scope)
+}
+
+/// Where a failure of `basis` is settled when nothing more particular says.
+fn default_scope(basis: ErrorBasis) -> Option<HealthScope> {
+    use ErrorBasis::*;
+    match basis {
+        InvalidRequest | RequestTooLarge | SafetyRejection => Some(HealthScope::Request),
+        ModelUnavailable => Some(HealthScope::Model),
+        Rpm | Rps | QuotaExhausted | Billing | Authentication | Permission => {
+            Some(HealthScope::Provider)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn http_with_rules(
@@ -726,19 +725,21 @@ pub(super) fn http_value_with_rules(
     (d, retry)
 }
 
+/// The header `name` says none of its limit is left.
+fn exhausted(headers: &hyper::HeaderMap, name: &str) -> bool {
+    headers
+        .get(name)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        == Some(0)
+}
+
 fn refine_headers(d: &mut Details, headers: &hyper::HeaderMap, structured: bool) {
     // Only actual error envelopes can contribute limit evidence.
     if !structured && temporary(d) {
-        let exhausted = |name: &str| {
-            headers
-                .get(name)
-                .and_then(|h| h.to_str().ok())
-                .and_then(|s| s.parse::<u64>().ok())
-                == Some(0)
-        };
-        let Some((_, basis)) = super::failure_rules::LIMIT_HEADERS
+        let Some((_, _, basis)) = super::failure_rules::LIMIT_HEADERS
             .iter()
-            .find(|(name, _)| exhausted(name))
+            .find(|(remaining, _, _)| exhausted(headers, remaining))
         else {
             return;
         };
@@ -882,53 +883,14 @@ pub(super) fn retry_headers(headers: &hyper::HeaderMap, d: &Details) -> Option<D
     if !temporary(d) {
         return retry;
     }
-    for (remaining, reset, basis) in [
-        (
-            "x-ratelimit-remaining-requests",
-            "x-ratelimit-reset-requests",
-            ErrorBasis::Rpm,
-        ),
-        (
-            "x-ratelimit-remaining-tokens",
-            "x-ratelimit-reset-tokens",
-            ErrorBasis::Tpm,
-        ),
-        (
-            "x-ratelimit-remaining-project-tokens",
-            "x-ratelimit-reset-project-tokens",
-            ErrorBasis::Tpm,
-        ),
-        (
-            "anthropic-ratelimit-requests-remaining",
-            "anthropic-ratelimit-requests-reset",
-            ErrorBasis::Rpm,
-        ),
-        (
-            "anthropic-ratelimit-tokens-remaining",
-            "anthropic-ratelimit-tokens-reset",
-            ErrorBasis::Tpm,
-        ),
-        (
-            "anthropic-ratelimit-input-tokens-remaining",
-            "anthropic-ratelimit-input-tokens-reset",
-            ErrorBasis::InputTokens,
-        ),
-        (
-            "anthropic-ratelimit-output-tokens-remaining",
-            "anthropic-ratelimit-output-tokens-reset",
-            ErrorBasis::OutputTokens,
-        ),
-    ] {
-        if headers
-            .get(remaining)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            == Some(0)
-            || (!headers.contains_key(remaining) && d.error_basis == Some(basis))
+    // The longest of the limits that are used up, in any order.
+    for (remaining, reset, basis) in super::failure_rules::LIMIT_HEADERS {
+        if exhausted(headers, remaining)
+            || (!headers.contains_key(*remaining) && d.error_basis == Some(*basis))
         {
             retry = retry.max(
                 headers
-                    .get(reset)
+                    .get(*reset)
                     .and_then(|v| v.to_str().ok())
                     .and_then(duration_value),
             );
@@ -998,46 +960,32 @@ pub fn external_details(
         d.error_basis = from_kind.or_else(|| status.and_then(status_error_basis));
     }
     if d.health_scope.is_none() {
+        // Read from another client's log, a failure is the provider's only
+        // when it is hard, and the request's when the request was refused.
         d.health_scope = if hard_rejection(&d) {
             Some(HealthScope::Provider)
-        } else if matches!(
-            d.error_basis,
-            Some(
-                ErrorBasis::InvalidRequest
-                    | ErrorBasis::RequestTooLarge
-                    | ErrorBasis::SafetyRejection
-            )
-        ) {
-            Some(HealthScope::Request)
         } else {
-            None
+            d.error_basis
+                .and_then(default_scope)
+                .filter(|scope| *scope == HealthScope::Request)
         };
     }
     let reason = d.error_basis.map(|_| decision(status, &d).reason);
     (d.error_basis, d.health_scope, reason)
 }
+/// The message says the provider is limited or short of capacity, in the
+/// words the classification reads as acceleration, capacity, a usage limit or
+/// a rate limit.
 pub fn capacity_message(message: &str) -> bool {
+    use super::failure_rules::{MSG_13, MSG_14, MSG_15, MSG_16};
     if rpm_message(message) {
         return true;
     }
     let s = message.to_lowercase();
-    [
-        "at capacity",
-        "capacity is exhausted",
-        "too many requests",
-        "rate limit",
-        "rate_limit",
-        "overload",
-        "model_capacity",
-        "usage_limit",
-        "slow_down",
-        "容量",
-        "限流",
-        "繁忙",
-        "负载过高",
-    ]
-    .iter()
-    .any(|p| s.contains(p))
+    [MSG_13, MSG_14, MSG_15, MSG_16]
+        .into_iter()
+        .flatten()
+        .any(|p| s.contains(p))
 }
 /// Why sub2api found no upstream account for the request, from a lowercased
 /// message. The pool is busy or cooling down unless the message names another
@@ -1523,13 +1471,9 @@ fn apply_custom(
                     .any(|code| code.value == status && !vague(code.category))
             });
     let header_evidence = temporary(details)
-        && super::failure_rules::LIMIT_HEADERS.iter().any(|(name, _)| {
-            headers
-                .get(*name)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                == Some(0)
-        });
+        && super::failure_rules::LIMIT_HEADERS
+            .iter()
+            .any(|(remaining, _, _)| exhausted(headers, remaining));
     if specific || header_evidence {
         return;
     }
@@ -1544,6 +1488,7 @@ fn apply_custom(
     .chain(structured_codes(error))
     .collect();
     let message = details.message.as_deref().unwrap_or("").to_lowercase();
+    let keywords = !message.is_empty() && positive_message(&message);
     for kind in [MatchKind::Code, MatchKind::Keyword] {
         let matched: Vec<_> = rules
             .iter()
@@ -1553,11 +1498,7 @@ fn apply_custom(
                         MatchKind::Code => {
                             codes.iter().any(|code| code.eq_ignore_ascii_case(&r.value))
                         }
-                        MatchKind::Keyword => {
-                            !message.is_empty()
-                                && positive_message(&message)
-                                && message.contains(&r.value.to_lowercase())
-                        }
+                        MatchKind::Keyword => keywords && message.contains(&r.value.to_lowercase()),
                     }
             })
             .collect();
@@ -1570,19 +1511,7 @@ fn apply_custom(
         }
         details.error_basis = Some(first.category);
         details.custom_rule_id = Some(first.id.clone());
-        details.health_scope = match first.category {
-            ErrorBasis::InvalidRequest
-            | ErrorBasis::RequestTooLarge
-            | ErrorBasis::SafetyRejection => Some(HealthScope::Request),
-            ErrorBasis::ModelUnavailable => Some(HealthScope::Model),
-            ErrorBasis::Rpm
-            | ErrorBasis::Rps
-            | ErrorBasis::QuotaExhausted
-            | ErrorBasis::Billing
-            | ErrorBasis::Authentication
-            | ErrorBasis::Permission => Some(HealthScope::Provider),
-            _ => None,
-        };
+        details.health_scope = default_scope(first.category);
         return;
     }
 }

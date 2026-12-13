@@ -3,7 +3,7 @@
 use super::rpm::Ledger;
 use super::{
     ability::{Learned, Needs},
-    circuit::Circuit,
+    circuit::{Circuit, Health},
     health_settlement::Permits,
     model::{Ability, AbilityMode, Provider, RetryClass},
     routing::Requirement,
@@ -28,8 +28,9 @@ pub struct Scheduler(Arc<Shared>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Gate {
     Ready,
-    /// The circuit is unavailable; seconds until it may recover.
-    Health(u64),
+    /// The circuit is unavailable; seconds until it may recover, or none
+    /// while only a reset opens it.
+    Health(Option<u64>),
     Capacity,
     Rpm(Duration),
     /// The provider rate-limited a request and is sent nothing for a while.
@@ -45,7 +46,11 @@ struct Shared {
 }
 struct WaitingEntry {
     ticket: u64,
+    /// The providers it queues for: the ones that may take it now.
     providers: Vec<String>,
+    /// Every provider it came with. One that is not among `providers` it is
+    /// held out of, by that provider's health where nothing else rules it out.
+    routes: Vec<String>,
     wake: Arc<Notify>,
 }
 #[derive(Default)]
@@ -758,10 +763,13 @@ impl Scheduler {
         (s.active.clone(), s.waiting.len() + s.capacity_waits.len())
     }
     fn gate(s: &mut State, route: &Route, requirement: &Requirement) -> Gate {
+        Self::gate_of(s, route, &route.health_for(requirement))
+    }
+    /// As `gate`, where the circuits of `route` were already read as `health`.
+    fn gate_of(s: &mut State, route: &Route, health: &Health) -> Gate {
         let id = &route.provider.id;
-        let health = route.health_for(requirement);
         if !health.available {
-            return Gate::Health(health.retry_in);
+            return Gate::Health(health.retry_seconds());
         }
         if !Self::available(s, id) {
             return Gate::Capacity;
@@ -784,35 +792,11 @@ impl Scheduler {
     }
     #[cfg(test)]
     pub fn websocket_retries(&self) -> Vec<CapacityRetry> {
-        self.retries(WaitKind::Websocket)
+        self.view_data(&[]).websocket
     }
     #[cfg(test)]
     pub fn transient_retries(&self) -> Vec<CapacityRetry> {
-        self.retries(WaitKind::Transient)
-    }
-    #[cfg(test)]
-    fn retries(&self, kind: WaitKind) -> Vec<CapacityRetry> {
-        let s = self.0.state.lock();
-        let mut result: Vec<_> = s
-            .capacity_waits
-            .values()
-            .filter(|wait| wait.kind == kind)
-            .map(|wait| CapacityRetry {
-                provider_id: wait.provider.clone(),
-                existing_owner: kind == WaitKind::ExistingCapacity,
-                retry_in: wait
-                    .until
-                    .saturating_duration_since(Instant::now())
-                    .as_millis()
-                    .div_ceil(1000) as u64,
-            })
-            .collect();
-        result.sort_by(|a, b| {
-            a.provider_id
-                .cmp(&b.provider_id)
-                .then(a.retry_in.cmp(&b.retry_in))
-        });
-        result
+        self.view_data(&[]).transient
     }
     pub async fn wait_capacity(
         &self,
@@ -979,6 +963,27 @@ impl Scheduler {
         self.0.wake.notify_waiters();
         let _ = self.0.events.send(());
     }
+    /// The permits of a request admitted to `id` are back. While a recovery
+    /// probe is out its provider takes nothing else and gives no time to wait
+    /// for, so the requests held out of it look again now: they queue for no
+    /// provider that is not available, and a freed slot would not wake them.
+    pub(super) fn settled(&self, id: &str) {
+        let held: Vec<_> = self
+            .0
+            .state
+            .lock()
+            .waiting
+            .iter()
+            .filter(|entry| {
+                entry.routes.iter().any(|route| route == id)
+                    && !entry.providers.iter().any(|provider| provider == id)
+            })
+            .map(|entry| entry.wake.clone())
+            .collect();
+        for wake in held {
+            wake.notify_one();
+        }
+    }
     /// Completes at the next signal, which every provider edit sends. Enabled
     /// before the caller reads what an edit changes, it misses none made
     /// between that reading and the wait.
@@ -1045,17 +1050,21 @@ impl Scheduler {
             .as_ref()
             .map_or(Duration::ZERO, |t| t.paused_for());
         let mut paused = Duration::ZERO;
-        let mut freeze_changes = budget.traffic.as_ref().map(|t| t.subscribe());
+        // Only a freeze or a thaw: other requests moving along change none of
+        // the gates, and the circuits wake whoever they hold out themselves.
+        let mut freeze_changes = budget.traffic.as_ref().map(|t| t.subscribe_control());
         let epoch = self.0.state.lock().epoch;
         let waiter_wake = Arc::new(Notify::new());
         let mut waiting: Option<Waiting> = None;
-        let mut deadline = tokio::time::Instant::now() + budget.remaining;
+        // A wait the clock cannot hold has no deadline: it may be as long as
+        // the cooldown of a provider, which the provider itself sets.
+        let mut deadline = Instant::now().checked_add(budget.remaining);
         let mut cooling;
         let mut rate_retry;
         let result = 'admission: loop {
             if let Some(traffic) = &budget.traffic {
                 let next = traffic.paused_for().saturating_sub(paused_before);
-                deadline += next.saturating_sub(paused);
+                deadline = deadline.and_then(|at| at.checked_add(next.saturating_sub(paused)));
                 paused = next;
             }
             let next_wake;
@@ -1077,9 +1086,11 @@ impl Scheduler {
                         }
                         s.next += 1;
                         let ticket = s.next;
+                        let ids: Vec<_> = routes.iter().map(|r| r.provider.id.clone()).collect();
                         s.waiting.push_back(WaitingEntry {
                             ticket,
-                            providers: routes.iter().map(|r| r.provider.id.clone()).collect(),
+                            providers: ids.clone(),
+                            routes: ids,
                             wake: waiter_wake.clone(),
                         });
                         waiting = Some(Waiting {
@@ -1209,6 +1220,19 @@ impl Scheduler {
                         eligible.retain(|r| r.provider.id == *owner);
                     }
                 }
+                // The circuits are read once: the timer, the queue entry and
+                // the gates of this round all go by the same reading.
+                let healths: Vec<Health> = eligible
+                    .iter()
+                    .map(|route| route.health_for(requirement))
+                    .collect();
+                let healthy = || {
+                    eligible
+                        .iter()
+                        .zip(&healths)
+                        .filter(|(_, health)| health.available)
+                        .map(|(route, _)| &route.provider.id)
+                };
                 let mut any_ready = false;
                 let now = Instant::now();
                 let rested = eligible
@@ -1216,13 +1240,13 @@ impl Scheduler {
                     .filter_map(|r| Self::rested(&s, &r.provider.id))
                     .filter(|rested| *rested > now)
                     .min();
-                next_wake = eligible
+                next_wake = healths
                     .iter()
-                    .filter_map(|route| {
-                        let health = route.health_for(requirement);
-                        (health.retry_in > 0)
-                            .then(|| now.checked_add(Duration::from_secs(health.retry_in)))
-                            .flatten()
+                    .filter_map(|health| {
+                        health
+                            .retry_seconds()
+                            .filter(|seconds| *seconds > 0)
+                            .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)))
                     })
                     .chain(
                         eligible
@@ -1231,27 +1255,20 @@ impl Scheduler {
                     )
                     .chain(rested)
                     .min();
-                let mut retry_in = u64::MAX;
+                let mut retry_in: Option<u64> = None;
                 rate_retry = None;
                 let ticket = waiting.as_ref().map(|w| w.ticket);
                 let mut released_wakes: Vec<Arc<Notify>> = Vec::new();
                 if let Some(ticket) = ticket {
                     if let Some(pos) = s.waiting.iter().position(|e| e.ticket == ticket) {
                         let unchanged = {
-                            let mut avail = eligible
-                                .iter()
-                                .filter(|r| r.health_for(requirement).available)
-                                .map(|r| r.provider.id.as_str());
+                            let mut avail = healthy();
                             let current = &s.waiting[pos].providers;
-                            current.iter().all(|id| avail.next() == Some(id.as_str()))
+                            current.iter().all(|id| avail.next() == Some(id))
                                 && avail.next().is_none()
                         };
                         if !unchanged {
-                            let next_providers: Vec<String> = eligible
-                                .iter()
-                                .filter(|r| r.health_for(requirement).available)
-                                .map(|r| r.provider.id.clone())
-                                .collect();
+                            let next_providers: Vec<String> = healthy().cloned().collect();
                             let prev =
                                 std::mem::replace(&mut s.waiting[pos].providers, next_providers);
                             for dropped in prev {
@@ -1271,9 +1288,9 @@ impl Scheduler {
                     .intake
                     .as_ref()
                     .is_some_and(|(intake, _)| *intake == super::compaction::Intake::NewThread);
-                for route in &eligible {
+                for (route, health) in eligible.iter().zip(&healths) {
                     let id = &route.provider.id;
-                    let gate = Self::gate(&mut s, route, requirement);
+                    let gate = Self::gate_of(&mut s, route, health);
                     if let Gate::Health(recovers_in) = gate {
                         if first_turn && route.provider.take_new_threads {
                             intake_skip = Some(if route.provider_circuit.health().available {
@@ -1282,7 +1299,10 @@ impl Scheduler {
                                 crate::usage::model::RoutingDecision::NewThreadProviderUnavailable
                             });
                         }
-                        retry_in = retry_in.min(recovers_in.max(1));
+                        // One shut until it is reset gives no time to wait for.
+                        if let Some(seconds) = recovers_in.map(|seconds| seconds.max(1)) {
+                            retry_in = Some(retry_in.map_or(seconds, |least| least.min(seconds)));
+                        }
                         continue;
                     }
                     any_ready = true;
@@ -1332,7 +1352,7 @@ impl Scheduler {
                         }
                         break 'admission Err(Rejected::Reconnect);
                     }
-                    if let Some(permits) = Permits::acquire_for(route, requirement) {
+                    if let Some(mut permits) = Permits::acquire_for(route, requirement) {
                         if budget.traffic.as_ref().is_some_and(|t| !t.dispatch()) {
                             drop(permits);
                             drop(s);
@@ -1341,6 +1361,9 @@ impl Scheduler {
                             }
                             continue 'admission;
                         }
+                        // Only from here on: the permits dropped above went
+                        // back under this lock, which `settled` takes.
+                        permits.admitted_by(self.clone(), id.clone());
                         let limited = s.rpm_limits.get(id).is_some_and(|limit| *limit > 0);
                         let rpm = limited.then(|| RpmReservation {
                             scheduler: self.clone(),
@@ -1366,7 +1389,10 @@ impl Scheduler {
                         break;
                     }
                 }
-                cooling = (!any_ready).then_some(if retry_in == u64::MAX { 1 } else { retry_in });
+                // With every provider shut until a reset the caller is still
+                // asked back in a second: a reset may come at any time, and
+                // the rejection has no way to say otherwise.
+                cooling = (!any_ready).then_some(retry_in.unwrap_or(1));
                 if let Some(admission) = accepted {
                     drop(s);
                     for wake in released_wakes {
@@ -1398,11 +1424,8 @@ impl Scheduler {
                     let ticket = s.next;
                     s.waiting.push_back(WaitingEntry {
                         ticket,
-                        providers: eligible
-                            .iter()
-                            .filter(|r| r.health_for(requirement).available)
-                            .map(|r| r.provider.id.clone())
-                            .collect(),
+                        providers: healthy().cloned().collect(),
+                        routes: routes.iter().map(|r| r.provider.id.clone()).collect(),
                         wake: waiter_wake.clone(),
                     });
                     waiting = Some(Waiting {
@@ -1422,7 +1445,12 @@ impl Scheduler {
                 _ = notified => {},
                 _ = targeted => {},
                 // RPM waits share the request's waiting budget with every other wait.
-                _ = tokio::time::sleep_until(deadline), if !budget.protected_capacity && !budget.endless => break Err(match (rate_retry, cooling) {
+                _ = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                }, if !budget.protected_capacity && !budget.endless => break Err(match (rate_retry, cooling) {
                     (Some(retry), _) => Rejected::RateLimited(retry),
                     (None, Some(retry)) => Rejected::Cooling(retry),
                     (None, None) => Rejected::Timeout,

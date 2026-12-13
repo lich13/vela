@@ -286,6 +286,32 @@ async fn probe_429_retry_after_throttles_start_and_is_shared_with_display_refres
     running_server.stop().await;
 }
 
+#[tokio::test]
+async fn probe_429_retry_after_too_long_for_the_clock_ends_as_unknown() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = hits.clone();
+    let running_server = server(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        async {
+            Response::builder()
+                .status(StatusCode::TOO_MANY_REQUESTS)
+                .header("retry-after", u64::MAX.to_string())
+                .body(replay::full(Bytes::from_static(b"limited")))
+                .unwrap()
+        }
+    })
+    .await;
+    let service = Service::new();
+    let base = format!("http://127.0.0.1:{}/v1", running_server.port);
+    let first = service.probe(query(base.clone(), "forever", "v1")).await;
+    assert_eq!(first.verdict, QuotaVerdict::Unknown);
+    // The wait it was told is one no clock holds: the probe is not started.
+    let second = service.probe(query(base, "forever", "v1")).await;
+    assert_eq!(second.verdict, QuotaVerdict::Unknown);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    running_server.stop().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn probe_started_again_after_two_seconds_waits_for_fresh_ten_second_start() {
     let hits = Arc::new(AtomicUsize::new(0));

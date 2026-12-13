@@ -99,19 +99,7 @@ impl Service {
         id: &str,
         version: &str,
     ) -> (bool, Option<QuotaCheck>) {
-        let probes = self.0.probes.lock();
-        probes
-            .entries
-            .get(&(id.into(), version.into()))
-            .map_or((false, None), |entry| {
-                (
-                    entry
-                        .flight
-                        .upgrade()
-                        .is_some_and(|f| f.result.lock().is_none()),
-                    entry.last.clone(),
-                )
-            })
+        self.0.probes.lock().probe_view_in_lock(id, version)
     }
     pub(in crate::gateway) async fn probe(&self, input: Query) -> QuotaCheck {
         let deadline = Instant::now() + DEADLINE;
@@ -134,12 +122,13 @@ impl Service {
             if let Some(flight) = entry.flight.upgrade().filter(|f| f.result.lock().is_none()) {
                 flight
             } else {
-                let start_at = entry.next.max(
-                    Instant::now()
-                        + Duration::from_secs(
-                            entry.retry_at.max(cached_retry).saturating_sub(now()),
-                        ),
-                );
+                let wait =
+                    Duration::from_secs(entry.retry_at.max(cached_retry).saturating_sub(now()));
+                // The interface may ask for a wait the clock cannot hold. It
+                // ends past the deadline, as any wait that long does.
+                let start_at = entry
+                    .next
+                    .max(Instant::now().checked_add(wait).unwrap_or(deadline));
                 if start_at >= deadline {
                     let check = unknown();
                     entry.last = Some(check.clone());

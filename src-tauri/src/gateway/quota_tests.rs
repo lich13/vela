@@ -131,3 +131,50 @@ async fn quota_cache_is_invalidated_when_provider_version_changes() {
     g.query_quota(&id, false).await.unwrap();
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn a_site_read_as_new_api_is_asked_that_interface_first() {
+    // Whether the site serves Sub2API by now, and every path asked of it.
+    let sub2api = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let port = server({
+        let (sub2api, asked) = (sub2api.clone(), asked.clone());
+        move |request| {
+            let path = request.uri().path().to_owned();
+            asked.lock().push(path.clone());
+            let sub2api = sub2api.load(Ordering::SeqCst);
+            async move {
+                match (path.as_str(), sub2api) {
+                    ("/v1/usage", true) => Response::new(full(quota_body())),
+                    ("/api/usage/token/", false) => Response::new(full(
+                        r#"{"code":true,"data":{"object":"token_usage","total_available":8,"total_used":2,"total_granted":10}}"#,
+                    )),
+                    _ => Response::builder().status(404).body(full("{}")).unwrap(),
+                }
+            }
+        }
+    })
+    .await;
+    let (_t, g) = fixture(vec![format!("http://127.0.0.1:{port}/v1")]).await;
+    let id = g.view().providers[0].id.clone();
+    let taken = || std::mem::take(&mut *asked.lock());
+
+    // Nothing is known of the site yet: both interfaces are tried in turn.
+    let first = g.query_quota(&id, true).await.unwrap();
+    assert_eq!(first.source.as_deref(), Some("newapi"));
+    assert_eq!(taken(), ["/v1/usage", "/api/usage/token/", "/api/status"]);
+
+    let again = g.query_quota(&id, true).await.unwrap();
+    assert_eq!(again.state, "ok");
+    assert_eq!(taken(), ["/api/usage/token/", "/api/status"]);
+
+    // The site turns into a Sub2API one: its interface is found all the same.
+    sub2api.store(true, Ordering::SeqCst);
+    let moved = g.query_quota(&id, true).await.unwrap();
+    assert_eq!(moved.source.as_deref(), Some("sub2api"));
+    assert_eq!(taken(), ["/api/usage/token/", "/v1/usage"]);
+
+    let settled = g.query_quota(&id, true).await.unwrap();
+    assert_eq!(settled.state, "ok");
+    assert_eq!(taken(), ["/v1/usage"]);
+}

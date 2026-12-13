@@ -785,3 +785,140 @@ async fn admission_takes_only_a_provider_that_may_serve_what_the_request_needs()
         None
     );
 }
+
+/// Two requests for one provider whose rate-limit cooldown has just run out.
+/// The first goes out as the recovery probe and the second is held for it;
+/// once the probe's permits are back, settled or not, the second is admitted
+/// without waiting out its queue deadline. Counted as `traffic` or not, the
+/// requests change no phase after that, so nothing else wakes the second.
+async fn held_for_a_probe(traffic: bool, settled: bool) {
+    use crate::gateway::{circuit::Outcome, freeze, model::Settings, ClientId};
+    let provider = policy_provider(PROVIDER, false, false);
+    let scheduler = scheduler(&provider);
+    let route = route(provider);
+    let cfg = Settings {
+        rate_limit_seconds: 0,
+        ..Settings::default()
+    };
+    route
+        .provider_circuit
+        .acquire()
+        .unwrap()
+        .finish(Outcome::RateLimited(Some(Duration::ZERO)), &cfg);
+    let gate = freeze::Gate::default();
+    let budget = || {
+        let mut budget = Budget::new(300);
+        if traffic {
+            budget.traffic = Some(gate.request(freeze::Scope::Client(ClientId::Codex)));
+        }
+        budget
+    };
+    let mut first = budget();
+    let mut probe = scheduler
+        .acquire_live(
+            std::slice::from_ref(&route),
+            64,
+            &mut first,
+            &Requirement::Resource,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(route.provider_circuit.health().probe_in_flight);
+    let mut second = budget();
+    let held = tokio::spawn({
+        let (scheduler, route) = (scheduler.clone(), route.clone());
+        async move {
+            let admission = scheduler
+                .acquire_live(
+                    std::slice::from_ref(&route),
+                    64,
+                    &mut second,
+                    &Requirement::Resource,
+                    false,
+                )
+                .await;
+            // Its ticket is kept past the wait: releasing it is a change too.
+            (admission.map(|_| ()), second)
+        }
+    });
+    crate::gateway::test_support::until(|| scheduler.counts().1 == 1).await;
+    if settled {
+        probe.permits.success(&cfg);
+    }
+    drop(probe);
+    let (admitted, _second) = tokio::time::timeout(Duration::from_secs(1), held)
+        .await
+        .expect("held until its queue deadline")
+        .unwrap();
+    assert_eq!(admitted, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_held_for_a_recovery_probe_is_admitted_when_the_probe_succeeds() {
+    held_for_a_probe(false, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_counted_as_traffic_is_admitted_when_the_probe_succeeds_too() {
+    held_for_a_probe(true, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_held_for_a_recovery_probe_is_admitted_when_the_probe_is_given_up() {
+    held_for_a_probe(false, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_shut_until_it_is_reset_gives_no_time_to_wait_for() {
+    use crate::gateway::{circuit::Outcome, model::Settings};
+    let provider = policy_provider(PROVIDER, false, false);
+    let scheduler = scheduler(&provider);
+    let route = route(provider);
+    // A cooldown the clock cannot hold lasts until the provider is reset.
+    route.provider_circuit.acquire().unwrap().finish(
+        Outcome::RateLimited(Some(Duration::MAX)),
+        &Settings::default(),
+    );
+    assert_eq!(
+        scheduler.peek(&[&route], &Requirement::Resource),
+        [Gate::Health(None)]
+    );
+    let mut budget = Budget::new(30);
+    let refused = scheduler
+        .acquire_live(
+            std::slice::from_ref(&route),
+            64,
+            &mut budget,
+            &Requirement::Resource,
+            true,
+        )
+        .await;
+    assert_eq!(refused.err(), Some(Rejected::Cooling(1)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queue_wait_too_long_for_the_clock_has_no_deadline() {
+    let provider = Provider {
+        max_concurrency: 1,
+        ..policy_provider(PROVIDER, false, false)
+    };
+    let scheduler = scheduler(&provider);
+    let route = route(provider.clone());
+    let mut crowd = admitted(&scheduler, &provider, 1).await;
+    let queued = tokio::spawn({
+        let scheduler = scheduler.clone();
+        async move {
+            let mut budget = Budget::new(u64::MAX);
+            scheduler
+                .acquire(std::slice::from_ref(&route), false, 64, &mut budget)
+                .await
+                .is_ok()
+        }
+    });
+    crate::gateway::test_support::until(|| scheduler.counts().1 == 1).await;
+    tokio::time::advance(Duration::from_secs(365 * 86_400)).await;
+    assert!(!queued.is_finished());
+    drop(crowd.pop());
+    assert!(queued.await.unwrap());
+}

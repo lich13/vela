@@ -249,7 +249,7 @@ impl Service {
                             retry_at: Some(at),
                         })
                     } else {
-                        fetch(&input).await
+                        fetch(&input, previous.source.as_deref()).await
                     };
                     let mut view = previous;
                     view.checked_at = Some(now());
@@ -808,7 +808,25 @@ fn convert(d: &mut Data, status: &Value) {
         }
     }
 }
-async fn fetch(input: &Query) -> std::result::Result<Option<Data>, Failure> {
+/// The Key quota in a New API reply, in the units its site shows.
+async fn key_quota(input: &Query, reply: &Reply, status: &str) -> Option<Data> {
+    let mut data = reply
+        .body
+        .as_ref()
+        .filter(|_| (200..300).contains(&reply.status))
+        .and_then(newapi)?;
+    if let Ok(response) = get(input, status.to_owned(), false).await {
+        if response.status == 200 {
+            if let Some(body) = response.body {
+                convert(&mut data, &body);
+            }
+        }
+    }
+    Some(data)
+}
+/// The quota of a provider. `last` is the interface it was read from before,
+/// where it was read at all.
+async fn fetch(input: &Query, last: Option<&str>) -> std::result::Result<Option<Data>, Failure> {
     let (sub, new, status) = urls(&input.base)?;
     if let Some(token) = input.quota_access_token.as_deref() {
         let account = format!("{}/user/self", status.trim_end_matches("/status"));
@@ -881,25 +899,32 @@ async fn fetch(input: &Query) -> std::result::Result<Option<Data>, Failure> {
         }
         return Ok(Some(data));
     }
+    // A site read as New API last time is asked that interface first, and
+    // the Sub2API one only when it no longer answers as New API.
+    let mut second = None;
+    if last == Some("newapi") {
+        let reply = get(input, new.clone(), true).await?;
+        if let Some(data) = key_quota(input, &reply, &status).await {
+            return Ok(Some(data));
+        }
+        second = Some(reply);
+    }
     let first = get(input, sub, true).await?;
     if (200..300).contains(&first.status) || [401, 403].contains(&first.status) {
         if let Some(data) = first.body.as_ref().and_then(sub2) {
             return Ok(Some(data));
         }
     }
-    let second = get(input, new, true).await?;
-    if (200..300).contains(&second.status) {
-        if let Some(mut data) = second.body.as_ref().and_then(newapi) {
-            if let Ok(response) = get(input, status, false).await {
-                if response.status == 200 {
-                    if let Some(body) = response.body {
-                        convert(&mut data, &body);
-                    }
-                }
+    let second = match second {
+        Some(reply) => reply,
+        None => {
+            let reply = get(input, new, true).await?;
+            if let Some(data) = key_quota(input, &reply, &status).await {
+                return Ok(Some(data));
             }
-            return Ok(Some(data));
+            reply
         }
-    }
+    };
     if [first.status, second.status]
         .iter()
         .any(|s| [401, 403].contains(s))

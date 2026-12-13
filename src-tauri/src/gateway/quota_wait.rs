@@ -29,7 +29,8 @@ impl Gateway {
         event.details.error_basis = cause.error_basis;
         event.details.upstream_code = Some(cause.code.clone());
         event.details.upstream_reason = cause.upstream_reason.clone();
-        event.details.wait_seconds = Some(health.retry_in);
+        // A provider shut until it is reset has no wait to show.
+        event.details.wait_seconds = health.retry_seconds();
         Some(event)
     }
     /// The capacity timer is started once, before querying. Dropping this future
@@ -136,5 +137,45 @@ impl Gateway {
             result = &mut waiting => result.map(|()| false),
             _ = &mut retry_clock => Ok(false),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::{
+        circuit::{Circuit, Outcome},
+        model::Settings,
+    };
+
+    #[test]
+    fn a_usage_limit_shows_its_wait_unless_only_a_reset_ends_it() {
+        let data = tempfile::tempdir().unwrap();
+        let gateway = Gateway::new(data.path().to_path_buf()).unwrap();
+        // The wait shown for a provider whose usage limit asked for `wait`.
+        let shown = |wait: Duration| {
+            let circuit = Circuit::default();
+            let mut event = Record::new(
+                None,
+                Some("fixture-provider"),
+                None,
+                crate::events::Reason::RateLimit,
+                Action::Returned,
+                Some(429),
+                None,
+            );
+            event.details.error_basis = Some(ErrorBasis::UsageLimit);
+            let mut permit = circuit.acquire().unwrap();
+            permit.set_failure_event(event);
+            permit.finish(Outcome::RateLimited(Some(wait)), &Settings::default());
+            gateway
+                .capacity_cause("fixture-provider", None, &circuit.health())
+                .expect("a usage limit is the cause")
+                .details
+                .wait_seconds
+        };
+        assert!(matches!(shown(Duration::from_secs(90)), Some(90..=91)));
+        // A wait the clock cannot hold lasts until the provider is reset.
+        assert_eq!(shown(Duration::MAX), None);
     }
 }
