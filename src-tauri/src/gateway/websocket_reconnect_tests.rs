@@ -1602,3 +1602,62 @@ async fn a_turn_following_a_response_waiting_for_a_slot_stays_held_to_what_it_ne
         g.stop().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_turn_following_a_response_is_not_sent_where_what_it_needs_is_not() {
+    // On a connection of no thread, and on one of a thread the provider owns.
+    const THREAD: &str = "fixture-ws-search-thread";
+    for thread in [None, Some(THREAD)] {
+        let (port, state) = answering().await;
+        let (backup, backup_state) = answering().await;
+        let (t, g) = fixture(vec![
+            format!("http://127.0.0.1:{port}"),
+            format!("http://127.0.0.1:{backup}"),
+        ])
+        .await;
+        native_retry_settings(&g, &t, 1, 600);
+        start(&g, &t).await;
+        let first = g.view().providers[0].id.clone();
+        let mut client = connected(&g, thread).await;
+        // An ordinary first turn, then one that must search, following it,
+        // after its provider was set not to search.
+        turn(&mut client).await;
+        answered(&mut client).await;
+        without_search(&g, &t, 0, false);
+        client
+            .send(yawc::Frame::text(SEARCHING_ON.to_owned()))
+            .await
+            .unwrap();
+        closed_unserved(&mut client, &format!("{thread:?}")).await;
+        drop(client);
+        // Nor is it sent there, or anywhere else, on a connection of its own.
+        let mut client = connected(&g, thread).await;
+        client
+            .send(yawc::Frame::text(SEARCHING_ON.to_owned()))
+            .await
+            .unwrap();
+        closed_unserved(&mut client, &format!("{thread:?}, reconnected")).await;
+        drop(client);
+        assert_eq!(
+            state.requests.lock().as_slice(),
+            &[NATIVE_CREATE.as_bytes()],
+            "{thread:?}"
+        );
+        assert!(backup_state.requests.lock().is_empty(), "{thread:?}");
+        // The response, and the thread, stay the first provider's.
+        assert_eq!(
+            g.remembered_affinity("fixture-native-response")
+                .map(|(owner, _, _)| owner),
+            Some(first.clone()),
+            "{thread:?}"
+        );
+        if thread.is_some() {
+            let session = crate::gateway::test_support::digest(THREAD);
+            assert_eq!(
+                g.0.compaction.owner(&session).as_deref(),
+                Some(first.as_str())
+            );
+        }
+        g.stop().await.unwrap();
+    }
+}

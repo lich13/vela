@@ -3075,6 +3075,19 @@ impl<'a> Session<'a> {
             self.upstream = Upstream::Disconnected;
             return Err((1008, code::ACCOUNT));
         }
+        // A turn following a response goes to the provider that holds it or
+        // nowhere, as an HTTP request following one does: needing what that
+        // provider is not, or no longer, taken to serve, it ends here, before
+        // any wait, and the response stays where it is.
+        if cursor_bound
+            && !needs.is_empty()
+            && !self
+                .g
+                .route(&self.route.provider.id)
+                .is_some_and(|r| self.g.admits(&r, needs))
+        {
+            return Err(rejected(Rejected::Unavailable));
+        }
         if self.g.client_id() == super::ClientId::Codex
             && enabled
             && !hints.as_ref().is_some_and(|h| h.auxiliary)

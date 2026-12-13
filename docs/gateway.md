@@ -516,7 +516,7 @@ Codex 与 DSH 的“添加供应商”对话框有“类型”选择：普通供
 | `files` | 文件 | Antigravity 与 pi（Gemini 协议）的文件接口；DSH 的 `/v1/files`、`/files`、`/anthropic/v1/files` 及其下的单个文件（含文档解析上传），以及引用已上传文件的对话 |
 | `images`、`embeddings`、`cached_contents` | 图片、向量、上下文缓存 | 调用对应接口的请求 |
 
-Responses WebSocket 的每一轮按该轮的请求体单独计算需求，续接的轮次也一样。
+Responses WebSocket 的每一轮按该轮的请求体单独计算需求，续接的轮次也一样；首轮、断线重连和后续轮次在排队或等待期间，供应商改为不支持或被学到不支持，准入时同样不再交给它。带 `previous_response_id` 的轮次只发给前序响应所属的供应商：它不能承接本轮需求时，这一轮以 1013 关闭，不改发其他供应商，前序响应的归属不变，与 HTTP 的续接请求一样不换家。
 
 ### 三种设置
 
