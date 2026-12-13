@@ -868,3 +868,57 @@ async fn a_request_counted_as_traffic_is_admitted_when_the_probe_succeeds_too() 
 async fn a_request_held_for_a_recovery_probe_is_admitted_when_the_probe_is_given_up() {
     held_for_a_probe(false, false).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_shut_until_it_is_reset_gives_no_time_to_wait_for() {
+    use crate::gateway::{circuit::Outcome, model::Settings};
+    let provider = policy_provider(PROVIDER, false, false);
+    let scheduler = scheduler(&provider);
+    let route = route(provider);
+    // A cooldown the clock cannot hold lasts until the provider is reset.
+    route.provider_circuit.acquire().unwrap().finish(
+        Outcome::RateLimited(Some(Duration::MAX)),
+        &Settings::default(),
+    );
+    assert_eq!(
+        scheduler.peek(&[&route], &Requirement::Resource),
+        [Gate::Health(None)]
+    );
+    let mut budget = Budget::new(30);
+    let refused = scheduler
+        .acquire_live(
+            std::slice::from_ref(&route),
+            64,
+            &mut budget,
+            &Requirement::Resource,
+            true,
+        )
+        .await;
+    assert_eq!(refused.err(), Some(Rejected::Cooling(1)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queue_wait_too_long_for_the_clock_has_no_deadline() {
+    let provider = Provider {
+        max_concurrency: 1,
+        ..policy_provider(PROVIDER, false, false)
+    };
+    let scheduler = scheduler(&provider);
+    let route = route(provider.clone());
+    let mut crowd = admitted(&scheduler, &provider, 1).await;
+    let queued = tokio::spawn({
+        let scheduler = scheduler.clone();
+        async move {
+            let mut budget = Budget::new(u64::MAX);
+            scheduler
+                .acquire(std::slice::from_ref(&route), false, 64, &mut budget)
+                .await
+                .is_ok()
+        }
+    });
+    crate::gateway::test_support::until(|| scheduler.counts().1 == 1).await;
+    tokio::time::advance(Duration::from_secs(365 * 86_400)).await;
+    assert!(!queued.is_finished());
+    drop(crowd.pop());
+    assert!(queued.await.unwrap());
+}

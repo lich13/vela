@@ -38,6 +38,16 @@ pub struct Health {
     pub revision: u64,
     pub cause: Option<Cause>,
 }
+impl Health {
+    /// `retry_in` of a circuit that stays shut until it is reset by hand. It
+    /// is not a number of seconds: `retry_seconds` reads it as none.
+    pub const UNBOUNDED: u64 = u64::MAX;
+    /// Seconds until the circuit may recover, or none while only a reset
+    /// opens it.
+    pub fn retry_seconds(&self) -> Option<u64> {
+        (self.retry_in != Self::UNBOUNDED).then_some(self.retry_in)
+    }
+}
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cause {
@@ -251,7 +261,7 @@ impl Circuit {
             state: s.phase,
             failures: s.failures,
             retry_in: if s.retry_unbounded {
-                u64::MAX
+                Health::UNBOUNDED
             } else {
                 retry.as_millis().div_ceil(1000) as u64
             },

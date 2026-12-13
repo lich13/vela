@@ -28,8 +28,9 @@ pub struct Scheduler(Arc<Shared>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Gate {
     Ready,
-    /// The circuit is unavailable; seconds until it may recover.
-    Health(u64),
+    /// The circuit is unavailable; seconds until it may recover, or none
+    /// while only a reset opens it.
+    Health(Option<u64>),
     Capacity,
     Rpm(Duration),
     /// The provider rate-limited a request and is sent nothing for a while.
@@ -765,7 +766,7 @@ impl Scheduler {
         let id = &route.provider.id;
         let health = route.health_for(requirement);
         if !health.available {
-            return Gate::Health(health.retry_in);
+            return Gate::Health(health.retry_seconds());
         }
         if !Self::available(s, id) {
             return Gate::Capacity;
@@ -1074,13 +1075,15 @@ impl Scheduler {
         let epoch = self.0.state.lock().epoch;
         let waiter_wake = Arc::new(Notify::new());
         let mut waiting: Option<Waiting> = None;
-        let mut deadline = tokio::time::Instant::now() + budget.remaining;
+        // A wait the clock cannot hold has no deadline: it may be as long as
+        // the cooldown of a provider, which the provider itself sets.
+        let mut deadline = Instant::now().checked_add(budget.remaining);
         let mut cooling;
         let mut rate_retry;
         let result = 'admission: loop {
             if let Some(traffic) = &budget.traffic {
                 let next = traffic.paused_for().saturating_sub(paused_before);
-                deadline += next.saturating_sub(paused);
+                deadline = deadline.and_then(|at| at.checked_add(next.saturating_sub(paused)));
                 paused = next;
             }
             let next_wake;
@@ -1246,10 +1249,11 @@ impl Scheduler {
                 next_wake = eligible
                     .iter()
                     .filter_map(|route| {
-                        let health = route.health_for(requirement);
-                        (health.retry_in > 0)
-                            .then(|| now.checked_add(Duration::from_secs(health.retry_in)))
-                            .flatten()
+                        route
+                            .health_for(requirement)
+                            .retry_seconds()
+                            .filter(|seconds| *seconds > 0)
+                            .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)))
                     })
                     .chain(
                         eligible
@@ -1258,7 +1262,7 @@ impl Scheduler {
                     )
                     .chain(rested)
                     .min();
-                let mut retry_in = u64::MAX;
+                let mut retry_in: Option<u64> = None;
                 rate_retry = None;
                 let ticket = waiting.as_ref().map(|w| w.ticket);
                 let mut released_wakes: Vec<Arc<Notify>> = Vec::new();
@@ -1309,7 +1313,10 @@ impl Scheduler {
                                 crate::usage::model::RoutingDecision::NewThreadProviderUnavailable
                             });
                         }
-                        retry_in = retry_in.min(recovers_in.max(1));
+                        // One shut until it is reset gives no time to wait for.
+                        if let Some(seconds) = recovers_in.map(|seconds| seconds.max(1)) {
+                            retry_in = Some(retry_in.map_or(seconds, |least| least.min(seconds)));
+                        }
                         continue;
                     }
                     any_ready = true;
@@ -1396,7 +1403,10 @@ impl Scheduler {
                         break;
                     }
                 }
-                cooling = (!any_ready).then_some(if retry_in == u64::MAX { 1 } else { retry_in });
+                // With every provider shut until a reset the caller is still
+                // asked back in a second: a reset may come at any time, and
+                // the rejection has no way to say otherwise.
+                cooling = (!any_ready).then_some(retry_in.unwrap_or(1));
                 if let Some(admission) = accepted {
                     drop(s);
                     for wake in released_wakes {
@@ -1453,7 +1463,12 @@ impl Scheduler {
                 _ = notified => {},
                 _ = targeted => {},
                 // RPM waits share the request's waiting budget with every other wait.
-                _ = tokio::time::sleep_until(deadline), if !budget.protected_capacity && !budget.endless => break Err(match (rate_retry, cooling) {
+                _ = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                }, if !budget.protected_capacity && !budget.endless => break Err(match (rate_retry, cooling) {
                     (Some(retry), _) => Rejected::RateLimited(retry),
                     (None, Some(retry)) => Rejected::Cooling(retry),
                     (None, None) => Rejected::Timeout,
