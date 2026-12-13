@@ -400,7 +400,6 @@ pub(super) async fn occupy(
         .admission
         .acquire(
             &[gateway.route(&id).unwrap()],
-            false,
             100,
             &mut crate::gateway::admission::Budget::new(1),
         )

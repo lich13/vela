@@ -31,7 +31,7 @@ async fn admitted(scheduler: &Scheduler, provider: &Provider, count: usize) -> V
         let mut budget = Budget::new(30);
         crowd.push(
             scheduler
-                .acquire(std::slice::from_ref(&route), false, 64, &mut budget)
+                .acquire(std::slice::from_ref(&route), 64, &mut budget)
                 .await
                 .unwrap(),
         );
@@ -458,9 +458,8 @@ async fn a_rate_limit_rests_the_provider_before_anything_is_sent_to_it() {
     // A request that cannot wait is told how long; one that can is held.
     let mut budget = Budget::new(30);
     let refused = scheduler
-        .acquire_for_immediate(
+        .acquire_live(
             std::slice::from_ref(&route),
-            false,
             64,
             &mut budget,
             &Requirement::Resource,
@@ -474,7 +473,7 @@ async fn a_rate_limit_rests_the_provider_before_anything_is_sent_to_it() {
             let started = Instant::now();
             let mut budget = Budget::new(30);
             let admission = scheduler
-                .acquire(std::slice::from_ref(&route), false, 64, &mut budget)
+                .acquire(std::slice::from_ref(&route), 64, &mut budget)
                 .await;
             (admission.is_ok(), started.elapsed())
         }
@@ -754,7 +753,7 @@ async fn admission_takes_only_a_provider_that_may_serve_what_the_request_needs()
         async move {
             let mut budget = needs;
             scheduler
-                .acquire(&routes, false, 64, &mut budget)
+                .acquire(&routes, 64, &mut budget)
                 .await
                 .map(|admission| admission.route.provider.id.clone())
         }
@@ -911,7 +910,7 @@ async fn a_queue_wait_too_long_for_the_clock_has_no_deadline() {
         async move {
             let mut budget = Budget::new(u64::MAX);
             scheduler
-                .acquire(std::slice::from_ref(&route), false, 64, &mut budget)
+                .acquire(std::slice::from_ref(&route), 64, &mut budget)
                 .await
                 .is_ok()
         }

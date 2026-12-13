@@ -837,7 +837,6 @@ async fn a_first_turn_waiting_for_a_slot_leaves_a_provider_taken_out_of_the_queu
         g.0.admission
             .acquire(
                 &[g.route(&id).unwrap()],
-                false,
                 100,
                 &mut crate::gateway::admission::Budget::new(1),
             )
@@ -896,7 +895,6 @@ async fn a_later_turn_cancelled_while_it_waits_for_a_slot_has_its_routing_record
         g.0.admission
             .acquire(
                 &[g.route(&id).unwrap()],
-                false,
                 100,
                 &mut crate::gateway::admission::Budget::new(1),
             )
@@ -1625,7 +1623,6 @@ async fn take_the_slot(g: &Gateway, id: &str) -> crate::gateway::admission::Admi
     g.0.admission
         .acquire(
             &[g.route(id).unwrap()],
-            false,
             100,
             &mut crate::gateway::admission::Budget::new(5),
         )

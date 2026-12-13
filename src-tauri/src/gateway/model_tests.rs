@@ -241,7 +241,6 @@ async fn waiting_requests_recheck_rules_without_resetting_occupied_slots() {
         g.0.admission
             .acquire_for(
                 &routes,
-                false,
                 100,
                 &mut admission::Budget::new(5),
                 &Requirement::model(Some("a")),
@@ -255,7 +254,6 @@ async fn waiting_requests_recheck_rules_without_resetting_occupied_slots() {
             .admission
             .acquire_for(
                 &queued_routes,
-                false,
                 100,
                 &mut admission::Budget::new(5),
                 &Requirement::model(Some("a")),

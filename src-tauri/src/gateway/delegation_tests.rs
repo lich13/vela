@@ -212,7 +212,6 @@ async fn occupy(f: &Fixture, id: &str) -> super::super::admission::Admission {
         .admission
         .acquire(
             &[f.gateway.route(id).unwrap()],
-            false,
             100,
             &mut super::super::admission::Budget::new(1),
         )

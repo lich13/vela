@@ -401,14 +401,7 @@ async fn seed_retained_owner(
     let mut admission = gateway
         .0
         .admission
-        .acquire_for_immediate(
-            &routes[0..1],
-            false,
-            10,
-            &mut budget,
-            &Requirement::Resource,
-            true,
-        )
+        .acquire_live(&routes[0..1], 10, &mut budget, &Requirement::Resource, true)
         .await
         .unwrap();
     assert_eq!(admission.route.provider.id, owner.id);
@@ -498,9 +491,8 @@ async fn full_receiver_falls_back_to_owner_and_marks_capacity_wait() {
     let mut receiver = gateway
         .0
         .admission
-        .acquire_for_immediate(
+        .acquire_live(
             &routes[0..1],
-            false,
             10,
             &mut receiver_budget,
             &Requirement::Resource,
@@ -530,14 +522,7 @@ async fn full_receiver_falls_back_to_owner_and_marks_capacity_wait() {
     let mut admission = gateway
         .0
         .admission
-        .acquire_for_immediate(
-            &candidates,
-            false,
-            10,
-            &mut budget,
-            &Requirement::Resource,
-            true,
-        )
+        .acquire_live(&candidates, 10, &mut budget, &Requirement::Resource, true)
         .await
         .unwrap();
     assert_eq!(admission.route.provider.id, owner_id);
@@ -574,9 +559,8 @@ async fn full_receiver_falls_back_to_owner_and_marks_capacity_wait() {
     let mut receiver_admission = gateway
         .0
         .admission
-        .acquire_for_immediate(
+        .acquire_live(
             &continuation_candidates,
-            false,
             10,
             &mut continuation_budget,
             &Requirement::Resource,

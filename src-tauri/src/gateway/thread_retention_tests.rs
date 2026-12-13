@@ -70,9 +70,8 @@ async fn scheduler_lowering_limit_preserves_existing_active_slots() {
     let mut first = gateway
         .0
         .admission
-        .acquire_for_immediate(
+        .acquire_live(
             std::slice::from_ref(&route),
-            false,
             10,
             &mut first_budget,
             &Requirement::Resource,
@@ -85,9 +84,8 @@ async fn scheduler_lowering_limit_preserves_existing_active_slots() {
     let mut second = gateway
         .0
         .admission
-        .acquire_for_immediate(
+        .acquire_live(
             std::slice::from_ref(&route),
-            false,
             10,
             &mut second_budget,
             &Requirement::Resource,
@@ -111,9 +109,8 @@ async fn scheduler_lowering_limit_preserves_existing_active_slots() {
     let result = gateway
         .0
         .admission
-        .acquire_for_immediate(
+        .acquire_live(
             std::slice::from_ref(&route),
-            false,
             10,
             &mut third_budget,
             &Requirement::Resource,
