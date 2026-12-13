@@ -724,6 +724,73 @@ describe("usage records", () => {
     expect(refresh).toBeEnabled();
   });
 
+  it("says nothing of the cost or of the groups before the overview is read, and nothing where reading it failed", async () => {
+    const answered = mock.command.getMockImplementation()!;
+    let fail!: (reason: Error) => void;
+    mock.command.mockImplementation(
+      (name: string, args?: Record<string, unknown>) =>
+        name === "get_usage_dashboard"
+          ? new Promise((_, reject) => (fail = reject))
+          : answered(name, args),
+    );
+    render(<Usage />);
+    await waitFor(() => expect(calls("get_usage_dashboard")).toHaveLength(1));
+    const cost = () =>
+      screen.getByText("估算费用", { selector: ".usage-metric span" })
+        .parentElement!;
+    // No price is not what an overview that is not there says.
+    expect(within(cost()).getByText("—")).toBeInTheDocument();
+    expect(within(cost()).queryByText("未定价")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "供应商" }));
+    expect(screen.queryByText("暂无数据")).not.toBeInTheDocument();
+
+    await act(async () => fail(new Error("概览读取超时")));
+    expect(screen.getByRole("alert")).toHaveTextContent("概览读取超时");
+    expect(within(cost()).getByText("—")).toBeInTheDocument();
+    expect(screen.queryByText("暂无数据")).not.toBeInTheDocument();
+
+    // Read, it has no provider to list.
+    mock.command.mockImplementation(answered);
+    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    expect(await screen.findByText("暂无数据")).toBeInTheDocument();
+    expect(within(cost()).getByText("$0.0046")).toBeInTheDocument();
+  });
+
+  it("keeps saying that the rows could not be read, and does not say there are none", async () => {
+    vi.useFakeTimers();
+    const answered = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(
+      (name: string, args?: Record<string, unknown>) =>
+        name === "get_usage_logs"
+          ? Promise.reject(new Error("请求记录读取超时"))
+          : answered(name, args),
+    );
+    render(<Usage />);
+    await flush();
+    expect(screen.getByRole("alert")).toHaveTextContent("请求记录读取超时");
+    expect(screen.queryByText("暂无请求")).not.toBeInTheDocument();
+    // It is what the page shows that failed, not something the user did.
+    await act(async () => vi.advanceTimersByTime(9_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("请求记录读取超时");
+    expect(screen.queryByText("暂无请求")).not.toBeInTheDocument();
+    // The overview was read all the same, and the failure is not its page's.
+    expect(reportedTokenMetric()).toHaveTextContent("420");
+    fireEvent.click(screen.getByRole("tab", { name: "供应商" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "请求日志" }));
+    await flush();
+    expect(screen.getByRole("alert")).toHaveTextContent("请求记录读取超时");
+
+    // Read at last, there are none.
+    records = [];
+    totalRows = 0;
+    mock.command.mockImplementation(answered);
+    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    await flush();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("暂无请求")).toBeInTheDocument();
+  });
+
   it("keeps unavailable counts and prices distinct from measured zero", async () => {
     records = [
       record({

@@ -272,6 +272,9 @@ export default function Usage({
     // The overview, curves and statistics that cannot be read stay reported
     // until a later read of them succeeds.
     [loadError, setLoadError] = useState(""),
+    // So do the rows. They are read beside the overview, and reading the one
+    // says nothing of the other.
+    [rowsError, setRowsError] = useState(""),
     [busy, setBusy] = useState(false),
     [timeOpen, setTimeOpen] = useState(false),
     [rowsBusy, setRowsBusy] = useState(false);
@@ -536,9 +539,12 @@ export default function Usage({
         const rows = await request("get_usage_logs", {
           filter: { ...query(), status: status || undefined, page },
         });
-        if (id === rowsSequence.current) setLogs(rows);
+        if (id === rowsSequence.current) {
+          setLogs(rows);
+          setRowsError("");
+        }
       } catch (e) {
-        if (id === rowsSequence.current) setError(errorOf(e).message);
+        if (id === rowsSequence.current) setRowsError(errorOf(e).message);
       } finally {
         if (id === rowsSequence.current) {
           rowsFlight.current = false;
@@ -992,6 +998,8 @@ export default function Usage({
   // page is narrowed to.
   const keyOwner = keys.find((key) => key.id === activeEntryKey)?.client;
   const t = data?.totals;
+  // The rows are the request log's alone.
+  const tableError = activeTab === "requests" ? rowsError : "";
   const cacheRate = t?.cacheInputEligible
     ? (100 * (t.cacheReadEligible ?? 0)) / t.cacheInputEligible
     : null;
@@ -1114,7 +1122,11 @@ export default function Usage({
       )}
       {totalled && (
         <div className="usage-metrics">
-          <Metric label="估算费用" value={money(t?.cost)} title={t?.cost} />
+          <Metric
+            label="估算费用"
+            value={t ? money(t.cost) : "—"}
+            title={t?.cost}
+          />
           <Metric
             label="已报告 Token"
             value={t ? compact(tokenTotal(t.tokens)) : "—"}
@@ -1265,9 +1277,9 @@ export default function Usage({
           }}
         />
       )}
-      {(error || loadError || state?.error) && (
+      {(error || loadError || tableError || state?.error) && (
         <p role="alert" className="form-error">
-          {error || loadError || state?.error}
+          {error || loadError || tableError || state?.error}
         </p>
       )}
       <div className="usage-navigation">
@@ -1311,6 +1323,7 @@ export default function Usage({
         <>
           <UsageLogTable
             rows={logs.rows}
+            unread={logs === empty}
             busy={rowsBusy}
             settings={state?.settings}
             name={name}
@@ -1390,6 +1403,7 @@ export default function Usage({
       ) : (
         <Ranking
           groups={rankingGroups}
+          unread={!data}
           name={rankingName}
           kind={
             activeTab === "providers"
@@ -1814,12 +1828,15 @@ function Pagination({
 }
 const Ranking = memo(function Ranking({
   groups,
+  unread,
   name,
   kind,
   view,
   onChange,
 }: {
   groups: Group[];
+  /** The overview is yet to be read: no groups is then no answer. */
+  unread: boolean;
   name: (id: string) => string;
   kind: string;
   view: RankingView;
@@ -1947,7 +1964,9 @@ const Ranking = memo(function Ranking({
             })}
           </tbody>
         </table>
-        {!sorted.length && <div className="usage-empty">暂无数据</div>}
+        {!sorted.length && !unread && (
+          <div className="usage-empty">暂无数据</div>
+        )}
       </div>
       <Pagination
         page={page}
