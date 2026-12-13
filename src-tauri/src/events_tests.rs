@@ -130,22 +130,27 @@ async fn clearing_external_logs_survives_restart_append_and_unscanned_files() {
     let marker = fs::read_to_string(data.join("diagnostics.jsonl")).unwrap();
     assert!(!marker.contains("language_server"));
     assert!(!marker.contains("old partial"));
-    let mut f = fs::OpenOptions::new().append(true).open(&old_log).unwrap();
-    writeln!(f, "[ERROR] 429 new fixture").unwrap();
-    let mut f = fs::OpenOptions::new().append(true).open(&partial).unwrap();
-    writeln!(f, " completed").unwrap();
-    writeln!(f, "[ERROR] 503 another new fixture").unwrap();
-    let mut f = fs::OpenOptions::new().append(true).open(&session).unwrap();
-    f.write_all(row("new", chrono::Utc::now()).as_bytes())
-        .unwrap();
-    f.write_all(
-        row(
+    // Each append closes its handle before the rescan: on Windows a directory
+    // listing reports a file's new size and modified time only after that.
+    let append = |path: &std::path::Path, text: &str| {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    };
+    append(&old_log, "[ERROR] 429 new fixture\n");
+    append(&partial, " completed\n");
+    append(&partial, "[ERROR] 503 another new fixture\n");
+    append(&session, &row("new", chrono::Utc::now()));
+    append(
+        &session,
+        &row(
             "backfilled",
             chrono::Utc::now() - chrono::Duration::hours(1),
-        )
-        .as_bytes(),
-    )
-    .unwrap();
+        ),
+    );
     // The persisted mark, rather than in-memory cursors, determines the boundary.
     let restored = Service::new(&data);
     restored.sync_antigravity_logs(&home);
