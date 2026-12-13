@@ -14,8 +14,10 @@ import {
   EFFORT_ORDER,
   errorOf,
   type ClientId,
+  type GatewayAccounts,
   type GatewayState,
   type Provider,
+  type ProviderKind,
 } from "./types";
 import { useTransientError } from "./transient-error";
 import type { GatewayEdit } from "./bridge-contracts";
@@ -26,6 +28,10 @@ import ProviderSettings from "./ProviderSettings";
 import ClaudeModelMapping from "./ClaudeModelMapping";
 import ProviderEndpoints from "./ProviderEndpoints";
 import { limitLabel } from "./limit-labels";
+import AccountProviderFields, {
+  ACCOUNT_KIND_NAMES,
+  accountKinds,
+} from "./AccountProviderFields";
 
 /** Status codes split on spaces or commas; null unless all are 400–599 and at most 16. */
 const parseRiskCodes = (text: string) => {
@@ -145,6 +151,7 @@ function ProviderApiForm({
   clientId,
   connectionMode,
   dialog,
+  accounts,
   revision,
   close,
   cancel,
@@ -155,6 +162,8 @@ function ProviderApiForm({
   clientId: ClientId;
   connectionMode: "bearer" | "apiKey";
   dialog: ProviderDialog;
+  /** What the instance offers to add as an account; absent where it is older. */
+  accounts?: GatewayAccounts;
   /** Closes the dialog once the provider is saved. */
   close: () => void;
   cancel: () => void;
@@ -175,6 +184,13 @@ function ProviderApiForm({
   const [name, setName] = useState(dialog.item ? dialog.item.name : ""),
     [baseUrl, setBaseUrl] = useState(dialog.item?.baseUrl ?? ""),
     [token, setToken] = useState("");
+  // An account sends a login kept elsewhere in place of an address and a
+  // key; what a provider is stays as it was made.
+  const kinds = accountKinds(clientId, accounts);
+  const [kind, setKind] = useState<ProviderKind | null>(
+    dialog.item?.kind ?? null,
+  );
+  const [account, setAccount] = useState(dialog.item?.account?.id ?? "");
   // Claude and Antigravity providers can be reached through Vertex AI, whose
   // address is built from a region and a project instead of typed.
   const publisher =
@@ -462,6 +478,8 @@ function ProviderApiForm({
   // The fields that make the form dirty, as one comparable string.
   const snapshot = JSON.stringify([
     name,
+    kind,
+    account,
     baseUrl,
     token,
     protocol,
@@ -512,14 +530,22 @@ function ProviderApiForm({
           setError("名称应为 1–120 个可见字符");
           return;
         }
+        if (kind === "chatgpt_account" && !account) {
+          setError("请选择要绑定的 ChatGPT 账号");
+          return;
+        }
         setError("");
         setBusy(true);
         const draft = {
           id: dialog.item?.id ?? null,
-          baseUrl,
-          token,
-          ...(quotaAccessToken !== undefined ? { quotaAccessToken } : {}),
+          baseUrl: kind ? "" : baseUrl,
+          token: kind ? "" : token,
+          ...(quotaAccessToken !== undefined && !kind
+            ? { quotaAccessToken }
+            : {}),
           ...(!dialog.item ? { name } : {}),
+          ...(kind ? { kind } : {}),
+          ...(kind === "chatgpt_account" ? { account } : {}),
         };
         const endless = endlessMode
           ? {
@@ -636,6 +662,35 @@ function ProviderApiForm({
             placeholder={dialog.item ? undefined : "可选"}
           />
         </label>
+        {(kinds.length > 0 || kind) && (
+          <label>
+            类型
+            <select
+              value={kind ?? ""}
+              disabled={busy || !!dialog.item}
+              title={dialog.item ? "供应商类型创建后不能修改" : undefined}
+              onChange={(e) =>
+                setKind((e.target.value || null) as ProviderKind | null)
+              }
+            >
+              <option value="">普通供应商</option>
+              {[...new Set([...kinds, ...(kind ? [kind] : [])])].map((id) => (
+                <option key={id} value={id}>
+                  {ACCOUNT_KIND_NAMES[id]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {kind && (
+          <AccountProviderFields
+            kind={kind}
+            accounts={accounts}
+            account={account}
+            onAccountChange={setAccount}
+            disabled={busy}
+          />
+        )}
         {perProvider && (
           <label>
             API 协议
@@ -741,162 +796,168 @@ function ProviderApiForm({
             </label>
           </>
         )}
+        {!kind && (
+          <>
+            <label>
+              <span className="field-label-row">
+                <span>
+                  {clientId === "claude"
+                    ? "ANTHROPIC_BASE_URL"
+                    : clientId === "pi"
+                      ? "baseUrl"
+                      : "base_url"}
+                </span>
+                {clientId === "dsh" && !dialog.item && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      if (!name.trim()) setName("DeepSeek Official");
+                      setBaseUrl("https://api.deepseek.com/v1");
+                    }}
+                  >
+                    填入 DeepSeek 官方地址
+                  </button>
+                )}
+              </span>
+              <input
+                required
+                type="url"
+                autoFocus
+                readOnly={vertex}
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder={
+                  clientId === "claude"
+                    ? "https://api.example.invalid"
+                    : clientId === "agy"
+                      ? "https://generativelanguage.googleapis.com"
+                      : clientId === "dsh"
+                        ? "https://api.deepseek.com/v1"
+                        : "https://api.example.com/v1"
+                }
+              />
+            </label>
+            <label>
+              {vertex
+                ? "Google API Key"
+                : clientId === "claude"
+                  ? "ANTHROPIC_AUTH_TOKEN"
+                  : clientId === "grok" || clientId === "dsh"
+                    ? "api_key"
+                    : clientId === "pi"
+                      ? "apiKey"
+                      : clientId === "agy"
+                        ? "API Key"
+                        : connectionMode === "apiKey"
+                          ? "OPENAI_API_KEY"
+                          : "experimental_bearer_token"}
+              <span className="provider-token-input">
+                <input
+                  required={!dialog.item}
+                  type={secret.shown ? "text" : "password"}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  value={secret.value ?? token}
+                  onChange={(e) => {
+                    secret.edited();
+                    setToken(e.target.value);
+                  }}
+                  placeholder={dialog.item ? "留空保留当前 Token" : "输入 Token"}
+                />
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={secret.shown ? "隐藏 Token" : "显示 Token"}
+                  aria-pressed={secret.shown}
+                  aria-busy={secret.busy}
+                  // A saved token is revealed from this machine's store only.
+                  disabled={remote && !token && !!dialog.item}
+                  title={
+                    remote && !token && dialog.item
+                      ? "服务器上保存的 Token 不能在本机显示"
+                      : undefined
+                  }
+                  onClick={() => void secret.toggle()}
+                >
+                  {secret.busy ? (
+                    <LoaderCircle size={16} className="spin" aria-hidden="true" />
+                  ) : secret.shown ? (
+                    <EyeOff size={16} aria-hidden="true" />
+                  ) : (
+                    <Eye size={16} aria-hidden="true" />
+                  )}
+                </button>
+              </span>
+            </label>
+          </>
+        )}
+      </>
+      {!kind && (
         <label>
-          <span className="field-label-row">
-            <span>
-              {clientId === "claude"
-                ? "ANTHROPIC_BASE_URL"
-                : clientId === "pi"
-                  ? "baseUrl"
-                  : "base_url"}
-            </span>
-            {clientId === "dsh" && !dialog.item && (
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => {
-                  if (!name.trim()) setName("DeepSeek Official");
-                  setBaseUrl("https://api.deepseek.com/v1");
-                }}
-              >
-                填入 DeepSeek 官方地址
-              </button>
-            )}
-          </span>
-          <input
-            required
-            type="url"
-            autoFocus
-            readOnly={vertex}
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder={
-              clientId === "claude"
-                ? "https://api.example.invalid"
-                : clientId === "agy"
-                  ? "https://generativelanguage.googleapis.com"
-                  : clientId === "dsh"
-                    ? "https://api.deepseek.com/v1"
-                    : "https://api.example.com/v1"
-            }
-          />
-        </label>
-        <label>
-          {vertex
-            ? "Google API Key"
-            : clientId === "claude"
-              ? "ANTHROPIC_AUTH_TOKEN"
-              : clientId === "grok" || clientId === "dsh"
-                ? "api_key"
-                : clientId === "pi"
-                  ? "apiKey"
-                  : clientId === "agy"
-                    ? "API Key"
-                    : connectionMode === "apiKey"
-                      ? "OPENAI_API_KEY"
-                      : "experimental_bearer_token"}
+          账号访问令牌（可选）
           <span className="provider-token-input">
             <input
-              required={!dialog.item}
-              type={secret.shown ? "text" : "password"}
+              type={access.shown ? "text" : "password"}
               autoComplete="new-password"
               spellCheck={false}
-              value={secret.value ?? token}
+              value={access.value ?? quotaAccessToken ?? ""}
               onChange={(e) => {
-                secret.edited();
-                setToken(e.target.value);
+                access.edited();
+                setQuotaAccessToken(e.target.value || undefined);
               }}
-              placeholder={dialog.item ? "留空保留当前 Token" : "输入 Token"}
+              placeholder={
+                quotaAccessToken === ""
+                  ? "保存后清除"
+                  : dialog.item?.hasQuotaAccessToken
+                    ? "已配置，留空保留"
+                    : "用于 New API 账户余额查询"
+              }
             />
             <button
               type="button"
               className="icon-button"
-              aria-label={secret.shown ? "隐藏 Token" : "显示 Token"}
-              aria-pressed={secret.shown}
-              aria-busy={secret.busy}
+              aria-label={access.shown ? "隐藏访问令牌" : "显示访问令牌"}
+              aria-pressed={access.shown}
+              aria-busy={access.busy}
               // A saved token is revealed from this machine's store only.
-              disabled={remote && !token && !!dialog.item}
+              disabled={
+                remote &&
+                quotaAccessToken === undefined &&
+                !!dialog.item?.hasQuotaAccessToken
+              }
               title={
-                remote && !token && dialog.item
-                  ? "服务器上保存的 Token 不能在本机显示"
+                remote &&
+                quotaAccessToken === undefined &&
+                dialog.item?.hasQuotaAccessToken
+                  ? "服务器上保存的访问令牌不能在本机显示"
                   : undefined
               }
-              onClick={() => void secret.toggle()}
+              onClick={() => void access.toggle()}
             >
-              {secret.busy ? (
+              {access.busy ? (
                 <LoaderCircle size={16} className="spin" aria-hidden="true" />
-              ) : secret.shown ? (
+              ) : access.shown ? (
                 <EyeOff size={16} aria-hidden="true" />
               ) : (
                 <Eye size={16} aria-hidden="true" />
               )}
             </button>
+            {(dialog.item?.hasQuotaAccessToken || quotaAccessToken) && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  access.edited();
+                  setQuotaAccessToken("");
+                }}
+              >
+                清除
+              </button>
+            )}
           </span>
         </label>
-      </>
-      <label>
-        账号访问令牌（可选）
-        <span className="provider-token-input">
-          <input
-            type={access.shown ? "text" : "password"}
-            autoComplete="new-password"
-            spellCheck={false}
-            value={access.value ?? quotaAccessToken ?? ""}
-            onChange={(e) => {
-              access.edited();
-              setQuotaAccessToken(e.target.value || undefined);
-            }}
-            placeholder={
-              quotaAccessToken === ""
-                ? "保存后清除"
-                : dialog.item?.hasQuotaAccessToken
-                  ? "已配置，留空保留"
-                  : "用于 New API 账户余额查询"
-            }
-          />
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={access.shown ? "隐藏访问令牌" : "显示访问令牌"}
-            aria-pressed={access.shown}
-            aria-busy={access.busy}
-            // A saved token is revealed from this machine's store only.
-            disabled={
-              remote &&
-              quotaAccessToken === undefined &&
-              !!dialog.item?.hasQuotaAccessToken
-            }
-            title={
-              remote &&
-              quotaAccessToken === undefined &&
-              dialog.item?.hasQuotaAccessToken
-                ? "服务器上保存的访问令牌不能在本机显示"
-                : undefined
-            }
-            onClick={() => void access.toggle()}
-          >
-            {access.busy ? (
-              <LoaderCircle size={16} className="spin" aria-hidden="true" />
-            ) : access.shown ? (
-              <EyeOff size={16} aria-hidden="true" />
-            ) : (
-              <Eye size={16} aria-hidden="true" />
-            )}
-          </button>
-          {(dialog.item?.hasQuotaAccessToken || quotaAccessToken) && (
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => {
-                access.edited();
-                setQuotaAccessToken("");
-              }}
-            >
-              清除
-            </button>
-          )}
-        </span>
-      </label>
+      )}
       <div className="provider-switches">
         {/* Ahead of the options, so that an opened block is the last child
                 when nothing follows it. */}
@@ -1313,6 +1374,7 @@ export default function GatewayDialog({
   clientId,
   connectionMode,
   dialog,
+  accounts,
   runtime = dialog.item,
   revision,
   disabled,
@@ -1325,6 +1387,8 @@ export default function GatewayDialog({
   clientId: ClientId;
   connectionMode: "bearer" | "apiKey";
   dialog: ProviderDialog;
+  /** What the instance offers to add as an account; absent where it is older. */
+  accounts?: GatewayAccounts;
   /** The provider as the gateway reports it now; `dialog.item` is as opened. */
   runtime?: Provider;
   revision: string;
@@ -1339,16 +1403,18 @@ export default function GatewayDialog({
   // endpoint swap changes it while the dialog stays open.
   const [item, setItem] = useState(dialog.item);
   // DSH maps its fixed model slots in place of a whitelist. A provider that is
-  // not saved yet has nothing for the other tabs to edit.
+  // not saved yet has nothing for the other tabs to edit, and an account has
+  // no address of its own nor, at DSH, models.
+  const direct = item && !item.kind;
   const tabs: [ProviderTab, string][] = [
     ["api", "API"],
     ...(item && clientId !== "dsh"
       ? ([["whitelist", "白名单"]] as [ProviderTab, string][])
       : []),
-    ...(item && (clientId === "dsh" || clientId === "claude")
+    ...(direct && (clientId === "dsh" || clientId === "claude")
       ? ([["modelMap", "模型映射"]] as [ProviderTab, string][])
       : []),
-    ...(item ? ([["endpoints", "端点"]] as [ProviderTab, string][]) : []),
+    ...(direct ? ([["endpoints", "端点"]] as [ProviderTab, string][]) : []),
   ];
   const [tab, setTab] = useState<ProviderTab>(
     tabs.some(([id]) => id === dialog.tab) ? dialog.tab! : "api",
@@ -1446,6 +1512,7 @@ export default function GatewayDialog({
           clientId={clientId}
           connectionMode={connectionMode}
           dialog={{ kind: "provider", item }}
+          accounts={accounts}
           revision={revision}
           close={finish}
           cancel={() => void leave()}
