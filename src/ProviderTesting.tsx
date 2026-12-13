@@ -150,10 +150,9 @@ export default function ProviderTesting({
   const [detection, setDetection] = useState<ProviderDetection | null>(null);
   const [intervalText, setIntervalText] = useState<string | null>(null);
   const [detectionSaved, setDetectionSaved] = useState("");
-  const [detectionRevision, setDetectionRevision] = useState("");
+  // The revision the detection draft is saved over.
   const detectionRevisionRef = useRef("");
   const detectionSavedRef = useRef("");
-  detectionRevisionRef.current = detectionRevision;
   detectionSavedRef.current = detectionSaved;
   const gatewayRevisionRef = useRef(gateway.revision);
   gatewayRevisionRef.current = gateway.revision;
@@ -212,13 +211,11 @@ export default function ProviderTesting({
           setDetection(structuredClone(current.detection));
           setIntervalText(null);
           setDetectionSaved(JSON.stringify(current.detection));
-          setDetectionRevision(current.revision);
           detectionRevisionRef.current = current.revision;
         } else if (
           syncCleanRevision &&
           JSON.stringify(current.detection) === detectionSavedRef.current
         ) {
-          setDetectionRevision(current.revision);
           detectionRevisionRef.current = current.revision;
         }
         return current;
@@ -249,7 +246,7 @@ export default function ProviderTesting({
     if (!state || detection) return;
     setDetection(structuredClone(state.detection));
     setDetectionSaved(JSON.stringify(state.detection));
-    setDetectionRevision(state.revision);
+    detectionRevisionRef.current = state.revision;
   }, [state, detection]);
   useEffect(() => {
     if (!state || remembered.current) return;
@@ -1298,12 +1295,10 @@ export default function ProviderTesting({
 }
 
 function ErrorDetail({ detail }: { detail: ProviderTestError }) {
-  const [copied, setCopied] = useState(false),
-    [copyError, setCopyError] = useTransientError();
-  useEffect(() => {
-    setCopied(false);
-    setCopyError("");
-  }, [detail]);
+  // The text last copied and the one a copy failed on: each stands only
+  // while that text is the one shown.
+  const [copied, setCopied] = useState<string | null>(null),
+    [failed, setFailed] = useTransientError<{ text: string } | null>(null);
   const text = [
     detail.httpStatus != null ? `HTTP ${detail.httpStatus}` : "",
     detail.message,
@@ -1326,15 +1321,15 @@ function ErrorDetail({ detail }: { detail: ProviderTestError }) {
           type="button"
           className="text-button"
           onClick={() => {
-            setCopyError("");
+            setFailed(null);
             void navigator.clipboard
               .writeText(text)
-              .then(() => setCopied(true))
-              .catch(() => setCopyError("复制失败，请选择错误正文后复制。"));
+              .then(() => setCopied(text))
+              .catch(() => setFailed({ text }));
           }}
         >
           <Copy size={14} />
-          {copied ? "已复制" : "复制错误"}
+          {copied === text ? "已复制" : "复制错误"}
         </button>
       </div>
       <p>{detail.message}</p>
@@ -1342,7 +1337,7 @@ function ErrorDetail({ detail }: { detail: ProviderTestError }) {
       {detail.truncated && (
         <p>错误正文超出响应上限或读取中断，以上内容不完整。</p>
       )}
-      {copyError && <p>{copyError}</p>}
+      {failed?.text === text && <p>复制失败，请选择错误正文后复制。</p>}
     </section>
   );
 }
@@ -1354,15 +1349,13 @@ function ConnectionReply({
   detail: ProviderTestDetail | null;
   loading?: boolean;
 }) {
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useTransientError();
+  // As in `ErrorDetail`, for this job's reply.
+  const [copied, setCopied] = useState<string | null>(null);
+  const [failed, setFailed] = useTransientError<{ text: string } | null>(null);
   const job = detail?.job;
   const output = detail?.output;
   const text = output?.text ?? "";
-  useEffect(() => {
-    setCopied(false);
-    setCopyError("");
-  }, [job?.id, text]);
+  const shown = `${job?.id}\n${text}`;
   return (
     <section className="provider-test-reply" aria-label="模型回复">
       <div className="provider-test-reply-heading">
@@ -1377,15 +1370,15 @@ function ConnectionReply({
           className="text-button"
           disabled={!text}
           onClick={() => {
-            setCopyError("");
+            setFailed(null);
             void navigator.clipboard
               .writeText(text)
-              .then(() => setCopied(true))
-              .catch(() => setCopyError("复制失败，请选择回复正文后复制。"));
+              .then(() => setCopied(shown))
+              .catch(() => setFailed({ text: shown }));
           }}
         >
           <Copy size={14} />
-          {copied ? "已复制" : "复制回复"}
+          {copied === shown ? "已复制" : "复制回复"}
         </button>
       </div>
       {text ? (
@@ -1412,9 +1405,9 @@ function ConnectionReply({
           </p>
         )
       )}
-      {copyError && (
+      {failed?.text === shown && (
         <p className="provider-test-error" role="alert">
-          {copyError}
+          复制失败，请选择回复正文后复制。
         </p>
       )}
     </section>
