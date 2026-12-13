@@ -2,6 +2,13 @@
 
 最新版本置顶。每个版本只记录功能变化、修复、兼容性和必要的已知限制；下载文件请以对应 GitHub Release 为准。
 
+## v0.62.0 · 2026-12-13
+
+- Agent 更新辨认各平台 CLI 的全部常见安装方式：官方安装器、npm、pnpm、Yarn、Bun、Volta、mise、Homebrew（只认各 CLI 自己的包名）、MacPorts、Scoop、Chocolatey、WinGet、Nix、Snap、Deno，以及 APT、DNF、APK、Pacman、RPM 等系统软件包；版本管理器（Volta、mise、asdf、nodenv）的 shim 先问清实际启动的文件再判断。入口是包装脚本（例如 `/usr/local/bin` 里转去 `~/.local/bin` 那一份的脚本）时按它启动的那一份判断，更新仍经由原入口运行。找到的命令属于同名的其他软件（例如 Ubuntu 的 `dsh`、`pi` 软件包，Homebrew 的 `grok`）时，该平台显示未安装并说明原因。
+- 更新按安装方式进行：CLI 自己的更新命令能正确处理的（官方安装；npm 安装的 Codex、Claude Code、pi；pnpm、Bun 安装的 Codex、pi；Yarn 安装的 pi）照旧执行它；其余用安装它的管理器执行（npm 安装的 Grok Build 用 `npm install -g`，pnpm、Bun 安装的 Claude Code、Grok Build 用 `pnpm add -g`、`bun add -g`，Volta 安装的用 `volta install`，Homebrew 用 `brew upgrade`）。需要管理员权限的系统软件包、Snap、MacPorts、Chocolatey，以及 Nix、Scoop、Deno、mise 自己安装的工具，给出对应的命令。见 [docs/controls.md](docs/controls.md) 的“Agent 更新”。
+- 从桌面打开的 Vela 读不到终端的 PATH：找不到命令时，Agent 更新另外到 Bun、pnpm、Yarn、Volta、mise、asdf、nodenv、fnm、Deno、Nix、Linuxbrew、MacPorts、Snap、Scoop、Chocolatey、WinGet 与各官方安装器的常见目录找。网关登录找命令的方式不变。
+- 兼容性：安装来源新增多个取值，v0.61.x 的 Vela 连到本版实例时，新取值的来源一栏显示为空；v0.61.x 可在设置页“检查更新”中直接更新到本版。
+
 ## v0.61.1 · 2026-12-13
 
 - 修复 macOS：v0.61.0 升级 Tauri 后，右键托盘图标提示“托盘菜单不可用”，菜单打不开，额度行也失去分栏样式。新版托盘组件只在菜单打开时才把菜单挂到状态栏图标上，Vela 改为在启动时直接取得托盘建立时所用的菜单。
