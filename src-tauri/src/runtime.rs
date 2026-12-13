@@ -532,11 +532,12 @@ impl Runtime {
                         changed_agy,
                     )) = tokio::task::spawn_blocking(move || {
                         let mut changed_clients = Vec::new();
+                        // DSH has no one file to stamp: its profiles are
+                        // read where they are shown.
                         for client in [
                             gateway::ClientId::Codex,
                             gateway::ClientId::Claude,
                             gateway::ClientId::Grok,
-                            gateway::ClientId::Dsh,
                             gateway::ClientId::Pi,
                         ] {
                             if !attentive && !(client == gateway::ClientId::Codex && sign_ins.codex)
