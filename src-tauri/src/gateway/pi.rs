@@ -14,9 +14,9 @@ pub(super) mod models;
 pub(super) mod web;
 pub(crate) use document::blank as blank_jsonc;
 pub(crate) use files::{Chosen, Snapshot};
-pub use links::issued_link_keys;
 pub(crate) use links::Links;
 pub use links::PiLinkInfo;
+pub use links::{issued_link_keys, link_spans};
 pub use web::PiWebInfo;
 pub(crate) use web::WebWish;
 
@@ -68,6 +68,9 @@ pub struct PiGatewayInfo {
     pub links: Vec<PiLinkInfo>,
     /// pi's web search through the gateway, where pi-web-access is installed.
     pub web: Option<PiWebInfo>,
+    /// The revision of `models.json` as read, which writing the nodes again
+    /// holds to; none where it cannot be read.
+    pub models_revision: Option<String>,
 }
 
 pub(super) fn current(running: bool) -> current::Current {
@@ -180,6 +183,7 @@ impl Gateway {
                         if s.store.pi.pending.is_none() {
                             let mut back = kept;
                             back.pi = s.store.pi.clone();
+                            back.pi_links = s.store.pi_links.clone();
                             if s.revision != revision {
                                 if let Ok(saved) = back.persist(&path, &s.revision) {
                                     s.revision = saved;

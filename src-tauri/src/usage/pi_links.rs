@@ -28,6 +28,23 @@ fn issued_link_keys(data_dir: &Path) -> Vec<(ClientId, String)> {
     crate::gateway::pi::issued_link_keys(data_dir)
 }
 
+/// When the gateway had written pi's node for each client, by the node's
+/// name: from, and until where that is over, in milliseconds.
+pub(crate) type Written = BTreeMap<&'static str, Vec<(i64, Option<i64>)>>;
+
+/// When the gateway had written pi's node for each client, as `data_dir`
+/// keeps it; none where there is no directory.
+pub(crate) fn written(data_dir: Option<&Path>) -> Written {
+    let mut out = Written::new();
+    for (client, from, until) in data_dir
+        .map(crate::gateway::pi::link_spans)
+        .unwrap_or_default()
+    {
+        out.entry(client.pi_node()).or_default().push((from, until));
+    }
+    out
+}
+
 /// The keys pi reached other clients' providers with, by id, with the
 /// client of each as usage records name it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

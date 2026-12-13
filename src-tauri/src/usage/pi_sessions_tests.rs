@@ -187,7 +187,7 @@ fn a_provider_goes_through_vela_where_its_address_is_vela_port() {
         VELA_PORT,
     );
     let through =
-        |provider: &str, model: &str| routes.through_vela(&(provider.into(), model.into()));
+        |provider: &str, model: &str| routes.through_vela(&(provider.into(), model.into()), 0);
     assert!(through("vela", "any"));
     assert!(through("own", "any"));
     assert!(!through("other-port", "any"));

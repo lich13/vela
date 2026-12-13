@@ -571,15 +571,16 @@ struct ViewConfigCache {
     grok: crate::auth_cache::Cache<(Option<Vec<u8>>, CachedConfigPair)>,
     grok_status: Option<GrokStatusCache>,
     dsh_status: Option<DshStatusCache>,
-    /// pi's nodes of the gateway's and whether `models.json` holds a block comment.
-    pi_models: crate::auth_cache::Cache<Result<(BTreeMap<String, serde_json::Value>, bool)>>,
+    /// pi's nodes of the gateway's, whether `models.json` holds a block
+    /// comment, and its revision.
+    pi_models: crate::auth_cache::Cache<pi::files::ModelsFound>,
     /// The logins of pi's `auth.json` named as one of the gateway's nodes.
     pi_auth: crate::auth_cache::Cache<std::collections::BTreeSet<String>>,
     /// pi's `defaultProvider` and `defaultModel`, and whether pi-web-access
     /// is among its packages.
     pi_settings: crate::auth_cache::Cache<pi::files::SettingsFound>,
-    /// pi-web-access's `web-search.json`.
-    pi_web: crate::auth_cache::Cache<Result<Option<serde_json::Value>>>,
+    /// pi-web-access's `web-search.json`, and its revision.
+    pi_web: crate::auth_cache::Cache<Result<(Option<serde_json::Value>, String)>>,
     /// The variables each shell startup file exports, of those
     /// pi-web-access reads.
     pi_shell: BTreeMap<PathBuf, crate::auth_cache::Cache<std::collections::BTreeSet<String>>>,
@@ -2059,7 +2060,14 @@ impl Gateway {
                     });
                     return self.set_pi_default(chosen, expected);
                 }
-                Edit::RewritePiNode => return self.rewrite_pi_node(expected),
+                Edit::RewritePiNode { nodes, models, web } => {
+                    let confirmed = nodes.clone().map(|nodes| pi::files::Confirmed {
+                        nodes,
+                        models: models.clone(),
+                        web: web.clone(),
+                    });
+                    return self.rewrite_pi_node(expected, confirmed);
+                }
                 Edit::SetPiWeb { enabled, models } => {
                     let wish = pi::WebWish {
                         on: *enabled,
@@ -2177,7 +2185,7 @@ impl Gateway {
             &edit,
             Edit::SavePiProvider { .. }
                 | Edit::SetPiDefault { .. }
-                | Edit::RewritePiNode
+                | Edit::RewritePiNode { .. }
                 | Edit::SetPiWeb { .. }
         );
         if self.0.client != ClientId::Pi && pi_edit {

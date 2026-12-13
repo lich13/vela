@@ -1024,8 +1024,19 @@ pub enum Edit {
         #[serde(default)]
         provider: Option<String>,
     },
-    /// Writes pi's nodes again after they were changed outside.
-    RewritePiNode,
+    /// Writes pi's nodes, and `web-search.json`, again after they were
+    /// changed outside: `nodes` those the user confirmed, `models` the
+    /// revision of `models.json` as the view read it, and `web` that of
+    /// `web-search.json` where the user confirmed it too. Without `nodes`,
+    /// as from a page before them, every one changed outside is.
+    RewritePiNode {
+        #[serde(default)]
+        nodes: Option<Vec<String>>,
+        #[serde(default)]
+        models: Option<String>,
+        #[serde(default)]
+        web: Option<String>,
+    },
     /// Sends pi's web search through the gateways pi is linked to, each
     /// provider with the model chosen, or with `enabled` off puts back what
     /// was there.
@@ -1773,7 +1784,7 @@ impl Store {
                 }
             }
             // Written into pi's own files by the gateway, never into the store alone.
-            Edit::SetPiDefault { .. } | Edit::RewritePiNode | Edit::SetPiWeb { .. } => {
+            Edit::SetPiDefault { .. } | Edit::RewritePiNode { .. } | Edit::SetPiWeb { .. } => {
                 return Err(crate::rpc::unsupported());
             }
             Edit::DuplicateProvider { id } => {

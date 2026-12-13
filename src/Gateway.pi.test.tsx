@@ -205,7 +205,7 @@ it("writes pi's node again only once the user confirms", async () => {
   act(() =>
     mock.listeners.get("gateway-state")?.({
       ...pi,
-      pi: info({ node: "modified" }),
+      pi: info({ node: "modified", modelsRevision: "fixture-models-rev" }),
     }),
   );
   mock.confirm.mockResolvedValueOnce(false);
@@ -222,9 +222,15 @@ it("writes pi's node again only once the user confirms", async () => {
   await waitFor(() =>
     expect(notify).toHaveBeenLastCalledWith("已重新写入 vela 节点"),
   );
+  // What was confirmed goes with it, and models.json as the page read it.
   expect(mock.command).toHaveBeenCalledWith("update_gateway", {
     clientId: "pi",
-    edit: { op: "rewritePiNode" },
+    edit: {
+      op: "rewritePiNode",
+      nodes: ["vela"],
+      models: "fixture-models-rev",
+      web: null,
+    },
     expectedRevision: pi.revision,
   });
   expect(screen.queryByRole("button", { name: "重新写入" })).toBeNull();
@@ -865,7 +871,7 @@ it("writes web-search.json again once changed outside, and hides the search with
   const notify = vi.fn();
   pi.pi = info({
     node: "managed",
-    web: webOf({ enabled: true, file: "modified" }),
+    web: webOf({ enabled: true, file: "modified", revision: "fixture-web-rev" }),
   });
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
   expect(
@@ -884,7 +890,7 @@ it("writes web-search.json again once changed outside, and hides the search with
   );
   expect(mock.command).toHaveBeenCalledWith("update_gateway", {
     clientId: "pi",
-    edit: { op: "rewritePiNode" },
+    edit: { op: "rewritePiNode", nodes: [], models: null, web: "fixture-web-rev" },
     expectedRevision: pi.revision,
   });
   // Both changed outside: one question for both.

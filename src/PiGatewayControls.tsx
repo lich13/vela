@@ -98,7 +98,14 @@ export default function PiGatewayControls({
       : `已重新写入 ${names} 节点${web ? `和 web-search.json，${piReloadHint}` : ""}`;
     if (await confirmAction(question, "重新写入"))
       run(async () => {
-        await edit({ op: "rewritePiNode" });
+        // What was confirmed, with the files as read: another change since
+        // is refused rather than written over.
+        await edit({
+          op: "rewritePiNode",
+          nodes: modified,
+          models: pi.modelsRevision ?? null,
+          web: web ? (pi.web?.revision ?? null) : null,
+        });
         notify(done);
       });
   };

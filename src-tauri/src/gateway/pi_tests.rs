@@ -212,6 +212,8 @@ async fn the_view_carries_pi_s_part_and_every_provider_s_way_of_sending_its_key(
             "blockComments": false,
             // pi-web-access is not installed here.
             "web": null,
+            // There is no models.json yet.
+            "modelsRevision": crate::storage::revision(None),
         })
     );
     assert_eq!(value["providers"][0]["messagesAuth"], "bearer");

@@ -1,5 +1,6 @@
 //! pi's web search through the gateways pi is linked to, through loopback
 //! gateways; every key, name and address here is a fixture.
+use super::super::document::NODE;
 use super::super::files::CUT;
 use super::*;
 use crate::gateway::test_support::form;
@@ -214,6 +215,15 @@ fn reopen(f: &Fixture) -> Gateway {
     let _grok = codex.grok_companion(data.join("grok")).unwrap();
     let _dsh = codex.dsh_companion(data.join("dsh")).unwrap();
     codex.pi_companion(data.join("pi")).unwrap()
+}
+
+/// Writing again as a page before what was confirmed was sent asks it.
+fn rewrite_all() -> Edit {
+    Edit::RewritePiNode {
+        nodes: None,
+        models: None,
+        web: None,
+    }
 }
 
 /// What the gateway's providers come before in `searchRouting`, as linked.
@@ -432,13 +442,13 @@ async fn keys_changed_outside_are_left_until_written_again() {
     let dsh = f.backend(Backend::Deepseek);
     assert!(!dsh.written);
     // Written again on request, over what was changed.
-    f.edit(ClientId::Pi, Edit::RewritePiNode).unwrap();
+    f.edit(ClientId::Pi, rewrite_all()).unwrap();
     let web = f.web().unwrap();
     assert_eq!(web["openaiSearchModel"], "c-one");
     assert_eq!(web["deepseekApiKey"], f.token(ClientId::Dsh).as_str());
     assert_eq!(f.info().file, PiNodeState::Managed);
     // Nothing changed outside: nothing to write again.
-    let none = f.edit(ClientId::Pi, Edit::RewritePiNode).err().unwrap();
+    let none = f.edit(ClientId::Pi, rewrite_all()).err().unwrap();
     assert_eq!(none.code, code::STATE);
     // What the key held before it was first written comes back.
     f.pi.stop().await.unwrap();
@@ -452,6 +462,153 @@ async fn keys_changed_outside_are_left_until_written_again() {
     f.pi.stop().await.unwrap();
     assert_eq!(f.web(), Some(json!({"openaiSearchModel": "mine"})));
     assert_eq!(f.kept(), None);
+}
+
+#[tokio::test]
+async fn writing_again_writes_over_what_was_confirmed_alone_as_it_was_read() {
+    let f = fixture().await;
+    f.start().await;
+    f.link(ClientId::Codex, true).await.unwrap();
+    f.search(true, json!({})).unwrap();
+    let models = f.home(ClientId::Pi).join("models.json");
+    let change = |name: &str, key: &str| {
+        let mut doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&models).unwrap()).unwrap();
+        doc["providers"][name]["apiKey"] = key.into();
+        std::fs::write(&models, doc.to_string()).unwrap();
+    };
+    let info = || f.pi.view().pi.unwrap();
+    let rewrite = |nodes: &[&str], models: Option<String>, web: Option<String>| {
+        f.edit(
+            ClientId::Pi,
+            Edit::RewritePiNode {
+                nodes: Some(nodes.iter().map(|name| (*name).to_owned()).collect()),
+                models,
+                web,
+            },
+        )
+    };
+    let refused = |result: Result<View>| {
+        let error = result.err().unwrap();
+        assert_eq!(error.code, code::CONFLICT, "{}", error.message);
+    };
+    // Codex's node is confirmed; pi's own is changed meanwhile.
+    change("vela-codex", "fixture-mine");
+    let seen = info().models_revision;
+    assert!(seen.is_some());
+    change(NODE, "fixture-mine");
+    let before = std::fs::read_to_string(&models).unwrap();
+    refused(rewrite(&["vela-codex"], seen, None));
+    assert_eq!(std::fs::read_to_string(&models).unwrap(), before);
+    // Both confirmed, and the file changed again since.
+    let seen = info().models_revision;
+    change("vela-codex", "fixture-mine-again");
+    refused(rewrite(&[NODE, "vela-codex"], seen, None));
+    // As read: both written again, web-search.json as it was.
+    let web = f.text();
+    let seen = info().models_revision;
+    rewrite(&[NODE, "vela-codex"], seen, None).unwrap();
+    let pi = info();
+    assert_eq!(pi.node, PiNodeState::Managed);
+    assert!(pi
+        .links
+        .iter()
+        .all(|link| link.node != PiNodeState::Modified));
+    assert_eq!(f.text(), web);
+
+    // web-search.json confirmed; pi's node changed meanwhile.
+    let mut doc = f.web().unwrap();
+    doc["openaiSearchModel"] = "mine".into();
+    f.put(&doc);
+    let seen = info().web.unwrap().revision;
+    assert!(seen.is_some());
+    change(NODE, "fixture-mine");
+    refused(rewrite(&[], None, seen));
+    assert_eq!(f.web(), Some(doc.clone()));
+    // The node alone confirmed, while web-search.json is held too.
+    let pi = info();
+    refused(rewrite(&[NODE], pi.models_revision.clone(), None));
+    // Both, as read.
+    rewrite(&[NODE], pi.models_revision, pi.web.unwrap().revision).unwrap();
+    assert_eq!(f.web().unwrap()["openaiSearchModel"], "c-one");
+    assert_eq!(info().node, PiNodeState::Managed);
+    assert_eq!(f.info().file, PiNodeState::Managed);
+    // A page before what was confirmed was sent writes every one over.
+    change("vela-codex", "fixture-mine");
+    f.put(&doc);
+    f.edit(ClientId::Pi, rewrite_all()).unwrap();
+    assert_eq!(f.web().unwrap()["openaiSearchModel"], "c-one");
+    assert!(info()
+        .links
+        .iter()
+        .all(|link| link.node != PiNodeState::Modified));
+    f.pi.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_link_taken_back_while_keys_are_held_puts_its_own_back_and_leaves_what_was_changed() {
+    let f = fixture().await;
+    let user = json!({
+        "deepseekBaseUrl": "https://deepseek.example.invalid",
+        "searchRouting": {"providers": ["brave"]},
+    });
+    f.put(&user);
+    f.start().await;
+    f.link(ClientId::Codex, true).await.unwrap();
+    f.link(ClientId::Dsh, true).await.unwrap();
+    f.search(true, json!({})).unwrap();
+    // Codex's model changed outside: the gateway writes no more.
+    let mut web = f.web().unwrap();
+    assert_eq!(web["deepseekApiKey"], f.token(ClientId::Dsh).as_str());
+    web["openaiSearchModel"] = "mine".into();
+    f.put(&web);
+    assert_eq!(f.info().file, PiNodeState::Modified);
+    // DSH taken back: its keys go back as they were, and the routing goes
+    // on without it; what was changed stays, and so does Codex's.
+    f.link(ClientId::Dsh, false).await.unwrap();
+    let web = f.web().unwrap();
+    assert_eq!(web["deepseekBaseUrl"], "https://deepseek.example.invalid");
+    assert!(web.get("deepseekApiKey").is_none());
+    assert_eq!(
+        web["searchRouting"]["providers"],
+        json!(["openai", "brave"])
+    );
+    assert_eq!(web["openaiSearchModel"], "mine");
+    assert_eq!(web["openaiApiKey"], f.token(ClientId::Codex).as_str());
+    assert_eq!(f.token(ClientId::Dsh), "");
+    let kept = f.kept().unwrap();
+    assert!(!kept.holds(Backend::Deepseek) && kept.holds(Backend::Openai));
+    assert!(kept.keys.keys().all(|key| !key.starts_with("deepseek")));
+    assert_eq!(f.info().file, PiNodeState::Modified);
+    // Stopped: the rest goes back, what was changed stays.
+    f.pi.stop().await.unwrap();
+    let mut back = user.clone();
+    back["openaiSearchModel"] = "mine".into();
+    assert_eq!(f.web(), Some(back));
+
+    // Changed outside was a key of the provider taken back alone: that key
+    // stays, the rest of it goes back, and the gateway writes on.
+    let f = fixture().await;
+    f.put(&user);
+    f.start().await;
+    f.link(ClientId::Codex, true).await.unwrap();
+    f.link(ClientId::Dsh, true).await.unwrap();
+    f.search(true, json!({})).unwrap();
+    let mut web = f.web().unwrap();
+    web["deepseekApiKey"] = "fixture-mine".into();
+    f.put(&web);
+    f.link(ClientId::Dsh, false).await.unwrap();
+    let web = f.web().unwrap();
+    assert_eq!(web["deepseekBaseUrl"], "https://deepseek.example.invalid");
+    assert_eq!(web["deepseekApiKey"], "fixture-mine");
+    assert_eq!(
+        web["searchRouting"]["providers"],
+        json!(["openai", "brave"])
+    );
+    assert_eq!(f.info().file, PiNodeState::Managed);
+    f.search(true, json!({"openai": "c-two"})).unwrap();
+    assert_eq!(f.web().unwrap()["openaiSearchModel"], "c-two");
+    f.pi.stop().await.unwrap();
 }
 
 #[tokio::test]
