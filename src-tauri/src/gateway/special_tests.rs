@@ -334,6 +334,54 @@ async fn a_fault_in_the_request_is_the_first_takers_answer_alone() {
 }
 
 #[tokio::test]
+async fn a_fault_in_the_request_is_answered_at_once_in_endless_mode_too() {
+    const BAD: &str = r#"{"error":{"type":"invalid_request_error","message":"fixture bad query"}}"#;
+    const FAILED_FETCH: &str = r#"{"error":{"type":"invalid_request_error","message":"Failed to fetch the page content","code":"invalid_request_error"}}"#;
+    // The first taker of a queue that took the search over, and a provider
+    // whose risk-control codes list the status, both in endless mode.
+    for (status, body, takers, codes) in [
+        (400, BAD, true, json!(null)),
+        (404, FAILED_FETCH, true, json!(null)),
+        (400, BAD, false, json!([400])),
+    ] {
+        let (dir, gateway, ids, one, two) = two(
+            move || json_response(StatusCode::from_u16(status).unwrap(), body, None),
+            found,
+        )
+        .await;
+        if takers {
+            set(&gateway, &dir, &ids[1], json!({"takeWebSearch": true}));
+        }
+        set(
+            &gateway,
+            &dir,
+            &ids[0],
+            json!({
+                "takeWebSearch": takers, "riskCodes": codes,
+                "endlessMode": true, "upstreamRetrySeconds": 1, "normalRetrySeconds": 1,
+                "retryIntensity": 0, "limitRetrySeconds": 1, "limitRestSeconds": 0
+            }),
+        );
+        start(&gateway, &dir).await;
+        let (answered, sent) = tokio::time::timeout(
+            Duration::from_secs(5),
+            post(&gateway, SEARCH, SEARCH_REQUEST),
+        )
+        .await
+        .expect("the fault was retried");
+        assert_eq!(answered, status);
+        assert_eq!(sent, serde_json::from_str::<Value>(body).unwrap());
+        assert_eq!(
+            (one.load(Ordering::SeqCst), two.load(Ordering::SeqCst)),
+            (1, 0),
+            "{status} {takers}"
+        );
+        assert_eq!(learned(&gateway, &ids[0], Ability::AlphaSearch), None);
+        gateway.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn pi_is_told_none_serves_it_in_the_protocol_it_asked_in() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("pi-home");

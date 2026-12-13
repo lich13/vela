@@ -3937,10 +3937,17 @@ impl Exchange<'_> {
         {
             return self.unsupported_by(&route, &mut admission, &protocol, status, details);
         }
+        // What a request for a special endpoint or hosted tool got wrong, any
+        // other provider gets wrong too: the client has it at once, in
+        // endless mode and with the status listed as well, and the next
+        // provider of a queue that took the request over does not have it.
+        let request_fault = !self.plan.needs.is_empty()
+            && matches!(status.as_u16(), 400 | 404 | 413 | 422)
+            && !(compact_error || model_error || policy.hard || policy.retryable);
         // A model this provider does not have is not waited out, whatever the
         // status: the request goes on to the next provider at once.
         let moved = model_error && self.unpin(true);
-        if !moved && self.endless(&route) {
+        if !moved && !request_fault && self.endless(&route) {
             let reply = match captured {
                 Ok(body) => Response::from_parts(response_parts, body.body()),
                 Err(_) => error(status, code::UPSTREAM_BODY, "上游错误响应未完整接收"),
@@ -4075,15 +4082,19 @@ impl Exchange<'_> {
             &route,
             self.plan.model.as_deref(),
             reason,
-            self.after(if wait_same {
-                Action::RetryingSame
-            } else if will_retry {
-                Action::TryingNext
-            } else if capacity {
-                Action::Waiting
-            } else {
+            if request_fault {
                 Action::Returned
-            }),
+            } else {
+                self.after(if wait_same {
+                    Action::RetryingSame
+                } else if will_retry {
+                    Action::TryingNext
+                } else if capacity {
+                    Action::Waiting
+                } else {
+                    Action::Returned
+                })
+            },
             Some(status.as_u16()),
             self.attempted,
             details,
@@ -4136,9 +4147,7 @@ impl Exchange<'_> {
                     "上游错误响应读取失败",
                 )
             });
-            // What a request for a special endpoint or hosted tool got wrong,
-            // the next provider of a queue that took it over gets wrong too.
-            if !self.plan.needs.is_empty() && matches!(status.as_u16(), 400 | 404 | 413 | 422) {
+            if request_fault {
                 return End::Final(Box::new(reply));
             }
             return End::reply(reply);
