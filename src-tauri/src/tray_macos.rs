@@ -15,20 +15,32 @@ thread_local! { static CONTEXT_MENU: RefCell<Option<Retained<NSMenu>>> = const {
 // another press on the icon among them, and two presses may be handled before
 // the menu of the first has opened.
 thread_local! { static OPEN: Cell<bool> = const { Cell::new(false) }; }
-pub fn install(tray: &tauri::tray::TrayIcon) -> Result<()> {
-    tray.with_inner_tray_icon(|inner| -> Result<()> {
-        let main =
-            MainThreadMarker::new().ok_or_else(|| AppError::new(code::TRAY, "托盘需要主线程"))?;
+/// Takes over the icon's menu, `menu`, the one it was built with. Since
+/// tray-icon 0.27 the status item holds no menu but while one is open, so it
+/// is taken from muda, which made the one NSMenu both of them show.
+pub fn install(tray: &tauri::tray::TrayIcon, menu: &tauri::menu::Menu<tauri::Wry>) -> Result<()> {
+    let menu = menu.clone();
+    tray.with_inner_tray_icon(move |inner| -> Result<()> {
+        MainThreadMarker::new().ok_or_else(|| AppError::new(code::TRAY, "托盘需要主线程"))?;
         inner.set_show_menu_on_right_click(false);
         let status = inner
             .ns_status_item()
             .ok_or_else(|| AppError::new(code::TRAY, "托盘图标不可用"))?;
         crate::quick_macos::attach_status_item(Retained::as_ptr(&status).cast());
-        CONTEXT_MENU.with(|saved| saved.replace(status.menu(main)));
+        // SAFETY: muda keeps the NSMenu for as long as the menu, which the
+        // tray holds; it is retained here for as long as it is saved. This
+        // is the main thread, the only one that touches it.
+        let ns_menu = unsafe { Retained::retain(ns_menu(&menu).cast::<NSMenu>()) }
+            .ok_or_else(|| AppError::new(code::TRAY, "托盘菜单不可用"))?;
+        CONTEXT_MENU.with(|saved| saved.replace(Some(ns_menu)));
         status.setMenu(None);
         Ok(())
     })
     .map_err(|_| AppError::new(code::TRAY, "无法初始化托盘菜单"))?
+}
+/// The NSMenu muda made for `menu`.
+fn ns_menu(menu: &impl tauri::menu::ContextMenu) -> *mut c_void {
+    menu.inner_context().ns_menu()
 }
 /// Draws the items of the icon's menu from `first` on the way `styles` says,
 /// one for each item in their order: see `native/tray_menu.swift`. An item
