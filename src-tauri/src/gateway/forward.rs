@@ -2095,6 +2095,29 @@ impl Exchange<'_> {
             action
         }
     }
+    /// What a request does once `provider` failed it: it goes on to another
+    /// provider it retained, where it may and one has room, or is returned.
+    /// `threads` is false where the thread policy has no say in who takes it.
+    fn fallback(&self, provider: &str, threads: bool) -> Action {
+        super::attempt::retained_fallback(
+            self.gateway,
+            provider,
+            &self.ids,
+            &self.routes,
+            &self.plan.requirement,
+            self.plan.needs,
+            self.parts.uri.path(),
+            self.plan.ownership.as_deref(),
+            threads && self.plan.threads && !self.plan.auxiliary,
+            super::attempt::may_fail_over(
+                self.mode == "manual",
+                self.plan.pinned.as_deref(),
+                self.plan.unknown_affinity,
+                self.ordinary_attempts,
+                self.settings.max_retries,
+            ),
+        )
+    }
     /// Endless mode applies to this request at `route`, whichever queue the
     /// request is in.
     fn endless(&self, route: &Route) -> bool {
@@ -3378,24 +3401,7 @@ impl Exchange<'_> {
             self.plan.model.as_deref(),
             Reason::Network,
             if replayable {
-                self.after(super::attempt::retained_fallback(
-                    self.gateway,
-                    &route.provider.id,
-                    &self.ids,
-                    &self.routes,
-                    &self.plan.requirement,
-                    self.plan.needs,
-                    self.parts.uri.path(),
-                    self.plan.ownership.as_deref(),
-                    self.plan.threads && !self.plan.auxiliary,
-                    super::attempt::may_fail_over(
-                        self.mode == "manual",
-                        self.plan.pinned.as_deref(),
-                        self.plan.unknown_affinity,
-                        self.ordinary_attempts,
-                        self.settings.max_retries,
-                    ),
-                ))
+                self.after(self.fallback(&route.provider.id, true))
             } else {
                 Action::Returned
             },
@@ -3553,24 +3559,7 @@ impl Exchange<'_> {
         // twice without harm.
         let retry_dsh = route.client_id == super::ClientId::Dsh
             && self.repeatable()
-            && super::attempt::retained_fallback(
-                self.gateway,
-                &route.provider.id,
-                &self.ids,
-                &self.routes,
-                &self.plan.requirement,
-                self.plan.needs,
-                self.parts.uri.path(),
-                self.plan.ownership.as_deref(),
-                false,
-                super::attempt::may_fail_over(
-                    self.mode == "manual",
-                    self.plan.pinned.as_deref(),
-                    self.plan.unknown_affinity,
-                    self.ordinary_attempts,
-                    self.settings.max_retries,
-                ),
-            ) == Action::TryingNext;
+            && self.fallback(&route.provider.id, false) == Action::TryingNext;
         protocol.timeout("response_headers", self.first_byte_seconds());
         protocol.finish(None, code::FIRST_BYTE_TIMEOUT);
         // Endless mode counts no failure against its provider, also for a
@@ -4093,25 +4082,7 @@ impl Exchange<'_> {
         } else {
             super::failover::Failure::UpstreamService
         });
-        let will_retry = retryable
-            && (super::attempt::retained_fallback(
-                self.gateway,
-                &route.provider.id,
-                &self.ids,
-                &self.routes,
-                &self.plan.requirement,
-                self.plan.needs,
-                self.parts.uri.path(),
-                self.plan.ownership.as_deref(),
-                self.plan.threads && !self.plan.auxiliary,
-                super::attempt::may_fail_over(
-                    self.mode == "manual",
-                    self.plan.pinned.as_deref(),
-                    self.plan.unknown_affinity,
-                    self.ordinary_attempts,
-                    self.settings.max_retries,
-                ),
-            ) == Action::TryingNext);
+        let will_retry = retryable && self.fallback(&route.provider.id, true) == Action::TryingNext;
         let reason = if compact_error {
             Reason::ProtocolError
         } else {
@@ -4637,24 +4608,7 @@ impl Exchange<'_> {
         let fallback = if route.client_id == super::ClientId::Dsh && !self.repeatable() {
             Action::Returned
         } else {
-            super::attempt::retained_fallback(
-                self.gateway,
-                &route.provider.id,
-                &self.ids,
-                &self.routes,
-                &self.plan.requirement,
-                self.plan.needs,
-                self.parts.uri.path(),
-                self.plan.ownership.as_deref(),
-                self.plan.threads && !self.plan.auxiliary,
-                super::attempt::may_fail_over(
-                    self.mode == "manual",
-                    self.plan.pinned.as_deref(),
-                    self.plan.unknown_affinity,
-                    self.ordinary_attempts,
-                    self.settings.max_retries,
-                ),
-            )
+            self.fallback(&route.provider.id, true)
         };
         let mut event = admission.permits.prepare_report(
             self.gateway,
@@ -4918,25 +4872,8 @@ impl Exchange<'_> {
                         .as_ref()
                         .is_some_and(|lease| lease.owns(&route.provider.id))
                     || self.plan.fixed_dsh.as_deref() == Some(&route.provider.id));
-            let will_retry = policy.retryable
-                && (super::attempt::retained_fallback(
-                    self.gateway,
-                    &route.provider.id,
-                    &self.ids,
-                    &self.routes,
-                    &self.plan.requirement,
-                    self.plan.needs,
-                    self.parts.uri.path(),
-                    self.plan.ownership.as_deref(),
-                    self.plan.threads && !self.plan.auxiliary,
-                    super::attempt::may_fail_over(
-                        self.mode == "manual",
-                        self.plan.pinned.as_deref(),
-                        self.plan.unknown_affinity,
-                        self.ordinary_attempts,
-                        self.settings.max_retries,
-                    ),
-                ) == Action::TryingNext);
+            let will_retry =
+                policy.retryable && self.fallback(&route.provider.id, true) == Action::TryingNext;
             let mut details = protocol.observation.error.clone();
             details.phase = Some(crate::events::Phase::Response);
             details.counted_failure = Some(!initial_compact_error && policy.counted_failure);
