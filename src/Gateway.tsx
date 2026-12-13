@@ -51,6 +51,7 @@ import {
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
+import { ACCOUNT_KIND_NAMES, accountSummary } from "./AccountProviderFields";
 import "./styles/gateway.css";
 
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
@@ -740,6 +741,11 @@ function GatewayContent({
                     <span className="provider-title" title={p.name}>
                       {p.name}
                     </span>
+                    {p.kind && (
+                      <span className="provider-binding">
+                        {ACCOUNT_KIND_NAMES[p.kind]}
+                      </span>
+                    )}
                     <QuotaInfo
                       compact
                       clientId={clientId}
@@ -791,8 +797,11 @@ function GatewayContent({
                     </span>
                   )}
                   <div className="provider-secondary">
-                    <span className="provider-domain" title={p.baseUrl}>
-                      {safeUrlHost(p.baseUrl)}
+                    <span
+                      className="provider-domain"
+                      title={p.kind ? accountSummary(p) : p.baseUrl}
+                    >
+                      {p.kind ? accountSummary(p) : safeUrlHost(p.baseUrl)}
                     </span>
                     <ProviderControls
                       clientId={clientId}
@@ -1063,6 +1072,7 @@ function GatewayContent({
           clientId={clientId}
           connectionMode={state.connectionMode}
           dialog={dialog}
+          accounts={state.accounts}
           runtime={
             dialog.item &&
             (state.providers.find((p) => p.id === dialog.item?.id) ??

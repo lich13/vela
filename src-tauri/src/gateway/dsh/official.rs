@@ -10,8 +10,18 @@ pub struct CatalogView {
 }
 
 fn account_token(home: &Path) -> Result<String> {
-    let raw = text(&home.join(".credentials.yaml"))?;
-    let record = credentials(raw.as_deref())?
+    account_token_in(text(&credentials_path(home))?.as_deref())
+}
+
+/// Where DSH keeps its logins.
+pub(in crate::gateway) fn credentials_path(home: &Path) -> PathBuf {
+    home.join(".credentials.yaml")
+}
+
+/// The token of the DeepSeek account DSH is signed in to, as `raw`, the text
+/// of its credentials file, holds it: no other key ever stands in for it.
+pub(in crate::gateway) fn account_token_in(raw: Option<&str>) -> Result<String> {
+    let record = credentials(raw)?
         .get_mapping("records")
         .and_then(|r| r.get_mapping("deepseek-account-platform/default"))
         .filter(|r| string(r.get("kind")).as_deref() == Some("grant"))
@@ -40,7 +50,7 @@ fn official_token(home: &Path, store: &super::super::model::Store) -> Result<Str
         .ok_or_else(|| error("请先在 DSH 登录官方账号，再刷新模型"))
 }
 
-fn installed_version(home: &Path) -> Option<semver::Version> {
+pub(in crate::gateway) fn installed_version(home: &Path) -> Option<semver::Version> {
     let mut roots = vec![home.to_owned(), home.join("runtime")];
     if let Some(paths) = std::env::var_os("PATH") {
         for path in std::env::split_paths(&paths) {

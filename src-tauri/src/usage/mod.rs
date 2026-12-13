@@ -1140,8 +1140,6 @@ impl AttemptTrace {
     }
     /// The attempt goes to an account of a subscription: it is recorded, and
     /// its cost kept at nothing.
-    // Official accounts mark their attempts; until they do only tests call it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn subscription(&mut self, subscription: bool) {
         self.attempt.subscription = subscription;
     }

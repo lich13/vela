@@ -131,7 +131,8 @@ fn incompatible_protocol_is_explained_and_ambiguous_mapping_is_left_empty() {
                 name: None,
                 base_url: "https://example.invalid/v1".into(),
                 token: "fixture".into(),
-                protocol: Protocol::Responses
+                protocol: Protocol::Responses,
+                kind: None,
             },
             false
         )
@@ -186,6 +187,7 @@ impl Fixture {
                         token: "fixture-upstream".into(),
                         protocol: Protocol::ChatCompletions,
                         abilities: None,
+                        kind: None,
                     },
                     false,
                 )
@@ -289,6 +291,7 @@ async fn a_profile_attaches_with_no_provider_and_the_last_one_can_go_while_it_ru
         token: "fixture-upstream".into(),
         protocol: Protocol::ChatCompletions,
         abilities: None,
+        kind: None,
     })
     .providers[0]
         .id
@@ -1209,6 +1212,7 @@ fn endless_settings(fixture: &Fixture, class: RetryClass, codes: Option<Vec<u16>
                 token: String::new(),
                 protocol: Protocol::ChatCompletions,
                 abilities: None,
+                kind: None,
             },
             &view.revision,
             fixture.home.path(),
@@ -1338,6 +1342,7 @@ async fn a_dsh_provider_answering_whole_drops_a_cut_stream_and_sends_the_whole_o
             token: String::new(),
             protocol: Protocol::ChatCompletions,
             abilities: None,
+            kind: None,
         },
     ] {
         fixture
@@ -1357,3 +1362,6 @@ async fn a_dsh_provider_answering_whole_drops_a_cut_stream_and_sends_the_whole_o
 
 #[path = "tools_tests.rs"]
 mod tools_tests;
+
+#[path = "account_tests.rs"]
+mod account_tests;

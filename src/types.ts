@@ -180,6 +180,30 @@ export type ProviderAbilityState = {
   /** Unix ms until which an `auto` provider is taken not to serve it, having answered it did not. */
   learnedUnsupportedUntil: number | null;
 };
+/** A provider that is an account the user signed in to elsewhere: Codex's
+ *  ChatGPT login of the account list, DSH's own DeepSeek login. */
+export type ProviderKind = "chatgpt_account" | "deepseek_account";
+/** How the login an account provider sends as stands. */
+export type AccountStatus = {
+  /** The account of the list a ChatGPT account is bound to, or may be. */
+  id: string | null;
+  /** Its name, with its address or workspace; empty for DeepSeek's login. */
+  label: string;
+  email: string | null;
+  available: boolean;
+  /** Why it is not, and what the user can do. */
+  message: string | null;
+  /** When the access token ends, in Unix seconds. */
+  expiresAt: number | null;
+};
+/** What a client's providers may be added as besides an address and a key. */
+export type GatewayAccounts = {
+  kinds: ProviderKind[];
+  /** The ChatGPT logins of the account list one may be bound to. */
+  chatgpt: AccountStatus[];
+  /** DeepSeek Harness's own login. */
+  deepseek: AccountStatus | null;
+};
 export type Provider = {
   protocol?: GrokProtocol | null;
   id: string;
@@ -251,6 +275,10 @@ export type Provider = {
   messagesAuth: "apiKey" | "bearer" | null;
   /** Every ability and how the provider stands toward it; absent from instances before v0.60.0. */
   abilities?: Partial<Record<ProviderAbility, ProviderAbilityState>>;
+  /** An account rather than an address and a key; absent for any other provider. */
+  kind?: ProviderKind;
+  /** An account provider's login as it stands. */
+  account?: AccountStatus;
 };
 export type GatewayListener = {
   port: number;
@@ -400,6 +428,8 @@ export type GatewayState = {
   running: boolean;
   /** The gateway runs for pi alone; an instance before v0.60.0 says nothing. */
   piOnly?: boolean;
+  /** Codex and DSH: what may be added as an account provider; absent before v0.60.0. */
+  accounts?: GatewayAccounts;
   address: string;
   mode: "manual" | "auto";
   selected: string | null;

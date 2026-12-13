@@ -1259,3 +1259,9 @@
   max-width: 100%;
   height: 32px;
 }
+
+/* How an account provider's login stands, under the field that names it. */
+.provider-form .account-provider-status {
+  margin: 0;
+  font-size: 12px;
+}

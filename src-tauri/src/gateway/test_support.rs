@@ -180,6 +180,8 @@ pub(crate) fn policy_provider(id: &str, handoff: bool, take: bool) -> Provider {
         limit_retry_seconds: None,
         limit_rest_seconds: None,
         abilities: Default::default(),
+        kind: None,
+        account: None,
     }
 }
 
@@ -228,6 +230,7 @@ pub(crate) fn route(provider: Provider) -> Route {
         model_map: Default::default(),
         delegate: Default::default(),
         grok: None,
+        account: None,
         client_id: ClientId::Codex,
         provider,
         client,

@@ -1861,6 +1861,7 @@ fn import_selection(
                     name: Some(view.name),
                     protocol: Protocol::ChatCompletions,
                     abilities: None,
+                    kind: None,
                 },
                 false,
             )?;
@@ -2147,6 +2148,7 @@ mod tests {
                             name: None,
                             protocol,
                             abilities: None,
+                            kind: None,
                         },
                         false,
                     )

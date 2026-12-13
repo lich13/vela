@@ -11,7 +11,12 @@ use std::{
 pub struct Provider {
     pub id: String,
     pub name: String,
+    /// Empty for an account provider, which is reached at its vendor's own
+    /// address (`super::account`).
+    #[serde(default)]
     pub base_url: String,
+    /// Empty for an account provider, which sends the login it is bound to.
+    #[serde(default)]
     pub token: String,
     pub queued: bool,
     pub version: String,
@@ -63,6 +68,54 @@ pub struct Provider {
         deserialize_with = "abilities"
     )]
     pub abilities: BTreeMap<Ability, AbilityMode>,
+    /// What the provider is where it is no address and key of its own: an
+    /// account the user signed in to elsewhere. `None` is an ordinary one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ProviderKind>,
+    /// The id of the login in Vela's account list a ChatGPT account provider
+    /// sends as; it names nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+/// A provider that is an account the user signed in to elsewhere, sent as it
+/// stands signed in there and never renewed by Vela (`super::account`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    /// A ChatGPT login of Vela's account list, for Codex.
+    ChatgptAccount,
+    /// The DeepSeek account DeepSeek Harness is signed in to, for DSH.
+    DeepseekAccount,
+}
+impl ProviderKind {
+    /// The one client whose gateway may have a provider of this kind.
+    pub(super) fn client(self) -> super::ClientId {
+        match self {
+            Self::ChatgptAccount => super::ClientId::Codex,
+            Self::DeepseekAccount => super::ClientId::Dsh,
+        }
+    }
+    /// The name a provider of this kind goes by where it is given none.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::ChatgptAccount => "ChatGPT 账号",
+            Self::DeepseekAccount => "DeepSeek 账号",
+        }
+    }
+    /// Whether a provider of this kind serves `ability` at all. Its mode
+    /// decides only among these; every other it never serves.
+    pub(super) fn serves(self, ability: Ability) -> bool {
+        match self {
+            Self::ChatgptAccount => matches!(
+                ability,
+                Ability::AlphaSearch | Ability::HostedSearch | Ability::Images
+            ),
+            Self::DeepseekAccount => matches!(
+                ability,
+                Ability::ToolSearch | Ability::ToolFetch | Ability::ToolAsr | Ability::ToolTts
+            ),
+        }
+    }
 }
 /// A special endpoint or hosted tool a provider may serve beside its
 /// conversations. A request that needs one goes only to a provider that may
@@ -851,12 +904,21 @@ pub enum Edit {
         #[serde(flatten)]
         delegate: DelegateEdit,
         id: Option<String>,
+        #[serde(default)]
         base_url: String,
+        #[serde(default)]
         token: String,
         #[serde(default)]
         quota_access_token: Option<String>,
         #[serde(default)]
         name: Option<String>,
+        /// What a new provider is; one saved keeps what it was made.
+        #[serde(default)]
+        kind: Option<ProviderKind>,
+        /// The login of Vela's account list a ChatGPT account provider is
+        /// bound to.
+        #[serde(default)]
+        account: Option<String>,
     },
     SaveGrokProvider {
         #[serde(default)]
@@ -900,13 +962,18 @@ pub enum Edit {
         #[serde(default)]
         abilities: Option<BTreeMap<Ability, AbilityMode>>,
         id: Option<String>,
+        #[serde(default)]
         base_url: String,
+        #[serde(default)]
         token: String,
         #[serde(default)]
         quota_access_token: Option<String>,
         #[serde(default)]
         name: Option<String>,
         protocol: super::grok_config::Protocol,
+        /// As `SaveProvider::kind`.
+        #[serde(default)]
+        kind: Option<ProviderKind>,
     },
     /// A provider of pi's: its connection is kept as Grok's are, its endless
     /// mode as DeepSeek Harness's. pi has no search of its own to take over.
@@ -1117,6 +1184,20 @@ pub struct ProviderCopy {
     pub(super) delegate: Option<Delegate>,
 }
 impl ProviderCopy {
+    /// Holds the copy's address to this instance's `port`, as the instance
+    /// it came from held it to its own. An account provider has none: it
+    /// comes with nothing it does not keep.
+    fn held_to(&mut self, port: u16) -> Result<()> {
+        if self.provider.kind.is_some() {
+            self.provider.base_url.clear();
+            self.provider.token.clear();
+            self.quota_access_token = None;
+            self.endpoints = None;
+            return Ok(());
+        }
+        self.provider.base_url = base_url(&self.provider.base_url, port)?.into();
+        Ok(())
+    }
     /// A provider found outside Vela, in pi's own `models.json` or in CC
     /// Switch, as pi's gateway takes it in.
     pub(super) fn external(
@@ -1150,6 +1231,8 @@ impl ProviderCopy {
                 limit_retry_seconds: None,
                 limit_rest_seconds: None,
                 abilities: BTreeMap::new(),
+                kind: None,
+                account: None,
             },
             quota_access_token: None,
             endpoints: None,
@@ -1372,12 +1455,17 @@ impl Store {
             return Err(AppError::new(code::STORE, "网关存储版本不受支持"));
         }
         store.settings.validate()?;
+        // An account provider has neither a key of its own nor addresses.
+        let addressed = |id: &String| {
+            store
+                .providers
+                .iter()
+                .any(|p| &p.id == id && p.kind.is_none())
+        };
         store
             .quota_access_tokens
-            .retain(|id, token| !token.is_empty() && store.providers.iter().any(|p| &p.id == id));
-        store
-            .provider_endpoints
-            .retain(|id, _| store.providers.iter().any(|p| &p.id == id));
+            .retain(|id, token| !token.is_empty() && addressed(id));
+        store.provider_endpoints.retain(|id, _| addressed(id));
         store
             .grok_connections
             .retain(|id, _| store.providers.iter().any(|p| &p.id == id));
@@ -1408,6 +1496,18 @@ impl Store {
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| AppError::new(code::PROVIDER, "供应商不存在"))
+    }
+    /// The provider `id`, which has an address of its own: none of an
+    /// account's.
+    fn addressed(&mut self, id: &str) -> Result<&mut Provider> {
+        let provider = self.provider_mut(id)?;
+        if provider.kind.is_some() {
+            return Err(AppError::new(
+                code::ENDPOINT,
+                "账号型供应商使用官方地址，不能添加端点",
+            ));
+        }
+        Ok(provider)
     }
     fn entry_key_mut(&mut self, id: &str) -> Result<&mut EntryKey> {
         let key = self
@@ -1555,6 +1655,8 @@ impl Store {
                         token,
                         quota_access_token,
                         name,
+                        kind: None,
+                        account: None,
                     },
                     running,
                 )?;
@@ -1578,6 +1680,7 @@ impl Store {
                 quota_access_token,
                 name,
                 protocol,
+                kind,
             } => {
                 let existing = id.clone();
                 let replacing_token = !token.is_empty();
@@ -1604,6 +1707,8 @@ impl Store {
                         token,
                         quota_access_token,
                         name,
+                        kind,
+                        account: None,
                     },
                     running,
                 )?;
@@ -1651,6 +1756,8 @@ impl Store {
                         token,
                         quota_access_token,
                         name,
+                        kind: None,
+                        account: None,
                     },
                     running,
                 )?;
@@ -1678,15 +1785,13 @@ impl Store {
             Edit::ImportCopy { mut copy } => {
                 // On another instance the copy keeps the name it had.
                 // The other instance held it to its own port.
-                copy.provider.base_url =
-                    base_url(&copy.provider.base_url, self.settings.port)?.into();
+                copy.held_to(self.settings.port)?;
                 self.add_copy(*copy, self.providers.len());
             }
             Edit::ImportCopies { copies } => {
                 let first = self.providers.len();
                 for mut copy in copies {
-                    copy.provider.base_url =
-                        base_url(&copy.provider.base_url, self.settings.port)?.into();
+                    copy.held_to(self.settings.port)?;
                     self.add_copy(copy, self.providers.len());
                 }
                 // As a provider added by hand, the first one is chosen when
@@ -1724,6 +1829,8 @@ impl Store {
                         token,
                         quota_access_token: None,
                         name: Some(display_name),
+                        kind: None,
+                        account: None,
                     },
                     running,
                 )?;
@@ -1756,8 +1863,31 @@ impl Store {
                 token,
                 quota_access_token,
                 name: display_name,
+                kind,
+                account,
             } => {
-                let u = base_url(&raw, self.settings.port)?;
+                // A saved provider stays what it was made, and a form that
+                // names no login keeps the one it is bound to.
+                let (kind, saved_account) = match &id {
+                    Some(id) => {
+                        let p = self.provider_mut(id)?;
+                        if kind.is_some_and(|kind| Some(kind) != p.kind) {
+                            return Err(AppError::new(code::PROVIDER, "供应商类型创建后不能修改"));
+                        }
+                        (p.kind, p.account.clone())
+                    }
+                    None => (kind, None),
+                };
+                let account = bound_account(kind, account.or(saved_account))?;
+                // An account provider keeps no address or key of its own.
+                let (raw, token, quota_access_token) = match kind {
+                    Some(_) => (String::new(), String::new(), Some(String::new())),
+                    None => (raw, token, quota_access_token),
+                };
+                let u = match kind {
+                    Some(_) => None,
+                    None => Some(base_url(&raw, self.settings.port)?),
+                };
                 let codes = codes.map(risk_codes).transpose()?;
                 let intensity = intensity.map(retry_intensity).transpose()?;
                 let mut delegate = delegate;
@@ -1775,7 +1905,7 @@ impl Store {
                     return Err(AppError::new(code::TOKEN, "账号访问令牌格式无效"));
                 }
                 let existing_id = id.clone();
-                if let Some(id) = &id {
+                if let (Some(id), Some(u)) = (&id, &u) {
                     let old = self.provider_mut(id)?.base_url.clone();
                     if quota_site(&old) != quota_site(u.as_str()) {
                         self.quota_access_tokens.remove(id);
@@ -1790,13 +1920,22 @@ impl Store {
                 {
                     name(value)?
                 } else {
-                    u.host_str().unwrap_or("Provider").to_owned()
+                    match (&u, kind) {
+                        (_, Some(kind)) => kind.label().to_owned(),
+                        (Some(u), None) => u.host_str().unwrap_or("Provider").to_owned(),
+                        (None, None) => "Provider".to_owned(),
+                    }
                 };
+                let base_url = u
+                    .as_ref()
+                    .map(|u| u.as_str().trim_end_matches('/').to_owned())
+                    .unwrap_or_default();
                 if let Some(id) = id {
                     let p = self.provider_mut(&id)?;
-                    let base_url = u.as_str().trim_end_matches('/');
-                    let credentials_changed =
-                        p.base_url != base_url || (!token.is_empty() && p.token != token);
+                    // The login an account provider sends as is its credential.
+                    let credentials_changed = p.base_url != base_url
+                        || (!token.is_empty() && p.token != token)
+                        || p.account != account;
                     if let Some(value) = end_on_message_stop {
                         p.end_on_message_stop = value;
                     }
@@ -1833,10 +1972,11 @@ impl Store {
                     if let Some(abilities) = abilities {
                         p.abilities = abilities;
                     }
-                    p.base_url = base_url.to_owned();
+                    p.base_url = base_url;
                     if !token.is_empty() {
                         p.token = token;
                     }
+                    p.account = account;
                     if display_name.is_some() {
                         p.name = label;
                     }
@@ -1844,14 +1984,14 @@ impl Store {
                         p.version = uuid::Uuid::new_v4().to_string();
                     }
                 } else {
-                    if token.trim().is_empty() {
+                    if kind.is_none() && token.trim().is_empty() {
                         return Err(AppError::new(code::TOKEN, "请输入供应商 Token"));
                     }
                     let id = uuid::Uuid::new_v4().to_string();
                     self.providers.push(Provider {
                         id: id.clone(),
                         name: label,
-                        base_url: u.as_str().trim_end_matches('/').into(),
+                        base_url,
                         token,
                         queued: true,
                         version: uuid::Uuid::new_v4().to_string(),
@@ -1873,6 +2013,8 @@ impl Store {
                         limit_retry_seconds,
                         limit_rest_seconds,
                         abilities: abilities.unwrap_or_default(),
+                        kind,
+                        account,
                     });
                     if self.selected.is_none() {
                         self.selected = Some(id);
@@ -1896,7 +2038,7 @@ impl Store {
                 self.provider_mut(&id)?.name = name(&value)?
             }
             Edit::EndpointsProvider { id, base_urls } => {
-                let primary = self.provider_mut(&id)?.base_url.clone();
+                let primary = self.addressed(&id)?.base_url.clone();
                 let values = endpoint_urls(&primary, &base_urls, self.settings.port)?;
                 if values.is_empty() {
                     self.provider_endpoints.remove(&id);
@@ -1908,7 +2050,7 @@ impl Store {
                 id,
                 base_url: selected,
             } => {
-                let primary = self.provider_mut(&id)?.base_url.clone();
+                let primary = self.addressed(&id)?.base_url.clone();
                 let mut values = self
                     .provider_endpoints
                     .get(&id)
@@ -2097,7 +2239,7 @@ impl Store {
                 if running && settings.port != self.settings.port {
                     return Err(AppError::new(code::RUNNING, "修改端口前请先停用网关"));
                 }
-                for p in &self.providers {
+                for p in self.providers.iter().filter(|p| p.kind.is_none()) {
                     base_url(&p.base_url, settings.port)?;
                 }
                 self.settings = settings;
@@ -2117,6 +2259,22 @@ impl Store {
     }
 }
 
+/// The login a provider of `kind` is bound to, as a form gave it: only a
+/// ChatGPT account provider has one, and it must.
+fn bound_account(kind: Option<ProviderKind>, account: Option<String>) -> Result<Option<String>> {
+    let account = account.filter(|id| !id.is_empty());
+    match kind {
+        Some(ProviderKind::ChatgptAccount) => account
+            .filter(|id| id.len() <= 128 && !id.chars().any(char::is_control))
+            .map(Some)
+            .ok_or_else(|| AppError::new(code::ACCOUNT, "请选择要绑定的 ChatGPT 账号")),
+        _ if account.is_some() => Err(AppError::new(
+            code::ACCOUNT,
+            "只有 ChatGPT 账号供应商绑定账号",
+        )),
+        _ => Ok(None),
+    }
+}
 pub fn endpoint_urls(primary: &str, values: &[String], port: u16) -> Result<Vec<String>> {
     if values.len() > 8 {
         return Err(AppError::new(code::ENDPOINT, "最多添加 8 个辅助端点"));

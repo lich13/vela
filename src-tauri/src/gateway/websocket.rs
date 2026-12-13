@@ -218,6 +218,8 @@ struct Peer {
     activity: std::sync::Arc<super::wire_progress::Activity>,
     // Retain handshake headers for complete error diagnostics on reused turns.
     response_identifiers: HeaderMap,
+    /// Whose login an account provider's connection was opened as.
+    login: Option<String>,
 }
 impl Peer {
     fn new<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
@@ -291,6 +293,7 @@ impl Peer {
             tasks: vec![reader, writer],
             activity,
             response_identifiers: HeaderMap::new(),
+            login: None,
         }
     }
     async fn send(&self, frame: Frame) -> Result<(), Failure> {
@@ -699,13 +702,35 @@ async fn upstream_native(
     // Whichever header the client's credential came in, it stays here.
     headers.remove("x-api-key");
     headers.remove("x-goog-api-key");
-    headers.insert(
-        header::AUTHORIZATION,
-        format!("Bearer {}", route.provider.token)
-            .parse()
-            .map_err(|_| AttemptFailure::default())?,
-    );
-    if let Some(connection) = &route.grok {
+    // An account opens each connection as the login it stands signed in as
+    // then, and the connection keeps whose that was.
+    let login = match route.login() {
+        Some(Ok(login)) => {
+            login.authenticate(headers).map_err(|()| AttemptFailure {
+                status: Some(401),
+                details: local_failure(code::ACCOUNT),
+                ..Default::default()
+            })?;
+            Some(login.identity().to_owned())
+        }
+        Some(Err(_)) => {
+            return Err(AttemptFailure {
+                status: Some(401),
+                details: local_failure(code::ACCOUNT),
+                ..Default::default()
+            })
+        }
+        None => {
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {}", route.provider.token)
+                    .parse()
+                    .map_err(|_| AttemptFailure::default())?,
+            );
+            None
+        }
+    };
+    if let Some(connection) = route.grok.as_ref().filter(|_| login.is_none()) {
         connection
             .authenticate(headers, &route.provider.token)
             .map_err(|_| AttemptFailure {
@@ -834,6 +859,7 @@ async fn upstream_native(
         settings.idle_seconds,
     );
     peer.response_identifiers = response_identifiers;
+    peer.login = login;
     Ok(peer)
 }
 async fn response_error(
@@ -1159,7 +1185,9 @@ fn attempt_protocol(
     protocol.request_speed(speed);
     protocol.request_effort(effort);
     if let Some(trace) = usage_trace {
-        protocol.attach_usage(trace.attempt(provider, true, "websocket"));
+        let mut attempt = trace.attempt(provider, true, "websocket");
+        attempt.subscription(g.route(provider).is_some_and(|r| r.subscription()));
+        protocol.attach_usage(attempt);
     }
     protocol
 }
@@ -2959,6 +2987,27 @@ impl<'a> Session<'a> {
             tokio::time::Instant::now() + Duration::from_secs(self.cfg.first_byte_seconds);
         Ok(Flow::Proceed)
     }
+    /// Whether an account provider's connection may take another turn: it is
+    /// still bound to the login it was opened as, and that login has not
+    /// ended. Any other provider's always may.
+    fn account_holds(&self) -> bool {
+        if self.route.account.is_none() {
+            return true;
+        }
+        let Some(login) = self
+            .g
+            .route(&self.route.provider.id)
+            .filter(|r| r.provider.version == self.route.provider.version)
+            .and_then(|r| r.login())
+            .and_then(Result::ok)
+        else {
+            return false;
+        };
+        match &self.upstream {
+            Upstream::Native(peer) => peer.login.as_deref() == Some(login.identity()),
+            Upstream::Disconnected => true,
+        }
+    }
     /// Starts the queued turn on this connection, or returns the handoff
     /// signal when the turn belongs on another provider.
     async fn start(&mut self, client: &mut Peer, frame: Frame) -> Result<Flow, Failure> {
@@ -3008,6 +3057,12 @@ impl<'a> Session<'a> {
             } else {
                 (1013, code::NO_ELIGIBLE_PROVIDER)
             });
+        }
+        if !self.account_holds() {
+            // The connection ends with the login it was opened as: no turn
+            // of its conversation goes on as another account.
+            self.upstream = Upstream::Disconnected;
+            return Err((1008, code::ACCOUNT));
         }
         if self.g.client_id() == super::ClientId::Codex
             && enabled
