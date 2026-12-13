@@ -688,10 +688,11 @@ impl Service {
             let mut progressed = false;
             let mut archived = false;
             loop {
-                let (step, cold) = self.query(|store| store.archive_details_step(at))?;
-                progressed |= step;
-                archived |= cold;
-                if !step {
+                let step = self.query(|store| store.archive_details_step(at))?;
+                // A record looked at and left as it is frees nothing.
+                progressed |= step.updated || step.packed;
+                archived |= step.updated;
+                if !step.more {
                     break;
                 }
                 std::thread::yield_now();
@@ -956,6 +957,9 @@ impl sessions::Repository for SessionStore {
     }
     fn finish_rebuild(&mut self, source: &str) -> Result<()> {
         self.service.query(|db| db.finish_rebuild(source))
+    }
+    fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()> {
+        self.service.query(|db| db.forget_cursors(source, found))
     }
     fn progress(&mut self, report: &sessions::Report) {
         self.service

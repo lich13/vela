@@ -580,6 +580,252 @@ fn claude_truncation_and_same_length_replacement_reset_only_the_file_cursor() {
 }
 
 #[test]
+fn cursors_of_session_files_gone_are_dropped_but_not_when_none_is_found() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    let kept = root.join("projects/fixture/kept.jsonl");
+    let gone = root.join("projects/fixture/gone.jsonl");
+    let key = |path: &Path| safe_id(&format!("claude:{}", path.to_string_lossy()));
+    let gone_rows = [claude_message(
+        "fixture-gone",
+        "fixture-gone-row",
+        None,
+        BASE + 200,
+        6,
+        true,
+    )];
+    write_jsonl(
+        &kept,
+        &[claude_message(
+            "fixture-kept",
+            "fixture-kept-row",
+            None,
+            BASE + 100,
+            5,
+            true,
+        )],
+    );
+    write_jsonl(&gone, &gone_rows);
+    // Another source's cursor, and one of Antigravity's, which names none.
+    let other = safe_id("codex:fixture-elsewhere");
+    let antigravity = safe_id("antigravity:rpc:fixture");
+    store
+        .write_batch(&[], Some((&other, r#"{"source":"codex","offset":1}"#)))
+        .unwrap();
+    store
+        .write_batch(&[], Some((&antigravity, r#"{"title":"fixture"}"#)))
+        .unwrap();
+    assert_eq!(import(&mut store, &prices, "claude", &root).imported, 2);
+    assert!(store.cursor(&key(&gone)).unwrap().is_some());
+
+    fs::remove_file(&gone).unwrap();
+    import(&mut store, &prices, "claude", &root);
+    assert!(store.cursor(&key(&gone)).unwrap().is_none());
+    assert!(store.cursor(&key(&kept)).unwrap().is_some());
+    assert!(store.cursor(&other).unwrap().is_some());
+    assert!(store.cursor(&antigravity).unwrap().is_some());
+
+    // The file back where it was is read from its start, and counted once.
+    write_jsonl(&gone, &gone_rows);
+    assert_eq!(import(&mut store, &prices, "claude", &root).imported, 1);
+    assert!(store.cursor(&key(&gone)).unwrap().is_some());
+    let totals = store.dashboard(&all_time()).unwrap().totals;
+    assert_eq!((totals.requests, totals.tokens.output), (2, Some(11)));
+
+    // No file found, as while the folder is away, drops none.
+    fs::remove_dir_all(root.join("projects")).unwrap();
+    import(&mut store, &prices, "claude", &root);
+    assert!(store.cursor(&key(&kept)).unwrap().is_some());
+    assert!(store.cursor(&key(&gone)).unwrap().is_some());
+}
+
+#[test]
+fn a_session_file_that_cannot_be_read_says_why() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    write_jsonl(
+        &root.join("sessions/fork.jsonl"),
+        &[
+            codex_meta("fixture-fork", Some("fixture-missing-parent"), BASE + 300),
+            codex_count(BASE + 400, Some(counters(300, 100, 3)), None),
+        ],
+    );
+    let report = import(&mut store, &prices, "codex", &root);
+    assert_eq!(report.errors, 1);
+    assert_eq!(report.last_error.as_deref(), Some("分叉父会话暂不可用"));
+}
+
+/// Takes the reading of `path` away, and says whether it is gone: to root
+/// nothing is refused.
+#[cfg(unix)]
+fn unreadable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::File::open(path).is_err()
+}
+
+#[cfg(unix)]
+fn readable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_file_that_cannot_be_opened_waits_with_the_forks_that_start_from_it() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    let parent = root.join("sessions/a-parent.jsonl");
+    let fork = root.join("sessions/b-fork.jsonl");
+    let other = root.join("sessions/c-other.jsonl");
+    let key = |path: &Path| safe_id(&format!("codex:{}", path.to_string_lossy()));
+    let first = codex_count(
+        BASE + 100,
+        Some(counters(1000, 600, 40)),
+        Some(counters(1000, 600, 40)),
+    );
+    write_jsonl(
+        &parent,
+        &[codex_meta("fixture-parent", None, BASE), first.clone()],
+    );
+    write_jsonl(
+        &fork,
+        &[codex_meta(
+            "fixture-fork",
+            Some("fixture-parent"),
+            BASE + 300,
+        )],
+    );
+    write_jsonl(
+        &other,
+        &[
+            codex_meta("fixture-other", None, BASE),
+            codex_count(
+                BASE + 200,
+                Some(counters(100, 40, 1)),
+                Some(counters(100, 40, 1)),
+            ),
+        ],
+    );
+    let report = import(&mut store, &prices, "codex", &root);
+    assert_eq!((report.files, report.imported, report.errors), (3, 2, 0));
+    append_jsonl(
+        &parent,
+        &[codex_count(
+            BASE + 400,
+            Some(counters(1500, 900, 65)),
+            Some(counters(500, 300, 25)),
+        )],
+    );
+    append_jsonl(
+        &fork,
+        &[
+            first,
+            codex_count(
+                BASE + 500,
+                Some(counters(1300, 700, 50)),
+                Some(counters(300, 100, 10)),
+            ),
+        ],
+    );
+    append_jsonl(
+        &other,
+        &[codex_count(
+            BASE + 600,
+            Some(counters(200, 80, 2)),
+            Some(counters(100, 40, 1)),
+        )],
+    );
+    let waiting = [key(&parent), key(&fork)].map(|key| store.cursor(&key).unwrap());
+    if !unreadable(&parent) {
+        return;
+    }
+    let report = sessions::sync(
+        &mut store,
+        &prices,
+        &Settings::default(),
+        "codex",
+        &root,
+        false,
+    );
+    readable(&parent);
+    // The rest is read; the file and the fork that starts from it wait.
+    let report = report.unwrap();
+    assert_eq!((report.files, report.imported, report.errors), (1, 1, 2));
+    assert!(report.last_error.is_some());
+    assert_eq!(
+        [key(&parent), key(&fork)].map(|key| store.cursor(&key).unwrap()),
+        waiting
+    );
+    assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 3);
+
+    let report = import(&mut store, &prices, "codex", &root);
+    assert_eq!((report.imported, report.errors), (2, 0));
+    assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 5);
+    assert_eq!(import(&mut store, &prices, "codex", &root).imported, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_rebuild_stops_at_a_file_it_cannot_open_and_keeps_what_it_had() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    let open = root.join("sessions/a-open.jsonl");
+    let locked = root.join("sessions/b-locked.jsonl");
+    let key = |path: &Path| safe_id(&format!("codex:{}", path.to_string_lossy()));
+    write_jsonl(
+        &open,
+        &[
+            codex_meta("fixture-open", None, BASE),
+            codex_count(BASE + 100, Some(counters(100, 40, 1)), None),
+        ],
+    );
+    write_jsonl(
+        &locked,
+        &[
+            codex_meta("fixture-locked", None, BASE),
+            codex_count(BASE + 200, Some(counters(200, 80, 2)), None),
+        ],
+    );
+    assert_eq!(import(&mut store, &prices, "codex", &root).imported, 2);
+    let cursors = [key(&open), key(&locked)].map(|key| store.cursor(&key).unwrap());
+    let generation = store.source_generation("codex").unwrap();
+    let ids: BTreeSet<_> = store
+        .logs(&Filter::default())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    if !unreadable(&locked) {
+        return;
+    }
+    let rebuilt = sessions::sync(
+        &mut store,
+        &prices,
+        &Settings::default(),
+        "codex",
+        &root,
+        true,
+    );
+    readable(&locked);
+    assert!(rebuilt.is_err());
+    assert_eq!(store.source_generation("codex").unwrap(), generation);
+    assert_eq!(
+        [key(&open), key(&locked)].map(|key| store.cursor(&key).unwrap()),
+        cursors
+    );
+    let kept: BTreeSet<_> = store
+        .logs(&Filter::default())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(kept, ids);
+}
+
+#[test]
 fn failed_session_rebuild_preserves_previous_records_and_cursor() {
     let (dir, mut store, prices) = fixture();
     let root = dir.path().join("home");
@@ -1935,6 +2181,110 @@ fn maintenance_compacts_history_when_session_auto_sync_is_disabled() {
         assert!(state.reports.is_empty());
         assert!(state.error.is_none());
     }
+}
+
+#[test]
+fn maintenance_changes_nothing_for_an_old_record_it_cannot_slim() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    // Without a price its details stay, however old it gets.
+    let kept = record("fixture-kept-detail", "codex", "proxy", now() - 8 * DAY);
+    service
+        .query(|store| store.write_batch(std::slice::from_ref(&kept), None))
+        .unwrap();
+    // Packs what was just written and settles what that marked.
+    service.maintain().unwrap();
+    let count = |sql: &str| -> i64 {
+        service
+            .query(|store| {
+                Ok(store
+                    .connection
+                    .query_row(sql, [], |row| row.get(0))
+                    .unwrap())
+            })
+            .unwrap()
+    };
+    service
+        .query(|store| {
+            store
+                .connection
+                .execute(
+                    "INSERT INTO price_bases(hash,body) VALUES('fixture-orphan','{}')",
+                    [],
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    service.maintain().unwrap();
+    assert!(
+        !service
+            .query(|store| store.detail(&kept.id))
+            .unwrap()
+            .detail_archived
+    );
+    // Only a round that changed a record goes on to look for prices none uses.
+    assert_eq!(
+        count("SELECT count(*) FROM price_bases WHERE hash='fixture-orphan'"),
+        1
+    );
+}
+
+#[test]
+fn an_old_record_is_looked_at_once_and_again_when_it_gets_its_price() {
+    let (_dir, mut store, prices) = fixture();
+    let at = BASE + 40 * DAY;
+    // Old enough to lose its details, which stay for want of a price.
+    let mut kept = record("fixture-late-price", "codex", "proxy", at - 8 * DAY);
+    kept.attempts[0].thread_hash = Some("fixture-thread".into());
+    store
+        .write_batch(std::slice::from_ref(&kept), None)
+        .unwrap();
+    store.compact(at).unwrap();
+    assert!(!store.detail(&kept.id).unwrap().detail_archived);
+    // A later round has nothing to look at: none has grown old enough since.
+    let step = store.archive_details_step(at + 60_000).unwrap();
+    assert!(!step.more && !step.updated);
+
+    install_fixed(
+        &prices,
+        &[(
+            "gpt-fixture",
+            json!({
+                "input_cost_per_token": "0.01", "output_cost_per_token": "0.02",
+                "cache_read_input_token_cost": "0.001"
+            }),
+        )],
+    );
+    store.backfill(&prices).unwrap();
+    let priced = store.detail(&kept.id).unwrap();
+    assert!(priced.attempts[0].price.is_some() && !priced.detail_archived);
+    store.compact(at + 120_000).unwrap();
+    let slim = store.detail(&kept.id).unwrap();
+    assert!(slim.detail_archived);
+    assert!(slim.attempts[0].thread_hash.is_none());
+    assert_eq!(slim.cost(), priced.cost());
+    assert_eq!(slim.tokens(), priced.tokens());
+}
+
+#[test]
+fn detail_since_is_written_only_when_it_moves_on() {
+    let (_dir, mut store, _) = fixture();
+    let written = |store: &Store| -> i64 {
+        store
+            .connection
+            .query_row("SELECT total_changes()", [], |row| row.get(0))
+            .unwrap()
+    };
+    store.finish_compact(1_000, false).unwrap();
+    let before = written(&store);
+    store.finish_compact(1_000, false).unwrap();
+    store.finish_compact(500, false).unwrap();
+    assert_eq!(written(&store), before);
+    assert_eq!(store.detail_since().unwrap(), 1_000);
+    store.finish_compact(2_000, false).unwrap();
+    assert_eq!(written(&store), before + 1);
+    assert_eq!(store.detail_since().unwrap(), 2_000);
 }
 
 #[test]

@@ -51,6 +51,54 @@ struct Cursor {
     #[serde(skip_serializing_if = "super::pi_sessions::State::is_empty")]
     pi: super::pi_sessions::State,
 }
+/// What of a cursor tells whether its file is as it left it, and where a
+/// Codex session starts from: all that is read of most cursors in a round.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Seen {
+    generation: u64,
+    offset: u64,
+    identity: String,
+    modified: String,
+    complete: bool,
+    meta_loaded: bool,
+    session: Option<String>,
+    parent: Option<String>,
+    fork_at: Option<i64>,
+}
+impl Seen {
+    fn read(raw: &str, generation: u64) -> Option<Self> {
+        serde_json::from_str::<Self>(raw)
+            .ok()
+            .filter(|seen| seen.generation == generation)
+    }
+    fn untouched(&self, st: &std::fs::Metadata) -> bool {
+        untouched(
+            st,
+            self.complete,
+            &self.identity,
+            self.offset,
+            &self.modified,
+        )
+    }
+}
+/// Whether a file is as a cursor that read all of it left it, and long
+/// enough ago to be done with.
+fn untouched(
+    st: &std::fs::Metadata,
+    complete: bool,
+    identity: &str,
+    offset: u64,
+    modified: &str,
+) -> bool {
+    let now = file_modified(st).unwrap_or_default();
+    complete
+        && !now.is_empty()
+        && identity_meta(st) == identity
+        && st.len() == offset
+        && modified == now
+        && file_settled(st)
+}
 #[derive(Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -280,7 +328,20 @@ pub trait Repository {
         cursor: Option<(&str, &str)>,
     ) -> Result<()>;
     fn finish_rebuild(&mut self, source: &str) -> Result<()>;
+    /// Drops the cursors of `source`'s files that are gone: those of its not
+    /// among `found`, the files of this round.
+    fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()>;
     fn progress(&mut self, _report: &Report) {}
+}
+/// What the first look at a Codex file leaves for the reading of it.
+enum Scan {
+    /// It is as its cursor left it, and done with.
+    Settled,
+    /// It could not be looked at, and waits for a later round.
+    Failed,
+    /// It is read on from its cursor: its key, the cursor as kept and read,
+    /// and what the file was like.
+    Read(Box<(String, Option<String>, Option<Cursor>, std::fs::Metadata)>),
 }
 pub fn sync(
     store: &mut impl Repository,
@@ -329,27 +390,21 @@ pub fn sync(
         for (p, key) in paths.iter().zip(keys.iter()) {
             let key = key.clone();
             let saved_raw = prefetched.remove(&key);
-            let saved = saved_raw
+            let seen = saved_raw
                 .as_deref()
-                .and_then(|s| serde_json::from_str::<Cursor>(s).ok())
-                .filter(|c| c.generation == generation);
-            let st = std::fs::metadata(p).map_err(storage::io_error)?;
-            let id = identity_meta(&st);
-            let modified = file_modified(&st).unwrap_or_default();
-            let settled_match = !rebuild
-                && saved.as_ref().is_some_and(|c| {
-                    c.meta_loaded
-                        && c.complete
-                        && !modified.is_empty()
-                        && c.identity == id
-                        && st.len() == c.offset
-                        && c.modified == modified
-                        && file_settled(&st)
-                });
-            let value = if settled_match {
-                let c = saved.as_ref().unwrap();
-                (c.session.clone(), c.parent.clone(), c.fork_at)
-            } else {
+                .and_then(|raw| Seen::read(raw, generation));
+            let looked = (|| -> Result<_> {
+                let st = std::fs::metadata(p).map_err(storage::io_error)?;
+                if let Some(s) = seen
+                    .as_ref()
+                    .filter(|s| !rebuild && s.meta_loaded && s.untouched(&st))
+                {
+                    return Ok((st, None, (s.session.clone(), s.parent.clone(), s.fork_at)));
+                }
+                let saved = saved_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Cursor>(s).ok())
+                    .filter(|c| c.generation == generation);
                 let mut file = File::open(p).map_err(storage::io_error)?;
                 let id = identity(&file)?;
                 let size = file.metadata().map_err(storage::io_error)?.len();
@@ -359,20 +414,32 @@ pub fn sync(
                     .map(|c| tail(&mut file, c.offset).map(|v| v == c.tail))
                     .transpose()?
                     .unwrap_or(false);
-                if let Some(c) = saved.as_ref().filter(|_| stable) {
+                let value = if let Some(c) = saved.as_ref().filter(|_| stable) {
                     (c.session.clone(), c.parent.clone(), c.fork_at)
                 } else {
                     meta(p)?
+                };
+                Ok((st, Some(saved), value))
+            })();
+            // A file that cannot be looked at now waits for a later round, its
+            // cursor and those of the forks that start from it as they are. A
+            // rebuild stops at it, and leaves what it would have replaced.
+            let (st, saved, value) = match looked {
+                Ok(looked) => looked,
+                Err(error) if !rebuild => {
+                    report.failed(&error);
+                    scans.push_back(Scan::Failed);
+                    continue;
                 }
+                Err(error) => return Err(error),
             };
             if let Some(id) = &value.0 {
                 parents.insert(id.clone(), p.clone());
             }
             metadata.insert(key.clone(), value);
-            scans.push_back(if settled_match {
-                None
-            } else {
-                Some((key, saved_raw, saved, st))
+            scans.push_back(match saved {
+                None => Scan::Settled,
+                Some(saved) => Scan::Read(Box::new((key, saved_raw, saved, st))),
             });
         }
     }
@@ -387,52 +454,46 @@ pub fn sync(
     }
     // What pi's providers said of their allowances, the latest of each.
     let mut exhausted = Vec::new();
-    for (path, key) in paths.into_iter().zip(keys) {
-        let (key, saved_raw, saved, scanned_meta) = match scans.pop_front() {
-            Some(None) => {
-                report.files += 1;
-                if report.files.is_multiple_of(16) {
-                    store.progress(&report);
-                }
-                continue;
+    for (path, key) in paths.into_iter().zip(keys.iter().cloned()) {
+        // A file left as its cursor last read all of it is done with.
+        let scan = match scans.pop_front() {
+            Some(Scan::Failed) => continue,
+            Some(Scan::Settled) => None,
+            Some(Scan::Read(read)) if rebuild => Some((read.0, None, None)),
+            Some(Scan::Read(read)) => {
+                let (key, raw, cursor, meta) = *read;
+                cursor
+                    .as_ref()
+                    .is_none_or(|c| {
+                        !untouched(&meta, c.complete, &c.identity, c.offset, &c.modified)
+                    })
+                    .then_some((key, raw, cursor))
             }
-            Some(Some((key, raw, cursor, meta))) => (
-                key,
-                if rebuild { None } else { raw },
-                if rebuild { None } else { cursor },
-                Some(meta),
-            ),
+            None if rebuild => Some((key, None, None)),
             None => {
-                let raw = if rebuild {
-                    None
-                } else {
-                    prefetched.remove(&key)
-                };
-                let cursor = raw
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str::<Cursor>(s).ok())
-                    .filter(|c| c.generation == generation);
-                (key, raw, cursor, std::fs::metadata(&path).ok())
+                let raw = prefetched.remove(&key);
+                // Most files are, and of their cursors only what tells so is
+                // read.
+                let done = std::fs::metadata(&path)
+                    .ok()
+                    .zip(raw.as_deref().and_then(|raw| Seen::read(raw, generation)))
+                    .is_some_and(|(st, seen)| seen.untouched(&st));
+                (!done).then(|| {
+                    let cursor = raw
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<Cursor>(s).ok())
+                        .filter(|c| c.generation == generation);
+                    (key, raw, cursor)
+                })
             }
         };
-        if !rebuild {
-            if let (Some(st), Some(c)) = (scanned_meta, saved.as_ref()) {
-                let modified = file_modified(&st).unwrap_or_default();
-                if c.complete
-                    && !modified.is_empty()
-                    && c.identity == identity_meta(&st)
-                    && st.len() == c.offset
-                    && c.modified == modified
-                    && file_settled(&st)
-                {
-                    report.files += 1;
-                    if report.files.is_multiple_of(16) {
-                        store.progress(&report);
-                    }
-                    continue;
-                }
+        let Some((key, saved_raw, saved)) = scan else {
+            report.files += 1;
+            if report.files.is_multiple_of(16) {
+                store.progress(&report);
             }
-        }
+            continue;
+        };
         let result = (|| -> Result<(Vec<Record>, String)> {
             let mut file = File::open(&path).map_err(storage::io_error)?;
             let file_meta = file.metadata().map_err(storage::io_error)?;
@@ -591,8 +652,8 @@ pub fn sync(
                     store.write_batch(&rows, Some((&key, &cursor)))?;
                 }
             }
-            Err(_) => {
-                report.errors += 1;
+            Err(error) => {
+                report.failed(&error);
                 if rebuild {
                     return Err(failure("会话重建未完成，已保留原数据"));
                 }
@@ -606,12 +667,21 @@ pub fn sync(
         report.phase = "rebuilding".into();
         store.progress(&report);
         store.finish_rebuild(client)?;
-    } else if client == "claude" {
-        // Every file that is left has been read by now, and tells of its
-        // errors itself; what is left of those whose files are gone is
-        // mended from the rest of their sessions.
-        if let Err(error) = store.repair_claude_errors(pricing) {
-            report.failed(&error);
+    } else {
+        // Nothing reads the cursor of a file that is gone again. A source
+        // whose folder is not there just now lists no file, and loses none.
+        if !keys.is_empty() {
+            if let Err(error) = store.forget_cursors(client, &keys) {
+                report.failed(&error);
+            }
+        }
+        if client == "claude" {
+            // Every file that is left has been read by now, and tells of its
+            // errors itself; what is left of those whose files are gone is
+            // mended from the rest of their sessions.
+            if let Err(error) = store.repair_claude_errors(pricing) {
+                report.failed(&error);
+            }
         }
     }
     let mut latest = BTreeMap::<&str, &super::pi_sessions::Exhausted>::new();
@@ -1138,6 +1208,9 @@ mod test_support {
         }
         fn finish_rebuild(&mut self, source: &str) -> Result<()> {
             Store::finish_rebuild(self, source)
+        }
+        fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()> {
+            Store::forget_cursors(self, source, found)
         }
     }
 }

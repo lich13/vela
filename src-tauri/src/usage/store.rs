@@ -753,6 +753,57 @@ impl Store {
         }
         Ok(out)
     }
+    /// Drops the cursors of `source`'s files that are gone: its own that are
+    /// not among `found`, the files of this round. Antigravity's say of no
+    /// source, and stay. Whose a cursor is is told only by opening it, so the
+    /// files are listed in `metadata`, and the cursors are gone through only
+    /// when the files are not those of the last time.
+    pub fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Owner {
+            #[serde(default)]
+            source: String,
+        }
+        let mark = format!("cursor_files_{source}");
+        let files = storage::digest(found.concat().as_bytes());
+        let tx = db(self.connection.transaction())?;
+        if db(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?1 AND value=?2)",
+            params![mark, files],
+            |r| r.get::<_, bool>(0),
+        ))? {
+            return Ok(());
+        }
+        let found = serde_json::to_string(found).map_err(|_| failure("同步游标保存失败"))?;
+        let gone = {
+            let mut s = db(tx.prepare(
+                "SELECT id,body FROM cursors WHERE id NOT IN (SELECT value FROM json_each(?1))",
+            ))?;
+            let mut rows = db(s.query([&found]))?;
+            let mut gone = Vec::new();
+            while let Some(row) = db(rows.next())? {
+                let body = db(row.get_ref(1))?
+                    .as_blob()
+                    .map_err(|_| failure("用量查询失败"))?;
+                // One that cannot be read is not known to be the source's.
+                if storage_v12::expand(body)
+                    .and_then(|text| serde_json::from_str::<Owner>(&text).ok())
+                    .is_some_and(|owner| owner.source == source)
+                {
+                    gone.push(db(row.get::<_, String>(0))?);
+                }
+            }
+            gone
+        };
+        for id in &gone {
+            db(tx.execute("DELETE FROM cursors WHERE id=?1", [id]))?;
+        }
+        db(tx.execute(
+            "INSERT OR REPLACE INTO metadata VALUES(?1,?2)",
+            params![mark, files],
+        ))?;
+        db(tx.commit())
+    }
     pub fn source_generation(&self, source: &str) -> Result<u64> {
         db(self.connection.query_row(
             "SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key=?1),0)",
@@ -819,7 +870,6 @@ impl Store {
     pub fn logs(&self, f: &Filter) -> Result<Page> {
         let _snapshot = self.read_snapshot()?;
         let (condition, args) = query::conditions(f, "r", true);
-        let condition = query::native_sql(condition);
         // Ambiguous records remain inspectable, but are excluded from aggregates.
         let eligible = query::eligible(f, "r", true);
         let where_sql = format!("{eligible} AND {condition}");
@@ -1305,7 +1355,7 @@ impl Store {
             .optional())?;
         Ok(value.and_then(|s| s.parse().ok()).unwrap_or(0))
     }
-    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<(bool, bool)> {
+    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<storage_v12::ColdStep> {
         let links = self.links().json();
         storage_v12::cold_batch(&mut self.connection, at, &links)
     }
@@ -1335,7 +1385,8 @@ impl Store {
             || storage_v12::packing_pending(&self.connection)?
             || storage_v12::reshape_pending(&self.connection)?;
         let tx = db(self.connection.transaction())?;
-        db(tx.execute("INSERT INTO metadata(key,value) VALUES('detail_since',?1) ON CONFLICT(key) DO UPDATE SET value=max(cast(value AS INTEGER),cast(excluded.value AS INTEGER))",[cutoff.to_string()]))?;
+        // It only moves on, and one that stays where it is is not written.
+        db(tx.execute("INSERT INTO metadata(key,value) VALUES('detail_since',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE cast(excluded.value AS INTEGER)>cast(metadata.value AS INTEGER)",[cutoff.to_string()]))?;
         let dirty: bool = db(tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='price_bases_dirty')",
             [],
@@ -1353,9 +1404,9 @@ impl Store {
     pub fn compact(&mut self, at: i64) -> Result<()> {
         let mut archived = false;
         loop {
-            let (progressed, cold) = self.archive_details_step(at)?;
-            archived |= cold;
-            if !progressed {
+            let step = self.archive_details_step(at)?;
+            archived |= step.updated;
+            if !step.more {
                 break;
             }
         }
@@ -1707,6 +1758,8 @@ impl Store {
                     "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
                      INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
                 ))?;
+                // An old record kept its details for want of a price.
+                storage_v12::cold_restart(&tx)?;
             }
             query::changed(&tx)?;
         }
@@ -1813,6 +1866,9 @@ impl Store {
         let cutoff:i64=db(tx.query_row("SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='detail_since'),0)",[],|r|r.get(0)))?;
         dedup::reset_source_supplements(&tx, &links, source)?;
         storage_v12::remove_source(&tx, source)?;
+        // What stood for a request of the source's does so again, and what
+        // is read again is old from the start.
+        storage_v12::cold_restart(&tx)?;
         let mut after = String::new();
         let mut failures = Vec::new();
         loop {

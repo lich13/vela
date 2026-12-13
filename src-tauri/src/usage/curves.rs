@@ -339,9 +339,9 @@ fn scope(f: &Filter) -> (String, Vec<Value>) {
 }
 /// Whether any of `scope` is a day of which only a total is kept.
 fn summed(c: &Connection, (cte, args): &(String, Vec<Value>)) -> Result<bool> {
-    let sql = query::native_sql(format!(
+    let sql = format!(
         "{cte} SELECT 1 FROM m WHERE kind=1 AND provider IS NOT NULL AND requests>0 LIMIT 1"
-    ));
+    );
     c.prepare(&sql)
         .and_then(|mut statement| statement.exists(rusqlite::params_from_iter(args.iter())))
         .map_err(|_| failed())
@@ -355,9 +355,9 @@ fn usage(
     failures_since: i64,
 ) -> Result<BTreeMap<String, Answered>> {
     // Only the last attempt of a request says how the request ended.
-    let sql = query::native_sql(format!(
+    let sql = format!(
         "{cte} SELECT provider,time,kind,requests,success,first_token_sum_ms,first_token_samples FROM m WHERE provider IS NOT NULL AND requests>0"
-    ));
+    );
     let mut statement = c.prepare(&sql).map_err(|_| failed())?;
     let mut rows = statement
         .query(rusqlite::params_from_iter(args.iter()))
