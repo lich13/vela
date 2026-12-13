@@ -10,10 +10,6 @@
   overflow: hidden;
 }
 
-.event-page h1 {
-  margin: 0;
-}
-
 .event-actions {
   display: flex;
   gap: 8px;

@@ -280,14 +280,11 @@
 }
 .usage-log-controls select,
 .usage-heading select {
-  height: 32px;
-  min-height: 32px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line);
   background: var(--surface-subtle);
   color: var(--ink);
-  box-sizing: border-box;
 }
 .usage-table-scroll {
   min-width: 0;

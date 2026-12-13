@@ -78,9 +78,6 @@
   color: var(--pt-tone);
   font-weight: 600;
 }
-.provider-test-tabs button:focus-visible {
-  outline-offset: 2px;
-}
 .provider-test-content {
   flex: 1;
   min-width: 0;

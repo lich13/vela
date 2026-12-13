@@ -230,14 +230,6 @@
   margin-bottom: 22px;
 }
 
-.page-heading h1 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 640;
-  letter-spacing: -0.35px;
-  line-height: 1.25;
-}
-
 /* The account clients and the page's own actions each stay whole: a window
    too narrow for both on one line moves the actions to the next. */
 .accounts-page .page-heading {

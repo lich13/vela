@@ -387,12 +387,6 @@ p {
   width: 468px;
 }
 
-.gateway-modal .modal-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
 .gateway-modal h2 {
   font-size: 18px;
   margin: 0;
@@ -437,7 +431,6 @@ p {
 }
 
 .shared-modal .modal-heading {
-  padding: 16px 20px;
   gap: 16px;
 }
 
@@ -450,8 +443,6 @@ p {
 }
 
 .shared-modal .modal-heading .icon-button {
-  width: 30px;
-  height: 30px;
   border-radius: var(--radius-pill);
 }
 

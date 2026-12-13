@@ -819,11 +819,6 @@
   font: inherit;
 }
 
-.model-manual textarea:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 /* Failure policy inspector & custom rules */
 .failure-policy-group {
   border: 0;
