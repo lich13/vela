@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { patch, get, tree, changes, sensitive, fields } from "./claude-settings";
+import { patch, get, changes, sensitive, fields } from "./claude-settings";
 import { run as previewRun } from "./preview";
 
 describe("Claude lossless configuration edits", () => {
@@ -49,14 +49,6 @@ describe("Claude lossless configuration edits", () => {
       '{"env":',
     ])
       expect(() => patch(text, ["model"], "x")).toThrow();
-  });
-  it("reuses the cached AST for identical text and invalidates on edits", () => {
-    const first = tree(original);
-    const second = tree(original);
-    expect(second).toBe(first);
-    const edited = patch(original, ["model"], "cached-next");
-    expect(tree(edited)).not.toBe(first);
-    expect(get(edited, ["model"])).toBe("cached-next");
   });
   it("redacts nested credentials in changes while keeping nonsecret token limits", () => {
     const next =

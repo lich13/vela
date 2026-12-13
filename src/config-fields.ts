@@ -736,5 +736,3 @@ export const grokFields: Record<string, Field[]> = {
     },
   ],
 };
-/** For `cordis.patch.yml`, profile and home alike. */
-export const dshFields: Record<string, Field[]> = {};

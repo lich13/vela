@@ -523,7 +523,6 @@ export function maskedJsonBy(secretKey: (key: string) => boolean): Extension {
   return extension;
 }
 const sensitiveKey = (key: string) => sensitive([key]);
-export const maskedJson: Extension = maskedJsonBy(sensitiveKey);
 
 async function loadLanguageExtension(
   mode: "json" | "toml" | "yaml",

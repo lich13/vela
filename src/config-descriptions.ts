@@ -35,11 +35,6 @@ export function describeFromFields(
     const key = field.path.map(String).join(SEP);
     const last = String(field.path.at(-1) ?? "");
     map.set(key, formatFieldDesc(field, last));
-    if (field.override) {
-      const overrideKey = field.override.map(String).join(SEP);
-      const overrideLast = String(field.override.at(-1) ?? "");
-      map.set(overrideKey, formatFieldDesc(field, overrideLast));
-    }
   }
   if (extra) {
     for (const [dotPath, desc] of Object.entries(extra)) {
@@ -162,9 +157,6 @@ const claudeEnvMap = (() => {
   for (const field of Object.values(claudeFields).flat()) {
     if (field.path[0] === "env" && typeof field.path[1] === "string") {
       map.set(field.path[1], formatFieldDesc(field, field.path[1]));
-    }
-    if (field.override?.[0] === "env" && typeof field.override[1] === "string") {
-      map.set(field.override[1], formatFieldDesc(field, field.override[1]));
     }
   }
   for (const [key, desc] of Object.entries(claudeEnvCatalog)) {

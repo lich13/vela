@@ -282,7 +282,7 @@ let lastTreeNode: Node | null = null;
  * commas as well, for files such as pi's models.json; they stay in the text
  * through every patch.
  */
-export function tree(text: string, jsonc = false): Node {
+function tree(text: string, jsonc = false): Node {
   if (lastTreeText === text && lastTreeJsonc === jsonc && lastTreeNode !== null)
     return lastTreeNode;
   const errors: ParseError[] = [];

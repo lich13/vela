@@ -640,7 +640,7 @@ export default function ConfigTreeSettings({
   text,
   initialTree = null,
   onChange,
-  fields,
+  fields = {},
   tables = [],
   describe,
   guarded = false,
@@ -651,8 +651,8 @@ export default function ConfigTreeSettings({
   text: string;
   initialTree?: { text: string; tree: ConfigTreeNode } | null;
   onChange: (text: string) => void;
-  /** Curated settings: group name → fields. */
-  fields: Record<string, Field[]>;
+  /** Curated settings: group name → fields. Without any, the form is the tree. */
+  fields?: Record<string, Field[]>;
   /** Tabs that list the named sub-tables of one table. */
   tables?: NamedTables[];
   /** Optional Chinese description resolver for tree nodes and extra table keys. */

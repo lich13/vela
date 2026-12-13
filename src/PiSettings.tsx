@@ -77,7 +77,7 @@ const resource = (key: string, label: string, hint: string): PiField => ({
 });
 
 /** From pi 1.9.0's settings reference, grouped as the configuration page shows them. */
-export const piFields: Record<PiGroup, PiField[]> = {
+const piFields: Record<PiGroup, PiField[]> = {
   模型: [
     {
       path: ["defaultProvider"],

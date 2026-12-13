@@ -5,7 +5,7 @@ import { command, local } from "./bridge";
 import { useDirtyReport } from "./draft-report";
 import type { DshFileKey, DshFileView } from "./bridge-contracts";
 import ClientSelection from "./ClientSelection";
-import { configClients, dshFields } from "./config-fields";
+import { configClients } from "./config-fields";
 import ConfigTreeSettings, {
   type ConfigTreeControl,
 } from "./ConfigTreeSettings";
@@ -408,7 +408,6 @@ export default function DshConfigEditor({
             text={text}
             initialTree={initialTree}
             onChange={edit}
-            fields={key === "settings" ? {} : dshFields}
             controlRef={treeControlRef}
             onPendingChange={setTreePending}
           />
