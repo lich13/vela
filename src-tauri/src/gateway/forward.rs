@@ -1716,32 +1716,6 @@ struct Ordinary {
 fn stopped() -> Response<WireBody> {
     error(StatusCode::SERVICE_UNAVAILABLE, code::STOPPED, "网关已停止")
 }
-/// Waits out a transient retry delay, then reports whether the same provider
-/// is still queued and available to be tried again first.
-async fn transient_wait(
-    gateway: &Gateway,
-    route: &Route,
-    reset_generation: u64,
-    delay: Duration,
-    max_waiting: usize,
-    pinned: Option<&str>,
-    requirement: &Requirement,
-) -> Result<bool, Rejected> {
-    gateway
-        .0
-        .admission
-        .wait_transient(
-            CapacitySource {
-                provider_id: route.provider.id.clone(),
-                reset_generation,
-            },
-            delay,
-            max_waiting,
-        )
-        .await?;
-    Ok(gateway.routing_ids(pinned).contains(&route.provider.id)
-        && route.health_for(requirement).available)
-}
 /// How an attempt ends when it has no response to relay.
 enum End {
     /// Go around the attempt loop again.
@@ -3493,35 +3467,61 @@ impl Exchange<'_> {
             }
         }
         if let Some(delay) = retry_delay {
-            self.failover
-                .wait(super::failover::WaitKind::TransientRetry, delay.as_secs());
-            match transient_wait(
-                self.gateway,
-                &route,
-                reset_generation,
-                delay,
-                self.max_waiting(),
-                self.plan.pinned.as_deref(),
-                &self.plan.requirement,
-            )
-            .await
-            {
-                Ok(true) => {
-                    self.ids.insert(0, route.provider.id.clone());
-                    self.retry_owner = Some(route.provider.id.clone());
-                }
-                // Taken out of the queue meanwhile: the queue as it is now.
-                Ok(false) => {
-                    self.release(&route.provider.id);
-                }
-                Err(Rejected::Stopped) => {
-                    self.failover.finish(super::failover::Exit::Stopped);
-                    return End::reply(stopped());
-                }
-                Err(_) => return End::Stop,
+            if let Err(end) = self.transient_retry(&route, reset_generation, delay).await {
+                return end;
             }
         }
         End::Again
+    }
+    /// Waits out the delay before the request goes back to the provider that
+    /// just failed it, which it then tries first if that provider is still
+    /// queued and available. The failed attempt is released before this.
+    async fn transient_retry(
+        &mut self,
+        route: &Route,
+        reset_generation: u64,
+        delay: Duration,
+    ) -> Result<(), End> {
+        self.failover
+            .wait(super::failover::WaitKind::TransientRetry, delay.as_secs());
+        self.request_budget
+            .describe(None, self.plan.model.as_deref(), "retry");
+        let id = &route.provider.id;
+        let waited = self
+            .gateway
+            .0
+            .admission
+            .wait_transient(
+                CapacitySource {
+                    provider_id: id.clone(),
+                    reset_generation,
+                },
+                delay,
+                self.max_waiting(),
+            )
+            .await;
+        match waited {
+            Ok(()) => {
+                if self
+                    .gateway
+                    .routing_ids(self.plan.pinned.as_deref())
+                    .contains(id)
+                    && route.health_for(&self.plan.requirement).available
+                {
+                    self.ids.insert(0, id.clone());
+                    self.retry_owner = Some(id.clone());
+                } else {
+                    // Taken out of the queue meanwhile: the queue as it is now.
+                    self.release(id);
+                }
+                Ok(())
+            }
+            Err(Rejected::Stopped) => {
+                self.failover.finish(super::failover::Exit::Stopped);
+                Err(End::reply(stopped()))
+            }
+            Err(_) => Err(End::Stop),
+        }
     }
     /// No response head arrived in time.
     async fn headers_timeout(&mut self, mut attempt: Attempt) -> End {
@@ -4205,37 +4205,11 @@ impl Exchange<'_> {
             return End::reply(reply);
         }
         if let Some(delay) = retry_delay {
-            self.failover
-                .wait(super::failover::WaitKind::TransientRetry, delay.as_secs());
             // Release the failed attempt before registering a bounded wait.
             // Keep the original spool, model, and response cursor untouched.
             drop(admission);
-            self.request_budget
-                .describe(None, self.plan.model.as_deref(), "retry");
-            match transient_wait(
-                self.gateway,
-                &route,
-                reset_generation,
-                delay,
-                self.max_waiting(),
-                self.plan.pinned.as_deref(),
-                &self.plan.requirement,
-            )
-            .await
-            {
-                Ok(true) => {
-                    self.ids.insert(0, route.provider.id.clone());
-                    self.retry_owner = Some(route.provider.id.clone());
-                }
-                // Taken out of the queue meanwhile: the queue as it is now.
-                Ok(false) => {
-                    self.release(&route.provider.id);
-                }
-                Err(Rejected::Stopped) => {
-                    self.failover.finish(super::failover::Exit::Stopped);
-                    return End::reply(stopped());
-                }
-                Err(_) => return End::Stop,
+            if let Err(end) = self.transient_retry(&route, reset_generation, delay).await {
+                return end;
             }
         }
         if capacity {
@@ -4722,33 +4696,9 @@ impl Exchange<'_> {
         }));
         self.last_category = failure_kind;
         if let Some(delay) = retry_delay {
-            self.failover
-                .wait(super::failover::WaitKind::TransientRetry, delay.as_secs());
             drop(admission);
-            match transient_wait(
-                self.gateway,
-                &route,
-                reset_generation,
-                delay,
-                self.max_waiting(),
-                self.plan.pinned.as_deref(),
-                &self.plan.requirement,
-            )
-            .await
-            {
-                Ok(true) => {
-                    self.ids.insert(0, route.provider.id.clone());
-                    self.retry_owner = Some(route.provider.id.clone());
-                }
-                // Taken out of the queue meanwhile: the queue as it is now.
-                Ok(false) => {
-                    self.release(&route.provider.id);
-                }
-                Err(Rejected::Stopped) => {
-                    self.failover.finish(super::failover::Exit::Stopped);
-                    return End::reply(stopped());
-                }
-                Err(_) => return End::Stop,
+            if let Err(end) = self.transient_retry(&route, reset_generation, delay).await {
+                return end;
             }
         } else if route.client_id == super::ClientId::Dsh && fallback != Action::TryingNext {
             self.failover.finish(super::failover::Exit::ReplayUnsafe);
@@ -5053,38 +5003,11 @@ impl Exchange<'_> {
                 return Err(End::reply(self.last.take().unwrap()));
             }
             if let Some(delay) = retry_delay {
-                self.failover
-                    .wait(super::failover::WaitKind::TransientRetry, delay.as_secs());
                 // Release the failed attempt before registering a bounded wait.
                 // Keep the original spool, model, and response cursor untouched.
                 drop(admission);
-                self.request_budget
-                    .describe(None, self.plan.model.as_deref(), "retry");
-                match transient_wait(
-                    self.gateway,
-                    &route,
-                    reset_generation,
-                    delay,
-                    self.max_waiting(),
-                    self.plan.pinned.as_deref(),
-                    &self.plan.requirement,
-                )
-                .await
-                {
-                    Ok(true) => {
-                        self.ids.insert(0, route.provider.id.clone());
-                        self.retry_owner = Some(route.provider.id.clone());
-                    }
-                    // Taken out of the queue meanwhile: the queue as it is now.
-                    Ok(false) => {
-                        self.release(&route.provider.id);
-                    }
-                    Err(Rejected::Stopped) => {
-                        self.failover.finish(super::failover::Exit::Stopped);
-                        return Err(End::reply(stopped()));
-                    }
-                    Err(_) => return Err(End::Stop),
-                }
+                self.transient_retry(&route, reset_generation, delay)
+                    .await?;
             } else if !will_retry && !initial_capacity {
                 self.ids.clear();
             }
