@@ -9,6 +9,8 @@ import type {
 // the explicit reveal/login commands and are never added to shared state.
 import type {
   AbilityMode,
+  AgentUpdateResult,
+  AgentVersion,
   AppError,
   ClientId,
   ConfigClientId,
@@ -1243,6 +1245,10 @@ export type SharedCommands = {
   configure_pricing: Call<Revision & { config: PricingConfig }, PricingView>;
   update_pricing: Call<None, PricingView>;
   reload_pricing: Call<None, PricingView>;
+  /** The CLIs of `clients`, the platforms the instance has on, checked at once. */
+  check_agent_versions: Call<{ clients: ClientId[] }, AgentVersion[]>;
+  /** Runs one CLI's own update and reads its version again; one at a time. */
+  update_agent: Call<{ client: ClientId }, AgentUpdateResult>;
 };
 export const desktopCommands = names<DesktopCommands>()([
   "open_main",
@@ -1418,6 +1424,8 @@ export const sharedCommands = names<SharedCommands>()([
   "configure_pricing",
   "update_pricing",
   "reload_pricing",
+  "check_agent_versions",
+  "update_agent",
 ]);
 /**
  * What only this app's Rust asks of an instance: these carry tokens or

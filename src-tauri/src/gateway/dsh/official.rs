@@ -51,6 +51,12 @@ fn official_token(home: &Path, store: &super::super::model::Store) -> Result<Str
 }
 
 pub(in crate::gateway) fn installed_version(home: &Path) -> Option<semver::Version> {
+    installed(home).map(|(version, _)| version)
+}
+
+/// The version of the DSH found first, with the file that told it: the
+/// `package.json` of its package, or the `Info.plist` of the app it is in.
+pub(crate) fn installed(home: &Path) -> Option<(semver::Version, PathBuf)> {
     let mut roots = vec![home.to_owned(), home.join("runtime")];
     if let Some(paths) = std::env::var_os("PATH") {
         for path in std::env::split_paths(&paths) {
@@ -72,7 +78,7 @@ pub(in crate::gateway) fn installed_version(home: &Path) -> Option<semver::Versi
                 .and_then(|v| v.as_string())
                 .and_then(|v| semver::Version::parse(v).ok())
             {
-                return Some(version);
+                return Some((version, root.join("Info.plist")));
             }
         }
         for path in [
@@ -89,7 +95,7 @@ pub(in crate::gateway) fn installed_version(home: &Path) -> Option<semver::Versi
                             .as_str()
                             .and_then(|s| semver::Version::parse(s).ok())
                         {
-                            return Some(version);
+                            return Some((version, path));
                         }
                     }
                 }

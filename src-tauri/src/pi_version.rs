@@ -21,6 +21,8 @@ struct Installed {
 /// What was found once; nothing is kept of a search that found nothing, so
 /// a pi installed later is found then.
 static FOUND: Mutex<Option<Installed>> = Mutex::new(None);
+/// When a search was last started aside: at most once a minute.
+static SEARCHED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// pi's version, as `pi --version` prints it, for pi's gateway page: what
 /// was found, without waiting. With nothing found yet a search is started
@@ -31,7 +33,6 @@ pub(crate) fn version() -> Option<String> {
     if found.is_some() || cfg!(test) {
         return found.map(|found| found.version);
     }
-    static SEARCHED: Mutex<Option<Instant>> = Mutex::new(None);
     {
         let mut searched = SEARCHED
             .lock()
@@ -60,6 +61,28 @@ fn installed() -> Option<Installed> {
         *found = look();
     }
     found.clone()
+}
+
+/// Forgets the pi found, so the next read looks again: it was updated, or
+/// `seen`, its version as read since, is not the one found. Without `seen`
+/// it is forgotten whatever its version.
+pub(crate) fn forget(seen: Option<&str>) {
+    let mut found = FOUND
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if outdated(found.as_ref(), seen) {
+        *found = None;
+        *SEARCHED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+}
+
+fn outdated(found: Option<&Installed>, seen: Option<&str>) -> bool {
+    match (found, seen) {
+        (Some(found), Some(seen)) => found.version != seen,
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +204,21 @@ mod tests {
             agent,
             format!("pi/1.9.0 ({platform}; node/v26.13.1; {arch})")
         );
+    }
+
+    #[test]
+    fn a_pi_read_at_another_version_is_looked_for_again() {
+        let found = Installed {
+            version: "1.9.0".into(),
+            user_agent: "pi/1.9.0 (darwin; node/v26.13.1; arm64)".into(),
+        };
+        // Updated, or read since at another version: found again.
+        assert!(outdated(Some(&found), Some("1.10.0")));
+        assert!(outdated(Some(&found), None));
+        // Read at the same version: kept.
+        assert!(!outdated(Some(&found), Some("1.9.0")));
+        // Nothing found: the next read looks at once.
+        assert!(outdated(None, Some("1.10.0")));
     }
 
     #[cfg(unix)]

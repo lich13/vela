@@ -585,3 +585,30 @@ export const sortEfforts = (efforts: string[]) => {
   };
   return [...efforts].sort((a, b) => rank(a) - rank(b));
 };
+
+/** One platform's CLI where the instance runs: versions, where it came from and what updates it. */
+export type AgentVersion = {
+  client: ClientId;
+  status: "upToDate" | "available" | "missing" | "unknown" | "unchecked";
+  installed: string | null;
+  latest: string | null;
+  source: "npm" | "homebrew" | "official" | "winget" | "app" | "unknown" | null;
+  /** Whether `update_agent` runs its update. */
+  updatable: boolean;
+  /** What the user runs instead, where Vela does not. */
+  command: string | null;
+  /** Why Vela leaves the update to the user, or left the CLI alone. */
+  note: string | null;
+  /** What could not be told, and why. */
+  error: string | null;
+};
+/** An update run: `updated` only where the version went up. */
+export type AgentUpdateResult = {
+  client: ClientId;
+  status: "updated" | "unchanged" | "failed" | "timedOut";
+  before: string | null;
+  after: string | null;
+  code: number | null;
+  /** The end of what it printed, masked, where it did not update. */
+  output: string | null;
+};
