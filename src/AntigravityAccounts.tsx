@@ -1,23 +1,18 @@
 import { useState, type ReactNode } from "react";
 import { Info, Pencil, Trash2 } from "lucide-react";
 import {
+  AccountConfirm,
+  AccountExport,
   AccountMenuItem,
+  AccountRename,
   AccountRow,
   AccountsEmpty,
   AccountsHeading,
   useAccountLibrary,
 } from "./AccountLibrary";
 import { command } from "./bridge";
-import { useDirtyReport } from "./draft-report";
 import { currentInstance, useInstance } from "./instance";
-import type {
-  AntigravityAccountItem,
-  AntigravityAuthState,
-} from "./bridge-contracts";
-import { AppModal } from "./AppDialogs";
-import { confirmAction } from "./confirmation";
-import Modal from "./Modal";
-import { useTransientError } from "./transient-error";
+import type { AntigravityAccountItem } from "./bridge-contracts";
 
 type Props = {
   /** The page title and client switch, which open this page's heading row. */
@@ -26,11 +21,6 @@ type Props = {
   setError: (msg: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
 };
-
-type DialogState =
-  | null
-  | { type: "rename"; item: AntigravityAccountItem }
-  | { type: "delete"; item: AntigravityAccountItem };
 
 const read = () => command("get_antigravity_auth_state");
 
@@ -47,61 +37,27 @@ export default function AntigravityAccounts({
   const exchanges =
     supports("import_antigravity_account_document") &&
     supports("export_antigravity_account_document");
-  const { state, busy, loadError, load, accept, attempt, run } =
+  const { state, busy, loadError, load, attempt, run, take } =
     useAccountLibrary("antigravity-auth-state", read, notify, setError);
-  const [dialog, setDialog] = useState<DialogState>(null);
+  const [dialog, setDialog] = useState<{
+    type: "rename" | "delete";
+    item: AntigravityAccountItem;
+  } | null>(null);
+  const closeDialog = () => setDialog(null);
+  const [exporting, setExporting] = useState(false);
   const [search, setSearch] = useState("");
 
-  const [name, setName] = useState("");
-  const [dialogError, setDialogError] = useTransientError();
-  const isDialogDirty = dialog?.type === "rename" && name !== dialog.item.name;
-  useDirtyReport(isDialogDirty, onDirtyChange);
-  const closeDialog = () => {
-    setDialog(null);
-    setDialogError("");
-  };
-  const requestCloseDialog = async () => {
-    if (busy) return;
-    if (isDialogDirty && !(await confirmAction("放弃未保存的修改？"))) return;
-    closeDialog();
-  };
-  /** Checked account ids while the export picker is open, otherwise null. */
-  const [exportIds, setExportIds] = useState<string[] | null>(null);
-  const closeExport = () => {
-    setExportIds(null);
-    setDialogError("");
-  };
-
-  const runAction = async (
-    fn: () => Promise<AntigravityAuthState>,
-    notice: (next: AntigravityAuthState) => string,
-  ) => {
-    setDialogError("");
-    const told = (next: AntigravityAuthState) =>
-      notice(next) +
-      (next.relaunchFailed ? "；自动重启 Antigravity 失败，请手动打开应用" : "");
-    if (await run(fn, told, dialog ? setDialogError : undefined)) closeDialog();
-  };
-
-  // Accounts removed while the picker is open drop out of the selection.
-  const exportable = (state?.accounts ?? [])
-    .map((a) => a.id)
-    .filter((id) => exportIds?.includes(id));
-  const exportSelected = () => {
-    if (!state || !exportable.length) return;
-    setDialogError("");
-    void attempt(async () => {
-      const count = await command("export_antigravity_accounts", {
-        instance: currentInstance(),
-        ids: exportable,
-        expectedRevision: state.revision,
-      });
-      // The save dialog was dismissed: keep the picker open.
-      if (count == null) return;
-      notify(`已导出 ${count} 个账号；文件包含登录凭据，请妥善保管`);
-      closeExport();
-    }, setDialogError);
-  };
+  /** Any change may restart Antigravity, and its notice says when that failed. */
+  const change: typeof run = (fn, notice, fail) =>
+    run(
+      fn,
+      (next) =>
+        notice(next) +
+        (next.relaunchFailed
+          ? "；自动重启 Antigravity 失败，请手动打开应用"
+          : ""),
+      fail,
+    );
 
   const shown = (state?.accounts ?? []).filter((a) =>
     (a.name + " " + (a.email ?? ""))
@@ -121,28 +77,23 @@ export default function AntigravityAccounts({
         search={search}
         onSearch={setSearch}
         onImport={() =>
-          void attempt(async () => {
-            const result = await command("import_antigravity_accounts", {
-              instance: currentInstance(),
-              expectedRevision: state!.revision,
-            });
-            // The open dialog was dismissed.
-            if (!result) return;
-            accept(result.state);
-            const skipped = result.skipped
-              ? `${result.skipped} 个账号已存在`
-              : "";
-            notify(
-              result.added
-                ? `已导入 ${result.added} 个账号` +
-                    (skipped && `，${skipped}，未改动`)
-                : `没有新账号可导入${skipped && `，${skipped}`}`,
-            );
-          })
+          void take(
+            () =>
+              command("import_antigravity_accounts", {
+                instance: currentInstance(),
+                expectedRevision: state!.revision,
+              }),
+            ({ added, skipped }) => {
+              const kept = skipped ? `${skipped} 个账号已存在` : "";
+              return added
+                ? `已导入 ${added} 个账号` + (kept && `，${kept}，未改动`)
+                : `没有新账号可导入${kept && `，${kept}`}`;
+            },
+          )
         }
         onExport={() => {
           setError("");
-          setExportIds(state!.accounts.map((a) => a.id));
+          setExporting(true);
         }}
         onRefresh={() => void load()}
       />
@@ -186,7 +137,7 @@ export default function AntigravityAccounts({
               }
               switchDisabled={busy}
               onSwitch={() =>
-                void runAction(
+                void change(
                   () =>
                     command("switch_antigravity_account", {
                       id: item.id,
@@ -206,13 +157,11 @@ export default function AntigravityAccounts({
             >
               <AccountMenuItem
                 icon={Pencil}
-                onPick={() => {
-                  setName(item.name);
-                  setDialog({ type: "rename", item });
-                }}
+                onPick={() => setDialog({ type: "rename", item })}
               >
                 重命名
               </AccountMenuItem>
+              {/* The account in use is refused where it is kept, not here. */}
               <AccountMenuItem
                 icon={Trash2}
                 danger
@@ -225,149 +174,61 @@ export default function AntigravityAccounts({
         )}
       </div>
 
-      {dialog && state && (
-        <AppModal
-          title={dialog.type === "rename" ? "重命名账号" : "删除账号"}
-          onClose={() => void requestCloseDialog()}
-        >
-          {dialog.type === "rename" ? (
-            <form
-              className="modal-content ag-account-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void runAction(
-                  () =>
-                    command("rename_antigravity_account", {
-                      id: dialog.item.id,
-                      name,
-                      expectedRevision: state.revision,
-                    }),
-                  () => "已重命名账号",
-                );
-              }}
-            >
-              <label className="field">
-                新名称
-                <input
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </label>
-              {dialogError && (
-                <p className="ag-form-error" role="alert">
-                  {dialogError}
-                </p>
-              )}
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  onClick={() => void requestCloseDialog()}
-                >
-                  取消
-                </button>
-                <button type="submit" className="primary" disabled={busy}>
-                  保存
-                </button>
-              </div>
-            </form>
-          ) : (
-            <div className="modal-content ag-account-form">
-              <p>
-                确定要从多账号库中删除「{dialog.item.name}
-                」吗？正在使用中的账号无法直接删除。
-              </p>
-              {dialogError && (
-                <p className="ag-form-error" role="alert">
-                  {dialogError}
-                </p>
-              )}
-              <div className="modal-actions">
-                <button type="button" disabled={busy} onClick={closeDialog}>
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="danger"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(
-                      () =>
-                        command("delete_antigravity_account", {
-                          id: dialog.item.id,
-                          expectedRevision: state.revision,
-                        }),
-                      () => "已删除账号",
-                    )
-                  }
-                >
-                  删除
-                </button>
-              </div>
-            </div>
-          )}
-        </AppModal>
-      )}
+      {dialog &&
+        state &&
+        (dialog.type === "rename" ? (
+          <AccountRename
+            name={dialog.item.name}
+            busy={busy}
+            close={closeDialog}
+            onDirtyChange={onDirtyChange}
+            run={change}
+            rename={(name) =>
+              command("rename_antigravity_account", {
+                id: dialog.item.id,
+                name,
+                expectedRevision: state.revision,
+              })
+            }
+          />
+        ) : (
+          <AccountConfirm
+            title="删除账号"
+            text={`确定要从多账号库中删除「${dialog.item.name}」吗？正在使用中的账号无法直接删除。`}
+            action="删除"
+            danger
+            notice="已删除账号"
+            busy={busy}
+            close={closeDialog}
+            run={change}
+            change={() =>
+              command("delete_antigravity_account", {
+                id: dialog.item.id,
+                expectedRevision: state.revision,
+              })
+            }
+          />
+        ))}
 
-      {exportIds && state && (
-        <Modal title="导出账号" close={closeExport} busy={busy}>
-          {dialogError && (
-            <div className="inline-error" role="alert">
-              {dialogError}
-            </div>
-          )}
-          <label className="exchange-select-all">
-            <input
-              type="checkbox"
-              disabled={busy || !state.accounts.length}
-              checked={
-                state.accounts.length > 0 &&
-                exportable.length === state.accounts.length
-              }
-              onChange={(e) =>
-                setExportIds(
-                  e.target.checked ? state.accounts.map((a) => a.id) : [],
-                )
-              }
-            />
-            全选<span>已选 {exportable.length}</span>
-          </label>
-          <div className="exchange-list">
-            {state.accounts.map((item) => (
-              <label key={item.id} className="exchange-row">
-                <input
-                  type="checkbox"
-                  disabled={busy}
-                  checked={exportable.includes(item.id)}
-                  onChange={(e) =>
-                    setExportIds(
-                      e.target.checked
-                        ? [...exportable, item.id]
-                        : exportable.filter((id) => id !== item.id),
-                    )
-                  }
-                />
-                <span>
-                  <strong title={item.name}>{item.name}</strong>
-                  {item.email && <span title={item.email}>{item.email}</span>}
-                </span>
-              </label>
-            ))}
-          </div>
-          <div className="form-actions exchange-actions">
-            <button type="button" disabled={busy} onClick={closeExport}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={busy || !exportable.length}
-              onClick={exportSelected}
-            >
-              导出所选
-            </button>
-          </div>
-        </Modal>
+      {exporting && state && (
+        <AccountExport
+          accounts={state.accounts.map((a) => ({
+            id: a.id,
+            name: a.name,
+            detail: a.email,
+          }))}
+          busy={busy}
+          attempt={attempt}
+          notify={notify}
+          close={() => setExporting(false)}
+          write={(ids) =>
+            command("export_antigravity_accounts", {
+              instance: currentInstance(),
+              ids,
+              expectedRevision: state.revision,
+            })
+          }
+        />
       )}
     </>
   );
