@@ -719,20 +719,24 @@ export default function ConfigTreeSettings({
     window.clearTimeout(timerRef.current);
     timerRef.current = undefined;
   };
-  /** Drops everything queued or on its way; the draft is the text as given. */
-  const discardPending = useCallback(() => {
+  /** Stops what is queued or on its way from being written. */
+  const drop = useCallback(() => {
     epochRef.current += 1;
     stopTimer();
     pendingList.current = [];
-    settled.current = [];
     inFlightIds.current.clear();
+    // The dropped queue must not leave the parent thinking a change is pending.
+    pendingCb.current?.(false);
+  }, []);
+  /** Drops the queue and what it showed; the draft is the text as given. */
+  const discardPending = useCallback(() => {
+    drop();
+    settled.current = [];
     lastFlushError.current = null;
     latest.current = textPropRef.current;
     setAhead((prev) => (prev.length ? [] : prev));
     setError("");
-    // The dropped queue must not leave the parent thinking a change is pending.
-    pendingCb.current?.(false);
-  }, []);
+  }, [drop]);
   const flushPending = useCallback((): Promise<string> => {
     stopTimer();
     const epoch = epochRef.current;
@@ -832,9 +836,10 @@ export default function ConfigTreeSettings({
     if (controlRef) controlRef.current = ctrl;
     return () => {
       if (controlRef?.current === ctrl) controlRef.current = null;
-      discardPending();
+      // A flush still waited for hands back what was written: `latest` stays.
+      drop();
     };
-  }, [controlRef, flushPending, discardPending]);
+  }, [controlRef, flushPending, discardPending, drop]);
 
   useEffect(() => {
     if (latest.current !== text) {

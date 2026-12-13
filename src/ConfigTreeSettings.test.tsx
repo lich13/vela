@@ -851,6 +851,36 @@ it("卸载时丢弃待刷写修改并告知没有待处理修改", async () => {
   expect(pending.at(-1)).toBe(false);
 });
 
+it("表单卸载时已写入草稿的修改，排在后面的 flush 仍会交回", async () => {
+  let release: (() => void) | null = null;
+  mock.local.mockImplementation(async (name, args) => {
+    if (name === "read_config_tree") return base;
+    if (name === "patch_config_tree") {
+      await new Promise<void>((resolve) => (release = resolve));
+      return `${args.text}+[${args.path.join(".")}=${JSON.stringify(args.value)}]`;
+    }
+    throw Error("unexpected fixture command");
+  });
+  const controlRef: { current: ConfigTreeControl | null } = { current: null };
+  const { unmount } = render(
+    <PendingHost controlRef={controlRef} pending={[]} />,
+  );
+  fireEvent.change(await screen.findByLabelText("名称"), {
+    target: { value: "kept" },
+  });
+  // Switching to the source waits for the write and then takes the form
+  // away; a save asked for meanwhile waits behind it.
+  const leaving = controlRef.current!.flush().then((text) => {
+    unmount();
+    return text;
+  });
+  const saving = controlRef.current!.flush();
+  await waitFor(() => expect(release).not.toBeNull());
+  release!();
+  await expect(leaving).resolves.toBe('base+[name="kept"]');
+  await expect(saving).resolves.toBe('base+[name="kept"]');
+});
+
 it("与文件相同的值（1 写成 01）不算修改", async () => {
   const controlRef: { current: ConfigTreeControl | null } = { current: null };
   const pending: boolean[] = [];
