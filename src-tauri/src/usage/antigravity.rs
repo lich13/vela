@@ -2064,6 +2064,9 @@ fn scan_file(
     let mut bytes = Vec::new();
     let mut gap = false;
     let mut partial_tail = false;
+    // What the lines before `c.offset` left. Past a line that could not be
+    // counted the position stays put, and with it the model those lines chose.
+    let mut kept = (c.model.clone(), c.model_invalid);
     loop {
         bytes.clear();
         use std::io::Read;
@@ -2228,6 +2231,8 @@ fn scan_file(
         }
         if !gap {
             c.offset = reader.stream_position().map_err(storage::io_error)?;
+            kept.0.clone_from(&c.model);
+            kept.1 = c.model_invalid;
         }
         if rows.len() >= 128 {
             store.write_batch(&rows, None)?;
@@ -2235,6 +2240,7 @@ fn scan_file(
             rows.clear();
         }
     }
+    (c.model, c.model_invalid) = kept;
     report.imported += rows.len() as u64;
     c.tail = match verified_tail.filter(|_| c.offset == start_offset) {
         Some(digest) => digest,

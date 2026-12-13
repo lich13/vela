@@ -887,6 +887,63 @@ fn file_gap_does_not_hide_later_usage_or_advance_past_unresolved_history() {
 }
 
 #[test]
+fn file_gap_reads_the_lines_after_it_again_with_the_model_chosen_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("antigravity/brain/fixture/.system_generated/logs/transcript.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let choose = |step: u64, from: &str, to: &str| {
+        let content = format!("<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from {from} to {to}. No need to comment on this change.\n</USER_SETTINGS_CHANGE>");
+        format!(
+            "{}\n",
+            json!({"step_index":step,"type":"USER_INPUT","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":content})
+        )
+    };
+    let planner = |step: u64| {
+        format!(
+            "{}\n",
+            json!({"step_index":step,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:01Z","input_tokens":100,"output_tokens":10})
+        )
+    };
+    std::fs::write(
+        &path,
+        [
+            choose(0, "None", "Gemini 3.1 Pro (High)"),
+            "{\"input_tokens\":7}\n".into(),
+            planner(2),
+            choose(3, "Gemini 3.1 Pro (High)", "Claude Opus 4.6 (Thinking)"),
+            planner(4),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let mut store = Store::open(&dir.path().join("db")).unwrap();
+    let pricing = Pricing::new(&dir.path().join("db")).unwrap();
+    let model = |store: &Store, step: u64| {
+        let id = safe_id(&format!("antigravity:request:fixture:step:{step}"));
+        store.detail(&id).unwrap().attempts[0]
+            .response_model
+            .clone()
+    };
+    for _ in 0..2 {
+        let mut report = Report::default();
+        scan_home(
+            &mut store,
+            dir.path(),
+            &pricing,
+            &Settings::default(),
+            &mut report,
+            false,
+        )
+        .unwrap();
+        assert_eq!(report.errors, 1);
+        assert_eq!(model(&store, 2).as_deref(), Some("gemini-3.1-pro"));
+        assert_eq!(model(&store, 4).as_deref(), Some("claude-opus-4-6"));
+    }
+}
+
+#[test]
 fn known_placeholders_and_enums_resolve_pricing_and_effort_while_unknown_stays_unpriced() {
     let dir = tempfile::tempdir().unwrap();
     let pricing = Pricing::new(dir.path()).unwrap();
