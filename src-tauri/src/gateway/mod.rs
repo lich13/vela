@@ -51,6 +51,8 @@ mod attempt;
 #[cfg(test)]
 mod business_ua_tests;
 pub mod catalog;
+#[cfg(test)]
+mod checkpoint_tests;
 pub(crate) mod circuit;
 mod compaction;
 #[cfg(all(test, feature = "desktop", target_os = "macos"))]
@@ -312,7 +314,7 @@ pub struct DirectoryClientView {
 mod inner_state {
     use super::{model, model_health, storage, AppError, Circuit, ClientId, Route, Store};
     use std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
         ops::Deref,
         path::{Path, PathBuf},
         sync::{Arc, OnceLock},
@@ -354,6 +356,10 @@ mod inner_state {
         pub(in crate::gateway) affinity: HashMap<[u8; 32], (String, Option<String>, Instant)>,
         pub(in crate::gateway) affinity_last_trim: Option<Instant>,
         pub(in crate::gateway) last_successful: Option<String>,
+        /// The targets whose recovery checkpoint could not be written. One is
+        /// not tried again for every answer of its provider, only once what
+        /// is edited or another checkpoint has changed.
+        pub(in crate::gateway) failed_checkpoints: HashSet<String>,
         pub(in crate::gateway) pending_business_identity: Option<super::testing::BusinessIdentity>,
     }
 
@@ -390,6 +396,7 @@ mod inner_state {
                 affinity: HashMap::new(),
                 affinity_last_trim: None,
                 last_successful: None,
+                failed_checkpoints: HashSet::new(),
                 pending_business_identity: None,
             }
         }
@@ -428,6 +435,7 @@ mod inner_state {
             self.quota_versions.take();
             self.pair_hashes.take();
             self.routes_cache = None;
+            self.failed_checkpoints.clear();
             &mut self.editable
         }
 
@@ -513,6 +521,7 @@ mod inner_state {
         ) {
             self.editable.store.resume = resume;
             self.revision = revision;
+            self.failed_checkpoints.clear();
         }
 
         pub(in crate::gateway) fn editable_digest(&self, client: ClientId) -> &str {
@@ -3001,6 +3010,13 @@ impl Gateway {
                     .resume
                     .as_ref()
                     .is_some_and(|r| r.pair_hash == s.cached_pair_hash(canonical));
+            if needs_disk
+                && s.failed_checkpoints
+                    .contains(&s.cached_pair_hash(canonical))
+            {
+                // It was refused for this target and nothing has changed since.
+                return;
+            }
             if !needs_disk {
                 if s.last_successful.as_deref() != Some(provider.id.as_str()) {
                     s.last_successful = Some(provider.id.clone());
@@ -3047,11 +3063,12 @@ impl Gateway {
             // Routes may use an auxiliary URL. Client configuration and recovery
             // always restore the canonical primary URL saved by the user.
             let target = takeover::Pair::new(&canonical.base_url, &canonical.token);
+            let pair_hash = target.fingerprint();
             let update = (|| -> Result<bool> {
                 if s.store
                     .resume
                     .as_ref()
-                    .is_some_and(|r| r.pair_hash == target.fingerprint())
+                    .is_some_and(|r| r.pair_hash == pair_hash)
                 {
                     return Ok(false);
                 }
@@ -3063,7 +3080,7 @@ impl Gateway {
                 next.resume = Some(model::Resume {
                     home: home.clone(),
                     desired: true,
-                    pair_hash: target.fingerprint(),
+                    pair_hash: pair_hash.clone(),
                 });
                 let before = storage::read_optional(&self.0.data.join("gateway.json"))?;
                 if storage::revision(before.as_deref()) != s.revision {
@@ -3092,6 +3109,7 @@ impl Gateway {
                 Ok(wrote) => changed |= wrote,
                 Err(e) => {
                     s.error = Some(e.message);
+                    s.failed_checkpoints.insert(pair_hash);
                     drop(s);
                     self.changed();
                     return;

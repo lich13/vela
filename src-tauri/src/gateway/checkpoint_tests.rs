@@ -1,0 +1,102 @@
+use super::*;
+use crate::gateway::test_support::form;
+
+/// A Codex gateway that runs in automatic mode over two queued providers.
+async fn running(dir: &std::path::Path) -> (Gateway, PathBuf) {
+    let home = dir.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        ClientId::Codex.config(&home),
+        "# keep\nmodel_provider='custom'\n[model_providers.custom]\nbase_url='https://a.example.invalid/v1'\nexperimental_bearer_token='fixture-a'\n",
+    )
+    .unwrap();
+    std::fs::write(home.join("auth.json"), "unchanged-auth").unwrap();
+    let gateway = Gateway::new(dir.join("data")).unwrap();
+    let edit = |edit| {
+        gateway.edit(edit, &gateway.view().revision, &home).unwrap();
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    edit(Edit::Settings {
+        settings: Settings {
+            port,
+            network_probe: false,
+            ..Default::default()
+        },
+    });
+    for name in ["a", "b"] {
+        edit(form(serde_json::json!({
+            "baseUrl": format!("https://{name}.example.invalid/v1"),
+            "token": format!("fixture-{name}"),
+        })));
+    }
+    edit(Edit::Mode {
+        mode: "auto".into(),
+    });
+    gateway
+        .start(&gateway.view().revision, &home)
+        .await
+        .unwrap();
+    (gateway, home)
+}
+
+#[tokio::test]
+async fn a_checkpoint_that_cannot_be_written_is_tried_again_only_once_something_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gateway, home) = running(dir.path()).await;
+    let (first, second) = {
+        let view = gateway.view();
+        (view.providers[0].id.clone(), view.providers[1].id.clone())
+    };
+    let answered = || gateway.route(&second).unwrap().provider;
+    let target = |provider: &Provider| {
+        takeover::Pair::new(&provider.base_url, &provider.token).fingerprint()
+    };
+    let checkpoint = || {
+        let state = gateway.0.inner.lock();
+        state.store.resume.as_ref().unwrap().pair_hash.clone()
+    };
+    let before = checkpoint();
+    assert_ne!(before, target(&answered()));
+
+    // Another program has written the store, so the checkpoint is refused.
+    let store = gateway.0.data.join("gateway.json");
+    let saved = std::fs::read(&store).unwrap();
+    std::fs::write(&store, [saved.as_slice(), b"\n"].concat()).unwrap();
+    gateway.persist_success(&answered()).await;
+    assert_eq!(
+        gateway.0.inner.lock().error.take().as_deref(),
+        Some("网关存储已被外部修改")
+    );
+
+    // The next answer of that provider finds nothing changed and tries nothing.
+    gateway.persist_success(&answered()).await;
+    {
+        let state = gateway.0.inner.lock();
+        assert_eq!(state.error, None);
+        assert_ne!(state.last_successful.as_deref(), Some(second.as_str()));
+    }
+    assert_eq!(checkpoint(), before);
+
+    // Once the settings change it is tried again, and written.
+    std::fs::write(&store, &saved).unwrap();
+    gateway
+        .edit(
+            Edit::RpmProvider {
+                id: first,
+                max_rpm: 7,
+            },
+            &gateway.view().revision,
+            &home,
+        )
+        .unwrap();
+    gateway.persist_success(&answered()).await;
+    {
+        let state = gateway.0.inner.lock();
+        assert_eq!(state.error, None);
+        assert_eq!(state.last_successful.as_deref(), Some(second.as_str()));
+    }
+    assert_eq!(checkpoint(), target(&answered()));
+    gateway.stop().await.unwrap();
+}
