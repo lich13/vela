@@ -554,9 +554,6 @@ pub(super) fn accept(
     gateway: Gateway,
     mut request: Request<Incoming>,
     settings: Settings,
-    manual: bool,
-    ids: Vec<String>,
-    routes: HashMap<String, Route>,
     active: Active,
 ) -> Response<replay::WireBody> {
     if request.method() != hyper::Method::GET {
@@ -605,7 +602,7 @@ pub(super) fn accept(
             return;
         };
         let result = tokio::select! {
-            result = session(&gateway, &mut client, &settings, manual, ids, routes, headers, uri, entry_key) => result,
+            result = session(&gateway, &mut client, &settings, headers, uri, entry_key) => result,
             _ = stop.changed() => Err((1012, "gateway stopped")),
         };
         if let Err((code, reason)) = result {
@@ -1029,14 +1026,10 @@ impl TurnModel {
             .or_else(|| last.map(str::to_owned)))
     }
 }
-#[allow(clippy::too_many_arguments)]
 async fn session(
     g: &Gateway,
     client: &mut Peer,
     cfg: &Settings,
-    manual: bool,
-    ids: Vec<String>,
-    routes: HashMap<String, Route>,
     headers: HeaderMap,
     uri: Uri,
     entry_key: Option<String>,
@@ -1045,9 +1038,6 @@ async fn session(
         super::wait_budget::WaitBudget::tracked(cfg.retry_budget_seconds, &g.0.pending_requests);
     let forwarding = async {
         let mut next_turn = None;
-        let mut current_manual = manual;
-        let mut current_ids = ids;
-        let mut current_routes = routes;
         let mut current_cfg = cfg.clone();
         loop {
             let outcome = tokio::select! {
@@ -1057,9 +1047,6 @@ async fn session(
                 g,
                 client,
                 &current_cfg,
-                current_manual,
-                current_ids.clone(),
-                current_routes.clone(),
                 headers.clone(),
                 uri.clone(),
                 entry_key.as_deref(),
@@ -1069,13 +1056,7 @@ async fn session(
             };
             match outcome {
                 Err(HANDOFF) => {
-                    {
-                        let s = g.request_state();
-                        current_cfg = s.store.settings.clone();
-                        current_manual = s.store.mode == "manual";
-                    }
-                    current_ids = g.routing_ids(None);
-                    current_routes = g.routes_snapshot(Some(&current_ids));
+                    current_cfg = g.request_state().store.settings.clone();
                 }
                 Err(TURN_CANCELLED) => {
                     request_budget.acknowledge_cancel();
@@ -2126,9 +2107,6 @@ impl<'a> Session<'a> {
         g: &'a Gateway,
         client: &mut Peer,
         cfg: &'a Settings,
-        _manual: bool,
-        _ids: Vec<String>,
-        _routes: HashMap<String, Route>,
         headers: HeaderMap,
         uri: Uri,
         entry_key: Option<&'a str>,
@@ -4286,9 +4264,6 @@ async fn session_once(
     g: &Gateway,
     client: &mut Peer,
     cfg: &Settings,
-    manual: bool,
-    ids: Vec<String>,
-    routes: HashMap<String, Route>,
     headers: HeaderMap,
     uri: Uri,
     entry_key: Option<&str>,
@@ -4303,9 +4278,6 @@ async fn session_once(
         g,
         client,
         cfg,
-        manual,
-        ids,
-        routes,
         headers,
         uri,
         entry_key,

@@ -5417,22 +5417,15 @@ async fn forward_inner(
             "没有可用供应商，请检查队列和熔断状态",
         );
     }
+    let active = Active::new(gateway.clone());
+    if responses_socket {
+        // Each turn plans itself as the gateway then stands.
+        return super::websocket::accept(gateway, request, settings, active);
+    }
     // Capture all route versions before receiving the request body: edits only affect new requests.
     let eligible_ids = ids.clone();
     let mut routes = gateway.routes_snapshot(None);
     routes.retain(|_, route| route.accepts_protocol(request.uri().path()));
-    let active = Active::new(gateway.clone());
-    if responses_socket {
-        return super::websocket::accept(
-            gateway,
-            request,
-            settings,
-            mode == "manual",
-            ids,
-            routes,
-            active,
-        );
-    }
     let downstream_upgrade = websocket.then(|| hyper::upgrade::on(&mut request));
     let traffic = gateway
         .0
