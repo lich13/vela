@@ -78,14 +78,22 @@ impl Fixture {
         db
     }
     fn sync(&mut self) -> Report {
+        self.read(false)
+    }
+    /// Reads every session, from its start when `repair`.
+    fn read(&mut self, repair: bool) -> Report {
         let (home, mut report) = (self.home(), Report::default());
+        let timeline = timeline(&self.store, &home);
+        let learned = Learned::load(&self.store).unwrap();
         scan(
             &mut self.store,
             &home,
             &self.pricing,
             &Settings::default(),
             &mut report,
-            false,
+            repair,
+            &timeline,
+            &learned,
         );
         report
     }
@@ -287,15 +295,7 @@ fn counts_are_stored_as_written_and_syncing_again_adds_nothing() {
     );
 
     assert_eq!(f.sync().imported, 0);
-    let (home, mut report) = (f.home(), Report::default());
-    scan(
-        &mut f.store,
-        &home,
-        &f.pricing,
-        &Settings::default(),
-        &mut report,
-        true,
-    );
+    let report = f.read(true);
     assert_eq!(report.errors, 0);
     assert_eq!(f.requests(), 1);
     assert_eq!(
@@ -546,16 +546,7 @@ fn steps_run_again_after_a_rewind_are_counted_beside_the_first_run() {
     assert_eq!(rows(&steps), rows(&whole));
     assert_eq!(outputs(&steps), (4, Some(101)));
     // Read whole again, the same rows stand.
-    let (home, mut report) = (steps.home(), Report::default());
-    scan(
-        &mut steps.store,
-        &home,
-        &steps.pricing,
-        &Settings::default(),
-        &mut report,
-        true,
-    );
-    assert_eq!(report.errors, 0);
+    assert_eq!(steps.read(true).errors, 0);
     assert_eq!(rows(&steps), rows(&whole));
     assert_eq!(outputs(&steps), (4, Some(101)));
 }

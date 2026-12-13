@@ -728,6 +728,7 @@ fn scan_session(
 
 /// Imports every CLI session under `home`. A session that cannot be read is
 /// reported and does not stop the others.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn scan(
     store: &mut impl Repository,
     home: &Path,
@@ -735,6 +736,8 @@ pub(super) fn scan(
     settings: &Settings,
     report: &mut Report,
     repair: bool,
+    timeline: &ProviderTimeline,
+    learned: &Learned,
 ) {
     // Resolved once: below it, nothing reached through a link is read.
     let Ok(root) = home.canonicalize() else {
@@ -753,17 +756,6 @@ pub(super) fn scan(
     };
     let conversations = root.join("conversations");
     let has_conversations = plain_dir(&conversations);
-    let timeline = store
-        .data_dir()
-        .map(|data| crate::antigravity::auth::provider_timeline(data, Some(home)))
-        .unwrap_or_default();
-    let learned = match Learned::load(store) {
-        Ok(learned) => learned,
-        Err(error) => {
-            report.failed(&error);
-            return;
-        }
-    };
     report.total_files += sessions.len() as u64;
     for (cascade, path) in &sessions {
         let database = has_conversations
@@ -778,8 +770,8 @@ pub(super) fn scan(
             settings,
             report,
             repair,
-            &timeline,
-            &learned,
+            timeline,
+            learned,
         ) {
             Ok(()) => report.files += 1,
             Err(error) => report.failed(&error),

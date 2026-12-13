@@ -1516,6 +1516,7 @@ impl Api {
         settings: &Settings,
         report: &mut Report,
         repair: bool,
+        timeline: &crate::antigravity::auth::ProviderTimeline,
     ) -> Result<()> {
         self.load_models(store).await?;
         let mut summaries: BTreeMap<String, (Option<usize>, Value)> = BTreeMap::new();
@@ -1581,20 +1582,11 @@ impl Api {
                 .entry(id.to_owned())
                 .or_insert_with(|| (None, json!({"localModifiedStamp": stamp})));
         }
-        let timeline = store
-            .data_dir()
-            .map(|d| {
-                crate::antigravity::auth::provider_timeline(
-                    d,
-                    brain.parent().and_then(Path::parent),
-                )
-            })
-            .unwrap_or_default();
         report.total_files = summaries.len() as u64;
         for (id, (owner, summary)) in &summaries {
             match self
                 .collect_session(
-                    id, *owner, summary, store, pricing, settings, report, repair, &timeline,
+                    id, *owner, summary, store, pricing, settings, report, repair, timeline,
                 )
                 .await
             {
@@ -1939,7 +1931,16 @@ fn transcript_files(root: &Path, out: &mut Vec<PathBuf>, depth: usize) -> Result
     Ok(())
 }
 
-pub(super) fn scan_file_list(
+/// The account each request of `home`'s readings ran on.
+fn timeline(store: &impl Repository, home: &Path) -> crate::antigravity::auth::ProviderTimeline {
+    store
+        .data_dir()
+        .map(|data| crate::antigravity::auth::provider_timeline(data, Some(home)))
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_file_list(
     store: &mut impl Repository,
     brain: &Path,
     files: &[PathBuf],
@@ -1947,17 +1948,12 @@ pub(super) fn scan_file_list(
     settings: &Settings,
     report: &mut Report,
     repair: bool,
+    timeline: &crate::antigravity::auth::ProviderTimeline,
+    learned: &Learned,
 ) -> Result<()> {
-    let timeline = store
-        .data_dir()
-        .map(|d| {
-            crate::antigravity::auth::provider_timeline(d, brain.parent().and_then(Path::parent))
-        })
-        .unwrap_or_default();
-    let learned = Learned::load(store)?;
     for path in files {
         if let Err(error) = scan_file(
-            store, brain, path, pricing, settings, report, repair, &timeline, &learned,
+            store, brain, path, pricing, settings, report, repair, timeline, learned,
         ) {
             report.failed(&error);
         }
@@ -2296,9 +2292,10 @@ pub fn sync(
     let pricing = pricing.frozen();
     let brain = home.join("antigravity/brain");
     let files = collect_transcript_files(&brain)?;
+    let timeline = timeline(store, home);
     let runtime = tokio::runtime::Handle::try_current()
         .map_err(|_| failure("Antigravity 同步运行时不可用"))?;
-    let connected = runtime.block_on(async {
+    let mut connected = runtime.block_on(async {
         match Api::connect(home).await? {
             Some(api) => {
                 if let Some(data) = store.data_dir() {
@@ -2316,14 +2313,20 @@ pub fn sync(
                     settings,
                     &mut report,
                     repair,
+                    &timeline,
                 )
                 .await?;
-                Ok(true)
+                Ok(Some(api.models.into_inner().0))
             }
             None if repair => Err(failure("请启动 Antigravity app 后补全历史")),
-            None => Ok(false),
+            None => Ok(None),
         }
     });
+    // The model list as the app's reading left it, or else as stored.
+    let learned = match connected.as_mut().ok().and_then(Option::take) {
+        Some(learned) => learned,
+        None => Learned::load(store)?,
+    };
     // Already collected details remain available while the app is closed. Any
     // new uncorrelated file usage makes a complete export fail explicitly.
     scan_file_list(
@@ -2334,9 +2337,20 @@ pub fn sync(
         settings,
         &mut report,
         repair,
+        &timeline,
+        &learned,
     )?;
     // CLI sessions are files of their own and do not need the app running.
-    cli::scan(store, home, &pricing, settings, &mut report, repair);
+    cli::scan(
+        store,
+        home,
+        &pricing,
+        settings,
+        &mut report,
+        repair,
+        &timeline,
+        &learned,
+    );
     connected?;
     report.phase = if report.errors == 0 {
         "done"
@@ -3020,6 +3034,8 @@ mod history_tests {
             &Settings::default(),
             &mut report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .unwrap();
         assert_eq!(report.imported, 1);
@@ -3037,6 +3053,8 @@ mod history_tests {
             &Settings::default(),
             &mut report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .unwrap();
         assert_eq!(report.imported, 1);
@@ -3059,6 +3077,8 @@ mod history_tests {
             &Settings::default(),
             &mut report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .is_ok());
         assert_eq!(report.errors, 1);
@@ -3109,6 +3129,8 @@ mod history_tests {
             &Settings::default(),
             &mut report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .unwrap();
         assert_eq!(report.errors, 0);
@@ -3160,6 +3182,8 @@ mod history_tests {
             &Settings::default(),
             &mut bad_report,
             false,
+            &Default::default(),
+            &Learned::default(),
         )
         .unwrap();
         assert_eq!(bad_report.errors, 1);

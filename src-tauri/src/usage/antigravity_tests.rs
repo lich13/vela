@@ -486,8 +486,11 @@ async fn collect_home(
 ) -> Result<()> {
     let brain = home.join("antigravity/brain");
     let files = collect_transcript_files(&brain)?;
-    api.collect_with_files(store, &brain, &files, pricing, settings, report, repair)
-        .await
+    let timeline = timeline(store, home);
+    api.collect_with_files(
+        store, &brain, &files, pricing, settings, report, repair, &timeline,
+    )
+    .await
 }
 
 fn scan_home(
@@ -500,7 +503,10 @@ fn scan_home(
 ) -> Result<()> {
     let brain = home.join("antigravity/brain");
     let files = collect_transcript_files(&brain)?;
-    scan_file_list(store, &brain, &files, pricing, settings, report, repair)
+    let (timeline, learned) = (timeline(store, home), Learned::load(store)?);
+    scan_file_list(
+        store, &brain, &files, pricing, settings, report, repair, &timeline, &learned,
+    )
 }
 
 #[tokio::test]
@@ -2664,6 +2670,8 @@ fn history_read_and_line_failures_keep_the_first_reason() {
         &settings,
         &mut report,
         false,
+        &Default::default(),
+        &Learned::default(),
     )
     .unwrap();
     assert_eq!(report.errors, 3);
@@ -2680,6 +2688,8 @@ fn history_read_and_line_failures_keep_the_first_reason() {
         &settings,
         &mut report,
         false,
+        &Default::default(),
+        &Learned::default(),
     )
     .unwrap();
     assert_eq!(report.errors, 1);
