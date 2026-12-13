@@ -819,11 +819,21 @@ fn detach_record(data: &Path, mut record: Journal) -> Result<()> {
     } else {
         None
     };
-    let mut allowed = if record.config_applied {
+    // In the order the transaction writes them: starting writes `applied`
+    // over `before`, stopping writes `exit` over either.
+    let order = if record.config_applied {
         vec![&record.applied, &record.exit]
     } else {
         vec![&record.before, &record.applied, &record.exit]
     };
+    // Of the connections kept in files, an API connection alone spans two,
+    // which a crash can leave between one write's two halves.
+    let cut = match (record.client, &record.connection) {
+        (ClientId::Codex, Connection::ApiKey { .. }) => codex_api::cut_writes(&order),
+        _ => Vec::new(),
+    };
+    let mut allowed = order;
+    allowed.extend(cut.iter());
     if let Some(current) = &current {
         if managed_alias(&record, current) {
             allowed.push(current);
@@ -1275,8 +1285,15 @@ pub(super) mod tests {
             // Starting was cut after config.toml, and so was stopping.
             (false, &applied, &before, true),
             (true, &exit, &applied, true),
+            // Stopping before starting was recorded, from either side of it.
+            (false, &exit, &before, true),
+            (false, &exit, &applied, true),
             (true, &external, &applied, false),
             (true, &exit, &external, false),
+            // config.toml is written first, so its old address beside a new
+            // key is auth.json changed by someone else.
+            (true, &applied, &exit, false),
+            (false, &before, &applied, false),
         ] {
             let t = tempfile::tempdir().unwrap();
             let home = t.path().join("home");
