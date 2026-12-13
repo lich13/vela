@@ -1618,7 +1618,9 @@ fn a_week_given_back_counts_from_the_request_claude_turned_away_before_it() {
             },
         ]
     };
-    let begun = |view: &View| -> Vec<(Option<i64>, Option<i64>, Option<(u64, u64)>)> {
+    /// When a window began and was reset, and what was used within it.
+    type Begun = (Option<i64>, Option<i64>, Option<(u64, u64)>);
+    let begun = |view: &View| -> Vec<Begun> {
         view.windows
             .iter()
             .map(|w| {

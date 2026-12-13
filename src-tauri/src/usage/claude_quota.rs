@@ -2126,7 +2126,10 @@ mod tests {
         let refused = refusal("2026-12-09T08:48:56.755Z", "seven_day", WEEK_END);
         // The week was used up, a request was turned away, and then the week
         // was given back: a moment after that request, which leaves it out.
-        assert_eq!(week(0.0, &[refused.clone()]), reset_at(turned + 1));
+        assert_eq!(
+            week(0.0, std::slice::from_ref(&refused)),
+            reset_at(turned + 1)
+        );
         // The last of them, in whatever order they are told.
         let earlier = refusal("2026-12-09T08:10:00Z", "seven_day", WEEK_END);
         for refusals in [
@@ -2163,7 +2166,10 @@ mod tests {
             assert_eq!(week(0.0, &refusals), reset_at(first), "{limit}");
         }
         // A request turned away resets nothing: only less use tells a reset.
-        assert_eq!(week(80.0, &[refused.clone()]), (untouched[1].1, None));
+        assert_eq!(
+            week(80.0, std::slice::from_ref(&refused)),
+            (untouched[1].1, None)
+        );
         assert!(fell_since(
             last,
             &parse(&answer(40.0, 0.0, WEEK_END, 30.0)).unwrap(),
