@@ -413,14 +413,13 @@ describe("provider curves", () => {
     expect(screen.getByText("正在读取曲线…")).toBeVisible();
     // Reading them failed: nothing is on its way.
     rerender(<UsageCurvesPanel {...shown({ unread: true })} />);
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "曲线没有读到，点右上角“刷新用量”重试",
-    );
+    // Each says what is so and stops there: it does not go on to advise.
+    expect(screen.getByRole("alert")).toHaveTextContent(/^曲线没有读到$/);
     expect(screen.queryByText("正在读取曲线…")).not.toBeInTheDocument();
     rerender(
       <UsageCurvesPanel {...shown({ curves: fixture({ providers: [] }) })} />,
     );
-    expect(screen.getByText(/这段时间没有可统计的请求/)).toBeVisible();
+    expect(screen.getByText("这段时间没有可统计的请求")).toBeVisible();
     // The page is narrowed to one that did nothing in the range: the others
     // are still there to choose.
     rerender(
@@ -429,7 +428,7 @@ describe("provider curves", () => {
       />,
     );
     expect(
-      screen.getByText(/“供应商 fixture-idle”在这段时间没有可统计的请求/),
+      screen.getByText("“供应商 fixture-idle”在这段时间没有可统计的请求"),
     ).toBeVisible();
     expect(
       screen.getByRole("button", { name: /Fixture Limited/ }),
@@ -733,7 +732,7 @@ describe("the curves tab of the usage page", () => {
     };
     await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
     expect(
-      await screen.findByText("曲线没有读到，点右上角“刷新用量”重试"),
+      await screen.findByText("曲线没有读到"),
     ).toHaveAttribute("role", "alert");
     // Those on the page were every client's: they are not Codex's to choose.
     expect(
