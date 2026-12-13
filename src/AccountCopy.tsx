@@ -3,7 +3,6 @@ import { AlertTriangle } from "lucide-react";
 import { command } from "./bridge";
 import { otherInstances, useInstance } from "./instance";
 import Modal from "./Modal";
-import { useTransientError } from "./transient-error";
 import { errorOf } from "./types";
 
 type Client = "codex" | "claude" | "antigravity" | "pi";
@@ -54,7 +53,8 @@ export default function AccountCopy({
 }) {
   const { state } = useInstance();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useTransientError();
+  // Nothing is sent again by itself, so why a copy failed stays until the next.
+  const [error, setError] = useState("");
   const copy = async (target: { id: string; name: string }) => {
     setBusy(true);
     setError("");
