@@ -231,6 +231,31 @@ fn effective_profile_home_settings_and_credentials_are_reported_without_secrets(
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn profiles_that_cannot_be_listed_are_a_failure_and_not_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = super::tests::fixture();
+    let profiles = home.path().join("profiles");
+    let store = Store::default();
+    fs::set_permissions(&profiles, fs::Permissions::from_mode(0o000)).unwrap();
+    // Whoever may read anything lists them all the same.
+    let listed = fs::read_dir(&profiles).is_ok();
+    let (current, states) = status(home.path(), &store, &[43721], &|_| None);
+    let watched = watched_status(home.path(), &store, &[43721], &|_| None);
+    fs::set_permissions(&profiles, fs::Permissions::from_mode(0o755)).unwrap();
+    if listed {
+        return;
+    }
+    let failure = Kind::Unknown {
+        reason: storage::io_error(std::io::Error::other("fixture")).message,
+    };
+    assert_eq!(current.state, failure);
+    assert!(states.is_empty());
+    assert_eq!(watched.current.state, failure);
+    assert!(!watched.cacheable);
+}
+
 #[tokio::test]
 async fn editor_preserves_drafts_backups_comments_and_blocks_candidate_overrides() {
     let home = super::tests::fixture();

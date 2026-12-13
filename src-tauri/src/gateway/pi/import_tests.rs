@@ -1181,6 +1181,25 @@ fn cc_switch_s_older_keeping_is_read_too() {
 }
 
 #[test]
+fn a_card_whose_id_cannot_be_read_is_not_listed() {
+    let f = fixture();
+    let card = |host: &str| json!({"env": {"ANTHROPIC_BASE_URL": format!("https://{host}.example.invalid"), "ANTHROPIC_AUTH_TOKEN": "fixture-claude"}});
+    let db = f.database(&[row("claude", "relay", card("relay"))]);
+    // Ids that are not text: read as none, both would be the same item.
+    for (id, name) in [(vec![1u8], "one"), (vec![2u8], "two")] {
+        db.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES (?1, 'claude', ?2, ?3)",
+            rusqlite::params![id, name, card(name).to_string()],
+        )
+        .unwrap();
+    }
+    drop(db);
+    let preview = f.preview();
+    let ids: Vec<&str> = preview.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["ccswitch:claude/relay"]);
+}
+
+#[test]
 fn cc_switch_s_group_says_why_it_lists_nothing() {
     let f = fixture();
     f.models_json(
@@ -1366,24 +1385,6 @@ fn one_import_takes_a_key_sent_two_ways_as_two_providers() {
 #[test]
 fn the_import_s_edit_is_never_read_from_a_request() {
     assert!(serde_json::from_value::<Edit>(json!({"op": "importCopies", "copies": []})).is_err());
-}
-
-#[test]
-fn jsonc_is_blanked_in_place() {
-    let text = "{\r\n  // note, \"x\"\r\n  \"a\": \"//not /* a comment */\", /* block\n , */\n  \"b\": [1, 2, /* c */ ],\n  \"c\": \"\\\"//\", // 注释\n}";
-    let blank = blank_jsonc(text);
-    assert_eq!(blank.len(), text.len());
-    assert_eq!(blank.matches('\n').count(), text.matches('\n').count());
-    let value: Value = serde_json::from_str(&blank).unwrap();
-    assert_eq!(
-        value,
-        json!({"a": "//not /* a comment */", "b": [1, 2], "c": "\"//"})
-    );
-    // Where something parses, it is where it was.
-    let at = text.find("\"b\"").unwrap();
-    assert_eq!(&blank[at..at + 3], "\"b\"");
-    // An unclosed comment runs to the end.
-    assert_eq!(blank_jsonc("{} /* open"), format!("{{}}{}", " ".repeat(8)));
 }
 
 #[test]

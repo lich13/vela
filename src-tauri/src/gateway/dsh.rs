@@ -651,12 +651,16 @@ impl Input {
         if bundles.len() > 128 {
             return Err(error("DSH bundle 数量超限"));
         }
+        // Where the `dsh` on PATH keeps its packages: looked for once, and
+        // only for a bundle that is not in one of the places nearer.
+        let mut installed = None;
         for bundle in bundles {
             input.bundle(
                 home,
                 bundle
                     .as_str()
                     .ok_or_else(|| error("DSH bundle 名称无效"))?,
+                &mut installed,
             )?;
         }
         for file in [PATCH, "settings.yaml"] {
@@ -666,7 +670,12 @@ impl Input {
         }
         Ok(input)
     }
-    fn bundle(&mut self, home: &Path, name: &str) -> Result<bool> {
+    fn bundle(
+        &mut self,
+        home: &Path,
+        name: &str,
+        installed: &mut Option<Vec<PathBuf>>,
+    ) -> Result<bool> {
         if name.contains("..")
             || name.starts_with('/')
             || name.contains('\\')
@@ -674,31 +683,21 @@ impl Input {
         {
             return Err(error("DSH bundle 名称不支持"));
         }
-        let mut roots = vec![
+        let near = [
             self.dir.join("node_modules"),
             home.join("profiles/node_modules"),
             home.join("node_modules"),
             home.join("runtime/node_modules"),
             home.join("lib/node_modules"),
         ];
-        if let Some(paths) = std::env::var_os("PATH") {
-            for path in std::env::split_paths(&paths) {
-                for file in ["dsh", "dsh.cmd"] {
-                    if let Ok(binary) = std::fs::canonicalize(path.join(file)) {
-                        for ancestor in binary.ancestors().take(6) {
-                            roots.push(ancestor.join("node_modules"));
-                            if ancestor.file_name().is_some_and(|v| v == "node_modules") {
-                                roots.push(ancestor.to_owned());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let Some(package) = roots
-            .iter()
-            .map(|r| r.join(name))
-            .find(|p| p.join("package.json").is_file())
+        let find = |roots: &[PathBuf]| {
+            roots
+                .iter()
+                .map(|r| r.join(name))
+                .find(|p| p.join("package.json").is_file())
+        };
+        let Some(package) =
+            find(&near).or_else(|| find(installed.get_or_insert_with(installed_roots)))
         else {
             return Ok(false);
         };
@@ -810,6 +809,25 @@ impl Input {
         Ok(())
     }
 }
+/// The `node_modules` at and above each `dsh` on PATH.
+fn installed_roots() -> Vec<PathBuf> {
+    let mut roots = vec![];
+    if let Some(paths) = std::env::var_os("PATH") {
+        for path in std::env::split_paths(&paths) {
+            for file in ["dsh", "dsh.cmd"] {
+                if let Ok(binary) = std::fs::canonicalize(path.join(file)) {
+                    for ancestor in binary.ancestors().take(6) {
+                        roots.push(ancestor.join("node_modules"));
+                        if ancestor.file_name().is_some_and(|v| v == "node_modules") {
+                            roots.push(ancestor.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    roots
+}
 fn api(protocol: Protocol) -> &'static str {
     match protocol {
         Protocol::Responses => "openai-responses",
@@ -818,39 +836,55 @@ fn api(protocol: Protocol) -> &'static str {
         Protocol::GeminiNative => "gemini-native",
     }
 }
+/// Whether a line of `.env`, its end left off, sets the gateway's key.
+fn sets_key(line: &str) -> bool {
+    let line = line.trim_start();
+    line.strip_prefix("export ")
+        .unwrap_or(line)
+        .split_once('=')
+        .is_some_and(|(k, _)| k.trim() == KEY)
+}
 fn env_value(raw: &str) -> Result<Option<String>> {
-    let values: Vec<_> = raw
-        .lines()
-        .filter(|l| {
-            l.trim_start()
-                .strip_prefix("export ")
-                .unwrap_or(l.trim_start())
-                .split_once('=')
-                .is_some_and(|(k, _)| k.trim() == KEY)
-        })
-        .collect();
+    let values: Vec<_> = raw.lines().filter(|l| sets_key(l)).collect();
     if values.len() > 1 {
         return Err(error("DSH .env 包含重复网关引用，请先合并"));
     }
     Ok(values.first().map(|s| s.to_string()))
 }
+/// `raw` with the gateway key's line set to `line`, or taken out with its end
+/// where there is none. One added after a last line with no end has none
+/// either, and one taken out that had none takes the end before it along:
+/// adding a line and taking it out again gives back the same bytes.
 fn env_set(raw: &str, line: Option<&str>) -> Result<String> {
     let old = env_value(raw)?;
     if old.as_deref() == line {
         return Ok(raw.into());
     }
-    if let Some(old) = old {
-        return Ok(raw.replacen(&old, line.unwrap_or(""), 1));
-    }
-    Ok(format!(
-        "{raw}{}{}",
-        if raw.is_empty() || raw.ends_with('\n') {
-            ""
+    if let (None, Some(line)) = (old, line) {
+        return Ok(if raw.is_empty() || raw.ends_with('\n') {
+            format!("{raw}{line}\n")
         } else {
-            "\n"
-        },
-        line.map(|s| format!("{s}\n")).unwrap_or_default()
-    ))
+            format!("{raw}\n{line}")
+        });
+    }
+    let mut out = String::with_capacity(raw.len());
+    for row in raw.split_inclusive('\n') {
+        let body = row
+            .strip_suffix('\n')
+            .map_or(row, |b| b.strip_suffix('\r').unwrap_or(b));
+        if !sets_key(body) {
+            out.push_str(row);
+        } else if let Some(line) = line {
+            out.push_str(line);
+            out.push_str(&row[body.len()..]);
+        } else if body.len() == row.len() {
+            let end = out
+                .strip_suffix('\n')
+                .map_or(out.len(), |b| b.strip_suffix('\r').unwrap_or(b).len());
+            out.truncate(end);
+        }
+    }
+    Ok(out)
 }
 fn credentials(raw: Option<&str>) -> Result<Document> {
     let doc = yaml(raw.unwrap_or("version: 1\nrefs: {}\n"))?;
@@ -1418,9 +1452,6 @@ impl Transaction {
             if current != change.before && current.as_deref() != Some(&change.after) {
                 return Err(conflict());
             }
-            if change.after.len() as u64 > LIMIT {
-                return Err(error("DSH 配置超过大小限制"));
-            }
         }
         for (path, change) in files {
             let current = read_entry(&path)?;
@@ -1585,19 +1616,7 @@ pub(super) fn commit_mapping(
 
 impl Gateway {
     pub fn preview_dsh(&self, home: &Path, profile: Option<&str>) -> Result<Preview> {
-        let mut profiles = vec![];
-        if home.join("profiles").is_dir() {
-            for entry in std::fs::read_dir(home.join("profiles"))
-                .map_err(storage::io_error)?
-                .take(512)
-            {
-                let e = entry.map_err(storage::io_error)?;
-                let name = e.file_name().to_string_lossy().into_owned();
-                if profile_dir(home, &name).is_ok() {
-                    profiles.push(name);
-                }
-            }
-        }
+        let mut profiles = selection::profiles(home)?;
         profiles.sort_by_key(|p| (p != "desktop", p.clone()));
         let profile = profile
             .filter(|p| profiles.iter().any(|item| item == p))
@@ -1614,11 +1633,12 @@ impl Gateway {
                 std::env::var(name).ok()
             })
         });
+        let official = models::for_store(&store);
         Ok(Preview {
             revision: input.as_ref().map(Input::revision).unwrap_or_default(),
             profile: profile.map(str::to_owned),
             profiles: profiles.clone(),
-            models: models::for_store(&store)
+            models: official
                 .iter()
                 .filter_map(|m| m["id"].as_str().map(str::to_owned))
                 .collect(),
@@ -1633,11 +1653,11 @@ impl Gateway {
                 .and_then(|c| c.model.clone())
                 .filter(|id| {
                     snapshot.as_ref().is_some_and(|s| s.active)
-                        || models::for_store(&store).iter().any(|m| m["id"] == *id)
+                        || official.iter().any(|m| m["id"] == *id)
                 })
                 .or_else(|| snapshot.as_ref().and_then(|s| s.options.model.clone()))
                 .or_else(|| {
-                    models::for_store(&store)
+                    official
                         .first()
                         .and_then(|m| m["id"].as_str())
                         .map(str::to_owned)
@@ -1680,7 +1700,6 @@ impl Gateway {
         if preview.is_some_and(|v| v != input.revision()) {
             return Err(conflict());
         }
-        models::require_chat(options.protocol)?;
         let mut models = models::for_store(&self.0.inner.lock().store);
         if let Some(prices) = self.0.usage.lock().as_ref().and_then(|u| u.prices().ok()) {
             let (choices, _) = self.0.model_list.snapshot();
@@ -2237,12 +2256,62 @@ mod tests {
             restore(&snap, &mut current).unwrap();
             assert!(current.patch.after.contains("extra: edited"));
             assert!(!current.patch.after.contains("vela"));
-            assert!(!current.environment.after.contains(KEY));
+            assert_eq!(current.environment.after, "# keep env\nOTHER=fixture\n");
             assert!(!current.credentials.after.contains(KEY));
             assert!(current.credentials.after.contains("OTHER: fixture"));
             let rows = sequence(&current.patch.after).unwrap();
             assert!(find_row(&rows, DEFAULT).unwrap().is_none());
         }
+    }
+    #[test]
+    fn the_key_s_line_comes_and_goes_and_leaves_the_environment_as_it_was() {
+        let set = |token: &str| format!("{KEY}={token}");
+        // Added and taken out again and again: the same bytes each time.
+        for original in [
+            "",
+            "OTHER=fixture\n",
+            "OTHER=fixture",
+            "# keep env\r\nOTHER=fixture\r\n",
+            "# keep env\r\nOTHER=fixture",
+        ] {
+            let mut raw = original.to_owned();
+            for token in ["fixture-a", "fixture-b", "fixture-a"] {
+                raw = env_set(&raw, Some(&set(token))).unwrap();
+                assert_eq!(env_value(&raw).unwrap(), Some(set(token)), "{original:?}");
+                raw = env_set(&raw, None).unwrap();
+                assert_eq!(raw, original);
+            }
+        }
+        // One that was there before, first or last, comes back as it was.
+        for original in [
+            format!("{KEY}=fixture-old\nOTHER=fixture\n"),
+            format!("OTHER=fixture\n{KEY}=fixture-old"),
+            format!("{KEY}=fixture-old\r\nOTHER=fixture\r\n"),
+            format!("OTHER=fixture\r\nexport {KEY}=fixture-old\r\n"),
+        ] {
+            let old = env_value(&original).unwrap();
+            let raw = env_set(&original, Some(&set("fixture-new"))).unwrap();
+            assert_eq!(env_value(&raw).unwrap(), Some(set("fixture-new")));
+            assert_eq!(env_set(&raw, old.as_deref()).unwrap(), original);
+        }
+        // Taken out first or in the middle, with its end and only its line.
+        assert_eq!(
+            env_set(&format!("{KEY}=fixture\r\nOTHER=fixture\r\n"), None).unwrap(),
+            "OTHER=fixture\r\n"
+        );
+        assert_eq!(
+            env_set(&format!("A=1\n{KEY}=fixture\nB=2"), None).unwrap(),
+            "A=1\nB=2"
+        );
+        // A comment that reads like the line is not the line.
+        assert_eq!(
+            env_set(
+                &format!("# {KEY}=fixture-old\n{KEY}=fixture-old\n"),
+                Some(&set("fixture-new"))
+            )
+            .unwrap(),
+            format!("# {KEY}=fixture-old\n{KEY}=fixture-new\n")
+        );
     }
     #[test]
     fn collision_external_edit_dynamic_config_and_old_credentials_are_preserved() {
