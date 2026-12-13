@@ -390,22 +390,29 @@ fn set(env: Env, name: &str) -> Option<PathBuf> {
 pub(super) fn unix_dirs(home: Option<&Path>, env: Env, macos: bool) -> Vec<PathBuf> {
     let at = |path: &str| home.map(|home| home.join(path));
     let or = |name: &str, default: &str| set(env, name).or_else(|| at(default));
+    // The XDG data folder, where it is set, else its default.
+    let data = |name: &str| {
+        set(env, "XDG_DATA_HOME")
+            .map(|data| data.join(name))
+            .or_else(|| at(&format!(".local/share/{name}")))
+    };
     let mut dirs: Vec<Option<PathBuf>> = vec![or("BUN_INSTALL", ".bun").map(|bun| bun.join("bin"))];
     // pnpm 11 keeps its programs in `bin`, where 10's were beside it.
-    let pnpm = or(
-        "PNPM_HOME",
+    let pnpm = set(env, "PNPM_HOME").or_else(|| {
         if macos {
-            "Library/pnpm"
+            at("Library/pnpm")
         } else {
-            ".local/share/pnpm"
-        },
-    );
+            data("pnpm")
+        }
+    });
     dirs.extend([pnpm.as_ref().map(|pnpm| pnpm.join("bin")), pnpm]);
     dirs.extend([
         at(".yarn/bin"),
         at(".config/yarn/global/node_modules/.bin"),
         or("VOLTA_HOME", ".volta").map(|volta| volta.join("bin")),
-        or("MISE_DATA_DIR", ".local/share/mise").map(|mise| mise.join("shims")),
+        set(env, "MISE_DATA_DIR")
+            .or_else(|| data("mise"))
+            .map(|mise| mise.join("shims")),
         or("ASDF_DATA_DIR", ".asdf").map(|asdf| asdf.join("shims")),
         or("NODENV_ROOT", ".nodenv").map(|nodenv| nodenv.join("shims")),
     ]);
@@ -414,7 +421,7 @@ pub(super) fn unix_dirs(home: Option<&Path>, env: Env, macos: bool) -> Vec<PathB
     match set(env, "FNM_DIR") {
         Some(root) => dirs.push(fnm(Some(root))),
         None => {
-            dirs.push(fnm(at(".local/share/fnm")));
+            dirs.push(fnm(data("fnm")));
             if macos {
                 dirs.push(fnm(at("Library/Application Support/fnm")));
             }

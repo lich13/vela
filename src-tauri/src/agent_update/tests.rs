@@ -1645,6 +1645,22 @@ fn off_the_path_the_folders_of_managers_and_installers_are_searched_in_order() {
             "/Users/fixture/.fnm/aliases/default/bin",
         ]
     );
+    // The XDG data folder, where it is set, holds pnpm's, mise's and fnm's.
+    let xdg = |name: &str| (name == "XDG_DATA_HOME").then(|| OsString::from("/opt/fixture/data"));
+    let linux = spelled(locate::unix_dirs(
+        Some(Path::new("/home/fixture")),
+        &xdg,
+        false,
+    ));
+    assert_eq!(
+        [&linux[1], &linux[2], &linux[6], &linux[9]],
+        [
+            "/opt/fixture/data/pnpm/bin",
+            "/opt/fixture/data/pnpm",
+            "/opt/fixture/data/mise/shims",
+            "/opt/fixture/data/fnm/aliases/default/bin",
+        ]
+    );
     // Without a home, only the folders of the system.
     assert_eq!(
         spelled(locate::unix_dirs(None, &unset, false))[..2],
