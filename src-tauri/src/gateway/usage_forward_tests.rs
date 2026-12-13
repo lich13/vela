@@ -6,7 +6,7 @@ use super::{
 };
 use crate::gateway::test_support::form;
 use crate::gateway::test_support::{
-    downstream::usage_records as records,
+    downstream::{recorded, usage_records as records},
     scoped::{server_in_scope as server, LoopbackServer},
     UsageFixture as Fixture,
 };
@@ -154,23 +154,6 @@ fn fragmented(bytes: &[u8]) -> WireBody {
         .map(|chunk| Ok::<_, BoxError>(Frame::data(Bytes::copy_from_slice(chunk))))
         .collect::<Vec<_>>();
     StreamBody::new(futures_util::stream::iter(frames)).boxed_unsync()
-}
-
-async fn recorded(service: &Service, count: usize) -> Vec<Record> {
-    let mut events = service.subscribe();
-    tokio::time::timeout(WAIT, async {
-        loop {
-            let rows = records(service);
-            if rows.len() >= count {
-                assert_eq!(rows.len(), count);
-                assert!(service.state().error.is_none());
-                return rows;
-            }
-            events.recv().await.expect("fixture usage writer stopped");
-        }
-    })
-    .await
-    .expect("fixture usage record was not written")
 }
 
 async fn no_new_records(service: &Service, count: usize) {

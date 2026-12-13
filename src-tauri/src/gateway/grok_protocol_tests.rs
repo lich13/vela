@@ -7,8 +7,8 @@ use super::{
     replay, ClientId, Gateway, HttpClient,
 };
 pub(super) use crate::gateway::test_support::scoped::{server, LoopbackServer};
-use crate::gateway::test_support::{downstream::usage_records, UsageFixture as Fixture};
-use crate::usage::{model::Record, Service};
+use crate::gateway::test_support::{downstream::recorded, UsageFixture as Fixture};
+use crate::usage::model::Record;
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, Request, Response, StatusCode};
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
@@ -248,23 +248,6 @@ async fn response_bytes(response: Response<Incoming>) -> Vec<u8> {
         .unwrap()
         .to_bytes()
         .to_vec()
-}
-
-async fn recorded(service: &Service, count: usize) -> Vec<Record> {
-    let mut events = service.subscribe();
-    tokio::time::timeout(WAIT, async {
-        loop {
-            let rows = usage_records(service);
-            if rows.len() >= count {
-                assert_eq!(rows.len(), count);
-                assert!(service.state().error.is_none());
-                return rows;
-            }
-            events.recv().await.expect("fixture usage writer stopped");
-        }
-    })
-    .await
-    .expect("fixture usage record was not written")
 }
 
 fn record_for_model<'a>(records: &'a [Record], model: &str) -> &'a Record {

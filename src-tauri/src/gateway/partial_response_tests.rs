@@ -4,7 +4,7 @@ use super::{
     replay::{full, WireBody},
     Edit, Gateway,
 };
-use crate::gateway::test_support::form;
+use crate::gateway::test_support::{form, settle_within};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -393,21 +393,6 @@ async fn body_until_error(response: Response<Incoming>) -> (Vec<u8>, Option<Stri
     }
 }
 
-async fn settled(gateway: &Gateway) {
-    tokio::time::timeout(WAIT, async {
-        while gateway
-            .view()
-            .providers
-            .iter()
-            .any(|provider| provider.active_requests != 0)
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("fixture request did not settle");
-}
-
 #[tokio::test]
 async fn http_partial_sse_prefix_is_returned_with_error_without_replay_after_reset() {
     let first_requests = Arc::new(AtomicUsize::new(0));
@@ -438,7 +423,7 @@ async fn http_partial_sse_prefix_is_returned_with_error_without_replay_after_res
     let response = fixture.request(true).await;
     assert_eq!(response.status(), StatusCode::OK);
     let (body, error) = body_until_error(response).await;
-    settled(&fixture.gateway).await;
+    settle_within(&fixture.gateway, WAIT).await;
     fixture.stop().await;
 
     assert_eq!(
@@ -483,7 +468,7 @@ async fn http_zero_response_retries_the_same_provider_before_failover() {
     let response = fixture.request(false).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = collect_body(response).await;
-    settled(&fixture.gateway).await;
+    settle_within(&fixture.gateway, WAIT).await;
     fixture.stop().await;
 
     let value: Value = serde_json::from_slice(&body).unwrap();
@@ -533,7 +518,7 @@ async fn http_first_sse_capacity_event_still_fails_over() {
     let response = fixture.request(true).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = collect_body(response).await;
-    settled(&fixture.gateway).await;
+    settle_within(&fixture.gateway, WAIT).await;
     fixture.stop().await;
 
     assert!(std::str::from_utf8(&body)

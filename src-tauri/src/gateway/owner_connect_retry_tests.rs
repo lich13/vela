@@ -1,5 +1,6 @@
 //! Real loopback connection failures exercise the owner retry and replay boundary.
 use super::*;
+use crate::gateway::test_support::settle;
 
 const FOLLOWUP: &[u8] = br#"{"model":"fixture-model","input":"followup"}"#;
 
@@ -94,21 +95,6 @@ async fn followup(gateway: &Gateway) -> Value {
     serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 
-async fn settled(gateway: &Gateway) {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while gateway
-            .view()
-            .providers
-            .iter()
-            .any(|p| p.active_requests != 0)
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("request permits did not settle");
-}
-
 #[tokio::test]
 async fn first_connection_failure_recovers_on_owner_without_touching_backup() {
     let (_dir, gateway, port, backup) = setup().await;
@@ -154,7 +140,7 @@ async fn persistent_connection_failures_retry_twice_before_safe_failover() {
     assert_eq!(gateway.view().providers[0].rpm_used, 4);
     assert_eq!(gateway.view().providers[1].rpm_used, 1);
     assert_eq!(backup.load(Ordering::SeqCst), 1);
-    settled(&gateway).await;
+    settle(&gateway).await;
     assert!(gateway
         .view()
         .providers

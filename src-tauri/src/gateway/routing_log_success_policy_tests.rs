@@ -10,6 +10,7 @@ use super::super::{
     protocol::{Protocol, RoutingSettlement},
 };
 use super::RoutingLog;
+use crate::gateway::diagnostic_test_support::diagnostic_barrier;
 use crate::{
     events::{self, Action, Filter, Reason, Record, RoutingOutcome},
     gateway::{ClientId, Gateway},
@@ -18,7 +19,7 @@ use crate::{
         ThreadIdentity,
     },
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
 const PROVIDER: &str = "00000000-0000-0000-0000-000000000001";
 const MODEL: &str = "fixture-model";
@@ -43,46 +44,6 @@ impl SuccessCase {
             ..Default::default()
         }
     }
-}
-
-async fn settle_diagnostic_queue(
-    service: &events::Service,
-    receiver: &mut tokio::sync::broadcast::Receiver<events::Change>,
-) -> Vec<events::Change> {
-    let mut sentinel = Record::new(
-        Some(ClientId::Codex),
-        Some(PROVIDER),
-        Some(MODEL),
-        Reason::Network,
-        Action::Returned,
-        None,
-        None,
-    );
-    let sentinel_id = sentinel.id.clone();
-    sentinel.details.message = Some(format!("v02512-diagnostic-barrier-{sentinel_id}"));
-    service.emit(sentinel);
-
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let mut changes = Vec::new();
-        loop {
-            let change = receiver
-                .recv()
-                .await
-                .expect("diagnostic event channel closed before queue barrier");
-            assert!(change.error.is_none(), "diagnostic persistence failed");
-            if change
-                .record
-                .as_ref()
-                .is_some_and(|record| record.id == sentinel_id)
-            {
-                assert!(!change.notify, "synthetic barrier must not notify");
-                return changes;
-            }
-            changes.push(change);
-        }
-    })
-    .await
-    .expect("diagnostic queue barrier timed out")
 }
 
 fn routing_count_in_memory(service: &events::Service) -> usize {
@@ -134,7 +95,7 @@ impl DiagnosticFixture {
     }
 
     async fn settle(&mut self) -> DiagnosticSnapshot {
-        let changes = settle_diagnostic_queue(&self.service, &mut self.receiver).await;
+        let changes = diagnostic_barrier(&self.service, &mut self.receiver).await;
         let memory_page = self.service.query(Filter::default());
         assert_eq!(
             memory_page.error, None,
@@ -382,7 +343,7 @@ async fn ordinary_successful_routing_results_are_silent_after_five_repeats() {
         }
     }
 
-    let changes = settle_diagnostic_queue(&service, &mut receiver).await;
+    let changes = diagnostic_barrier(&service, &mut receiver).await;
     let emitted_routing: Vec<_> = changes
         .iter()
         .filter_map(|change| {

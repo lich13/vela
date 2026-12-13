@@ -73,3 +73,45 @@ pub(super) async fn assert_no_interruptions_after_barrier(
         );
     }
 }
+
+/// Emits a sentinel and returns the changes broadcast before it: the worker
+/// broadcasts in order, so all that was queued earlier has been handled.
+pub(super) async fn diagnostic_barrier(
+    service: &EventService,
+    receiver: &mut broadcast::Receiver<Change>,
+) -> Vec<Change> {
+    let mut sentinel = Record::new(
+        Some(ClientId::Codex),
+        Some(SENTINEL_PROVIDER),
+        Some("fixture-model"),
+        Reason::Network,
+        Action::Returned,
+        None,
+        None,
+    );
+    let sentinel_id = sentinel.id.clone();
+    sentinel.details.message = Some(format!("diagnostic-barrier-{sentinel_id}"));
+    service.emit(sentinel);
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut changes = Vec::new();
+        loop {
+            let change = receiver
+                .recv()
+                .await
+                .expect("diagnostic event channel closed before queue barrier");
+            assert!(change.error.is_none(), "diagnostic persistence failed");
+            if change
+                .record
+                .as_ref()
+                .is_some_and(|record| record.id == sentinel_id)
+            {
+                assert!(!change.notify, "synthetic barrier must not notify");
+                return changes;
+            }
+            changes.push(change);
+        }
+    })
+    .await
+    .expect("diagnostic queue barrier timed out")
+}

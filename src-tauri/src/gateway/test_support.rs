@@ -131,10 +131,15 @@ pub(crate) async fn until(f: impl Fn() -> bool) {
     .expect("state did not settle");
 }
 
-/// Waits until no provider has a request in flight.
-pub(crate) async fn settle(g: &Gateway) {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while g.view().providers.iter().any(|p| p.active_requests != 0) {
+/// Waits up to `budget` until no provider has a request in flight.
+pub(crate) async fn settle_within(gateway: &Gateway, budget: Duration) {
+    tokio::time::timeout(budget, async {
+        while gateway
+            .view()
+            .providers
+            .iter()
+            .any(|provider| provider.active_requests != 0)
+        {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -142,20 +147,14 @@ pub(crate) async fn settle(g: &Gateway) {
     .expect("fixture request did not settle");
 }
 
-/// Like `settle`, with a five-second budget.
+/// `settle_within` three seconds.
+pub(crate) async fn settle(gateway: &Gateway) {
+    settle_within(gateway, Duration::from_secs(3)).await
+}
+
+/// `settle_within` five seconds.
 pub(crate) async fn settled(gateway: &Gateway) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while gateway
-            .view()
-            .providers
-            .iter()
-            .any(|provider| provider.active_requests != 0)
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("fixture request did not settle");
+    settle_within(gateway, Duration::from_secs(5)).await
 }
 
 /// A queued provider with the given handoff and new-thread switches.
@@ -710,11 +709,7 @@ pub(crate) mod downstream {
     pub(crate) const REQUEST_BODY: &[u8] =
         br#"{"model":"fixture-model","input":"fixture","stream":true}"#;
 
-    pub(crate) fn edit(gateway: &Gateway, dir: &tempfile::TempDir, edit: Edit) {
-        gateway
-            .edit(edit, &gateway.view().revision, dir.path())
-            .unwrap();
-    }
+    pub(crate) use super::loopback::update as edit;
 
     pub(crate) fn local_auth(gateway: &Gateway) -> (u16, String) {
         let port = gateway.view().settings.port;
@@ -741,6 +736,100 @@ pub(crate) mod downstream {
                 Ok(page.rows)
             })
             .unwrap()
+    }
+
+    /// A started gateway over `urls` with one retry, a second to the first
+    /// byte and `idle_seconds` between bytes.
+    pub(crate) async fn fixture(
+        urls: Vec<String>,
+        idle_seconds: u64,
+    ) -> (tempfile::TempDir, Gateway) {
+        let dir = tempfile::tempdir().unwrap();
+        let primary = urls.first().cloned().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            format!(
+                "# fixture\nmodel_provider='custom'\n[model_providers.custom]\nbase_url = {}\nexperimental_bearer_token = 'fixture-original-token'\nwire_api='responses'\nsupports_websockets=true\n",
+                serde_json::to_string(&primary).unwrap()
+            ),
+        )
+        .unwrap();
+        let gateway = Gateway::new(dir.path().to_path_buf()).unwrap();
+        let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let mut settings = gateway.view().settings;
+        settings.port = port;
+        settings.max_retries = 1;
+        settings.first_byte_seconds = 1;
+        settings.idle_seconds = idle_seconds;
+        settings.connect_seconds = 2;
+        settings.queue_seconds = 1;
+        settings.websocket_retry_seconds = 1;
+        edit(&gateway, &dir, Edit::Settings { settings });
+        for url in urls {
+            edit(
+                &gateway,
+                &dir,
+                super::form(serde_json::json!({
+                    "name": "fixture-upstream",
+                    "baseUrl": url,
+                    "token": "fixture-upstream-token",
+                })),
+            );
+        }
+        edit(
+            &gateway,
+            &dir,
+            Edit::Mode {
+                mode: "auto".into(),
+            },
+        );
+        std::fs::write(dir.path().join("auth.json"), "fixture-only").unwrap();
+        gateway
+            .start(&gateway.view().revision, dir.path())
+            .await
+            .unwrap();
+        (dir, gateway)
+    }
+
+    /// The usage records once there are `count` of them, within five seconds.
+    pub(crate) async fn recorded(service: &UsageService, count: usize) -> Vec<UsageRecord> {
+        let mut events = service.subscribe();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let rows = usage_records(service);
+                if rows.len() >= count {
+                    assert_eq!(rows.len(), count);
+                    assert!(service.state().error.is_none());
+                    return rows;
+                }
+                events.recv().await.expect("fixture usage writer stopped");
+            }
+        })
+        .await
+        .expect("fixture usage record was not written")
+    }
+
+    /// The one usage record of the request, written within `wait`.
+    pub(crate) async fn usage_record(
+        service: &UsageService,
+        wait: std::time::Duration,
+    ) -> UsageRecord {
+        let mut events = service.subscribe();
+        tokio::time::timeout(wait, async {
+            loop {
+                let rows = usage_records(service);
+                if let Some(record) = rows.into_iter().next() {
+                    assert_eq!(usage_records(service).len(), 1);
+                    assert!(service.state().error.is_none());
+                    return record;
+                }
+                let _ = events.recv().await;
+            }
+        })
+        .await
+        .expect("request usage record was not written")
     }
 
     pub(crate) async fn read_http_request(stream: &mut TcpStream) -> io::Result<()> {

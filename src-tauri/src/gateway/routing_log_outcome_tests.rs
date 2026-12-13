@@ -5,9 +5,10 @@
 
 use super::super::{compaction::Registry, failover::Failure, protocol::Protocol};
 use super::RoutingLog;
+use crate::gateway::diagnostic_test_support::diagnostic_barrier;
 use crate::gateway::test_support::digest;
 use crate::{
-    events::{self, Action, Filter, Reason, Record, RoutingOutcome},
+    events::{self, Filter, Reason, RoutingOutcome},
     gateway::{ClientId, Gateway},
     usage::model::{BoundaryState, RoutingDecision, RoutingEvidence, RoutingInput, ThreadIdentity},
     usage::{
@@ -39,46 +40,6 @@ fn setup() -> (tempfile::TempDir, Gateway, events::Service) {
         .compaction
         .notifications(ClientId::Codex, service.clone());
     (dir, gateway, service)
-}
-
-async fn diagnostic_barrier(
-    service: &events::Service,
-    receiver: &mut tokio::sync::broadcast::Receiver<events::Change>,
-) -> Vec<events::Change> {
-    let mut sentinel = Record::new(
-        Some(ClientId::Codex),
-        Some(OLD),
-        Some(MODEL),
-        Reason::Network,
-        Action::Returned,
-        None,
-        None,
-    );
-    let sentinel_id = sentinel.id.clone();
-    sentinel.details.message = Some(format!("v02513-diagnostic-barrier-{sentinel_id}"));
-    service.emit(sentinel);
-
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let mut changes = Vec::new();
-        loop {
-            let change = receiver
-                .recv()
-                .await
-                .expect("diagnostic event channel closed before queue barrier");
-            assert!(change.error.is_none(), "diagnostic persistence failed");
-            if change
-                .record
-                .as_ref()
-                .is_some_and(|record| record.id == sentinel_id)
-            {
-                assert!(!change.notify, "synthetic barrier must not notify");
-                return changes;
-            }
-            changes.push(change);
-        }
-    })
-    .await
-    .expect("diagnostic queue barrier timed out")
 }
 
 fn route_rows(service: &events::Service) -> Vec<events::ClassifiedRecord> {

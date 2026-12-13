@@ -1,10 +1,8 @@
 //! Real loopback TCP regressions for first-byte retry boundaries.
 use super::{Edit, Gateway};
 use crate::gateway::test_support::downstream::{
-    attach_observers, downstream_websocket, edit, local_auth, read_http_request, usage_records,
-    REQUEST_BODY,
+    self, attach_observers, downstream_websocket, edit, local_auth, read_http_request, REQUEST_BODY,
 };
-use crate::gateway::test_support::form;
 use crate::{
     events::{
         Action, ClassifiedRecord, Filter as EventFilter, Phase, Reason as EventReason,
@@ -33,70 +31,11 @@ const COMPLETED: &[u8] =
     b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"fixture-completed\",\"status\":\"completed\"}}\n\n";
 
 async fn fixture(urls: Vec<String>) -> (tempfile::TempDir, Gateway) {
-    let dir = tempfile::tempdir().unwrap();
-    let primary = urls.first().cloned().unwrap();
-    std::fs::write(
-        dir.path().join("config.toml"),
-        format!(
-            "# fixture\nmodel_provider='custom'\n[model_providers.custom]\nbase_url = {}\nexperimental_bearer_token = 'fixture-original-token'\nwire_api='responses'\nsupports_websockets=true\n",
-            serde_json::to_string(&primary).unwrap()
-        ),
-    )
-    .unwrap();
-    let gateway = Gateway::new(dir.path().to_path_buf()).unwrap();
-    let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = reservation.local_addr().unwrap().port();
-    drop(reservation);
-    let mut settings = gateway.view().settings;
-    settings.port = port;
-    settings.max_retries = 1;
-    settings.first_byte_seconds = 1;
-    settings.idle_seconds = 5;
-    settings.connect_seconds = 2;
-    settings.queue_seconds = 1;
-    settings.websocket_retry_seconds = 1;
-    edit(&gateway, &dir, Edit::Settings { settings });
-    for url in urls {
-        edit(
-            &gateway,
-            &dir,
-            form(serde_json::json!({
-                "name": "fixture-upstream",
-                "baseUrl": url,
-                "token": "fixture-upstream-token",
-            })),
-        );
-    }
-    edit(
-        &gateway,
-        &dir,
-        Edit::Mode {
-            mode: "auto".into(),
-        },
-    );
-    std::fs::write(dir.path().join("auth.json"), "fixture-only").unwrap();
-    gateway
-        .start(&gateway.view().revision, dir.path())
-        .await
-        .unwrap();
-    (dir, gateway)
+    downstream::fixture(urls, 5).await
 }
 
 async fn wait_for_usage_record(service: &UsageService) -> UsageRecord {
-    let mut events = service.subscribe();
-    tokio::time::timeout(WAIT, async {
-        loop {
-            let rows = usage_records(service);
-            if let Some(record) = rows.into_iter().next() {
-                assert_eq!(usage_records(service).len(), 1);
-                assert!(service.state().error.is_none());
-                return record;
-            }
-            let _ = events.recv().await;
-        }
-    })
-    .await
-    .expect("timed request usage record was not written")
+    downstream::usage_record(service, WAIT).await
 }
 
 fn network_diagnostics(service: &EventService) -> Vec<ClassifiedRecord> {
