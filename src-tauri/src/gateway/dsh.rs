@@ -1648,11 +1648,12 @@ impl Gateway {
                 std::env::var(name).ok()
             })
         });
+        let official = models::for_store(&store);
         Ok(Preview {
             revision: input.as_ref().map(Input::revision).unwrap_or_default(),
             profile: profile.map(str::to_owned),
             profiles: profiles.clone(),
-            models: models::for_store(&store)
+            models: official
                 .iter()
                 .filter_map(|m| m["id"].as_str().map(str::to_owned))
                 .collect(),
@@ -1667,11 +1668,11 @@ impl Gateway {
                 .and_then(|c| c.model.clone())
                 .filter(|id| {
                     snapshot.as_ref().is_some_and(|s| s.active)
-                        || models::for_store(&store).iter().any(|m| m["id"] == *id)
+                        || official.iter().any(|m| m["id"] == *id)
                 })
                 .or_else(|| snapshot.as_ref().and_then(|s| s.options.model.clone()))
                 .or_else(|| {
-                    models::for_store(&store)
+                    official
                         .first()
                         .and_then(|m| m["id"].as_str())
                         .map(str::to_owned)
