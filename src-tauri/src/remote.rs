@@ -37,6 +37,8 @@ const PROGRAM: &str = "ssh.exe";
 const PROGRAM: &str = "/usr/bin/ssh";
 const HANDSHAKE: Duration = Duration::from_secs(15);
 const CALL: Duration = Duration::from_secs(60);
+/// An agent's update runs for up to ten minutes on the server.
+const AGENT_UPDATE: Duration = Duration::from_secs(11 * 60);
 /// How long a closed channel waits for the transport to say why.
 const LAST_WORDS: Duration = Duration::from_secs(1);
 const ALIAS_LIMIT: usize = 255;
@@ -46,6 +48,15 @@ const SAID_CHARS: usize = 200;
 
 fn failure(message: &str) -> AppError {
     AppError::new(SSH, message)
+}
+
+/// How long the answer to `name` is waited for.
+fn patience(name: &str) -> Duration {
+    if name == "update_agent" {
+        AGENT_UPDATE
+    } else {
+        CALL
+    }
 }
 
 /// The machine a channel reaches, by the aliases of the user's SSH
@@ -484,7 +495,7 @@ impl Channel {
     /// window asked for is sent without it, whatever the command.
     pub(crate) async fn call(&self, name: &str, args: Value, internal: bool) -> Result<Value> {
         let (link, _) = self.link().await?;
-        link.request(name, args, internal, CALL).await
+        link.request(name, args, internal, patience(name)).await
     }
 
     /// Ends the connection for good and without telling the listener.

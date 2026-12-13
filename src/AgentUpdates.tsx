@@ -1,0 +1,279 @@
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy, PackageCheck } from "lucide-react";
+import { command } from "./bridge";
+import { clientName } from "./ClientSelection";
+import { enabledClients, useQuickPreferences } from "./enabled-clients";
+import { useInstance } from "./instance";
+import { useTransientError } from "./transient-error";
+import {
+  errorOf,
+  type AgentUpdateResult,
+  type AgentVersion,
+  type ClientId,
+} from "./types";
+
+const statusLabel: Record<AgentVersion["status"], string> = {
+  upToDate: "已是最新",
+  available: "可更新",
+  missing: "未安装",
+  unknown: "无法获取",
+  unchecked: "未检测",
+};
+const sourceLabel: Record<NonNullable<AgentVersion["source"]>, string> = {
+  npm: "npm",
+  homebrew: "Homebrew",
+  official: "官方安装",
+  winget: "WinGet",
+  app: "随 App 安装",
+  unknown: "来源未知",
+};
+
+function resultLabel(result: AgentUpdateResult): string {
+  switch (result.status) {
+    case "updated":
+      return `已更新到 v${result.after}`;
+    case "unchanged":
+      return "更新命令已完成但版本未变";
+    case "timedOut":
+      return "更新超时，已停止";
+    case "failed":
+      return result.code === null
+        ? "更新失败"
+        : `更新失败（退出码 ${result.code}）`;
+  }
+}
+
+/** The installed version, and the one to update to where there is one. */
+function versions(row: AgentVersion): string {
+  if (row.status === "available") return `v${row.installed} → v${row.latest}`;
+  if (row.installed) return `v${row.installed}`;
+  if (row.latest && row.status !== "missing") return `最新 v${row.latest}`;
+  return "—";
+}
+
+const ready = (row: AgentVersion) =>
+  row.status === "available" && row.updatable;
+
+/**
+ * The CLIs of the platforms the instance shown has on: their versions, the
+ * latest ones, and their own updates. Everything belongs to that instance: a
+ * switch or a reconnect clears it, and an update not yet sent is not sent.
+ */
+export default function AgentUpdates() {
+  const { state, remote, key, supports } = useInstance();
+  const prefs = useQuickPreferences();
+  const [rows, setRows] = useState<AgentVersion[] | null>(null),
+    [checking, setChecking] = useState(false),
+    [updating, setUpdating] = useState<ClientId | null>(null),
+    [results, setResults] = useState<Partial<Record<ClientId, AgentUpdateResult>>>({}),
+    [copied, setCopied] = useState<string | null>(null),
+    [error, setError] = useTransientError();
+  // What is under way belongs to the instance it started on.
+  const current = useRef(key);
+  current.current = key;
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
+  useEffect(() => {
+    setRows(null);
+    setResults({});
+    setUpdating(null);
+    setChecking(false);
+  }, [key]);
+  if (!supports("check_agent_versions") || !supports("update_agent"))
+    return null;
+  const live = (at: string) => mounted.current && current.current === at;
+  const check = () => {
+    const at = key;
+    setChecking(true);
+    setError("");
+    setResults({});
+    void command("check_agent_versions", {
+      clients: enabledClients(prefs, state.active),
+    })
+      .then((next) => {
+        if (live(at)) setRows(next);
+      })
+      .catch((e) => {
+        if (live(at)) setError(errorOf(e).message);
+      })
+      .finally(() => {
+        if (live(at)) setChecking(false);
+      });
+  };
+  /** Runs one update on the instance of `at`; false once that is gone. */
+  const update = async (client: ClientId, at: string): Promise<boolean> => {
+    if (!live(at)) return false;
+    setUpdating(client);
+    setError("");
+    try {
+      const result = await command("update_agent", { client });
+      if (!live(at)) return false;
+      setResults((before) => ({ ...before, [client]: result }));
+      if (result.status === "updated")
+        setRows(
+          (before) =>
+            before?.map((row) =>
+              row.client === client
+                ? {
+                    ...row,
+                    installed: result.after,
+                    status:
+                      result.after === row.latest ? "upToDate" : row.status,
+                  }
+                : row,
+            ) ?? null,
+        );
+      return true;
+    } catch (e) {
+      if (!live(at)) return false;
+      setError(`${clientName(client)}：${errorOf(e).message}`);
+      return true;
+    } finally {
+      if (live(at)) setUpdating(null);
+    }
+  };
+  const updateAll = async () => {
+    const at = key;
+    for (const row of (rows ?? []).filter(ready))
+      if (!(await update(row.client, at))) return;
+  };
+  const copy = (text: string) => {
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        if (!mounted.current) return;
+        setCopied(text);
+        setTimeout(() => {
+          if (mounted.current) setCopied((now) => (now === text ? null : now));
+        }, 2000);
+      })
+      .catch(() => {
+        if (mounted.current) setError("无法写入剪贴板");
+      });
+  };
+  const busy = checking || updating !== null;
+  const machine = remote
+    ? state.machines.find((m) => m.id === state.active)?.name
+    : null;
+  const updatable = (rows ?? []).filter(ready);
+  return (
+    <>
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy}
+        onClick={check}
+      >
+        <PackageCheck
+          size={15}
+          className={checking ? "quota-spin" : undefined}
+        />
+        Agent 更新
+      </button>
+      {(rows || error) && (
+        <section className="agent-updates" aria-label="Agent 更新">
+          {(machine || updatable.length > 1) && (
+            <div className="agent-updates-head">
+              {machine && (
+                <span className="agent-updates-instance">实例：{machine}</span>
+              )}
+              {updatable.length > 1 && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => void updateAll()}
+                >
+                  全部更新
+                </button>
+              )}
+            </div>
+          )}
+          {rows && rows.length === 0 && (
+            <p className="agent-updates-empty">没有启用的平台</p>
+          )}
+          {rows?.map((row) => {
+            const result = results[row.client];
+            const name = clientName(row.client);
+            return (
+              <div
+                key={row.client}
+                className="agent-update-row"
+                role="group"
+                aria-label={name}
+              >
+                <span className="agent-update-name">{name}</span>
+                <span className="agent-update-versions">
+                  {versions(row)}
+                </span>
+                <span className={`agent-update-status ${row.status}`}>
+                  {statusLabel[row.status]}
+                </span>
+                {row.source && row.status !== "missing" && (
+                  <span className="agent-update-source">
+                    {sourceLabel[row.source]}
+                  </span>
+                )}
+                <span className="agent-update-action">
+                  {ready(row) && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      aria-label={`更新 ${name}`}
+                      onClick={() => void update(row.client, key)}
+                    >
+                      {updating === row.client ? "更新中…" : "更新"}
+                    </button>
+                  )}
+                  {row.command && row.status === "available" && (
+                    <button
+                      type="button"
+                      className="agent-update-command"
+                      title="复制命令"
+                      aria-label={`复制命令 ${row.command}`}
+                      onClick={() => copy(row.command!)}
+                    >
+                      <code>{row.command}</code>
+                      {copied === row.command ? (
+                        <Check size={13} />
+                      ) : (
+                        <Copy size={13} />
+                      )}
+                    </button>
+                  )}
+                </span>
+                {(row.note || row.error) && (
+                  <span className="agent-update-note">
+                    {[row.note, row.error].filter(Boolean).join("；")}
+                  </span>
+                )}
+                {result && (
+                  <span
+                    className={`agent-update-result ${result.status}`}
+                    role="status"
+                  >
+                    {resultLabel(result)}
+                  </span>
+                )}
+                {result?.output && (
+                  <pre className="agent-update-output">{result.output}</pre>
+                )}
+              </div>
+            );
+          })}
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+        </section>
+      )}
+    </>
+  );
+}

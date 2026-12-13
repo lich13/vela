@@ -943,6 +943,154 @@ button.exchange-button[aria-pressed="true"] {
   overflow-wrap: anywhere;
 }
 
+/* Settings: the platforms' CLIs, under the update row */
+.agent-updates {
+  order: 1;
+  flex-basis: 100%;
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.agent-updates-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.agent-updates-head > button:only-child {
+  margin-left: auto;
+}
+
+.agent-updates-instance,
+.agent-updates-empty {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.agent-update-row {
+  display: grid;
+  grid-template-columns: minmax(96px, auto) minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.agent-update-name {
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.agent-update-versions {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-update-status,
+.agent-update-source {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.agent-update-source {
+  color: var(--muted);
+}
+
+.agent-update-status.available {
+  color: var(--accent);
+}
+
+.agent-update-status.upToDate {
+  color: var(--success);
+}
+
+.agent-update-status.unknown {
+  color: var(--warning);
+}
+
+.agent-update-status.missing,
+.agent-update-status.unchecked {
+  color: var(--muted);
+}
+
+.agent-update-action {
+  display: inline-flex;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-update-command {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 280px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.agent-update-command code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.agent-update-command:hover {
+  color: var(--accent);
+}
+
+.agent-update-note,
+.agent-update-result,
+.agent-update-output {
+  grid-column: 1 / -1;
+}
+
+.agent-update-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.agent-update-result {
+  font-size: 12px;
+}
+
+.agent-update-result.updated {
+  color: var(--success);
+}
+
+.agent-update-result.unchanged {
+  color: var(--warning);
+}
+
+.agent-update-result.failed,
+.agent-update-result.timedOut {
+  color: var(--error);
+}
+
+.agent-update-output {
+  max-height: 160px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .app-update-progress {
   display: flex;
   align-items: center;

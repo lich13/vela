@@ -9,6 +9,7 @@ import { gatewayPreview } from "./gateway-preview";
 import { piCommands, piPreview } from "./pi-preview";
 import { instanceCommands, instancePreview } from "./instance-preview";
 import { providerTestingPreview } from "./provider-testing-preview";
+import { agentCommands, agentPreview } from "./agent-preview";
 import type {
   ClaudeAuthState,
   PiImportResult,
@@ -370,6 +371,7 @@ export async function run(
   if (name === "open_github" || name === "open_update_release") return;
   if (usageCommands.includes(name)) return usagePreview(name, args, emit);
   if (powerCommands.includes(name)) return powerPreview(name, args, emit);
+  if (agentCommands.includes(name)) return agentPreview(name, args);
   if (instanceCommands.includes(name)) return instancePreview(name, args, emit);
   if (piCommands.includes(name)) return piPreview(name, args, emit);
   // pi's files are read and saved by its own commands; these refuse it, as

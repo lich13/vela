@@ -664,3 +664,11 @@ async fn dropping_the_channel_ends_the_connection() {
     drop(channel);
     assert!(far.next().await.is_none());
 }
+
+#[test]
+fn an_agent_update_is_waited_for_longer_than_any_other_command() {
+    assert_eq!(patience("update_agent"), Duration::from_secs(11 * 60));
+    for name in ["check_agent_versions", "get_state", "start_gateway"] {
+        assert_eq!(patience(name), CALL, "{name}");
+    }
+}

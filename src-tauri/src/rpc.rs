@@ -2,6 +2,7 @@
 //! desktop app reaches it through its `call` command, a server through its
 //! socket.
 use crate::{
+    agent_update::{check_agent_versions, update_agent},
     antigravity::{
         auth::{
             delete_antigravity_account, export_antigravity_account_document,
@@ -249,6 +250,8 @@ commands! {
     async configure_pricing(config, expected_revision);
     async update_pricing();
     async reload_pricing();
+    async check_agent_versions(clients);
+    async update_agent(client);
 }
 
 /// The arguments of one call.
