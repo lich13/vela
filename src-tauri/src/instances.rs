@@ -1142,6 +1142,22 @@ pub(crate) async fn copy_account_between(
     })
 }
 
+/// What of the CLIProxyAPI file of a Codex account goes to the target: the
+/// fields an export works out from the login itself. The export also keeps
+/// whatever else the file the account came in by had, which may be private
+/// to that instance, a proxy's login say, and stays there.
+const CODEX_FILE: [&str; 9] = [
+    "type",
+    "id_token",
+    "access_token",
+    "refresh_token",
+    "account_id",
+    "expired",
+    "last_refresh",
+    "email",
+    "plan_type",
+];
+
 /// A Codex account goes as the file CLIProxyAPI reads, which only a ChatGPT
 /// account has, and is taken in by the two steps of an import: listed, then
 /// committed. An account the target has saved gets this login, unless the one
@@ -1182,15 +1198,17 @@ async fn copy_codex_account(
         "expectedRevision": listed["revision"],
         "format": "cliproxyapi",
     });
-    let mut document = match from.ask("export_account_documents", named).await? {
+    let exported = match from.ask("export_account_documents", named).await? {
         Value::Array(mut documents) if documents.len() == 1 => documents.remove(0),
         _ => return Err(misshapen()),
     };
+    let exported = exported.as_object().ok_or_else(misshapen)?;
+    let mut document: serde_json::Map<String, Value> = CODEX_FILE
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), exported.get(key)?.clone())))
+        .collect();
     // The file has no name of the account in it; an import reads one.
-    document
-        .as_object_mut()
-        .ok_or_else(misshapen)?
-        .insert("name".into(), row["name"].clone());
+    document.insert("name".into(), row["name"].clone());
     let read = json!({"documents": [document]});
     let preview = to.ask("preview_account_documents", read).await?;
     let token = preview["token"].as_str().ok_or_else(misshapen)?;

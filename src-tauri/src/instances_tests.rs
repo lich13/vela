@@ -1702,6 +1702,70 @@ async fn a_copy_ends_with_the_targets_connection_and_never_connects_to_it_again(
     }
 }
 
+#[tokio::test]
+async fn a_codex_account_goes_without_what_else_the_file_it_came_in_by_had() {
+    let bench = Bench::new();
+    let (home, runtime) = this_machine();
+    let fleet = &bench.fleet;
+    let rows = json!([{"id": "fixture-id", "name": "Work", "error": null}]);
+    let exports = json!({"revision": "fixture-revision", "rows": rows});
+    fleet.answers("preview_account_export", Ok(exports));
+    // The export of an account taken in from a CLIProxyAPI file, which kept
+    // what else that file had, a proxy's login among it.
+    let mut file = chatgpt_tokens();
+    for (key, value) in [
+        ("type", json!("codex")),
+        ("expired", json!("2030-03-17T17:46:40Z")),
+        ("last_refresh", json!("2026-01-01T00:00:00Z")),
+        ("email", json!("fixture@example.invalid")),
+        ("plan_type", json!("plus")),
+        (
+            "proxy_url",
+            json!("socks5://fixture:fixture-proxy-secret@proxy.example.invalid:1080"),
+        ),
+        ("prefix", json!("fixture-team")),
+        ("priority", json!(3)),
+    ] {
+        file[key] = value;
+    }
+    fleet.answers("export_account_documents", Ok(json!([file])));
+    let tokyo = bench.add("Tokyo", HOST).await;
+
+    let codex = AccountClient::Codex;
+    let copied = copy(&bench, &runtime, codex, &tokyo, "fixture-id", LOCAL).await;
+    assert_eq!(copied.unwrap(), Copied::Added);
+    // Saved here with its login and what CLIProxyAPI is told of it, under
+    // its name, and with nothing else of that file.
+    let saved = fs::read(home.path().join(".vela/accounts.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    let account = &saved["profiles"][0]["exchange"]["cliproxyapi"]["account"];
+    let mut keys: Vec<&str> = account
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "access_token",
+            "account_id",
+            "email",
+            "expired",
+            "id_token",
+            "last_refresh",
+            "name",
+            "plan_type",
+            "refresh_token",
+            "type",
+        ]
+    );
+    assert_eq!(account["refresh_token"], REFRESH);
+    assert_eq!(account["name"], "Work");
+    assert!(!saved.to_string().contains("fixture-proxy-secret"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_call_reconnects_an_offline_server_and_learns_its_commands_again() {
     let bench = Bench::new();
