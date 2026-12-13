@@ -348,6 +348,29 @@ describe("provider curves", () => {
     expect(container.querySelector(".curve-blind")).not.toBeInTheDocument();
   });
 
+  it("marks midnight on the time axis by the day that begins there", () => {
+    const marks = (container: HTMLElement) =>
+      [...container.querySelectorAll(".curve-axis > span")].map(
+        (mark) => mark.textContent,
+      );
+    // A day by the half hour: the hours of the clock between two midnights.
+    const day = panel(fixture());
+    expect(marks(day.container)).toEqual([
+      "10-08",
+      "06:00",
+      "12:00",
+      "18:00",
+      "10-09",
+    ]);
+    day.unmount();
+    // Seven days by three hours: every mark is a midnight, and none says
+    // 00:00 for it.
+    const week = panel(
+      fixture({ end: start + 7 * 48 * half, step: 6 * half }),
+    );
+    expect(marks(week.container)).toEqual(["10-08", "10-10", "10-12", "10-14"]);
+  });
+
   it("reads nothing out where the pointer is far from every bucket", () => {
     const { container } = panel(fixture());
     const plot = container.querySelector('[data-plot="rate"]') as HTMLElement;
@@ -390,14 +413,13 @@ describe("provider curves", () => {
     expect(screen.getByText("正在读取曲线…")).toBeVisible();
     // Reading them failed: nothing is on its way.
     rerender(<UsageCurvesPanel {...shown({ unread: true })} />);
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "曲线没有读到，点右上角“刷新用量”重试",
-    );
+    // Each says what is so and stops there: it does not go on to advise.
+    expect(screen.getByRole("alert")).toHaveTextContent(/^曲线没有读到$/);
     expect(screen.queryByText("正在读取曲线…")).not.toBeInTheDocument();
     rerender(
       <UsageCurvesPanel {...shown({ curves: fixture({ providers: [] }) })} />,
     );
-    expect(screen.getByText(/这段时间没有可统计的请求/)).toBeVisible();
+    expect(screen.getByText("这段时间没有可统计的请求")).toBeVisible();
     // The page is narrowed to one that did nothing in the range: the others
     // are still there to choose.
     rerender(
@@ -406,7 +428,7 @@ describe("provider curves", () => {
       />,
     );
     expect(
-      screen.getByText(/“供应商 fixture-idle”在这段时间没有可统计的请求/),
+      screen.getByText("“供应商 fixture-idle”在这段时间没有可统计的请求"),
     ).toBeVisible();
     expect(
       screen.getByRole("button", { name: /Fixture Limited/ }),
@@ -710,7 +732,7 @@ describe("the curves tab of the usage page", () => {
     };
     await user.selectOptions(screen.getByLabelText("用量客户端"), "codex");
     expect(
-      await screen.findByText("曲线没有读到，点右上角“刷新用量”重试"),
+      await screen.findByText("曲线没有读到"),
     ).toHaveAttribute("role", "alert");
     // Those on the page were every client's: they are not Codex's to choose.
     expect(

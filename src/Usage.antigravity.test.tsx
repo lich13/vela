@@ -1184,6 +1184,50 @@ describe("Usage Antigravity statistics tab", () => {
     );
   });
 
+  it("leaves the history under way to answer when the next timed refresh comes round", async () => {
+    vi.useFakeTimers();
+    const original = mock.command.getMockImplementation()!;
+    // Once the page is open the history takes longer than a refresh to read.
+    let histories: ((stats: AntigravityUsageStats) => void)[] | null = null;
+    mock.command.mockImplementation(
+      (name: string, args?: Record<string, unknown>) =>
+        name === "get_usage_state"
+          ? Promise.resolve({
+              settings: { ...settings, refreshSeconds: 5 },
+              syncing: false,
+              reports: {},
+              error: null,
+            })
+          : histories && name === statsCommand
+            ? new Promise((resolve) => histories!.push(resolve))
+            : original(name, args),
+    );
+    const settle = () =>
+      act(async () => {
+        for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+      });
+    render(<Usage />);
+    await settle();
+    fireEvent.click(screen.getByRole("tab", { name: "Antigravity" }));
+    await settle();
+    expect(calls(quotaCommand)).toHaveLength(1);
+    histories = [];
+
+    // The range ends now, later at each refresh: each would be a new request.
+    await act(async () => vi.advanceTimersByTime(15_000));
+    await settle();
+    expect(histories).toHaveLength(1);
+    expect(calls(quotaCommand)).toHaveLength(1);
+    // Its answer is the page's, and its round goes on to ask for the quota.
+    await act(async () => histories![0](buildStats()));
+    await settle();
+    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
+    expect(calls(quotaCommand)).toHaveLength(2);
+    await act(async () => vi.advanceTimersByTime(5_000));
+    await settle();
+    expect(histories).toHaveLength(2);
+  });
+
   const speedCommand = "get_usage_speed";
   const dial = (track: string) =>
     within(periods()).findByRole("meter", { name: `${track} 速率` });
@@ -1244,6 +1288,15 @@ describe("Usage Antigravity statistics tab", () => {
     await screen.findByRole("region", { name: "Claude 官方额度" });
     expect(screen.queryByRole("meter", { name: /速率$/ })).toBeNull();
     expect(calls(speedCommand)).toHaveLength(left);
+  });
+
+  it("does not read how fast an instance spends where it has no account to show a dial for", async () => {
+    statsPayload = buildStats({ accounts: [] });
+    const user = userEvent.setup();
+    await open(user);
+    await waitFor(() => expect(calls(quotaCommand)).toHaveLength(1));
+    expect(screen.queryByRole("meter", { name: /速率$/ })).toBeNull();
+    expect(calls(speedCommand)).toHaveLength(0);
   });
 
   it("shows no dials for a server that cannot say how fast it spends, and asks it nothing", async () => {

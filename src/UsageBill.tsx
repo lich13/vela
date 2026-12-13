@@ -6,7 +6,6 @@ import { useTransientError } from "./transient-error";
 import { localSecond } from "./usage-format";
 import type { BillExport } from "./usage-types";
 
-export { localSecond };
 export function billTime(value: string, bound: "start" | "end" = "start") {
   const trimmed = value.trim().replace(" ", "T");
   const normalized = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
@@ -133,23 +132,19 @@ export default function UsageBill({
             disabled={busy}
             onChange={(e) => setClean(e.target.checked)}
           />
-          <span>
-            删除历史记录用量（同步清理所选范围已导出的明细与统计汇总）
-          </span>
+          <span>删除历史记录用量</span>
         </label>
         <dl className="usage-bill-scope">
           <dt>时区</dt>
           <dd>{zone}</dd>
-          <dt>导出范围</dt>
-          <dd>
-            {display(from)} 至 {display(to)}
-          </dd>
-          <dt>清理范围</dt>
-          <dd>
-            {clean
-              ? `所选客户端 ${display(from)} 至 ${display(to)} 的已导出明细与统计汇总。`
-              : "不删除历史记录（仅导出账单 CSV，保留全部用量明细与统计汇总）。"}
-          </dd>
+          {clean && (
+            <>
+              <dt>清理范围</dt>
+              <dd>
+                {`所选客户端 ${display(from)} 至 ${display(to)} 的已导出明细与统计汇总。`}
+              </dd>
+            </>
+          )}
         </dl>
         {error && (
           <p role="alert" className="form-error">

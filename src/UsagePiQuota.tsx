@@ -1,9 +1,7 @@
 import { date } from "./usage-format";
-import { formatRemainingPercent, quotaTone } from "./UsageClaudeQuota";
+import QuotaWindow, { WindowStats } from "./UsageQuotaWindow";
 import {
-  compact,
   formatCostOrUnpriced,
-  numeric,
   type PiQuotaAccount,
   type PiUsageQuota,
   type SessionUsage,
@@ -14,15 +12,7 @@ type Period = PiQuotaAccount["tracks"][number]["periods"][number];
 /** Requests, tokens and their cost, of pi's sessions on this machine. */
 function UsageStats({ usage, title }: { usage: SessionUsage; title: string }) {
   return (
-    <dl className="usage-ag-window-stats" title={title}>
-      <div>
-        <dt>请求</dt>
-        <dd title={numeric(usage.requests)}>{compact(usage.requests)}</dd>
-      </div>
-      <div>
-        <dt>Token</dt>
-        <dd title={numeric(usage.tokens)}>{compact(usage.tokens)}</dd>
-      </div>
+    <WindowStats usage={usage} title={title}>
       <div>
         <dt>费用</dt>
         <dd title={usage.costUsd}>
@@ -33,7 +23,7 @@ function UsageStats({ usage, title }: { usage: SessionUsage; title: string }) {
           )}
         </dd>
       </div>
-    </dl>
+    </WindowStats>
   );
 }
 
@@ -77,62 +67,20 @@ function QuotaPeriod({
   const remaining = Number.isFinite(told)
     ? Math.max(0, Math.min(100, told))
     : null;
-  const tone = remaining == null ? "unknown" : quotaTone(remaining);
   const bounds = period.bounds;
   return (
-    <div
-      className={`usage-ag-window usage-claude-window is-${tone}`}
-      data-tone={tone}
+    <QuotaWindow
+      label={period.label}
+      remaining={remaining}
+      used={remaining == null ? null : 100 - remaining}
+      starts={bounds?.kind === "range" ? bounds.start : null}
+      ends={bounds?.end ?? null}
+      restartedAt={period.restartedAt}
     >
-      <div className="usage-ag-window-head">
-        <span>
-          {period.label}
-          {period.restartedAt != null && (
-            <small
-              className="usage-claude-restarted"
-              title={`本周期曾提前重置，用量自 ${date(bounds?.kind === "range" ? bounds.start : period.restartedAt)} 起计`}
-            >
-              已重置
-            </small>
-          )}
-        </span>
-        <div className="usage-ag-window-badges">
-          <span className={`usage-quota-remaining-pill is-${tone}`}>
-            剩余 {remaining == null ? "—" : formatRemainingPercent(remaining)}
-          </span>
-        </div>
-      </div>
-      <div
-        className={`usage-ag-family-bar usage-quota-dual-bar is-${tone}`}
-        role="meter"
-        aria-label={period.label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={
-          remaining == null ? undefined : Number(remaining.toFixed(1))
-        }
-      >
-        <span
-          className="usage-quota-fill-remaining"
-          style={{ width: `${remaining ?? 0}%` }}
-        />
-      </div>
-      <div className="usage-claude-window-foot">
-        <span>
-          {remaining == null ? "未返回用量" : `已用 ${(100 - remaining).toFixed(1)}%`}
-        </span>
-        <span>
-          {bounds == null
-            ? "未返回重置时间"
-            : bounds.kind === "until"
-              ? `重置 ${date(bounds.end)}`
-              : `${date(bounds.start)} — ${date(bounds.end)}`}
-        </span>
-      </div>
       {usage && (
         <UsageStats usage={usage} title="本机直连会话在此周期内的用量" />
       )}
-    </div>
+    </QuotaWindow>
   );
 }
 

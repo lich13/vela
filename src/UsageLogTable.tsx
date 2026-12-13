@@ -569,12 +569,15 @@ const UsageLogRow = memo(function UsageLogRow({
 
 export default function UsageLogTable({
   rows,
+  unread = false,
   busy,
   settings,
   name,
   open,
 }: {
   rows: UsageRecord[];
+  /** The rows are yet to be read: none is then no answer. */
+  unread?: boolean;
   busy: boolean;
   settings: UsageSettings | undefined;
   name: (id: string | null) => string;
@@ -706,7 +709,9 @@ export default function UsageLogTable({
             ))}
           </tbody>
         </table>
-        {rows.length === 0 && <div className="usage-empty">暂无请求</div>}
+        {rows.length === 0 && !unread && (
+          <div className="usage-empty">暂无请求</div>
+        )}
       </div>
     </>
   );

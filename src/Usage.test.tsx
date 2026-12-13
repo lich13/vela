@@ -659,6 +659,155 @@ describe("usage records", () => {
     expect(reportedTokenMetric()).toHaveTextContent("7.02K");
   });
 
+  it("leaves the overview and the rows under way to answer when the next refresh comes round", async () => {
+    vi.useFakeTimers();
+    state.settings.refreshSeconds = 5;
+    render(<Usage />);
+    await flush();
+    expect(reportedTokenMetric()).toHaveTextContent("420");
+    // From here on the instance answers slower than the refreshes come round.
+    const answered = mock.command.getMockImplementation()!;
+    const overviews: ((value: Dashboard) => void)[] = [];
+    const pages: ((value: unknown) => void)[] = [];
+    mock.command.mockImplementation(
+      (name: string, args?: Record<string, unknown>) =>
+        name === "get_usage_dashboard"
+          ? new Promise((resolve) => overviews.push(resolve))
+          : name === "get_usage_logs"
+            ? new Promise((resolve) => pages.push(resolve))
+            : answered(name, args),
+    );
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(overviews).toHaveLength(1);
+    expect(pages).toHaveLength(1);
+    // A refresh that only comes round leaves the page as it is to be used.
+    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /导出账单/ })).toBeEnabled();
+    expect(screen.getByRole("table")).toHaveAttribute("aria-busy", "false");
+    // The range ends now, later at each refresh: each would be a new request.
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(overviews).toHaveLength(1);
+    expect(pages).toHaveLength(1);
+    await act(async () => {
+      overviews[0]({
+        ...structuredClone(dashboard),
+        totals: {
+          ...dashboard.totals,
+          tokens: { ...dashboard.totals.tokens, output: 900 },
+        },
+      });
+      pages[0]({
+        rows: [record(), record({ id: "fixture-later-request" })],
+        total: 2,
+        page: 1,
+        detailSince: 0,
+      });
+    });
+    expect(reportedTokenMetric()).toHaveTextContent("920");
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
+      3,
+    );
+    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
+    // Answered, the next refresh reads them again.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(overviews).toHaveLength(2);
+    expect(pages).toHaveLength(2);
+    // Refreshing by hand does not wait for it, and the page is busy until
+    // that is answered.
+    const refresh = screen.getByRole("button", { name: "刷新用量" });
+    fireEvent.click(refresh);
+    await flush();
+    expect(overviews).toHaveLength(3);
+    expect(pages).toHaveLength(3);
+    expect(refresh).toBeDisabled();
+    await act(async () => overviews[2](structuredClone(dashboard)));
+    expect(refresh).toBeEnabled();
+  });
+
+  it("is not left busy by an overview that leaving its pages let go of", async () => {
+    await renderUsage();
+    const answered = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(
+      (name: string, args?: Record<string, unknown>) =>
+        name === "get_usage_dashboard"
+          ? new Promise(() => {})
+          : answered(name, args),
+    );
+    const bill = screen.getByRole("button", { name: /导出账单/ });
+    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    expect(bill).toBeDisabled();
+    // Claude Code's own page has no overview to wait for.
+    fireEvent.click(screen.getByRole("tab", { name: "Claude Code" }));
+    await waitFor(() => expect(bill).toBeEnabled());
+  });
+
+  it("says nothing of the cost or of the groups before the overview is read, and nothing where reading it failed", async () => {
+    const answered = mock.command.getMockImplementation()!;
+    let fail!: (reason: Error) => void;
+    mock.command.mockImplementation(
+      (name: string, args?: Record<string, unknown>) =>
+        name === "get_usage_dashboard"
+          ? new Promise((_, reject) => (fail = reject))
+          : answered(name, args),
+    );
+    render(<Usage />);
+    await waitFor(() => expect(calls("get_usage_dashboard")).toHaveLength(1));
+    const cost = () =>
+      screen.getByText("估算费用", { selector: ".usage-metric span" })
+        .parentElement!;
+    // No price is not what an overview that is not there says.
+    expect(within(cost()).getByText("—")).toBeInTheDocument();
+    expect(within(cost()).queryByText("未定价")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "供应商" }));
+    expect(screen.queryByText("暂无数据")).not.toBeInTheDocument();
+
+    await act(async () => fail(new Error("概览读取超时")));
+    expect(screen.getByRole("alert")).toHaveTextContent("概览读取超时");
+    expect(within(cost()).getByText("—")).toBeInTheDocument();
+    expect(screen.queryByText("暂无数据")).not.toBeInTheDocument();
+
+    // Read, it has no provider to list.
+    mock.command.mockImplementation(answered);
+    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    expect(await screen.findByText("暂无数据")).toBeInTheDocument();
+    expect(within(cost()).getByText("$0.0046")).toBeInTheDocument();
+  });
+
+  it("keeps saying that the rows could not be read, and does not say there are none", async () => {
+    vi.useFakeTimers();
+    const answered = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(
+      (name: string, args?: Record<string, unknown>) =>
+        name === "get_usage_logs"
+          ? Promise.reject(new Error("请求记录读取超时"))
+          : answered(name, args),
+    );
+    render(<Usage />);
+    await flush();
+    expect(screen.getByRole("alert")).toHaveTextContent("请求记录读取超时");
+    expect(screen.queryByText("暂无请求")).not.toBeInTheDocument();
+    // It is what the page shows that failed, not something the user did.
+    await act(async () => vi.advanceTimersByTime(9_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("请求记录读取超时");
+    expect(screen.queryByText("暂无请求")).not.toBeInTheDocument();
+    // The overview was read all the same, and the failure is not its page's.
+    expect(reportedTokenMetric()).toHaveTextContent("420");
+    fireEvent.click(screen.getByRole("tab", { name: "供应商" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "请求日志" }));
+    await flush();
+    expect(screen.getByRole("alert")).toHaveTextContent("请求记录读取超时");
+
+    // Read at last, there are none.
+    records = [];
+    totalRows = 0;
+    mock.command.mockImplementation(answered);
+    fireEvent.click(screen.getByRole("button", { name: "刷新用量" }));
+    await flush();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("暂无请求")).toBeInTheDocument();
+  });
+
   it("keeps unavailable counts and prices distinct from measured zero", async () => {
     records = [
       record({

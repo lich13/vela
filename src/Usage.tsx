@@ -182,6 +182,52 @@ function askQuota() {
   }
   return asked;
 }
+/** Readings of one kind: how many were begun, and whether one is under way. */
+type Reading = { turn: number; under: boolean };
+const reading = (): Reading => ({ turn: 0, under: false });
+/** Lets go of the reading under way: nothing waits for its answer any more. */
+function drop(kind: Reading, busy?: (busy: boolean) => void) {
+  kind.turn++;
+  kind.under = false;
+  busy?.(false);
+}
+/**
+ * Reads what only the last reading of its kind may answer: `done` or `failed`
+ * hears of this one unless a later one, or `drop`, overtook it, and `busy` is
+ * told for as long as it is the one waited for. False where it failed.
+ *
+ * A range that ends now ends a little later each time it is asked for, so no
+ * two readings of it are one request. A reading that is only the next
+ * `inTurn` leaves the one under way to answer: taking its place each time
+ * would leave a reading slower than the turns never answered. Nor does it
+ * call the page busy: what is on the page stays there to be used.
+ */
+async function latest<T>(
+  kind: Reading,
+  read: () => Promise<T>,
+  done: (value: T) => void,
+  failed: (message: string) => void,
+  busy?: (busy: boolean) => void,
+  inTurn = false,
+): Promise<boolean> {
+  if (inTurn && kind.under) return true;
+  const turn = ++kind.turn;
+  kind.under = true;
+  if (!inTurn) busy?.(true);
+  try {
+    const value = await read();
+    if (turn === kind.turn) done(value);
+    return true;
+  } catch (e) {
+    if (turn === kind.turn) failed(errorOf(e).message);
+    return false;
+  } finally {
+    if (turn === kind.turn) {
+      kind.under = false;
+      busy?.(false);
+    }
+  }
+}
 function UsageAntigravityWithSpeed({
   visible,
   speedSupported,
@@ -191,7 +237,12 @@ function UsageAntigravityWithSpeed({
   speedSupported: boolean;
 }) {
   const speed = useUsageSpeed(
-    visible && props.client === "antigravity" && speedSupported,
+    visible &&
+      props.client === "antigravity" &&
+      speedSupported &&
+      // The dials are the tracks': an instance with no account has none.
+      props.stats?.accounts.some((account) => account.tracks.length > 0) ===
+        true,
   );
   return <UsageAntigravity {...props} speed={speed?.accounts} />;
 }
@@ -272,6 +323,9 @@ export default function Usage({
     // The overview, curves and statistics that cannot be read stay reported
     // until a later read of them succeeds.
     [loadError, setLoadError] = useState(""),
+    // So do the rows. They are read beside the overview, and reading the one
+    // says nothing of the other.
+    [rowsError, setRowsError] = useState(""),
     [busy, setBusy] = useState(false),
     [timeOpen, setTimeOpen] = useState(false),
     [rowsBusy, setRowsBusy] = useState(false);
@@ -379,17 +433,18 @@ export default function Usage({
     setTab(next);
   };
   const visible = useVisible("app-visibility", (message) => setError(message));
-  const sequence = useRef(0),
-    rowsSequence = useRef(0),
-    agSequence = useRef(0),
-    quotaSequence = useRef(0),
-    claudeQuotaSequence = useRef(0),
-    piQuotaSequence = useRef(0),
+  // What the page reads over and over, each kind answered by its last asking.
+  const [readings] = useState(() => ({
+    overview: reading(),
+    rows: reading(),
+    curves: reading(),
+    stats: reading(),
+    claudeQuota: reading(),
+    piQuota: reading(),
+    state: reading(),
+  }));
+  const quotaSequence = useRef(0),
     quotaHeard = useRef(0),
-    stateSequence = useRef(0),
-    curveSequence = useRef(0),
-    // The time and client of the curves being read, null while none are.
-    curveFlight = useRef<string | null>(null),
     detailSequence = useRef(0);
   useEffect(
     () => () => {
@@ -450,24 +505,21 @@ export default function Usage({
     }),
     [span, client, provider, operation, activeEntryKey],
   );
-  const loadOverview = useCallback(async () => {
-    const id = ++sequence.current;
-    setBusy(true);
-    try {
-      const filter = query();
-      const overview = await request("get_usage_dashboard", {
-        filter,
-      });
-      if (id === sequence.current) {
-        setData(overview);
-        setLoadError("");
-      }
-    } catch (e) {
-      if (id === sequence.current) setLoadError(errorOf(e).message);
-    } finally {
-      if (id === sequence.current) setBusy(false);
-    }
-  }, [query, request]);
+  const loadOverview = useCallback(
+    (inTurn = false) =>
+      latest(
+        readings.overview,
+        () => request("get_usage_dashboard", { filter: query() }),
+        (overview) => {
+          setData(overview);
+          setLoadError("");
+        },
+        setLoadError,
+        setBusy,
+        inTurn,
+      ),
+    [readings, query, request],
+  );
   // The journal knows a failure's client, provider and time and nothing else
   // of the request, so the curves follow the time and the client alone. Every
   // provider's come at once: choosing one among them reads nothing again.
@@ -481,167 +533,153 @@ export default function Usage({
     pickedUntil,
   ].join("|");
   const loadCurves = useCallback(
-    async (fresh = false) => {
-      // A range that ends now ends a little later each time it is asked for,
-      // so no two readings of it are one request. A reading that is only the
-      // next in turn leaves the one under way to answer: taking its place
-      // each time would leave a reading slower than the turns never answered.
-      if (!fresh && curveFlight.current === curveScope) return;
-      const id = ++curveSequence.current;
-      curveFlight.current = curveScope;
-      setCurvesBusy(true);
-      try {
-        const data = await request("get_usage_curves", {
-          filter: { ...span(), client: client || undefined },
-        });
-        if (id === curveSequence.current) {
+    (inTurn = false) =>
+      latest(
+        readings.curves,
+        () =>
+          request("get_usage_curves", {
+            filter: { ...span(), client: client || undefined },
+          }),
+        (data) => {
           setCurves({ scope: curveScope, data });
           setCurvesLost(null);
           setLoadError("");
-        }
-      } catch (e) {
-        if (id === curveSequence.current) {
+        },
+        (message) => {
           setCurvesLost(curveScope);
-          setLoadError(errorOf(e).message);
-        }
-      } finally {
-        if (id === curveSequence.current) {
-          curveFlight.current = null;
-          setCurvesBusy(false);
-        }
-      }
-    },
-    [span, client, request, curveScope],
+          setLoadError(message);
+        },
+        setCurvesBusy,
+        inTurn,
+      ),
+    [readings, span, client, request, curveScope],
   );
-  const loadRows = useCallback(async () => {
-    const id = ++rowsSequence.current;
-    setRowsBusy(true);
-    try {
-      const rows = await request("get_usage_logs", {
-        filter: { ...query(), status: status || undefined, page },
-      });
-      if (id === rowsSequence.current) setLogs(rows);
-    } catch (e) {
-      if (id === rowsSequence.current) setError(errorOf(e).message);
-    } finally {
-      if (id === rowsSequence.current) setRowsBusy(false);
-    }
-  }, [query, status, page, request]);
+  const loadRows = useCallback(
+    (inTurn = false) =>
+      latest(
+        readings.rows,
+        () =>
+          request("get_usage_logs", {
+            filter: { ...query(), status: status || undefined, page },
+          }),
+        (rows) => {
+          setLogs(rows);
+          setRowsError("");
+        },
+        setRowsError,
+        setRowsBusy,
+        inTurn,
+      ),
+    [readings, query, status, page, request],
+  );
   /**
    * Reads the history and the saved periods. False where that failed; a
    * reading that a later one overtook did not. With `changed`, the periods
    * were saved anew since, and a reading under way may have set out before.
    */
   const readClientStats = useCallback(
-    async (changed = false): Promise<boolean> => {
-      const id = ++agSequence.current;
-      setAgBusy(true);
-      try {
-        const name =
-          activeTab === "claude"
-            ? "get_claude_usage_stats"
-            : activeTab === "pi"
-              ? "get_pi_usage_stats"
-              : "get_antigravity_usage_stats";
-        const params = { filter: query() };
-        if (changed) pending.current.delete(name + JSON.stringify(params));
-        const stats = await request(name, params);
-        if (id === agSequence.current) {
+    (changed = false, inTurn = false) =>
+      latest(
+        readings.stats,
+        () => {
+          const name =
+            activeTab === "claude"
+              ? "get_claude_usage_stats"
+              : activeTab === "pi"
+                ? "get_pi_usage_stats"
+                : "get_antigravity_usage_stats";
+          const params = { filter: query() };
+          if (changed) pending.current.delete(name + JSON.stringify(params));
+          return request(name, params);
+        },
+        (stats) => {
           setAgStats(stats);
           setLoadError("");
-        }
-        return true;
-      } catch (e) {
-        if (id === agSequence.current) setLoadError(errorOf(e).message);
-        return false;
-      } finally {
-        if (id === agSequence.current) setAgBusy(false);
-      }
-    },
-    [query, request, activeTab],
+        },
+        setLoadError,
+        setAgBusy,
+        inTurn,
+      ),
+    [readings, query, request, activeTab],
   );
-  const loadClientStats = useCallback(async () => {
-    const apart = activeTab === "antigravity" && quotaApart;
-    // A question under way now may be answered before the statistics are
-    // read, so its answer is the one waited for.
-    const under = apart ? quotaAsked.get(currentInstance()) : undefined;
-    const round = ++quotaSequence.current;
-    if (!(await readClientStats()) || !apart) return;
-    if (round !== quotaSequence.current) return;
-    // The history is on the page. The quota takes its time to be answered,
-    // so it is asked after.
-    const heard = quotaHeard.current;
-    const answer = await (under ?? askQuota());
-    if (round !== quotaSequence.current) return;
-    setAgQuotaError(answer.error);
-    // An instance that tells of the periods it saves has had them read
-    // again by now; one from before that tells of them only here.
-    if (answer.changed && heard === quotaHeard.current)
-      await readClientStats(true);
-  }, [readClientStats, activeTab, quotaApart]);
-  const loadClaudeQuota = useCallback(
-    async (refresh = false) => {
-      const id = ++claudeQuotaSequence.current;
-      try {
-        const next = await request(
-          "get_claude_usage_quota",
-          claudeAccount ? { refresh, account: claudeAccount } : { refresh },
-        );
-        if (id !== claudeQuotaSequence.current) return;
-        setClaudeQuota(next);
-        // An account no longer saved is not asked for again: the one signed
-        // in is.
-        if (
-          claudeAccount &&
-          !next.accounts?.some((item) => item.key === claudeAccount)
-        )
-          setClaudeAccount("");
-      } catch (error) {
-        if (id === claudeQuotaSequence.current)
-          setClaudeQuota({
-            account: null,
-            plan: null,
-            windows: [],
-            error: errorOf(error).message,
-          });
-      }
+  const loadClientStats = useCallback(
+    async (inTurn = false) => {
+      // The round that reads them goes on to ask for the quota.
+      if (inTurn && readings.stats.under) return;
+      const apart = activeTab === "antigravity" && quotaApart;
+      // A question under way now may be answered before the statistics are
+      // read, so its answer is the one waited for.
+      const under = apart ? quotaAsked.get(currentInstance()) : undefined;
+      const round = ++quotaSequence.current;
+      if (!(await readClientStats(false, inTurn)) || !apart) return;
+      if (round !== quotaSequence.current) return;
+      // The history is on the page. The quota takes its time to be answered,
+      // so it is asked after.
+      const heard = quotaHeard.current;
+      const answer = await (under ?? askQuota());
+      if (round !== quotaSequence.current) return;
+      setAgQuotaError(answer.error);
+      // An instance that tells of the periods it saves has had them read
+      // again by now; one from before that tells of them only here.
+      if (answer.changed && heard === quotaHeard.current)
+        await readClientStats(true, inTurn);
     },
-    [request, claudeAccount],
+    [readings, readClientStats, activeTab, quotaApart],
+  );
+  const loadClaudeQuota = useCallback(
+    (refresh = false) =>
+      latest(
+        readings.claudeQuota,
+        () =>
+          request(
+            "get_claude_usage_quota",
+            claudeAccount ? { refresh, account: claudeAccount } : { refresh },
+          ),
+        (next) => {
+          setClaudeQuota(next);
+          // An account no longer saved is not asked for again: the one signed
+          // in is.
+          if (
+            claudeAccount &&
+            !next.accounts?.some((item) => item.key === claudeAccount)
+          )
+            setClaudeAccount("");
+        },
+        (error) =>
+          setClaudeQuota({ account: null, plan: null, windows: [], error }),
+      ),
+    [readings, request, claudeAccount],
   );
   const loadPiQuota = useCallback(
-    async (refresh = false) => {
-      const id = ++piQuotaSequence.current;
-      try {
-        const next = await request("get_pi_usage_quota", { refresh });
-        if (id === piQuotaSequence.current) setPiQuota(next);
-      } catch (error) {
-        if (id === piQuotaSequence.current)
-          setPiQuota({ accounts: [], error: errorOf(error).message });
-      }
-    },
-    [request],
+    (refresh = false) =>
+      latest(
+        readings.piQuota,
+        () => request("get_pi_usage_quota", { refresh }),
+        setPiQuota,
+        (error) => setPiQuota({ accounts: [], error }),
+      ),
+    [readings, request],
   );
   const loadState = useCallback(
-    async (fresh = false) => {
+    (fresh = false) => {
       if (fresh) pending.current.delete("get_usage_state{}");
-      const id = ++stateSequence.current;
-      try {
-        const value = await request("get_usage_state");
-        if (id === stateSequence.current) setState(value);
-      } catch (e) {
-        if (id === stateSequence.current) setError(errorOf(e).message);
-      }
+      return latest(
+        readings.state,
+        () => request("get_usage_state"),
+        setState,
+        setError,
+      );
     },
-    [request],
+    [readings, request, setError],
   );
   const loadData = useCallback(
     (fresh = false, refreshQuota = false) => {
       if (fresh) pending.current.clear();
       return Promise.all([
-        ...(totalled ? [loadOverview()] : []),
-        ...(activeTab === "requests" ? [loadRows()] : []),
-        ...(curved ? [loadCurves(fresh)] : []),
-        ...(independent ? [loadClientStats()] : []),
+        ...(totalled ? [loadOverview(!fresh)] : []),
+        ...(activeTab === "requests" ? [loadRows(!fresh)] : []),
+        ...(curved ? [loadCurves(!fresh)] : []),
+        ...(independent ? [loadClientStats(!fresh)] : []),
         // Only its own page has Claude asked anew: a cycle's bounds are as
         // good from what the instance last heard.
         ...(quotaWanted
@@ -670,32 +708,24 @@ export default function Usage({
   );
   useEffect(() => {
     if (visible && totalled) void loadOverview();
-    return () => {
-      sequence.current++;
-    };
-  }, [loadOverview, visible, totalled]);
+    return () => drop(readings.overview, setBusy);
+  }, [readings, loadOverview, visible, totalled]);
   useEffect(() => {
     if (visible && curved) void loadCurves();
-    return () => {
-      curveSequence.current++;
-      curveFlight.current = null;
-      setCurvesBusy(false);
-    };
-  }, [loadCurves, visible, curved]);
+    return () => drop(readings.curves, setCurvesBusy);
+  }, [readings, loadCurves, visible, curved]);
   useEffect(() => {
     if (visible && activeTab === "requests") void loadRows();
-    return () => {
-      rowsSequence.current++;
-    };
-  }, [loadRows, visible, activeTab]);
+    return () => drop(readings.rows, setRowsBusy);
+  }, [readings, loadRows, visible, activeTab]);
   useEffect(() => {
     if (!visible || !independent) return;
     void loadClientStats();
     return () => {
-      agSequence.current++;
+      drop(readings.stats, setAgBusy);
       quotaSequence.current++;
     };
-  }, [loadClientStats, visible, independent]);
+  }, [readings, loadClientStats, visible, independent]);
   const onAgQuotaEvent = useEffectEvent(
     (payload?: { changed?: boolean } | null) => {
       if (payload?.changed === false) return;
@@ -715,10 +745,8 @@ export default function Usage({
   useEffect(() => {
     if (!visible || !quotaWanted) return;
     void loadClaudeQuota();
-    return () => {
-      claudeQuotaSequence.current++;
-    };
-  }, [visible, quotaWanted, loadClaudeQuota]);
+    return () => drop(readings.claudeQuota);
+  }, [readings, visible, quotaWanted, loadClaudeQuota]);
   // Another account signed in, or the saved ones changed: the quota on the
   // page was the account's before. Claude is asked no sooner for it than the
   // instance holds its answers.
@@ -732,10 +760,8 @@ export default function Usage({
   useEffect(() => {
     if (!visible || activeTab !== "pi") return;
     void loadPiQuota();
-    return () => {
-      piQuotaSequence.current++;
-    };
-  }, [visible, activeTab, loadPiQuota]);
+    return () => drop(readings.piQuota);
+  }, [readings, visible, activeTab, loadPiQuota]);
   // The quotas were read again, by the tray or this page, or another login
   // took over: what Vela holds of them now is shown, and nothing is asked.
   const onPiQuota = useEffectEvent(
@@ -765,10 +791,10 @@ export default function Usage({
     const events = subscriptions((e) => setError(errorOf(e).message));
     events.watch("usage-state", () => onUsageStateEvent());
     return () => {
-      stateSequence.current++;
+      drop(readings.state);
       events.dispose();
     };
-  }, [loadState, visible]);
+  }, [readings, loadState, visible]);
   const onPricingStateEvent = useEffectEvent(() => {
     void loadData(true);
   });
@@ -842,17 +868,6 @@ export default function Usage({
       setProvider("");
     }
   }, [knowsPi, client]);
-  useEffect(() => {
-    keysAsOf.current = {};
-    providersAsOf.current = {};
-    providersBySource.current = {};
-    setProviders({});
-    setClaudeProviders({});
-    setAgProviders({});
-    setHandedOut({});
-    setClaudeQuota(null);
-    setClaudeAccount("");
-  }, [instanceKey]);
   useEffect(() => {
     if (!visible) return;
     let gone = false;
@@ -959,6 +974,8 @@ export default function Usage({
   // page is narrowed to.
   const keyOwner = keys.find((key) => key.id === activeEntryKey)?.client;
   const t = data?.totals;
+  // The rows are the request log's alone.
+  const tableError = activeTab === "requests" ? rowsError : "";
   const cacheRate = t?.cacheInputEligible
     ? (100 * (t.cacheReadEligible ?? 0)) / t.cacheInputEligible
     : null;
@@ -1081,7 +1098,11 @@ export default function Usage({
       )}
       {totalled && (
         <div className="usage-metrics">
-          <Metric label="估算费用" value={money(t?.cost)} title={t?.cost} />
+          <Metric
+            label="估算费用"
+            value={t ? money(t.cost) : "—"}
+            title={t?.cost}
+          />
           <Metric
             label="已报告 Token"
             value={t ? compact(tokenTotal(t.tokens)) : "—"}
@@ -1232,9 +1253,9 @@ export default function Usage({
           }}
         />
       )}
-      {(error || loadError || state?.error) && (
+      {(error || loadError || tableError || state?.error) && (
         <p role="alert" className="form-error">
-          {error || loadError || state?.error}
+          {error || loadError || tableError || state?.error}
         </p>
       )}
       <div className="usage-navigation">
@@ -1278,6 +1299,7 @@ export default function Usage({
         <>
           <UsageLogTable
             rows={logs.rows}
+            unread={logs === empty}
             busy={rowsBusy}
             settings={state?.settings}
             name={name}
@@ -1357,6 +1379,7 @@ export default function Usage({
       ) : (
         <Ranking
           groups={rankingGroups}
+          unread={!data}
           name={rankingName}
           kind={
             activeTab === "providers"
@@ -1404,7 +1427,7 @@ export default function Usage({
           counts={data?.sources ?? {}}
           onClose={() => setSheet(false)}
           onChange={(s) => {
-            stateSequence.current++;
+            drop(readings.state);
             setState(s);
             void loadData(true);
           }}
@@ -1417,12 +1440,10 @@ function Metric({
   label,
   value,
   title,
-  extra,
 }: {
   label: string;
   value: string;
   title?: string;
-  extra?: string;
 }) {
   const [focused, setFocused] = useState(false);
   return (
@@ -1445,7 +1466,6 @@ function Metric({
           {title}
         </span>
       )}
-      {extra && <em>{extra}</em>}
     </div>
   );
 }
@@ -1781,12 +1801,15 @@ function Pagination({
 }
 const Ranking = memo(function Ranking({
   groups,
+  unread,
   name,
   kind,
   view,
   onChange,
 }: {
   groups: Group[];
+  /** The overview is yet to be read: no groups is then no answer. */
+  unread: boolean;
   name: (id: string) => string;
   kind: string;
   view: RankingView;
@@ -1914,7 +1937,9 @@ const Ranking = memo(function Ranking({
             })}
           </tbody>
         </table>
-        {!sorted.length && <div className="usage-empty">暂无数据</div>}
+        {!sorted.length && !unread && (
+          <div className="usage-empty">暂无数据</div>
+        )}
       </div>
       <Pagination
         page={page}

@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
-import UsageBill, { billTime, localSecond } from "./UsageBill";
+import UsageBill, { billTime } from "./UsageBill";
+import { localSecond } from "./usage-format";
 beforeEach(() => mock.command.mockReset());
 it("exports the selected clients without deleting history by default and cleans when checked", async () => {
   mock.command.mockResolvedValue({
@@ -27,7 +28,10 @@ it("exports the selected clients without deleting history by default and cleans 
     name: /删除历史记录用量/,
   });
   expect(cleanBox).not.toBeChecked();
-  expect(screen.getByText(/不删除历史记录/)).toBeVisible();
+  // What would be cleaned is said once cleaning is asked for, and the times
+  // the fields above hold are not written out again.
+  expect(screen.queryByText("清理范围")).not.toBeInTheDocument();
+  expect(screen.queryByText("导出范围")).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "开始导出" }));
   await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
   expect(mock.command).toHaveBeenLastCalledWith("export_usage_bill", {
@@ -51,6 +55,7 @@ it("exports the selected clients without deleting history by default and cleans 
 
   await userEvent.click(cleanBox);
   expect(cleanBox).toBeChecked();
+  expect(screen.getByText("清理范围")).toBeVisible();
   expect(screen.getByText(/已导出明细与统计汇总。/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "导出并清理" }));
   await waitFor(() => expect(saved).toHaveBeenCalledTimes(3));

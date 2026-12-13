@@ -541,9 +541,6 @@ const Stage = memo(function Stage({
   );
   const daily = curves.step >= day;
   const within = date(curves.start) === date(curves.end - 1);
-  // A mark at midnight says which day begins there.
-  const mark = (at: number) =>
-    daily || clock(at) === "00:00" ? date(at) : clock(at);
   const when = (at: number) =>
     daily
       ? date(at)
@@ -918,7 +915,9 @@ const AxisStatic = memo(function AxisStatic({
   ticks: DrawnChart["ticks"];
   daily: boolean;
 }) {
-  const mark = (at: number) => (daily ? date(at) : clock(at));
+  // A mark at midnight says which day begins there.
+  const mark = (at: number) =>
+    daily || clock(at) === "00:00" ? date(at) : clock(at);
   return (
     <div className="curve-axis" aria-hidden="true">
       {ticks.map((tick) => (
@@ -1070,7 +1069,7 @@ export default function UsageCurvesPanel({
   if (!curves || !series)
     return unread ? (
       <div className="usage-empty" role="alert">
-        曲线没有读到，点右上角“刷新用量”重试
+        曲线没有读到
       </div>
     ) : (
       <div className="usage-empty" aria-busy="true">
@@ -1078,11 +1077,7 @@ export default function UsageCurvesPanel({
       </div>
     );
   if (!series.length)
-    return (
-      <div className="usage-empty">
-        这段时间没有可统计的请求。换一个时间范围或客户端再看。
-      </div>
-    );
+    return <div className="usage-empty">这段时间没有可统计的请求</div>;
   const label = (row: Series) => labelOf(row, name);
   // A host's row is told apart by the providers it stands for.
   const hint = (row: Series) =>
@@ -1351,7 +1346,7 @@ export default function UsageCurvesPanel({
           </>
         ) : (
           <div className="usage-empty">
-            “{name(selected)}”在这段时间没有可统计的请求，换一家看看。
+            “{name(selected)}”在这段时间没有可统计的请求
           </div>
         )}
       </div>
