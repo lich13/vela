@@ -1,12 +1,6 @@
 import { expect, it } from "vitest";
-import { changes } from "./claude-settings";
-import {
-  piDocument,
-  piEditing,
-  piFormat,
-  piSecret,
-  piSyntax,
-} from "./pi-config";
+import { changes, formatJson } from "./claude-settings";
+import { piDocument, piEditing, piSecret, piSyntax } from "./pi-config";
 
 it("names keys and every custom header value as secrets, at each of the three places", () => {
   for (const path of [
@@ -78,6 +72,6 @@ it("patches and lays out models.json with its comments kept", () => {
       },
     },
   });
-  const laid = piFormat('{"a":1, // one\n"b":[1,2]}');
+  const laid = formatJson('{"a":1, // one\n"b":[1,2]}');
   expect(laid).toBe('{\n  "a": 1, // one\n  "b": [\n    1,\n    2\n  ]\n}\n');
 });

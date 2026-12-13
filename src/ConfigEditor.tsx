@@ -24,7 +24,7 @@ import ClientSelection, {
 } from "./ClientSelection";
 import type { ConfigTreeControl } from "./ConfigTreeSettings";
 import type { ConfigTreeNode } from "./config-tree";
-import { changes, get } from "./claude-settings";
+import { changes, formatJson, get } from "./claude-settings";
 import {
   codexFields,
   codexTables,
@@ -577,7 +577,9 @@ function EditorContent({
                 title="格式化 JSON"
                 onClick={() => {
                   try {
-                    update(JSON.stringify(get(text, []), null, 2) + "\n");
+                    // A draft that does not parse is left as it is.
+                    get(text, []);
+                    update(formatJson(text));
                   } catch (e) {
                     setProblem(errorOf(e));
                   }

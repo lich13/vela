@@ -12,7 +12,7 @@ import {
 import { command } from "./bridge";
 import type { PiFileKey, PiFileView } from "./bridge-contracts";
 import ClientSelection from "./ClientSelection";
-import { changes } from "./claude-settings";
+import { changes, formatJson } from "./claude-settings";
 import { configClients } from "./config-fields";
 import { useCodeMirrorSurface } from "./codeMirrorLoader";
 import { confirmAction } from "./confirmation";
@@ -20,13 +20,7 @@ import { useDirtyReport } from "./draft-report";
 import Modal from "./Modal";
 import PiModels from "./PiModels";
 import PiSettings from "./PiSettings";
-import {
-  jsonc,
-  piFormat,
-  piSecret,
-  piSecretKey,
-  piSyntax,
-} from "./pi-config";
+import { jsonc, piSecret, piSecretKey, piSyntax } from "./pi-config";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
 import { errorOf, type AppError, type ConfigClientId } from "./types";
@@ -415,7 +409,7 @@ export default function PiConfigEditor({
                 onClick={() => {
                   const wrong = piSyntax(text, key);
                   if (wrong) setProblem(wrong);
-                  else update(piFormat(text));
+                  else update(formatJson(text));
                 }}
               >
                 <Braces size={16} />

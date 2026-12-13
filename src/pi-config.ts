@@ -1,6 +1,4 @@
 import {
-  applyEdits,
-  format,
   parseTree,
   printParseErrorCode,
   type ParseError,
@@ -83,14 +81,4 @@ export function piSyntax(text: string, key: PiFileKey): AppError | null {
     line,
     column: first.offset - before.lastIndexOf("\n"),
   };
-}
-
-/** The draft laid out again, its comments and the order of its keys kept. */
-export function piFormat(text: string): string {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const laid = applyEdits(
-    text,
-    format(text, undefined, { tabSize: 2, insertSpaces: true, eol }),
-  );
-  return laid.endsWith(eol) ? laid : laid + eol;
 }

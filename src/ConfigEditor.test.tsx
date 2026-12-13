@@ -153,6 +153,24 @@ it("keeps invalid source, and protects drafts from other-client and external eve
   ).toBeInTheDocument();
   expect(source).toHaveValue('{"env":');
 });
+it("格式化 JSON 只重排版，大整数、数字和转义的写法原样保留", async () => {
+  const u = userEvent.setup();
+  doc.text =
+    '{"big":12345678901234567890,"ratio":1.0,"limit":1e3,"name":"caf\\u00e9","empty":{ }}';
+  mount();
+  await screen.findByLabelText("默认模型");
+  await u.click(screen.getByRole("button", { name: "JSON" }));
+  const source = await screen.findByLabelText("JSON 编辑器");
+  await u.click(screen.getByLabelText("格式化 JSON"));
+  expect(source).toHaveValue(
+    '{\n  "big": 12345678901234567890,\n  "ratio": 1.0,\n  "limit": 1e3,\n  "name": "caf\\u00e9",\n  "empty": {}\n}\n',
+  );
+  // A draft that does not parse is left as it is, with the reason.
+  fireEvent.change(source, { target: { value: '{"env":' } });
+  await u.click(screen.getByLabelText("格式化 JSON"));
+  expect(source).toHaveValue('{"env":');
+  expect(screen.getByRole("alert")).toBeInTheDocument();
+});
 it("locks managed connection fields and keeps preferences editable", async () => {
   doc.guarded = true;
   const u = userEvent.setup();
