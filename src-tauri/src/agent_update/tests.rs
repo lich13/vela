@@ -750,4 +750,17 @@ mod fake {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+
+    #[tokio::test]
+    async fn a_program_that_closes_its_outputs_and_stays_is_ended_at_its_deadline() {
+        let argv = ["/bin/sh", "-c", "exec >&- 2>&-; sleep 30"].map(OsString::from);
+        let command = process::command(&argv, &[], &[]);
+        let started = std::time::Instant::now();
+        let ran = process::run(command, Instant::now() + Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert!(ran.timed_out);
+        assert!(!ran.success);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 }

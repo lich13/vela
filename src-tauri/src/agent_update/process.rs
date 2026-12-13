@@ -228,7 +228,11 @@ pub(super) async fn run(mut command: Command, deadline: Instant) -> std::io::Res
                 if let Ok(Ok(exit)) = tokio::time::timeout(ENDING, child.wait()).await {
                     status = Some(exit);
                 }
-                let _ = tokio::time::timeout(Duration::from_millis(500), &mut reading).await;
+                // Both outputs may have closed long before: what is read is
+                // never read again.
+                if !read {
+                    let _ = tokio::time::timeout(Duration::from_millis(500), &mut reading).await;
+                }
             }
         }
     }
