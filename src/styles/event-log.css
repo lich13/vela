@@ -145,7 +145,7 @@
   display: block;
   color: var(--client-tone, var(--muted));
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 /* The Claude Code session log names its client in its own way. */
@@ -280,7 +280,7 @@
   background: var(--accent-blue-soft);
   color: var(--accent-blue);
   margin-left: 6px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 15px;
   font-variant-numeric: tabular-nums;
@@ -453,7 +453,7 @@
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
   border: 1px solid var(--line);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 @media (max-width: 800px) {
