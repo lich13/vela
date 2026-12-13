@@ -173,6 +173,7 @@ enum Fault {
     Raced(Value),
 }
 const GARBLED: &str = r#"{"claudeAiOauth":{"accessToken":"fixture-garb"#;
+type Reread = Box<dyn FnOnce(&MemoryStore) + Send>;
 /// A login store kept in memory, with the faults and the outside writers a
 /// test asks for.
 #[derive(Default)]
@@ -189,7 +190,7 @@ struct MemoryStore {
     pace: Option<Duration>,
     /// What happens while the next write looks at the login again, before
     /// it asks whether its locks are still held.
-    reread: Mutex<Option<Box<dyn FnOnce(&MemoryStore) + Send>>>,
+    reread: Mutex<Option<Reread>>,
     /// What the next write does first once it goes ahead, as long as it
     /// takes.
     slow: Mutex<Option<Box<dyn FnOnce() + Send>>>,
