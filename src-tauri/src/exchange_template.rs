@@ -1,4 +1,5 @@
-//! Private, lossless Sub2API templates. Only the selected prototype is retained.
+//! The private Sub2API template of an OpenAI OAuth account: the behavior of
+//! the one prototype chosen, none of whose account it was.
 use crate::errors::code;
 use crate::storage::{self, AppError, Result};
 use parking_lot::Mutex;
@@ -10,6 +11,9 @@ use std::{
 };
 
 pub const MAX_FILE: u64 = 8 * 1024 * 1024;
+/// The only kind of account a template is kept of.
+const PLATFORM: &str = "openai";
+const KIND: &str = "oauth";
 
 pub fn invalid(message: &str) -> AppError {
     AppError::new(code::EXCHANGE_TEMPLATE, message)
@@ -95,8 +99,6 @@ struct Pending {
     token: String,
     document: Value,
     rows: Vec<Row>,
-    platform: String,
-    kind: String,
     at: Instant,
 }
 
@@ -175,19 +177,19 @@ impl Service {
         self.pending.lock().take();
     }
 
-    pub fn load(path: &Path, platform: &str, kind: &str) -> Result<Value> {
+    pub fn load(path: &Path) -> Result<Value> {
         let bytes = storage::read_bounded(path, MAX_FILE)?
             .ok_or_else(|| invalid("请先选择完整的 Sub2API 模板"))?;
         let saved: Saved = serde_json::from_slice(&bytes)
             .map_err(|_| invalid("旧模板未保留完整字段，请重新选择原始模板"))?;
-        if saved.version != 2 || saved.platform != platform || saved.kind != kind {
+        if saved.version != 2 || saved.platform != PLATFORM || saved.kind != KIND {
             return Err(invalid("请重新选择当前账号类型的完整模板"));
         }
         validate(&saved.document)?;
         let accounts = payload(&saved.document)["accounts"].as_array().unwrap();
         if accounts.len() != 1
-            || accounts[0]["platform"] != platform
-            || accounts[0]["type"] != kind
+            || accounts[0]["platform"] != PLATFORM
+            || accounts[0]["type"] != KIND
             || !accounts[0]["credentials"].is_object()
         {
             return Err(invalid("模板原型无效，请重新选择"));
@@ -195,13 +197,7 @@ impl Service {
         Ok(saved.document)
     }
 
-    pub fn prepare(
-        &self,
-        document: Value,
-        path: &Path,
-        platform: &str,
-        kind: &str,
-    ) -> Result<Prepared> {
+    pub fn prepare(&self, document: Value, path: &Path) -> Result<Prepared> {
         validate(&document)?;
         let rows: Vec<_> = payload(&document)["accounts"]
             .as_array()
@@ -209,7 +205,7 @@ impl Service {
             .iter()
             .enumerate()
             .filter(|(_, a)| {
-                a["platform"] == platform && a["type"] == kind && a["credentials"].is_object()
+                a["platform"] == PLATFORM && a["type"] == KIND && a["credentials"].is_object()
             })
             .map(|(id, a)| Row {
                 id,
@@ -224,7 +220,7 @@ impl Service {
             return Err(invalid("模板中没有当前平台和账号类型的原型"));
         }
         if rows.len() == 1 {
-            Self::save(document, rows[0].id, path, platform, kind)?;
+            Self::save(document, rows[0].id, path)?;
             self.pending.lock().take();
             return Ok(Prepared::ready());
         }
@@ -233,8 +229,6 @@ impl Service {
             token: token.clone(),
             document,
             rows: rows.clone(),
-            platform: platform.into(),
-            kind: kind.into(),
             at: Instant::now(),
         });
         Ok(Prepared {
@@ -244,49 +238,30 @@ impl Service {
         })
     }
 
-    pub fn select(
-        &self,
-        token: &str,
-        id: usize,
-        path: &Path,
-        platform: &str,
-        kind: &str,
-    ) -> Result<()> {
+    pub fn select(&self, token: &str, id: usize, path: &Path) -> Result<()> {
         let mut guard = self.pending.lock();
         let pending = guard
             .as_ref()
-            .filter(|p| {
-                p.token == token
-                    && p.platform == platform
-                    && p.kind == kind
-                    && p.at.elapsed() < Duration::from_secs(900)
-            })
+            .filter(|p| p.token == token && p.at.elapsed() < Duration::from_secs(900))
             .ok_or_else(|| invalid("模板选择已过期，请重新选择文件"))?;
         if !pending.rows.iter().any(|r| r.id == id) {
             return Err(invalid("请选择有效的模板账号"));
         }
-        Self::save(pending.document.clone(), id, path, platform, kind)?;
+        Self::save(pending.document.clone(), id, path)?;
         guard.take();
         Ok(())
     }
 
-    fn save(mut document: Value, id: usize, path: &Path, platform: &str, kind: &str) -> Result<()> {
-        let mut account = payload(&document)["accounts"][id].clone();
-        if kind == "oauth" {
-            account = oauth_prototype(&account);
-            // Unlike the strict API Key template, reusable OAuth defaults must
-            // not carry arbitrary metadata from the original account/envelope.
-            document = oauth_envelope(&document);
-        } else {
-            account["name"] = Value::String(String::new());
-            account["credentials"]["base_url"] = Value::String(String::new());
-            account["credentials"]["api_key"] = Value::String(String::new());
-        }
+    fn save(document: Value, id: usize, path: &Path) -> Result<()> {
+        let account = oauth_prototype(&payload(&document)["accounts"][id]);
+        // Reusable OAuth defaults carry no other metadata of the original
+        // account or envelope.
+        let mut document = oauth_envelope(&document);
         payload_mut(&mut document)["accounts"] = Value::Array(vec![account]);
         let saved = Saved {
             version: 2,
-            platform: platform.into(),
-            kind: kind.into(),
+            platform: PLATFORM.into(),
+            kind: KIND.into(),
             document,
         };
         let bytes = serde_json::to_vec(&saved).map_err(|_| invalid("模板无法保存"))?;
