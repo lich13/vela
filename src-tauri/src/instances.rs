@@ -696,10 +696,11 @@ impl Service {
     }
 
     /// Reaches a machine of the list for several commands this app's Rust
-    /// asks for itself, one after another: the selected one over its channel,
-    /// any other over one channel of its own, which is closed when what this
-    /// answers is dropped. The handshake has to list every one of `needed`,
-    /// or the machine is asked for none of them.
+    /// asks for itself, one after another, all over the one connection whose
+    /// handshake listed every one of `needed`, or the machine is asked for
+    /// none of them: the selected machine's connection, connected first when
+    /// it is offline, or one of its own for any other machine, ended when
+    /// what this answers is dropped.
     pub(crate) async fn reach(&self, machine: &str, needed: &[&str]) -> Result<Reached> {
         let (selected, channel) = {
             let inner = self.loaded()?;
@@ -715,13 +716,9 @@ impl Service {
                 }
             }
         };
-        let reached = Reached {
-            channel,
-            own: selected.is_none(),
-        };
         // An offline channel connects here, once, before anything is sent.
-        let capabilities = match reached.channel.connect().await {
-            Ok(capabilities) => capabilities,
+        let held = match channel.hold().await {
+            Ok(held) => held,
             Err(error) => {
                 if let Some(number) = selected {
                     self.lost(number, &error);
@@ -729,11 +726,14 @@ impl Service {
                 return Err(error);
             }
         };
-        let listed = |name: &&str| capabilities.commands.iter().any(|known| known == *name);
-        if !needed.iter().all(listed) {
+        let commands = &held.capabilities().commands;
+        if !needed
+            .iter()
+            .all(|name| commands.iter().any(|known| known == name))
+        {
             return Err(unsupported());
         }
-        Ok(reached)
+        Ok(Reached(held))
     }
 
     /// The state, read from the file the first time. A file that selects a
@@ -888,27 +888,18 @@ impl Service {
     }
 }
 
-/// A machine that `Service::reach` reached: its handshake listed every
-/// command it was reached for.
-pub(crate) struct Reached {
-    channel: Arc<Channel>,
-    /// Opened for this alone, and closed with it.
-    own: bool,
-}
+/// A machine that `Service::reach` reached, by the connection whose
+/// handshake listed every command it was reached for. A connection of its
+/// own ends with this, the last to hold it.
+pub(crate) struct Reached(remote::Held);
 
 impl Reached {
     /// Runs a command the machine was reached for. The request says it is
-    /// internal and, like every other, is sent once.
+    /// internal and, like every other, is sent once, and only over that
+    /// connection: once it ended, the answer is the error it ended with,
+    /// with no other connection made, which could reach another server.
     pub(crate) async fn ask(&self, name: &str, args: Value) -> Result<Value> {
-        self.channel.call(name, args, true).await
-    }
-}
-
-impl Drop for Reached {
-    fn drop(&mut self) {
-        if self.own {
-            self.channel.close();
-        }
+        self.0.call(name, args, true).await
     }
 }
 
@@ -1151,6 +1142,22 @@ pub(crate) async fn copy_account_between(
     })
 }
 
+/// What of the CLIProxyAPI file of a Codex account goes to the target: the
+/// fields an export works out from the login itself. The export also keeps
+/// whatever else the file the account came in by had, which may be private
+/// to that instance, a proxy's login say, and stays there.
+const CODEX_FILE: [&str; 9] = [
+    "type",
+    "id_token",
+    "access_token",
+    "refresh_token",
+    "account_id",
+    "expired",
+    "last_refresh",
+    "email",
+    "plan_type",
+];
+
 /// A Codex account goes as the file CLIProxyAPI reads, which only a ChatGPT
 /// account has, and is taken in by the two steps of an import: listed, then
 /// committed. An account the target has saved gets this login, unless the one
@@ -1191,15 +1198,17 @@ async fn copy_codex_account(
         "expectedRevision": listed["revision"],
         "format": "cliproxyapi",
     });
-    let mut document = match from.ask("export_account_documents", named).await? {
+    let exported = match from.ask("export_account_documents", named).await? {
         Value::Array(mut documents) if documents.len() == 1 => documents.remove(0),
         _ => return Err(misshapen()),
     };
+    let exported = exported.as_object().ok_or_else(misshapen)?;
+    let mut document: serde_json::Map<String, Value> = CODEX_FILE
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), exported.get(key)?.clone())))
+        .collect();
     // The file has no name of the account in it; an import reads one.
-    document
-        .as_object_mut()
-        .ok_or_else(misshapen)?
-        .insert("name".into(), row["name"].clone());
+    document.insert("name".into(), row["name"].clone());
     let read = json!({"documents": [document]});
     let preview = to.ask("preview_account_documents", read).await?;
     let token = preview["token"].as_str().ok_or_else(misshapen)?;

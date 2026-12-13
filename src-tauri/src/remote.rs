@@ -498,6 +498,13 @@ impl Channel {
         link.request(name, args, internal, patience(name)).await
     }
 
+    /// The connection of the channel, connecting first when it is offline,
+    /// kept for requests that must all reach the server of its handshake.
+    pub(crate) async fn hold(&self) -> Result<Held> {
+        let (link, capabilities) = self.link().await?;
+        Ok(Held { link, capabilities })
+    }
+
     /// Ends the connection for good and without telling the listener.
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
@@ -611,6 +618,27 @@ impl Channel {
                 Err(error)
             }
         }
+    }
+}
+
+/// One connection of a channel, held by `Channel::hold`. It never connects
+/// again: once it ended, every request fails with the reason it ended.
+pub(crate) struct Held {
+    link: Arc<Link>,
+    capabilities: Capabilities,
+}
+
+impl Held {
+    /// What the server answered in the handshake of this connection.
+    pub(crate) fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
+    /// Runs a command on this connection, as `Channel::call` does.
+    pub(crate) async fn call(&self, name: &str, args: Value, internal: bool) -> Result<Value> {
+        self.link
+            .request(name, args, internal, patience(name))
+            .await
     }
 }
 
