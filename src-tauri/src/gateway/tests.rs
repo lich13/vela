@@ -1635,3 +1635,59 @@ async fn concurrent_business_identity_persist_and_entry_key_revocation_never_los
     assert!(reloaded.entry_keys.is_empty());
     assert!(reloaded.successful_user_agent.is_some());
 }
+
+#[test]
+fn the_revision_is_the_one_a_view_carries_without_the_view() {
+    let t = tempfile::tempdir().unwrap();
+    let g = Gateway::new(t.path().to_path_buf()).unwrap();
+    let empty = g.revision().unwrap();
+    assert_eq!(empty, g.view().revision);
+    g.edit(
+        form(serde_json::json!({
+            "baseUrl": "https://a.example.invalid/v1",
+            "token": "fixture-a",
+        })),
+        &empty,
+        t.path(),
+    )
+    .unwrap();
+    let edited = g.revision().unwrap();
+    assert_ne!(edited, empty);
+    assert_eq!(edited, g.view().revision);
+    // A stale revision is still refused for an edit.
+    let stale = g.edit(
+        Edit::Mode {
+            mode: "auto".into(),
+        },
+        &empty,
+        t.path(),
+    );
+    assert_eq!(stale.err().unwrap().code, code::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_request_receiving_its_response_is_seen_without_the_view() {
+    let t = tempfile::tempdir().unwrap();
+    let g = Gateway::new(t.path().to_path_buf()).unwrap();
+    assert!(!g.receiving_response());
+    let budget = wait_budget::WaitBudget::tracked(300, &g.0.pending_requests);
+    budget.begin();
+    let identity = budget.deadline();
+    budget.describe(Some("fixture"), None, "headers");
+    // Still waiting for the head of its response.
+    assert_eq!(g.view().pending_requests.len(), 1);
+    assert!(!g.receiving_response());
+    budget.progress(identity, 4096);
+    assert!(g.receiving_response());
+    assert!(g
+        .view()
+        .pending_requests
+        .iter()
+        .any(|request| request.received_bytes.is_some()));
+    // The next attempt has received nothing yet.
+    budget.describe(None, None, "headers");
+    assert!(!g.receiving_response());
+    drop(budget);
+    assert!(g.view().pending_requests.is_empty());
+    assert!(!g.receiving_response());
+}

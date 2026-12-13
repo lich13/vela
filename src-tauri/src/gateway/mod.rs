@@ -1274,6 +1274,20 @@ impl Gateway {
         }
         read(&state.store)
     }
+    /// The revision a view carries, without the view.
+    pub fn revision(&self) -> Result<String> {
+        self.view_revision(&self.request_state())
+    }
+    /// Whether a request is receiving its response, without the view that
+    /// shows how much of it. Nothing outside the tests asks yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn receiving_response(&self) -> bool {
+        self.0
+            .pending_requests
+            .view()
+            .iter()
+            .any(|request| request.received_bytes.is_some())
+    }
     fn view_revision(&self, s: &Inner) -> Result<String> {
         Ok(self.view_revision_with_listener(s, &self.try_listener_view()?.revision))
     }
@@ -1332,7 +1346,7 @@ impl Gateway {
         let endpoint_rows = self.0.endpoints.view_batch(&endpoint_inputs);
         let health = |key: &str| s.circuits.get(key).cloned().unwrap_or_default().health();
         let official = self.0.official.lock().clone();
-        let view = View {
+        let mut view = View {
             listener: listener.clone(),
             grok_managed: s.store.grok_api_model.is_some(),
             dsh_profile: s.store.dsh.as_ref().map(|d| d.options.clone()),
@@ -1468,12 +1482,7 @@ impl Gateway {
                             std::time::SystemTime::now(),
                         ),
                         kind: p.kind,
-                        account: account::status(
-                            p,
-                            &self.0.accounts,
-                            &self.0.data,
-                            s.home.as_deref(),
-                        ),
+                        account: None,
                     }
                 })
                 .collect(),
@@ -1506,12 +1515,7 @@ impl Gateway {
             model_catalog_official_error: official.1,
             model_catalog_error: self.0.catalog_error.lock().clone(),
             entry_keys: s.store.entry_keys.iter().map(EntryKeyView::from).collect(),
-            accounts: account::view(
-                self.0.client,
-                &self.0.accounts,
-                &self.0.data,
-                s.home.as_deref(),
-            ),
+            accounts: None,
         };
         // Selection readers need only connection identity and provider matching data.
         let mut config = Store::view_skeleton(
@@ -1524,7 +1528,21 @@ impl Gateway {
         config.pi = s.store.pi.clone();
         config.pi_links = s.store.pi_links.clone();
         config.pi_web = s.store.pi_web.clone();
-        Ok((view, s.home.clone(), config))
+        let home = s.home.clone();
+        drop(s);
+        // The logins are files, read with the state unlocked: for the home
+        // and the providers this view was made of.
+        view.accounts = account::view(
+            self.0.client,
+            &self.0.accounts,
+            &self.0.data,
+            home.as_deref(),
+        );
+        for (row, provider) in view.providers.iter_mut().zip(&config.providers) {
+            row.account =
+                account::status(provider, &self.0.accounts, &self.0.data, home.as_deref());
+        }
+        Ok((view, home, config))
     }
     fn collect_path_stamps(
         paths: &[PathBuf],
@@ -1821,8 +1839,7 @@ impl Gateway {
         for _ in 0..2 {
             let (mut view, home, store) = self.view_snapshot()?;
             read(self, &mut view, home.as_deref(), &store);
-            let state = self.request_state();
-            if self.view_revision(&state)? == view.revision {
+            if self.revision()? == view.revision {
                 return Ok(view);
             }
         }
@@ -1978,7 +1995,7 @@ impl Gateway {
         }
     }
     pub fn guarded_home(&self) -> bool {
-        self.try_view().is_err()
+        self.revision().is_err()
             || self.request_state().running
             || self.0.data.join("gateway-recovery.json").exists()
     }

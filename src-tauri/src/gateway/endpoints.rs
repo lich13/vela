@@ -526,6 +526,13 @@ impl Gateway {
         Ok(route)
     }
     pub async fn probe_endpoints(&self, id: &str, force: bool) -> Result<super::View> {
+        self.measure_endpoints(id, force).await?;
+        self.try_view()
+    }
+    /// Measures the endpoints of provider `id` when they are due, or with
+    /// `force` whenever asked, and keeps what was measured. A view is for
+    /// whoever asks for one: the prober that runs unasked reads none.
+    async fn measure_endpoints(&self, id: &str, force: bool) -> Result<()> {
         if !self
             .request_state()
             .store
@@ -570,7 +577,7 @@ impl Gateway {
             || (!force
                 && (!self.is_mode_eligible(id) || !self.0.endpoints.due(&provider, &urls, seconds)))
         {
-            return self.try_view();
+            return Ok(());
         }
         let client = self
             .0
@@ -628,7 +635,7 @@ impl Gateway {
             _ = stopping => return Err(AppError::new(code::GATEWAY_STOPPED, "网关已停止，测速已取消")),
         };
         let Some(rows) = rows.into_iter().collect::<Option<Vec<_>>>() else {
-            return self.try_view();
+            return Ok(());
         };
         let s = self.request_state();
         let eligible = force
@@ -653,7 +660,7 @@ impl Gateway {
         }
         drop(s);
         self.changed();
-        self.try_view()
+        Ok(())
     }
     pub fn next_endpoint_probe_wait(&self) -> Option<Duration> {
         if self.0.registry.freeze.is_frozen(self.client_id()) {
@@ -712,7 +719,7 @@ impl Gateway {
         };
         stream::iter(ids)
             .for_each_concurrent(4, |id| async move {
-                let _ = self.probe_endpoints(&id, false).await;
+                let _ = self.measure_endpoints(&id, false).await;
             })
             .await;
     }
