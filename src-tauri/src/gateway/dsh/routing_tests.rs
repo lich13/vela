@@ -1365,3 +1365,6 @@ mod tools_tests;
 
 #[path = "account_tests.rs"]
 mod account_tests;
+
+#[path = "apps_tests.rs"]
+mod apps_tests;
