@@ -640,6 +640,192 @@ fn cursors_of_session_files_gone_are_dropped_but_not_when_none_is_found() {
 }
 
 #[test]
+fn a_session_file_that_cannot_be_read_says_why() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    write_jsonl(
+        &root.join("sessions/fork.jsonl"),
+        &[
+            codex_meta("fixture-fork", Some("fixture-missing-parent"), BASE + 300),
+            codex_count(BASE + 400, Some(counters(300, 100, 3)), None),
+        ],
+    );
+    let report = import(&mut store, &prices, "codex", &root);
+    assert_eq!(report.errors, 1);
+    assert_eq!(report.last_error.as_deref(), Some("分叉父会话暂不可用"));
+}
+
+/// Takes the reading of `path` away, and says whether it is gone: to root
+/// nothing is refused.
+#[cfg(unix)]
+fn unreadable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::File::open(path).is_err()
+}
+
+#[cfg(unix)]
+fn readable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_file_that_cannot_be_opened_waits_with_the_forks_that_start_from_it() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    let parent = root.join("sessions/a-parent.jsonl");
+    let fork = root.join("sessions/b-fork.jsonl");
+    let other = root.join("sessions/c-other.jsonl");
+    let key = |path: &Path| safe_id(&format!("codex:{}", path.to_string_lossy()));
+    let first = codex_count(
+        BASE + 100,
+        Some(counters(1000, 600, 40)),
+        Some(counters(1000, 600, 40)),
+    );
+    write_jsonl(
+        &parent,
+        &[codex_meta("fixture-parent", None, BASE), first.clone()],
+    );
+    write_jsonl(
+        &fork,
+        &[codex_meta(
+            "fixture-fork",
+            Some("fixture-parent"),
+            BASE + 300,
+        )],
+    );
+    write_jsonl(
+        &other,
+        &[
+            codex_meta("fixture-other", None, BASE),
+            codex_count(
+                BASE + 200,
+                Some(counters(100, 40, 1)),
+                Some(counters(100, 40, 1)),
+            ),
+        ],
+    );
+    let report = import(&mut store, &prices, "codex", &root);
+    assert_eq!((report.files, report.imported, report.errors), (3, 2, 0));
+    append_jsonl(
+        &parent,
+        &[codex_count(
+            BASE + 400,
+            Some(counters(1500, 900, 65)),
+            Some(counters(500, 300, 25)),
+        )],
+    );
+    append_jsonl(
+        &fork,
+        &[
+            first,
+            codex_count(
+                BASE + 500,
+                Some(counters(1300, 700, 50)),
+                Some(counters(300, 100, 10)),
+            ),
+        ],
+    );
+    append_jsonl(
+        &other,
+        &[codex_count(
+            BASE + 600,
+            Some(counters(200, 80, 2)),
+            Some(counters(100, 40, 1)),
+        )],
+    );
+    let waiting = [key(&parent), key(&fork)].map(|key| store.cursor(&key).unwrap());
+    if !unreadable(&parent) {
+        return;
+    }
+    let report = sessions::sync(
+        &mut store,
+        &prices,
+        &Settings::default(),
+        "codex",
+        &root,
+        false,
+    );
+    readable(&parent);
+    // The rest is read; the file and the fork that starts from it wait.
+    let report = report.unwrap();
+    assert_eq!((report.files, report.imported, report.errors), (1, 1, 2));
+    assert!(report.last_error.is_some());
+    assert_eq!(
+        [key(&parent), key(&fork)].map(|key| store.cursor(&key).unwrap()),
+        waiting
+    );
+    assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 3);
+
+    let report = import(&mut store, &prices, "codex", &root);
+    assert_eq!((report.imported, report.errors), (2, 0));
+    assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 5);
+    assert_eq!(import(&mut store, &prices, "codex", &root).imported, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_rebuild_stops_at_a_file_it_cannot_open_and_keeps_what_it_had() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    let open = root.join("sessions/a-open.jsonl");
+    let locked = root.join("sessions/b-locked.jsonl");
+    let key = |path: &Path| safe_id(&format!("codex:{}", path.to_string_lossy()));
+    write_jsonl(
+        &open,
+        &[
+            codex_meta("fixture-open", None, BASE),
+            codex_count(BASE + 100, Some(counters(100, 40, 1)), None),
+        ],
+    );
+    write_jsonl(
+        &locked,
+        &[
+            codex_meta("fixture-locked", None, BASE),
+            codex_count(BASE + 200, Some(counters(200, 80, 2)), None),
+        ],
+    );
+    assert_eq!(import(&mut store, &prices, "codex", &root).imported, 2);
+    let cursors = [key(&open), key(&locked)].map(|key| store.cursor(&key).unwrap());
+    let generation = store.source_generation("codex").unwrap();
+    let ids: BTreeSet<_> = store
+        .logs(&Filter::default())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    if !unreadable(&locked) {
+        return;
+    }
+    let rebuilt = sessions::sync(
+        &mut store,
+        &prices,
+        &Settings::default(),
+        "codex",
+        &root,
+        true,
+    );
+    readable(&locked);
+    assert!(rebuilt.is_err());
+    assert_eq!(store.source_generation("codex").unwrap(), generation);
+    assert_eq!(
+        [key(&open), key(&locked)].map(|key| store.cursor(&key).unwrap()),
+        cursors
+    );
+    let kept: BTreeSet<_> = store
+        .logs(&Filter::default())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(kept, ids);
+}
+
+#[test]
 fn failed_session_rebuild_preserves_previous_records_and_cursor() {
     let (dir, mut store, prices) = fixture();
     let root = dir.path().join("home");

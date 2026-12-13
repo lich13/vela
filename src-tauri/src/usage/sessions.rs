@@ -285,6 +285,16 @@ pub trait Repository {
     fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()>;
     fn progress(&mut self, _report: &Report) {}
 }
+/// What the first look at a Codex file leaves for the reading of it.
+enum Scan {
+    /// It is as its cursor left it, and done with.
+    Settled,
+    /// It could not be looked at, and waits for a later round.
+    Failed,
+    /// It is read on from its cursor: its key, the cursor as kept and read,
+    /// and what the file was like.
+    Read(String, Option<String>, Option<Cursor>, std::fs::Metadata),
+}
 pub fn sync(
     store: &mut impl Repository,
     pricing: &Pricing,
@@ -336,46 +346,61 @@ pub fn sync(
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<Cursor>(s).ok())
                 .filter(|c| c.generation == generation);
-            let st = std::fs::metadata(p).map_err(storage::io_error)?;
-            let id = identity_meta(&st);
-            let modified = file_modified(&st).unwrap_or_default();
-            let settled_match = !rebuild
-                && saved.as_ref().is_some_and(|c| {
-                    c.meta_loaded
-                        && c.complete
-                        && !modified.is_empty()
-                        && c.identity == id
-                        && st.len() == c.offset
-                        && c.modified == modified
-                        && file_settled(&st)
-                });
-            let value = if settled_match {
-                let c = saved.as_ref().unwrap();
-                (c.session.clone(), c.parent.clone(), c.fork_at)
-            } else {
-                let mut file = File::open(p).map_err(storage::io_error)?;
-                let id = identity(&file)?;
-                let size = file.metadata().map_err(storage::io_error)?.len();
-                let stable = saved
-                    .as_ref()
-                    .filter(|c| c.meta_loaded && c.identity == id && size >= c.offset)
-                    .map(|c| tail(&mut file, c.offset).map(|v| v == c.tail))
-                    .transpose()?
-                    .unwrap_or(false);
-                if let Some(c) = saved.as_ref().filter(|_| stable) {
+            let looked = (|| -> Result<_> {
+                let st = std::fs::metadata(p).map_err(storage::io_error)?;
+                let id = identity_meta(&st);
+                let modified = file_modified(&st).unwrap_or_default();
+                let settled_match = !rebuild
+                    && saved.as_ref().is_some_and(|c| {
+                        c.meta_loaded
+                            && c.complete
+                            && !modified.is_empty()
+                            && c.identity == id
+                            && st.len() == c.offset
+                            && c.modified == modified
+                            && file_settled(&st)
+                    });
+                let value = if settled_match {
+                    let c = saved.as_ref().unwrap();
                     (c.session.clone(), c.parent.clone(), c.fork_at)
                 } else {
-                    meta(p)?
+                    let mut file = File::open(p).map_err(storage::io_error)?;
+                    let id = identity(&file)?;
+                    let size = file.metadata().map_err(storage::io_error)?.len();
+                    let stable = saved
+                        .as_ref()
+                        .filter(|c| c.meta_loaded && c.identity == id && size >= c.offset)
+                        .map(|c| tail(&mut file, c.offset).map(|v| v == c.tail))
+                        .transpose()?
+                        .unwrap_or(false);
+                    if let Some(c) = saved.as_ref().filter(|_| stable) {
+                        (c.session.clone(), c.parent.clone(), c.fork_at)
+                    } else {
+                        meta(p)?
+                    }
+                };
+                Ok((st, settled_match, value))
+            })();
+            // A file that cannot be looked at now waits for a later round, its
+            // cursor and those of the forks that start from it as they are. A
+            // rebuild stops at it, and leaves what it would have replaced.
+            let (st, settled_match, value) = match looked {
+                Ok(looked) => looked,
+                Err(error) if !rebuild => {
+                    report.failed(&error);
+                    scans.push_back(Scan::Failed);
+                    continue;
                 }
+                Err(error) => return Err(error),
             };
             if let Some(id) = &value.0 {
                 parents.insert(id.clone(), p.clone());
             }
             metadata.insert(key.clone(), value);
             scans.push_back(if settled_match {
-                None
+                Scan::Settled
             } else {
-                Some((key, saved_raw, saved, st))
+                Scan::Read(key, saved_raw, saved, st)
             });
         }
     }
@@ -392,14 +417,15 @@ pub fn sync(
     let mut exhausted = Vec::new();
     for (path, key) in paths.into_iter().zip(keys.iter().cloned()) {
         let (key, saved_raw, saved, scanned_meta) = match scans.pop_front() {
-            Some(None) => {
+            Some(Scan::Settled) => {
                 report.files += 1;
                 if report.files.is_multiple_of(16) {
                     store.progress(&report);
                 }
                 continue;
             }
-            Some(Some((key, raw, cursor, meta))) => (
+            Some(Scan::Failed) => continue,
+            Some(Scan::Read(key, raw, cursor, meta)) => (
                 key,
                 if rebuild { None } else { raw },
                 if rebuild { None } else { cursor },
@@ -594,8 +620,8 @@ pub fn sync(
                     store.write_batch(&rows, Some((&key, &cursor)))?;
                 }
             }
-            Err(_) => {
-                report.errors += 1;
+            Err(error) => {
+                report.failed(&error);
                 if rebuild {
                     return Err(failure("会话重建未完成，已保留原数据"));
                 }
