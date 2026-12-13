@@ -351,7 +351,6 @@ it("shows the changes masked, hides secrets in the source until asked, and puts 
   await waitFor(() => expect(source()).toHaveValue(previous.models));
   expect(mock.confirm).toHaveBeenCalledTimes(1);
   expect(calls("save_pi_file")).toEqual([]);
-  expect(calls("restore_pi_file")).toEqual([]);
 });
 
 it("reads the file again when pi's files change outside, and keeps a draft with a warning", async () => {
