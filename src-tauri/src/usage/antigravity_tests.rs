@@ -944,6 +944,53 @@ fn file_gap_reads_the_lines_after_it_again_with_the_model_chosen_before_it() {
 }
 
 #[test]
+fn file_gap_imports_the_rows_after_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("antigravity/brain/fixture/.system_generated/logs/transcript.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let usage = |request: &str| {
+        format!(
+            "{}\n",
+            json!({"request_id":request,"model":"fixture-model","created_at":"2026-01-01T00:00:00Z","input_tokens":3})
+        )
+    };
+    std::fs::write(&path, format!("{{\"input_tokens\":7}}\n{}", usage("later"))).unwrap();
+    let mut store = Store::open(&dir.path().join("db")).unwrap();
+    let pricing = Pricing::new(&dir.path().join("db")).unwrap();
+    let imported = |store: &mut Store| {
+        let mut report = Report::default();
+        scan_home(
+            store,
+            dir.path(),
+            &pricing,
+            &Settings::default(),
+            &mut report,
+            false,
+        )
+        .unwrap();
+        assert_eq!(report.errors, 1);
+        report.imported
+    };
+    assert_eq!(imported(&mut store), 1);
+    assert_eq!(imported(&mut store), 0);
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(usage("newer").as_bytes())
+        .unwrap();
+    assert_eq!(imported(&mut store), 1);
+    assert_eq!(imported(&mut store), 0);
+    assert_eq!(
+        store.dashboard(&Filter::default()).unwrap().totals.requests,
+        2
+    );
+}
+
+#[test]
 fn known_placeholders_and_enums_resolve_pricing_and_effort_while_unknown_stays_unpriced() {
     let dir = tempfile::tempdir().unwrap();
     let pricing = Pricing::new(dir.path()).unwrap();

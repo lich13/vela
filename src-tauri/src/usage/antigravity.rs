@@ -53,6 +53,10 @@ struct FileCursor {
     model_invalid: bool,
     purged_covered: usize,
     reading: u32,
+    /// How far the last reading went past a line it could not count, which
+    /// kept `offset` before that line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read: Option<u64>,
 }
 use super::model::{file_modified, file_settled, raw_file_identity as file_identity, tail_digest};
 fn local_file_stamp(path: &Path) -> String {
@@ -2057,10 +2061,14 @@ fn scan_file(
     c.reading = HISTORY_READING;
     c.identity = identity;
     let start_offset = c.offset;
+    // The rows of the lines an earlier reading went past were counted then.
+    let counted = c.read.take().unwrap_or(0);
     file.seek(SeekFrom::Start(c.offset))
         .map_err(storage::io_error)?;
     let mut reader = BufReader::new(file);
+    let mut next = c.offset;
     let mut rows = Vec::new();
+    let mut fresh = 0;
     let mut bytes = Vec::new();
     let mut gap = false;
     let mut partial_tail = false;
@@ -2221,8 +2229,12 @@ fn scan_file(
             partial_tail = true;
             break;
         }
+        next += size as u64;
         match parsed {
-            Ok(Some(row)) => rows.push(row),
+            Ok(Some(row)) => {
+                fresh += u64::from(next > counted);
+                rows.push(row);
+            }
             Ok(None) => {}
             Err(error) => {
                 gap = true;
@@ -2230,18 +2242,20 @@ fn scan_file(
             }
         }
         if !gap {
-            c.offset = reader.stream_position().map_err(storage::io_error)?;
+            c.offset = next;
             kept.0.clone_from(&c.model);
             kept.1 = c.model_invalid;
         }
         if rows.len() >= 128 {
             store.write_batch(&rows, None)?;
-            report.imported += rows.len() as u64;
+            report.imported += fresh;
+            fresh = 0;
             rows.clear();
         }
     }
     (c.model, c.model_invalid) = kept;
-    report.imported += rows.len() as u64;
+    c.read = gap.then_some(next);
+    report.imported += fresh;
     c.tail = match verified_tail.filter(|_| c.offset == start_offset) {
         Some(digest) => digest,
         None => tail_digest(reader.get_mut(), c.offset)?,

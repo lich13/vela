@@ -935,6 +935,44 @@ fn a_line_that_cannot_be_counted_is_reported_and_the_rest_is_still_read() {
     }
 }
 
+// 无法计入的行之后的行每轮重读，只有第一次读到、或因新写入的行而改变的记录算作导入。
+#[test]
+fn rows_read_again_past_a_line_that_cannot_be_counted_are_not_imported_again() {
+    let mut f = Fixture::new();
+    let usage = [100, 0, 10];
+    let unnumbered = json!({
+        "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2026-01-01T00:00:01Z", "input_tokens": 5, "output_tokens": 1,
+    });
+    f.write(
+        "session",
+        &[
+            format!("{unnumbered}\n"),
+            planner(2, Some("gemini-3.1-pro"), usage),
+        ]
+        .concat(),
+    );
+    let imported = |f: &mut Fixture| {
+        let report = f.sync();
+        assert_eq!(report.errors, 1);
+        report.imported
+    };
+    assert_eq!(imported(&mut f), 1);
+    assert_eq!(imported(&mut f), 0);
+    f.append("session", &planner(3, Some("gemini-3.1-pro"), usage));
+    assert_eq!(imported(&mut f), 1);
+    assert_eq!(imported(&mut f), 0);
+    // The tool result written after a step read before times that step.
+    f.append("session", &other(4, "GENERIC", 9));
+    assert_eq!(imported(&mut f), 1);
+    assert_eq!(
+        f.row("session", 3).attempts[0].estimated_duration_ms,
+        Some(6000)
+    );
+    assert_eq!(imported(&mut f), 0);
+    assert_eq!(f.requests(), 2);
+}
+
 // 模型依次取：该行的模型字段、此前的 Model Selection、会话库的生成器；都没有时留空且不计价。
 #[test]
 fn a_model_comes_from_the_line_then_the_selection_then_the_conversation_database() {
