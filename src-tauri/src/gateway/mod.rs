@@ -70,6 +70,9 @@ mod endpoints;
 mod error_corpus_tests;
 #[cfg(test)]
 mod event_policy_tests;
+mod extra;
+#[cfg(test)]
+mod extra_tests;
 pub(crate) mod failover;
 mod failure_policy;
 pub(crate) use failure_policy::{external_details, unavailable_429};
@@ -111,6 +114,7 @@ mod quota_wait;
 mod replay;
 #[cfg(test)]
 mod replay_boundary_tests;
+mod resources;
 mod routing;
 mod routing_log;
 mod rpm;
@@ -622,6 +626,8 @@ struct Shared {
     catalog: catalog::Service,
     model_list: model_list::Service,
     endpoints: endpoints::Service,
+    /// Where the resources the providers keep for the client are.
+    resources: resources::Registry,
     admission: admission::Scheduler,
     compaction: Arc<compaction::Registry>,
     links: connectivity::Links,
@@ -701,7 +707,9 @@ impl Route {
     /// each has a circuit under its name among those of the models.
     fn model_circuit(&self, requirement: &routing::Requirement) -> Option<Circuit> {
         let model = match requirement {
-            routing::Requirement::Model(model) => model.as_str(),
+            routing::Requirement::Model(model) | routing::Requirement::Endpoint(model) => {
+                model.as_str()
+            }
             routing::Requirement::Tool(tool) => delegation::tool_name(*tool)?,
             _ => return None,
         };
@@ -980,6 +988,7 @@ impl Gateway {
             links: connectivity::Links::default(),
             agy_profiles: Mutex::new(Vec::new()),
             endpoints: endpoints::Service::new(data.join("endpoint-owners.json")),
+            resources: resources::Registry::new(data.join("resources.json")),
             catalog: catalog::Service::new(data.join("provider-models.json")),
             model_list: model_list::Service::new(data.join("model-list.json")),
             data,
@@ -2401,6 +2410,7 @@ impl Gateway {
         self.0.admission.configure_store(&s.store, s.running);
         self.0.compaction.provider_names(&s.store.providers);
         self.0.endpoints.retain(&s.store.providers);
+        self.0.resources.retain(&s.store.providers);
         self.0.quota.retain(
             &s.store
                 .providers

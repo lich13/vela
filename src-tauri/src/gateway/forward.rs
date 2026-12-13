@@ -996,8 +996,12 @@ async fn upstream_request(
         .unwrap_or("identity");
     let mapped = if route.client_id == super::ClientId::Agy {
         // Antigravity labels every request for billing, which only Vertex AI
-        // takes: the Gemini API refuses a request that carries the field.
-        if parts.method == hyper::Method::POST && !super::gemini::vertex(&route.provider.base_url) {
+        // takes: the Gemini API refuses a request that carries the field. The
+        // bytes of an uploaded file are no request of its.
+        if parts.method == hyper::Method::POST
+            && !super::gemini::vertex(&route.provider.base_url)
+            && !super::gemini::upload(parts.uri.path())
+        {
             replay.without(encoding, "labels").await
         } else {
             None
@@ -1141,6 +1145,8 @@ struct Plan {
     /// The kind of request this is, when a provider may take it over. A
     /// continuation stays where its conversation is.
     delegated: Option<Delegated>,
+    /// What the request does with what a Gemini provider keeps for the client.
+    keeping: Option<super::extra::Keeping>,
 }
 /// Inspects the request and narrows `ids` to the providers it may use.
 #[allow(clippy::too_many_arguments)]
@@ -1194,7 +1200,7 @@ async fn plan(
             .get(header::ACCEPT)
             .is_some_and(|h| h.as_bytes().windows(17).any(|w| w == b"text/event-stream"));
     let mut model = if gemini {
-        super::gemini::model(parts.uri.path())
+        super::gemini::called(parts.uri.path())
     } else {
         hints.as_ref().ok().and_then(|h| h.model.clone())
     };
@@ -1247,9 +1253,25 @@ async fn plan(
         Some(Delegated::WebFetch) => crate::usage::model::Operation::WebFetch,
         Some(_) => crate::usage::model::Operation::WebSearch,
         None if compaction_trigger => crate::usage::model::Operation::Compaction,
-        None => crate::usage::model::Operation::for_path(parts.uri.path()),
+        None => super::extra::operation(gateway.client_id(), parts.uri.path())
+            .unwrap_or_else(|| crate::usage::model::Operation::for_path(parts.uri.path())),
     };
-    let needs = super::ability::Needs::of_tool(tool);
+    let keeping = match super::extra::keeping(gateway, parts, replay).await {
+        Ok(keeping) => keeping,
+        Err(e) => {
+            return Err(Box::new(error(
+                StatusCode::BAD_REQUEST,
+                &e.code,
+                &e.message,
+            )))
+        }
+    };
+    let needs = super::extra::needs(
+        gateway.client_id(),
+        parts.uri.path(),
+        super::ability::Needs::of_tool(tool),
+        keeping.as_ref(),
+    );
     if !needs.is_empty() {
         // A provider that does not serve what the request needs is none of
         // its candidates, the one a DSH request is fixed to included.
@@ -1259,8 +1281,27 @@ async fn plan(
                 .is_none_or(|route| gateway.admits(route, needs))
         });
     }
+    if let Some(owner) = keeping.as_ref().and_then(|k| k.owner.as_ref()) {
+        // What the request names is kept by one provider, and goes nowhere
+        // else: no other has it.
+        if !ids.contains(&owner.provider) {
+            return Err(Box::new(error(
+                StatusCode::BAD_REQUEST,
+                code::RESOURCE_UNAVAILABLE,
+                super::resources::UNAVAILABLE,
+            )));
+        }
+        pinned = Some(owner.provider.clone());
+        *ids = vec![owner.provider.clone()];
+    }
     let requirement = if let Some(tool) = tool {
         Requirement::Tool(tool)
+    } else if super::extra::endpoint(operation) {
+        // The model is kept as it was asked for; no list of chat models
+        // stands in its way.
+        model
+            .clone()
+            .map_or(Requirement::Resource, Requirement::Endpoint)
     } else if operation == crate::usage::model::Operation::WebSearch
         || (!websocket && routing::resource(&parts.method, parts.uri.path()))
     {
@@ -1440,14 +1481,16 @@ async fn plan(
     // Asked with a handed-out key it is a request its holder made of a
     // provider, and is kept as one that used no tokens.
     let usage_trace = if (matches!(requirement, Requirement::Resource)
-        && operation != crate::usage::model::Operation::WebSearch)
+        && operation != crate::usage::model::Operation::WebSearch
+        && !super::extra::endpoint(operation))
         || (gemini && super::gemini::counts(parts.uri.path()) && entry_key.is_none())
     {
         None
     } else {
         gateway.usage_operation(model.as_deref(), operation, entry_key)
     };
-    let delegated = (!websocket && !continuation)
+    let resource_pinned = keeping.as_ref().is_some_and(|k| k.owner.is_some());
+    let delegated = (!websocket && !continuation && !resource_pinned)
         .then(|| {
             // Only mode-eligible providers may take requests over.
             let taken = |kind| {
@@ -1491,6 +1534,7 @@ async fn plan(
         established_capacity_owner,
         usage_trace,
         delegated,
+        keeping,
     })
 }
 /// The protocol of a pi call that names its session: one of the three whose
@@ -2918,34 +2962,39 @@ impl Exchange<'_> {
     }
     /// Settles the admitted provider's endpoint and the thread's claim on it.
     async fn endpoint(&mut self, admission: &mut Admission) -> Result<Route, End> {
-        let route = match self
-            .gateway
-            .endpoint_route(
-                admission.route.clone(),
-                self.plan.thread.as_deref(),
-                self.plan
-                    .hints
-                    .as_ref()
-                    .ok()
-                    .and_then(|h| h.previous_response_id.as_deref()),
-                self.plan
-                    .ownership
-                    .as_ref()
-                    .is_some_and(|lease| lease.handoff || lease.establishing())
-                    || self.plan.hints.as_ref().is_ok_and(|h| h.first_turn),
-            )
-            .await
-        {
+        let owner = self.plan.keeping.as_ref().and_then(|k| k.owner.as_ref());
+        let route = match owner {
+            // What the request names is at the address it was made at.
+            Some(owner) => self
+                .gateway
+                .resource_route(admission.route.clone(), owner)
+                .map_err(|reason| (StatusCode::BAD_REQUEST, reason)),
+            None => self
+                .gateway
+                .endpoint_route(
+                    admission.route.clone(),
+                    self.plan.thread.as_deref(),
+                    self.plan
+                        .hints
+                        .as_ref()
+                        .ok()
+                        .and_then(|h| h.previous_response_id.as_deref()),
+                    self.plan
+                        .ownership
+                        .as_ref()
+                        .is_some_and(|lease| lease.handoff || lease.establishing())
+                        || self.plan.hints.as_ref().is_ok_and(|h| h.first_turn),
+                )
+                .await
+                .map_err(|reason| (StatusCode::SERVICE_UNAVAILABLE, reason)),
+        };
+        let route = match route {
             Ok(route) => route,
-            Err(reason) => {
+            Err((status, reason)) => {
                 self.failover
                     .finish(super::failover::Exit::AdmissionRejected);
                 admission.permits.neutral(self.settings);
-                return Err(End::reply(error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &reason.code,
-                    &reason.message,
-                )));
+                return Err(End::reply(error(status, &reason.code, &reason.message)));
             }
         };
         let owner_admitted = self.plan.ownership.as_ref().map_or(Ok(true), |lease| {
@@ -4806,7 +4855,7 @@ impl Exchange<'_> {
         } = attempt;
         let Opening {
             status,
-            parts: response_parts,
+            parts: mut response_parts,
             body,
             prefix,
             mut ended,
@@ -4819,6 +4868,16 @@ impl Exchange<'_> {
         if preinspected {
             ended = false;
         }
+        let body = super::extra::answered(
+            self.gateway,
+            self.plan.keeping.as_ref(),
+            &route,
+            status,
+            self.parts,
+            &mut response_parts,
+            &prefix,
+            body,
+        );
         let replay_unsafe = failed && failure_kind == code::FIRST_BYTE_TIMEOUT;
         if replay_unsafe {
             self.failover.failure(super::failover::Failure::Transport);
@@ -5125,7 +5184,10 @@ async fn forward_inner(
         .registry
         .freeze
         .request(super::freeze::Scope::Client(gateway.client_id()));
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
+    if let Some(refused) = super::extra::resume(&gateway, &mut parts) {
+        return refused;
+    }
     let replay = match Replay::capture_progress(
         body,
         gateway.0.spool.path(),

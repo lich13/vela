@@ -61,7 +61,7 @@ pub struct Service {
 fn now() -> u64 {
     crate::storage::now_ms().max(0) as u64
 }
-fn digest(value: &str) -> storage::DigestBytes {
+pub(super) fn digest(value: &str) -> storage::DigestBytes {
     let normalized = url::Url::parse(value.trim())
         .map(|url| url.to_string())
         .unwrap_or_else(|_| value.trim().to_owned());

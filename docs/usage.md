@@ -40,6 +40,12 @@ Claude Code、Antigravity 和 pi 不参与按年龄归档。其他客户端最�
 
 费用为 USD 估算值，支持缓存时长、服务等级、长上下文和已报告的媒体 Token 维度。信息不足时显示“未定价”，不猜测相似模型。内置 Token 价卡及明确别名依据 Sub2API `a3298b4` 随应用更新，Cyber 等独立变体分别计价，未知型号保持未定价；图片数量、视频秒数等计量不在此范围。Gemini 模型名末尾的思考档位和 `-tiered` 后缀只在去掉后的基础名有价格时才去掉，基础名仅 models.dev 有价时也按基础名计价（如 `gemini-4-neon-xhigh` 按 `gemini-4-neon`）；固定价格、远端价格和内置价卡的优先顺序不变，其他家族不做同样处理。DeepSeek 时段价格使用请求发生时间。已计价记录保留当时单价、来源、匹配依据和倍率；新价格只用于新请求及历史未定价记录。远端或 models.dev 价格变化后，以同一轮价格快照每批补价 128 条，批间释放写锁，覆盖明细和日汇总，中断可重试。
 
+图片与向量（v0.60.0，见[客户端网关](gateway.md)的“图片、向量、文件与缓存接口”）按请求里的模型、沿用上面的 Token 价卡计价，不另设按次价格：
+
+- **图片生成**：Codex 的 `/v1/images/generations`、`/v1/images/edits` 记为“图片生成”。按响应 `usage` 计：`input_tokens_details.image_tokens` 为图片输入、其余输入（`text_tokens`）为文字输入，`output_tokens_details.image_tokens` 为图片输出；响应只给出 `output_tokens` 时，图片接口的输出全部视为图片输出。分别乘以该模型的文字输入、图片输入、图片输出单价；价卡缺少所需的图片单价时记为未定价（内置价卡中已知的图片模型按其文字单价计，与对话请求的规则相同）。请求里没有模型时记为未定价。
+- **向量嵌入**：Gemini 的 `:embedContent`、`:batchEmbedContents` 记为“向量嵌入”，按响应 `usageMetadata.promptTokenCount` 乘以该模型的输入单价；向量不是输出 Token，输出记为 0。响应没有 `usageMetadata` 时记为未定价。
+- 文件上传、文件与缓存的读写不留用量记录；引用缓存的生成请求照常按 `cachedContentTokenCount` 计缓存读取。Gemini 对缓存按存储时长另行计费，Vela 不估算这部分。
+
 ## 服务端工具费
 
 生成请求的响应里，供应商自己执行的服务端工具（网络搜索、X 搜索、网页抓取、代码执行、Gemini 检索）在 Token 费之外另按次计费，只加在生成请求上，压缩请求不加。Claude Code 与 Grok Build 经“接管网络搜索请求”交给承接方的搜索请求同样是生成请求：照常按 Token 计费，再加这笔工具费。Codex 的 `/v1/alpha/search` 与 DSH 的 `/v1/tools/search`、`/v1/tools/fetch` 仍按“网络搜索”“网页抓取”按次计费（见[网关](gateway.md)），不另加工具费。

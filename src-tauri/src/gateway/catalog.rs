@@ -27,6 +27,11 @@ pub struct View {
     pub provider_id: String,
     pub version: String,
     pub models: Vec<String>,
+    /// What the provider's own Gemini list declared each model it named
+    /// serves (`supportedGenerationMethods`): embedding models among them,
+    /// which `models`, of those that generate, leaves out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub methods: BTreeMap<String, Vec<String>>,
     pub checked_at: Option<u64>,
     pub stale: bool,
     pub error: Option<String>,
@@ -86,6 +91,7 @@ impl Service {
             provider_id: id.into(),
             version: version.into(),
             models: vec![],
+            methods: BTreeMap::new(),
             checked_at: None,
             stale: false,
             error: None,
@@ -196,9 +202,10 @@ impl Service {
         next_view.checked_at = Some(now());
         next_view.retry_at = None;
         match result {
-            Ok(Ok(models)) => {
+            Ok(Ok((models, methods))) => {
                 next_view.version = input.version.clone();
                 next_view.models = models;
+                next_view.methods = methods;
                 next_view.stale = false;
                 next_view.error = None;
             }
@@ -370,6 +377,22 @@ pub(super) fn agy_models(gateway: &super::Gateway) -> Result<Vec<serde_json::Val
     let usage = gateway.0.usage.lock().clone();
     let prices = usage.as_ref().and_then(|u| u.prices().ok());
     let (choices, _) = gateway.0.model_list.snapshot();
+    let declared = declared_methods(gateway);
+    // Models that embed and do not generate are listed after the rest, as
+    // their providers declared them: no list of chat models names them.
+    let embedding: Vec<_> = declared
+        .iter()
+        .filter(|(id, methods)| {
+            embeds(methods) && !methods.iter().any(|m| m == "generateContent") && !ids.contains(id)
+        })
+        .map(|(id, methods)| {
+            serde_json::json!({
+                "name": format!("models/{id}"),
+                "displayName": id,
+                "supportedGenerationMethods": methods,
+            })
+        })
+        .collect();
     Ok(ids
         .iter()
         // A model is named in the address of every request for it.
@@ -384,7 +407,10 @@ pub(super) fn agy_models(gateway: &super::Gateway) -> Result<Vec<serde_json::Val
             let mut model = serde_json::json!({
                 "name": format!("models/{id}"),
                 "displayName": known.as_ref().and_then(|m| m.name.as_deref()).unwrap_or(id),
-                "supportedGenerationMethods": ["generateContent", "countTokens"],
+                "supportedGenerationMethods": declared
+                    .get(id)
+                    .filter(|methods| !methods.is_empty())
+                    .map_or_else(|| serde_json::json!(["generateContent", "countTokens"]), |m| m.clone().into()),
             });
             if let Some(context) = known.as_ref().and_then(|m| m.context) {
                 model["inputTokenLimit"] = context.into();
@@ -395,6 +421,7 @@ pub(super) fn agy_models(gateway: &super::Gateway) -> Result<Vec<serde_json::Val
             let tiers = agy_effort_tiers(id, &model, &ids);
             std::iter::once(model).chain(tiers)
         })
+        .chain(embedding)
         .collect())
 }
 /// How long Antigravity's list request waits on the providers' own lists. A
@@ -965,10 +992,13 @@ fn codex_merge(
     }
     serde_json::json!({ "models": entries })
 }
+/// The models a provider lists that generate, and what its list declared each
+/// model it named serves, where the list is Gemini's own.
+type Listed = (Vec<String>, BTreeMap<String, Vec<String>>);
 async fn fetch(
     input: &Query,
     connection: Option<&super::grok_config::Connection>,
-) -> std::result::Result<Vec<String>, Failure> {
+) -> std::result::Result<Listed, Failure> {
     let fail = |message: &str| (message.to_owned(), None);
     let claude = input.client_id == super::ClientId::Claude
         || connection.is_some_and(|c| c.protocol == super::grok_config::Protocol::Messages);
@@ -1003,6 +1033,7 @@ async fn fetch(
     };
     let mut url = url::Url::parse(&target.to_string()).map_err(|_| fail("模型接口地址无效"))?;
     let mut models = Vec::new();
+    let mut methods = BTreeMap::new();
     let mut total = 0usize;
     let mut cursors = std::collections::HashSet::new();
     // Whether the list is asked for in Gemini's own form. A relay may speak
@@ -1102,6 +1133,9 @@ async fn fetch(
             .get(if native { "models" } else { "data" })
             .and_then(|v| v.as_array())
             .ok_or_else(|| fail("无法识别模型列表，可手动添加模型 ID"))?;
+        if native {
+            methods.extend(data.iter().filter_map(declared));
+        }
         let page: Vec<String> = data
             .iter()
             .filter_map(|v| {
@@ -1134,7 +1168,7 @@ async fn fetch(
             .map(str::to_owned)
             .collect();
         models.extend(page);
-        if models.len() > 4096 {
+        if models.len() > 4096 || methods.len() > 4096 {
             return Err(fail("单供应商模型列表超过 4,096 个"));
         }
         let (more, last, after) = if native {
@@ -1167,7 +1201,54 @@ async fn fetch(
     }
     models.sort();
     models.dedup();
-    Ok(models)
+    methods.retain(|id, _| !id.contains(&input.token));
+    Ok((models, methods))
+}
+/// A model of a Gemini list, and the methods it declared it serves.
+fn declared(model: &serde_json::Value) -> Option<(String, Vec<String>)> {
+    let name = model["name"].as_str()?;
+    let id = name.strip_prefix("models/").unwrap_or(name);
+    let methods: Vec<String> = model["supportedGenerationMethods"]
+        .as_array()?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|m| !m.is_empty() && m.len() <= 64 && m.bytes().all(|c| c.is_ascii_alphanumeric()))
+        .take(32)
+        .map(str::to_owned)
+        .collect();
+    (super::gemini::valid_model(id) && id.len() <= 256).then(|| (id.to_owned(), methods))
+}
+/// Whether a model that declared `methods` embeds contents.
+pub(super) fn embeds(methods: &[String]) -> bool {
+    methods
+        .iter()
+        .any(|m| matches!(m.as_str(), "embedContent" | "batchEmbedContents"))
+}
+/// What the lists of the providers in the queue declared each model serves.
+fn declared_methods(gateway: &super::Gateway) -> BTreeMap<String, Vec<String>> {
+    let providers: Vec<_> = gateway
+        .request_state()
+        .store
+        .queue()
+        .into_iter()
+        .map(|p| (p.id.clone(), p.version.clone()))
+        .collect();
+    let mut methods: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (id, version) in providers {
+        let cached = gateway.0.catalog.cached(&id, &version);
+        if cached.stale {
+            continue;
+        }
+        for (model, declared) in cached.methods {
+            let known = methods.entry(model).or_default();
+            for method in declared {
+                if !known.contains(&method) {
+                    known.push(method);
+                }
+            }
+        }
+    }
+    methods
 }
 /// Points `url` at the page after `cursor`, in place of any `after` it had.
 pub(crate) fn next_page(url: &mut url::Url, after: &str, cursor: &str) {

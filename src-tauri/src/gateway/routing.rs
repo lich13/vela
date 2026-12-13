@@ -52,6 +52,11 @@ pub enum Requirement {
     /// health of each tool apart from that of its models.
     Tool(super::model::Delegated),
     Model(String),
+    /// A call of one of the provider's models at an endpoint beside its chat
+    /// ones: images it makes, vectors it embeds. The model is the one asked
+    /// for, kept for its price and its health; a list of chat models is no
+    /// list of these, and what serves them is the provider's ability to.
+    Endpoint(String),
     Unknown,
 }
 impl Requirement {
@@ -63,7 +68,7 @@ impl Requirement {
     }
     pub fn allows(&self, allowed: Option<&[String]>) -> bool {
         match (self, allowed) {
-            (Self::Resource | Self::Tool(_), _) | (_, None) => true,
+            (Self::Resource | Self::Tool(_) | Self::Endpoint(_), _) | (_, None) => true,
             (Self::Model(model), Some(allowed)) => allowed.contains(model),
             (Self::Unknown, Some(_)) => false,
         }
@@ -94,8 +99,11 @@ fn under(path: &str, prefix: &str) -> bool {
     path == prefix || path.starts_with(&format!("{prefix}/"))
 }
 pub fn resource(method: &hyper::Method, path: &str) -> bool {
-    if super::gemini::model(path).is_some() {
+    if super::gemini::called(path).is_some() {
         return false;
+    }
+    if super::gemini::upload(path) || super::gemini::kept(path).is_some() {
+        return true;
     }
     let path = unversioned(path);
     ["/models", "/files", "/uploads"]
@@ -107,12 +115,13 @@ pub fn resource(method: &hyper::Method, path: &str) -> bool {
 /// arrived: what a provider keeps as it is however often it is asked, and a
 /// call of a model, which makes nothing that would then be there twice.
 /// So does a web tool of DeepSeek Harness, which only reads what is there.
-/// Whatever else is posted may have made a file, an upload or a batch already.
+/// Whatever else is posted may have made a file, an upload or a batch already,
+/// and the bytes of a Gemini upload are not sent twice by whatever method.
 pub fn repeatable(client: super::ClientId, method: &hyper::Method, path: &str) -> bool {
-    method.is_idempotent()
+    (method.is_idempotent() && !super::gemini::upload(path))
         || super::delegation::dsh_tool(client, method, path).is_some()
         || (*method == hyper::Method::POST
-            && (super::gemini::model(path).is_some()
+            && (super::gemini::called(path).is_some()
                 || matches!(
                     unversioned(path.trim_end_matches('/')).as_str(),
                     "/responses"

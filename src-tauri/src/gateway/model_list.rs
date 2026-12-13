@@ -826,6 +826,7 @@ mod tests {
                     provider_id: p.id.clone(),
                     version: p.version.clone(),
                     models: vec!["cached".into(), "shared".into()],
+                    methods: BTreeMap::new(),
                     checked_at: Some(1),
                     stale: false,
                     error: None,
