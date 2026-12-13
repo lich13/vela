@@ -391,17 +391,17 @@ fn rejection(
         None if kind.ends_with("TIMEOUT") => StatusCode::GATEWAY_TIMEOUT,
         None => StatusCode::BAD_GATEWAY,
     };
-    error(
-        mapped,
-        kind,
-        match kind {
-            code::FIRST_BYTE_TIMEOUT => "上游首字节超时",
-            code::STREAM_TIMEOUT => "上游流式响应超时",
-            code::STREAM_INTERRUPTED => "上游响应提前中断",
-            code::NETWORK => "连接上游供应商失败",
-            _ => "上游拒绝了请求",
-        },
-    )
+    error(mapped, kind, rejection_message(kind))
+}
+/// What the client is told of a failure of this kind that says nothing itself.
+fn rejection_message(kind: &str) -> &'static str {
+    match kind {
+        code::FIRST_BYTE_TIMEOUT => "上游首字节超时",
+        code::STREAM_TIMEOUT => "上游流式响应超时",
+        code::STREAM_INTERRUPTED => "上游响应提前中断",
+        code::NETWORK => "连接上游供应商失败",
+        _ => "上游拒绝了请求",
+    }
 }
 fn claude_rejection_response(
     status: Option<u16>,
@@ -462,13 +462,7 @@ fn claude_rejection_response(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(match kind {
-            code::FIRST_BYTE_TIMEOUT => "上游首字节超时",
-            code::STREAM_TIMEOUT => "上游流式响应超时",
-            code::STREAM_INTERRUPTED => "上游响应提前中断",
-            code::NETWORK => "连接上游供应商失败",
-            _ => "上游拒绝了请求",
-        });
+        .unwrap_or(rejection_message(kind));
     Response::builder()
         .status(mapped_status)
         .header(header::CONTENT_TYPE, "application/json")
