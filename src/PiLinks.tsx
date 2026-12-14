@@ -44,7 +44,7 @@ export default function PiLinks({
     <details className="advanced gateway-keys pi-links" open>
       <summary>接入其他平台</summary>
       <p className="muted pi-links-hint">
-        在 pi 的 /model 选择 vela-codex 等节点的模型，请求经该平台的网关转发。上游可能拒绝非官方客户端的请求。
+        在 pi 的 /model 选择 vela-codex 等节点的模型，请求经该平台的网关、以该平台客户端记下的身份转发。
       </p>
       <div className="policy-parameters">
         {links.map((item) => {
