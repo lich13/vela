@@ -76,7 +76,7 @@ export function piLinkNotes(link: PiLinkInfo): string[] {
       : []),
     ...(link.enabled && link.identityMissing
       ? [
-          `尚未记录 ${client} 的客户端身份，按 pi 自己的身份转发；经网关正常使用一次 ${client} 后生效`,
+          `尚未记录 ${client} 的客户端身份，按 pi 自己的身份转发；正常启用 ${client} 网关并使用一次后生效${link.clientId === "codex" ? "，Codex 目录还需有有效的 installation_id" : ""}`,
         ]
       : []),
     ...(node ? [node] : []),

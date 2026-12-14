@@ -1025,10 +1025,14 @@ async fn upstream_request(
         };
         (holder, level)
     });
-    // Codex's installation goes in a request for a response as well.
-    let installation = linked
-        .and_then(|linked| linked.installation())
-        .filter(|_| parts.method == hyper::Method::POST && is_responses_path(parts.uri.path()));
+    // Codex's installation goes in a request for a response as well, where
+    // the body is held in memory: a larger one is sent on as it streams, and
+    // carries it in its headers alone.
+    let installation = linked.and_then(|linked| linked.installation()).filter(|_| {
+        parts.method == hyper::Method::POST
+            && is_responses_path(parts.uri.path())
+            && replay.length <= replay::MEMORY_LIMIT as u64
+    });
     let within: Vec<_> = effort
         .map(|(holder, level)| (holder, "effort", level))
         .into_iter()
@@ -1456,8 +1460,9 @@ async fn plan(
     // compaction, which pi's requests do not tell of.
     let pi = caller(gateway, &parts.extensions) == super::ClientId::Pi;
     // It goes upstream as that platform's client does, as a test of a
-    // provider does, where the client's identity was recorded.
-    let linked = (pi && gateway.client_id() != super::ClientId::Pi)
+    // provider does, where the client's identity was recorded. pi speaks
+    // HTTP alone: a tunnel opened with its key goes as it came.
+    let linked = (pi && !websocket && gateway.client_id() != super::ClientId::Pi)
         .then(|| gateway.linked_identity())
         .flatten();
     // Claude's conversations have no owner until a provider of the queue

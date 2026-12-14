@@ -10,7 +10,7 @@ use hyper::{
 use std::{io, path::Path, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub type WireBody = UnsyncBoxBody<Bytes, BoxError>;
-const MEMORY_LIMIT: usize = 2 * 1024 * 1024;
+pub(super) const MEMORY_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_BODY: u64 = 1024 * 1024 * 1024;
 pub(super) fn decode_prefix(
     bytes: &[u8],

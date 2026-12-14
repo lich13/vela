@@ -37,6 +37,9 @@ export default function PiLinks({
     (web?.backends ?? []).flatMap((b) => (b.model ? [[b.backend, b.model]] : [])),
   );
   // Every platform but Claude Code serves a provider of pi-web-access's.
+  // An instance before v0.63.1 tells nothing of identities and sends pi as
+  // it came.
+  const identified = links.some((l) => l.identityMissing !== undefined);
   const platforms = links
     .filter((l) => l.clientId !== "claude")
     .map((l) => clientName(l.clientId));
@@ -44,7 +47,10 @@ export default function PiLinks({
     <details className="advanced gateway-keys pi-links" open>
       <summary>接入其他平台</summary>
       <p className="muted pi-links-hint">
-        在 pi 的 /model 选择 vela-codex 等节点的模型，请求经该平台的网关、以该平台客户端记下的身份转发。
+        在 pi 的 /model 选择 vela-codex 等节点的模型，请求经该平台的网关
+        {identified
+          ? "、以该平台客户端记下的身份转发。"
+          : "转发。上游可能拒绝非官方客户端的请求。"}
       </p>
       <div className="policy-parameters">
         {links.map((item) => {

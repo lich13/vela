@@ -356,7 +356,7 @@ it("says what stands of a link beside its switch", () => {
   expect(
     piLinkNotes(linkOf("codex", { enabled: true, identityMissing: true })),
   ).toEqual([
-    "尚未记录 Codex 的客户端身份，按 pi 自己的身份转发；经网关正常使用一次 Codex 后生效",
+    "尚未记录 Codex 的客户端身份，按 pi 自己的身份转发；正常启用 Codex 网关并使用一次后生效，Codex 目录还需有有效的 installation_id",
   ]);
   expect(piLinkNotes(linkOf("codex", { identityMissing: true }))).toEqual([]);
   expect(

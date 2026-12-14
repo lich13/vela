@@ -1111,6 +1111,38 @@ async fn codex_s_own_request_goes_as_it_came_beside_the_identity_pi_is_sent_with
 }
 
 #[tokio::test]
+async fn pi_s_request_too_large_to_hold_goes_through_a_link_as_it_streams_with_the_identity() {
+    let f = fixture().await;
+    let (port, sent) = recorder(false).await;
+    f.add_codex(
+        &format!("http://127.0.0.1:{port}/v1"),
+        &["c-one"],
+        json!({}),
+    );
+    f.codex_identity(true);
+    f.codex
+        .start(&f.codex.view().revision, &f.codex_home)
+        .await
+        .unwrap();
+    f.link(ClientId::Codex, true).await.unwrap();
+    let key = f.linked_keys(&f.codex)[0].token.clone();
+    // Past what is held in memory, the body is sent on as it came: the
+    // installation goes in the headers alone.
+    let mut body = pi_body();
+    body["input"][1]["content"] = json!("x".repeat(3 * 1024 * 1024));
+    let response = f.send("/v1/responses", &key, PI_HEADERS, &body).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    let (_, headers, sent_body) = sent.lock()[0].clone();
+    assert_eq!(sent_body.as_ref(), serde_json::to_vec(&body).unwrap());
+    assert_eq!(headers["user-agent"], CODEX_AGENT);
+    assert_eq!(headers["originator"], CODEX_ORIGINATOR);
+    assert_eq!(headers["x-codex-installation-id"], INSTALLATION_ID);
+    assert_eq!(headers["thread-id"], "fixture-pi-session");
+    f.codex.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn pi_s_request_that_is_no_json_goes_through_a_link_as_it_came_beside_the_identity() {
     let f = fixture().await;
     let (port, sent) = recorder(false).await;
