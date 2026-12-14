@@ -70,7 +70,12 @@ fn window(id: &str, used: i64, starts: i64, ends: i64) -> Window {
     }
 }
 fn windows(week_used: i64) -> Vec<Window> {
-    let at = now();
+    windows_at(now(), week_used)
+}
+/// The periods Claude tells of as read at `at`. Two reads of the same
+/// periods are built of one `at`: Claude tells their ends the same from one
+/// read to the next.
+fn windows_at(at: i64, week_used: i64) -> Vec<Window> {
     vec![
         window("five_hour", 20, at - HOUR, at + 4 * HOUR),
         window("seven_day", week_used, at - 48 * HOUR, at + 120 * HOUR),
@@ -274,10 +279,11 @@ async fn a_login_claude_was_asked_of_too_often_is_not_asked_again_before_it_may_
 #[tokio::test]
 async fn a_period_reset_ahead_of_its_time_is_told_and_kept() {
     let (dir, usage) = setup("reset", logins(now() + HOUR));
+    let at = now();
     let fake = Fake {
         claude: Mutex::new(vec![
-            Ok(windows(60)),
-            Ok(windows(5)),
+            Ok(windows_at(at, 60)),
+            Ok(windows_at(at, 5)),
             Err("Claude 额度查询失败，请重试"),
         ]),
         ..Fake::default()
@@ -308,8 +314,9 @@ async fn a_period_reset_ahead_of_its_time_is_told_and_kept() {
 async fn a_login_no_saved_account_holds_yet_is_told_as_no_account_s() {
     let auth = logins(now() + HOUR);
     let (dir, usage) = setup("switched", auth.clone());
+    let at = now();
     let fake = Fake {
-        claude: Mutex::new(vec![Ok(windows(60)), Ok(windows(5))]),
+        claude: Mutex::new(vec![Ok(windows_at(at, 60)), Ok(windows_at(at, 5))]),
         ..Fake::default()
     };
     let (first, _) = ask(&fake, &dir, &usage, asked(true)).await;
