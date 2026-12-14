@@ -156,6 +156,9 @@ pub struct PiLinkInfo {
     /// The link is on and its gateway has no longer the key it was handed;
     /// a new one is handed out as pi's gateway next starts or stops.
     pub key_missing: bool,
+    /// The link is on and its gateway has recorded no identity of its
+    /// client's yet: pi's requests go upstream as pi's.
+    pub identity_missing: bool,
 }
 
 /// What stands of a link's node in pi's files.
@@ -498,14 +501,15 @@ impl Gateway {
             .filter(|client| listed(*client))
             .map(|client| {
                 let link = links.get(client);
-                let (target_running, held) = self
+                let (target_running, held, identity_missing) = self
                     .0
                     .registry
                     .gateway(client)
                     .map(|target| {
                         let held =
                             link.is_some_and(|link| target.link_token(&link.key_id).is_some());
-                        (target.0.inner.lock().running, held)
+                        let identity_missing = link.is_some() && target.linked_identity().is_none();
+                        (target.0.inner.lock().running, held, identity_missing)
                     })
                     .unwrap_or_default();
                 let PiLinkNode {
@@ -522,6 +526,7 @@ impl Gateway {
                     models,
                     target_running,
                     key_missing: link.is_some() && !held,
+                    identity_missing,
                 }
             })
             .collect()

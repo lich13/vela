@@ -187,6 +187,7 @@ async fn the_view_carries_pi_s_part_and_every_provider_s_way_of_sending_its_key(
             "models": [],
             "targetRunning": false,
             "keyMissing": false,
+            "identityMissing": false,
         })
     );
     let listed: Vec<_> = links
