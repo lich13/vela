@@ -68,6 +68,18 @@ fn decode(bytes: Bytes, encoding: &str, limit: usize) -> Result<Bytes, BoxError>
     }
     decode_prefix(&bytes, encoding, limit).map(Bytes::from)
 }
+/// `held`, an object of the request, with `member` set to `text`: an object
+/// of that member alone where there was none, or the null a client sends
+/// for none.
+fn set_within(held: Option<serde_json::Value>, member: &str, text: String) -> serde_json::Value {
+    match held {
+        Some(serde_json::Value::Object(mut object)) => {
+            object.insert(member.into(), text.into());
+            serde_json::Value::Object(object)
+        }
+        _ => serde_json::json!({ member: text }),
+    }
+}
 pub fn empty() -> WireBody {
     Full::new(Bytes::new())
         .map_err(|e| match e {})
@@ -668,23 +680,26 @@ impl Replay {
         .await
         .map_err(|_| io::Error::other("request inspection interrupted"))?
     }
-    /// The request sent as another model, at another reasoning effort, or
-    /// both. `effort` names the object of the request that holds the effort
-    /// and the level to set in it; the rest of that object is kept. For
-    /// Claude on Vertex AI, `vertex` is the provider's address and the
-    /// request's path: the body is made Vertex AI's, and where it goes comes
-    /// back with it.
+    /// The request sent as another model, with other settings, or both.
+    /// Each of `within` names an object of the request, a member of it and
+    /// the text to set it to, as a reasoning effort is set in the object
+    /// that holds it; the rest of that object is kept. For Claude on Vertex
+    /// AI, `vertex` is the provider's address and the request's path: the
+    /// body is made Vertex AI's, and where it goes comes back with it.
     pub async fn rewritten(
         &self,
         encoding: &str,
         model: Option<&str>,
-        effort: Option<(&'static str, &str)>,
+        within: &[(&'static str, &'static str, &str)],
         vertex: Option<(&str, &str)>,
     ) -> Result<(Bytes, Option<String>), BoxError> {
         let bytes = self.prefix(MAX_BODY as usize).await?;
         let encoding = encoding.to_owned();
         let model = model.map(str::to_owned);
-        let effort = effort.map(|(holder, level)| (holder, level.to_owned()));
+        let within: Vec<_> = within
+            .iter()
+            .map(|&(holder, member, text)| (holder, member, text.to_owned()))
+            .collect();
         let vertex = vertex.map(|(base, path)| (base.to_owned(), path.to_owned()));
         tokio::task::spawn_blocking(move || {
             let decoded = decode(bytes, &encoding, MAX_BODY as usize + 1)?;
@@ -699,19 +714,9 @@ impl Replay {
                 if let Some(model) = model {
                     object.insert("model".into(), model.into());
                 }
-                if let Some((holder, level)) = effort {
-                    match object
-                        .get_mut(holder)
-                        .and_then(serde_json::Value::as_object_mut)
-                    {
-                        Some(held) => {
-                            held.insert("effort".into(), level.into());
-                        }
-                        // Absent, or the null a client sends for no reasoning.
-                        None => {
-                            object.insert(holder.into(), serde_json::json!({ "effort": level }));
-                        }
-                    }
+                for (holder, member, text) in within {
+                    let held = object.get_mut(holder).map(serde_json::Value::take);
+                    object.insert(holder.into(), set_within(held, member, text));
                 }
                 let address = super::vertex::request(&base, &path, object)
                     .ok_or_else(|| io::Error::other("no vertex address"))?;
@@ -733,20 +738,11 @@ impl Replay {
                     std::borrow::Cow::Owned(serde_json::value::to_raw_value(&model)?),
                 );
             }
-            if let Some((holder, level)) = effort {
-                let updated = match map
+            for (holder, member, text) in within {
+                let held = map
                     .get(holder)
-                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
-                    .and_then(|val| match val {
-                        serde_json::Value::Object(mut obj) => {
-                            obj.insert("effort".into(), level.clone().into());
-                            Some(serde_json::Value::Object(obj))
-                        }
-                        _ => None,
-                    }) {
-                    Some(val) => val,
-                    None => serde_json::json!({ "effort": level }),
-                };
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok());
+                let updated = set_within(held, member, text);
                 map.insert(
                     holder.into(),
                     std::borrow::Cow::Owned(serde_json::value::to_raw_value(&updated)?),

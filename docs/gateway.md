@@ -269,10 +269,11 @@ pi 把 Key 里的 `$NAME`、`${NAME}` 读作环境变量、以 `!` 开头的读�
   DSH 节点只列 Flash 与 Pro 两个官方模型 ID，并另写 DeepSeek 所需的 `compat`（`maxTokensField: "max_tokens"`、`thinkingFormat: "deepseek"`、`requiresReasoningContentOnAssistantMessages: true`、`supportsStore: false`、`supportsDeveloperRole: false`）。
 - **状态**：每行显示节点里的模型数，以及：目标平台网关未启用时“<平台> 网关未启用，请求会被拒绝，pi 不会重试”；Key 在别处被删除时“接入 Key 已被删除，将在 pi 网关下次启停时重新发放”；节点被外部修改、已有同名节点、`auth.json` 有同名登录，含义与 `vela` 节点相同。只有出问题的那个节点停写，其他节点照常；运行中打开接入遇到同名节点或登录时拒绝，提示同 `vela` 节点（节点名换成 `vela-codex` 等）。“重新写入”一次覆盖确认框列出的所有被外部修改的节点。
 - **请求**：网关凭“pi 接入”Key 认出 pi 的请求，按 pi 的方式处理：网关自己的错误按 pi 请求的协议成形并带 `out of budget: `／`insufficient_quota: ` 前缀（目标平台网关已停用时返回 503“网关已停止”，pi 不会重试）；目标平台的供应商开启无尽模式时，四种协议的流式请求都提前开流，保活与开流后的错误同上文“请求”；“新线程”按 pi 的会话标识与协议识别对话（见“新线程”），“压缩后接管”不适用。请求的用量记在目标平台这把 Key 名下。
+- **客户端身份**：发往上游的请求换成目标平台客户端的身份，与该平台的“连接测试”用同一份记录（见[客户端](clients.md)的“供应商测试与检测”）：Codex 用网关记下的 User-Agent 与 originator，加上当前 Codex 目录的 installation_id（`x-codex-installation-id` 标头，Responses 请求的 `client_metadata` 中也补上），pi 请求没带 `thread-id` 时用 pi 自己的会话标识；Claude Code、Grok Build、DSH、Antigravity 只换 User-Agent。只改发往上游的那份请求，提示词、`prompt_cache_key`、Vela 的会话识别与用量归属都不变。目标平台还没有记下完整身份（从未经网关正常用过该平台，或 Codex 目录读不到有效的 installation_id）时，按 pi 自己的身份原样转发，接入行提示“尚未记录 <平台> 的客户端身份”，经网关正常用一次该平台后生效。
 - **默认模型**：接入节点的模型也可设为 pi 默认模型（见上文）；断开默认模型所在的接入时，默认模型一并还原。
 - **补偿**：Vela 启动、pi 网关启用和停用时，核对接入与各平台的“pi 接入”Key：接入的 Key 不在了就重新发放并改写节点，没有对应接入的“pi 接入”Key 删除；恢复中断的写入时，引用已删除 Key 的节点不再写回。
 
-只接受 Codex 或 Claude Code 请求特征的上游可能拒绝经接入转来的 pi 请求；目标平台的网关停用期间，pi 在该节点上的请求都会失败。
+要求 Claude Code 完整请求特征（system 提示、`x-app`、`metadata.user_id` 等）的上游，以及上游的版本区间、黑名单等额外限制，仍可能拒绝经接入转来的 pi 请求；目标平台的网关停用期间，pi 在该节点上的请求都会失败。
 
 ### pi 网络搜索走 Vela
 

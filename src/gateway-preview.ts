@@ -145,12 +145,16 @@ function syncListener(port = gatewayDemo.settings.port, changed = false) {
   }
 }
 syncListener();
+/** The platforms whose gateway ran for its client, which records its identity. */
+const identified = new Set<string>();
 /** pi's links as the other gateways stand: a node for each while pi runs. */
 function syncLinks() {
   for (const link of piGatewayDemo.pi?.links ?? []) {
     const target = gateways.find((gw) => gw.clientId === link.clientId)!;
     const written = link.enabled && piGatewayDemo.running;
+    if (target.running) identified.add(target.clientId);
     link.targetRunning = target.running || !!target.piOnly;
+    link.identityMissing = link.enabled && !identified.has(link.clientId);
     link.node = written ? "managed" : "absent";
     link.models = written
       ? [{ id: `${link.clientId}-example`, protocol: "responses" }]

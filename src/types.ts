@@ -365,6 +365,8 @@ export type PiLinkInfo = {
   targetRunning: boolean;
   /** Linked, but the gateway no longer has the link's key; a new one is handed out as pi's gateway next starts or stops. */
   keyMissing: boolean;
+  /** Linked, but the gateway has recorded no identity of its client's yet: pi's requests go upstream as pi's. Absent from an instance before it. */
+  identityMissing?: boolean;
 };
 export type PiGatewayInfo = {
   /** `providers.vela` in models.json: not there, ours, ours but changed outside, or someone else's. */

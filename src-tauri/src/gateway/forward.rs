@@ -357,6 +357,13 @@ fn is_messages_path(path: &str) -> bool {
 fn is_count_tokens_path(path: &str) -> bool {
     path.trim_end_matches('/') == "/v1/messages/count_tokens"
 }
+/// A request for a response, or for a conversation compacted.
+fn is_responses_path(path: &str) -> bool {
+    matches!(
+        path.trim_end_matches('/'),
+        "/responses" | "/v1/responses" | "/responses/compact" | "/v1/responses/compact"
+    )
+}
 fn count_tokens_not_found() -> Response<WireBody> {
     Response::builder()
         .status(StatusCode::NOT_FOUND)
@@ -978,7 +985,8 @@ enum Unbuilt {
 /// address and its credentials. `model` is what the request is routed as and
 /// `client_model` what the client wrote: the body is rewritten when the
 /// provider maps the model, or when the request was given another one. Also
-/// returns the model sent in the client's place, if any.
+/// returns the model sent in the client's place, if any. `linked` is the
+/// client's identity pi's request through a link goes with.
 #[allow(clippy::too_many_arguments)]
 async fn upstream_request(
     route: &Route,
@@ -987,6 +995,7 @@ async fn upstream_request(
     model: Option<&str>,
     client_model: Option<&str>,
     effort: Option<&str>,
+    linked: Option<&super::testing::LinkedIdentity>,
     operation: crate::usage::model::Operation,
     request_budget: &super::wait_budget::WaitBudget,
     websocket: bool,
@@ -1016,6 +1025,15 @@ async fn upstream_request(
         };
         (holder, level)
     });
+    // Codex's installation goes in a request for a response as well.
+    let installation = linked
+        .and_then(|linked| linked.installation())
+        .filter(|_| parts.method == hyper::Method::POST && is_responses_path(parts.uri.path()));
+    let within: Vec<_> = effort
+        .map(|(holder, level)| (holder, "effort", level))
+        .into_iter()
+        .chain(installation.map(|id| ("client_metadata", "x-codex-installation-id", id)))
+        .collect();
     let encoding = content_encoding(&parts.headers).unwrap_or("identity");
     let mapped = if route.client_id == super::ClientId::Agy {
         // Antigravity labels every request for billing, which only Vertex AI
@@ -1037,7 +1055,7 @@ async fn upstream_request(
         }
         let address = (route.provider.base_url.as_str(), parts.uri.path());
         let built = replay
-            .rewritten(encoding, sent_model, effort, Some(address))
+            .rewritten(encoding, sent_model, &within, Some(address))
             .await
             .ok()
             .and_then(|(body, address)| Some((body, address?.parse().ok()?)));
@@ -1050,9 +1068,12 @@ async fn upstream_request(
         };
         uri = address;
         Some(body)
-    } else if sent_model.is_some() || effort.is_some() {
-        match replay.rewritten(encoding, sent_model, effort, None).await {
+    } else if sent_model.is_some() || !within.is_empty() {
+        match replay.rewritten(encoding, sent_model, &within, None).await {
             Ok((body, _)) => Some(body),
+            // The client's identity is no reason to refuse a request: one
+            // that cannot carry it goes as it came.
+            Err(_) if sent_model.is_none() && effort.is_none() => None,
             Err(_) => {
                 return Err(Unbuilt::Reject(Box::new(error(
                     StatusCode::BAD_REQUEST,
@@ -1091,6 +1112,11 @@ async fn upstream_request(
     upstream.headers_mut().remove(header::AUTHORIZATION);
     upstream.headers_mut().remove("x-api-key");
     upstream.headers_mut().remove("x-goog-api-key");
+    // Before the credentials, as a test sends it: an account's login keeps
+    // the originator, and a provider's own headers still come over it.
+    if let Some(linked) = linked {
+        linked.apply(upstream.headers_mut());
+    }
     // An account sends the login it stands signed in as now, and nothing
     // else of a provider's.
     if let Some(login) = route.login() {
@@ -1211,6 +1237,8 @@ struct Plan {
     /// What the request does with what a Gemini provider, or DeepSeek's,
     /// keeps for the client.
     keeping: Option<super::extra::Keeping>,
+    /// The client's identity pi's request through a link is sent with.
+    linked: Option<super::testing::LinkedIdentity>,
 }
 /// Inspects the request and narrows `ids` to the providers it may use.
 #[allow(clippy::too_many_arguments)]
@@ -1422,14 +1450,16 @@ async fn plan(
     } else {
         None
     };
-    let responses = matches!(
-        parts.uri.path().trim_end_matches('/'),
-        "/responses" | "/v1/responses" | "/responses/compact" | "/v1/responses/compact"
-    );
+    let responses = is_responses_path(parts.uri.path());
     // pi's request through another's gateway is kept as pi's own are: its
     // conversations by the session pi names, and none taken over after a
     // compaction, which pi's requests do not tell of.
     let pi = caller(gateway, &parts.extensions) == super::ClientId::Pi;
+    // It goes upstream as that platform's client does, as a test of a
+    // provider does, where the client's identity was recorded.
+    let linked = (pi && gateway.client_id() != super::ClientId::Pi)
+        .then(|| gateway.linked_identity())
+        .flatten();
     // Claude's conversations have no owner until a provider of the queue
     // asks for new or compacted ones; until then every request starts at the
     // head of the queue, as it always has.
@@ -1628,6 +1658,7 @@ async fn plan(
         usage_trace,
         delegated,
         keeping,
+        linked,
     })
 }
 /// The protocol of a pi call that names its session: one of the three whose
@@ -4975,6 +5006,7 @@ impl Exchange<'_> {
             self.plan.model.as_deref(),
             self.client_model(),
             self.ordinary.as_ref().and_then(|o| o.effort.as_deref()),
+            self.plan.linked.as_ref(),
             self.plan.operation,
             self.request_budget,
             self.websocket,

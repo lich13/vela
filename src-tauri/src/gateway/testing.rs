@@ -173,6 +173,43 @@ impl Target {
         })
     }
 }
+/// What pi's requests through a link to a gateway are sent upstream as: the
+/// identity a test of one of its providers sends, of the same record.
+pub(super) struct LinkedIdentity {
+    user_agent: header::HeaderValue,
+    /// Codex's originator and the id of its installation.
+    codex: Option<(header::HeaderValue, header::HeaderValue)>,
+}
+impl LinkedIdentity {
+    /// Puts the identity in place of pi's own in `headers`, which go
+    /// upstream. Codex's thread is pi's session where pi names none: never
+    /// the session or the thread recorded, which would send every
+    /// conversation of pi's as one of Codex's.
+    pub(super) fn apply(&self, headers: &mut HeaderMap) {
+        headers.insert(header::USER_AGENT, self.user_agent.clone());
+        let Some((originator, installation)) = &self.codex else {
+            return;
+        };
+        headers.insert("originator", originator.clone());
+        headers.insert("x-codex-installation-id", installation.clone());
+        if !headers.contains_key("thread-id") && !headers.contains_key("thread_id") {
+            if let Some(session) = ["session-id", "session_id"]
+                .into_iter()
+                .find_map(|name| headers.get(name))
+                .cloned()
+            {
+                headers.insert("thread-id", session);
+            }
+        }
+    }
+    /// The id of Codex's installation, which a request for a response
+    /// carries in its `client_metadata` as well.
+    pub(super) fn installation(&self) -> Option<&str> {
+        self.codex
+            .as_ref()
+            .and_then(|(_, installation)| installation.to_str().ok())
+    }
+}
 #[derive(Clone)]
 pub(crate) struct Candidate {
     pub id: String,
@@ -241,6 +278,44 @@ impl Gateway {
             user_agent: user_agent.as_bytes().to_vec(),
             codex,
         })
+    }
+    /// The identity pi's requests through a link to this gateway are sent
+    /// upstream with: what a test of a provider sends, from the same record
+    /// and as it is checked there. `None` on pi's own gateway, and where the
+    /// record is not whole: nothing is made up in its place, and pi's
+    /// requests go as they came.
+    pub(super) fn linked_identity(&self) -> Option<LinkedIdentity> {
+        let (user_agent, codex) = {
+            let state = self.request_state();
+            match self.client_id() {
+                ClientId::Pi => return None,
+                ClientId::Codex => {
+                    let mut headers = state
+                        .effective_codex_identity()?
+                        .headers(state.home.as_deref())
+                        .ok()?;
+                    let user_agent = headers.remove(header::USER_AGENT)?;
+                    let originator = headers.remove("originator")?;
+                    (user_agent, Some((originator, state.home.clone())))
+                }
+                _ => {
+                    let user_agent = state
+                        .effective_user_agent()
+                        .and_then(|raw| header::HeaderValue::from_bytes(raw).ok())
+                        .filter(|value| !value.is_empty())?;
+                    (user_agent, None)
+                }
+            }
+        };
+        // The installation is read with no lock held, as each test reads it.
+        let codex = match codex {
+            Some((originator, home)) => Some((
+                originator,
+                codex_installation(&user_agent, home.as_deref()).ok()?,
+            )),
+            None => None,
+        };
+        Some(LinkedIdentity { user_agent, codex })
     }
     pub(crate) fn test_endpoint(&self, id: &str, endpoint: Option<&str>) -> Result<String> {
         let state = self.request_state();

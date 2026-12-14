@@ -18,6 +18,20 @@ const SETTINGS: &str = "{\n  \"theme\": \"dark\",\n  \"defaultProvider\": \"anth
 const RESPONSES: &str = r#"{"id":"resp_fixture","object":"response","model":"c-one","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}"#;
 const RESPONSES_FIRST: &str = r#"{"model":"c-one","input":[{"role":"developer","content":"fixture"},{"role":"user","content":"fixture"}]}"#;
 const RESPONSES_LATER: &str = r#"{"model":"c-one","input":[{"role":"user","content":"fixture"},{"role":"assistant","content":"fixture"},{"role":"user","content":"fixture"}]}"#;
+const MESSAGES: &str = r#"{"id":"msg_fixture","type":"message","role":"assistant","model":"m","content":[],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+/// What a relay answers a request whose client is not Codex's own.
+const GATED: &str = r#"{"error":{"message":"This account only allows Codex official clients","type":"forbidden_error"}}"#;
+const PI_AGENT: &str = "pi/1.10.0 (darwin; node/v24.0.0; arm64)";
+const CODEX_AGENT: &str = "Codex Desktop/0.1.2 (fixture; arm64)";
+const CODEX_ORIGINATOR: &str = "Codex Desktop";
+const INSTALLATION_ID: &str = "11111111-2222-4333-8444-555555555555";
+/// What pi sends with a request for a response beside its key.
+const PI_HEADERS: &[(&str, &str)] = &[
+    ("user-agent", PI_AGENT),
+    ("session-id", "fixture-pi-session"),
+    ("x-client-request-id", "fixture-pi-session"),
+    ("x-stainless-lang", "js"),
+];
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -117,6 +131,25 @@ impl Fixture {
     }
     fn port(&self) -> u16 {
         self.pi.view().listener.port
+    }
+    /// Codex's identity, as its gateway records it from a request of
+    /// Codex's own in its directory; with `installed`, Codex's installation
+    /// has an id there too.
+    fn codex_identity(&self, installed: bool) {
+        if installed {
+            std::fs::write(self.codex_home.join("installation_id"), INSTALLATION_ID).unwrap();
+        }
+        self.codex.observe_home(&self.codex_home);
+        let mut headers = hyper::HeaderMap::new();
+        for (name, value) in [
+            ("user-agent", CODEX_AGENT),
+            ("originator", CODEX_ORIGINATOR),
+            ("session-id", "fixture-codex-session"),
+            ("thread-id", "fixture-codex-thread"),
+        ] {
+            headers.insert(name, value.parse().unwrap());
+        }
+        self.codex.remember_test_identity(&headers);
     }
     async fn send(
         &self,
@@ -793,6 +826,8 @@ async fn a_new_conversation_of_pi_s_through_a_link_goes_where_new_ones_go() {
         take_new_threads: Some(true),
     })
     .unwrap();
+    // Sent upstream as the Codex recorded, which leaves where it is kept alone.
+    f.codex_identity(true);
     f.codex
         .start(&f.codex.view().revision, &f.codex_home)
         .await
@@ -808,6 +843,10 @@ async fn a_new_conversation_of_pi_s_through_a_link_goes_where_new_ones_go() {
         let _ = response.bytes().await;
     }
     assert_eq!((first.lock().len(), second.lock().len()), (0, 2));
+    for sent in second.lock().iter() {
+        assert_eq!(sent["user-agent"], CODEX_AGENT);
+        assert_eq!(sent["thread-id"], "fixture-s");
+    }
     // Kept by the session pi names, in its protocol, as pi's own gateway keeps it.
     let owner = f
         .codex
@@ -867,5 +906,344 @@ async fn a_websocket_of_a_link_taken_back_is_not_let_on_by_the_link_made_again()
     assert_eq!(closed.close_reason().unwrap(), Some(code::LOCAL_AUTH));
     assert!(websocket(&f, &first.token).await.is_none());
     assert!(websocket(&f, &second.token).await.is_some());
+    f.codex.stop().await.unwrap();
+}
+
+/// Each request an upstream was sent: its path, headers and body.
+type Sent = Arc<parking_lot::Mutex<Vec<(String, hyper::HeaderMap, bytes::Bytes)>>>;
+
+/// An upstream that keeps what it is sent. With `gated`, it lets in only
+/// what Codex's official clients send, as a relay that asks for every
+/// signal it checks does: their agent, a header of Codex's, the session,
+/// the thread, and the installation in a request for a response.
+async fn recorder(gated: bool) -> (u16, Sent) {
+    let sent = Sent::default();
+    let port = serve({
+        let sent = sent.clone();
+        move |request: hyper::Request<hyper::body::Incoming>| {
+            let sent = sent.clone();
+            async move {
+                let (parts, body) = request.into_parts();
+                let body = body.collect().await.unwrap().to_bytes();
+                let path = parts.uri.path().to_owned();
+                let headers = parts.headers;
+                sent.lock()
+                    .push((path.clone(), headers.clone(), body.clone()));
+                let agent = headers
+                    .get("user-agent")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default();
+                let official =
+                    agent.starts_with("codex_cli_rs/") || agent.starts_with("Codex Desktop/");
+                let engine = headers
+                    .keys()
+                    .any(|key| key.as_str().starts_with("x-codex-"));
+                let installed = serde_json::from_slice::<Value>(&body).is_ok_and(|body| {
+                    body["client_metadata"]["x-codex-installation-id"].is_string()
+                });
+                let whole = official
+                    && engine
+                    && headers.contains_key("session-id")
+                    && headers.contains_key("thread-id")
+                    && installed;
+                let (status, text) = if gated && !whole {
+                    (403, GATED)
+                } else if path.ends_with("/messages") {
+                    (200, MESSAGES)
+                } else {
+                    (200, RESPONSES)
+                };
+                hyper::Response::builder()
+                    .status(status)
+                    .header(hyper::header::CONTENT_TYPE, "application/json")
+                    .body(replay::full(text))
+                    .unwrap()
+            }
+        }
+    })
+    .await;
+    (port, sent)
+}
+
+/// A request for a response as pi sends one: the system prompt in its input,
+/// its session as the cache's key, and metadata of its own.
+fn pi_body() -> Value {
+    json!({
+        "model": "c-one",
+        "input": [
+            {"role": "developer", "content": "fixture"},
+            {"role": "user", "content": "fixture"},
+        ],
+        "store": false,
+        "prompt_cache_key": "fixture-pi-session",
+        "client_metadata": {"fixture-kept": "kept"},
+    })
+}
+
+#[tokio::test]
+async fn pi_through_a_link_passes_a_gate_for_codex_alone_as_the_codex_recorded() {
+    let f = fixture().await;
+    let (port, sent) = recorder(true).await;
+    f.add_codex(
+        &format!("http://127.0.0.1:{port}/v1"),
+        &["c-one"],
+        json!({}),
+    );
+    f.codex_identity(true);
+    f.codex
+        .start(&f.codex.view().revision, &f.codex_home)
+        .await
+        .unwrap();
+    f.link(ClientId::Codex, true).await.unwrap();
+    assert!(!f.link_info(ClientId::Codex).identity_missing);
+    let key = f.linked_keys(&f.codex)[0].token.clone();
+
+    for path in ["/v1/responses", "/v1/responses/compact"] {
+        let response = f.send(path, &key, PI_HEADERS, &pi_body()).await;
+        assert_eq!(response.status(), 200, "{path}");
+        let _ = response.bytes().await;
+        let (seen, headers, body) = sent.lock().last().cloned().unwrap();
+        assert_eq!(seen, path, "{path}");
+        // The agent, the originator and the installation are those recorded.
+        assert_eq!(headers["user-agent"], CODEX_AGENT);
+        assert_eq!(headers["originator"], CODEX_ORIGINATOR);
+        assert_eq!(headers["x-codex-installation-id"], INSTALLATION_ID);
+        // The thread is pi's session, never the session or thread recorded.
+        assert_eq!(headers["session-id"], "fixture-pi-session");
+        assert_eq!(headers["thread-id"], "fixture-pi-session");
+        // The rest of pi's request goes as it came, in the provider's key.
+        assert_eq!(headers["x-client-request-id"], "fixture-pi-session");
+        assert_eq!(headers["x-stainless-lang"], "js");
+        assert_eq!(headers["authorization"], "Bearer fixture-upstream");
+        assert_eq!(headers["content-length"], body.len().to_string().as_str());
+        // The installation joins pi's metadata; nothing else of the body
+        // changes, the input and the cache's key among it.
+        let mut expected = pi_body();
+        expected["client_metadata"]["x-codex-installation-id"] = json!(INSTALLATION_ID);
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+    }
+    assert_eq!(sent.lock().len(), 2);
+    // pi's requests are no record of Codex's.
+    assert_eq!(f.codex.successful_user_agent().unwrap(), CODEX_AGENT);
+    f.codex.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn pi_through_a_link_goes_as_it_came_where_no_whole_identity_was_recorded() {
+    let f = fixture().await;
+    let (port, sent) = recorder(true).await;
+    f.add_codex(
+        &format!("http://127.0.0.1:{port}/v1"),
+        &["c-one"],
+        json!({}),
+    );
+    f.codex
+        .start(&f.codex.view().revision, &f.codex_home)
+        .await
+        .unwrap();
+    f.link(ClientId::Codex, true).await.unwrap();
+    assert!(f.link_info(ClientId::Codex).identity_missing);
+    // Linked to no other platform, no other row tells of it.
+    assert!(!f.link_info(ClientId::Claude).identity_missing);
+    let key = f.linked_keys(&f.codex)[0].token.clone();
+
+    // The relay's refusal is pi's, as it was.
+    let response = f.send("/v1/responses", &key, PI_HEADERS, &pi_body()).await;
+    assert_eq!(response.status(), 403);
+    let text = response.text().await.unwrap();
+    assert!(
+        text.contains("This account only allows Codex official clients"),
+        "{text}"
+    );
+    let sent = sent.lock().clone();
+    assert!(!sent.is_empty());
+    for (_, headers, body) in &sent {
+        assert_eq!(headers["user-agent"], PI_AGENT);
+        for name in ["originator", "x-codex-installation-id", "thread-id"] {
+            assert!(!headers.contains_key(name), "{name}");
+        }
+        assert_eq!(body.as_ref(), serde_json::to_vec(&pi_body()).unwrap());
+    }
+
+    // Codex's identity without its installation's id is none either; with
+    // it, it is whole.
+    f.codex_identity(false);
+    assert!(f.link_info(ClientId::Codex).identity_missing);
+    f.codex_identity(true);
+    assert!(!f.link_info(ClientId::Codex).identity_missing);
+    f.codex.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn codex_s_own_request_goes_as_it_came_beside_the_identity_pi_is_sent_with() {
+    let f = fixture().await;
+    let (port, sent) = recorder(false).await;
+    f.add_codex(
+        &format!("http://127.0.0.1:{port}/v1"),
+        &["c-one"],
+        json!({}),
+    );
+    f.codex_identity(true);
+    f.codex
+        .start(&f.codex.view().revision, &f.codex_home)
+        .await
+        .unwrap();
+    f.link(ClientId::Codex, true).await.unwrap();
+    let own = f.codex.0.inner.lock().store.local_token.clone();
+    let body = json!({"model": "c-one", "input": "fixture"});
+    let headers = [
+        ("user-agent", "codex_cli_rs/0.2.0 (fixture-own)"),
+        ("originator", "codex_cli_rs"),
+        ("session-id", "fixture-own-session"),
+    ];
+    let response = f.send("/v1/responses", &own, &headers, &body).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    let (_, seen, sent_body) = sent.lock()[0].clone();
+    assert_eq!(seen["user-agent"], "codex_cli_rs/0.2.0 (fixture-own)");
+    assert_eq!(seen["originator"], "codex_cli_rs");
+    assert_eq!(seen["session-id"], "fixture-own-session");
+    for name in ["x-codex-installation-id", "thread-id"] {
+        assert!(!seen.contains_key(name), "{name}");
+    }
+    assert_eq!(sent_body.as_ref(), serde_json::to_vec(&body).unwrap());
+    f.codex.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn pi_s_request_that_is_no_json_goes_through_a_link_as_it_came_beside_the_identity() {
+    let f = fixture().await;
+    let (port, sent) = recorder(false).await;
+    // A provider of every model: a body that cannot be read names none.
+    f.codex_edit(form(json!({
+        "name": "codex-any",
+        "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+        "token": "fixture-upstream",
+    })))
+    .unwrap();
+    f.codex_identity(true);
+    f.codex
+        .start(&f.codex.view().revision, &f.codex_home)
+        .await
+        .unwrap();
+    f.link(ClientId::Codex, true).await.unwrap();
+    let key = f.linked_keys(&f.codex)[0].token.clone();
+    let mut request = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap()
+        .post(format!("http://127.0.0.1:{}/v1/responses", f.port()))
+        .bearer_auth(&key)
+        .header("content-type", "application/json")
+        .body("fixture: no json");
+    for (name, value) in PI_HEADERS {
+        request = request.header(*name, *value);
+    }
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    let (_, headers, body) = sent.lock()[0].clone();
+    assert_eq!(body.as_ref(), b"fixture: no json");
+    assert_eq!(headers["content-length"], "16");
+    assert_eq!(headers["user-agent"], CODEX_AGENT);
+    assert_eq!(headers["x-codex-installation-id"], INSTALLATION_ID);
+    f.codex.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn pi_through_a_link_to_claude_code_goes_with_the_agent_recorded_and_nothing_else() {
+    let f = fixture().await;
+    let (port, sent) = recorder(false).await;
+    let claude_home = f.temp.path().join("claude-home");
+    std::fs::create_dir_all(&claude_home).unwrap();
+    std::fs::write(
+        claude_home.join("settings.json"),
+        "{\n  \"env\": {\n    \"ANTHROPIC_BASE_URL\": \"https://claude-original.example.invalid\",\n    \"ANTHROPIC_AUTH_TOKEN\": \"fixture-original-claude-token\"\n  }\n}\n",
+    )
+    .unwrap();
+    f.claude
+        .edit(
+            form(json!({
+                "name": "claude",
+                "baseUrl": format!("http://127.0.0.1:{port}"),
+                "token": "fixture-upstream",
+            })),
+            &f.claude.view().revision,
+            &claude_home,
+        )
+        .unwrap();
+    f.claude
+        .remember_test_user_agent(b"claude-cli/2.1.0 (external, cli)");
+    // Run for pi alone, which links pi to it.
+    f.claude
+        .set_pi_only(true, &f.claude.view().revision, &claude_home)
+        .await
+        .unwrap();
+    assert!(!f.link_info(ClientId::Claude).identity_missing);
+    let key = f.linked_keys(&f.claude)[0].token.clone();
+    let body = json!({
+        "model": "m",
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "fixture"}],
+    });
+    let headers = [
+        ("user-agent", PI_AGENT),
+        ("x-session-affinity", "fixture-pi-session"),
+        ("anthropic-version", "2023-06-01"),
+        ("x-stainless-lang", "js"),
+    ];
+    let response = f.send("/v1/messages", &key, &headers, &body).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    let (_, seen, sent_body) = sent.lock()[0].clone();
+    assert_eq!(seen["user-agent"], "claude-cli/2.1.0 (external, cli)");
+    assert_eq!(seen["x-session-affinity"], "fixture-pi-session");
+    assert_eq!(seen["anthropic-version"], "2023-06-01");
+    assert_eq!(seen["x-stainless-lang"], "js");
+    for name in ["originator", "x-codex-installation-id", "thread-id"] {
+        assert!(!seen.contains_key(name), "{name}");
+    }
+    assert_eq!(sent_body.as_ref(), serde_json::to_vec(&body).unwrap());
+    f.claude
+        .set_pi_only(false, &f.claude.view().revision, &claude_home)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_chatgpt_account_sends_pi_through_a_link_as_the_codex_recorded() {
+    let f = fixture().await;
+    let (port, sent) = recorder(false).await;
+    *f.codex.0.accounts.base.lock() = Some(format!("http://127.0.0.1:{port}/backend-api/codex"));
+    crate::gateway::account::tests::save_vault(
+        &f.temp.path().join("data"),
+        &[("first", "alpha", crate::storage::now_secs() + 3600)],
+    );
+    f.codex_edit(form(json!({"kind": "chatgpt_account", "account": "first"})))
+        .unwrap();
+    f.codex_identity(true);
+    f.codex
+        .start(&f.codex.view().revision, &f.codex_home)
+        .await
+        .unwrap();
+    f.link(ClientId::Codex, true).await.unwrap();
+    let key = f.linked_keys(&f.codex)[0].token.clone();
+    // pi's request as it comes, with no metadata of its own.
+    let mut asked = pi_body();
+    asked.as_object_mut().unwrap().remove("client_metadata");
+    let response = f.send("/v1/responses", &key, PI_HEADERS, &asked).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await;
+    let (path, headers, body) = sent.lock()[0].clone();
+    assert_eq!(path, "/backend-api/codex/responses");
+    // The agent and the originator go as one client's: never pi's agent
+    // beside the originator a login puts in where there is none.
+    assert_eq!(headers["user-agent"], CODEX_AGENT);
+    assert_eq!(headers["originator"], CODEX_ORIGINATOR);
+    assert_eq!(headers["x-codex-installation-id"], INSTALLATION_ID);
+    assert_eq!(headers["chatgpt-account-id"], "workspace-alpha");
+    asked["client_metadata"] = json!({"x-codex-installation-id": INSTALLATION_ID});
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), asked);
     f.codex.stop().await.unwrap();
 }
