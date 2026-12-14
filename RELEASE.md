@@ -2,6 +2,11 @@
 
 最新版本置顶。每个版本只记录功能变化、修复、兼容性和必要的已知限制；下载文件请以对应 GitHub Release 为准。
 
+## v0.63.1 · 2026-12-14
+
+- pi 经“接入其他平台”转发的请求，改用目标平台客户端的身份发往上游，与该平台“连接测试”使用同一份记录：Codex 用网关记下的 User-Agent、originator 与当前 Codex 目录的 installation_id（`x-codex-installation-id` 标头；不超过 2 MiB 的 Responses 请求在 `client_metadata` 中也补上），pi 没带 `thread-id` 时用 pi 自己的会话标识；Claude Code、Grok Build、DSH、Antigravity 只换 User-Agent。只接受 Codex 官方客户端的上游按默认规则不再拒绝 pi 的请求（上游另设的版本区间、黑名单等仍然生效）；ChatGPT 账号型供应商收到的 User-Agent 与 originator 也改为一致。只改发往上游的那份请求，提示词、`prompt_cache_key`、会话识别与用量归属不变。目标平台还没有记下完整身份时按 pi 自己的身份原样转发，接入行提示“尚未记录 <平台> 的客户端身份”，正常启用该平台网关并使用一次后生效。要求 Claude Code 完整请求特征（system 提示、`x-app`、`metadata.user_id` 等）的上游仍可能拒绝。见 [docs/gateway.md](docs/gateway.md) 的“接入其他平台”。
+- 兼容性：只需被接入的那台 Vela（本机或服务器）为本版；桌面版连接 v0.63.0 的实例时，接入区沿用原来的说明。
+
 ## v0.63.0 · 2026-12-13
 
 - 账号复制到其他实例：Codex（ChatGPT 账号）、Claude Code、Antigravity、pi 的账号列表每行 ⋯ 菜单新增“复制到其他实例”，选目标实例后由两端的 Vela 直接传递登录，不经过窗口、不落本机磁盘。目标只收录、不切换；目标已有同一账号时，Codex 以来源的登录更新（来源比目标旧时拒绝），Claude Code 与 pi 只在来源登录到期更晚时更新，Antigravity 保持不动。复制前先连上目标并核对它支持导入，不支持时不读取来源的登录；之后全程只用这一条连接，中途断开即报错，不会重连或改连备用地址。Codex 账号只传登录本身的字段，来源当初从 CLIProxyAPI 文件导入时带的其他字段（如代理地址）留在来源实例。Claude Code 与 pi 复制时提示“同一份登录，两台机器不要同时使用”。只有发起复制的 Vela 需要本版；来源与目标的最低版本为 Codex、Antigravity v0.43.0，Claude Code v0.58.0，pi v0.59.0。已知限制：复制 Codex 账号会取消目标实例上尚未确认的 Codex 导入预览。见 [docs/server.md](docs/server.md) 的“复制账号到其他实例”。
