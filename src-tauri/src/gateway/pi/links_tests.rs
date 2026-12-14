@@ -1229,7 +1229,10 @@ async fn a_chatgpt_account_sends_pi_through_a_link_as_the_codex_recorded() {
         .unwrap();
     f.link(ClientId::Codex, true).await.unwrap();
     let key = f.linked_keys(&f.codex)[0].token.clone();
-    let response = f.send("/v1/responses", &key, PI_HEADERS, &pi_body()).await;
+    // pi's request as it comes, with no metadata of its own.
+    let mut asked = pi_body();
+    asked.as_object_mut().unwrap().remove("client_metadata");
+    let response = f.send("/v1/responses", &key, PI_HEADERS, &asked).await;
     assert_eq!(response.status(), 200);
     let _ = response.bytes().await;
     let (path, headers, body) = sent.lock()[0].clone();
@@ -1240,10 +1243,7 @@ async fn a_chatgpt_account_sends_pi_through_a_link_as_the_codex_recorded() {
     assert_eq!(headers["originator"], CODEX_ORIGINATOR);
     assert_eq!(headers["x-codex-installation-id"], INSTALLATION_ID);
     assert_eq!(headers["chatgpt-account-id"], "workspace-alpha");
-    let body: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        body["client_metadata"]["x-codex-installation-id"],
-        INSTALLATION_ID
-    );
+    asked["client_metadata"] = json!({"x-codex-installation-id": INSTALLATION_ID});
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), asked);
     f.codex.stop().await.unwrap();
 }
