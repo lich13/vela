@@ -127,7 +127,7 @@ local_codes! {
     PiOnly => PI_ONLY = "PI_ONLY",
     Port => PORT = "PORT",
     Power => #[cfg(feature = "desktop")] POWER = "POWER",
-    PowerAuth => #[cfg(all(feature = "desktop", any(target_os = "macos", test)))] POWER_AUTH = "POWER_AUTH",
+    PowerAuth => #[cfg(all(feature = "desktop", target_os = "macos"))] POWER_AUTH = "POWER_AUTH",
     PowerHelper => #[cfg(feature = "desktop")] POWER_HELPER = "POWER_HELPER",
     PowerInstallConnect => #[cfg(all(feature = "desktop", target_os = "macos"))] POWER_INSTALL_CONNECT = "POWER_INSTALL_CONNECT",
     PowerInstallResult => #[cfg(all(feature = "desktop", target_os = "macos"))] POWER_INSTALL_RESULT = "POWER_INSTALL_RESULT",
