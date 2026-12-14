@@ -55,10 +55,12 @@ export function piNodeNotes(pi: PiGatewayInfo | null | undefined): string[] {
 
 /**
  * What the row of a link says beside its switch: the gateway linked to not
- * running, its key gone, and what stands of its node, as of pi's own.
+ * running, its key gone, no identity of its client's recorded to send pi's
+ * requests with, and what stands of its node, as of pi's own.
  */
 export function piLinkNotes(link: PiLinkInfo): string[] {
   const name = link.nodeName;
+  const client = clientName(link.clientId);
   const node =
     link.node === "modified"
       ? `${name} 节点被外部修改`
@@ -67,10 +69,15 @@ export function piLinkNotes(link: PiLinkInfo): string[] {
         : null;
   return [
     ...(link.enabled && !link.targetRunning
-      ? [`${clientName(link.clientId)} 网关未启用，请求会被拒绝，pi 不会重试`]
+      ? [`${client} 网关未启用，请求会被拒绝，pi 不会重试`]
       : []),
     ...(link.enabled && link.keyMissing
       ? ["接入 Key 已被删除，将在 pi 网关下次启停时重新发放"]
+      : []),
+    ...(link.enabled && link.identityMissing
+      ? [
+          `尚未记录 ${client} 的客户端身份，按 pi 自己的身份转发；经网关正常使用一次 ${client} 后生效`,
+        ]
       : []),
     ...(node ? [node] : []),
     ...(link.authConflict ? [`auth.json 有同名 ${name} 登录`] : []),

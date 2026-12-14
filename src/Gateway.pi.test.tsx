@@ -351,6 +351,17 @@ it("says what stands of a link beside its switch", () => {
   expect(piLinkNotes(linkOf("grok", { node: "modified" }))).toEqual([
     "vela-grok 节点被外部修改",
   ]);
+  // Linked where no identity of the client's was recorded: pi's requests go
+  // as pi's. Unlinked, or from an instance that does not tell, nothing.
+  expect(
+    piLinkNotes(linkOf("codex", { enabled: true, identityMissing: true })),
+  ).toEqual([
+    "尚未记录 Codex 的客户端身份，按 pi 自己的身份转发；经网关正常使用一次 Codex 后生效",
+  ]);
+  expect(piLinkNotes(linkOf("codex", { identityMissing: true }))).toEqual([]);
+  expect(
+    piLinkNotes(linkOf("codex", { enabled: true, identityMissing: undefined })),
+  ).toEqual([]);
 });
 
 it("links pi to another platform's gateway and takes the link back", async () => {

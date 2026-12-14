@@ -524,6 +524,7 @@ export const piGatewayDemo: GatewayState = {
         models: [],
         targetRunning: clientId === "codex",
         keyMissing: false,
+        identityMissing: false,
       }),
     ),
   },
