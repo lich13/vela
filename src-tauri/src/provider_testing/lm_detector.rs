@@ -119,11 +119,14 @@ fn scored(path: &str) -> bool {
     }
 }
 /// How this build's scoring stands to upstream's at a bundle's revision.
-/// With the very files upstream scored the data with, the two agree; with
-/// others the data still loads and is scored, by the SDK this build pins,
-/// and what a report then says is no ground to take a provider out of the
-/// queue. A bundle from before v0.64.0 lists the files of the build that
-/// wrote it and no SDK version.
+/// The two agree with the very files upstream scored the data with, in the
+/// SDK version this build pins: the version stands for the SDK's files no
+/// id is pinned of, its entry point and loader, which this build has its
+/// own of. With other files, another version, or none named (a bundle from
+/// before v0.64.0 lists the files of the build that wrote it and no SDK
+/// version) the data still loads and is scored, by the SDK this build
+/// pins, and what a report then says is no ground to take a provider out
+/// of the queue.
 fn compat(algorithm: &Value, sdk: Option<&str>) -> Value {
     let manifest: Value = serde_json::from_str(MANIFEST).expect("bundled lm-detector manifest");
     let upstream: serde_json::Map<_, _> = algorithm
@@ -133,11 +136,12 @@ fn compat(algorithm: &Value, sdk: Option<&str>) -> Value {
         .filter(|(path, _)| scored(path))
         .map(|(path, hash)| (path.clone(), hash.clone()))
         .collect();
-    let exact = manifest["algorithm"].as_object() == Some(&upstream);
+    let exact = manifest["algorithm"].as_object() == Some(&upstream)
+        && sdk.is_some_and(|sdk| manifest["sdk"] == sdk);
     json!({
         "exact": exact,
         "sdk": manifest["sdk"],
-        "upstreamSdk": if exact { manifest["sdk"].clone() } else { json!(sdk) },
+        "upstreamSdk": sdk,
     })
 }
 #[derive(serde::Deserialize)]
@@ -222,7 +226,7 @@ fn builtin_metadata() -> Value {
             "revision": manifest["revision"],
             "built_at": manifest["built_at"],
         },
-        "compat": compat(&manifest["algorithm"], None),
+        "compat": compat(&manifest["algorithm"], manifest["sdk"].as_str()),
         "source": "builtin",
         "models": manifest["models"],
         "updating": false,
@@ -699,10 +703,12 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// The SDK version the stand-in upstream gives itself.
+    /// An SDK version of upstream's other than the one this build pins.
     const UPSTREAM_SDK: &str = "9.8.7";
-    /// The files the update downloads, as upstream would serve a bundle's.
+    /// The files the update downloads, as upstream would serve a bundle's,
+    /// its SDK of the version the bundle names.
     fn upstream_files(bundle: &Bundle) -> HashMap<String, Vec<u8>> {
+        let sdk = bundle.sdk.as_deref().unwrap();
         HashMap::from([
             (
                 "data/unified_bank.json".to_owned(),
@@ -718,7 +724,7 @@ mod tests {
             ),
             (
                 "sdk/rust/Cargo.toml".to_owned(),
-                format!("[package]\nname = \"lmfpd\"\nversion = \"{UPSTREAM_SDK}\"\n\n[dependencies]\nversion = \"0\"\n").into_bytes(),
+                format!("[package]\nname = \"lmfpd\"\nversion = \"{sdk}\"\n\n[dependencies]\nversion = \"0\"\n").into_bytes(),
             ),
         ])
     }
@@ -880,7 +886,7 @@ mod tests {
         let pinned: Value = serde_json::from_str(MANIFEST).unwrap();
         assert_eq!(
             compatible["compat"],
-            json!({"exact":false,"sdk":pinned["sdk"],"upstreamSdk":UPSTREAM_SDK})
+            json!({"exact":false,"sdk":pinned["sdk"],"upstreamSdk":pinned["sdk"]})
         );
         let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
         assert_eq!(status(&mut restarted.0.data.lock()), compatible);
@@ -1440,10 +1446,13 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), pack(&other));
     }
     #[test]
-    fn older_cache_transport_hashes_leave_the_same_scoring_files_exact() {
+    fn a_cache_from_before_sdk_versions_were_kept_is_read_and_not_taken_for_upstreams_scoring() {
         let (dir, service) = fixture();
+        // Such a cache lists the files of the build that wrote it, its entry
+        // point, loader and transport among them, and names no SDK version.
         let mut legacy = unpack(BUNDLE).unwrap();
         legacy.revision = "567e11d65a48d4fbba2713cc4dfbe685cdd05a73".into();
+        legacy.sdk = None;
         legacy.algorithm["sdk/rust/src/lib.rs"] = "old-sdk-entry".into();
         legacy.algorithm["sdk/rust/src/request.rs"] = "old-sdk-transport".into();
         legacy.algorithm["sdk/rust/src/data.rs"] = "old-loader".into();
@@ -1452,15 +1461,88 @@ mod tests {
             service.lm_resource().unwrap().version()["revision"],
             legacy.revision
         );
+        // Its scoring files are the pinned ones, of an SDK nothing tells.
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
         let status = initial_status(dir.path());
         assert_eq!(status["source"], "cache");
-        assert_eq!(status["compat"]["exact"], true);
-        assert!(status["error"].is_null());
-        legacy.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into();
         assert_eq!(
-            load(&pack(&legacy), true).unwrap().metadata["compat"]["exact"],
-            false
+            status["compat"],
+            json!({"exact":false,"sdk":manifest["sdk"],"upstreamSdk":null})
         );
+        assert!(status["error"].is_null());
+    }
+    #[tokio::test]
+    async fn only_the_pinned_files_of_the_pinned_sdk_score_as_upstream_did() {
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let pinned = &manifest["sdk"];
+        let agreed = json!({"exact":true,"sdk":pinned,"upstreamSdk":pinned});
+        let scored_by = |bundle: &Bundle| {
+            let resource = load(&pack(bundle), true).unwrap();
+            let report = resource
+                .analyze(&[lmfpd::Output {
+                    text: lm_sample(0),
+                    expected_count: 300,
+                }])
+                .unwrap();
+            assert_eq!(
+                report["bank_version"]["compat"],
+                resource.metadata["compat"]
+            );
+            (
+                resource.metadata["compat"].clone(),
+                scored_as_upstream(&report),
+            )
+        };
+        // The pinned files of the pinned SDK, as the built-in bank's are.
+        let mut bundle = unpack(BUNDLE).unwrap();
+        assert_eq!(scored_by(&bundle), (agreed.clone(), true));
+        assert_eq!(builtin_metadata()["compat"], agreed);
+        // The same files of another SDK: what changed is in a file no id is
+        // pinned of, the entry point or the loader.
+        bundle.sdk = Some(UPSTREAM_SDK.into());
+        assert_eq!(
+            scored_by(&bundle),
+            (
+                json!({"exact":false,"sdk":pinned,"upstreamSdk":UPSTREAM_SDK}),
+                false
+            )
+        );
+        // The same files of an SDK the bundle does not name.
+        bundle.sdk = None;
+        assert_eq!(
+            scored_by(&bundle),
+            (
+                json!({"exact":false,"sdk":pinned,"upstreamSdk":null}),
+                false
+            )
+        );
+        // Another file of the pinned SDK version.
+        bundle.sdk = unpack(BUNDLE).unwrap().sdk;
+        bundle.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into();
+        assert_eq!(
+            scored_by(&bundle),
+            (
+                json!({"exact":false,"sdk":pinned,"upstreamSdk":pinned}),
+                false
+            )
+        );
+
+        // An update from an upstream whose SDK version alone moved on is
+        // installed, and says which version that is.
+        let newer_rev = "7777777000000000000000000000000000000000";
+        let mut newer = unpack(&retime_bundle("2099-01-01T00:00:00Z", newer_rev)).unwrap();
+        newer.sdk = Some(UPSTREAM_SDK.into());
+        let (source, _) = mock_upstream(newer).await;
+        let (dir, service) = fixture();
+        let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(updated["result"], "updated");
+        assert_eq!(updated["version"]["revision"], newer_rev);
+        assert_eq!(
+            updated["compat"],
+            json!({"exact":false,"sdk":pinned,"upstreamSdk":UPSTREAM_SDK})
+        );
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), updated);
     }
     /// An upstream serving a bundle's data, scored there by the files the
     /// bundle lists.
@@ -1614,8 +1696,10 @@ mod tests {
         let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
         let newer_rev = "7777777000000000000000000000000000000000";
         let mut newer = unpack(&retime_bundle("2099-01-01T00:00:00Z", newer_rev)).unwrap();
-        // Upstream has moved on: a file changed, others came in a directory
-        // of their own, and the transport is none of this build's business.
+        // Upstream has moved on to another SDK: a file changed, others came
+        // in a directory of their own, and the transport is none of this
+        // build's business.
+        newer.sdk = Some(UPSTREAM_SDK.into());
         for (path, sha) in [
             ("sdk/rust/src/analysis.rs", "1".repeat(40)),
             ("sdk/rust/src/later.rs", "2".repeat(40)),
@@ -1658,38 +1742,48 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn a_downgrade_scored_by_other_files_than_upstreams_is_reported_and_dequeues_nothing() {
+    async fn a_downgrade_not_scored_as_upstream_did_is_reported_and_dequeues_nothing() {
         let port = server(|_| async { fingerprint_response(&lm_sample(0)) }).await;
-        let (dir, service) = fixture();
-        let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
-        ua(&service, ClientId::Codex);
-        let mut other = unpack(BUNDLE).unwrap();
-        other.revision = "7777777000000000000000000000000000000000".into();
-        other.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into();
-        std::fs::write(dir.path().join(CACHE), pack(&other)).unwrap();
-        service.0.data.lock().lm_status = None;
+        // Scored upstream by another file, or by the same files of another SDK.
+        let moved_on: [fn(&mut Bundle); 2] = [
+            |other: &mut Bundle| {
+                other.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into()
+            },
+            |other: &mut Bundle| other.sdk = Some(UPSTREAM_SDK.into()),
+        ];
+        for move_on in moved_on {
+            let (dir, service) = fixture();
+            let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
+            ua(&service, ClientId::Codex);
+            let mut other = unpack(BUNDLE).unwrap();
+            other.revision = "7777777000000000000000000000000000000000".into();
+            move_on(&mut other);
+            std::fs::write(dir.path().join(CACHE), pack(&other)).unwrap();
+            service.0.data.lock().lm_status = None;
 
-        let round = automatic_downgrade_round(&service, &id).await;
-        assert_eq!(round.job.status, "completed");
-        let report = round.job.report.as_ref().unwrap();
-        assert_eq!(report["disposition"], "downgrade");
-        assert_eq!(report["bank_version"]["compat"]["exact"], false);
-        let state = service.state(ClientId::Codex, &id).unwrap();
-        assert!(state.degraded.is_empty());
-        let gateway = service.gateway(ClientId::Codex).unwrap();
-        assert!(gateway.test_candidates().unwrap()[0].queued);
+            let round = automatic_downgrade_round(&service, &id).await;
+            assert_eq!(round.job.status, "completed");
+            let report = round.job.report.as_ref().unwrap();
+            assert_eq!(report["disposition"], "downgrade");
+            assert_eq!(report["bank_version"]["compat"]["exact"], false);
+            let state = service.state(ClientId::Codex, &id).unwrap();
+            assert!(state.degraded.is_empty());
+            let gateway = service.gateway(ClientId::Codex).unwrap();
+            assert!(gateway.test_candidates().unwrap()[0].queued);
 
-        // The same round on the files upstream scored with takes it out.
-        std::fs::remove_file(dir.path().join(CACHE)).unwrap();
-        service.0.data.lock().lm_status = None;
-        service.0.clock.fetch_add(10 * 60_000, Ordering::SeqCst);
-        let round = automatic_downgrade_round(&service, &id).await;
-        assert_eq!(
-            round.job.report.as_ref().unwrap()["bank_version"]["compat"]["exact"],
-            true
-        );
-        assert!(service.state(ClientId::Codex, &id).unwrap().degraded[&id].queue_removed);
-        assert!(!gateway.test_candidates().unwrap()[0].queued);
+            // The same round on the files upstream scored with, of its SDK,
+            // takes it out.
+            std::fs::remove_file(dir.path().join(CACHE)).unwrap();
+            service.0.data.lock().lm_status = None;
+            service.0.clock.fetch_add(10 * 60_000, Ordering::SeqCst);
+            let round = automatic_downgrade_round(&service, &id).await;
+            assert_eq!(
+                round.job.report.as_ref().unwrap()["bank_version"]["compat"]["exact"],
+                true
+            );
+            assert!(service.state(ClientId::Codex, &id).unwrap().degraded[&id].queue_removed);
+            assert!(!gateway.test_candidates().unwrap()[0].queued);
+        }
     }
     #[test]
     fn package_version_reads_the_package_table_alone() {

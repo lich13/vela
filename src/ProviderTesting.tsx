@@ -1141,7 +1141,8 @@ export default function ProviderTesting({
                   </dl>
                   {bank.compat?.exact === false && (
                     <p className="provider-test-hint">
-                      上游为这份指纹数据评分所用的算法与本版不同，本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。
+                      上游为这份指纹数据评分所用的算法文件或 SDK
+                      版本与本版不同，或版本无从确认；本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。
                     </p>
                   )}
                   {!updating && failure && (

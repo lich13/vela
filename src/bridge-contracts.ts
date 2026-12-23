@@ -376,9 +376,11 @@ type ProviderDegradation = {
   error: string | null;
 };
 /**
- * How a build's scoring stands to the files upstream scored a bank's data
- * with: the very same, or others that read the same data, by the SDK version
- * on each side. A server from before v0.64.0 says nothing of it.
+ * How a build's scoring stands to upstream's for a bank's data: `exact` with
+ * the very files upstream scored it with, in the SDK version the build pins
+ * (`sdk`); otherwise the data is read and scored all the same. `upstreamSdk`
+ * is the version the bank names, and null where it names none. A server from
+ * before v0.64.0 says nothing of it.
  */
 type FingerprintCompat = {
   exact: boolean;
