@@ -254,5 +254,9 @@ export function providerTestingPreview(
     bank.result = "up-to-date";
     return structuredClone(bank);
   }
+  if (name === "provider_test_restore_bank") {
+    Object.assign(bank, { checkedAt: null, updatedAt: null, result: null });
+    return structuredClone(bank);
+  }
   return null;
 }

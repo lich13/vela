@@ -1216,6 +1216,11 @@ export type SharedCommands = {
     Pick<typeof legacyEngine, "engine">,
     FingerprintBankState
   >;
+  /**
+   * Goes back to the fingerprint bank built into the instance, deleting the
+   * one it downloaded. A server from before v0.64.0 has no such command.
+   */
+  provider_test_restore_bank: Call<None, FingerprintBankState>;
   get_usage_state: Call<None, UsageState>;
   get_usage_dashboard: Call<{ filter: UsageFilter }, Dashboard>;
   /**
@@ -1444,6 +1449,7 @@ export const sharedCommands = names<SharedCommands>()([
   "provider_test_clear_mark",
   "provider_test_models",
   "provider_test_update_bank",
+  "provider_test_restore_bank",
   "get_usage_state",
   "get_usage_dashboard",
   "get_usage_curves",

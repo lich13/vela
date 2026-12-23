@@ -6,6 +6,7 @@ import { useDirtyReport } from "./draft-report";
 import { confirmAction } from "./confirmation";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
+import { useInstance } from "./instance";
 import Modal from "./Modal";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
@@ -111,6 +112,7 @@ export default function ProviderTesting({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const visible = useVisible("app-visibility", (message) => setError(message));
+  const { supports } = useInstance();
   const tabsId = useId();
   const scope = { clientId: gateway.clientId, providerId: provider.id };
   const [state, setState] = useState<ProviderTestingState | null>(null);
@@ -438,6 +440,12 @@ export default function ProviderTesting({
         run.error = errorOf(e).message;
       }
       setBankRun(run);
+    });
+  const restoreBank = () =>
+    perform(async () => {
+      await command("provider_test_restore_bank");
+      setBankRun(null);
+      setNotice("已恢复内置指纹库");
     });
   const tabs: [Tab, string][] = [
     ["connection", "连接测试"],
@@ -1243,13 +1251,28 @@ export default function ProviderTesting({
             </>
           )}
           {tab === "bank" && (
-            <button
-              className="primary"
-              disabled={busy || state?.banks.lmDetector.updating}
-              onClick={() => void updateBank()}
-            >
-              一键更新
-            </button>
+            <>
+              {supports("provider_test_restore_bank") && (
+                <button
+                  className="secondary"
+                  disabled={
+                    busy ||
+                    state?.banks.lmDetector.updating ||
+                    state?.banks.lmDetector.source !== "cache"
+                  }
+                  onClick={() => void restoreBank()}
+                >
+                  恢复内置
+                </button>
+              )}
+              <button
+                className="primary"
+                disabled={busy || state?.banks.lmDetector.updating}
+                onClick={() => void updateBank()}
+              >
+                一键更新
+              </button>
+            </>
           )}
         </div>
       </footer>

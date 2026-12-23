@@ -1,7 +1,8 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { gatewayDemo } from "./test-fixtures";
+import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
+import { setInstanceState } from "./instance";
 import type {
   CommandParams,
   ProviderTestingState,
@@ -105,6 +106,7 @@ beforeEach(() => {
   outputAvailable = true;
   mock.command.mockReset();
   mock.listeners.clear();
+  setInstanceState(instanceState());
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       if (name === "provider_test_save_prompt") {
@@ -482,6 +484,58 @@ it("says how the scoring stands to upstream's, in the bank and on a report", asy
     "与上游一致",
   );
   expect(source.queryByText(/自动退队暂停/)).not.toBeInTheDocument();
+});
+
+it("restores the built-in bank where a bank was downloaded and the instance can", async () => {
+  const user = userEvent.setup();
+  const bank = states[gateway.providers[0].id].banks.lmDetector;
+  Object.assign(bank, {
+    source: "cache",
+    version: { revision: "2222222fixture" },
+    checkedAt: 1_760_000_000_000,
+    result: "updated",
+  });
+  answer("provider_test_restore_bank", () => {
+    Object.assign(bank, {
+      source: "builtin",
+      version: { revision: "1111111fixture" },
+      checkedAt: null,
+      result: null,
+    });
+    return structuredClone(bank);
+  });
+  const view = open();
+  await user.click(screen.getByRole("tab", { name: "指纹库" }));
+  const source = within(
+    await screen.findByRole("region", { name: "LM Detector" }),
+  );
+  expect(source.getByText("2222222")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "恢复内置" }));
+  expect(await source.findByText("1111111")).toBeInTheDocument();
+  expect(source.getByText("内置")).toBeInTheDocument();
+  expect(source.getByText("更新结果").nextElementSibling).toHaveTextContent(
+    "—",
+  );
+  expect(calls("provider_test_restore_bank")).toHaveLength(1);
+  expect(screen.getByText("已恢复内置指纹库")).toBeInTheDocument();
+  // With the built-in bank in use there is nothing to go back from.
+  expect(screen.getByRole("button", { name: "恢复内置" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeEnabled();
+  view.unmount();
+
+  // A server from before the command is offered the update alone.
+  bank.source = "cache";
+  setInstanceState({
+    ...instanceState("m1", ["provider_test_restore_bank"]),
+    machines: [tokyo],
+  });
+  open();
+  await user.click(screen.getByRole("tab", { name: "指纹库" }));
+  await screen.findByRole("region", { name: "LM Detector" });
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "恢复内置" }),
+  ).not.toBeInTheDocument();
 });
 
 it("reports a failed update until the next one, with no source to choose", async () => {

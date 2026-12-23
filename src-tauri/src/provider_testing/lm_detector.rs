@@ -376,6 +376,36 @@ impl Service {
         storage::atomic_write_bounded(&cache, &raw, None, LIMIT)?;
         Ok(Some(resource))
     }
+    /// Goes back to the bank built into this build: the downloaded one is
+    /// deleted, and with it what the last update left to show. Jobs under
+    /// way keep the bank they began with.
+    pub fn restore_lm_bank(&self) -> Result<Value> {
+        // Lock order: self.0.lm -> self.0.data, as a load and an update's
+        // commit take them, so neither reads the cache or puts a resource
+        // back between the file going and the state saying so. An update
+        // under way would write its download after this, and is waited out.
+        let mut lm = self.0.lm.lock();
+        let mut data = self.0.data.lock();
+        if data.lm_updating {
+            return Err(failure("指纹库正在更新"));
+        }
+        let cache = self.0.path.parent().unwrap().join(CACHE);
+        if let Err(error) = std::fs::remove_file(&cache) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(failure("指纹库缓存无法删除，请重试"));
+            }
+        }
+        *lm = None;
+        data.lm_status = Some(builtin_metadata());
+        data.lm_error = None;
+        let mut next = data.saved.clone();
+        next.lm_bank = SavedLmBank::default();
+        let out = self.save(&mut data, next).map(|()| status(&mut data));
+        drop(data);
+        drop(lm);
+        self.changed();
+        out
+    }
     pub async fn update_lm_bank(&self) -> Result<Value> {
         // The API is addressed by repository id, which outlives upstream renames
         // (Ikaleio/dubias, formerly Ikaleio/lm-detector); raw files have no such form.
@@ -1383,6 +1413,14 @@ mod tests {
     /// An upstream serving a bundle's data, scored there by the files the
     /// bundle lists.
     async fn mock_upstream(bundle: Bundle) -> (String, Arc<Mutex<Vec<String>>>) {
+        mock_upstream_held(bundle, None).await
+    }
+    /// The same, which with `hold` says when it is asked for its commit and
+    /// answers once told to.
+    async fn mock_upstream_held(
+        bundle: Bundle,
+        hold: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         let files = upstream_files(&bundle);
         let trees = upstream_trees(&bundle.algorithm, &files);
         let revision = bundle.revision;
@@ -1405,10 +1443,119 @@ mod tests {
             } else {
                 response(404, "text/plain", "unknown fixture path")
             };
-            async move { reply }
+            let hold = hold.clone().filter(|_| path == "/commits/main");
+            async move {
+                if let Some((asked, answer)) = hold {
+                    asked.notify_one();
+                    answer.notified().await;
+                }
+                reply
+            }
         })
         .await;
         (format!("http://127.0.0.1:{port}"), requests)
+    }
+    #[tokio::test]
+    async fn restoring_the_built_in_bank_leaves_running_jobs_theirs_and_waits_out_an_update() {
+        let pinned = unpack(BUNDLE).unwrap().revision;
+        let newer_rev = "7777777000000000000000000000000000000000";
+        let newer = retime_bundle("2099-01-01T00:00:00Z", newer_rev);
+        let (source, _) = mock_upstream(unpack(&newer).unwrap()).await;
+        let notify = || Arc::new(tokio::sync::Notify::new());
+        let (asked, answer) = (notify(), notify());
+        let (asked_srv, answer_srv) = (asked.clone(), answer.clone());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let port = server(move |_| {
+            let (asked, answer) = (asked_srv.clone(), answer_srv.clone());
+            let first = hits.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    asked.notify_one();
+                    answer.notified().await;
+                }
+                fingerprint_response(&lm_sample(0))
+            }
+        })
+        .await;
+        let (dir, service) = fixture();
+        let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
+        ua(&service, ClientId::Codex);
+        let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(updated["source"], "cache");
+        assert_eq!(updated["result"], "updated");
+
+        // A job under way holds the downloaded bank and ends on it.
+        let running = service
+            .start(fingerprint_request(&service, &id, 1))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), asked.notified())
+            .await
+            .unwrap();
+        let restored = service.restore_lm_bank().unwrap();
+        assert_eq!(restored["source"], "builtin");
+        assert_eq!(restored["version"]["revision"], pinned);
+        assert_eq!(restored["compat"]["exact"], true);
+        for key in ["checkedAt", "updatedAt", "result", "error"] {
+            assert!(restored[key].is_null(), "{key}");
+        }
+        assert!(!dir.path().join(CACHE).exists());
+        assert_eq!(
+            service.0.data.lock().contexts[&running.id]
+                .lm
+                .as_ref()
+                .unwrap()
+                .version()["revision"],
+            newer_rev
+        );
+        answer.notify_one();
+        let done = completed(&service, &running.id).await;
+        assert_eq!(done.job.status, "completed");
+        assert_eq!(
+            done.job.report.unwrap()["bank_version"]["revision"],
+            newer_rev
+        );
+        // The next job runs on the built-in bank, and a restart shows it.
+        let next = service
+            .start(fingerprint_request(&service, &id, 1))
+            .unwrap();
+        assert_eq!(next.resource_version["revision"], pinned);
+        assert_eq!(
+            completed(&service, &next.id).await.job.report.unwrap()["bank_version"]["revision"],
+            pinned
+        );
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), restored);
+        assert_eq!(
+            restarted.lm_resource().unwrap().metadata["source"],
+            "builtin"
+        );
+
+        // An update under way would write its download after a restore, so
+        // the restore is refused until the update has ended.
+        let (asked, answer) = (notify(), notify());
+        let (held, _) = mock_upstream_held(
+            unpack(&newer).unwrap(),
+            Some((asked.clone(), answer.clone())),
+        )
+        .await;
+        let updating = service.clone();
+        let task = tokio::spawn(async move { updating.update_lm_bank_from(&held, &held).await });
+        tokio::time::timeout(std::time::Duration::from_secs(10), asked.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            service.restore_lm_bank().unwrap_err().message,
+            "指纹库正在更新"
+        );
+        answer.notify_one();
+        assert_eq!(task.await.unwrap().unwrap()["result"], "updated");
+        assert!(dir.path().join(CACHE).exists());
+        let restored = service.restore_lm_bank().unwrap();
+        assert_eq!(restored["source"], "builtin");
+        assert!(!dir.path().join(CACHE).exists());
+        assert_eq!(service.lm_resource().unwrap().version()["revision"], pinned);
+        // The built-in bank is restored to itself.
+        assert_eq!(service.restore_lm_bank().unwrap(), restored);
     }
     #[tokio::test]
     async fn data_scored_by_files_this_build_lacks_installs_and_stays_marked_after_restart() {

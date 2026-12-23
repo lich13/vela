@@ -895,3 +895,6 @@ pub(crate) async fn provider_test_models(
 pub(crate) async fn provider_test_update_bank(r: &Runtime) -> Result<serde_json::Value> {
     r.provider_tests.update_lm_bank().await
 }
+pub(crate) fn provider_test_restore_bank(r: &Runtime) -> Result<serde_json::Value> {
+    r.provider_tests.restore_lm_bank()
+}
