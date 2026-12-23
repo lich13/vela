@@ -650,9 +650,9 @@ function GatewayContent({
           {state.configWarning}
         </div>
       )}
-      {(error || state.error || state.configError) && (
+      {(error || state.error || state.resumeError || state.configError) && (
         <div className="banner error" role="alert">
-          {error || state.error || state.configError}
+          {error || state.error || state.resumeError || state.configError}
         </div>
       )}
       <>

@@ -79,6 +79,8 @@ function QuickShell({
   // so a failed first read stays until a state arrives.
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
+  // The resume notice each client's tab has shown: one is shown once.
+  const toldResume = useRef(new Map<ClientId, string>());
   const [systemDark, setSystemDark] = useState(
     matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -208,6 +210,7 @@ function QuickShell({
       clientVisible={clientVisible}
       shellError={shellError || (accounts ? "" : loadError)}
       clearShellError={clearShellError}
+      toldResume={toldResume.current}
       notice={notice}
       setNotice={setNotice}
     />
@@ -224,6 +227,7 @@ function QuickContent({
   clientVisible,
   shellError,
   clearShellError,
+  toldResume,
   notice,
   setNotice,
 }: {
@@ -237,6 +241,7 @@ function QuickContent({
   clientVisible: boolean;
   shellError: string;
   clearShellError: () => void;
+  toldResume: Map<ClientId, string>;
   notice: string;
   setNotice: (s: string) => void;
 }) {
@@ -246,6 +251,18 @@ function QuickContent({
   // Without a first gateway state the panel has nothing to act on, so a failed
   // read stays until a state arrives; later failed reads go after a while.
   const [readError, setReadError] = useState("");
+  // What stopped this client coming back as it was left is said here, in its
+  // own tab, once and for a while from when the panel is there to be read.
+  // Its page in the main window keeps it.
+  const [resumeNotice, setResumeNotice] = useTransientError();
+  const resumeError = gateway ? (gateway.resumeError ?? "") : null;
+  useEffect(() => {
+    const told = toldResume.get(clientId) ?? "";
+    if (!visible || resumeError === null || told === resumeError) return;
+    if (resumeError) toldResume.set(clientId, resumeError);
+    else toldResume.delete(clientId);
+    setResumeNotice(resumeError);
+  }, [clientId, visible, resumeError, toldResume, setResumeNotice]);
   const [busy, setBusy] = useState(false);
   const quota = useProviderQuota(
     gateway?.providers ?? [],
@@ -360,6 +377,7 @@ function QuickContent({
   const feedbackError =
     error ||
     shellError ||
+    resumeNotice ||
     (gateway ? "" : readError) ||
     gateway?.error ||
     accounts?.error;

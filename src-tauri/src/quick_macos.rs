@@ -37,8 +37,9 @@ extern "C" {
 }
 
 pub const NOTICE_TTL: Duration = Duration::from_millis(6500);
-/// How long the failure of one action stays shown; lasting states (the
-/// startup message, an offline server) are not set through `expire`.
+/// How long the failure of one action stays shown, and what Vela found wrong
+/// as it started; lasting states (accounts that cannot be read, an offline
+/// server) are not set through `expire`.
 const ERROR_TTL: Duration = Duration::from_secs(8);
 
 /// The places a one-off failure is shown in the panel.
@@ -260,12 +261,15 @@ pub fn next_wait_tick_delay(
         .map(Duration::from_secs)
 }
 
+/// Shows what the app as a whole found wrong as it started, once for each
+/// message. Returns whether it has just been put up: like the failure of an
+/// action it is then to `expire`, and asks nothing of the user.
 pub fn reconcile_startup_error(
     local_error: &mut Option<String>,
     local_error_from_startup: &mut bool,
     seeded_startup_message: &mut Option<String>,
     startup_now: Option<&str>,
-) {
+) -> bool {
     if *local_error_from_startup && startup_now.is_none() {
         *local_error = None;
         *local_error_from_startup = false;
@@ -276,9 +280,33 @@ pub fn reconcile_startup_error(
             if local_error.is_none() || *local_error_from_startup {
                 *local_error = Some(msg.to_owned());
                 *local_error_from_startup = true;
+                return true;
             }
         }
     }
+    false
+}
+
+/// What stopped a client coming back as it was left when its instance
+/// started, while the client's tab may say so: for `ERROR_TTL` from when
+/// the tab first showed it, and not again until another takes its place. The
+/// client's own page keeps it. Returns it, and whether this is the first
+/// showing, after which the panel is to be drawn again once the time is up.
+fn resume_notice_at<K: std::hash::Hash + Eq>(
+    told: &mut HashMap<K, (String, Instant)>,
+    tab: K,
+    notice: Option<&str>,
+    now: Instant,
+) -> (Option<String>, bool) {
+    let Some(notice) = notice else {
+        told.remove(&tab);
+        return (None, false);
+    };
+    if let Some((text, until)) = told.get(&tab).filter(|(text, _)| text == notice) {
+        return ((*until > now).then(|| text.clone()), false);
+    }
+    told.insert(tab, (notice.to_owned(), now + ERROR_TTL));
+    (Some(notice.to_owned()), true)
 }
 
 pub fn synthesize_quota_error_view(
@@ -777,6 +805,9 @@ struct EphemeralState {
     local_error: Option<String>,
     local_error_from_startup: bool,
     seeded_startup_message: Option<String>,
+    /// The resume notice each client's tab has shown, of this machine or of
+    /// a server, and until when.
+    resume_notices: HashMap<(Option<String>, ClientId), (String, Instant)>,
     notice: Option<(String, Instant, u64)>,
     notice_seq: u64,
     limit_error: Option<String>,
@@ -1172,15 +1203,15 @@ impl Host {
 
         let startup_now = r.startup_error.lock().clone();
         let mut st = self.state.lock();
-        {
+        let startup_shown = {
             let st_ref = &mut *st;
             reconcile_startup_error(
                 &mut st_ref.local_error,
                 &mut st_ref.local_error_from_startup,
                 &mut st_ref.seeded_startup_message,
                 startup_now.as_ref().map(|e| e.message.as_str()),
-            );
-        }
+            )
+        };
         let notice_banner = active_notice_at(
             st.notice.as_ref().map(|(text, at, _)| (text.as_str(), *at)),
             now_inst,
@@ -1190,9 +1221,12 @@ impl Host {
         }
 
         let mut gateway_err: Option<String> = None;
+        // The resume notice of the tab shown, once its gateway has been read.
+        let mut resume_now: Option<Option<String>> = None;
         let gateway_card = match (selected_client, gateway_result) {
             (Some(cid), Some(Ok(gw))) => {
                 gateway_err = gw.error.clone();
+                resume_now = Some(gw.resume_error.clone());
                 let client_quotas: HashMap<String, QuotaView> = st
                     .quotas
                     .iter()
@@ -1232,6 +1266,10 @@ impl Host {
                 });
                 match answer {
                     Some(answer) => {
+                        if Some(answer.client) == selected_client {
+                            let notice = answer.snapshot["resumeError"].as_str();
+                            resume_now = Some(notice.map(str::to_owned));
+                        }
                         let (freeze, gateway) =
                             server_cards(&answer.snapshot, &st.cancelling_waits, st.freeze_busy);
                         (
@@ -1245,10 +1283,20 @@ impl Host {
                 }
             }
         };
+        let (resume_banner, resume_shown) = match (selected_client, resume_now) {
+            (Some(cid), Some(notice)) => resume_notice_at(
+                &mut st.resume_notices,
+                (server.clone(), cid),
+                notice.as_deref(),
+                now_inst,
+            ),
+            _ => (None, false),
+        };
         // What is wrong with this machine's accounts says nothing of a server's.
         let error_banner = st
             .local_error
             .clone()
+            .or(resume_banner)
             .or(gateway_err)
             .or_else(|| st.accounts_error.clone().filter(|_| server.is_none()));
         let (instances, instance_status, instance_retry) = instance_row(st.instances.as_ref());
@@ -1304,6 +1352,17 @@ impl Host {
             speed,
         };
         drop(st);
+        if startup_shown {
+            expire(ErrorSlot::Banner);
+        }
+        if resume_shown {
+            if let Some(host) = PANEL_HOST.get().cloned() {
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(ERROR_TTL).await;
+                    host.render_if_visible();
+                });
+            }
+        }
         let json = serde_json::to_string(&vm).ok()?;
         CString::new(json).ok()
     }
@@ -2819,9 +2878,10 @@ fn clear_error(st: &mut EphemeralState, slot: ErrorSlot, seq: u64) -> bool {
         return false;
     }
     match slot {
-        // The startup message is a lasting state that replaced it.
-        ErrorSlot::Banner if st.local_error_from_startup => false,
-        ErrorSlot::Banner => st.local_error.take().is_some(),
+        ErrorSlot::Banner => {
+            st.local_error_from_startup = false;
+            st.local_error.take().is_some()
+        }
         ErrorSlot::Limit => st.limit_error.take().is_some(),
         ErrorSlot::Freeze => st.freeze_error.take().is_some(),
     }
@@ -3953,46 +4013,59 @@ mod tests {
         let mut from_startup = false;
         let mut seeded: Option<String> = None;
 
-        // 1. Opening quick before async gateway resume finishes does not lock out later arrival.
-        reconcile_startup_error(&mut local_error, &mut from_startup, &mut seeded, None);
+        // 1. Opening quick before anything was found wrong does not lock out a later arrival.
+        assert!(!reconcile_startup_error(
+            &mut local_error,
+            &mut from_startup,
+            &mut seeded,
+            None
+        ));
         assert!(local_error.is_none());
         assert!(!from_startup);
         assert!(seeded.is_none());
 
-        // 2. Async resume error arrives and seeds the banner.
-        reconcile_startup_error(
+        // 2. A failure of the app as a whole arrives and is put up, to go
+        // after a while like the failure of an action.
+        assert!(reconcile_startup_error(
             &mut local_error,
             &mut from_startup,
             &mut seeded,
-            Some("Codex：端口占用"),
-        );
-        assert_eq!(local_error.as_deref(), Some("Codex：端口占用"));
+            Some("无法关联 vela:// 链接"),
+        ));
+        assert_eq!(local_error.as_deref(), Some("无法关联 vela:// 链接"));
         assert!(from_startup);
-
-        // 3. Subsequent startup overwrite (e.g. second client resume failure) updates startup banner.
-        reconcile_startup_error(
+        // Drawn again with the same message, it is not put up a second time.
+        assert!(!reconcile_startup_error(
             &mut local_error,
             &mut from_startup,
             &mut seeded,
-            Some("Claude：配置损坏"),
-        );
-        assert_eq!(local_error.as_deref(), Some("Claude：配置损坏"));
+            Some("无法关联 vela:// 链接"),
+        ));
+
+        // 3. Another takes its place, and is put up in turn.
+        assert!(reconcile_startup_error(
+            &mut local_error,
+            &mut from_startup,
+            &mut seeded,
+            Some("远程控制未能开启"),
+        ));
+        assert_eq!(local_error.as_deref(), Some("远程控制未能开启"));
         assert!(from_startup);
 
-        // 4. If user triggers an action inside quick that clears local_error while main is still unopened,
-        // the same startup error is not re-seeded on subsequent quick renders.
+        // 4. Once it has gone, by its time or by an action in the panel, the
+        // same message is not put up again while main has yet to collect it.
         local_error = None;
         from_startup = false;
-        reconcile_startup_error(
+        assert!(!reconcile_startup_error(
             &mut local_error,
             &mut from_startup,
             &mut seeded,
-            Some("Claude：配置损坏"),
-        );
+            Some("远程控制未能开启"),
+        ));
         assert!(local_error.is_none());
         assert!(!from_startup);
 
-        // 5. If startup banner was active and "main" consumes startup_error, quick clears it immediately.
+        // 5. If the message is up and "main" collects it, quick clears it immediately.
         let mut local2: Option<String> = None;
         let mut from_startup2 = false;
         let mut seeded2: Option<String> = None;
@@ -4000,14 +4073,14 @@ mod tests {
             &mut local2,
             &mut from_startup2,
             &mut seeded2,
-            Some("Claude：配置损坏"),
+            Some("远程控制未能开启"),
         );
-        assert_eq!(local2.as_deref(), Some("Claude：配置损坏"));
+        assert_eq!(local2.as_deref(), Some("远程控制未能开启"));
         reconcile_startup_error(&mut local2, &mut from_startup2, &mut seeded2, None);
         assert!(local2.is_none());
         assert!(!from_startup2);
 
-        // 6. Non-startup runtime error is preserved when startup_error is None.
+        // 6. The failure of an action is preserved when nothing is in the slot.
         let mut runtime_err = Some("切换失败".to_owned());
         let mut runtime_from_startup = false;
         reconcile_startup_error(
@@ -4017,6 +4090,64 @@ mod tests {
             None,
         );
         assert_eq!(runtime_err.as_deref(), Some("切换失败"));
+    }
+
+    #[test]
+    fn a_resume_notice_is_shown_in_its_own_tab_once_and_for_a_while() {
+        let start = Instant::now();
+        let mut told = HashMap::new();
+        let dsh = (None::<String>, ClientId::Dsh);
+        let codex = (None::<String>, ClientId::Codex);
+        let notice = "DSH 受管路由已被移除，已保留当前文件";
+
+        // The tab of a client that came back has nothing to say.
+        assert_eq!(
+            resume_notice_at(&mut told, codex.clone(), None, start),
+            (None, false)
+        );
+        // DSH's tab says what stopped DSH, from when it is first shown.
+        let shown = start + Duration::from_secs(60);
+        assert_eq!(
+            resume_notice_at(&mut told, dsh.clone(), Some(notice), shown),
+            (Some(notice.to_owned()), true)
+        );
+        // Another client's tab never says it, whichever is shown when.
+        assert_eq!(
+            resume_notice_at(&mut told, codex.clone(), None, shown),
+            (None, false)
+        );
+        // It is still up just before its time, without being scheduled again,
+        // and gone once the time is up, with nothing for the user to do.
+        let almost = shown + ERROR_TTL - Duration::from_millis(1);
+        assert_eq!(
+            resume_notice_at(&mut told, dsh.clone(), Some(notice), almost),
+            (Some(notice.to_owned()), false)
+        );
+        assert_eq!(
+            resume_notice_at(&mut told, dsh.clone(), Some(notice), shown + ERROR_TTL),
+            (None, false)
+        );
+        let later = shown + Duration::from_secs(3600);
+        assert_eq!(
+            resume_notice_at(&mut told, dsh.clone(), Some(notice), later),
+            (None, false)
+        );
+        // The same client on a server is another tab, with a time of its own.
+        let there = (Some("srv-a".to_owned()), ClientId::Dsh);
+        assert_eq!(
+            resume_notice_at(&mut told, there, Some(notice), later),
+            (Some(notice.to_owned()), true)
+        );
+        // Started or stopped since, the client says nothing; what next stops
+        // it is told anew, though it reads the same.
+        assert_eq!(
+            resume_notice_at(&mut told, dsh.clone(), None, later),
+            (None, false)
+        );
+        assert_eq!(
+            resume_notice_at(&mut told, dsh, Some(notice), later),
+            (Some(notice.to_owned()), true)
+        );
     }
 
     #[test]
@@ -4155,7 +4286,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_failure_of_a_slot_is_cleared_and_never_the_startup_message() {
+    fn only_the_newest_failure_of_a_slot_is_cleared_the_startup_message_like_any_other() {
         let mut st = EphemeralState {
             limit_error: Some("first".into()),
             ..Default::default()
@@ -4174,11 +4305,24 @@ mod tests {
         assert!(clear_error(&mut st, ErrorSlot::Freeze, freeze));
         assert!(st.freeze_error.is_none());
 
-        st.local_error = Some("failed".into());
-        let banner = bump_error(&mut st, ErrorSlot::Banner);
+        // What was found wrong as Vela started goes after its time like any
+        // other, and is nothing the user has to dismiss.
         st.local_error = Some("startup".into());
         st.local_error_from_startup = true;
-        assert!(!clear_error(&mut st, ErrorSlot::Banner, banner));
-        assert_eq!(st.local_error.as_deref(), Some("startup"));
+        let startup = bump_error(&mut st, ErrorSlot::Banner);
+        assert!(clear_error(&mut st, ErrorSlot::Banner, startup));
+        assert!(st.local_error.is_none() && !st.local_error_from_startup);
+
+        // The failure of an action that took its place has a time of its own.
+        st.local_error = Some("startup".into());
+        st.local_error_from_startup = true;
+        let startup = bump_error(&mut st, ErrorSlot::Banner);
+        st.local_error = Some("failed".into());
+        st.local_error_from_startup = false;
+        let failed = bump_error(&mut st, ErrorSlot::Banner);
+        assert!(!clear_error(&mut st, ErrorSlot::Banner, startup));
+        assert_eq!(st.local_error.as_deref(), Some("failed"));
+        assert!(clear_error(&mut st, ErrorSlot::Banner, failed));
+        assert!(st.local_error.is_none());
     }
 }

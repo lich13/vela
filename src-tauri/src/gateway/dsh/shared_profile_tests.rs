@@ -893,3 +893,31 @@ async fn a_key_is_handed_out_and_taken_back_whatever_became_of_the_profiles() {
     assert!(view.entry_keys.is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), external);
 }
+
+#[tokio::test]
+async fn a_start_refused_by_a_route_changed_by_hand_is_dsh_s_own_notice() {
+    let (home, parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    let path = patch_path(home.path(), "desktop");
+    let written = fs::read_to_string(&path).unwrap();
+    let (file, rows) = patch_file(&written).unwrap();
+    owned_route(&rows)
+        .unwrap()
+        .unwrap()
+        .as_mapping()
+        .unwrap()
+        .set("baseURL", "https://other.example.invalid/v1");
+    fs::write(&path, file.to_string()).unwrap();
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    let error = gateway.resume(home.path()).await.err().unwrap();
+    assert_eq!(error.code, code::CONFLICT);
+    let view = gateway.try_view().unwrap();
+    assert_eq!(view.resume_error.as_deref(), Some(error.message.as_str()));
+    assert!(view.error.is_none() && !view.running);
+    // With the route as it was written the user has the gateway started, and
+    // the notice is gone with what it told of.
+    fs::write(&path, &written).unwrap();
+    let view = gateway.start(&view.revision, home.path()).await.unwrap();
+    assert!(view.running && view.resume_error.is_none() && view.error.is_none());
+    gateway.stop_dsh(false).await.unwrap();
+}
