@@ -664,6 +664,68 @@ async fn closing_fails_waiting_calls_quietly_and_for_good() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn closing_ends_a_dial_under_way_and_no_alias_is_dialed_after_it() {
+    // Closed while the first alias has not answered, before the fallback's
+    // turn has come.
+    let (dialer, mut dialed) = pipes(Plan::default());
+    let channel = Channel::new(target(Some(SPARE)), dialer, Arc::new(Silent));
+    let started = Instant::now();
+    let (connected, mut first) = tokio::join!(channel.connect(), async {
+        let mut first = dialed.recv().await.unwrap();
+        assert_eq!(first.next().await.unwrap().command, wire::CAPABILITIES);
+        tokio::time::sleep(HEAD_START / 2).await;
+        channel.close();
+        first
+    });
+    let error = connected.unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.message.as_str()),
+        (SSH, "连接已关闭")
+    );
+    // At once, not when the dial would have settled, and with its transport.
+    assert_eq!(started.elapsed(), HEAD_START / 2);
+    assert_eq!(first.alias, HOST);
+    assert!(first.next().await.is_none());
+    tokio::time::sleep(HANDSHAKE * 2).await;
+    assert!(dialed.try_recv().is_err());
+    assert!(!channel.is_open());
+
+    // Closed with both aliases dialed: both transports end.
+    let (dialer, mut dialed) = pipes(Plan::default());
+    let channel = Channel::new(target(Some(SPARE)), dialer, Arc::new(Silent));
+    let (connected, (mut first, mut second)) = tokio::join!(channel.connect(), async {
+        let first = dialed.recv().await.unwrap();
+        let second = dialed.recv().await.unwrap();
+        channel.close();
+        (first, second)
+    });
+    assert_eq!(connected.unwrap_err().message, "连接已关闭");
+    assert_eq!((first.alias.as_str(), second.alias.as_str()), (HOST, SPARE));
+    assert_eq!(first.next().await.unwrap().command, wire::CAPABILITIES);
+    assert!(first.next().await.is_none());
+    // The fallback's may have ended before it was asked anything.
+    if let Some(asked) = second.next().await {
+        assert_eq!(asked.command, wire::CAPABILITIES);
+        assert!(second.next().await.is_none());
+    }
+    tokio::time::sleep(HANDSHAKE * 2).await;
+    assert!(dialed.try_recv().is_err());
+
+    // Whoever waited behind that dial gets the same answer and dials nothing.
+    let (dialer, mut dialed) = pipes(Plan::default());
+    let channel = Channel::new(target(None), dialer, Arc::new(Silent));
+    let (one, other, _far) = tokio::join!(channel.connect(), channel.connect(), async {
+        let far = dialed.recv().await.unwrap();
+        channel.close();
+        far
+    });
+    for connected in [one, other] {
+        assert_eq!(connected.unwrap_err().message, "连接已关闭");
+    }
+    assert!(dialed.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
 async fn dropping_the_channel_ends_the_connection() {
     let (channel, mut dialed, _) = channel(Plan::default());
     let mut far = online(&channel, &mut dialed).await;

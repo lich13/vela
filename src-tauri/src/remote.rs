@@ -662,6 +662,8 @@ pub(crate) struct Channel {
     /// attempt for the callers that waited behind it.
     connecting: tokio::sync::Mutex<Option<AppError>>,
     closed: AtomicBool,
+    /// Wakes the caller that connects when the channel is closed under it.
+    closing: Notify,
 }
 
 impl Channel {
@@ -674,6 +676,7 @@ impl Channel {
             current: Mutex::new(None),
             connecting: tokio::sync::Mutex::new(None),
             closed: AtomicBool::new(false),
+            closing: Notify::new(),
         }
     }
 
@@ -723,9 +726,12 @@ impl Channel {
         Ok(Held { link, capabilities })
     }
 
-    /// Ends the connection for good and without telling the listener.
+    /// Ends the connection for good and without telling the listener, and
+    /// with it a dial under way: its transports end where they are, and no
+    /// alias is dialed for the channel after this.
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.closing.notify_waiters();
         if let Some((link, _)) = self.current.lock().take() {
             link.discard();
         }
@@ -748,6 +754,10 @@ impl Channel {
             return Ok(open);
         }
         let closed = || failure("连接已关闭");
+        // Listened for before the look, so that no close falls between them.
+        let closing = self.closing.notified();
+        tokio::pin!(closing);
+        closing.as_mut().enable();
         if self.closed.load(Ordering::SeqCst) {
             return Err(closed());
         }
@@ -757,7 +767,15 @@ impl Channel {
             return Err(error.clone());
         }
         *last = None;
-        let (link, capabilities, route) = match self.dial().await {
+        // A close gives the dial up where it is: the handshakes under way
+        // are dropped with their transports, and the fallback alias is not
+        // dialed for a channel that nobody is left to use.
+        let dialed = tokio::select! {
+            biased;
+            _ = &mut closing => return Err(closed()),
+            dialed = self.dial() => dialed,
+        };
+        let (link, capabilities, route) = match dialed {
             Ok(opened) => opened,
             Err(error) => {
                 *last = Some(error.clone());
