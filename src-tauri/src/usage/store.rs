@@ -1961,8 +1961,11 @@ fn unmodeled(r: &Record) -> bool {
         && a.upstream_model.is_none()
         && a.response_model.is_none()
         && a.pricing_model.is_none()
+        && a.model_display_name.is_none()
         && a.response_id.is_none()
         && a.tokens == Tokens::default()
+        && a.raw_input_tokens.is_none()
+        && a.inclusive_input_tokens.is_none()
         && a.status.is_some_and(|status| (200..300).contains(&status))
         && a.outcome == "success"
 }

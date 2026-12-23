@@ -77,6 +77,17 @@ async fn only_what_tells_nothing_under_the_named_key_is_forgotten() {
         kept("fixture-answered", Some(KEY), |a| {
             a.response_id = Some("fixture-response".into())
         }),
+        // A name to show a model by, or a count before it was split, tells
+        // of one as well, were it a count of nothing.
+        kept("fixture-named", Some(KEY), |a| {
+            a.model_display_name = Some("Fixture Model".into())
+        }),
+        kept("fixture-counted-raw", Some(KEY), |a| {
+            a.raw_input_tokens = Some(0)
+        }),
+        kept("fixture-counted-inclusive", Some(KEY), |a| {
+            a.inclusive_input_tokens = Some(0)
+        }),
         kept("fixture-tunnelled", Some(KEY), |a| {
             a.transport = "websocket".into()
         }),

@@ -126,13 +126,17 @@ pub fn resource(method: &hyper::Method, path: &str) -> bool {
 /// the listener answers 404 before anything is forwarded. It goes to a
 /// provider as whatever else does and is no use of a model, so no usage is
 /// kept of it. Only a GET asks; whatever else is sent there is kept as any
-/// request is.
+/// request is. The one version before it is taken off as forwarding takes it
+/// off (`super::forward::target`), and no second: what stands under two is
+/// sent on under one, and is no address of a balance there.
 pub fn balance_query(method: &hyper::Method, path: &str) -> bool {
     if *method != hyper::Method::GET {
         return false;
     }
-    let unversioned = unversioned(path);
-    unversioned == "/usage" || unversioned.starts_with("/dashboard/billing/")
+    let Some(asked) = path.strip_prefix("/v1") else {
+        return false;
+    };
+    asked == "/usage" || asked.starts_with("/dashboard/billing/")
 }
 /// What may be sent a second time when nothing says whether the first
 /// arrived: what a provider keeps as it is however often it is asked, and a
@@ -168,10 +172,9 @@ mod tests {
     fn only_a_get_at_an_address_of_a_balance_asks_for_one() {
         for path in [
             "/v1/usage",
-            "/usage",
             "/v1/dashboard/billing/subscription",
             "/v1/dashboard/billing/usage",
-            "/dashboard/billing/credit_grants",
+            "/v1/dashboard/billing/credit_grants",
         ] {
             assert!(balance_query(&Method::GET, path), "{path}");
             for method in [Method::POST, Method::PUT, Method::DELETE] {
@@ -190,6 +193,13 @@ mod tests {
             "/v1/organization/usage",
             "/v1/dashboard/billing",
             "/v1/dashboard",
+            // Forwarded with one version taken off, these ask elsewhere.
+            "/v1/v1/usage",
+            "/v1/v1/dashboard/billing/subscription",
+            "/v1beta/usage",
+            // And the listener answers these itself.
+            "/usage",
+            "/dashboard/billing/credit_grants",
             "/v1/api/usage/token",
             "/api/usage/token",
             "/api/usage/token/",
