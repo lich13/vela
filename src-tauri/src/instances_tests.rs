@@ -34,6 +34,13 @@ struct Fleet {
     given: Mutex<HashMap<&'static str, Result<Value>>>,
     /// The aliases cut off before a command is answered, by command.
     cuts: Mutex<HashMap<&'static str, &'static str>>,
+    /// How many more times a command ends the connection it came by in
+    /// place of an answer, by command. The alias stays up.
+    drops: Mutex<HashMap<&'static str, u32>>,
+    /// Aliases that take requests from now on and answer none of them.
+    silent: Mutex<Vec<&'static str>>,
+    /// How long an alias takes to answer a handshake.
+    slow: Mutex<HashMap<&'static str, Duration>>,
     dialed: Mutex<Vec<(String, Program)>>,
     /// Every request after the handshake, as `alias command`.
     asked: Mutex<Vec<String>>,
@@ -51,6 +58,9 @@ impl Fleet {
             commands: Mutex::new(vec!["get_state", "refuse"]),
             given: Mutex::new(HashMap::new()),
             cuts: Mutex::new(HashMap::new()),
+            drops: Mutex::new(HashMap::new()),
+            silent: Mutex::new(Vec::new()),
+            slow: Mutex::new(HashMap::new()),
             dialed: Mutex::new(Vec::new()),
             asked: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
@@ -190,8 +200,15 @@ async fn serve(
     writer: Arc<tokio::sync::Mutex<WriteHalf<DuplexStream>>>,
 ) {
     while let Ok(Some(request)) = wire::read::<wire::Request>(&mut reader).await {
+        if fleet.silent.lock().contains(&alias.as_str()) {
+            continue;
+        }
         let (result, error) = match request.command.as_str() {
             wire::CAPABILITIES => {
+                let slow = fleet.slow.lock().get(alias.as_str()).copied();
+                if let Some(slow) = slow {
+                    tokio::time::sleep(slow).await;
+                }
                 let capabilities = json!({
                     "protocol": *fleet.protocol.lock(),
                     "version": "0.41.0",
@@ -199,6 +216,9 @@ async fn serve(
                 });
                 (Some(capabilities), None)
             }
+            // The sign of life a quiet connection is asked for: answered as
+            // any command no server knows, and no request of a test's.
+            remote::PING => (None, Some(crate::rpc::unsupported())),
             command => {
                 let cut = fleet.cuts.lock().get(command).copied();
                 if let Some(cut) = cut {
@@ -207,6 +227,19 @@ async fn serve(
                 fleet.asked.lock().push(format!("{alias} {command}"));
                 let heard = (command.to_string(), request.args.clone(), request.internal);
                 fleet.requests.lock().push(heard);
+                let dropped = match fleet.drops.lock().get_mut(command) {
+                    Some(left) if *left > 0 => {
+                        *left -= 1;
+                        true
+                    }
+                    _ => false,
+                };
+                if dropped {
+                    // Nothing of this connection is left open.
+                    let mut lines = fleet.lines.lock();
+                    lines.retain(|line| !Arc::ptr_eq(&line.writer, &writer));
+                    return;
+                }
                 let given = fleet.given.lock().get(command).cloned();
                 if let Some(given) = given {
                     match given {
@@ -253,6 +286,7 @@ async fn settle() {
 struct Seen {
     states: Mutex<Vec<InstanceState>>,
     events: Mutex<Vec<Value>>,
+    journal: Mutex<Vec<Record>>,
 }
 
 impl Seen {
@@ -260,6 +294,24 @@ impl Seen {
     fn take(&self) -> Vec<String> {
         let states = std::mem::take(&mut *self.states.lock());
         states.iter().map(brief).collect()
+    }
+
+    /// What the journal was told since the last look, as `level action
+    /// attempt message`.
+    fn told(&self) -> Vec<String> {
+        let records = std::mem::take(&mut *self.journal.lock());
+        let brief = |record: &Record| {
+            assert_eq!(record.reason, Reason::InstanceLink);
+            let word = |value: Value| value.as_str().unwrap().to_string();
+            format!(
+                "{} {} {} {}",
+                word(serde_json::to_value(record.level).unwrap()),
+                word(serde_json::to_value(record.action).unwrap()),
+                record.attempt.unwrap_or(0),
+                record.details.message.as_deref().unwrap()
+            )
+        };
+        records.iter().map(brief).collect()
     }
 }
 
@@ -271,6 +323,9 @@ impl Sink for Seen {
         self.events
             .lock()
             .push(serde_json::to_value(event).unwrap());
+    }
+    fn journal(&self, record: Record) {
+        self.journal.lock().push(record);
     }
 }
 
@@ -723,8 +778,13 @@ async fn the_fallback_alias_reaches_a_server_whose_first_alias_is_down() {
     assert_eq!(bench.fleet.dialed(), [HOST, SPARE]);
 }
 
+/// The connection of the newest state, as the windows get it.
+fn shown(seen: &Seen) -> Value {
+    serde_json::to_value(&seen.states.lock().last().unwrap().connection).unwrap()
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_lost_connection_is_reported_once_and_selecting_again_retries() {
+async fn a_lost_connection_is_dialed_again_within_the_grace_without_ever_showing_offline() {
     let bench = Bench::new();
     let id = bench.add("Tokyo", HOST).await;
     let selected = bench.select(&id).await.unwrap();
@@ -732,36 +792,147 @@ async fn a_lost_connection_is_reported_once_and_selecting_again_retries() {
 
     bench.fleet.hang_up();
     settle().await;
-    let states = std::mem::take(&mut *bench.seen.states.lock());
-    assert_eq!(states.len(), 1);
-    let offline = &states[0];
+    // Connecting, with what is known of the server kept.
     assert_eq!(
-        (offline.active.as_str(), offline.revision.as_str()),
-        (&*id, &*selected.revision)
-    );
-    assert_eq!(
-        serde_json::to_value(&offline.connection).unwrap(),
+        shown(&bench.seen),
         json!({
-            "status": "offline",
+            "status": "connecting",
             "version": "0.41.0",
-            "error": format!("与 {HOST} 的连接已断开：fixture: closed"),
+            "error": null,
             "unsupported": ["start_gateway"],
         })
     );
-    assert_eq!(&bench.state(), offline);
+    assert_eq!(bench.seen.take(), [format!("{id} connecting")]);
+    assert_eq!(bench.fleet.dialed().len(), 1);
 
-    // The retry that fails says why and leaves the server selected.
-    *bench.fleet.down.lock() = vec![HOST];
+    tokio::time::sleep(Duration::from_secs(REDIAL[0])).await;
+    settle().await;
+    // Between two connections the windows are always told of the one lost.
+    assert_eq!(bench.seen.take(), [format!("{id} connected")]);
+    assert_eq!(bench.state(), selected);
+    assert_eq!(bench.fleet.dialed(), [HOST, HOST]);
+    assert_eq!(bench.fleet.connected().await, [HOST]);
+
+    // Nothing is left of it: no later dial, and no offline at the grace.
+    tokio::time::sleep(GRACE * 6).await;
+    settle().await;
+    assert!(bench.seen.take().is_empty());
+    assert_eq!(bench.fleet.dialed().len(), 2);
+    assert_eq!(
+        bench.seen.told(),
+        [
+            format!("warning reconnecting 0 Tokyo：与 {HOST} 的连接已断开：fixture: closed"),
+            format!(
+                "info reconnecting 1 Tokyo：已重新连接：经主别名 {HOST} 握手 0 毫秒，\
+                 自动重连失败 0 次，中断 1 秒"
+            ),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_stays_away_is_shown_offline_after_the_grace_and_dialed_on() {
+    let bench = Bench::new();
+    let id = bench.add("Tokyo", HOST).await;
+    let selected = bench.select(&id).await.unwrap();
+    bench.seen.take();
+    let lost = tokio::time::Instant::now();
+    let dials = |seconds: u64| {
+        let fleet = bench.fleet.clone();
+        async move {
+            tokio::time::sleep_until(lost + Duration::from_secs(seconds)).await;
+            settle().await;
+            fleet.dialed().len()
+        }
+    };
+
+    bench.fleet.cut(HOST).await;
+    assert_eq!(bench.seen.take(), [format!("{id} connecting")]);
+    // Dialed after 1, 2 and 5 seconds, each from the dial before.
+    assert_eq!(dials(0).await, 1);
+    assert_eq!(dials(1).await, 2);
+    assert_eq!(dials(2).await, 2);
+    assert_eq!(dials(3).await, 3);
+    assert_eq!(dials(7).await, 3);
+    assert_eq!(dials(8).await, 4);
+    // None of them reached it, and the windows still wait.
+    assert_eq!(dials(9).await, 4);
+    assert!(bench.seen.take().is_empty());
+
+    // The grace is over: offline, with why the last dial failed.
+    assert_eq!(dials(10).await, 4);
+    let unreachable = format!("无法连接 {HOST}：fixture");
+    assert_eq!(
+        shown(&bench.seen),
+        json!({
+            "status": "offline",
+            "version": "0.41.0",
+            "error": unreachable,
+            "unsupported": ["start_gateway"],
+        })
+    );
+    assert_eq!(bench.seen.take(), [format!("{id} offline")]);
+
+    // Dialed on, ten seconds later and then every thirty, and the same
+    // failure again is not news.
+    assert_eq!(dials(17).await, 4);
+    assert_eq!(dials(18).await, 5);
+    assert_eq!(dials(47).await, 5);
+    assert_eq!(dials(48).await, 6);
+    assert_eq!(dials(78).await, 7);
+    assert!(bench.seen.take().is_empty());
+
+    // A retry of the user's own that fails says why and leaves the server
+    // selected.
     let error = bench.select(&id).await.unwrap_err();
-    assert_eq!(error.code, remote::SSH);
+    assert_eq!(
+        (error.code.as_str(), &error.message),
+        (remote::SSH, &unreachable)
+    );
     assert_eq!(
         bench.seen.take(),
         [format!("{id} connecting"), format!("{id} offline")]
     );
-    let state = bench.state();
-    assert_eq!(state.active, id);
-    assert_eq!(state.connection.error, Some(error.message));
+    assert_eq!(bench.state().active, id);
+    assert_eq!(bench.state().connection.error, Some(error.message));
     assert_eq!(bench.on_disk()["active"], json!(id));
+    assert_eq!(bench.fleet.dialed().len(), 8);
+
+    // The server is back: the next dial finds it.
+    *bench.fleet.down.lock() = Vec::new();
+    assert_eq!(dials(107).await, 8);
+    assert_eq!(dials(108).await, 9);
+    assert_eq!(bench.seen.take(), [format!("{id} connected")]);
+    assert_eq!(bench.state(), selected);
+    assert_eq!(dials(600).await, 9);
+    assert!(bench.seen.take().is_empty());
+    assert_eq!(
+        bench.seen.told(),
+        [
+            format!("warning reconnecting 0 Tokyo：与 {HOST} 的连接已断开：fixture: closed"),
+            format!("warning waiting 1 Tokyo：重连失败：{unreachable}"),
+            format!(
+                "info reconnecting 7 Tokyo：已重新连接：经主别名 {HOST} 握手 0 毫秒，\
+                 自动重连失败 6 次，中断 108 秒"
+            ),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_of_the_users_own_does_not_wait_for_the_next_dial() {
+    let bench = Bench::new();
+    let id = bench.add("Tokyo", HOST).await;
+    let selected = bench.select(&id).await.unwrap();
+    bench.seen.take();
+    bench.fleet.cut(HOST).await;
+    tokio::time::sleep(GRACE + Duration::from_secs(5)).await;
+    settle().await;
+    assert_eq!(
+        bench.seen.take(),
+        [format!("{id} connecting"), format!("{id} offline")]
+    );
+    let dialed = bench.fleet.dialed().len();
 
     *bench.fleet.down.lock() = Vec::new();
     let again = bench.select(&id).await.unwrap();
@@ -770,7 +941,11 @@ async fn a_lost_connection_is_reported_once_and_selecting_again_retries() {
         bench.seen.take(),
         [format!("{id} connecting"), format!("{id} connected")]
     );
-    assert_eq!(bench.fleet.dialed().len(), 3);
+    assert_eq!(bench.fleet.dialed().len(), dialed + 1);
+    // That was the end of the outage: the server is dialed no more.
+    tokio::time::sleep(GRACE * 12).await;
+    assert_eq!(bench.fleet.dialed().len(), dialed + 1);
+    assert_eq!(bench.fleet.connected().await, [HOST]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1687,8 +1862,10 @@ async fn a_copy_ends_with_the_targets_connection_and_never_connects_to_it_again(
                 ),
                 "{case}"
             );
-            // The login went nowhere: the target was neither connected to
-            // again nor asked to take it.
+            // The login went nowhere: the copy neither connected to the
+            // target again nor asked it to take it. A selected target is
+            // dialed again for the windows a second later, which is after
+            // the copy and none of its business.
             let asked = fleet.asked();
             assert_eq!(asked.last(), Some(&format!("{OTHER} {export}")), "{case}");
             assert!(!asked.iter().any(|asked| asked.ends_with(import)), "{case}");
@@ -1771,27 +1948,26 @@ async fn a_call_reconnects_an_offline_server_and_learns_its_commands_again() {
     let bench = Bench::new();
     let id = bench.add("Tokyo", HOST).await;
     bench.select(&id).await.unwrap();
-    bench.fleet.hang_up();
-    settle().await;
     bench.seen.take();
+    bench.fleet.cut(HOST).await;
+    tokio::time::sleep(GRACE).await;
+    settle().await;
+    assert_eq!(
+        bench.seen.take(),
+        [format!("{id} connecting"), format!("{id} offline")]
+    );
+    let dialed = bench.fleet.dialed().len();
 
-    // Still down: the call fails, and the state says why.
-    *bench.fleet.down.lock() = vec![HOST];
+    // Still down: the call fails, and the state already says why.
     let error = bench
         .service
         .call(&id, "get_state", json!({}))
         .await
         .unwrap_err();
     assert_eq!(error.code, remote::SSH);
-    assert_eq!(bench.seen.take(), [format!("{id} offline")]);
     assert_eq!(bench.state().connection.error, Some(error.message));
-    // The same failure again is not news.
-    assert!(bench
-        .service
-        .call(&id, "get_state", json!({}))
-        .await
-        .is_err());
     assert!(bench.seen.take().is_empty());
+    assert_eq!(bench.fleet.dialed().len(), dialed + 1);
 
     // Back, and upgraded meanwhile.
     *bench.fleet.down.lock() = Vec::new();
@@ -1799,7 +1975,7 @@ async fn a_call_reconnects_an_offline_server_and_learns_its_commands_again() {
     // Known as unsupported from the last connection, so not even tried.
     let error = bench.service.call(&id, "start_gateway", json!({})).await;
     assert_eq!(error.unwrap_err().code, code::UNSUPPORTED);
-    assert_eq!(bench.fleet.dialed().len(), 3);
+    assert_eq!(bench.fleet.dialed().len(), dialed + 1);
     // Unsupported since this connection, so connected but not sent.
     let error = bench.service.call(&id, "get_state", json!({})).await;
     assert_eq!(error.unwrap_err().code, code::UNSUPPORTED);
@@ -1808,7 +1984,7 @@ async fn a_call_reconnects_an_offline_server_and_learns_its_commands_again() {
     let answer = bench.service.call(&id, "start_gateway", json!({})).await;
     assert_eq!(answer.unwrap()["host"], json!(HOST));
     assert_eq!(bench.fleet.asked(), [format!("{HOST} start_gateway")]);
-    assert_eq!(bench.fleet.dialed().len(), 4);
+    assert_eq!(bench.fleet.dialed().len(), dialed + 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2251,4 +2427,385 @@ async fn call_on_channel_rejects_stale_channel_after_same_id_host_change() {
         .unwrap_err();
     assert_eq!(err.code, code::STALE);
     assert_eq!(bench.fleet.dialed().len(), dialed_before);
+}
+
+/// An app and its servers that know `read_config`, which only reads, and
+/// `save_config`, which does not, with Tokyo selected.
+async fn reading() -> (Bench, String) {
+    let bench = Bench::knowing(tempdir().unwrap(), &["read_config", "save_config"]);
+    *bench.fleet.commands.lock() = vec!["read_config", "save_config"];
+    let id = bench.add("Tokyo", HOST).await;
+    bench.select(&id).await.unwrap();
+    bench.seen.take();
+    (bench, id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_only_reads_is_sent_once_more_when_its_connection_ended_before_the_answer() {
+    let (bench, id) = reading().await;
+    let started = tokio::time::Instant::now();
+    let args = json!({"client": "codex"});
+
+    bench.fleet.drops.lock().insert("read_config", 1);
+    let answer = bench.service.call(&id, "read_config", args.clone()).await;
+    assert_eq!(answer.unwrap(), json!({"host": HOST, "args": args}));
+    let twice = [format!("{HOST} read_config"), format!("{HOST} read_config")];
+    assert_eq!(bench.fleet.asked(), twice);
+    // Over the connection of the dial that follows the loss, not one of
+    // its own.
+    assert_eq!(started.elapsed(), Duration::from_secs(REDIAL[0]));
+    assert_eq!(bench.fleet.dialed(), [HOST, HOST]);
+    assert_eq!(
+        bench.seen.take(),
+        [format!("{id} connecting"), format!("{id} connected")]
+    );
+
+    // Once more and no third time: the second end is the answer.
+    bench.fleet.forget();
+    bench.fleet.drops.lock().insert("read_config", 2);
+    let error = bench.service.call(&id, "read_config", args).await;
+    let error = error.unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.message.as_str()),
+        (
+            remote::SSH,
+            &*format!("与 {HOST} 的连接已断开：fixture: closed")
+        )
+    );
+    assert_eq!(bench.fleet.asked(), twice);
+    tokio::time::sleep(GRACE).await;
+    settle().await;
+    assert_eq!(bench.fleet.asked(), twice);
+    assert_eq!(bench.state().connection.status, Status::Connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_writes_or_is_asked_by_the_apps_own_rust_is_sent_once() {
+    let (bench, id) = reading().await;
+    let lost = format!("与 {HOST} 的连接已断开：fixture: closed");
+
+    bench.fleet.drops.lock().insert("save_config", 1);
+    let error = bench.service.call(&id, "save_config", json!({})).await;
+    assert_eq!(error.unwrap_err().message, lost);
+    // Not after the server is back either.
+    tokio::time::sleep(GRACE).await;
+    settle().await;
+    assert_eq!(bench.state().connection.status, Status::Connected);
+    assert_eq!(bench.fleet.asked(), [format!("{HOST} save_config")]);
+
+    // A command that only reads, asked as the app's own.
+    bench.fleet.forget();
+    bench.fleet.drops.lock().insert("read_config", 1);
+    let error = bench.service.ask(&id, "read_config", json!({})).await;
+    assert_eq!(error.unwrap_err().message, lost);
+    tokio::time::sleep(GRACE).await;
+    settle().await;
+    assert_eq!(bench.fleet.asked(), [format!("{HOST} read_config")]);
+
+    // And one held for several: it ends with the connection it was held on.
+    bench.fleet.forget();
+    let reached = bench.service.reach(&id, &["read_config"]).await.unwrap();
+    bench.fleet.drops.lock().insert("read_config", 1);
+    let error = reached.ask("read_config", json!({})).await;
+    assert_eq!(error.unwrap_err().message, lost);
+    tokio::time::sleep(GRACE).await;
+    settle().await;
+    assert_eq!(bench.state().connection.status, Status::Connected);
+    let error = reached.ask("read_config", json!({})).await;
+    assert_eq!(error.unwrap_err().message, lost);
+    assert_eq!(bench.fleet.asked(), [format!("{HOST} read_config")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_sent_again_to_a_server_that_no_longer_lists_it_or_is_not_back() {
+    let (bench, id) = reading().await;
+    let once = [format!("{HOST} read_config")];
+
+    // The server comes back as one that does not answer the command.
+    *bench.fleet.commands.lock() = vec!["save_config"];
+    bench.fleet.drops.lock().insert("read_config", 1);
+    let error = bench.service.call(&id, "read_config", json!({})).await;
+    assert_eq!(error.unwrap_err().code, code::UNSUPPORTED);
+    assert_eq!(bench.fleet.asked(), once);
+    assert_eq!(bench.state().connection.unsupported, ["read_config"]);
+
+    // It does again, and then stays away past the grace.
+    *bench.fleet.commands.lock() = vec!["read_config", "save_config"];
+    bench.fleet.hang_up();
+    tokio::time::sleep(Duration::from_secs(REDIAL[0])).await;
+    settle().await;
+    assert!(bench.state().connection.unsupported.is_empty());
+    bench.fleet.forget();
+    bench.fleet.cuts.lock().insert("read_config", HOST);
+    let started = tokio::time::Instant::now();
+    let error = bench.service.call(&id, "read_config", json!({})).await;
+    let error = error.unwrap_err();
+    assert_eq!(
+        error.message,
+        format!("与 {HOST} 的连接已断开：fixture: closed")
+    );
+    // The call waited for the server as long as the windows do.
+    assert_eq!(started.elapsed(), GRACE);
+    // Not when it is back later either. The fleet notes nothing of a
+    // request it cuts the connection for, so whatever it notes was sent
+    // after that.
+    bench.fleet.cuts.lock().clear();
+    *bench.fleet.down.lock() = Vec::new();
+    tokio::time::sleep(GRACE * 6).await;
+    settle().await;
+    assert_eq!(bench.state().connection.status, Status::Connected);
+    assert!(bench.fleet.asked().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_sent_again_once_another_instance_is_selected() {
+    let (bench, tokyo) = reading().await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.fleet.drops.lock().insert("read_config", 1);
+    let (error, selected) = tokio::join!(
+        bench.service.call(&tokyo, "read_config", json!({})),
+        async {
+            settle().await;
+            bench.select(&osaka).await
+        }
+    );
+    assert_eq!(selected.unwrap().active, osaka);
+    assert_eq!(error.unwrap_err().code, remote::SSH);
+    tokio::time::sleep(GRACE * 6).await;
+    settle().await;
+    assert_eq!(bench.fleet.asked(), [format!("{HOST} read_config")]);
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_switched_away_from_or_removed_is_dialed_no_more() {
+    // Switched away from while it is dialed again.
+    let bench = Bench::new();
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    bench.fleet.cut(HOST).await;
+    bench.seen.take();
+    bench.select(&osaka).await.unwrap();
+    assert_eq!(bench.seen.take(), [format!("{osaka} connected")]);
+    // A channel without a connection is not kept for later.
+    assert!(bench.service.inner.lock().parked.is_empty());
+    *bench.fleet.down.lock() = Vec::new();
+    tokio::time::sleep(GRACE * 12).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER]);
+    assert!(bench.seen.take().is_empty());
+    assert_eq!(bench.fleet.connected().await, [OTHER]);
+    // Selecting it again is a dial of its own.
+    bench.select(&tokyo).await.unwrap();
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER, HOST]);
+
+    // To this machine.
+    bench.fleet.cut(HOST).await;
+    bench.select(LOCAL).await.unwrap();
+    bench.seen.take();
+    *bench.fleet.down.lock() = Vec::new();
+    tokio::time::sleep(GRACE * 12).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed().len(), 3);
+    assert!(bench.seen.take().is_empty());
+
+    // Removed.
+    bench.select(&tokyo).await.unwrap();
+    bench.fleet.cut(HOST).await;
+    bench.seen.take();
+    let revision = bench.state().revision;
+    bench.service.delete(&revision, &tokyo).await.unwrap();
+    assert_eq!(bench.seen.take(), ["local local"]);
+    *bench.fleet.down.lock() = Vec::new();
+    tokio::time::sleep(GRACE * 12).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed().len(), 4);
+    assert!(bench.seen.take().is_empty());
+
+    // Moved to another address.
+    let osaka_state = bench.select(&osaka).await.unwrap();
+    bench.fleet.hang_up();
+    settle().await;
+    let moved = input(Some(&osaka), "Osaka", SPARE);
+    bench
+        .service
+        .save(&osaka_state.revision, moved)
+        .await
+        .unwrap();
+    bench.seen.take();
+    tokio::time::sleep(GRACE * 12).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed().len(), 4);
+    assert!(bench.seen.take().is_empty());
+    assert_eq!(bench.state().connection.status, Status::Offline);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dial_under_way_for_a_server_switched_away_from_comes_to_nothing() {
+    let bench = Bench::new();
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    bench.fleet.hang_up();
+    settle().await;
+    // Tokyo takes its time to answer the dial that follows.
+    let slow = Duration::from_secs(5);
+    bench.fleet.slow.lock().insert(HOST, slow);
+    tokio::time::sleep(Duration::from_secs(REDIAL[0] + 1)).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed(), [HOST, HOST]);
+    assert_eq!(bench.fleet.connected().await, [HOST]);
+    bench.seen.take();
+
+    // Meanwhile Osaka is selected, and then this machine.
+    bench.select(&osaka).await.unwrap();
+    assert_eq!(bench.seen.take(), [format!("{osaka} connected")]);
+    tokio::time::sleep(slow).await;
+    settle().await;
+    // Tokyo answered by now: its connection is ended and nobody heard of it.
+    assert_eq!(bench.fleet.connected().await, [OTHER]);
+    assert!(bench.seen.take().is_empty());
+    assert_eq!(bench.state().active, osaka);
+    assert_eq!(bench.state().connection.status, Status::Connected);
+    let answer = bench.service.call(&osaka, "get_state", json!({})).await;
+    assert_eq!(answer.unwrap()["host"], json!(OTHER));
+    tokio::time::sleep(GRACE * 12).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed(), [HOST, HOST, OTHER]);
+    assert!(bench.seen.take().is_empty());
+
+    // The same with the server selected again at once: its new channel
+    // dials for itself and takes nothing of the old one's.
+    bench.select(&tokyo).await.unwrap();
+    bench.fleet.hang_up();
+    settle().await;
+    tokio::time::sleep(Duration::from_secs(REDIAL[0] + 1)).await;
+    settle().await;
+    let dialed = bench.fleet.dialed().len();
+    bench.select(LOCAL).await.unwrap();
+    bench.fleet.slow.lock().clear();
+    bench.seen.take();
+    let again = bench.select(&tokyo).await.unwrap();
+    assert_eq!(again.connection.status, Status::Connected);
+    assert_eq!(bench.fleet.dialed().len(), dialed + 1);
+    tokio::time::sleep(slow).await;
+    settle().await;
+    assert_eq!(bench.fleet.connected().await, [HOST]);
+    assert_eq!(bench.seen.take(), [format!("{tokyo} connected")]);
+    assert_eq!(bench.state(), again);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parked_connection_that_ends_is_let_go_and_not_dialed_again() {
+    let bench = Bench::new();
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    bench.select(&osaka).await.unwrap();
+    assert_eq!(bench.service.inner.lock().parked.len(), 1);
+    bench.seen.take();
+
+    bench.fleet.cut(HOST).await;
+    *bench.fleet.down.lock() = Vec::new();
+    assert!(bench.service.inner.lock().parked.is_empty());
+    tokio::time::sleep(GRACE * 12).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER]);
+    // Quietly: the windows still show Osaka connected.
+    assert!(bench.seen.take().is_empty());
+    assert!(bench.seen.told().is_empty());
+    assert_eq!(bench.state().connection.status, Status::Connected);
+
+    // Switching back connects anew.
+    let back = bench.select(&tokyo).await.unwrap();
+    assert_eq!(back.connection.status, Status::Connected);
+    assert_eq!(bench.fleet.dialed(), [HOST, OTHER, HOST]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_goes_silent_is_given_up_and_reached_by_its_other_alias() {
+    let bench = Bench::new();
+    let spare = MachineInput {
+        fallback_host: Some(SPARE.into()),
+        ..input(None, "Tokyo", HOST)
+    };
+    let saved = bench.service.save(&bench.state().revision, spare).await;
+    let id = saved.unwrap().machines[0].id.clone();
+    let selected = bench.select(&id).await.unwrap();
+    assert_eq!(bench.fleet.dialed(), [HOST]);
+    bench.seen.take();
+
+    // A connection that answers stays, however long nothing is asked of it.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    settle().await;
+    assert_eq!(bench.fleet.connected().await, [HOST]);
+    assert!(bench.seen.take().is_empty());
+
+    // The first alias takes everything from now on and answers nothing.
+    let silenced = tokio::time::Instant::now();
+    bench.fleet.silent.lock().push(HOST);
+    let mut states = Vec::new();
+    while states.len() < 2 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        settle().await;
+        let secs = silenced.elapsed().as_secs();
+        states.extend(bench.seen.take().into_iter().map(|state| (secs, state)));
+        assert!(secs < 60, "{states:?}");
+    }
+    // Asked for a sign of life within five seconds, given up ten later,
+    // dialed again a second after that, and reached by the other alias the
+    // two seconds later that the first is given to answer.
+    let (lost, back) = (states[0].0, states[1].0);
+    assert!((10..=15).contains(&lost), "{states:?}");
+    assert_eq!(back, lost + 3, "{states:?}");
+    assert_eq!(
+        [&states[0].1, &states[1].1],
+        [&format!("{id} connecting"), &format!("{id} connected")]
+    );
+    assert_eq!(bench.state(), selected);
+    assert_eq!(bench.fleet.dialed(), [HOST, HOST, SPARE]);
+    assert_eq!(bench.fleet.connected().await, [SPARE]);
+    assert_eq!(
+        bench.seen.told(),
+        [
+            format!("warning reconnecting 0 Tokyo：与 {HOST} 的连接已断开：10 秒内没有任何应答"),
+            format!(
+                "info reconnecting 1 Tokyo：已重新连接：经备用别名 {SPARE} 握手 0 毫秒，\
+                 自动重连失败 0 次，中断 3 秒"
+            ),
+        ]
+    );
+    let answer = bench.service.call(&id, "get_state", json!({})).await;
+    assert_eq!(answer.unwrap()["host"], json!(SPARE));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_refuses_the_app_is_not_dialed_again() {
+    let bench = Bench::new();
+    let id = bench.add("Tokyo", HOST).await;
+    bench.select(&id).await.unwrap();
+    bench.seen.take();
+
+    // It comes back speaking a protocol this app does not.
+    *bench.fleet.protocol.lock() = wire::PROTOCOL + 1;
+    bench.fleet.hang_up();
+    settle().await;
+    assert_eq!(bench.seen.take(), [format!("{id} connecting")]);
+    tokio::time::sleep(Duration::from_secs(REDIAL[0])).await;
+    settle().await;
+    // Offline at once, with what the server's answer means.
+    assert_eq!(bench.seen.take(), [format!("{id} offline")]);
+    let error = bench.state().connection.error.unwrap();
+    assert!(error.contains("请升级本机的 Vela"), "{error}");
+    tokio::time::sleep(GRACE * 12).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed(), [HOST, HOST]);
+    assert!(bench.seen.take().is_empty());
+    let told = bench.seen.told();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(
+        told[1].starts_with("error stopped 1 Tokyo：已停止自动重连："),
+        "{told:?}"
+    );
 }

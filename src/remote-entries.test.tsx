@@ -150,6 +150,8 @@ const away = (status: "connecting" | "offline"): InstanceState => ({
 });
 
 it("a server that answers for the first time is not read a second time", async () => {
+  // As the app starts with a server selected: it has not answered yet.
+  setInstanceState(instances("local"));
   setInstanceState(away("connecting"));
   render(<App />);
   await screen.findAllByRole("button", { name: /^切换到 / });
@@ -166,6 +168,48 @@ it("a lost server connected to again by choosing it once more is read again", as
   expect(calls("get_state")).toHaveLength(1);
   act(() => setInstanceState(instances("m1")));
   await waitFor(() => expect(calls("get_state")).toHaveLength(2));
+});
+
+it("a server lost and back before it ever showed offline is read again, once", async () => {
+  render(<App />);
+  await screen.findAllByRole("button", { name: /^切换到 / });
+  expect(calls("get_state")).toHaveLength(1);
+  // The desktop app dials it again by itself: the window only ever sees it
+  // connecting, with what it knew of the server kept.
+  const dialing: InstanceState = {
+    ...instances("m1"),
+    connection: { ...instances("m1").connection, status: "connecting" },
+  };
+  act(() => setInstanceState(dialing));
+  expect(calls("get_state")).toHaveLength(1);
+  act(() => setInstanceState(instances("m1")));
+  await waitFor(() => expect(calls("get_state")).toHaveLength(2));
+  await waitFor(() => expect(calls("get_login")).toHaveLength(2));
+  // Connected still: nothing more to read.
+  act(() => setInstanceState(instances("m1")));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(calls("get_state")).toHaveLength(2);
+  expect(calls("get_login")).toHaveLength(2);
+});
+
+it("a server back before it ever showed offline leaves the window with an unsaved edit as it is", async () => {
+  render(<App />);
+  await screen.findAllByRole("button", { name: /^切换到 / });
+  await userEvent.click(screen.getByRole("button", { name: /^设置/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "浅色" }));
+  render(<QuickPanel />);
+  await waitFor(() => expect(calls("get_state")).toHaveLength(2));
+
+  act(() => setInstanceState(away("connecting")));
+  act(() => setInstanceState(instances("m1")));
+  // The quick panel holds no edit and reads again; the window stays.
+  await waitFor(() => expect(calls("get_state")).toHaveLength(3));
+  expect(calls("get_login")).toHaveLength(1);
+  expect(
+    within(screen.getByRole("dialog", { name: "设置" })).getByRole("button", {
+      name: "浅色",
+    }),
+  ).toHaveClass("active");
 });
 
 it("a server that comes back leaves the window with an unsaved edit as it is, and the quick panel reads again", async () => {

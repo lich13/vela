@@ -569,6 +569,41 @@ it("keeps an offline server's error until it is connected again", () => {
   }
 });
 
+it("shows a server dialed again in the background as connecting, and offers the retry only once it is told offline", () => {
+  serve({
+    active: "m1",
+    machines: [tokyo],
+    connection: connection("connected"),
+  });
+  const { unmount } = render(<InstanceSwitch confirm={confirm} />);
+  expect(screen.getByRole("status")).toHaveTextContent("已连接");
+  // What was known of the server stays with it while it is away.
+  const dialing = { ...connection("connecting"), version: "0.41.0" };
+  act(() => setInstanceState({ ...server, connection: dialing }));
+  expect(screen.getByRole("status")).toHaveTextContent("连接中");
+  expect(
+    screen.queryByRole("button", { name: "重试" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  const gone = {
+    ...connection("offline", "无法连接 tokyo：超时"),
+    version: "0.41.0",
+  };
+  act(() => setInstanceState({ ...server, connection: gone }));
+  expect(screen.getByRole("status")).toHaveTextContent("离线");
+  expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("无法连接 tokyo：超时");
+  unmount();
+
+  render(<QuickInstances />);
+  act(() => setInstanceState({ ...server, connection: dialing }));
+  expect(screen.getByRole("status")).toHaveTextContent("连接中…");
+  expect(
+    screen.queryByRole("button", { name: "重试" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 it("retries an offline server", async () => {
   serve({
     active: "m1",

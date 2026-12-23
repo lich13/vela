@@ -83,6 +83,63 @@ pub(crate) fn internal(name: &str) -> bool {
     INTERNAL.contains(&name)
 }
 
+/// What the desktop app may send a server a second time, once, when the
+/// connection ended before the answer: commands that only read what the
+/// server has on its disk or in memory. Asked twice they change nothing and
+/// reach nothing outside the server. A command is left out when it writes
+/// anything, even as a side effect of reading (`get_state`, `get_gateway`,
+/// `quick_snapshot` and `get_app_events` bring files up to date first),
+/// when it asks an upstream or a release index, when it starts, cancels or
+/// counts work, and whenever that is in doubt. Nothing of `INTERNAL` is
+/// here.
+#[cfg(any(feature = "desktop", test))]
+const REPLAYABLE: &[&str] = &[
+    "read_antigravity_config",
+    "read_previous_antigravity_config",
+    "validate_antigravity_config",
+    "read_antigravity_cli_config",
+    "read_previous_antigravity_cli_config",
+    "validate_antigravity_cli_config",
+    "read_config_tree",
+    "read_pi_file",
+    "read_previous_pi_file",
+    "read_config",
+    "read_previous_config",
+    "validate_config",
+    "get_gateway_directory",
+    "get_gateway_freeze",
+    "get_gateway_models",
+    "search_models_dev",
+    "read_dsh_file",
+    "read_previous_dsh_file",
+    "preview_dsh_profile",
+    "get_provider_seen_statuses",
+    "get_app_event",
+    "get_app_event_raw",
+    "get_usage_state",
+    "get_usage_dashboard",
+    "get_usage_curves",
+    "get_usage_speed",
+    "get_antigravity_usage_stats",
+    "get_claude_usage_stats",
+    "get_pi_usage_stats",
+    "get_usage_logs",
+    "get_usage_detail",
+    "get_pricing",
+    "calculate_usage_cost",
+    "get_usage_calculator_models",
+    "get_claude_requested_models",
+    "get_usage_calculator_totals",
+    "search_pricing",
+    "get_models_dev",
+    "compare_model_prices",
+];
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn replayable(name: &str) -> bool {
+    REPLAYABLE.contains(&name)
+}
+
 pub(crate) fn unsupported() -> AppError {
     AppError::new(code::UNSUPPORTED, "此实例不支持该操作")
 }

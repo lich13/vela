@@ -81,6 +81,7 @@ local_codes! {
     Import => IMPORT = "IMPORT",
     ImportLink => #[cfg(feature = "desktop")] IMPORT_LINK = "IMPORT_LINK",
     Io => IO = "IO",
+    InstanceLink = "INSTANCE_LINK",
     Json => JSON = "JSON",
     LocalAuth => LOCAL_AUTH = "LOCAL_AUTH",
     LoginAuth => #[cfg(any(feature = "desktop", test))] LOGIN_AUTH = "LOGIN_AUTH",

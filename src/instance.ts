@@ -14,7 +14,9 @@ let snapshot: {
   switches: number;
   /** How often the server shown came back after it was lost. */
   returns: number;
-  /** Whether the server shown has been offline since it last answered. */
+  /** Whether the server shown has answered since it came to be shown. */
+  met: boolean;
+  /** Whether the server shown has been away since it last answered. */
   lost: boolean;
 } = {
   state: {
@@ -25,6 +27,7 @@ let snapshot: {
   },
   switches: 0,
   returns: 0,
+  met: false,
   lost: false,
 };
 const listeners = new Set<() => void>();
@@ -39,15 +42,26 @@ export function setInstanceState(state: InstanceState) {
   const status = state.connection.status;
   // Pages hold what they read from the instance, so they start over when
   // another one is shown and when a server that was lost comes back. A first
-  // connection is no return: what was asked while it came up, it answers.
+  // connection is no return: what was asked while it came up, it answers. A
+  // server that had answered and is connecting again was lost, however soon
+  // it is back: the desktop app dials it again by itself, and tells of it
+  // as offline only when that takes long. It had answered when this window
+  // saw it connected, or when the state still holds the version it answered
+  // with, which a window opened in the meantime goes by.
   const switched = state.active !== snapshot.state.active;
+  const met = snapshot.met && !switched;
   const lost = snapshot.lost && !switched;
   const back = lost && status === "connected";
+  const answered = met || state.connection.version !== null;
   snapshot = {
     state,
     switches: snapshot.switches + (switched ? 1 : 0),
     returns: snapshot.returns + (back ? 1 : 0),
-    lost: status === "offline" || (lost && !back),
+    met: met || status === "connected",
+    lost:
+      status === "offline" ||
+      (answered && status === "connecting") ||
+      (lost && !back),
   };
   for (const fn of listeners) fn();
 }

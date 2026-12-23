@@ -48,6 +48,31 @@ fn the_table_holds_exactly_the_shared_and_internal_commands_of_the_contract() {
     );
 }
 
+#[test]
+fn what_may_be_sent_again_is_answered_and_open_to_a_window() {
+    let listed: BTreeSet<_> = REPLAYABLE.iter().collect();
+    assert_eq!(listed.len(), REPLAYABLE.len(), "the list repeats a name");
+    for name in REPLAYABLE {
+        assert!(names().contains(name), "{name} is answered");
+        assert!(!internal(name), "{name} is not internal");
+        assert!(replayable(name));
+    }
+    // Nothing that changes what the server keeps, or that it works on for
+    // long, is among them.
+    for name in [
+        "get_state",
+        "get_gateway",
+        "save_config",
+        "start_gateway",
+        "update_agent",
+        "provider_test_update_bank",
+        "export_gateway_key",
+    ] {
+        assert!(names().contains(&name), "{name} is answered");
+        assert!(!replayable(name), "{name}");
+    }
+}
+
 #[cfg(feature = "desktop")]
 #[test]
 fn the_desktop_registers_exactly_the_desktop_commands_of_the_contract() {

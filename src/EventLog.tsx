@@ -50,6 +50,7 @@ const reasons = {
   request_interrupted: "请求交付提前结束",
   network_hold: "断网暂存",
   network_restored: "网络已恢复",
+  instance_link: "实例连接",
 } as const;
 
 /** Events the summary names by what happened; their records may carry a narrower code. */
@@ -61,6 +62,7 @@ const eventCodes: Partial<Record<keyof typeof reasons, string>> = {
   thread_routing: "THREAD_ROUTING",
   network_hold: "NETWORK_HOLD",
   network_restored: "NETWORK_RESTORED",
+  instance_link: "INSTANCE_LINK",
 };
 
 const actions = {
@@ -293,6 +295,8 @@ function summaryMessage(r: EventRecord) {
     return [reasonText(r), routingOutcome(r.details.routing.outcome)]
       .filter(Boolean)
       .join(" · ");
+  // What became of the connection is all in the message.
+  if (r.reason === "instance_link") return r.details?.message || reasonText(r);
   if (r.origin === "gateway") return reasonText(r);
   return [
     r.details?.message || reasonText(r),
