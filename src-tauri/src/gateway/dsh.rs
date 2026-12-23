@@ -1251,10 +1251,12 @@ fn restore_default(
     let Some((index, row)) = find_row(current, DEFAULT)? else {
         return Ok(());
     };
-    // Nor does one the user has pointed elsewhere: it is theirs, model and all.
+    // Nor does one the user has pointed elsewhere, or left naming no provider
+    // at all: it is theirs, model and all. Only a row that still names the
+    // route is the gateway's to put back.
     if row
         .get_mapping("config")
-        .is_some_and(|config| string(config.get("provider")).as_deref() != Some(ROUTE))
+        .is_none_or(|config| string(config.get("provider")).as_deref() != Some(ROUTE))
     {
         return Ok(());
     }
@@ -1434,10 +1436,14 @@ fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
             continue;
         }
         if routed {
-            // The row as DSH wrote it is the one kept, and put back on leaving.
-            if let Some(raw) = input.patch.before {
-                profile.patch.after = raw;
-            }
+            // The default as DSH wrote it is the one kept from here, and put
+            // back on leaving. Nothing else of the patch is taken for the
+            // gateway's: what the user added while away stays theirs.
+            let raw = input.patch.before.as_deref().unwrap_or("[]");
+            let Ok(after) = snapshot::chosen_again(&profile.patch.after, raw) else {
+                continue;
+            };
+            profile.patch.after = after;
         } else if let Ok(web) = release_web(home, profile) {
             // Where the plugins cannot be read or changed now, the tools stay
             // as they are until the profile is next brought up to date:

@@ -940,3 +940,74 @@ async fn a_sync_asked_for_takes_back_a_default_picked_in_dsh() {
         }
     }
 }
+
+/// Puts a provider of the user's own beside the route in the profile's patch.
+fn add_provider(home: &Path, profile: &str, name: &str) {
+    let path = patch_path(home, profile);
+    let (file, rows) = patch_file(&fs::read_to_string(&path).unwrap()).unwrap();
+    let (_, row) = find_row(&rows, PI).unwrap().unwrap();
+    let providers = mapping(&mapping(&row, "config").unwrap(), "providers").unwrap();
+    let own = yaml("{baseURL: 'https://mine.example.invalid/v1'}").unwrap();
+    providers.set(name, own.as_mapping().unwrap());
+    fs::write(&path, file.to_string()).unwrap();
+}
+fn providers(home: &Path, profile: &str) -> Option<Vec<String>> {
+    let raw = fs::read_to_string(patch_path(home, profile)).unwrap();
+    let (_, row) = find_row(&sequence(&raw).unwrap(), PI).unwrap()?;
+    let providers = row.get_mapping("config")?.get_mapping("providers")?;
+    let names = providers.iter().filter_map(|(key, _)| string(Some(key)));
+    Some(names.collect())
+}
+
+#[tokio::test]
+async fn a_provider_added_beside_the_route_while_away_outlives_a_stop() {
+    let (home, _parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    // Headless had no row for the route before: the gateway made it, and
+    // takes it out again with the route where it holds nothing else.
+    assert_eq!(providers(home.path(), "headless").unwrap(), [ROUTE]);
+    pick(home.path(), "headless", Some("relay"));
+    gateway.follow_dsh(&mut Watch::default());
+    assert!(!kept(&gateway, "headless"));
+    // Away, the user adds a provider of their own to the row, and then picks
+    // the route again.
+    add_provider(home.path(), "headless", "mine");
+    pick(home.path(), "headless", Some(ROUTE));
+    gateway.follow_dsh(&mut Watch::default());
+    assert!(kept(&gateway, "headless"));
+    gateway.stop_dsh(false).await.unwrap();
+    assert_eq!(providers(home.path(), "headless").unwrap(), ["mine"]);
+    // The default the gateway made goes as it came, and desktop's own
+    // providers are there as before.
+    assert_eq!(default_provider(home.path(), "headless"), None);
+    assert_eq!(
+        providers(home.path(), "desktop").unwrap(),
+        ["relay", "another"]
+    );
+    assert_eq!(providers(home.path(), "web"), None);
+}
+
+#[tokio::test]
+async fn a_default_left_naming_no_provider_is_not_pointed_back_on_a_stop() {
+    let (home, _parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    // The row is left with nothing but its id. No layer names a default now,
+    // so sessions start with the provider DSH ships with.
+    let path = patch_path(home.path(), "desktop");
+    let (file, rows) = patch_file(&fs::read_to_string(&path).unwrap()).unwrap();
+    let (_, row) = find_row(&rows, DEFAULT).unwrap().unwrap();
+    row.remove("config");
+    fs::write(&path, file.to_string()).unwrap();
+    assert_eq!(default_provider(home.path(), "desktop"), None);
+    gateway.follow_dsh(&mut Watch::default());
+    assert!(!kept(&gateway, "desktop") && routed(home.path(), "desktop"));
+    // Stopped, the route goes and the row stays as the user left it: the
+    // provider from before the gateway is not written into it.
+    gateway.stop_dsh(false).await.unwrap();
+    assert!(!routed(home.path(), "desktop"));
+    let raw = fs::read_to_string(&path).unwrap();
+    let (_, row) = find_row(&sequence(&raw).unwrap(), DEFAULT)
+        .unwrap()
+        .unwrap();
+    assert!(!row.contains_key("config"), "{raw}");
+}

@@ -53,22 +53,45 @@ fn config(id: &str, current: &Mapping) -> Result<Value> {
     Ok(output)
 }
 
+/// What the gateway keeps of one of its two rows.
+fn project_row(id: &str, row: &Mapping) -> Result<Value> {
+    let mut output = json!({"id":id});
+    for key in ["name", "disabled"] {
+        if let Some(node) = row.get(key) {
+            output[key] = value(node)?;
+        }
+    }
+    if let Some(current) = row.get_mapping("config") {
+        output["config"] = config(id, &current)?;
+    }
+    Ok(output)
+}
 fn project_patch(raw: &str) -> Result<String> {
     let seq = sequence(raw)?;
     let mut rows = vec![];
     for id in [PI, DEFAULT] {
         if let Some((_, row)) = find_row(&seq, id)? {
-            let mut output = json!({"id":id});
-            for key in ["name", "disabled"] {
-                if let Some(node) = row.get(key) {
-                    output[key] = value(node)?;
-                }
-            }
-            if let Some(current) = row.get_mapping("config") {
-                output["config"] = config(id, &current)?;
-            }
-            rows.push(output);
+            rows.push(project_row(id, &row)?);
         }
+    }
+    Ok(json!(rows).to_string())
+}
+/// The patch a profile is held to, `written`, once the route is chosen again
+/// in DSH, which left `raw` in the profile. The route's row stays as the
+/// gateway wrote it: whatever the user has put in that row since is theirs,
+/// and is not taken out with the route. Of the default's row only the
+/// gateway's own fields are taken, as they stand now: anything else in it is
+/// the user's as well.
+pub(super) fn chosen_again(written: &str, raw: &str) -> Result<String> {
+    let mut rows = vec![];
+    if let Some((_, row)) = find_row(&sequence(written)?, PI)? {
+        // Whole where it can be kept so: a row the gateway made is then still
+        // told from one that was there, and goes with the route.
+        let whole = value(YamlNode::Mapping(row.clone()));
+        rows.push(whole.or_else(|_| project_row(PI, &row))?);
+    }
+    if let Some((_, row)) = find_row(&sequence(raw)?, DEFAULT)? {
+        rows.push(project_row(DEFAULT, &row)?);
     }
     Ok(json!(rows).to_string())
 }
