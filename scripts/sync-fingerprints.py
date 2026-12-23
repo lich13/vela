@@ -105,9 +105,19 @@ def read(revision, path):
     return run("git", "cat-file", "blob", f"{revision}:{path}", cwd=clone).stdout
 
 
-# Upstream's SDK and shared sources at the new revision: path to git blob id.
-tree = run("git", "ls-tree", "-r", new, "--", SDK.rstrip("/"), "shared", cwd=clone).stdout.decode()
-files = {path: entry.split()[2] for entry, path in (line.split("\t", 1) for line in tree.splitlines())}
+def listing(revision):
+    """Upstream's SDK and shared sources at a revision: path to git blob id."""
+    tree = run("git", "ls-tree", "-r", revision, "--", SDK.rstrip("/"), "shared", cwd=clone).stdout.decode()
+    return {path: entry.split()[2] for entry, path in (line.split("\t", 1) for line in tree.splitlines())}
+
+
+def vendored(path):
+    """Where a file of upstream's SDK is kept here as it is, if it is."""
+    name = path[len(SDK):]
+    return VENDOR / "src" / name if path.startswith(SDK) and name not in GLUE + TRANSPORT else None
+
+
+files, previous = listing(new), listing(old)
 algorithm = {path: sha for path, sha in sorted(files.items()) if scored(path)}
 
 # The tokenizer is a port, not a copy: a change upstream has to be carried
@@ -159,15 +169,17 @@ if conflicts:
         + " and ".join(GLUE) + " were changed"
     )
 
-# Everything else of the SDK is upstream's, byte for byte.
+# Everything else of the SDK is upstream's, byte for byte. What upstream had
+# at the last pin and has no more is deleted; a file here that upstream has
+# at neither revision is not this script's to delete, and is said to be kept.
 for path in files:
-    name = path[len(SDK):]
-    if path.startswith(SDK) and name not in GLUE + TRANSPORT:
-        output[VENDOR / "src" / name] = read(new, path)
-gone = [
+    if vendored(path):
+        output[vendored(path)] = read(new, path)
+gone = [vendored(path) for path in sorted(set(previous) - set(files)) if vendored(path) and vendored(path).is_file()]
+kept = [
     path
     for path in sorted((VENDOR / "src").rglob("*"))
-    if path.is_file() and SDK + path.relative_to(VENDOR / "src").as_posix() not in files
+    if path.is_file() and SDK + path.relative_to(VENDOR / "src").as_posix() not in {**previous, **files}
 ]
 
 # The bank as the app's own update packs it: the models' names and counts,
@@ -259,4 +271,6 @@ for name in sorted(set(before) | set(after)):
         # The vendored package keeps its own list, without the transport's.
         print(f"upstream dependency: {before.get(name, '(none)')} -> {after.get(name, '(none)')}")
 print("changed files:\n" + (changed.rstrip("\n") or "  (none)"))
+if kept:
+    print("kept, upstream's at neither revision:\n" + "\n".join(f"  {path.relative_to(ROOT)}" for path in kept))
 print("next: cargo test --locked --manifest-path src-tauri/Cargo.toml lm_detector")
