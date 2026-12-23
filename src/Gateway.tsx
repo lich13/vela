@@ -650,9 +650,16 @@ function GatewayContent({
           {state.configWarning}
         </div>
       )}
-      {(error || state.error || state.resumeError || state.configError) && (
+      {(error || state.error || state.configError) && (
         <div className="banner error" role="alert">
-          {error || state.error || state.resumeError || state.configError}
+          {error || state.error || state.configError}
+        </div>
+      )}
+      {/* What stopped the client coming back has a bar of its own: another
+          error of the page neither hides it nor ends it. */}
+      {state.resumeError && (
+        <div className="banner error" role="alert">
+          {state.resumeError}
         </div>
       )}
       <>
