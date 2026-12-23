@@ -496,26 +496,26 @@
   background: var(--surface);
   overflow: hidden;
 }
-.provider-test-bank > div {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
-  align-items: center;
-  gap: 16px;
+.provider-test-bank-head {
   padding: 9px 14px;
   border-bottom: 1px solid var(--line);
-}
-.provider-test-bank > div:last-child {
-  border-bottom: none;
-}
-.provider-test-bank > div > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.provider-test-bank-head {
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
+}
+/* As many columns as the panel has room for. Every name is ruled off below,
+   and the last row's rule is drawn under the frame's edge. */
+.provider-test-bank-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  margin-bottom: -1px;
+}
+.provider-test-bank-models > span {
+  min-width: 0;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
 }
 .provider-test-footer {
   flex: 0 0 auto;
@@ -586,18 +586,10 @@
   align-items: center;
   gap: 8px;
 }
-.provider-test-banks {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
-  gap: 16px;
-}
-/* Sources share the row tracks: status cards end level and model lists start level. */
 .provider-test-bank-source {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: subgrid;
-  grid-row: span 2;
-  row-gap: 16px;
+  gap: 16px;
   min-width: 0;
 }
 .provider-test-bank-status {
@@ -614,9 +606,6 @@
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-}
-.provider-test-bank-status .provider-test-summary {
-  grid-template-columns: minmax(0, 1fr);
 }
 .provider-test-bank-status p {
   margin: 0;

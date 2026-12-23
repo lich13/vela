@@ -1,19 +1,25 @@
 {
-  "revision": "c111a9137e411293d4e1e34f75f2a73fb5c61896",
-  "sha256": "d92457d269b54bfe97353e85d828d7eb1233ae3e0dc21114519392ce1b348a49",
+  "revision": "567fb2bf8c381a30f5871a7311babc1530cb7492",
+  "sdk": "0.4.0",
+  "sha256": "020595f24f6de55c75fde356823536d0495bbd0dac51105069dffceab99db329",
   "algorithm": {
-    "sdk/rust/src/analysis.rs": "9c46802905bcc228cdce2d66f5e31571054f4be3",
+    "sdk/rust/src/analysis.rs": "daf535c48770864cb525a5e09e473f2e0b7c7b1c",
     "sdk/rust/src/challenge.rs": "94354926172b88941990070fcdf047a1c01ede01",
     "sdk/rust/src/codec.rs": "72a24fc4a5f39fa09474faaea9fbb556c4e8a07c",
-    "sdk/rust/src/features.rs": "9e2945cd1d66b5cc2f612729d5b4372975380c62",
-    "sdk/rust/src/ranker.rs": "9adafae2af6e71eb69bd3ab58849af39707921c2",
+    "sdk/rust/src/features.rs": "179b39d4fd236331d5aaba3610d78e1f9796a97d",
+    "sdk/rust/src/numeric.rs": "c5645ab2655078ebea4279d47d83d228fe5f2ebb",
+    "sdk/rust/src/ranker.rs": "9bc9a9c0c3bccc17bd4e4a04e5919453e89b9e05",
+    "sdk/rust/src/rerank/context.rs": "7ec7d24f1ca29e3dbd8cf9aa722c5ad32f5b8c9b",
+    "sdk/rust/src/rerank/kernel.rs": "70cdce53040c88623b55466885d63bb31b5df70e",
+    "sdk/rust/src/rerank/mod.rs": "0d45ea521e850c5373b3bab5b23883b3a2ab6e30",
+    "sdk/rust/src/rerank/sequence.rs": "6853adb931c231ec703b6e57a45c38261f3f6124",
     "sdk/rust/src/templates.json": "d3f280d47c49ffb94db8dffd3b8a7423ed8c0c16",
     "shared/tokenizer-bank.ts": "f4e8191b8eeae46853375fdfd789a8e9253a7a8a",
     "shared/tokenizer-posterior.ts": "1fcf945cae317d410921bf3234da7b28fa554e73",
     "shared/tokenizer-probe.ts": "9a59abe6b2aeade07aa4da16a13ab513839f2824",
     "shared/tokenizer-usage.ts": "0f0fc1615f26c3fc91a7335f003fc4f1699d3bdf"
   },
-  "built_at": "2026-12-08T16:48:54.050Z",
+  "built_at": "2026-12-22T07:32:45.044Z",
   "models": [
     {
       "id": "claude-haiku-4.5",
@@ -268,14 +274,6 @@
       "name": "gpt-6.1-terra"
     },
     {
-      "id": "openpangu-2.0-flash",
-      "name": "openpangu-2.0-flash"
-    },
-    {
-      "id": "openpangu-2.0-pro",
-      "name": "openpangu-2.0-pro"
-    },
-    {
       "id": "muse-ember",
       "name": "muse-ember"
     },
@@ -346,6 +344,38 @@
     {
       "id": "muse-ember-1.1",
       "name": "muse-ember-1.1"
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "name": "gpt-6.3-astra"
+    },
+    {
+      "id": "deepseek-v4.1-flash-1214",
+      "name": "deepseek-v4.1-flash-1214"
+    },
+    {
+      "id": "gemini-helium",
+      "name": "gemini-helium"
+    },
+    {
+      "id": "claude-opus-5.6",
+      "name": "claude-opus-5.6"
+    },
+    {
+      "id": "claude-sonnet-5.6",
+      "name": "claude-sonnet-5.6"
+    },
+    {
+      "id": "mistral-5-flash",
+      "name": "mistral-5-flash"
+    },
+    {
+      "id": "mistral-5-nano",
+      "name": "mistral-5-nano"
+    },
+    {
+      "id": "kimi-k3.2-flash",
+      "name": "kimi-k3.2-flash"
     }
   ]
 }

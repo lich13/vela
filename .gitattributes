@@ -3,5 +3,8 @@ src-tauri/resources/usage-prices.json -text
 src-tauri/resources/usage-prices.sha256 text eol=lf
 # Persisted usage records depend on this dictionary's exact bytes on every OS.
 src-tauri/src/usage/body-dictionary-v1.json -text
-# The bundled fingerprint bank is verified against its upstream SHA-256.
-src-tauri/resources/modeltrace/unified_bank.json -text
+# The LM Detector SDK's files are checked against the git blob ids upstream
+# gives them, and the built-in bank against the SHA-256 in its manifest.
+src-tauri/vendor/lmfpd/src/** -text
+src-tauri/resources/lm-detector/bundle.json.gz -text
+src-tauri/resources/lm-detector/manifest.json -text

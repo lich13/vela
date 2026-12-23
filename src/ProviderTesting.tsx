@@ -6,33 +6,28 @@ import { useDirtyReport } from "./draft-report";
 import { confirmAction } from "./confirmation";
 import { subscriptions } from "./subscriptions";
 import { useVisible } from "./visibility";
+import { useInstance } from "./instance";
 import Modal from "./Modal";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
-import type {
-  DetectionEngine,
-  DetectionPlatform,
-  VerdictMode,
-  ProviderTestMode,
-  ProviderTestKind,
-  ProviderTestingState,
-  ProviderTestDetail,
-  ProviderTestModels,
-  ProviderTestJob,
-  ProviderDetection,
-  ProviderTestError,
-  FingerprintReport,
+import {
+  legacyEngine,
+  type DetectionPlatform,
+  type VerdictMode,
+  type ProviderTestMode,
+  type ProviderTestKind,
+  type ProviderTestingState,
+  type ProviderTestDetail,
+  type ProviderTestModels,
+  type ProviderTestJob,
+  type ProviderDetection,
+  type ProviderTestError,
+  type FingerprintReport,
 } from "./bridge-contracts";
 import "./styles/provider-testing.css";
 
 const DEFAULT_DEGRADED_MODEL = "gpt-5.6-luna";
-const engineNames = { modelTrace: "ModelTrace", lmDetector: "LM Detector" };
-const bankEngines: DetectionEngine[] = ["modelTrace", "lmDetector"];
-type BankRun = {
-  busy: boolean;
-  result?: "updated" | "up-to-date";
-  error?: string;
-};
+type BankRun = { busy: boolean; error?: string };
 const bankResults: Record<string, string> = {
   updated: "已更新",
   "up-to-date": "已是最新",
@@ -117,6 +112,7 @@ export default function ProviderTesting({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const visible = useVisible("app-visibility", (message) => setError(message));
+  const { supports } = useInstance();
   const tabsId = useId();
   const scope = { clientId: gateway.clientId, providerId: provider.id };
   const [state, setState] = useState<ProviderTestingState | null>(null);
@@ -128,9 +124,7 @@ export default function ProviderTesting({
   const promptState = useTestPrompt(state?.connectionPrompt);
   const { prompt } = promptState;
   const [tokenizer, setTokenizer] = useState(false);
-  const [bankRuns, setBankRuns] = useState<
-    Partial<Record<DetectionEngine, BankRun>>
-  >({});
+  const [bankRun, setBankRun] = useState<BankRun | null>(null);
   const [catalog, setCatalog] = useState<{
     endpoint: string;
     value: ProviderTestModels;
@@ -167,13 +161,10 @@ export default function ProviderTesting({
   );
   const degradedModelDraft =
     degradedModelEdit ?? platform?.degradedModelId ?? DEFAULT_DEGRADED_MODEL;
-  const sampleCount =
-    platform?.engine === "lmDetector"
-      ? platform.lmDetectorSamples
-      : (platform?.modelTraceSamples ?? 3);
-  const activeBankModels = (
-    state?.banks[platform?.engine ?? "modelTrace"]?.models ?? []
-  ).filter((item) => !item.name.includes("/"));
+  const sampleCount = platform?.lmDetectorSamples ?? 1;
+  const activeBankModels = (state?.banks.lmDetector.models ?? []).filter(
+    (item) => !item.name.includes("/"),
+  );
   const model = chosen[kind];
   const detectionDirty =
     !!detection &&
@@ -408,10 +399,7 @@ export default function ProviderTesting({
           kind,
           concurrency:
             kind === "fingerprint" ? Math.min(concurrency, sampleCount) : 1,
-          tokenizer:
-            kind === "fingerprint" &&
-            platform?.engine === "lmDetector" &&
-            tokenizer,
+          tokenizer: kind === "fingerprint" && tokenizer,
           ...(kind === "connection" ? { prompt: promptSnapshot! } : {}),
         },
       });
@@ -433,33 +421,31 @@ export default function ProviderTesting({
   const readDetection = async () => {
     await refresh(true);
   };
-  const updateBanks = () =>
+  const updateBank = () =>
     perform(async () => {
-      const revision = state?.banks.modelTrace.version?.revision;
-      setBankRuns({ modelTrace: { busy: true }, lmDetector: { busy: true } });
-      // Sources update side by side, so one failing or stalling never holds the other back.
-      await Promise.all(
-        bankEngines.map(async (engine) => {
-          const run: BankRun = { busy: false };
-          try {
-            const bank = await command("provider_test_update_bank", { engine });
-            setState(
-              (current) =>
-                current && {
-                  ...current,
-                  banks: { ...current.banks, [engine]: bank },
-                },
-            );
-            // ModelTrace reports no result of its own; an unchanged revision was already current.
-            if (engine === "modelTrace" && !bank.error)
-              run.result =
-                bank.version?.revision === revision ? "up-to-date" : "updated";
-          } catch (e) {
-            run.error = errorOf(e).message;
-          }
-          setBankRuns((current) => ({ ...current, [engine]: run }));
-        }),
-      );
+      setBankRun({ busy: true });
+      const run: BankRun = { busy: false };
+      try {
+        const bank = await command("provider_test_update_bank", {
+          engine: legacyEngine.engine,
+        });
+        setState(
+          (current) =>
+            current && {
+              ...current,
+              banks: { ...current.banks, lmDetector: bank },
+            },
+        );
+      } catch (e) {
+        run.error = errorOf(e).message;
+      }
+      setBankRun(run);
+    });
+  const restoreBank = () =>
+    perform(async () => {
+      await command("provider_test_restore_bank");
+      setBankRun(null);
+      setNotice("已恢复内置指纹库");
     });
   const tabs: [Tab, string][] = [
     ["connection", "连接测试"],
@@ -573,6 +559,7 @@ export default function ProviderTesting({
           clientId: gateway.clientId,
           platform: {
             ...platform,
+            ...legacyEngine,
             verdictMode,
             degradedModelId: next,
           },
@@ -598,23 +585,6 @@ export default function ProviderTesting({
     platform && (
       <div className="provider-test-platform provider-test-full">
         <label className="provider-test-field">
-          <span>检测源</span>
-          <select
-            aria-label="检测源"
-            value={platform.engine}
-            disabled={busy}
-            onChange={(e) =>
-              void savePlatform({
-                ...platform,
-                engine: e.target.value as DetectionEngine,
-              })
-            }
-          >
-            <option value="modelTrace">ModelTrace</option>
-            <option value="lmDetector">LM Detector</option>
-          </select>
-        </label>
-        <label className="provider-test-field">
           <span>采样组数</span>
           <select
             aria-label="采样组数"
@@ -623,9 +593,7 @@ export default function ProviderTesting({
             onChange={(e) =>
               void savePlatform({
                 ...platform,
-                [platform.engine === "lmDetector"
-                  ? "lmDetectorSamples"
-                  : "modelTraceSamples"]: Number(e.target.value),
+                lmDetectorSamples: Number(e.target.value) as 1 | 3,
               })
             }
           >
@@ -709,7 +677,7 @@ export default function ProviderTesting({
     perform(async () => {
       await command("provider_test_set_platform", {
         clientId: gateway.clientId,
-        platform: next,
+        platform: { ...next, ...legacyEngine },
       });
     }, true);
   const catalogStatus = (
@@ -794,7 +762,7 @@ export default function ProviderTesting({
                 kind === "connection",
               )}
               {kind === "fingerprint" && platformControls(true)}
-              {kind === "fingerprint" && platform?.engine === "lmDetector" && (
+              {kind === "fingerprint" && platform && (
                 <label className="provider-test-tokenizer provider-test-full">
                   <input
                     type="checkbox"
@@ -1109,87 +1077,92 @@ export default function ProviderTesting({
             )}
           </>
         )}
-        {tab === "bank" && state && (
-          <div className="provider-test-banks">
-            {bankEngines.map((engine) => {
-              const bank = state.banks[engine];
-              const run = bankRuns[engine];
-              const updating = run?.busy || bank.updating;
-              const failure = run?.error ?? bank.error;
-              return (
-                <section
-                  key={engine}
-                  className="provider-test-bank-source"
-                  aria-label={engineNames[engine]}
-                >
-                  <div className="provider-test-bank-status">
-                    <h3>{engineNames[engine]}</h3>
-                    <dl className="provider-test-summary">
-                      <div>
-                        <dt>来源</dt>
-                        <dd>
-                          {bank.source === "builtin"
-                            ? "内置"
-                            : bank.source === "cache"
-                              ? "已更新"
-                              : "—"}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>版本</dt>
-                        <dd>
-                          {typeof bank.version?.revision === "string" &&
-                          bank.version.revision
-                            ? bank.version.revision.slice(0, 7)
+        {tab === "bank" &&
+          state &&
+          (() => {
+            const bank = state.banks.lmDetector;
+            const updating = bankRun?.busy || bank.updating;
+            const failure = bankRun?.error ?? bank.error;
+            return (
+              <section
+                className="provider-test-bank-source"
+                aria-label="LM Detector"
+              >
+                <div className="provider-test-bank-status">
+                  <h3>LM Detector</h3>
+                  <dl className="provider-test-summary">
+                    <div>
+                      <dt>来源</dt>
+                      <dd>
+                        {bank.source === "builtin"
+                          ? "内置"
+                          : bank.source === "cache"
+                            ? "已更新"
                             : "—"}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>检查时间</dt>
-                        <dd>{date(bank.checkedAt)}</dd>
-                      </div>
-                      <div>
-                        <dt>更新结果</dt>
-                        <dd role="status">
-                          {updating
-                            ? "检查中"
-                            : failure
-                              ? "检查失败"
-                              : (bankResults[
-                                  bank.result ?? run?.result ?? ""
-                                ] ?? "—")}
-                        </dd>
-                      </div>
-                      {engine === "lmDetector" && (
-                        <div>
-                          <dt>更新时间</dt>
-                          <dd>{date(bank.updatedAt)}</dd>
-                        </div>
-                      )}
-                    </dl>
-                    {!updating && failure && (
-                      <p className="provider-test-error" role="alert">
-                        {failure}
-                      </p>
-                    )}
-                  </div>
-                  <div className="provider-test-bank">
-                    <div className="provider-test-bank-head">
-                      <span>模型</span>
-                      <span>标识</span>
+                      </dd>
                     </div>
-                    {bank.models.map((model) => (
-                      <div key={model.id}>
-                        <span>{model.name}</span>
-                        <span>{model.id}</span>
+                    <div>
+                      <dt>版本</dt>
+                      <dd>
+                        {typeof bank.version?.revision === "string" &&
+                        bank.version.revision
+                          ? bank.version.revision.slice(0, 7)
+                          : "—"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>检查时间</dt>
+                      <dd>{date(bank.checkedAt)}</dd>
+                    </div>
+                    <div>
+                      <dt>更新结果</dt>
+                      <dd role="status">
+                        {updating
+                          ? "检查中"
+                          : failure
+                            ? "检查失败"
+                            : (bankResults[bank.result ?? ""] ?? "—")}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>更新时间</dt>
+                      <dd>{date(bank.updatedAt)}</dd>
+                    </div>
+                    {bank.compat && (
+                      <div>
+                        <dt>评分算法</dt>
+                        <dd>
+                          {bank.compat.exact
+                            ? "与上游一致"
+                            : `兼容模式 · 上游 SDK ${bank.compat.upstreamSdk ?? "未知"}，本版 SDK ${bank.compat.sdk}`}
+                        </dd>
                       </div>
+                    )}
+                  </dl>
+                  {bank.compat?.exact === false && (
+                    <p className="provider-test-hint">
+                      上游为这份指纹数据评分所用的算法与本版不同，本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。
+                    </p>
+                  )}
+                  {!updating && failure && (
+                    <p className="provider-test-error" role="alert">
+                      {failure}
+                    </p>
+                  )}
+                </div>
+                <div className="provider-test-bank">
+                  <div className="provider-test-bank-head">模型</div>
+                  <div className="provider-test-bank-models">
+                    {bank.models.map((model) => (
+                      <span key={model.id} title={model.id}>
+                        {model.name}
+                      </span>
                     ))}
                   </div>
-                </section>
-              );
-            })}
-          </div>
-        )}
+                </div>
+              </section>
+            );
+          })()}
       </div>
       <footer className="provider-test-footer">
         {(error || (state ? "" : readError) || state?.error) && (
@@ -1276,16 +1249,28 @@ export default function ProviderTesting({
             </>
           )}
           {tab === "bank" && (
-            <button
-              className="primary"
-              disabled={
-                busy ||
-                bankEngines.some((engine) => state?.banks[engine].updating)
-              }
-              onClick={() => void updateBanks()}
-            >
-              一键更新
-            </button>
+            <>
+              {supports("provider_test_restore_bank") && (
+                <button
+                  className="secondary"
+                  disabled={
+                    busy ||
+                    state?.banks.lmDetector.updating ||
+                    state?.banks.lmDetector.source !== "cache"
+                  }
+                  onClick={() => void restoreBank()}
+                >
+                  恢复内置
+                </button>
+              )}
+              <button
+                className="primary"
+                disabled={busy || state?.banks.lmDetector.updating}
+                onClick={() => void updateBank()}
+              >
+                一键更新
+              </button>
+            </>
           )}
         </div>
       </footer>
@@ -1458,13 +1443,15 @@ function TestResult({
                 {job.report?.initial && (
                   <span className="provider-test-inline-meta">初步判断</span>
                 )}
+                {job.report?.bank_version.compat?.exact === false && (
+                  <span className="provider-test-inline-meta">兼容模式</span>
+                )}
               </dd>
             </div>
             <div>
-              <dt>检测源</dt>
+              <dt>采样</dt>
               <dd>
-                {engineNames[job.engine]} · {job.report?.used_outputs ?? 0} /{" "}
-                {job.sampleCount} 组有效
+                {job.report?.used_outputs ?? 0} / {job.sampleCount} 组有效
                 {!active(job) &&
                   job.report &&
                   job.report.used_outputs < job.sampleCount && (

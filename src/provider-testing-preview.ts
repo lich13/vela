@@ -6,9 +6,10 @@ import type {
   ProviderTestModels,
   ProviderTestingState,
 } from "./bridge-contracts";
+import { revision } from "../src-tauri/resources/lm-detector/manifest.json";
 import { gatewayPreview } from "./gateway-preview";
 import type { GatewayState } from "./types";
-type FingerprintBankState = ProviderTestingState["banks"]["modelTrace"];
+type FingerprintBankState = ProviderTestingState["banks"]["lmDetector"];
 type ProviderTestRequest = CommandParams<"provider_test_start">[0]["request"];
 let globalPrompt = "Reply with a short greeting.";
 const platforms = new Map<string, DetectionPlatform>();
@@ -17,17 +18,13 @@ const catalogs = new Map<string, ProviderTestModels>();
 const details = new Map<string, ProviderTestDetail>();
 const bank: FingerprintBankState = {
   source: "builtin",
-  version: { revision: "123456789abcdef" },
+  version: { revision },
   models: [],
   checkedAt: null,
-  updating: false,
-  error: null,
-};
-const lmBank: FingerprintBankState = {
-  ...bank,
-  version: { revision: "c111a9137e411293d4e1e34f75f2a73fb5c61896" },
   updatedAt: null,
   result: null,
+  updating: false,
+  error: null,
 };
 export function providerTestingPreview(
   name: string,
@@ -43,14 +40,9 @@ export function providerTestingPreview(
         revision: crypto.randomUUID(),
         connectionPrompt: globalPrompt,
         platform: platforms.get(key.split(":")[0]) ?? {
-          engine: key.startsWith("codex:") ? "modelTrace" : "lmDetector",
-          modelTraceSamples: 3,
           lmDetectorSamples: 1,
         },
-        banks: {
-          modelTrace: bank,
-          lmDetector: lmBank,
-        },
+        banks: { lmDetector: bank },
         jobs: [],
         lastModels: { connection: "", fingerprint: "" },
         degraded: {},
@@ -141,12 +133,8 @@ export function providerTestingPreview(
       automatic: false,
       canRetry: false,
       completionReason: null,
-      engine: state.platform.engine,
-      sampleCount:
-        state.platform.engine === "lmDetector"
-          ? state.platform.lmDetectorSamples
-          : state.platform.modelTraceSamples,
-      resourceVersion: state.banks[state.platform.engine].version ?? {},
+      sampleCount: state.platform.lmDetectorSamples,
+      resourceVersion: state.banks.lmDetector.version ?? {},
       tokenizer: request.tokenizer ?? false,
       tokenizerResult: null,
     };
@@ -182,7 +170,7 @@ export function providerTestingPreview(
         bank_version: job.resourceVersion,
         disposition: "unknown" as const,
         ambiguous: true,
-        initial: count === 1 && job.engine === "lmDetector",
+        initial: count === 1,
       };
       job.report = report.used_outputs ? report : null;
       job.groups = Array.from({ length: count }, (_, index) => ({
@@ -263,10 +251,13 @@ export function providerTestingPreview(
     state.revision = crypto.randomUUID();
   }
   if (name === "provider_test_update_bank") {
-    const selected = args.engine === "lmDetector" ? lmBank : bank;
-    selected.checkedAt = Date.now();
-    if (args.engine === "lmDetector") selected.result = "up-to-date";
-    return structuredClone(selected);
+    bank.checkedAt = Date.now();
+    bank.result = "up-to-date";
+    return structuredClone(bank);
+  }
+  if (name === "provider_test_restore_bank") {
+    Object.assign(bank, { checkedAt: null, updatedAt: null, result: null });
+    return structuredClone(bank);
   }
   return null;
 }

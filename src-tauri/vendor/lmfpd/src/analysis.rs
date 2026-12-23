@@ -71,7 +71,7 @@ pub(crate) fn score(outputs: &[(&str, u64)], data: &ReferenceData, strict: bool)
     let accepted: Vec<Vec<u32>> =
         scored.iter().zip(&diagnostics).filter(|(_, d)| d.accepted).map(|(n, _)| n.clone()).collect();
     let used = accepted.len();
-    let sequence = (used > 0).then(|| sequence_shape(&accepted));
+    let sequence = (used > 0).then(|| sequence_shape(&accepted, data.rerank.is_some()));
     let model_like = sequence.as_ref().is_some_and(|s| s.model_like);
     let mut analysis = Analysis {
         decision: Decision::Unscorable,
@@ -113,7 +113,26 @@ pub(crate) fn score(outputs: &[(&str, u64)], data: &ReferenceData, strict: bool)
         not_model(&mut analysis);
         return Ok(analysis);
     }
-    let ranking = data.ranker.rank(if partial { &accepted } else { &scored }).ok_or_else(|| Error::new(SCORING_FAILED))?;
+    let mut ranking = data.ranker.rank(if partial { &accepted } else { &scored }).ok_or_else(|| Error::new(SCORING_FAILED))?;
+    if let Some(references) = &data.rerank {
+        if !partial && scored.iter().all(|x| x.len() >= 80) {
+            let mut top: Vec<usize> = (0..ranking.len()).collect();
+            top.sort_by(|&a, &b| ranking[b].total_cmp(&ranking[a]));
+            top.truncate(4);
+            let mut words = vec![top.len() as u32];
+            for &id in &top {
+                words.extend_from_slice(&references[id]);
+            }
+            for answer in &scored {
+                words.push(answer.len() as u32);
+                words.extend_from_slice(answer);
+            }
+            let delta = crate::rerank::score(&words, data.transitions).ok_or_else(|| Error::new(SCORING_FAILED))?;
+            for (id, change) in top.into_iter().zip(delta) {
+                ranking[id] += change;
+            }
+        }
+    }
     let calibration = if partial { None } else { data.calibration.as_ref() };
     let probabilities = calibration.map(|(_, tau)| calibrate(&ranking, *tau));
     // Stable: ties keep bank order.

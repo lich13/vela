@@ -890,14 +890,11 @@ pub(crate) async fn provider_test_models(
         )
         .await
 }
-pub(crate) async fn provider_test_update_bank(
-    r: &Runtime,
-    engine: crate::provider_testing::types::Engine,
-) -> Result<serde_json::Value> {
-    match engine {
-        crate::provider_testing::types::Engine::ModelTrace => r.provider_tests.update_bank().await,
-        crate::provider_testing::types::Engine::LmDetector => {
-            r.provider_tests.update_lm_bank().await
-        }
-    }
+/// Updates the LM Detector bank. A desktop from before ModelTrace was removed
+/// also names an `engine`, which the table reads past.
+pub(crate) async fn provider_test_update_bank(r: &Runtime) -> Result<serde_json::Value> {
+    r.provider_tests.update_lm_bank().await
+}
+pub(crate) fn provider_test_restore_bank(r: &Runtime) -> Result<serde_json::Value> {
+    r.provider_tests.restore_lm_bank()
 }

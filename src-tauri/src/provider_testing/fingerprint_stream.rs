@@ -1,14 +1,16 @@
-use super::{
-    compat::{integer, string, truthy},
-    modeltrace::{NUMBERS, THOUGHT_TAG},
-};
+use super::compat::{integer, string, truthy};
 use futures_util::StreamExt;
+use regex::Regex;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
+
+static THOUGHT_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<\s*(/?)\s*(think|thinking|reasoning|analysis|seed:think)\s*>").unwrap()
+});
 
 pub const MAX_TEXT: usize = 32 * 1024;
 const MAX_FRAME: usize = 256 * 1024;
@@ -142,7 +144,6 @@ pub fn isolated_answer(text: &str) -> String {
 }
 #[derive(Clone)]
 pub struct Collector {
-    expected: usize,
     wait_usage: bool,
     input_tokens: Option<i64>,
     cache_read: i64,
@@ -159,9 +160,8 @@ pub struct Collector {
     pub metadata: Value,
 }
 impl Collector {
-    pub fn new(expected: usize) -> Self {
+    pub fn new() -> Self {
         Self {
-            expected,
             wait_usage: false,
             input_tokens: None,
             cache_read: 0,
@@ -260,7 +260,6 @@ impl Collector {
         value: &Value,
         snapshot: bool,
         reasoning: bool,
-        guard: bool,
     ) -> TransportResult<()> {
         let Some(value) = value.as_str() else {
             return Ok(());
@@ -281,28 +280,6 @@ impl Collector {
         slot.push_str(value);
         self.total_bytes = next_total;
         self.channels.insert(key, reasoning);
-        if guard && self.expected > 0 && !snapshot && !reasoning {
-            let answer = isolated_answer(&self.text());
-            let boundary =
-                |c: char| c.is_alphanumeric() || c == '_' || matches!(c, '.' | '+' | '-');
-            let count = NUMBERS
-                .find_iter(&answer)
-                .filter(|m| {
-                    m.end() < answer.len()
-                        && answer[..m.start()]
-                            .chars()
-                            .next_back()
-                            .is_none_or(|c| !boundary(c))
-                        && answer[m.end()..]
-                            .chars()
-                            .next()
-                            .is_none_or(|c| !boundary(c))
-                })
-                .count();
-            if count > self.expected * 2 {
-                return Err(Failure::new("output_limit", true));
-            }
-        }
         Ok(())
     }
     fn response_output(&mut self, response: &Value) -> TransportResult<()> {
@@ -323,29 +300,17 @@ impl Collector {
                     && !matches!(string(&item["phase"]), "final" | "final_answer");
             for (j, content) in item["content"].as_array().into_iter().flatten().enumerate() {
                 if matches!(string(&content["type"]), "output_text" | "text") {
-                    self.update(
-                        (i as i64, j as i64),
-                        &content["text"],
-                        true,
-                        reasoning,
-                        false,
-                    )?;
+                    self.update((i as i64, j as i64), &content["text"], true, reasoning)?;
                 }
             }
             for (j, content) in item["summary"].as_array().into_iter().flatten().enumerate() {
                 if content.is_object() {
-                    self.update(
-                        (i as i64, 1000 + j as i64),
-                        &content["text"],
-                        true,
-                        true,
-                        false,
-                    )?;
+                    self.update((i as i64, 1000 + j as i64), &content["text"], true, true)?;
                 }
             }
         }
         if response["output_text"].is_string() && !truthy(&response["output"]) {
-            self.update((0, 0), &response["output_text"], true, false, false)?;
+            self.update((0, 0), &response["output_text"], true, false)?;
         }
         Ok(())
     }
@@ -416,7 +381,6 @@ impl Collector {
                         },
                         true,
                         reasoning,
-                        false,
                     )?;
                 }
                 self.completed = !event["stop_reason"].is_null();
@@ -434,7 +398,6 @@ impl Collector {
                     },
                     true,
                     reasoning,
-                    false,
                 )?;
                 self.channels.insert((i, 0), reasoning);
             } else if kind == "content_block_delta" {
@@ -451,7 +414,6 @@ impl Collector {
                     },
                     false,
                     reasoning,
-                    true,
                 )?;
             } else if kind == "message_delta" {
                 if let Some(reason) = event["delta"]["stop_reason"].as_str() {
@@ -483,7 +445,7 @@ impl Collector {
                     continue;
                 }
                 let message = &choice[if whole { "message" } else { "delta" }];
-                self.update((0, 0), &message["content"], whole, false, !whole)?;
+                self.update((0, 0), &message["content"], whole, false)?;
                 self.update(
                     (0, 1000),
                     message
@@ -491,7 +453,6 @@ impl Collector {
                         .unwrap_or(&message["reasoning"]),
                     whole,
                     true,
-                    false,
                 )?;
                 if !choice["finish_reason"].is_null() {
                     self.completed = !self.wait_usage || whole;
@@ -556,7 +517,6 @@ impl Collector {
                         &content["text"],
                         true,
                         self.channels.get(&(index, 0)).copied().unwrap_or(false),
-                        false,
                     )?;
                 }
             }
@@ -580,7 +540,6 @@ impl Collector {
                 event.get("delta").unwrap_or(&event["text"]),
                 !kind.ends_with("delta"),
                 self.channels.get(&(index, 0)).copied().unwrap_or(false),
-                true,
             )?;
         } else if kind.contains("reasoning") && (kind.ends_with("delta") || kind.ends_with("done"))
         {
@@ -589,7 +548,6 @@ impl Collector {
                 event.get("delta").unwrap_or(&event["text"]),
                 kind.ends_with("done"),
                 true,
-                false,
             )?;
         }
         if kind == "response.completed" {
@@ -644,19 +602,6 @@ impl Target {
             }
         }
         Ok(body)
-    }
-    pub fn payload(&self, prompt: &str) -> Value {
-        if self.protocol == "messages" {
-            json!({"model":self.model,"messages":[{"role":"user","content":prompt}],"stream":true,"max_tokens":4096})
-        } else if self.protocol == "chat_completions" {
-            json!({"model":self.model,"messages":[{"role":"user","content":prompt}],"stream":true,"max_completion_tokens":4096})
-        } else {
-            let mut payload = json!({"model":self.model,"input":[{"role":"user","content":[{"type":"input_text","text":prompt}]}],"instructions":"You are a helpful assistant.","stream":true,"store":false,"max_output_tokens":4096});
-            if let Some(metadata) = &self.client_metadata {
-                payload["client_metadata"] = metadata.clone();
-            }
-            payload
-        }
     }
 }
 pub type Progress = Arc<dyn Fn(Value) + Send + Sync>;
@@ -779,14 +724,13 @@ fn frame(
 pub async fn execute_body(
     target: &Target,
     body: &Value,
-    expected: usize,
     client: &reqwest::Client,
     callback: Option<Progress>,
     diag: &mut Value,
     wait_usage: bool,
 ) -> TransportResult<(String, Option<String>)> {
     let started = Instant::now();
-    let mut collector = Collector::new(expected);
+    let mut collector = Collector::new();
     collector.wait_usage = wait_usage;
     *diag = json!({"protocol":target.protocol,"bytes":0,"events":0});
     for field in ["max_output_tokens", "max_completion_tokens", "max_tokens"] {

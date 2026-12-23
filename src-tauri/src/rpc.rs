@@ -279,7 +279,8 @@ commands! {
     blocking provider_test_set_detection(client_id, provider_id, detection, expected_revision);
     blocking provider_test_clear_mark(client_id, provider_id, expected_revision);
     async provider_test_models(client_id, provider_id, expected_revision, endpoint, refresh);
-    async provider_test_update_bank(engine);
+    async provider_test_update_bank();
+    blocking provider_test_restore_bank();
     blocking get_usage_state();
     async get_usage_dashboard(filter);
     async get_usage_curves(filter);

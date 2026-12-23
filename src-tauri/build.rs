@@ -16,10 +16,6 @@ fn build_seeds() {
 
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     for (src, dst) in [
-        (
-            "resources/modeltrace/unified_bank.json",
-            "unified_bank.json.gz",
-        ),
         ("resources/usage-prices.json", "usage-prices.json.gz"),
         (
             "resources/usage-builtin-prices.json",
@@ -37,43 +33,6 @@ fn build_seeds() {
             .unwrap_or_else(|e| panic!("finish {src}: {e}"));
         std::fs::write(out.join(dst), compressed).unwrap_or_else(|e| panic!("write {dst}: {e}"));
     }
-
-    println!("cargo:rerun-if-changed=resources/modeltrace/manifest.json");
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read("resources/modeltrace/manifest.json").expect("read modeltrace manifest"),
-    )
-    .expect("parse modeltrace manifest");
-    let bank: serde_json::Value = serde_json::from_slice(
-        &std::fs::read("resources/modeltrace/unified_bank.json").expect("read unified_bank"),
-    )
-    .expect("parse unified_bank");
-    let models = bank["models"]
-        .as_array()
-        .expect("modeltrace models array")
-        .iter()
-        .map(|m| {
-            serde_json::json!({
-                "id": m["id"].as_str().expect("model id"),
-                "name": m["display_name"].as_str().expect("model display_name"),
-            })
-        })
-        .collect::<Vec<_>>();
-    let meta = serde_json::json!({
-        "version": {
-            "revision": manifest["revision"],
-            "sha256": manifest["files"]["bank"]["sha256"],
-            "built_at": bank["built_at"],
-            "analyzer_version": manifest["analyzerVersion"],
-        },
-        "source": "builtin",
-        "models": models,
-        "error": serde_json::Value::Null,
-    });
-    std::fs::write(
-        out.join("modeltrace_meta.json"),
-        serde_json::to_vec(&meta).expect("serialize modeltrace_meta"),
-    )
-    .expect("write modeltrace_meta.json");
 }
 
 #[cfg(feature = "desktop")]

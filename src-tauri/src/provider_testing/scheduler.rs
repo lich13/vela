@@ -499,7 +499,7 @@ impl Service {
                 .platforms
                 .get(client_key(client))
                 .cloned()
-                .unwrap_or_else(|| PlatformSettings::for_client(client));
+                .unwrap_or_default();
             for provider in candidates.iter() {
                 let config = data
                     .saved
@@ -564,17 +564,8 @@ impl Service {
                         .err()
                         .map(|e| e.message);
                     if cache_error.is_none() && platform.verdict_mode == VerdictMode::Relaxed {
-                        let recognized = match platform.engine {
-                            Engine::LmDetector => {
-                                let meta = data.ensure_lm_status();
-                                downgrade::bank_contains(&meta, &platform.degraded_model_id)
-                            }
-                            Engine::ModelTrace => {
-                                let meta = data.ensure_modeltrace_metadata();
-                                downgrade::bank_contains(&meta, &platform.degraded_model_id)
-                            }
-                        };
-                        if !recognized {
+                        let meta = data.ensure_lm_status();
+                        if !downgrade::bank_contains(&meta, &platform.degraded_model_id) {
                             cache_error = Some("当前指纹库缺少降智判定模型".into());
                         }
                     }

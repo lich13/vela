@@ -224,15 +224,22 @@ export type ProviderTestMode =
   | "tts"
   | "stt"
   | "realtime";
-export type DetectionEngine = "modelTrace" | "lmDetector";
 export type VerdictMode = "strict" | "relaxed";
 export type DetectionPlatform = {
-  engine: DetectionEngine;
-  modelTraceSamples: 1 | 3;
   lmDetectorSamples: 1 | 3;
   verdictMode?: VerdictMode;
   degradedModelId?: string;
 };
+/**
+ * What a server from before ModelTrace was removed (v0.63.1 and earlier) still
+ * reads from a request: the engine to use, which it takes for ModelTrace when
+ * none is named, and a sample count for that engine, which it checks. Both are
+ * fixed, and a server of this version reads past them.
+ */
+export const legacyEngine = {
+  engine: "lmDetector",
+  modelTraceSamples: 3,
+} as const;
 export type ProviderTestKind = "connection" | "fingerprint";
 export type ProviderAction = "settings" | "testing" | "edit";
 type ProviderTestRequest = {
@@ -270,7 +277,7 @@ export type FingerprintReport = {
     minimum_numbers: number;
     accepted: boolean;
   }[];
-  bank_version: Record<string, unknown>;
+  bank_version: Record<string, unknown> & { compat?: FingerprintCompat };
 };
 type ProviderTestGroup = {
   index: number;
@@ -309,7 +316,6 @@ export type ProviderTestJob = {
   automatic: boolean;
   canRetry: boolean;
   completionReason: string | null;
-  engine: DetectionEngine;
   sampleCount: number;
   resourceVersion: Record<string, unknown>;
   tokenizer: boolean;
@@ -362,7 +368,6 @@ type ProviderDegradation = {
   requestedModel: string;
   predictedModel: string;
   probability: number | null;
-  engine: DetectionEngine;
   verdictMode?: VerdictMode;
   degradedModelId?: string;
   basis?: "aggregate" | "sample_family" | null;
@@ -370,8 +375,19 @@ type ProviderDegradation = {
   queueRemoved: boolean;
   error: string | null;
 };
+/**
+ * How a build's scoring stands to the files upstream scored a bank's data
+ * with: the very same, or others that read the same data, by the SDK version
+ * on each side. A server from before v0.64.0 says nothing of it.
+ */
+type FingerprintCompat = {
+  exact: boolean;
+  sdk: string;
+  upstreamSdk: string | null;
+};
 type FingerprintBankState = {
   version?: Record<string, unknown>;
+  compat?: FingerprintCompat;
   source?: string;
   models: { id: string; name: string }[];
   checkedAt?: number | null;
@@ -388,7 +404,7 @@ export type ProviderTestingState = {
   lastModels: Record<ProviderTestKind, string>;
   detection: ProviderDetection;
   degraded: Record<string, ProviderDegradation>;
-  banks: Record<DetectionEngine, FingerprintBankState>;
+  banks: { lmDetector: FingerprintBankState };
   platform: DetectionPlatform;
   error: string | null;
   detectionStatus: {
@@ -1163,7 +1179,10 @@ export type SharedCommands = {
   >;
   provider_test_save_prompt: Call<{ prompt: string }, void>;
   provider_test_set_platform: Call<
-    { clientId: ClientId; platform: DetectionPlatform },
+    {
+      clientId: ClientId;
+      platform: DetectionPlatform & typeof legacyEngine;
+    },
     void
   >;
   provider_test_start: Call<{ request: ProviderTestRequest }, ProviderTestJob>;
@@ -1194,9 +1213,14 @@ export type SharedCommands = {
     ProviderTestModels
   >;
   provider_test_update_bank: Call<
-    { engine: DetectionEngine },
+    Pick<typeof legacyEngine, "engine">,
     FingerprintBankState
   >;
+  /**
+   * Goes back to the fingerprint bank built into the instance, deleting the
+   * one it downloaded. A server from before v0.64.0 has no such command.
+   */
+  provider_test_restore_bank: Call<None, FingerprintBankState>;
   get_usage_state: Call<None, UsageState>;
   get_usage_dashboard: Call<{ filter: UsageFilter }, Dashboard>;
   /**
@@ -1435,6 +1459,7 @@ export const sharedCommands = names<SharedCommands>()([
   "provider_test_clear_mark",
   "provider_test_models",
   "provider_test_update_bank",
+  "provider_test_restore_bank",
   "get_usage_state",
   "get_usage_dashboard",
   "get_usage_curves",

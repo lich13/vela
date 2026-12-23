@@ -1,7 +1,8 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { gatewayDemo } from "./test-fixtures";
+import { gatewayDemo, instanceState, tokyo } from "./test-fixtures";
+import { setInstanceState } from "./instance";
 import type {
   CommandParams,
   ProviderTestingState,
@@ -12,7 +13,6 @@ import type {
 import { answer, calls, deferred, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 import ProviderTesting from "./ProviderTesting";
-type FingerprintBankState = ProviderTestingState["banks"]["modelTrace"];
 type ProviderTestRequest = CommandParams<"provider_test_start">[0]["request"];
 let gateway: typeof gatewayDemo;
 let states: Record<string, ProviderTestingState>;
@@ -60,7 +60,6 @@ const makeJob = (request: ProviderTestRequest): ProviderTestJob => ({
   automatic: false,
   canRetry: false,
   completionReason: null,
-  engine: "modelTrace",
   sampleCount: 3,
   resourceVersion: {},
   tokenizer: false,
@@ -80,13 +79,8 @@ beforeEach(() => {
       {
         revision: `fixture-settings-${p.id}`,
         connectionPrompt: "Reply with a short greeting.",
-        platform: {
-          engine: "modelTrace",
-          modelTraceSamples: 3,
-          lmDetectorSamples: 1,
-        },
+        platform: { lmDetectorSamples: 3 },
         banks: {
-          modelTrace: { models: [], updating: false, error: null },
           lmDetector: { models: [], updating: false, error: null },
         },
         jobs: [],
@@ -112,6 +106,7 @@ beforeEach(() => {
   outputAvailable = true;
   mock.command.mockReset();
   mock.listeners.clear();
+  setInstanceState(instanceState());
   mock.command.mockImplementation(
     async (name: string, args: Record<string, unknown> = {}) => {
       if (name === "provider_test_save_prompt") {
@@ -338,7 +333,7 @@ it("reopens the active connection and explains missing output after restart", as
 
 it("renders compact fingerprint revisions and readable sources", async () => {
   const user = userEvent.setup();
-  const bank = states[gateway.providers[0].id].banks.modelTrace;
+  const bank = states[gateway.providers[0].id].banks.lmDetector;
   bank.source = "builtin";
   bank.version = {
     revision: "123456789abcdef",
@@ -348,7 +343,7 @@ it("renders compact fingerprint revisions and readable sources", async () => {
   open();
   await user.click(screen.getByRole("tab", { name: "指纹库" }));
   const source = within(
-    await screen.findByRole("region", { name: "ModelTrace" }),
+    await screen.findByRole("region", { name: "LM Detector" }),
   );
   expect(source.getByText("1234567")).toBeInTheDocument();
   expect(source.getByText("内置")).toBeInTheDocument();
@@ -365,6 +360,31 @@ it("renders compact fingerprint revisions and readable sources", async () => {
   expect(source.getByText("版本").nextElementSibling).toHaveTextContent("—");
 });
 
+it("lists the bank's models by name, each telling its id on hover", async () => {
+  const user = userEvent.setup();
+  states[gateway.providers[0].id].banks.lmDetector.models = [
+    { id: "fixture-one", name: "Fixture One" },
+    { id: "fixture-merged", name: "fixture-merged/other" },
+  ];
+  open();
+  await user.click(screen.getByRole("tab", { name: "指纹库" }));
+  const source = within(
+    await screen.findByRole("region", { name: "LM Detector" }),
+  );
+  expect(source.getByText("模型")).toBeInTheDocument();
+  expect(source.getByText("Fixture One")).toHaveAttribute(
+    "title",
+    "fixture-one",
+  );
+  expect(source.getByText("fixture-merged/other")).toHaveAttribute(
+    "title",
+    "fixture-merged",
+  );
+  // The id has no column of its own.
+  expect(source.queryByText("标识")).not.toBeInTheDocument();
+  expect(source.queryByText("fixture-one")).not.toBeInTheDocument();
+});
+
 it.each([
   ["up-to-date", "已是最新"],
   ["updated", "已更新"],
@@ -376,12 +396,12 @@ it.each([
     const state = states[gateway.providers[0].id];
     const bank = state.banks.lmDetector;
     let resolveUpdate: (value: typeof bank) => void = () => {};
-    answer("provider_test_update_bank", (args) =>
-      args.engine === "lmDetector"
-        ? new Promise((resolve) => {
-            resolveUpdate = resolve;
-          })
-        : Promise.resolve(structuredClone(state.banks.modelTrace)),
+    answer(
+      "provider_test_update_bank",
+      () =>
+        new Promise((resolve) => {
+          resolveUpdate = resolve;
+        }),
     );
     const showBank = async () => {
       await user.click(await screen.findByRole("tab", { name: "指纹库" }));
@@ -401,9 +421,10 @@ it.each([
     expect(source.getByText("更新结果").nextElementSibling).toHaveTextContent(
       "检查中",
     );
-    expect(
-      calls("provider_test_update_bank").map(([, args]) => args.engine),
-    ).toEqual(["modelTrace", "lmDetector"]);
+    // The engine is named for a server that still has two of them.
+    expect(calls("provider_test_update_bank").map(([, args]) => args)).toEqual([
+      { engine: "lmDetector" },
+    ]);
     bank.checkedAt = 1_760_000_000_000;
     bank.updatedAt = result === "updated" ? bank.checkedAt : 1_750_000_000_000;
     bank.result = result;
@@ -434,82 +455,153 @@ it.each([
   },
 );
 
-it("updates both sources with one click and reports each result on its own", async () => {
+it("says how the scoring stands to upstream's, in the bank and on a report", async () => {
   const user = userEvent.setup();
-  const banks = states[gateway.providers[0].id].banks;
-  banks.modelTrace.version = { revision: "1111111fixture" };
-  const settle: Record<
-    string,
-    {
-      resolve: (value: FingerprintBankState) => void;
-      reject: (error: Error) => void;
-    }
-  > = {};
+  const provider = gateway.providers[0];
+  const state = states[provider.id];
+  const compat = { exact: false, sdk: "0.2.2", upstreamSdk: "0.4.0" };
+  const job = makeJob({
+    clientId: gateway.clientId,
+    providerId: provider.id,
+    expectedRevision: gateway.revision,
+    model: "gpt-6-sol",
+    endpoint: provider.baseUrl,
+    kind: "fingerprint",
+    concurrency: 1,
+  });
+  job.status = "completed";
+  job.report = {
+    prediction: "gpt-5.6-luna",
+    prediction_name: "gpt-5.6-luna",
+    probability: null,
+    used_outputs: 3,
+    results: [],
+    bank_version: { compat },
+    disposition: "downgrade",
+  };
+  state.jobs = [job];
+  open();
+  await user.click(await screen.findByRole("tab", { name: "模型指纹" }));
+  const detail = await screen.findByRole("region", { name: "测试详情" });
+  expect(await within(detail).findByText("兼容模式")).toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: "指纹库" }));
+  const source = within(screen.getByRole("region", { name: "LM Detector" }));
+  // A server from before v0.64.0 says nothing of it.
+  expect(source.queryByText("评分算法")).not.toBeInTheDocument();
+  state.banks.lmDetector.compat = compat;
+  await emit();
+  expect(source.getByText("评分算法").nextElementSibling).toHaveTextContent(
+    "兼容模式 · 上游 SDK 0.4.0，本版 SDK 0.2.2",
+  );
+  expect(source.getByText(/自动退队暂停/)).toBeInTheDocument();
+  state.banks.lmDetector.compat = { ...compat, upstreamSdk: null };
+  await emit();
+  expect(source.getByText("评分算法").nextElementSibling).toHaveTextContent(
+    "上游 SDK 未知",
+  );
+  state.banks.lmDetector.compat = {
+    exact: true,
+    sdk: "0.4.0",
+    upstreamSdk: "0.4.0",
+  };
+  await emit();
+  expect(source.getByText("评分算法").nextElementSibling).toHaveTextContent(
+    "与上游一致",
+  );
+  expect(source.queryByText(/自动退队暂停/)).not.toBeInTheDocument();
+});
+
+it("restores the built-in bank where a bank was downloaded and the instance can", async () => {
+  const user = userEvent.setup();
+  const bank = states[gateway.providers[0].id].banks.lmDetector;
+  Object.assign(bank, {
+    source: "cache",
+    version: { revision: "2222222fixture" },
+    checkedAt: 1_760_000_000_000,
+    result: "updated",
+  });
+  answer("provider_test_restore_bank", () => {
+    Object.assign(bank, {
+      source: "builtin",
+      version: { revision: "1111111fixture" },
+      checkedAt: null,
+      result: null,
+    });
+    return structuredClone(bank);
+  });
+  const view = open();
+  await user.click(screen.getByRole("tab", { name: "指纹库" }));
+  const source = within(
+    await screen.findByRole("region", { name: "LM Detector" }),
+  );
+  expect(source.getByText("2222222")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "恢复内置" }));
+  expect(await source.findByText("1111111")).toBeInTheDocument();
+  expect(source.getByText("内置")).toBeInTheDocument();
+  expect(source.getByText("更新结果").nextElementSibling).toHaveTextContent(
+    "—",
+  );
+  expect(calls("provider_test_restore_bank")).toHaveLength(1);
+  expect(screen.getByText("已恢复内置指纹库")).toBeInTheDocument();
+  // With the built-in bank in use there is nothing to go back from.
+  expect(screen.getByRole("button", { name: "恢复内置" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeEnabled();
+  view.unmount();
+
+  // A server from before the command is offered the update alone.
+  bank.source = "cache";
+  setInstanceState({
+    ...instanceState("m1", ["provider_test_restore_bank"]),
+    machines: [tokyo],
+  });
+  open();
+  await user.click(screen.getByRole("tab", { name: "指纹库" }));
+  await screen.findByRole("region", { name: "LM Detector" });
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "恢复内置" }),
+  ).not.toBeInTheDocument();
+});
+
+it("reports a failed update until the next one, with no source to choose", async () => {
+  const user = userEvent.setup();
+  const bank = states[gateway.providers[0].id].banks.lmDetector;
+  let settle: {
+    resolve: (value: typeof bank) => void;
+    reject: (error: Error) => void;
+  };
   answer(
     "provider_test_update_bank",
-    (args) =>
+    () =>
       new Promise((resolve, reject) => {
-        settle[args.engine] = { resolve, reject };
+        settle = { resolve, reject };
       }),
   );
   open();
   await user.click(screen.getByRole("tab", { name: "指纹库" }));
-  const modelTrace = within(
-    await screen.findByRole("region", { name: "ModelTrace" }),
-  );
-  const lmDetector = within(
-    screen.getByRole("region", { name: "LM Detector" }),
-  );
+  expect(await screen.findAllByRole("region")).toHaveLength(1);
+  const source = within(screen.getByRole("region", { name: "LM Detector" }));
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-  const outcome = (source: typeof modelTrace) =>
-    source.getByText("更新结果").nextElementSibling;
+  const outcome = () => source.getByText("更新结果").nextElementSibling;
   const button = screen.getByRole("button", { name: "一键更新" });
 
   await user.click(button);
-  expect(outcome(modelTrace)).toHaveTextContent("检查中");
-  expect(outcome(lmDetector)).toHaveTextContent("检查中");
-  await act(async () =>
-    settle.modelTrace.reject(new Error("请稍后再更新指纹库")),
-  );
-  expect(outcome(modelTrace)).toHaveTextContent("检查失败");
-  expect(modelTrace.getByRole("alert")).toHaveTextContent("请稍后再更新指纹库");
-  expect(outcome(lmDetector)).toHaveTextContent("检查中");
+  expect(outcome()).toHaveTextContent("检查中");
   expect(button).toBeDisabled();
-  banks.lmDetector.result = "up-to-date";
-  await act(async () =>
-    settle.lmDetector.resolve(structuredClone(banks.lmDetector)),
-  );
+  await act(async () => settle.reject(new Error("请稍后再更新指纹库")));
   await waitFor(() => expect(button).toBeEnabled());
-  expect(outcome(lmDetector)).toHaveTextContent("已是最新");
-  expect(lmDetector.queryByRole("alert")).not.toBeInTheDocument();
-  expect(outcome(modelTrace)).toHaveTextContent("检查失败");
+  expect(outcome()).toHaveTextContent("检查失败");
+  expect(source.getByRole("alert")).toHaveTextContent("请稍后再更新指纹库");
 
   await user.click(button);
-  expect(modelTrace.queryByRole("alert")).not.toBeInTheDocument();
-  banks.lmDetector.result = "failed";
-  banks.lmDetector.error = "指纹库更新连接失败";
-  await act(async () =>
-    settle.lmDetector.resolve(structuredClone(banks.lmDetector)),
-  );
-  expect(outcome(lmDetector)).toHaveTextContent("检查失败");
-  expect(lmDetector.getByRole("alert")).toHaveTextContent("指纹库更新连接失败");
-  expect(outcome(modelTrace)).toHaveTextContent("检查中");
-  banks.modelTrace.version = { revision: "2222222fixture" };
-  await act(async () =>
-    settle.modelTrace.resolve(structuredClone(banks.modelTrace)),
-  );
+  expect(source.queryByRole("alert")).not.toBeInTheDocument();
+  expect(outcome()).toHaveTextContent("检查中");
+  bank.result = "updated";
+  bank.version = { revision: "2222222fixture" };
+  await act(async () => settle.resolve(structuredClone(bank)));
   await waitFor(() => expect(button).toBeEnabled());
-  expect(outcome(modelTrace)).toHaveTextContent("已更新");
-  expect(modelTrace.getByText("2222222")).toBeInTheDocument();
-  expect(outcome(lmDetector)).toHaveTextContent("检查失败");
-
-  await user.click(button);
-  await act(async () => {
-    settle.modelTrace.resolve(structuredClone(banks.modelTrace));
-    settle.lmDetector.resolve(structuredClone(banks.lmDetector));
-  });
-  await waitFor(() => expect(button).toBeEnabled());
-  expect(outcome(modelTrace)).toHaveTextContent("已是最新");
+  expect(outcome()).toHaveTextContent("已更新");
+  expect(source.getByText("2222222")).toBeInTheDocument();
 });
 
 it("shows mixed-family evidence separately from a normal aggregate prediction", async () => {
@@ -525,7 +617,6 @@ it("shows mixed-family evidence separately from a normal aggregate prediction", 
     kind: "fingerprint",
     concurrency: 1,
   });
-  job.engine = "lmDetector";
   job.status = "completed";
   job.report = {
     prediction: "gpt-6-sol",
@@ -544,7 +635,6 @@ it("shows mixed-family evidence separately from a normal aggregate prediction", 
     requestedModel: "gpt-6-sol",
     predictedModel: "gpt-6-sol",
     probability: null,
-    engine: "lmDetector",
     basis: "sample_family",
     groupIndexes: [2],
     queueRemoved: true,
@@ -964,60 +1054,72 @@ it("keeps keyboard navigation inside the provider's testing tabs", async () => {
   expect(screen.getByRole("tab", { name: "连接测试" })).toHaveFocus();
 });
 
-it("remembers each source count across providers and resets the optional tokenizer on reopen", async () => {
+it("remembers the sample count across providers and resets the optional tokenizer on reopen", async () => {
   const user = userEvent.setup();
   seed();
   seed(1);
   const first = open();
   await user.click(await screen.findByRole("tab", { name: "模型指纹" }));
-  expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("3");
-  await user.selectOptions(
-    screen.getByRole("combobox", { name: "检测源" }),
-    "lmDetector",
-  );
-  expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("1");
   expect(
+    screen.queryByRole("combobox", { name: "检测源" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("3");
+  const concurrency = () =>
     within(screen.getByRole("combobox", { name: "指纹并发" })).getAllByRole(
       "option",
-    ),
-  ).toHaveLength(1);
+    );
+  expect(concurrency()).toHaveLength(3);
   const tokenizer = screen.getByRole("checkbox", { name: /附加分词器/ });
   expect(tokenizer).not.toBeChecked();
   await user.click(tokenizer);
   await user.selectOptions(
     screen.getByRole("combobox", { name: "采样组数" }),
-    "3",
-  );
-  await user.selectOptions(
-    screen.getByRole("combobox", { name: "检测源" }),
-    "modelTrace",
-  );
-  await user.selectOptions(
-    screen.getByRole("combobox", { name: "采样组数" }),
     "1",
   );
-  await user.selectOptions(
-    screen.getByRole("combobox", { name: "检测源" }),
-    "lmDetector",
-  );
-  expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("3");
+  // A server that still has ModelTrace is told which engine and given the
+  // count it checks, or it would go back to ModelTrace.
+  expect(calls("provider_test_set_platform").at(-1)![1]).toEqual({
+    clientId: gateway.clientId,
+    platform: {
+      lmDetectorSamples: 1,
+      engine: "lmDetector",
+      modelTraceSamples: 3,
+    },
+  });
+  await waitFor(() => expect(concurrency()).toHaveLength(1));
   first.unmount();
   open(1);
   await user.click(await screen.findByRole("tab", { name: "模型指纹" }));
   await waitFor(() =>
-    expect(screen.getByRole("combobox", { name: "检测源" })).toHaveValue(
-      "lmDetector",
-    ),
+    expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("1"),
   );
-  expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("3");
   expect(
     screen.getByRole("checkbox", { name: /附加分词器/ }),
   ).not.toBeChecked();
   await user.click(screen.getByRole("tab", { name: "定时检测" }));
-  expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("3");
+  expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("1");
   expect(
     screen.queryByRole("checkbox", { name: /附加分词器/ }),
   ).not.toBeInTheDocument();
+});
+
+it("saves over the engine a server from before ModelTrace was removed still reports", async () => {
+  const user = userEvent.setup();
+  seed();
+  // What v0.63.1 answers for a platform still on ModelTrace.
+  Object.assign(states[gateway.providers[0].id].platform, {
+    engine: "modelTrace",
+    modelTraceSamples: 1,
+  });
+  open();
+  await user.click(await screen.findByRole("tab", { name: "模型指纹" }));
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: "判定模式" }),
+    "relaxed",
+  );
+  expect(calls("provider_test_set_platform").at(-1)![1].platform).toEqual(
+    expect.objectContaining({ engine: "lmDetector", modelTraceSamples: 3 }),
+  );
 });
 
 it("orders initial, event and explicit state reads while preserving detection drafts", async () => {
@@ -1106,7 +1208,7 @@ it("pauses hidden reads and reloads on show without losing the detection draft",
 it("switches between strict and relaxed verdict modes and persists the degraded target model", async () => {
   const user = userEvent.setup();
   seed();
-  states[gateway.providers[0].id].banks.modelTrace.models = [
+  states[gateway.providers[0].id].banks.lmDetector.models = [
     { id: "gpt-5.6-luna", name: "gpt-5.6-luna" },
     { id: "grok-4.7", name: "grok-4.7" },
     { id: "gpt-6-astra", name: "gpt-6-astra/6.1-sol" },
