@@ -120,6 +120,21 @@ pub fn resource(method: &hyper::Method, path: &str) -> bool {
         .any(|prefix| under(&path, prefix))
         || (*method == hyper::Method::GET && path.starts_with("/responses/"))
 }
+/// A question of what a key has left to spend: the address the gateway asks
+/// a provider's quota at itself (`super::quota`), those of OpenAI's billing
+/// dashboard, and New API's of a token, which is not under the version. It
+/// goes to a provider as whatever else does and is no use of a model, so no
+/// usage is kept of it. Only a GET asks; whatever else is sent there is kept
+/// as any request is.
+pub fn balance_query(method: &hyper::Method, path: &str) -> bool {
+    if *method != hyper::Method::GET {
+        return false;
+    }
+    let unversioned = unversioned(path);
+    unversioned == "/usage"
+        || unversioned.starts_with("/dashboard/billing/")
+        || path.trim_end_matches('/') == "/api/usage/token"
+}
 /// What may be sent a second time when nothing says whether the first
 /// arrived: what a provider keeps as it is however often it is asked, and a
 /// call of a model, which makes nothing that would then be there twice.
@@ -143,4 +158,46 @@ pub fn repeatable(client: super::ClientId, method: &hyper::Method, path: &str) -
                         | "/messages/count_tokens"
                         | "/alpha/search"
                 )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::balance_query;
+    use hyper::Method;
+
+    #[test]
+    fn only_a_get_at_an_address_of_a_balance_asks_for_one() {
+        for path in [
+            "/v1/usage",
+            "/usage",
+            "/v1/dashboard/billing/subscription",
+            "/v1/dashboard/billing/usage",
+            "/dashboard/billing/credit_grants",
+            "/api/usage/token",
+            "/api/usage/token/",
+        ] {
+            assert!(balance_query(&Method::GET, path), "{path}");
+            for method in [Method::POST, Method::PUT, Method::DELETE] {
+                assert!(!balance_query(&method, path), "{method} {path}");
+            }
+        }
+        // Whatever else a GET asks for is a request like any other.
+        for path in [
+            "/v1/batches",
+            "/v1/chat/completions",
+            "/v1/conversations/fixture-conversation/items",
+            "/v1/responses/fixture-response",
+            "/v1/models",
+            "/v1/usage/fixture",
+            "/v1/usages",
+            "/v1/organization/usage",
+            "/v1/dashboard/billing",
+            "/v1/dashboard",
+            "/v1/api/usage/token",
+            "/api/usage",
+            "/api/status",
+        ] {
+            assert!(!balance_query(&Method::GET, path), "{path}");
+        }
+    }
 }

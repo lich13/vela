@@ -1603,11 +1603,13 @@ async fn plan(
         .map(|key| key.0.as_str());
     // A count of tokens in Gemini's protocol is no usage of the client's own.
     // Asked with a handed-out key it is a request its holder made of a
-    // provider, and is kept as one that used no tokens.
+    // provider, and is kept as one that used no tokens. A question of what a
+    // key has left to spend is no usage with either key.
     let usage_trace = if (matches!(requirement, Requirement::Resource)
         && operation != crate::usage::model::Operation::WebSearch
         && !super::extra::endpoint(operation))
         || (gemini && super::gemini::counts(parts.uri.path()) && entry_key.is_none())
+        || (!websocket && routing::balance_query(&parts.method, parts.uri.path()))
     {
         None
     } else {

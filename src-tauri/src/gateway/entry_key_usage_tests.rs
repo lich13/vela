@@ -12,9 +12,11 @@ fn own(gateway: &Gateway) -> String {
     gateway.0.inner.lock().store.local_token.clone()
 }
 
-/// A request with `credential`, naming `agent` as what sent it.
+/// A `method` request with `credential`, naming `agent` as what sent it. A
+/// body it carries is JSON.
 async fn request_as(
     gateway: &Gateway,
+    method: &str,
     path: &str,
     body: &[u8],
     credential: &str,
@@ -23,13 +25,15 @@ async fn request_as(
     let client: HttpClient =
         Client::builder(TokioExecutor::new()).build(Connector::new(Duration::from_secs(2), 0));
     let mut request = Request::builder()
-        .method("POST")
+        .method(method)
         .uri(format!(
             "http://127.0.0.1:{}{path}",
             gateway.view().settings.port
         ))
-        .header("authorization", format!("Bearer {credential}"))
-        .header("content-type", "application/json");
+        .header("authorization", format!("Bearer {credential}"));
+    if !body.is_empty() {
+        request = request.header("content-type", "application/json");
+    }
     if let Some(agent) = agent {
         request = request.header("user-agent", agent);
     }
@@ -252,6 +256,7 @@ async fn an_http_request_is_recorded_under_the_key_it_came_in_with() {
     ] {
         let response = request_as(
             &fixture.gateway,
+            "POST",
             "/v1/responses",
             HTTP_REQUEST,
             credential,
@@ -275,6 +280,7 @@ async fn an_http_request_is_recorded_under_the_key_it_came_in_with() {
     });
     let response = request_as(
         &fixture.gateway,
+        "POST",
         "/v1/responses",
         HTTP_REQUEST,
         &first_key,
@@ -297,6 +303,7 @@ async fn an_http_request_is_recorded_under_the_key_it_came_in_with() {
     fixture.edit(Edit::DeleteEntryKey { id: second });
     let refused = request_as(
         &fixture.gateway,
+        "POST",
         "/v1/responses",
         HTTP_REQUEST,
         &second_key,
@@ -305,6 +312,89 @@ async fn an_http_request_is_recorded_under_the_key_it_came_in_with() {
     .await;
     assert_eq!(refused.status(), 401);
     no_new_records(&fixture.usage, known.len()).await;
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn a_question_of_a_balance_reaches_the_provider_and_is_not_recorded() {
+    const BALANCE: &[u8] = br#" { "object":"fixture-balance", "remaining":9007199254740993 } "#;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let answered = Arc::new(AtomicUsize::new(0));
+    let upstream = {
+        let seen = seen.clone();
+        server(move |request, _| {
+            let (seen, answered) = (seen.clone(), answered.clone());
+            async move {
+                let get = request.method() == hyper::Method::GET;
+                seen.lock().push(format!(
+                    "{} {}",
+                    request.method(),
+                    request.uri().path_and_query().unwrap()
+                ));
+                let _ = request.into_body().collect().await;
+                // Whatever is asked for is answered with a balance, and
+                // whatever is sent with a response of its own id.
+                let body = if get {
+                    Bytes::from_static(BALANCE)
+                } else {
+                    responses_json(answered.fetch_add(1, Ordering::SeqCst))
+                };
+                Response::builder()
+                    .header("content-type", "application/json")
+                    .body(full(body))
+                    .unwrap()
+            }
+        })
+        .await
+    };
+    let fixture = Fixture::new(ClientId::Codex, &[upstream.url("/v1")]).await;
+    fixture.start().await;
+    let gateway = &fixture.gateway;
+    let own = own(gateway);
+    let (id, key) = hand_out_key(gateway, &fixture.home, "fixture-partner");
+    let balances = [
+        "/v1/usage",
+        "/v1/dashboard/billing/subscription",
+        "/v1/dashboard/billing/usage?start_date=2026-01-01&end_date=2026-01-31",
+    ];
+    let mut known = HashSet::new();
+    for (credential, expected) in [(&own, None), (&key, Some(&id))] {
+        // With either key the question goes on and its answer comes back as
+        // the provider gave it, and nothing is kept of it.
+        for path in balances {
+            let response = request_as(gateway, "GET", path, b"", credential, None).await;
+            assert_eq!(response.status(), 200, "{path}");
+            assert_eq!(response_bytes(response).await, BALANCE, "{path}");
+        }
+        quiet(&fixture, known.len()).await;
+        // Whatever else is asked for is a request of its own, though it names
+        // no model and uses no tokens either.
+        let response = request_as(gateway, "GET", "/v1/batches", b"", credential, None).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response_bytes(response).await, BALANCE);
+        let row = newest(&fixture, &mut known).await;
+        assert_eq!(row.entry_key.as_ref(), expected);
+        let attempt = row.final_attempt().unwrap();
+        assert_eq!(attempt.outcome, "success");
+        assert_eq!(attempt.requested_model, None);
+        assert_eq!(attempt.tokens.total(), None);
+        // What is sent to an address of a balance asks for none, and neither
+        // does a request of a model after it.
+        for path in ["/v1/usage", "/v1/responses"] {
+            let response = request_as(gateway, "POST", path, HTTP_REQUEST, credential, None).await;
+            assert_eq!(response.status(), 200, "{path}");
+            response_bytes(response).await;
+            let row = newest(&fixture, &mut known).await;
+            assert_eq!(row.entry_key.as_ref(), expected, "{path}");
+            assert_eq!(row.final_attempt().unwrap().tokens.total(), Some(120));
+        }
+    }
+    let asked: Vec<String> = balances
+        .iter()
+        .map(|path| format!("GET {path}"))
+        .chain(["GET /v1/batches", "POST /v1/usage", "POST /v1/responses"].map(str::to_owned))
+        .collect();
+    assert_eq!(*seen.lock(), [asked.clone(), asked].concat());
     fixture.stop().await;
 }
 
@@ -333,8 +423,15 @@ async fn an_sse_response_is_recorded_under_the_key_it_was_asked_with() {
         .into_iter()
         .enumerate()
     {
-        let response =
-            request_as(&fixture.gateway, "/v1/messages", MESSAGES, credential, None).await;
+        let response = request_as(
+            &fixture.gateway,
+            "POST",
+            "/v1/messages",
+            MESSAGES,
+            credential,
+            None,
+        )
+        .await;
         assert_eq!(response.status(), 200);
         assert_eq!(response_bytes(response).await, messages_sse(n));
         let row = newest(&fixture, &mut known).await;
@@ -375,6 +472,7 @@ async fn a_request_with_a_handed_out_key_is_not_taken_for_the_client_itself() {
         async move {
             let response = request_as(
                 gateway,
+                "POST",
                 "/v1/responses",
                 HTTP_REQUEST,
                 &credential,
