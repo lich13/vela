@@ -682,6 +682,93 @@ it.each(["the whole app's failure", "the resume notice"])(
   },
 );
 
+it("says nothing of what stopped a client coming back while no platform is shown, and says it once one is", async () => {
+  const notice = "Codex 受管 Token 在退出后已被修改，自动恢复已停止";
+  const stopped = { ...structuredClone(gatewayDemo), resumeError: notice };
+  const every = ["codex", "claude", "agy", "grok", "dsh", "pi"];
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(
+    (name: string, args: Record<string, unknown> = {}) =>
+      name === "get_quick"
+        ? { pinned: false, visible: true, hiddenClients: every }
+        : original(name, args),
+  );
+  localStorage.setItem("vela.quick.client", "codex");
+  render(<QuickPanel />);
+  await screen.findByText("未显示平台");
+  // The gateway of the platform last chosen is read all the same, and here
+  // it did not come back: with no tab of its own shown, nothing says so.
+  act(() => mock.listeners.get("gateway-state")!(structuredClone(stopped)));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  vi.useFakeTimers();
+  try {
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // Its tab shown again, it is said there, for the first time and for the
+    // whole of its time.
+    act(() =>
+      mock.listeners.get("quick-state")!({ pinned: false, hiddenClients: [] }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(notice);
+    act(() => vi.advanceTimersByTime(7999));
+    expect(screen.getByRole("alert")).toHaveTextContent(notice);
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("says what stopped a client coming back once for each instance, and not again when the instance is shown again", async () => {
+  // The same client did not come back here and on the server, and both say
+  // so in the same words.
+  const notice = "Codex 配置在退出后已被修改，自动恢复已停止";
+  const stopped = { ...structuredClone(gatewayDemo), resumeError: notice };
+  const shown = (active: string): InstanceState => ({
+    ...instanceState(active),
+    machines: [tokyo],
+  });
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(
+    async (name: string, args: Record<string, unknown> = {}) =>
+      name === "get_gateway" ? structuredClone(stopped) : original(name, args),
+  );
+  // Shows `active` and waits until its panel, started over, has read its
+  // gateway and drawn what it has to say.
+  const show = async (active: string) => {
+    const reads = calls("get_gateway").length;
+    act(() => setInstanceState(shown(active)));
+    await waitFor(() =>
+      expect(calls("get_gateway").length).toBeGreaterThan(reads),
+    );
+    await screen.findByText(gatewayDemo.providers[0].name);
+    await act(async () => {});
+  };
+  try {
+    render(<QuickPanel />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(notice);
+    // The server's is its own, though it reads the same.
+    act(() => setInstanceState(shown("m1")));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(notice);
+    // Each has been said: showing either again, with the panel starting
+    // over each time, brings neither back.
+    await show("local");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await show("m1");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // The server's gateway started and then stopped coming back anew: that
+    // is said there again, and is nothing to this machine's.
+    act(() => mock.listeners.get("gateway-state")!(structuredClone(gatewayDemo)));
+    act(() => mock.listeners.get("gateway-state")!(structuredClone(stopped)));
+    expect(screen.getByRole("alert")).toHaveTextContent(notice);
+    await show("local");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    act(() => setInstanceState(instanceState()));
+  }
+});
+
 it("synchronizes hidden platforms, falls back, and never stops a gateway", async () => {
   let hiddenClients: string[] = [];
   const original = mock.command.getMockImplementation()!;

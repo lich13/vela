@@ -39,6 +39,12 @@ import ProviderControls from "./ProviderControls";
 import ConnectionTestIcon from "./ConnectionTestIcon";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
 import type { QuickPreferences as Preferences } from "./bridge-contracts";
+/**
+ * The resume notice each client's tab has shown, of this machine and of each
+ * server apart: one is shown once. Kept here and not in the panel, which
+ * starts over whenever another instance is shown or a server comes back.
+ */
+const toldResume = new Map<string, string>();
 export default function QuickPanel() {
   const [clientId, select] = useClientSelection("quick");
   const instance = useInstance().key;
@@ -79,8 +85,6 @@ function QuickShell({
   // so a failed first read stays until a state arrives.
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
-  // The resume notice each client's tab has shown: one is shown once.
-  const toldResume = useRef(new Map<ClientId, string>());
   const [systemDark, setSystemDark] = useState(
     matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -210,7 +214,6 @@ function QuickShell({
       clientVisible={clientVisible}
       shellError={shellError || (accounts ? "" : loadError)}
       clearShellError={clearShellError}
-      toldResume={toldResume.current}
       notice={notice}
       setNotice={setNotice}
     />
@@ -227,7 +230,6 @@ function QuickContent({
   clientVisible,
   shellError,
   clearShellError,
-  toldResume,
   notice,
   setNotice,
 }: {
@@ -241,42 +243,42 @@ function QuickContent({
   clientVisible: boolean;
   shellError: string;
   clearShellError: () => void;
-  toldResume: Map<ClientId, string>;
   notice: string;
   setNotice: (s: string) => void;
 }) {
-  const { remote, takeover } = useInstance();
+  const { state: shownInstance, remote, takeover } = useInstance();
   const [gateway, setGateway] = useState<GatewayState | null>(null);
   const [error, setError] = useTransientError();
   // Without a first gateway state the panel has nothing to act on, so a failed
   // read stays until a state arrives; later failed reads go after a while.
   const [readError, setReadError] = useState("");
   // What stopped this client coming back as it was left is said here, in its
-  // own tab, once and for a while. Its page in the main window keeps it.
+  // own tab while that is shown, once and for a while. Its page in the main
+  // window keeps it.
   const [resumeNotice, setResumeNotice] = useTransientError();
   const resumeError = gateway ? (gateway.resumeError ?? "") : null;
+  const resumeTab = `${shownInstance.active}:${clientId}`;
   // The bar says one thing at a time, and a failure of the panel's own or of
   // the whole app goes before this. It counts as said, and its time runs,
   // only from when the panel is there to be read and the bar is its to take;
   // a showing the other cuts short is none, and it has its time over again.
   const resumeCovered = !!(error || shellError);
-  const resumeTurn = visible && !resumeCovered;
+  const resumeTurn = visible && clientVisible && !resumeCovered;
   useEffect(() => {
     if (resumeError === null) return;
     if (!resumeError || (resumeCovered && resumeNotice)) {
-      toldResume.delete(clientId);
+      toldResume.delete(resumeTab);
       setResumeNotice("");
-    } else if (resumeTurn && toldResume.get(clientId) !== resumeError) {
-      toldResume.set(clientId, resumeError);
+    } else if (resumeTurn && toldResume.get(resumeTab) !== resumeError) {
+      toldResume.set(resumeTab, resumeError);
       setResumeNotice(resumeError);
     }
   }, [
-    clientId,
+    resumeTab,
     resumeError,
     resumeCovered,
     resumeTurn,
     resumeNotice,
-    toldResume,
     setResumeNotice,
   ]);
   const [busy, setBusy] = useState(false);
@@ -393,7 +395,7 @@ function QuickContent({
   const feedbackError =
     error ||
     shellError ||
-    resumeNotice ||
+    (clientVisible && resumeNotice) ||
     (gateway ? "" : readError) ||
     gateway?.error ||
     accounts?.error;
