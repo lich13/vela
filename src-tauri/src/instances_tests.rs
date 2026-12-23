@@ -216,6 +216,9 @@ async fn serve(
                 });
                 (Some(capabilities), None)
             }
+            // The sign of life a quiet connection is asked for: answered as
+            // any command no server knows, and no request of a test's.
+            remote::PING => (None, Some(crate::rpc::unsupported())),
             command => {
                 let cut = fleet.cuts.lock().get(command).copied();
                 if let Some(cut) = cut {

@@ -49,6 +49,9 @@ const HEAD_START: Duration = Duration::from_secs(2);
 /// How long a connection is quiet, with nothing arriving and nothing asked of
 /// it, before it is asked whether it is still there.
 const QUIET: Duration = Duration::from_secs(5);
+/// What a quiet connection is asked. It names no command of any server, so
+/// each answers at once that it does not support it, which is all it is for.
+pub(crate) const PING: &str = "system.ping";
 /// How long after that question nothing at all may arrive before the
 /// connection is taken for dead.
 const SILENCE: Duration = Duration::from_secs(10);
@@ -451,13 +454,15 @@ impl Link {
         }
     }
 
-    /// Asks for the capabilities once more, for the sake of an answer: every
-    /// server gives it at once, whatever else it works on. Nothing waits for
-    /// it, and it has shown the connection alive by the time it is dropped.
+    /// Asks for a sign of life, for the sake of any answer: no server knows
+    /// `PING` by name, and each says so at once in some hundred bytes, where
+    /// its capabilities are kilobytes that an idle connection would be sent
+    /// every few seconds. Nothing waits for the answer, and it has shown the
+    /// connection alive by the time it is dropped.
     fn ping(&self) {
         let _ = self.requests.send(wire::Request {
             id: self.next.fetch_add(1, Ordering::Relaxed),
-            command: wire::CAPABILITIES.to_string(),
+            command: PING.to_string(),
             args: Value::Object(Default::default()),
             internal: false,
         });

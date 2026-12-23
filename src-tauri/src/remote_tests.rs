@@ -816,7 +816,7 @@ async fn a_quiet_connection_is_asked_for_a_sign_of_life_and_ended_without_one() 
     // is counted again from it.
     for round in 1..=3 {
         let asked = far.next().await.unwrap();
-        assert_eq!(asked.command, wire::CAPABILITIES);
+        assert_eq!(asked.command, PING);
         assert!(!asked.internal);
         assert_eq!(started.elapsed(), QUIET * round);
         let reply = wire::Reply::Answer {
@@ -890,7 +890,7 @@ async fn a_request_under_way_is_left_to_its_own_patience() {
     // Nothing else was asked of it in all that time; its quiet starts with
     // the answer.
     let asked = far.next().await.unwrap();
-    assert_eq!(asked.command, wire::CAPABILITIES);
+    assert_eq!(asked.command, PING);
     assert_eq!(started.elapsed(), long + QUIET);
 }
 
