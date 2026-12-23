@@ -24,7 +24,9 @@ pub(crate) enum Event<'a> {
     State(&'a ViewState),
     /// An error nobody is waiting for.
     Error(&'a AppError),
-    /// A startup failure that the main window has yet to collect.
+    /// A startup failure that the main window has yet to collect. A server
+    /// has no window, and prints what stops it or one of its clients.
+    #[cfg(feature = "desktop")]
     StartupError(&'a AppError),
     Gateway(&'a gateway::View),
     Freeze(&'a gateway::freeze::View),
@@ -63,7 +65,9 @@ impl Event<'_> {
     pub(crate) const fn name(&self) -> &'static str {
         match self {
             Self::State(_) => "switch-state",
-            Self::Error(_) | Self::StartupError(_) => "switch-error",
+            Self::Error(_) => "switch-error",
+            #[cfg(feature = "desktop")]
+            Self::StartupError(_) => "switch-error",
             Self::Gateway(_) => "gateway-state",
             Self::Freeze(_) => "gateway-freeze",
             Self::Quota { .. } => "provider-quota",
@@ -88,7 +92,9 @@ impl serde::Serialize for Event<'_> {
     ) -> std::result::Result<S::Ok, S::Error> {
         match self {
             Self::State(state) => state.serialize(serializer),
-            Self::Error(error) | Self::StartupError(error) => error.serialize(serializer),
+            Self::Error(error) => error.serialize(serializer),
+            #[cfg(feature = "desktop")]
+            Self::StartupError(error) => error.serialize(serializer),
             Self::Gateway(view) => view.serialize(serializer),
             Self::Freeze(view) => view.serialize(serializer),
             Self::Quota { client_id, quota } => {
@@ -162,6 +168,7 @@ pub(crate) struct Runtime {
     /// The host asked to leave and the gateways are being stopped.
     pub(crate) quit_pending: AtomicBool,
     pub(crate) startup_error: Mutex<Option<AppError>>,
+    #[cfg(feature = "desktop")]
     pub(crate) startup_error_consumed: AtomicBool,
     pub(crate) official_tx: tokio::sync::Mutex<()>,
     /// Ends the wait between two polling rounds early.
@@ -263,6 +270,7 @@ impl Runtime {
                     .or(grok_import_error)
                     .or(antigravity_migration_error),
             ),
+            #[cfg(feature = "desktop")]
             startup_error_consumed: AtomicBool::new(false),
             official_tx: tokio::sync::Mutex::new(()),
             poll_wake: tokio::sync::Notify::new(),
@@ -1015,6 +1023,7 @@ impl Runtime {
     }
     /// Keeps a startup failure for the main window to collect, or reports it
     /// at once when the window already collected what there was.
+    #[cfg(feature = "desktop")]
     pub(crate) fn record_startup_error(&self, error: AppError, overwrite: bool) {
         let already_consumed = {
             let mut slot = self.startup_error.lock();

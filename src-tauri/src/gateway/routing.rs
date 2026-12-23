@@ -121,19 +121,18 @@ pub fn resource(method: &hyper::Method, path: &str) -> bool {
         || (*method == hyper::Method::GET && path.starts_with("/responses/"))
 }
 /// A question of what a key has left to spend: the address the gateway asks
-/// a provider's quota at itself (`super::quota`), those of OpenAI's billing
-/// dashboard, and New API's of a token, which is not under the version. It
-/// goes to a provider as whatever else does and is no use of a model, so no
-/// usage is kept of it. Only a GET asks; whatever else is sent there is kept
-/// as any request is.
+/// a provider's quota at itself (`super::quota`) and those of OpenAI's
+/// billing dashboard. New API's of a token is not under the version, where
+/// the listener answers 404 before anything is forwarded. It goes to a
+/// provider as whatever else does and is no use of a model, so no usage is
+/// kept of it. Only a GET asks; whatever else is sent there is kept as any
+/// request is.
 pub fn balance_query(method: &hyper::Method, path: &str) -> bool {
     if *method != hyper::Method::GET {
         return false;
     }
     let unversioned = unversioned(path);
-    unversioned == "/usage"
-        || unversioned.starts_with("/dashboard/billing/")
-        || path.trim_end_matches('/') == "/api/usage/token"
+    unversioned == "/usage" || unversioned.starts_with("/dashboard/billing/")
 }
 /// What may be sent a second time when nothing says whether the first
 /// arrived: what a provider keeps as it is however often it is asked, and a
@@ -173,8 +172,6 @@ mod tests {
             "/v1/dashboard/billing/subscription",
             "/v1/dashboard/billing/usage",
             "/dashboard/billing/credit_grants",
-            "/api/usage/token",
-            "/api/usage/token/",
         ] {
             assert!(balance_query(&Method::GET, path), "{path}");
             for method in [Method::POST, Method::PUT, Method::DELETE] {
@@ -194,6 +191,8 @@ mod tests {
             "/v1/dashboard/billing",
             "/v1/dashboard",
             "/v1/api/usage/token",
+            "/api/usage/token",
+            "/api/usage/token/",
             "/api/usage",
             "/api/status",
         ] {

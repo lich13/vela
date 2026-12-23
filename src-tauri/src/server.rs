@@ -290,6 +290,7 @@ impl Hub {
 }
 impl Sink for Hub {
     fn emit(&self, event: Event<'_>) {
+        #[cfg(feature = "desktop")]
         if let Event::StartupError(error) = &event {
             eprintln!("{}", described((*error).clone()));
         }
