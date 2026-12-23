@@ -252,17 +252,33 @@ function QuickContent({
   // read stays until a state arrives; later failed reads go after a while.
   const [readError, setReadError] = useState("");
   // What stopped this client coming back as it was left is said here, in its
-  // own tab, once and for a while from when the panel is there to be read.
-  // Its page in the main window keeps it.
+  // own tab, once and for a while. Its page in the main window keeps it.
   const [resumeNotice, setResumeNotice] = useTransientError();
   const resumeError = gateway ? (gateway.resumeError ?? "") : null;
+  // The bar says one thing at a time, and a failure of the panel's own or of
+  // the whole app goes before this. It counts as said, and its time runs,
+  // only from when the panel is there to be read and the bar is its to take;
+  // a showing the other cuts short is none, and it has its time over again.
+  const resumeCovered = !!(error || shellError);
+  const resumeTurn = visible && !resumeCovered;
   useEffect(() => {
-    const told = toldResume.get(clientId) ?? "";
-    if (!visible || resumeError === null || told === resumeError) return;
-    if (resumeError) toldResume.set(clientId, resumeError);
-    else toldResume.delete(clientId);
-    setResumeNotice(resumeError);
-  }, [clientId, visible, resumeError, toldResume, setResumeNotice]);
+    if (resumeError === null) return;
+    if (!resumeError || (resumeCovered && resumeNotice)) {
+      toldResume.delete(clientId);
+      setResumeNotice("");
+    } else if (resumeTurn && toldResume.get(clientId) !== resumeError) {
+      toldResume.set(clientId, resumeError);
+      setResumeNotice(resumeError);
+    }
+  }, [
+    clientId,
+    resumeError,
+    resumeCovered,
+    resumeTurn,
+    resumeNotice,
+    toldResume,
+    setResumeNotice,
+  ]);
   const [busy, setBusy] = useState(false);
   const quota = useProviderQuota(
     gateway?.providers ?? [],

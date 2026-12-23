@@ -292,21 +292,40 @@ pub fn reconcile_startup_error(
 /// the tab first showed it, and not again until another takes its place. The
 /// client's own page keeps it. Returns it, and whether this is the first
 /// showing, after which the panel is to be drawn again once the time is up.
+///
+/// The banner says one thing at a time, and with `taken` it is saying what
+/// goes before this: the notice is not shown, and does not count as shown,
+/// until the banner is its to take. A showing the other cuts short is none
+/// either: the notice has its time over again.
 fn resume_notice_at<K: std::hash::Hash + Eq>(
     told: &mut HashMap<K, (String, Instant)>,
     tab: K,
     notice: Option<&str>,
+    taken: bool,
     now: Instant,
 ) -> (Option<String>, bool) {
     let Some(notice) = notice else {
         told.remove(&tab);
         return (None, false);
     };
-    if let Some((text, until)) = told.get(&tab).filter(|(text, _)| text == notice) {
-        return ((*until > now).then(|| text.clone()), false);
+    let up = told
+        .get(&tab)
+        .filter(|(text, _)| text == notice)
+        .map(|(_, until)| *until > now);
+    match (up, taken) {
+        // It has had its time.
+        (Some(false), _) => (None, false),
+        (Some(true), false) => (Some(notice.to_owned()), false),
+        (Some(true), true) => {
+            told.remove(&tab);
+            (None, false)
+        }
+        (None, true) => (None, false),
+        (None, false) => {
+            told.insert(tab, (notice.to_owned(), now + ERROR_TTL));
+            (Some(notice.to_owned()), true)
+        }
     }
-    told.insert(tab, (notice.to_owned(), now + ERROR_TTL));
-    (Some(notice.to_owned()), true)
 }
 
 pub fn synthesize_quota_error_view(
@@ -1283,11 +1302,15 @@ impl Host {
                 }
             }
         };
+        // The failure of an action, and what Vela found wrong as it started,
+        // go before the resume notice, which waits for them to go.
+        let banner_taken = st.local_error.is_some();
         let (resume_banner, resume_shown) = match (selected_client, resume_now) {
             (Some(cid), Some(notice)) => resume_notice_at(
                 &mut st.resume_notices,
                 (server.clone(), cid),
                 notice.as_deref(),
+                banner_taken,
                 now_inst,
             ),
             _ => (None, false),
@@ -4102,52 +4125,114 @@ mod tests {
 
         // The tab of a client that came back has nothing to say.
         assert_eq!(
-            resume_notice_at(&mut told, codex.clone(), None, start),
+            resume_notice_at(&mut told, codex.clone(), None, false, start),
             (None, false)
         );
         // DSH's tab says what stopped DSH, from when it is first shown.
         let shown = start + Duration::from_secs(60);
         assert_eq!(
-            resume_notice_at(&mut told, dsh.clone(), Some(notice), shown),
+            resume_notice_at(&mut told, dsh.clone(), Some(notice), false, shown),
             (Some(notice.to_owned()), true)
         );
         // Another client's tab never says it, whichever is shown when.
         assert_eq!(
-            resume_notice_at(&mut told, codex.clone(), None, shown),
+            resume_notice_at(&mut told, codex.clone(), None, false, shown),
             (None, false)
         );
         // It is still up just before its time, without being scheduled again,
         // and gone once the time is up, with nothing for the user to do.
         let almost = shown + ERROR_TTL - Duration::from_millis(1);
         assert_eq!(
-            resume_notice_at(&mut told, dsh.clone(), Some(notice), almost),
+            resume_notice_at(&mut told, dsh.clone(), Some(notice), false, almost),
             (Some(notice.to_owned()), false)
         );
         assert_eq!(
-            resume_notice_at(&mut told, dsh.clone(), Some(notice), shown + ERROR_TTL),
+            resume_notice_at(
+                &mut told,
+                dsh.clone(),
+                Some(notice),
+                false,
+                shown + ERROR_TTL
+            ),
             (None, false)
         );
         let later = shown + Duration::from_secs(3600);
         assert_eq!(
-            resume_notice_at(&mut told, dsh.clone(), Some(notice), later),
+            resume_notice_at(&mut told, dsh.clone(), Some(notice), false, later),
             (None, false)
         );
         // The same client on a server is another tab, with a time of its own.
         let there = (Some("srv-a".to_owned()), ClientId::Dsh);
         assert_eq!(
-            resume_notice_at(&mut told, there, Some(notice), later),
+            resume_notice_at(&mut told, there, Some(notice), false, later),
             (Some(notice.to_owned()), true)
         );
         // Started or stopped since, the client says nothing; what next stops
         // it is told anew, though it reads the same.
         assert_eq!(
-            resume_notice_at(&mut told, dsh.clone(), None, later),
+            resume_notice_at(&mut told, dsh.clone(), None, false, later),
             (None, false)
         );
         assert_eq!(
-            resume_notice_at(&mut told, dsh, Some(notice), later),
+            resume_notice_at(&mut told, dsh, Some(notice), false, later),
             (Some(notice.to_owned()), true)
         );
+    }
+
+    #[test]
+    fn a_resume_notice_waits_for_the_banner_and_then_has_all_of_its_time() {
+        let start = Instant::now();
+        let notice = "DSH 受管路由已被移除，已保留当前文件";
+        // One drawing of DSH's tab, as the panel puts its banner together.
+        let draw = |st: &mut EphemeralState, at: Instant| {
+            let taken = st.local_error.is_some();
+            let tab = (None::<String>, ClientId::Dsh);
+            resume_notice_at(&mut st.resume_notices, tab, Some(notice), taken, at)
+        };
+        let shown = (Some(notice.to_owned()), false);
+        let short = Duration::from_millis(1);
+
+        // Both are there as the panel opens. What Vela found wrong as it
+        // started is put up; DSH's notice waits, and its time does not run.
+        let mut st = EphemeralState::default();
+        assert!(reconcile_startup_error(
+            &mut st.local_error,
+            &mut st.local_error_from_startup,
+            &mut st.seeded_startup_message,
+            Some("远程控制未能开启"),
+        ));
+        let startup = bump_error(&mut st, ErrorSlot::Banner);
+        assert_eq!(draw(&mut st, start), (None, false));
+        assert_eq!(draw(&mut st, start + ERROR_TTL - short), (None, false));
+        assert!(st.resume_notices.is_empty());
+        // That one gone after its time, the banner is the notice's, for the
+        // whole of its own.
+        assert!(clear_error(&mut st, ErrorSlot::Banner, startup));
+        let freed = start + ERROR_TTL;
+        assert_eq!(draw(&mut st, freed), (Some(notice.to_owned()), true));
+        assert_eq!(draw(&mut st, freed + ERROR_TTL - short), shown);
+        assert_eq!(draw(&mut st, freed + ERROR_TTL), (None, false));
+
+        // A failure that comes up while the notice is shown cuts that showing
+        // short: it is none, and the notice has its time over again.
+        let mut st = EphemeralState::default();
+        assert_eq!(draw(&mut st, start), (Some(notice.to_owned()), true));
+        let failed_at = start + Duration::from_secs(2);
+        st.local_error = Some("切换失败".into());
+        let failed = bump_error(&mut st, ErrorSlot::Banner);
+        assert_eq!(draw(&mut st, failed_at), (None, false));
+        assert!(clear_error(&mut st, ErrorSlot::Banner, failed));
+        let freed = failed_at + ERROR_TTL;
+        assert_eq!(draw(&mut st, freed), (Some(notice.to_owned()), true));
+        assert_eq!(draw(&mut st, freed + ERROR_TTL - short), shown);
+        let over = freed + ERROR_TTL;
+        assert_eq!(draw(&mut st, over), (None, false));
+        // One that comes up once the notice has had its time brings nothing
+        // back.
+        st.local_error = Some("切换失败".into());
+        assert_eq!(draw(&mut st, over + short), (None, false));
+        st.local_error = None;
+        assert_eq!(draw(&mut st, over + ERROR_TTL), (None, false));
     }
 
     #[test]

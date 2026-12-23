@@ -624,6 +624,64 @@ it("lets what Vela found wrong as it started go after eight seconds", async () =
   }
 });
 
+it.each(["the whole app's failure", "the resume notice"])(
+  "says what stopped a client coming back once a failure of the whole app has gone, for all of its own eight seconds, with %s there first",
+  async (first) => {
+    const notice = "Codex 受管地址在退出后已被修改，自动恢复已停止";
+    const stopped = { ...structuredClone(gatewayDemo), resumeError: notice };
+    let found!: (error: { code: string; message: string }) => void;
+    const startup = new Promise<{ code: string; message: string }>(
+      (resolve) => {
+        found = resolve;
+      },
+    );
+    const original = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(
+      (name: string, args: Record<string, unknown> = {}) =>
+        name === "get_startup_error" ? startup : original(name, args),
+    );
+    render(<QuickPanel />);
+    await screen.findByText(gatewayDemo.providers[0].name);
+    vi.useFakeTimers();
+    try {
+      // Both come as the panel opens, one a moment before the other.
+      const fail = () =>
+        act(async () => {
+          found({ code: "REMOTE", message: "远程控制未能开启" });
+          await startup;
+        });
+      const stop = () =>
+        act(() => mock.listeners.get("gateway-state")!(structuredClone(stopped)));
+      if (first === "the resume notice") {
+        stop();
+        expect(screen.getByRole("alert")).toHaveTextContent(notice);
+        await fail();
+      } else {
+        await fail();
+        stop();
+      }
+      // What is wrong with the whole app goes first, for its time.
+      expect(screen.getByRole("alert")).toHaveTextContent("远程控制未能开启");
+      act(() => vi.advanceTimersByTime(7999));
+      expect(screen.getByRole("alert")).toHaveTextContent("远程控制未能开启");
+      // Then the bar is the notice's, and so is the whole of its own time.
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByRole("alert")).toHaveTextContent(notice);
+      act(() => vi.advanceTimersByTime(7999));
+      expect(screen.getByRole("alert")).toHaveTextContent(notice);
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      // It has been said: a failure after it brings it back no more.
+      act(() => mock.listeners.get("switch-error")!({ message: "切换失败" }));
+      expect(screen.getByRole("alert")).toHaveTextContent("切换失败");
+      act(() => vi.advanceTimersByTime(8000));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("synchronizes hidden platforms, falls back, and never stops a gateway", async () => {
   let hiddenClients: string[] = [];
   const original = mock.command.getMockImplementation()!;
