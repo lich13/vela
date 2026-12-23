@@ -921,3 +921,22 @@ async fn a_start_refused_by_a_route_changed_by_hand_is_dsh_s_own_notice() {
     assert!(view.running && view.resume_error.is_none() && view.error.is_none());
     gateway.stop_dsh(false).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_sync_asked_for_takes_back_a_default_picked_in_dsh() {
+    for provider in PICKED {
+        // Asked for before the gateway has looked, and after it has let go.
+        for seen in [false, true] {
+            let (home, _parent, gateway) = left(provider).await;
+            if seen {
+                gateway.follow_dsh(&mut Watch::default());
+                assert!(!kept(&gateway, "desktop"));
+                assert_left(home.path(), provider);
+            }
+            attach_all(home.path(), &gateway).await;
+            assert_attached(home.path(), &gateway, &ALL);
+            gateway.stop_dsh(false).await.unwrap();
+            assert!(ALL.iter().all(|profile| !routed(home.path(), profile)));
+        }
+    }
+}
