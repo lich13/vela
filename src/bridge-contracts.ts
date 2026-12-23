@@ -229,6 +229,11 @@ export type DetectionPlatform = {
   lmDetectorSamples: 1 | 3;
   verdictMode?: VerdictMode;
   degradedModelId?: string;
+  /**
+   * The engine the platform is set to, which only a server from before
+   * ModelTrace was removed (v0.63.1 and earlier) says.
+   */
+  engine?: string;
 };
 /**
  * What a server from before ModelTrace was removed (v0.63.1 and earlier) still

@@ -775,6 +775,8 @@ it("allows default chat without a directory but requires a cached fingerprint mo
       providerId: gateway.providers[0].id,
     }),
   });
+  // A server of this version names no engine, and none is set for the test.
+  expect(calls("provider_test_set_platform")).toHaveLength(0);
 });
 it("reopens each test tab with the model its last manual test used", async () => {
   seed();
@@ -1119,6 +1121,59 @@ it("saves over the engine a server from before ModelTrace was removed still repo
   );
   expect(calls("provider_test_set_platform").at(-1)![1].platform).toEqual(
     expect.objectContaining({ engine: "lmDetector", modelTraceSamples: 3 }),
+  );
+});
+
+it("moves a platform an older server runs ModelTrace on to LM Detector before a fingerprint test", async () => {
+  const user = userEvent.setup();
+  seed();
+  // What v0.63.1 answers for a platform still on ModelTrace, none of whose
+  // settings are changed here: it would run ModelTrace, three groups of it.
+  Object.assign(states[gateway.providers[0].id].platform, {
+    engine: "modelTrace",
+    modelTraceSamples: 3,
+    lmDetectorSamples: 1,
+  });
+  let refused = true;
+  const usual = mock.command.getMockImplementation()!;
+  answer("provider_test_set_platform", (args) => {
+    if (refused) throw new Error("fixture refused");
+    return usual("provider_test_set_platform", args);
+  });
+  open();
+  await user.click(await screen.findByRole("tab", { name: "模型指纹" }));
+  await screen.findByRole("option", { name: "Fixture (fixture-model)" });
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: "测试模型" }),
+    "fixture-model",
+  );
+  expect(screen.getByRole("combobox", { name: "采样组数" })).toHaveValue("1");
+  // A server that cannot be moved over is asked for no test.
+  await user.click(screen.getByRole("button", { name: "开始测试" }));
+  expect(await screen.findByText("fixture refused")).toBeInTheDocument();
+  expect(calls("provider_test_start")).toHaveLength(0);
+  refused = false;
+  await user.click(screen.getByRole("button", { name: "开始测试" }));
+  await screen.findByRole("button", { name: "停止测试" });
+  expect(
+    mock.command.mock.calls
+      .map(([name]) => name)
+      .filter((name) => /^provider_test_(set_platform|start)$/.test(name)),
+  ).toEqual([
+    "provider_test_set_platform",
+    "provider_test_set_platform",
+    "provider_test_start",
+  ]);
+  expect(calls("provider_test_set_platform").at(-1)![1]).toEqual({
+    clientId: gateway.clientId,
+    platform: {
+      lmDetectorSamples: 1,
+      engine: "lmDetector",
+      modelTraceSamples: 3,
+    },
+  });
+  expect(calls("provider_test_start")[0][1].request).toEqual(
+    expect.objectContaining({ kind: "fingerprint", concurrency: 1 }),
   );
 });
 
