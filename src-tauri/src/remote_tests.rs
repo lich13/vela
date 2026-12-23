@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use tokio::io::DuplexStream;
+use tokio::io::{AsyncWriteExt, DuplexStream};
 
 const HOST: &str = "primary.example.invalid";
 const SPARE: &str = "spare.example.invalid";
@@ -75,12 +75,17 @@ fn pipes(plan: Plan) -> (Dialer, mpsc::UnboundedReceiver<Far>) {
     (dialer, far)
 }
 
+/// What a channel told, in its order, and how each connection came about.
 #[derive(Default)]
-struct Heard(Mutex<Vec<String>>);
+struct Heard(Mutex<Vec<String>>, Mutex<Vec<Route>>);
 
 impl Heard {
     fn all(&self) -> Vec<String> {
         self.0.lock().clone()
+    }
+
+    fn routes(&self) -> Vec<Route> {
+        self.1.lock().clone()
     }
 }
 
@@ -88,10 +93,11 @@ impl Listener for Heard {
     fn event(&self, event: String, payload: Value) {
         self.0.lock().push(format!("event {event} {payload}"));
     }
-    fn connected(&self, capabilities: &Capabilities) {
+    fn connected(&self, capabilities: &Capabilities, route: &Route) {
         self.0
             .lock()
             .push(format!("connected {}", capabilities.version));
+        self.1.lock().push(route.clone());
     }
     fn offline(&self, error: &AppError) {
         self.0.lock().push(format!("offline {}", error.message));
@@ -666,9 +672,288 @@ async fn dropping_the_channel_ends_the_connection() {
 }
 
 #[test]
-fn an_agent_update_is_waited_for_longer_than_any_other_command() {
+fn what_the_server_works_on_for_long_is_waited_for_longer() {
     assert_eq!(patience("update_agent"), Duration::from_secs(11 * 60));
-    for name in ["check_agent_versions", "get_state", "start_gateway"] {
+    assert_eq!(
+        patience("provider_test_update_bank"),
+        Duration::from_secs(5 * 60)
+    );
+    for name in [
+        "check_agent_versions",
+        "get_state",
+        "start_gateway",
+        "provider_test_start",
+    ] {
         assert_eq!(patience(name), CALL, "{name}");
     }
+}
+
+fn told(event: &str, payload: Value) -> wire::Reply {
+    wire::Reply::Event {
+        event: event.into(),
+        payload,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn of_two_aliases_that_answer_only_the_chosen_one_is_heard() {
+    let (dialer, mut dialed) = pipes(Plan::default());
+    let heard = Arc::new(Heard::default());
+    let channel = Channel::new(target(Some(SPARE)), dialer, heard.clone());
+    let started = Instant::now();
+    let (capabilities, (mut first, mut second)) = tokio::join!(channel.connect(), async {
+        let mut first = dialed.recv().await.unwrap();
+        // The first alias has not answered: the fallback is dialed beside it.
+        let mut second = dialed.recv().await.unwrap();
+        assert_eq!(started.elapsed(), HEAD_START);
+        assert_eq!((first.alias.as_str(), second.alias.as_str()), (HOST, SPARE));
+        let asked = [first.next().await.unwrap(), second.next().await.unwrap()];
+        // Both answer before the channel looks again, and each tells of
+        // something right behind its answer, as a server does.
+        for (far, asked) in [&mut first, &mut second].into_iter().zip(asked) {
+            assert_eq!(asked.command, wire::CAPABILITIES);
+            far.answer(
+                asked.id,
+                json!({"protocol": wire::PROTOCOL, "version": "0.41.0", "commands": []}),
+            )
+            .await;
+            let event = told("gateway-state", json!(far.alias));
+            wire::write(&mut far.stream, &event).await.unwrap();
+        }
+        (first, second)
+    });
+    capabilities.unwrap();
+    // The other connection is ended, with what it told unheard.
+    assert!(second.next().await.is_none());
+    let chosen = [
+        "connected 0.41.0".to_string(),
+        format!("event gateway-state \"{HOST}\""),
+    ];
+    assert_eq!(heard.all(), chosen);
+    assert_eq!(
+        heard.routes(),
+        [Route {
+            alias: HOST.into(),
+            spare: false,
+            took: HEAD_START,
+        }]
+    );
+
+    // The chosen one is heard from then on, and is the one asked.
+    let (answer, ()) = tokio::join!(channel.call("get_state", json!({}), false), async {
+        wire::write(&mut first.stream, &told("switch-state", json!(1)))
+            .await
+            .unwrap();
+        let request = first.next().await.unwrap();
+        first.answer(request.id, json!(null)).await;
+    });
+    answer.unwrap();
+    assert_eq!(heard.all().len(), 3);
+    assert_eq!(heard.all()[2], "event switch-state 1");
+    assert!(dialed.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fallback_that_answers_first_is_the_connection_and_the_first_alias_is_dropped() {
+    let (dialer, mut dialed) = pipes(Plan::default());
+    let heard = Arc::new(Heard::default());
+    let channel = Channel::new(target(Some(SPARE)), dialer, heard.clone());
+    let (capabilities, (mut silent, far)) = tokio::join!(channel.connect(), async {
+        let silent = dialed.recv().await.unwrap();
+        let mut far = dialed.recv().await.unwrap();
+        far.greet().await;
+        wire::write(&mut far.stream, &told("gateway-state", json!(1)))
+            .await
+            .unwrap();
+        (silent, far)
+    });
+    capabilities.unwrap();
+    assert_eq!(
+        heard.routes(),
+        [Route {
+            alias: SPARE.into(),
+            spare: true,
+            took: Duration::ZERO,
+        }]
+    );
+    // The first alias was asked for its handshake and nothing after it.
+    assert_eq!(silent.next().await.unwrap().command, wire::CAPABILITIES);
+    assert!(silent.next().await.is_none());
+    assert_eq!(heard.all(), ["connected 0.41.0", "event gateway-state 1"]);
+
+    // It is the fallback's end that ends the channel's connection.
+    drop(far.stream);
+    tokio::task::yield_now().await;
+    tokio::time::sleep(LAST_WORDS).await;
+    assert!(!channel.is_open());
+    assert_eq!(heard.all()[2], format!("offline 与 {SPARE} 的连接已断开"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_alias_that_fails_early_does_not_keep_the_fallback_waiting() {
+    let (dialer, mut dialed) = pipes(Plan {
+        refused: vec![HOST],
+        ..Plan::default()
+    });
+    let channel = Channel::new(target(Some(SPARE)), dialer, Arc::new(Silent));
+    let started = Instant::now();
+    let (capabilities, _far) = tokio::join!(channel.connect(), async {
+        dialed.recv().await.unwrap();
+        let mut far = dialed.recv().await.unwrap();
+        far.greet().await;
+        far
+    });
+    capabilities.unwrap();
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_connection_is_asked_for_a_sign_of_life_and_ended_without_one() {
+    let (channel, mut dialed, heard) = channel(Plan::default());
+    let mut far = online(&channel, &mut dialed).await;
+    let started = Instant::now();
+    // Any answer shows it alive, an error as much as a result, and the quiet
+    // is counted again from it.
+    for round in 1..=3 {
+        let asked = far.next().await.unwrap();
+        assert_eq!(asked.command, wire::CAPABILITIES);
+        assert!(!asked.internal);
+        assert_eq!(started.elapsed(), QUIET * round);
+        let reply = wire::Reply::Answer {
+            id: asked.id,
+            result: None,
+            error: (round == 2).then(|| AppError::new(code::UNSUPPORTED, "fixture")),
+        };
+        wire::write(&mut far.stream, &reply).await.unwrap();
+    }
+    assert!(channel.is_open());
+    assert_eq!(heard.all(), ["connected 0.41.0"]);
+
+    // Asked once more and not answered, it is ended.
+    far.next().await.unwrap();
+    let asked = Instant::now();
+    assert!(far.next().await.is_none());
+    assert_eq!(asked.elapsed(), SILENCE);
+    assert!(!channel.is_open());
+    assert_eq!(
+        heard.all()[1..],
+        [format!(
+            "offline 与 {HOST} 的连接已断开：10 秒内没有任何应答"
+        )]
+    );
+    assert!(dialed.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_that_takes_long_to_arrive_shows_the_connection_alive_piece_by_piece() {
+    let (channel, mut dialed, heard) = channel(Plan::default());
+    let mut far = online(&channel, &mut dialed).await;
+    let started = Instant::now();
+    let frame = wire::encode_frame(&told("gateway-state", json!("x".repeat(64)))).unwrap();
+    // Every piece comes after the connection was asked for a sign of life,
+    // and before it would be given up.
+    let between = QUIET + SILENCE - Duration::from_secs(1);
+    for piece in frame.chunks(8) {
+        tokio::time::sleep(between).await;
+        far.stream.write_all(piece).await.unwrap();
+    }
+    tokio::task::yield_now().await;
+    assert!(started.elapsed() > Duration::from_secs(120));
+    assert!(channel.is_open());
+    assert_eq!(heard.all().len(), 2);
+    assert!(heard.all()[1].starts_with("event gateway-state"));
+
+    // One that stops arriving is the silence of a dead connection.
+    far.stream.write_all(&frame[..8]).await.unwrap();
+    tokio::time::sleep(QUIET + SILENCE + Duration::from_secs(1)).await;
+    assert!(!channel.is_open());
+    assert_eq!(heard.all().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_under_way_is_left_to_its_own_patience() {
+    let (channel, mut dialed, heard) = channel(Plan::default());
+    let mut far = online(&channel, &mut dialed).await;
+    let started = Instant::now();
+    let long = Duration::from_secs(10 * 60);
+    let (answer, ()) = tokio::join!(channel.call("update_agent", json!({}), false), async {
+        let request = far.next().await.unwrap();
+        assert_eq!(request.command, "update_agent");
+        // The server works on it and says nothing meanwhile.
+        tokio::time::sleep(long).await;
+        far.answer(request.id, json!("updated")).await;
+    });
+    assert_eq!(answer.unwrap(), json!("updated"));
+    assert_eq!(started.elapsed(), long);
+    assert!(channel.is_open());
+    assert_eq!(heard.all(), ["connected 0.41.0"]);
+    // Nothing else was asked of it in all that time; its quiet starts with
+    // the answer.
+    let asked = far.next().await.unwrap();
+    assert_eq!(asked.command, wire::CAPABILITIES);
+    assert_eq!(started.elapsed(), long + QUIET);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_is_told_as_cut_only_when_its_connection_ended_first() {
+    let (channel, mut dialed, _) = channel(Plan::default());
+    let mut far = online(&channel, &mut dialed).await;
+
+    // The server's own error is an answer.
+    let (refused, ()) = tokio::join!(channel.attempt("get_state", json!({}), false), async {
+        let request = far.next().await.unwrap();
+        let reply = wire::Reply::Answer {
+            id: request.id,
+            result: None,
+            error: Some(AppError::new(code::CONFLICT, "fixture conflict")),
+        };
+        wire::write(&mut far.stream, &reply).await.unwrap();
+    });
+    let refused = refused.unwrap_err();
+    assert_eq!(
+        (refused.error.code.as_str(), refused.cut),
+        (code::CONFLICT, false)
+    );
+
+    // Time running out leaves the connection, and the request maybe at work.
+    let (late, ()) = tokio::join!(channel.attempt("get_state", json!({}), false), async {
+        far.next().await.unwrap();
+    });
+    let late = late.unwrap_err();
+    assert_eq!((late.error.code.as_str(), late.cut), (SSH, false));
+    assert!(channel.is_open());
+
+    let (cut, ()) = tokio::join!(channel.attempt("get_state", json!({}), false), async {
+        far.next().await.unwrap();
+        drop(far);
+    });
+    let cut = cut.unwrap_err();
+    assert_eq!((cut.error.code.as_str(), cut.cut), (SSH, true));
+
+    // A channel that cannot connect sent nothing.
+    channel.close();
+    let closed = channel.attempt("get_state", json!({}), false).await;
+    assert!(!closed.unwrap_err().cut);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_connection_that_ended_is_never_replaced() {
+    let (channel, mut dialed, _) = channel(Plan::default());
+    let (held, mut far) = tokio::join!(channel.hold(), async {
+        let mut far = dialed.recv().await.unwrap();
+        far.greet().await;
+        far
+    });
+    let held = held.unwrap();
+    assert_eq!(held.capabilities().commands, ["get_state"]);
+    let (answer, ()) = tokio::join!(held.call("get_state", json!({}), true), async {
+        assert!(far.next().await.unwrap().internal);
+        drop(far);
+    });
+    assert_eq!(answer.unwrap_err().code, SSH);
+    // Not for a command that only reads either: what it was held for has to
+    // reach the server of its handshake or none.
+    let error = held.call("get_state", json!({}), true).await.unwrap_err();
+    assert_eq!(error.code, SSH);
+    assert!(dialed.try_recv().is_err());
 }

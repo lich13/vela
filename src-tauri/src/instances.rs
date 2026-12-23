@@ -4,7 +4,8 @@
 //! windows are told about both.
 use crate::{
     errors::code,
-    remote::{self, Channel, Dialer, Listener, Program, Target},
+    events::{self, Action, Level, Reason, Record},
+    remote::{self, Channel, Dialer, Listener, Program, Route, Target},
     storage::{self, AppError, Result},
     wire::Capabilities,
 };
@@ -28,6 +29,12 @@ const NAME_LIMIT: usize = 64;
 /// How long the channel of a server switched away from stays open, so that
 /// switching back needs no new SSH connection.
 const PARKED_FOR: Duration = Duration::from_secs(15 * 60);
+/// How long the windows show a server whose connection was lost as
+/// connecting, while it is dialed again, before they show it offline.
+const GRACE: Duration = Duration::from_secs(10);
+/// The seconds waited before each dial that follows a lost connection. The
+/// last is waited before every later one.
+const REDIAL: [u64; 5] = [1, 2, 5, 10, 30];
 
 /// What runs Vela on a machine. A file from before there were Macs lists
 /// Linux servers only.
@@ -160,6 +167,8 @@ pub(crate) trait Sink: Send + Sync + 'static {
     fn state(&self, state: &InstanceState);
     /// Goes out as `remote-event`.
     fn remote(&self, event: &RemoteEvent<'_>);
+    /// Goes into this machine's journal.
+    fn journal(&self, record: Record);
 }
 
 impl Sink for tauri::AppHandle {
@@ -184,6 +193,11 @@ impl Sink for tauri::AppHandle {
         }
         let _ = tauri::Emitter::emit(self, "remote-event", event);
     }
+    fn journal(&self, record: Record) {
+        if let Some(runtime) = tauri::Manager::try_state::<Arc<crate::runtime::Runtime>>(self) {
+            runtime.diagnostics.emit(record);
+        }
+    }
 }
 
 struct Inner {
@@ -203,6 +217,24 @@ struct Inner {
     /// Gives every park a generation of its own, so the timer of an earlier
     /// one leaves a channel parked again alone.
     parks: u64,
+    /// The selected channel's lost connection, while it is dialed again.
+    outage: Option<Outage>,
+    outages: u64,
+}
+
+/// A connection of the selected channel that was up and is gone, from its
+/// loss until another one is up or the channel is no longer the selected one.
+struct Outage {
+    /// Tells this loss from every other, for what it started.
+    id: u64,
+    since: tokio::time::Instant,
+    /// The dials since that failed.
+    failed: u32,
+    /// Why there is no connection, as last heard.
+    error: String,
+    /// The failed dial the journal was last told of. The same one again is
+    /// not told again.
+    told: Option<String>,
 }
 
 struct Parked {
@@ -248,6 +280,8 @@ pub(crate) struct Service {
     inner: Mutex<Inner>,
     /// One change of the list or the selection at a time.
     changing: tokio::sync::Mutex<()>,
+    /// Wakes whoever waits for the selection or its connection to change.
+    changed: tokio::sync::Notify,
 }
 
 /// What the selected server's channel reports. A channel that is no longer
@@ -273,12 +307,28 @@ impl Listener for Watch {
         }
     }
 
-    fn connected(&self, capabilities: &Capabilities) {
+    fn connected(&self, capabilities: &Capabilities, route: &Route) {
         let Some(service) = self.service.upgrade() else {
             return;
         };
         let mut inner = service.inner.lock();
         if matches!(&inner.channel, Some((number, _)) if *number == self.number) {
+            if let Some(outage) = inner.outage.take() {
+                let said = format!(
+                    "已重新连接：经{} {} 握手 {} 毫秒，自动重连失败 {} 次，中断 {} 秒",
+                    if route.spare {
+                        "备用别名"
+                    } else {
+                        "主别名"
+                    },
+                    route.alias,
+                    route.took.as_millis(),
+                    outage.failed,
+                    outage.since.elapsed().as_secs(),
+                );
+                let attempt = Some(outage.failed + 1);
+                service.journal(&inner, Level::Info, Action::Reconnecting, attempt, &said);
+            }
             let connection = service.connected(capabilities);
             service.show(&mut inner, connection);
         }
@@ -317,8 +367,11 @@ impl Service {
                 channels: 0,
                 parked: HashMap::new(),
                 parks: 0,
+                outage: None,
+                outages: 0,
             }),
             changing: tokio::sync::Mutex::new(()),
+            changed: tokio::sync::Notify::new(),
         })
     }
 
@@ -334,8 +387,8 @@ impl Service {
     }
 
     /// Adds a machine or changes one. A new address ends the machine's
-    /// connection, parked or not; for the selected server the next call or a
-    /// retry connects again.
+    /// connection, parked or not, and any dialing after a lost one; for the
+    /// selected server the next call or a retry connects again.
     pub(crate) async fn save(&self, expected: &str, input: MachineInput) -> Result<InstanceState> {
         let _changing = self.changing.lock().await;
         let mut inner = self.loaded()?;
@@ -388,7 +441,7 @@ impl Service {
                 ..Connection::new(Status::Offline)
             };
         }
-        self.sink.state(&inner.view());
+        self.tell(&inner);
         Ok(inner.view())
     }
 
@@ -413,15 +466,16 @@ impl Service {
         } else {
             inner.unpark(id);
         }
-        self.sink.state(&inner.view());
+        self.tell(&inner);
         Ok(inner.view())
     }
 
     /// Selects this machine at once and a server only after it answered the
     /// handshake; until then, and when it does not, the selection stays what
     /// it was. Selecting the selected server again connects to it again. The
-    /// channel of the server switched away from is parked, and switching back
-    /// to it while it is takes it up again.
+    /// channel of the server switched away from is parked while its
+    /// connection is up, and switching back to it while it is takes it up
+    /// again.
     pub(crate) async fn select(&self, expected: &str, id: &str) -> Result<InstanceState> {
         let _changing = self.changing.lock().await;
         let (number, channel, selected) = {
@@ -439,7 +493,7 @@ impl Service {
                         self.park(&mut inner, former, number, channel);
                     }
                     inner.connection = Connection::new(Status::Local);
-                    self.sink.state(&inner.view());
+                    self.tell(&inner);
                 }
                 return Ok(inner.view());
             }
@@ -479,7 +533,7 @@ impl Service {
             Ok(capabilities) => capabilities,
             Err(error) => {
                 if selected {
-                    self.lost(number, &error);
+                    self.failed(number, &error);
                 } else {
                     channel.close();
                 }
@@ -511,7 +565,7 @@ impl Service {
                     ..Connection::new(Status::Offline)
                 }
             };
-            self.sink.state(&inner.view());
+            self.tell(&inner);
         }
         Ok(inner.view())
     }
@@ -607,6 +661,12 @@ impl Service {
                 .any(|known| known == name)
     }
 
+    /// Runs a command on the selected server. What only reads
+    /// (`rpc::replayable`) and no Rust of this app asked for itself is sent
+    /// once more when its connection ended before the answer: after the
+    /// channel has a connection again, over that same channel, so to the
+    /// same machine at the same address, and only if the new connection's
+    /// handshake lists the command. Everything else is sent once.
     async fn selected(
         &self,
         instance: &str,
@@ -616,15 +676,56 @@ impl Service {
         internal: bool,
         fresh_on_offline: bool,
     ) -> Result<(u64, Value)> {
+        let again = !internal && crate::rpc::replayable(name);
+        let kept = again.then(|| args.clone());
+        let sent = self.once(
+            instance,
+            expected_channel,
+            name,
+            args,
+            internal,
+            fresh_on_offline,
+        );
+        match (sent.await, kept) {
+            (
+                Err(Missed {
+                    cut: Some(number),
+                    error,
+                }),
+                Some(args),
+            ) => {
+                if !self.back(number).await {
+                    return Err(error);
+                }
+                // What the windows knew the server not to answer is from the
+                // connection that ended: the new handshake says.
+                let sent = self.once(instance, Some(number), name, args, false, true);
+                sent.await.map_err(|missed| missed.error)
+            }
+            (sent, _) => sent.map_err(|missed| missed.error),
+        }
+    }
+
+    /// Sends a command to the selected server once, over its channel, or
+    /// over the channel `expected_channel` or not at all.
+    async fn once(
+        &self,
+        instance: &str,
+        expected_channel: Option<u64>,
+        name: &str,
+        args: Value,
+        internal: bool,
+        fresh_on_offline: bool,
+    ) -> std::result::Result<(u64, Value), Missed> {
         let switched = || AppError::new(code::STALE, "实例已切换，请重试");
         let (number, channel) = {
             let inner = self.loaded()?;
             if instance == LOCAL || inner.stored.active != instance {
-                return Err(switched());
+                return Err(switched().into());
             }
             let (number, channel) = inner.channel.clone().ok_or_else(switched)?;
             if expected_channel.is_some_and(|expected| expected != number) {
-                return Err(switched());
+                return Err(switched().into());
             }
             if (!fresh_on_offline || channel.is_open())
                 && inner
@@ -633,7 +734,7 @@ impl Service {
                     .iter()
                     .any(|known| known == name)
             {
-                return Err(unsupported());
+                return Err(unsupported().into());
             }
             (number, channel)
         };
@@ -641,12 +742,12 @@ impl Service {
         let capabilities = match channel.connect().await {
             Ok(capabilities) => capabilities,
             Err(error) => {
-                self.lost(number, &error);
-                return Err(error);
+                self.failed(number, &error);
+                return Err(error.into());
             }
         };
         if self.local.contains(&name) && !capabilities.commands.iter().any(|known| known == name) {
-            return Err(unsupported());
+            return Err(unsupported().into());
         }
         {
             let inner = self.inner.lock();
@@ -656,11 +757,16 @@ impl Service {
                     .as_ref()
                     .is_some_and(|(current, _)| *current == number)
             {
-                return Err(switched());
+                return Err(switched().into());
             }
         }
-        let value = channel.call(name, args, internal).await?;
-        Ok((number, value))
+        match channel.attempt(name, args, internal).await {
+            Ok(value) => Ok((number, value)),
+            Err(unanswered) => Err(Missed {
+                cut: unanswered.cut.then_some(number),
+                error: unanswered.error,
+            }),
+        }
     }
 
     /// Runs a command this app's Rust asks for itself on a machine of the
@@ -721,7 +827,7 @@ impl Service {
             Ok(held) => held,
             Err(error) => {
                 if let Some(number) = selected {
-                    self.lost(number, &error);
+                    self.failed(number, &error);
                 }
                 return Err(error);
             }
@@ -765,12 +871,12 @@ impl Service {
                 tokio::spawn(async move {
                     if let Err(error) = channel.connect().await {
                         if let Some(service) = service.upgrade() {
-                            service.lost(number, &error);
+                            service.failed(number, &error);
                         }
                     }
                 });
             }
-            self.sink.state(&inner.view());
+            self.tell(&inner);
         }
         Ok(inner)
     }
@@ -801,6 +907,7 @@ impl Service {
     /// connected.
     fn open(&self, inner: &mut Inner, machine: &Machine) -> (u64, Arc<Channel>) {
         let opened = self.channel(inner, machine);
+        inner.outage = None;
         if let Some((_, former)) = inner.channel.replace(opened.clone()) {
             former.close();
         }
@@ -809,6 +916,7 @@ impl Service {
 
     /// Back to this machine, ending the selected server's connection.
     fn leave(&self, inner: &mut Inner) {
+        inner.outage = None;
         if let Some((_, former)) = inner.channel.take() {
             former.close();
         }
@@ -817,8 +925,14 @@ impl Service {
 
     /// Keeps the channel of server `id`, just switched away from, open for
     /// `PARKED_FOR`. It keeps its number, so selecting it again makes its
-    /// reports heard again.
+    /// reports heard again. One without a connection is ended instead: it is
+    /// dialed no more, and a dial under way comes to nothing.
     fn park(&self, inner: &mut Inner, id: String, number: u64, channel: Arc<Channel>) {
+        inner.outage = None;
+        if !channel.is_open() {
+            channel.close();
+            return;
+        }
         inner.parks += 1;
         let generation = inner.parks;
         let parked = Parked {
@@ -863,13 +977,91 @@ impl Service {
         }
     }
 
-    /// The selected channel `number` has no connection, because of `error`.
+    /// A connection of channel `number` that was up is gone, because of
+    /// `error`. The selected server is dialed again from here on, with the
+    /// waits of `REDIAL` between the dials, and shown as connecting for
+    /// `GRACE` and as offline after it for as long as that takes. A parked
+    /// channel was only kept for its connection and goes with it.
     fn lost(&self, number: u64, error: &AppError) {
+        let mut inner = self.inner.lock();
+        let parked = inner
+            .parked
+            .iter()
+            .find(|(_, parked)| parked.number == number)
+            .map(|(id, _)| id.clone());
+        if let Some(id) = parked {
+            inner.unpark(&id);
+            return;
+        }
+        // A later connection of the same channel may already be up.
+        if !matches!(&inner.channel, Some((current, channel)) if *current == number && !channel.is_open())
+        {
+            return;
+        }
+        inner.outages += 1;
+        let id = inner.outages;
+        let since = tokio::time::Instant::now();
+        inner.outage = Some(Outage {
+            id,
+            since,
+            failed: 0,
+            error: error.message.clone(),
+            told: None,
+        });
+        self.journal(
+            &inner,
+            Level::Warning,
+            Action::Reconnecting,
+            None,
+            &error.message,
+        );
+        let connection = Connection {
+            status: Status::Connecting,
+            error: None,
+            ..inner.connection.clone()
+        };
+        self.show(&mut inner, connection);
+        drop(inner);
+        let service = self.me.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(since + GRACE).await;
+            if let Some(service) = service.upgrade() {
+                service.overdue(id);
+            }
+        });
+        tokio::spawn(redial(self.me.clone(), id, number));
+    }
+
+    /// The outage `id` has lasted `GRACE`: the windows are told the server
+    /// is offline. It is dialed on.
+    fn overdue(&self, id: u64) {
+        let mut inner = self.inner.lock();
+        let Some(outage) = inner.outage.as_ref().filter(|outage| outage.id == id) else {
+            return;
+        };
+        let connection = Connection {
+            status: Status::Offline,
+            error: Some(outage.error.clone()),
+            ..inner.connection.clone()
+        };
+        self.show(&mut inner, connection);
+    }
+
+    /// A dial of the selected channel `number` failed, because of `error`.
+    /// The windows are told at once, unless they still show the server as
+    /// connecting after a connection lost less than `GRACE` ago.
+    fn failed(&self, number: u64, error: &AppError) {
         let mut inner = self.inner.lock();
         // A later connection of the same channel may already be up.
         if !matches!(&inner.channel, Some((current, channel)) if *current == number && !channel.is_open())
         {
             return;
+        }
+        if let Some(outage) = &mut inner.outage {
+            outage.error = error.message.clone();
+            if outage.since.elapsed() < GRACE {
+                return;
+            }
         }
         let connection = Connection {
             status: Status::Offline,
@@ -879,11 +1071,101 @@ impl Service {
         self.show(&mut inner, connection);
     }
 
+    /// A dial of the outage `id` failed. Answers whether to dial again: not
+    /// once the outage is over, and not after the server itself refused,
+    /// which no other dial changes.
+    fn redial_failed(&self, id: u64, number: u64, error: &AppError) -> bool {
+        let refused = error.code != remote::SSH;
+        {
+            let mut inner = self.inner.lock();
+            let Some(outage) = inner.outage.as_mut().filter(|outage| outage.id == id) else {
+                return false;
+            };
+            outage.failed += 1;
+            let attempt = Some(outage.failed);
+            let news = outage.told.as_deref() != Some(&error.message);
+            if news {
+                outage.told = Some(error.message.clone());
+            }
+            if refused {
+                inner.outage = None;
+                let said = format!("已停止自动重连：{}", error.message);
+                self.journal(&inner, Level::Error, Action::Stopped, attempt, &said);
+            } else if news {
+                let said = format!("重连失败：{}", error.message);
+                self.journal(&inner, Level::Warning, Action::Waiting, attempt, &said);
+            }
+        }
+        self.failed(number, error);
+        !refused
+    }
+
+    /// Tells this machine's journal what became of the selected server's
+    /// connection: the aliases, the times and what the windows are shown of
+    /// why, which is the last lines `ssh` said at most.
+    fn journal(
+        &self,
+        inner: &Inner,
+        level: Level,
+        action: Action,
+        attempt: Option<u32>,
+        said: &str,
+    ) {
+        let active = &inner.stored.active;
+        let name = inner
+            .stored
+            .machine(active)
+            .map_or(active.as_str(), |machine| machine.name.as_str());
+        let mut record = Record::new(
+            None,
+            None,
+            None,
+            Reason::InstanceLink,
+            action,
+            None,
+            attempt,
+        );
+        record.level = level;
+        record.details.message = events::safe_message(&format!("{name}：{said}"));
+        self.sink.journal(record);
+    }
+
     /// Takes a connection state and tells the windows when it is a new one.
     fn show(&self, inner: &mut Inner, connection: Connection) {
         if inner.connection != connection {
             inner.connection = connection;
-            self.sink.state(&inner.view());
+            self.tell(inner);
+        }
+    }
+
+    /// Tells the windows the state as it is now.
+    fn tell(&self, inner: &Inner) {
+        self.sink.state(&inner.view());
+        self.changed.notify_waiters();
+    }
+
+    /// Waits for the selected channel `number` to have a connection again
+    /// after it lost one, which the dials that follow the loss give it.
+    /// Answers whether it has: not once another channel is the selected one,
+    /// and not when `GRACE` went by without one.
+    async fn back(&self, number: u64) -> bool {
+        let until = tokio::time::Instant::now() + GRACE;
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            // Listening before the look, so no change between them is missed.
+            changed.as_mut().enable();
+            match &self.inner.lock().channel {
+                Some((current, channel)) if *current == number => {
+                    if channel.is_open() {
+                        return true;
+                    }
+                }
+                _ => return false,
+            }
+            if tokio::time::timeout_at(until, changed).await.is_err() {
+                return false;
+            }
         }
     }
 }
@@ -900,6 +1182,53 @@ impl Reached {
     /// with no other connection made, which could reach another server.
     pub(crate) async fn ask(&self, name: &str, args: Value) -> Result<Value> {
         self.0.call(name, args, true).await
+    }
+}
+
+/// Dials the selected server again after its connection was lost, until one
+/// is up, the outage `id` is over because the channel `number` is no longer
+/// the selected one, or the server itself refuses.
+async fn redial(service: Weak<Service>, id: u64, number: u64) {
+    let last = REDIAL[REDIAL.len() - 1];
+    for wait in REDIAL.into_iter().chain(std::iter::repeat(last)) {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        let channel = {
+            let Some(service) = service.upgrade() else {
+                return;
+            };
+            let inner = service.inner.lock();
+            match (&inner.outage, &inner.channel) {
+                (Some(outage), Some((current, channel)))
+                    if outage.id == id && *current == number =>
+                {
+                    channel.clone()
+                }
+                _ => return,
+            }
+        };
+        // The channel's listener tells the service of a connection.
+        let Err(error) = channel.connect().await else {
+            return;
+        };
+        let Some(service) = service.upgrade() else {
+            return;
+        };
+        if !service.redial_failed(id, number, &error) {
+            return;
+        }
+    }
+}
+
+/// A command of `Service::once` that came to no result.
+struct Missed {
+    error: AppError,
+    /// The channel whose connection ended and left it without an answer.
+    cut: Option<u64>,
+}
+
+impl From<AppError> for Missed {
+    fn from(error: AppError) -> Self {
+        Self { error, cut: None }
     }
 }
 

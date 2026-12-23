@@ -46,6 +46,9 @@ pub enum Reason {
     RequestInterrupted,
     NetworkHold,
     NetworkRestored,
+    /// What became of the SSH connection to the instance this machine
+    /// shows: lost, dialed again, back.
+    InstanceLink,
 }
 impl Reason {
     pub fn notifiable(self, _action: Action) -> bool {
@@ -75,6 +78,7 @@ impl Reason {
             Self::RequestInterrupted => "请求交付提前结束",
             Self::NetworkHold => "网络不通，请求已暂存",
             Self::NetworkRestored => "网络已恢复",
+            Self::InstanceLink => "实例连接",
         }
     }
     pub fn code(self) -> ErrorCode {
@@ -97,6 +101,7 @@ impl Reason {
             Self::RequestInterrupted => ErrorCode::RequestInterrupted,
             Self::NetworkHold => ErrorCode::NetworkHold,
             Self::NetworkRestored => ErrorCode::NetworkRestored,
+            Self::InstanceLink => ErrorCode::InstanceLink,
         }
     }
 }
@@ -1461,7 +1466,7 @@ fn classify(record: &Record, causes: &HashSet<&str>) -> Category {
         )
         || (matches!(
             record.reason,
-            Reason::RequestInterrupted | Reason::ThreadRouting
+            Reason::RequestInterrupted | Reason::ThreadRouting | Reason::InstanceLink
         ) && record.level == Level::Info)
     {
         Category::Status

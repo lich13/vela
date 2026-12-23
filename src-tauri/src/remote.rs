@@ -17,12 +17,14 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Weak,
     },
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
     sync::{mpsc, oneshot, Notify},
     task::AbortHandle,
+    time::Instant,
 };
 
 /// The code of every failure of the channel itself, as opposed to an error
@@ -39,6 +41,17 @@ const HANDSHAKE: Duration = Duration::from_secs(15);
 const CALL: Duration = Duration::from_secs(60);
 /// An agent's update runs for up to ten minutes on the server.
 const AGENT_UPDATE: Duration = Duration::from_secs(11 * 60);
+/// A fingerprint bank is megabytes the server has to download first.
+const BANK_UPDATE: Duration = Duration::from_secs(5 * 60);
+/// How long the first alias has to answer before the fallback is dialed
+/// beside it.
+const HEAD_START: Duration = Duration::from_secs(2);
+/// How long a connection is quiet, with nothing arriving and nothing asked of
+/// it, before it is asked whether it is still there.
+const QUIET: Duration = Duration::from_secs(5);
+/// How long after that question nothing at all may arrive before the
+/// connection is taken for dead.
+const SILENCE: Duration = Duration::from_secs(10);
 /// How long a closed channel waits for the transport to say why.
 const LAST_WORDS: Duration = Duration::from_secs(1);
 const ALIAS_LIMIT: usize = 255;
@@ -52,10 +65,10 @@ fn failure(message: &str) -> AppError {
 
 /// How long the answer to `name` is waited for.
 fn patience(name: &str) -> Duration {
-    if name == "update_agent" {
-        AGENT_UPDATE
-    } else {
-        CALL
+    match name {
+        "update_agent" => AGENT_UPDATE,
+        "provider_test_update_bank" => BANK_UPDATE,
+        _ => CALL,
     }
 }
 
@@ -64,9 +77,30 @@ fn patience(name: &str) -> Duration {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
     pub host: String,
-    /// Tried once whenever `host` cannot be reached.
+    /// Dialed beside `host` once that has gone `HEAD_START` without an
+    /// answer, or at once when it could not be reached.
     pub fallback: Option<String>,
     pub runs: Program,
+}
+
+/// How a connection came about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Route {
+    /// The alias that answered.
+    pub alias: String,
+    /// Whether that is the fallback alias.
+    pub spare: bool,
+    /// From the start of its transport to the answer to its handshake.
+    pub took: Duration,
+}
+
+/// A call that came to no result.
+#[derive(Debug)]
+pub(crate) struct Unanswered {
+    pub error: AppError,
+    /// The connection ended and left the call without an answer. The server
+    /// answered no error, and nothing says whether the request reached it.
+    pub cut: bool,
 }
 
 /// What an alias is asked to run. Each is a fixed command.
@@ -220,7 +254,7 @@ pub(crate) trait Listener: Send + Sync + 'static {
     /// The server sent an event nobody asked for.
     fn event(&self, _event: String, _payload: Value) {}
     /// A connection finished its handshake.
-    fn connected(&self, _capabilities: &Capabilities) {}
+    fn connected(&self, _capabilities: &Capabilities, _route: &Route) {}
     /// A connection that had finished its handshake is gone.
     fn offline(&self, _error: &AppError) {}
 }
@@ -229,10 +263,61 @@ pub(crate) trait Listener: Send + Sync + 'static {
 pub(crate) struct Silent;
 impl Listener for Silent {}
 
+/// How a request ends other than by its time running out.
+enum Ended {
+    /// What the server answered, an error of its own included.
+    Answered(Result<Value>),
+    /// The connection went first, for this reason.
+    Cut(AppError),
+}
+
 enum Waiting {
-    Open(HashMap<u64, oneshot::Sender<Result<Value>>>),
+    Open(HashMap<u64, oneshot::Sender<Ended>>),
     /// Why every later request fails.
     Closed(AppError),
+}
+
+/// When a connection last showed it is alive or was last made use of, on the
+/// clock its waits run by.
+struct Pulse {
+    last: Mutex<Instant>,
+    /// Wakes whoever waits for the next of them.
+    beats: Notify,
+}
+
+impl Pulse {
+    fn beat(&self) {
+        *self.last.lock() = Instant::now();
+        self.beats.notify_waiters();
+    }
+
+    fn last(&self) -> Instant {
+        *self.last.lock()
+    }
+}
+
+/// What arrives over a connection, every piece of it noted: the bytes of a
+/// message still on its way show the connection alive as much as the whole
+/// message does, however long it takes to arrive.
+struct Arriving {
+    reader: Box<dyn AsyncRead + Send + Unpin>,
+    pulse: Arc<Pulse>,
+}
+
+impl AsyncRead for Arriving {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let had = buf.filled().len();
+        let polled = Pin::new(&mut this.reader).poll_read(cx, buf);
+        if buf.filled().len() > had {
+            this.pulse.beat();
+        }
+        polled
+    }
 }
 
 /// One connection, from its start to its first transport error.
@@ -245,11 +330,20 @@ struct Link {
     /// Set after the handshake: from then on the listener hears of the end.
     online: AtomicBool,
     listener: Arc<dyn Listener>,
+    pulse: Arc<Pulse>,
+    /// The events of a connection not yet chosen for its channel, kept from
+    /// the listener: one of two dialed side by side is dropped with its
+    /// events unheard. `None` once it is chosen.
+    kept: Mutex<Option<Vec<(String, Value)>>>,
 }
 
 impl Link {
     fn start(alias: &str, transport: Transport, listener: Arc<dyn Listener>) -> Arc<Self> {
         let (requests, queue) = mpsc::unbounded_channel();
+        let pulse = Arc::new(Pulse {
+            last: Mutex::new(Instant::now()),
+            beats: Notify::new(),
+        });
         let link = Arc::new(Self {
             alias: alias.to_string(),
             requests,
@@ -258,21 +352,37 @@ impl Link {
             tasks: Mutex::new(Vec::new()),
             online: AtomicBool::new(false),
             listener,
+            pulse: pulse.clone(),
+            kept: Mutex::new(Some(Vec::new())),
         });
         let broken = Arc::new(Notify::new());
+        let arriving = Arriving {
+            reader: transport.reader,
+            pulse: pulse.clone(),
+        };
         let reader = tokio::spawn(receive(
             Arc::downgrade(&link),
-            transport.reader,
+            arriving,
             transport.ended,
             broken.clone(),
         ));
         let writer = tokio::spawn(transmit(transport.writer, queue, broken));
-        *link.tasks.lock() = vec![reader.abort_handle(), writer.abort_handle()];
+        let watch = tokio::spawn(keep_watch(Arc::downgrade(&link), pulse));
+        *link.tasks.lock() = vec![
+            reader.abort_handle(),
+            writer.abort_handle(),
+            watch.abort_handle(),
+        ];
         link
     }
 
     fn is_open(&self) -> bool {
         matches!(*self.waiting.lock(), Waiting::Open(_))
+    }
+
+    /// Whether a request waits for its answer.
+    fn busy(&self) -> bool {
+        matches!(&*self.waiting.lock(), Waiting::Open(waiting) if !waiting.is_empty())
     }
 
     /// Sends one request and waits for its answer. The request is written
@@ -284,24 +394,29 @@ impl Link {
         args: Value,
         internal: bool,
         limit: Duration,
-    ) -> Result<Value> {
+    ) -> std::result::Result<Value, Unanswered> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
         match &mut *self.waiting.lock() {
             Waiting::Open(waiting) => waiting.insert(id, answer),
-            Waiting::Closed(error) => return Err(error.clone()),
+            Waiting::Closed(error) => {
+                let error = error.clone();
+                return Err(Unanswered { error, cut: true });
+            }
         };
-        struct WaitGuard<'a>(&'a Mutex<Waiting>, u64, bool);
+        struct WaitGuard<'a>(&'a Link, u64, bool);
         impl Drop for WaitGuard<'_> {
             fn drop(&mut self) {
                 if !self.2 {
-                    if let Waiting::Open(waiting) = &mut *self.0.lock() {
+                    if let Waiting::Open(waiting) = &mut *self.0.waiting.lock() {
                         waiting.remove(&self.1);
                     }
                 }
+                // The quiet of a connection is counted from its last use.
+                self.0.pulse.beat();
             }
         }
-        let mut guard = WaitGuard(&self.waiting, id, false);
+        let mut guard = WaitGuard(self, id, false);
         // The writer task only stops with the link, which answers `answered`.
         let _ = self.requests.send(wire::Request {
             id,
@@ -310,24 +425,42 @@ impl Link {
             internal,
         });
         match tokio::time::timeout(limit, answered).await {
-            Ok(Ok(answer)) => {
+            Ok(Ok(Ended::Answered(answer))) => {
                 guard.2 = true;
-                answer
+                answer.map_err(|error| Unanswered { error, cut: false })
+            }
+            Ok(Ok(Ended::Cut(error))) => {
+                guard.2 = true;
+                Err(Unanswered { error, cut: true })
             }
             Ok(Err(_)) => {
                 guard.2 = true;
-                Err(self.lost(""))
+                let error = self.lost("");
+                Err(Unanswered { error, cut: true })
             }
             Err(_) => {
                 let waited = format!("{} 在 {} 秒内没有应答", self.alias, limit.as_secs());
-                Err(failure(&if self.online.load(Ordering::SeqCst) {
+                let error = failure(&if self.online.load(Ordering::SeqCst) {
                     // The request was sent and may still be carried out.
                     format!("{waited}，操作可能仍在进行，请稍后刷新确认")
                 } else {
                     waited
-                }))
+                });
+                Err(Unanswered { error, cut: false })
             }
         }
+    }
+
+    /// Asks for the capabilities once more, for the sake of an answer: every
+    /// server gives it at once, whatever else it works on. Nothing waits for
+    /// it, and it has shown the connection alive by the time it is dropped.
+    fn ping(&self) {
+        let _ = self.requests.send(wire::Request {
+            id: self.next.fetch_add(1, Ordering::Relaxed),
+            command: wire::CAPABILITIES.to_string(),
+            args: Value::Object(Default::default()),
+            internal: false,
+        });
     }
 
     fn deliver(&self, reply: wire::Reply) {
@@ -338,13 +471,39 @@ impl Link {
                     Waiting::Closed(_) => None,
                 };
                 if let Some(waiter) = waiter {
-                    let _ = waiter.send(match error {
+                    let _ = waiter.send(Ended::Answered(match error {
                         Some(error) => Err(error),
                         None => Ok(result.unwrap_or(Value::Null)),
-                    });
+                    }));
                 }
             }
-            wire::Reply::Event { event, payload } => self.listener.event(event, payload),
+            wire::Reply::Event { event, payload } => {
+                if let Some(kept) = &mut *self.kept.lock() {
+                    kept.push((event, payload));
+                    return;
+                }
+                self.listener.event(event, payload);
+            }
+        }
+    }
+
+    /// Hands the listener the events kept from it, in their order, and every
+    /// later one as it arrives. For the connection its channel chose.
+    fn release(&self) {
+        loop {
+            let kept = {
+                let mut kept = self.kept.lock();
+                match kept.as_mut() {
+                    Some(events) if !events.is_empty() => std::mem::take(events),
+                    _ => {
+                        *kept = None;
+                        return;
+                    }
+                }
+            };
+            for (event, payload) in kept {
+                self.listener.event(event, payload);
+            }
         }
     }
 
@@ -374,7 +533,7 @@ impl Link {
         };
         if let Waiting::Open(waiting) = waiting {
             for waiter in waiting.into_values() {
-                let _ = waiter.send(Err(error.clone()));
+                let _ = waiter.send(Ended::Cut(error.clone()));
             }
         }
         for task in self.tasks.lock().drain(..) {
@@ -404,7 +563,7 @@ impl Drop for Link {
 /// transport ends, then fails the link with the reason.
 async fn receive(
     link: Weak<Link>,
-    mut reader: Box<dyn AsyncRead + Send + Unpin>,
+    mut reader: Arriving,
     ended: Pin<Box<dyn Future<Output = String> + Send>>,
     broken: Arc<Notify>,
 ) {
@@ -444,6 +603,44 @@ async fn transmit(
         if wire::write(&mut writer, &request).await.is_err() {
             // The reader ends the link, so one place words the reason.
             broken.notify_one();
+            return;
+        }
+    }
+}
+
+/// Ends a connection that has gone silent. Whatever arrives shows it alive,
+/// and a request under way is left to its own patience: the server may work
+/// on it for minutes, and what is written after it waits behind its bytes. So
+/// only a connection with nothing asked of it and nothing heard for `QUIET`
+/// is asked for a sign of life, and ended when `SILENCE` later there has been
+/// none, with still nothing asked of it.
+async fn keep_watch(link: Weak<Link>, pulse: Arc<Pulse>) {
+    loop {
+        let seen = pulse.last();
+        tokio::time::sleep_until(seen + QUIET).await;
+        // Heard of from here on, so that the quiet is counted anew from
+        // whatever arrives and not from the end of the wait for it.
+        let alive = pulse.beats.notified();
+        {
+            let Some(link) = link.upgrade() else { return };
+            if link.busy() {
+                drop(link);
+                tokio::time::sleep(QUIET).await;
+                continue;
+            }
+            if pulse.last() != seen {
+                continue;
+            }
+            link.ping();
+        }
+        tokio::select! {
+            _ = alive => continue,
+            _ = tokio::time::sleep(SILENCE) => {}
+        }
+        let Some(link) = link.upgrade() else { return };
+        if pulse.last() == seen && !link.busy() {
+            let silent = format!("{} 秒内没有任何应答", SILENCE.as_secs());
+            link.fail(link.lost(&silent));
             return;
         }
     }
@@ -494,7 +691,23 @@ impl Channel {
     /// `internal` is true only where this app's Rust asks for itself: what a
     /// window asked for is sent without it, whatever the command.
     pub(crate) async fn call(&self, name: &str, args: Value, internal: bool) -> Result<Value> {
-        let (link, _) = self.link().await?;
+        self.attempt(name, args, internal)
+            .await
+            .map_err(|unanswered| unanswered.error)
+    }
+
+    /// As `call`, and says of a call without a result whether its connection
+    /// ended before the answer.
+    pub(crate) async fn attempt(
+        &self,
+        name: &str,
+        args: Value,
+        internal: bool,
+    ) -> std::result::Result<Value, Unanswered> {
+        let (link, _) = self
+            .link()
+            .await
+            .map_err(|error| Unanswered { error, cut: false })?;
         link.request(name, args, internal, patience(name)).await
     }
 
@@ -539,7 +752,7 @@ impl Channel {
             return Err(error.clone());
         }
         *last = None;
-        let (link, capabilities) = match self.dial().await {
+        let (link, capabilities, route) = match self.dial().await {
             Ok(opened) => opened,
             Err(error) => {
                 *last = Some(error.clone());
@@ -557,8 +770,10 @@ impl Channel {
         }
         // `connected` comes first, so an end that falls anywhere around these
         // lines is still reported after it, and exactly once.
-        self.listener.connected(&capabilities);
+        self.listener.connected(&capabilities, &route);
         link.online.store(true, Ordering::SeqCst);
+        // What the server told since its handshake follows, then the rest.
+        link.release();
         let ended = match &*link.waiting.lock() {
             Waiting::Closed(error) => Some(error.clone()),
             Waiting::Open(_) => None,
@@ -572,28 +787,55 @@ impl Channel {
         Ok((link, capabilities))
     }
 
-    async fn dial(&self) -> Result<(Arc<Link>, Capabilities)> {
+    /// Connects by the first alias, and by the fallback beside it once the
+    /// first has gone `HEAD_START` without an answer, or at once when it
+    /// could not be reached. Whichever answers its handshake first is the
+    /// connection, and the other is dropped unheard, which ends its
+    /// transport. A server's own refusal settles it as well: the other alias
+    /// would reach the same server.
+    async fn dial(&self) -> Result<Dialed> {
         check_alias(&self.target.host)?;
-        if let Some(fallback) = &self.target.fallback {
-            check_alias(fallback)?;
-        }
-        let first = match self.handshake(&self.target.host).await {
-            Err(error) if error.code == SSH => error,
-            settled => return settled,
-        };
         let Some(fallback) = &self.target.fallback else {
-            return Err(first);
+            return self.handshake(&self.target.host, false).await;
         };
-        self.handshake(fallback).await.map_err(|second| {
-            if second.code == SSH {
-                failure(&format!("{}；{}", first.message, second.message))
-            } else {
-                second
+        check_alias(fallback)?;
+        let first = self.handshake(&self.target.host, false);
+        tokio::pin!(first);
+        let early = tokio::select! {
+            biased;
+            settled = &mut first => Some(settled),
+            _ = tokio::time::sleep(HEAD_START) => None,
+        };
+        match early {
+            Some(Err(first)) if first.code == SSH => {
+                let second = self.handshake(fallback, true).await;
+                return second.map_err(|second| neither(first, second, true));
             }
-        })
+            Some(settled) => return settled,
+            None => {}
+        }
+        let second = self.handshake(fallback, true);
+        tokio::pin!(second);
+        // The first alias is taken when both have answered by now.
+        let (settled, spare) = tokio::select! {
+            biased;
+            settled = &mut first => (settled, false),
+            settled = &mut second => (settled, true),
+        };
+        match settled {
+            // One could not be reached: the other is all there is.
+            Err(second) if second.code == SSH && spare => {
+                first.await.map_err(|first| neither(first, second, false))
+            }
+            Err(first) if first.code == SSH => {
+                second.await.map_err(|second| neither(first, second, true))
+            }
+            settled => settled,
+        }
     }
 
-    async fn handshake(&self, alias: &str) -> Result<(Arc<Link>, Capabilities)> {
+    async fn handshake(&self, alias: &str, spare: bool) -> Result<Dialed> {
+        let started = Instant::now();
         let transport = (self.dialer)(alias, self.target.runs)?;
         let link = Link::start(alias, transport, self.listener.clone());
         let answer = link
@@ -603,12 +845,20 @@ impl Channel {
                 false,
                 HANDSHAKE,
             )
-            .await;
+            .await
+            .map_err(|unanswered| unanswered.error);
         let capabilities = answer.and_then(|answer| {
             serde_json::from_value::<Capabilities>(answer).map_err(|_| incompatible(None))
         });
         match capabilities {
-            Ok(capabilities) if capabilities.protocol == wire::PROTOCOL => Ok((link, capabilities)),
+            Ok(capabilities) if capabilities.protocol == wire::PROTOCOL => {
+                let route = Route {
+                    alias: alias.to_string(),
+                    spare,
+                    took: started.elapsed(),
+                };
+                Ok((link, capabilities, route))
+            }
             Ok(capabilities) => {
                 link.discard();
                 Err(incompatible(Some(&capabilities)))
@@ -639,7 +889,23 @@ impl Held {
         self.link
             .request(name, args, internal, patience(name))
             .await
+            .map_err(|unanswered| unanswered.error)
     }
+}
+
+/// A connection that answered its handshake, with that answer and how it
+/// came about.
+type Dialed = (Arc<Link>, Capabilities, Route);
+
+/// Why neither alias gave a connection: what both said of it, the first
+/// alias's before the fallback's, unless the one that settled last, the
+/// fallback when `spare_last`, was refused by the server itself.
+fn neither(first: AppError, second: AppError, spare_last: bool) -> AppError {
+    let last = if spare_last { &second } else { &first };
+    if last.code != SSH {
+        return last.clone();
+    }
+    failure(&format!("{}；{}", first.message, second.message))
 }
 
 fn incompatible(capabilities: Option<&Capabilities>) -> AppError {

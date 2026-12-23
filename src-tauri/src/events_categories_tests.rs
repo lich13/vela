@@ -310,6 +310,7 @@ fn only_circuit_handoff_and_network_hold_reasons_are_notifiable() {
         Reason::RequestInterrupted,
         Reason::NetworkHold,
         Reason::NetworkRestored,
+        Reason::InstanceLink,
     ];
     let actions = [
         Action::TryingNext,
