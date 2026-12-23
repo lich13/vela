@@ -527,6 +527,103 @@ it("lets an operation error go after eight seconds and keeps the gateway's own e
   }
 });
 
+it("says what stopped a client coming back in its own tab alone, once and for eight seconds", async () => {
+  const notice = "Claude 受管连接在退出后已被修改，自动恢复已停止";
+  const stopped = { ...structuredClone(claudeGatewayDemo), resumeError: notice };
+  let claude: GatewayState = structuredClone(claudeGatewayDemo);
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(
+    async (name: string, args: Record<string, unknown> = {}) =>
+      name === "get_gateway" && args.clientId === "claude"
+        ? structuredClone(claude)
+        : original(name, args),
+  );
+  const user = userEvent.setup();
+  render(<QuickPanel />);
+  // Codex's tab is the one shown: it says nothing of Claude, whose failure
+  // is in no error of the whole panel either.
+  await screen.findByText(gatewayDemo.providers[0].name);
+  act(() => mock.listeners.get("gateway-state")!(structuredClone(stopped)));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Claude" }));
+  await screen.findByText(claudeGatewayDemo.providers[0].name);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  claude = stopped;
+  vi.useFakeTimers();
+  try {
+    // While the panel is away its time does not run: it is said from when
+    // the panel is there to be read.
+    act(() => mock.listeners.get("panel-visibility")!(false));
+    act(() => mock.listeners.get("gateway-state")!(structuredClone(stopped)));
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    act(() => mock.listeners.get("panel-visibility")!(true));
+    expect(screen.getByRole("alert")).toHaveTextContent(notice);
+    act(() => vi.advanceTimersByTime(7999));
+    expect(screen.getByRole("alert")).toHaveTextContent(notice);
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // The state still has it, and it is not brought up again.
+    act(() =>
+      mock.listeners.get("gateway-state")!({
+        ...structuredClone(stopped),
+        waitingRequests: 1,
+      }),
+    );
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+  // Nor by leaving the tab and coming back to it.
+  await user.click(screen.getByRole("button", { name: "Codex" }));
+  await screen.findByText(gatewayDemo.providers[0].name);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  const reads = calls("get_gateway").length;
+  await user.click(screen.getByRole("button", { name: "Claude" }));
+  await screen.findByText(claudeGatewayDemo.providers[0].name);
+  await waitFor(() =>
+    expect(calls("get_gateway").length).toBeGreaterThan(reads),
+  );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  // Started or stopped, the gateway has nothing to say; what next stops it
+  // coming back is said anew.
+  act(() =>
+    mock.listeners.get("gateway-state")!(structuredClone(claudeGatewayDemo)),
+  );
+  act(() => mock.listeners.get("gateway-state")!(structuredClone(stopped)));
+  expect(screen.getByRole("alert")).toHaveTextContent(notice);
+});
+
+it("lets what Vela found wrong as it started go after eight seconds", async () => {
+  let found!: (error: { code: string; message: string }) => void;
+  const startup = new Promise<{ code: string; message: string }>((resolve) => {
+    found = resolve;
+  });
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(
+    (name: string, args: Record<string, unknown> = {}) =>
+      name === "get_startup_error" ? startup : original(name, args),
+  );
+  render(<QuickPanel />);
+  await screen.findByText(gatewayDemo.providers[0].name);
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      found({ code: "REMOTE", message: "远程控制未能开启" });
+      await startup;
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("远程控制未能开启");
+    act(() => vi.advanceTimersByTime(7999));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("synchronizes hidden platforms, falls back, and never stops a gateway", async () => {
   let hiddenClients: string[] = [];
   const original = mock.command.getMockImplementation()!;

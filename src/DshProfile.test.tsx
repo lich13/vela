@@ -1,9 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DshPreview } from "./bridge-contracts";
 import { grokGatewayDemo } from "./test-fixtures";
-import type { GatewayState } from "./types";
+import type { CurrentConnection, GatewayState } from "./types";
 
 import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
@@ -130,6 +130,78 @@ it("preserves manual mode on ordinary sync and enables auto only when connecting
   expect(calls("update_gateway")).toHaveLength(0);
   expect((await connectDsh(state, preview)).mode).toBe("auto");
   expect(calls("update_gateway")).toHaveLength(1);
+});
+
+it("names where each profile's sessions start, the ones away from the gateway among them", async () => {
+  const preview = (await mock.command("preview_dsh_profile", {})) as DshPreview;
+  const current = (
+    kind: CurrentConnection["kind"],
+    more: Partial<CurrentConnection> = {},
+  ): CurrentConnection => ({
+    kind,
+    model: null,
+    modelSource: null,
+    warning: null,
+    ...more,
+  });
+  const official = await mock.command("dsh_official_models", {});
+  mock.command.mockImplementation(async (name) => {
+    if (name === "dsh_official_models") return official;
+    if (name === "preview_dsh_profile")
+      return {
+        ...preview,
+        attached: true,
+        // What differs between them is told profile by profile, and is no
+        // failure to read any of them.
+        current: current("mixed"),
+        states: [
+          { profile: "desktop", current: current("official") },
+          { profile: "acp", current: current("officialAccount") },
+          { profile: "headless", current: current("gateway") },
+          {
+            profile: "sdk",
+            current: current("unmatched", {
+              host: "relay.example.invalid",
+              providerName: "Fixture Relay",
+            }),
+          },
+          {
+            profile: "web",
+            current: current("unknown", {
+              providerName: "fixture-route",
+              reason: "DSH 所选供应商未在有效配置中定义",
+            }),
+          },
+        ],
+      } satisfies DshPreview;
+    throw new Error(`Unexpected command: ${name}`);
+  });
+  render(
+    <DshProfile
+      state={{ ...state, running: true }}
+      update={() => {}}
+      close={() => {}}
+      notify={() => {}}
+    />,
+  );
+  const list = await screen.findByRole("list", {
+    name: "各 profile 新会话线路",
+  });
+  expect(
+    within(list)
+      .getAllByRole("listitem")
+      .map((row) => row.textContent),
+  ).toEqual([
+    "desktop官方 Key",
+    "acp官方账号",
+    "headless网关",
+    "sdk其他（Fixture Relay）",
+    "web其他（fixture-route）DSH 所选供应商未在有效配置中定义",
+  ]);
+  // The profiles that left are the ones that stand out.
+  expect(within(list).getByText("网关")).toHaveClass("muted");
+  expect(within(list).getByText("官方 Key")).not.toHaveClass("muted");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("sends no model on ordinary sync and sends an explicitly changed model", async () => {

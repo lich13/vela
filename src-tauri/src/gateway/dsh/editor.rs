@@ -174,7 +174,13 @@ fn mask(key: FileKey, raw: Option<&str>) -> String {
     rows.join("\n")
 }
 
-pub(super) fn protected_patch(snapshot: &Snapshot, raw: &str) -> Result<()> {
+/// Whether `raw` is a patch of an attached profile the gateway can go on
+/// from: its route as written, and the rows of the two plugins as they were.
+/// `saved` is a text about to be saved here, which must also keep the default
+/// the gateway set. Read from the file it need not: the default is the user's
+/// to change in DSH, and a profile whose sessions start elsewhere has left by
+/// their choice, which `settle_away` follows.
+pub(super) fn protected_patch(snapshot: &Snapshot, raw: &str, saved: bool) -> Result<()> {
     let current = sequence(raw)?;
     let applied = sequence(&snapshot.patch.after)?;
     check_route(owned_route(&current)?, owned_route(&applied)?)?;
@@ -182,16 +188,21 @@ pub(super) fn protected_patch(snapshot: &Snapshot, raw: &str) -> Result<()> {
         if id == DEFAULT && !snapshot.options.make_default {
             continue;
         }
+        let row = find_row(&current, id)?;
+        // DSH takes the row out where the default chosen is the one it ships.
+        if id == DEFAULT && !saved && row.is_none() {
+            continue;
+        }
         for key in ["name", "disabled"] {
             if !equal(
-                find_row(&current, id)?.and_then(|(_, r)| r.get(key)),
+                row.as_ref().and_then(|(_, r)| r.get(key)),
                 find_row(&applied, id)?.and_then(|(_, r)| r.get(key)),
             ) {
                 return Err(conflict());
             }
         }
     }
-    if snapshot.options.make_default {
+    if snapshot.options.make_default && saved {
         let get = |s: &Sequence| -> Result<Option<YamlNode>> {
             Ok(find_row(s, DEFAULT)?
                 .and_then(|(_, r)| r.get_mapping("config"))
@@ -321,7 +332,7 @@ impl Gateway {
                     .and_then(|p| snapshot.for_profile(p))
                     .filter(|p| p.active)
                 {
-                    protected_patch(&active, raw)?;
+                    protected_patch(&active, raw, true)?;
                 }
             } else {
                 protected_overlay(key, before.as_deref().unwrap_or("[]"), raw)?;

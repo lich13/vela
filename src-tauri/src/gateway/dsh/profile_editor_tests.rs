@@ -588,3 +588,55 @@ fn official_api_key_route_is_discoverable_and_matched_as_provider() {
         }
     ));
 }
+
+#[test]
+fn a_profile_no_layer_names_a_default_for_starts_with_what_dsh_ships() {
+    // A desktop install keeps its bundles inside its own archive, and takes
+    // the default's row out of the patch where the user picks DeepSeek's own
+    // key: nothing readable names a provider.
+    let (home, _parent, _gateway) = super::shared_profile_tests::fixture();
+    let desktop = home.path().join("profiles/desktop").join(PATCH);
+    let store = Store::default();
+    let read = || {
+        let (current, states) = status(home.path(), &store, &[43721], &|_| None);
+        let states: Vec<_> = states
+            .into_iter()
+            .map(|state| (state.profile, state.current.state))
+            .collect();
+        (current.state, states)
+    };
+    let named = |desktop: Kind, rest: Kind| {
+        vec![
+            ("desktop".to_owned(), desktop),
+            ("headless".to_owned(), rest.clone()),
+            ("web".to_owned(), rest),
+        ]
+    };
+    fs::write(
+        &desktop,
+        "- id: llm-pi-ai\n  config:\n    providers:\n      relay: {baseURL: 'https://relay.example.invalid/v1', apiKeyEnv: FIXTURE_KEY}\n",
+    )
+    .unwrap();
+    let key = named(Kind::Official, Kind::Official);
+    assert_eq!(read(), (Kind::Official, key));
+
+    // The account DSH is signed in with is a route of its own, told apart
+    // from the key. One profile that differs from the rest is no failure to
+    // read any of them.
+    fs::write(
+        &desktop,
+        "- id: agent-default-model\n  config: {provider: deepseek-account, model: native}\n",
+    )
+    .unwrap();
+    let one = named(Kind::OfficialAccount, Kind::Official);
+    assert_eq!(read(), (Kind::Mixed, one));
+    fs::write(
+        home.path().join("settings.yaml"),
+        "agent-default-model: {provider: deepseek-account}\n",
+    )
+    .unwrap();
+    let all = named(Kind::OfficialAccount, Kind::OfficialAccount);
+    assert_eq!(read(), (Kind::OfficialAccount, all));
+    let told = serde_json::to_value(Kind::OfficialAccount).unwrap();
+    assert_eq!(told, serde_json::json!({"kind": "officialAccount"}));
+}

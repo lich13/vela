@@ -293,44 +293,7 @@ impl Runtime {
         self.keep_usage(watched.clone());
         {
             let r = self.clone();
-            tokio::spawn(async move {
-                let _official_guard = r.official_tx.lock().await;
-                for client in [
-                    gateway::ClientId::Codex,
-                    gateway::ClientId::Claude,
-                    gateway::ClientId::Agy,
-                    gateway::ClientId::Grok,
-                    gateway::ClientId::Dsh,
-                    gateway::ClientId::Pi,
-                ] {
-                    if r.quit_pending.load(Ordering::Relaxed) || r.quitting.load(Ordering::Relaxed)
-                    {
-                        break;
-                    }
-                    // A run for pi alone takes nothing of Codex's over.
-                    if client == gateway::ClientId::Codex
-                        && official::blocks_gateway(&r.data)
-                        && !r.gateway(client).wants_pi_only()
-                    {
-                        continue;
-                    }
-                    let outcome = match r.home(client) {
-                        Ok(home) => r.gateway(client).resume(&home).await,
-                        Err(e) => Err(e),
-                    };
-                    if let Err(e) = outcome {
-                        let e =
-                            AppError::new(&e.code, &format!("{}：{}", client.name(), e.message));
-                        if let Some(record) =
-                            events::Record::configuration_failure(client, &e, true)
-                        {
-                            r.diagnostics.emit(record);
-                        }
-                        r.record_startup_error(e, true);
-                    }
-                    r.publish_gateway(r.gateway(client));
-                }
-            });
+            tokio::spawn(async move { r.resume_clients().await });
         }
         for g in self.gateways() {
             tokio::spawn(async move {
@@ -461,6 +424,7 @@ impl Runtime {
             let mut agy_auth_error: Option<String> = None;
             let mut claude_auth_watch = claude_auth::Watch::default();
             let mut pi_auth_watch = crate::pi_auth::Watch::default();
+            let mut dsh_watch = gateway::dsh::Watch::default();
             loop {
                 let attentive = runtime.sink.attentive();
                 wait_next_background_poll(attentive, &runtime.poll_wake).await;
@@ -631,10 +595,54 @@ impl Runtime {
                 claude_auth::poll(&runtime, &mut claude_auth_watch, attentive).await;
                 // And a new pi login.
                 crate::pi_auth::poll(&runtime, &mut pi_auth_watch).await;
+                // And the default the user gives a profile in DSH itself,
+                // which the web tools of an attached one go by.
+                runtime.dsh.follow_dsh(&mut dsh_watch);
                 runtime.sink.tick();
             }
         });
         Ok(())
+    }
+
+    /// Brings each client's gateway back as it was left when Vela last ran.
+    /// What stops one is kept by its gateway as the client's own notice, for
+    /// its page and, for a moment, its tab of the quick panel: it is no
+    /// failure of the whole app, and is not told as one. The journal is told.
+    async fn resume_clients(&self) {
+        let _official_guard = self.official_tx.lock().await;
+        for client in [
+            gateway::ClientId::Codex,
+            gateway::ClientId::Claude,
+            gateway::ClientId::Agy,
+            gateway::ClientId::Grok,
+            gateway::ClientId::Dsh,
+            gateway::ClientId::Pi,
+        ] {
+            if self.quit_pending.load(Ordering::Relaxed) || self.quitting.load(Ordering::Relaxed) {
+                break;
+            }
+            // A run for pi alone takes nothing of Codex's over.
+            if client == gateway::ClientId::Codex
+                && official::blocks_gateway(&self.data)
+                && !self.gateway(client).wants_pi_only()
+            {
+                continue;
+            }
+            let outcome = match self.home(client) {
+                Ok(home) => self.gateway(client).resume(&home).await,
+                Err(e) => self.gateway(client).resumed(Err(e)),
+            };
+            if let Err(e) = outcome {
+                let e = AppError::new(&e.code, &format!("{}：{}", client.name(), e.message));
+                if let Some(record) = events::Record::configuration_failure(client, &e, true) {
+                    self.diagnostics.emit(record);
+                }
+                // A server has no page open to say it on.
+                #[cfg(not(feature = "desktop"))]
+                eprintln!("{}：{}", e.code, e.message);
+            }
+            self.publish_gateway(self.gateway(client));
+        }
     }
 
     /// Passes on what the journal, the provider tests and the usage store
@@ -1625,5 +1633,70 @@ mod release_tests {
         assert!(!next.gateway.view().running);
         assert_eq!(std::fs::read_to_string(&config).unwrap(), released);
         drop(first);
+    }
+
+    #[tokio::test]
+    async fn what_stops_a_client_coming_back_is_its_own_notice_and_no_failure_of_the_app() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join(".codex");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = home.join("config.toml");
+        std::fs::write(
+            &config,
+            "model_provider='custom'\n[model_providers.custom]\nbase_url = \"https://a.example.invalid\"\nexperimental_bearer_token = \"upstream-fixture-token\"\nwire_api='responses'\n",
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let first = runtime(root.path());
+        let codex = &first.gateway;
+        for edit in [
+            Edit::Settings {
+                settings: Settings {
+                    port,
+                    network_probe: false,
+                    ..Default::default()
+                },
+            },
+            form(
+                json!({"baseUrl": "https://a.example.invalid", "token": "upstream-fixture-token"}),
+            ),
+        ] {
+            codex.edit(edit, &codex.view().revision, &home).unwrap();
+        }
+        codex.start(&codex.view().revision, &home).await.unwrap();
+        codex.stop_for_exit().await.unwrap();
+        drop(first);
+        // The token was changed while Vela was not running.
+        let left = std::fs::read_to_string(&config).unwrap();
+        let external = left.replace("upstream-fixture-token", "external-fixture-token");
+        assert_ne!(left, external);
+        std::fs::write(&config, &external).unwrap();
+
+        let next = runtime(root.path());
+        next.resume_clients().await;
+        let view = next.gateway.view();
+        assert!(!view.running);
+        let notice = view.resume_error.expect("Codex says what stopped it");
+        assert!(notice.contains("自动恢复已停止"), "{notice}");
+        // Neither an error of Codex's that lasts, nor anything in the slot
+        // the main window's toast and the panels' banner are read from.
+        assert!(view.error.is_none());
+        assert!(next.startup_error.lock().is_none());
+        // It is Codex's alone: no other client says anything.
+        for client in [
+            gateway::ClientId::Claude,
+            gateway::ClientId::Agy,
+            gateway::ClientId::Grok,
+            gateway::ClientId::Dsh,
+            gateway::ClientId::Pi,
+        ] {
+            let view = next.gateway(client).try_view().unwrap();
+            assert!(view.resume_error.is_none(), "{}", client.name());
+            assert!(!view.running, "{}", client.name());
+        }
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), external);
     }
 }

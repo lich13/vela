@@ -1509,6 +1509,32 @@ describe("page errors", () => {
     }
   });
 
+  it("says on a client's own page what stopped it coming back, until its gateway is started or stopped", async () => {
+    const notice = "受管地址或 Token 在退出后已被修改，自动恢复已停止";
+    state.resumeError = notice;
+    const user = userEvent.setup();
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(notice);
+    // Another client's page says nothing of it.
+    await user.click(screen.getByRole("button", { name: "Claude Code" }));
+    await screen.findByLabelText(`${claudeState.providers[0].name} 操作`);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Codex" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(notice);
+    vi.useFakeTimers();
+    try {
+      // On its own page it is not timed out: the page is where it is read.
+      act(() => vi.advanceTimersByTime(20_000));
+      expect(screen.getByRole("alert")).toHaveTextContent(notice);
+      act(() =>
+        mock.listeners.get("gateway-state")!({ ...state, resumeError: null }),
+      );
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a failed first read until a state arrives", async () => {
     mock.command.mockImplementation(async (name: string) => {
       if (name === "get_gateway") throw { code: "IO", message: "读取网关失败" };

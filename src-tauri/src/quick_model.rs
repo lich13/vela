@@ -1164,6 +1164,11 @@ pub struct Snapshot {
     /// Absent when the gateway's state cannot be read; `error` says why.
     pub gateway: Option<GatewayCardModel>,
     pub error: Option<String>,
+    /// What stopped the client coming back as it was left when the instance
+    /// started: shown for a moment in the client's tab, and no lasting error.
+    /// An older instance says nothing of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_error: Option<String>,
     /// What turning the gateway on or off is checked against.
     pub config_revision: Option<String>,
     pub recovery_pending: bool,
@@ -1186,6 +1191,7 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
                 cancelling,
             )),
             error: view.error.clone(),
+            resume_error: view.resume_error.clone(),
             config_revision: view.config_revision,
             recovery_pending: view.recovery_pending,
         },
@@ -1193,6 +1199,7 @@ pub(crate) fn snapshot(rt: &Runtime, client: ClientId, cancelling: &HashSet<Stri
             freeze,
             gateway: None,
             error: Some(error.message),
+            resume_error: None,
             config_revision: None,
             recovery_pending: false,
         },

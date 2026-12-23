@@ -8,7 +8,9 @@
 
 接入会保留 DSH YAML 注释、未知字段、其他 provider 和外部配置修改。供应商 Token 留在本应用 Rust 凭据存储；DSH 文件只引用本地网关 token。停止和恢复仅处理受管行，不整文件回滚；遇到外部修改会保留现场。
 
-DSH 的 `web_search`、`web_fetch` 工具默认直连 DeepSeek 的搜索与抓取接口，不经过网关。有供应商开启“接管网络搜索请求”或“接管网页抓取请求”时，接入期间另在 profile patch 里写入 `web-deepseek-api` 插件的地址与 Key 引用（`searchBaseURL`／`searchApiKeyEnv`、`fetchBaseURL`／`fetchApiKeyEnv`）和 `web` 插件的 `searchProvider`／`fetchProvider`，把对应工具指向本机网关；每个工具的三项整组写入、整组撤回，其中任何一项用户已经自己设过时整组不写并在网关页提示，没有承接方或停用接入时只撤回本应用写入的项。这几项不属于受保护的受管路由：外部修改不会阻止保存或停用，只是该工具不再由本应用管理。规则见[网关文档](gateway.md)的“DSH 的搜索与抓取”。
+接入后在 DSH 里把某个 profile 的新会话默认供应商改到别处（官方 Key、官方账号或其他供应商，包括 DSH 选回出厂默认时删掉这一行），是用户自己的选择，不算外部修改：本应用按各层合并后的实际默认判断，不改回 `vela`，停用、退出和启动恢复也不还原用户改过的这一项；`vela` 路由保留，该 profile 的搜索／抓取设置撤回到接入前的值。在 DSH 里切回 `vela` 后重新写入。运行期间随后台轮询发现并处理，其他 profile 不受影响；路由本身被改动仍按外部修改处理。接入面板的“同步”会把全部 profile 的默认重新设为 `vela`。细则见[网关文档](gateway.md)的“DeepSeek Harness”。
+
+DSH 的 `web_search`、`web_fetch` 工具默认直连 DeepSeek 的搜索与抓取接口，不经过网关。有供应商开启“接管网络搜索请求”或“接管网页抓取请求”时，接入期间另在 profile patch 里写入 `web-deepseek-api` 插件的地址与 Key 引用（`searchBaseURL`／`searchApiKeyEnv`、`fetchBaseURL`／`fetchApiKeyEnv`）和 `web` 插件的 `searchProvider`／`fetchProvider`，把对应工具指向本机网关；只写在新会话默认走 `vela` 的 profile 里，默认改到别处的 profile 撤回到接入前的值（不会写成 DeepSeek 官方的搜索或抓取接口）；每个工具的三项整组写入、整组撤回，其中任何一项用户已经自己设过时整组不写并在网关页提示，没有承接方或停用接入时只撤回本应用写入的项。这几项不属于受保护的受管路由：外部修改不会阻止保存或停用，只是该工具不再由本应用管理。规则见[网关文档](gateway.md)的“DSH 的搜索与抓取”。
 
 接入或停用写到一半时进程被结束（例如系统注销时退出），下次启动或停用按文件现状收尾，无需手动处理：已接入的 profile 里 `vela` 路由已不在（包括手动删除），该 profile 视为未接入，启动时重新接入，停用时跳过并照常恢复其余 profile；未接入的 profile 里留有本应用上次写入的 `vela` 路由，或 `.env`、`.credentials.yaml` 里留有本应用上次写入的本地网关 token 引用，重新接入时直接接管，之后停用照常清除。路由仍在但地址、协议、凭据引用或模型目录被改动，或留下的内容与上次写入不一致时，仍按外部修改处理并保留现场；从未接入过的 profile 里已有同名路由或引用时同样不接管。
 
@@ -16,13 +18,13 @@ DSH 的 `web_search`、`web_fetch` 工具默认直连 DeepSeek 的搜索与抓�
 
 接入支持空数组及多行 patch，并保留注释和未知条目。非空的行内数组需先在配置编辑器展开为多行 YAML 数组；无法安全编辑时保留原文件并提示处理。
 
-配置页选择 DSH 后，默认打开实际存在的 desktop patch，切换 profile 自动显示其文件。可编辑 profile patch、home patch 和已存在的旧版 `settings.yaml`，无需 bundle 解析成功。`.env` 和 `.credentials.yaml` 只显示名称与遮蔽值。保存和恢复都校验原文件版本与待写入内容，接入期间保护路由和受管默认模型，包括全局覆盖入口。每文件保留一份上一版私有原文备份；失败保留草稿，切换文件前确认未保存修改。
+配置页选择 DSH 后，默认打开实际存在的 desktop patch，切换 profile 自动显示其文件。可编辑 profile patch、home patch 和已存在的旧版 `settings.yaml`，无需 bundle 解析成功。`.env` 和 `.credentials.yaml` 只显示名称与遮蔽值。保存和恢复都校验原文件版本与待写入内容，接入期间保护路由和受管默认模型，包括全局覆盖入口；要让某个 profile 改用别的默认供应商，请在 DSH 里改（见上）。每文件保留一份上一版私有原文备份；失败保留草稿，切换文件前确认未保存修改。
 
-当前供应商依据可确定的 profile、bundle、profile patch、home patch 和旧版 settings 读取，不以“已接入”代替实际选择。home 覆盖单独提示；启动参数、其他进程环境和项目覆盖无法确认时降低判断置信度。凭据优先读取已存文件，再参考当前可见环境和 home `.env`，不执行 shell 或动态 YAML。bundle 查找支持 DSH home 下的 `runtime/node_modules`、`lib/node_modules` 及 PATH 中实际可执行文件的祖先目录；bundle 只补充默认配置；桌面安装缺少 npm bundle 时，完整的用户 patch 仍可识别、编辑和接入。
+当前供应商依据可确定的 profile、bundle、profile patch、home patch 和旧版 settings 读取，不以“已接入”代替实际选择。哪一层都没有指定默认供应商时（包括读不到 bundle），按 DSH 出厂默认识别为官方 Key（`deepseek-official`），不显示“未知”；`deepseek-account` 识别为官方账号，与官方 Key 分开显示。home 覆盖单独提示；启动参数、其他进程环境和项目覆盖无法确认时降低判断置信度。凭据优先读取已存文件，再参考当前可见环境和 home `.env`，不执行 shell 或动态 YAML。bundle 查找支持 DSH home 下的 `runtime/node_modules`、`lib/node_modules` 及 PATH 中实际可执行文件的祖先目录；bundle 只补充默认配置；桌面安装缺少 npm bundle 时，完整的用户 patch 仍可识别、编辑和接入。
 
 DSH 自己的 DeepSeek 账号登录（`.credentials.yaml` 的 `deepseek-account-platform` 记录）可作为 DSH 网关的“DeepSeek 账号”供应商，只承接搜索、抓取、语音识别与语音合成：每个请求重读登录，不续期、不写回，被 DeepSeek 拒绝后提示在 DSH 中重新登录。见[网关文档](gateway.md)的“账号型供应商”。
 
-存在多个 profile 时，仅在其静态供应商与模型选择一致时展示共同结果；选择不同时显示“配置不一致”，网关页和接入面板逐项显示实际选择。最后同步的 profile 不代表原生启动器的实际选择，参见 [DSH 启动参数](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/src/args.ts)。
+存在多个 profile 时，仅在其静态供应商与模型选择一致时展示共同结果；选择不同时显示“配置不一致”，网关页和接入面板逐项显示实际选择。接入面板另在“各 profile 新会话线路”下列出每个 profile 的实际线路：网关、官方 Key、官方账号或其他（带供应商名），个别 profile 改走别处时其余照常显示；确实无法判断的 profile 在自己那一行说明原因。最后同步的 profile 不代表原生启动器的实际选择，参见 [DSH 启动参数](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/src/args.ts)。
 
 ## Claude 模型发现
 

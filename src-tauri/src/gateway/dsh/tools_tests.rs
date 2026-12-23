@@ -1007,3 +1007,106 @@ async fn a_route_taken_out_by_hand_takes_the_tools_with_it_when_stopped() {
     assert!(!snapshot.active);
     assert!(snapshot.entries().values().all(|p| p.web.untouched()));
 }
+
+/// What DSH writes where the user picks another provider for new sessions.
+/// For the one it ships with, `None`, it takes the row out, and writes it
+/// anew for the next one picked.
+fn pick(fixture: &Fixture, provider: Option<&str>) {
+    let path = fixture.home.path().join("profiles/default").join(PATCH);
+    let raw = fs::read_to_string(&path).unwrap();
+    let (file, rows) = patch_file(&raw).unwrap();
+    let next = match (find_row(&rows, DEFAULT).unwrap(), provider) {
+        (Some((_, row)), Some(provider)) => {
+            row.get_mapping("config").unwrap().set("provider", provider);
+            patch_text(&file, &rows).unwrap()
+        }
+        (Some((index, _)), None) => {
+            rows.remove(index);
+            patch_text(&file, &rows).unwrap()
+        }
+        (None, Some(provider)) => format!(
+            "{raw}- id: agent-default-model\n  config:\n    provider: {provider}\n    model: {}\n",
+            models::FLASH
+        ),
+        (None, None) => raw,
+    };
+    fs::write(&path, next).unwrap();
+}
+
+#[tokio::test]
+async fn a_default_picked_in_dsh_takes_the_tools_from_a_running_gateway_and_gives_them_back() {
+    use web::State::{Idle, Managed};
+    let upstreams = Upstreams::new(1, |_, path| served(path)).await;
+    let fixture = Fixture::new(&upstreams.bases(), false).await;
+    let path = fixture.home.path().join("profiles/default").join(PATCH);
+    let read = || fs::read_to_string(&path).unwrap();
+    let default = || {
+        let (_, row) = find_row(&sequence(&read()).unwrap(), DEFAULT).unwrap()?;
+        string(row.get_mapping("config")?.get("provider"))
+    };
+    let states = || {
+        let tools = fixture.gateway.view().dsh_web_tools.unwrap();
+        (tools.search, tools.fetch)
+    };
+    // Pages are fetched over plain HTTP by the profile's own word.
+    let own = format!("{}- id: web\n  config:\n    fetchProvider: http\n", read());
+    fs::write(&path, own).unwrap();
+    fixture.takes(0, Some(true), Some(true));
+    assert_eq!(sent(&fixture), (true, true));
+    assert_eq!(default().as_deref(), Some(ROUTE));
+
+    // One round of the poll after another, as the runtime makes them. With
+    // nothing changed a round writes nothing.
+    let mut watch = Watch::default();
+    let attached = read();
+    fixture.gateway.follow_dsh(&mut watch);
+    assert_eq!(read(), attached);
+
+    for provider in [Some("inherited"), None] {
+        // The user picks another provider in DSH, or the one it ships with.
+        // The next round takes both tools back to where they were sent
+        // before: nothing is restarted, and nothing saved here.
+        pick(&fixture, provider);
+        fixture.gateway.follow_dsh(&mut watch);
+        assert_eq!(sent(&fixture), (false, false), "{provider:?}");
+        assert_eq!(states(), (Idle, Idle));
+        let picked = |key: &str| setting(&fixture, web::WEB, key);
+        assert_eq!(picked("fetchProvider").as_deref(), Some("http"));
+        assert_eq!(picked("searchProvider"), None);
+        let left = read();
+        assert!(!left.contains("/v1/tools") && !left.contains("api.deepseek.com"));
+        // The default is the user's, and the route is there to pick again.
+        assert_eq!(default().as_deref(), provider);
+        assert!(owned_route(&sequence(&left).unwrap()).unwrap().is_some());
+        assert!(fixture.gateway.view().running);
+        // What the round wrote is no change for the next to follow.
+        let revision = fixture.gateway.view().revision;
+        fixture.gateway.follow_dsh(&mut watch);
+        assert_eq!(read(), left);
+        assert_eq!(fixture.gateway.view().revision, revision);
+
+        // The route picked again, the tools go to the gateway again.
+        pick(&fixture, Some(ROUTE));
+        fixture.gateway.follow_dsh(&mut watch);
+        assert_eq!(sent(&fixture), (true, true), "{provider:?}");
+        assert_eq!(states(), (Managed, Managed));
+        assert_eq!(default().as_deref(), Some(ROUTE));
+        let back = read();
+        fixture.gateway.follow_dsh(&mut watch);
+        assert_eq!(read(), back);
+    }
+
+    // Left for good and stopped, the profile keeps the user's default and
+    // nothing of the gateway's.
+    pick(&fixture, Some("inherited"));
+    fixture.gateway.follow_dsh(&mut watch);
+    fixture.gateway.stop().await.unwrap();
+    let stopped = read();
+    assert_eq!(default().as_deref(), Some("inherited"));
+    assert!(owned_route(&sequence(&stopped).unwrap()).unwrap().is_none());
+    assert!(!stopped.contains("/v1/tools") && !stopped.contains(KEY));
+    assert_eq!(
+        setting(&fixture, web::WEB, "fetchProvider").as_deref(),
+        Some("http")
+    );
+}

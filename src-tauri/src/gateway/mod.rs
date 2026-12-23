@@ -276,6 +276,10 @@ pub struct View {
     pub transient_retries: Vec<admission::CapacityRetry>,
     pub handoff_waiting: Vec<compaction::HandoffWaiting>,
     pub error: Option<String>,
+    /// What stopped the client coming back as it was left when Vela started,
+    /// until it is started or stopped again. Told on the client's own page
+    /// and, for a moment, in its tab of the quick panel: no error that lasts.
+    pub resume_error: Option<String>,
     pub recovery_pending: bool,
     pub model_catalog: bool,
     pub model_catalog_official: bool,
@@ -354,6 +358,10 @@ mod inner_state {
         pub(in crate::gateway) revision: String,
         pub(in crate::gateway) shutdown: Option<watch::Sender<bool>>,
         pub(in crate::gateway) error: Option<String>,
+        /// The failure of the last resume, which is also left in `error`. It
+        /// is told as a resume's while `error` still holds it: whatever
+        /// starts or stops the gateway after, or fails otherwise, ends that.
+        pub(in crate::gateway) resume_error: Option<String>,
         pub(in crate::gateway) circuits: HashMap<String, Circuit>,
         pub(in crate::gateway) model_circuits: HashMap<String, model_health::Models>,
         pub(in crate::gateway) affinity: HashMap<[u8; 32], (String, Option<String>, Instant)>,
@@ -395,6 +403,7 @@ mod inner_state {
                 revision,
                 shutdown: None,
                 error,
+                resume_error: None,
                 circuits: HashMap::new(),
                 model_circuits: HashMap::new(),
                 affinity: HashMap::new(),
@@ -1327,6 +1336,10 @@ impl Gateway {
         let endpoint_rows = self.0.endpoints.view_batch(&endpoint_inputs);
         let health = |key: &str| s.circuits.get(key).cloned().unwrap_or_default().health();
         let official = self.0.official.lock().clone();
+        let resume_error = s
+            .resume_error
+            .clone()
+            .filter(|notice| s.error.as_ref() == Some(notice));
         let mut view = View {
             listener: listener.clone(),
             grok_managed: s.store.grok_api_model.is_some(),
@@ -1491,8 +1504,10 @@ impl Gateway {
             error: s
                 .error
                 .clone()
+                .filter(|_| resume_error.is_none())
                 .or_else(|| self.0.compaction.error())
                 .or_else(|| self.0.endpoints.error()),
+            resume_error,
             recovery_pending: s.recovery_error.is_some(),
             model_catalog: s.store.model_catalog,
             model_catalog_official: s.store.model_catalog_official,
@@ -2450,9 +2465,12 @@ impl Gateway {
                 config_revision,
             )?;
             storage::digest(after.as_bytes())
-        } else if sync_dsh_models || (self.0.client == ClientId::Dsh && dsh::web::stale(&next)) {
+        } else if sync_dsh_models
+            || (!key_edit && self.0.client == ClientId::Dsh && dsh::web::stale(&next, home))
+        {
             // The attached profiles also follow which of the two web tools a
-            // provider takes, whatever kind of edit changed that.
+            // provider takes, whatever kind of edit changed that. A key is
+            // nothing of that: it is kept whatever became of DSH's files.
             dsh::commit_mapping(&self.0.data, home, &mut next, &s.revision)?
         } else {
             if key_edit && s.running {
@@ -2673,7 +2691,34 @@ impl Gateway {
     pub async fn stop_for_exit(&self) -> Result<View> {
         self.stop_internal(None, true).await
     }
+    /// Brings the client back as it was left when Vela last ran.
     pub async fn resume(&self, home: &Path) -> Result<()> {
+        self.resumed(self.resume_as_left(home).await)
+    }
+    /// Keeps what stopped the client coming back as its own notice, for its
+    /// page and its tab of the quick panel: it is no error of the whole app.
+    /// One that came back has none.
+    pub fn resumed(&self, result: Result<()>) -> Result<()> {
+        let mut s = self.0.inner.lock();
+        // A transaction still to be finished is a state that lasts, and is
+        // told as one.
+        let notice = result
+            .as_ref()
+            .err()
+            .filter(|_| s.recovery_error.is_none())
+            .map(|error| error.message.clone());
+        if notice.is_some() {
+            s.error.clone_from(&notice);
+        }
+        let told = notice.is_some();
+        s.resume_error = notice;
+        drop(s);
+        if told {
+            self.changed();
+        }
+        result
+    }
+    async fn resume_as_left(&self, home: &Path) -> Result<()> {
         if self.0.inner.lock().running {
             return Ok(());
         }
@@ -2691,74 +2736,53 @@ impl Gateway {
         };
         if pi_only {
             // Nothing of the client's was taken over to find as it was left.
-            let result = self.start_pi_only(&revision, home).await.map(|_| ());
-            if let Err(error) = &result {
-                self.0.inner.lock().error = Some(error.message.clone());
-                self.changed();
-            }
-            return result;
+            return self.start_pi_only(&revision, home).await.map(|_| ());
         }
         let Some(intent) = intent.filter(|i| i.desired) else {
             return Ok(());
         };
+        if intent.home != home {
+            return Err(AppError::new(
+                code::RESUME_CONFLICT,
+                "客户端目录已变化，自动恢复已停止",
+            ));
+        }
         if matches!(self.0.client, ClientId::Agy | ClientId::Dsh | ClientId::Pi) {
-            if intent.home != home {
-                return Err(AppError::new(
-                    code::RESUME_CONFLICT,
-                    "客户端目录已变化，自动恢复已停止",
-                ));
-            }
             return self.start(&revision, home).await.map(|_| ());
         }
-        let result = async {
-            if intent.home != home {
+        let (config_revision, pair) = takeover::read_connection(self.0.client, home, &connection)?;
+        if self.0.client == ClientId::Grok {
+            let expected = self.0.inner.lock().store.grok_resume.clone();
+            if expected.as_deref() != Some(&grok_config::fingerprint(&grok_config::read(home)?.1)?)
+            {
                 return Err(AppError::new(
                     code::RESUME_CONFLICT,
-                    "客户端目录已变化，自动恢复已停止",
+                    "Grok 原生模型或连接已变化，自动恢复已停止",
                 ));
             }
-            let (config_revision, pair) =
-                takeover::read_connection(self.0.client, home, &connection)?;
-            if self.0.client == ClientId::Grok {
-                let expected = self.0.inner.lock().store.grok_resume.clone();
-                if expected.as_deref()
-                    != Some(&grok_config::fingerprint(&grok_config::read(home)?.1)?)
-                {
-                    return Err(AppError::new(
-                        code::RESUME_CONFLICT,
-                        "Grok 原生模型或连接已变化，自动恢复已停止",
-                    ));
-                }
-            }
-            let gateway_after_unclean_exit = {
-                let state = self.0.inner.lock();
-                self.0.client != ClientId::Grok
-                    && pair.is_gateway(
-                        self.0.client,
-                        &state.store.local_token,
-                        &[self.listener_view().port, state.store.settings.port],
-                    )
-                    && state.store.providers.iter().any(|provider| {
-                        takeover::Pair::new(&provider.base_url, &provider.token).fingerprint()
-                            == intent.pair_hash
-                    })
-            };
-            if pair.fingerprint() != intent.pair_hash && !gateway_after_unclean_exit {
-                return Err(AppError::new(
-                    code::RESUME_CONFLICT,
-                    "受管地址或 Token 在退出后已被修改，自动恢复已停止",
-                ));
-            }
-            self.start_checked(&revision, home, Some(&config_revision))
-                .await
-                .map(|_| ())
         }
-        .await;
-        if let Err(error) = &result {
-            self.0.inner.lock().error = Some(error.message.clone());
-            self.changed();
+        let gateway_after_unclean_exit = {
+            let state = self.0.inner.lock();
+            self.0.client != ClientId::Grok
+                && pair.is_gateway(
+                    self.0.client,
+                    &state.store.local_token,
+                    &[self.listener_view().port, state.store.settings.port],
+                )
+                && state.store.providers.iter().any(|provider| {
+                    takeover::Pair::new(&provider.base_url, &provider.token).fingerprint()
+                        == intent.pair_hash
+                })
+        };
+        if pair.fingerprint() != intent.pair_hash && !gateway_after_unclean_exit {
+            return Err(AppError::new(
+                code::RESUME_CONFLICT,
+                "受管地址或 Token 在退出后已被修改，自动恢复已停止",
+            ));
         }
-        result
+        self.start_checked(&revision, home, Some(&config_revision))
+            .await
+            .map(|_| ())
     }
     async fn stop_internal(
         &self,

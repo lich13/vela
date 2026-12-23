@@ -790,12 +790,15 @@ impl Input {
             .as_bytes(),
         )
     }
-    fn unchanged_layers(&self) -> Result<()> {
-        let home = self
-            .dir
+    /// DSH's directory, which holds the profile's two levels down.
+    fn home(&self) -> Result<&Path> {
+        self.dir
             .parent()
             .and_then(Path::parent)
-            .ok_or_else(conflict)?;
+            .ok_or_else(conflict)
+    }
+    fn unchanged_layers(&self) -> Result<()> {
+        let home = self.home()?;
         for (name, change) in [(PATCH, &self.home_patch), ("settings.yaml", &self.settings)] {
             if text(&home.join(name))? != change.as_ref().and_then(|c| c.before.clone()) {
                 return Err(conflict());
@@ -906,6 +909,13 @@ fn prepare_shared(
 ) -> Result<Snapshot> {
     let port = settings.port;
     let set_model = options.model.is_some() || previous.is_none_or(|s| !s.active);
+    // The web tools go where the profile's sessions start once this is
+    // written: with the route where it is made the default, elsewhere where
+    // the default is handed back, and otherwise where the user has them start.
+    let follows = options.make_default
+        || (previous.is_none_or(|s| !(s.active && s.options.make_default))
+            && routed(input.home()?, &options.profile)?);
+    let tools = tools.of_profile(follows);
     let raw = input.patch.before.clone().unwrap_or_else(|| "[]\n".into());
     // What was written for the web tools is the profile's while it is attached.
     let written = previous
@@ -1110,6 +1120,13 @@ fn prepare_shared(
     );
     Ok(result)
 }
+/// Whether a profile's sessions start with the gateway's route: what the last
+/// of its layers to name a default says, or what DSH ships with where none
+/// does. Only then are the web tools the gateway's to take, and both what is
+/// written for them and whether that is out of date go by this.
+fn routed(home: &Path, profile: &str) -> Result<bool> {
+    Ok(selection::default_provider(&selection::effective(home, profile)?.0) == ROUTE)
+}
 fn owned_route(seq: &Sequence) -> Result<Option<YamlNode>> {
     Ok(find_row(seq, PI)?
         .and_then(|(_, r)| r.get_mapping("config"))
@@ -1197,7 +1214,8 @@ fn reference(raw: Option<&str>) -> Result<Option<YamlNode>> {
         .and_then(|r| r.get(KEY)))
 }
 fn check_owned(snapshot: &Snapshot, input: &Input) -> Result<()> {
-    editor::protected_patch(snapshot, input.patch.before.as_deref().unwrap_or("[]"))?;
+    let raw = input.patch.before.as_deref().unwrap_or("[]");
+    editor::protected_patch(snapshot, raw, false)?;
     check_shared(snapshot, input)
 }
 fn check_shared(snapshot: &Snapshot, input: &Input) -> Result<()> {
@@ -1228,9 +1246,18 @@ fn restore_default(
     after: &Sequence,
     inherited: Option<&Mapping>,
 ) -> Result<()> {
+    // A row DSH took out holds nothing of the gateway's to put back: the
+    // default left to stand is the one a layer above names.
     let Some((index, row)) = find_row(current, DEFAULT)? else {
-        return Err(conflict());
+        return Ok(());
     };
+    // Nor does one the user has pointed elsewhere: it is theirs, model and all.
+    if row
+        .get_mapping("config")
+        .is_some_and(|config| string(config.get("provider")).as_deref() != Some(ROUTE))
+    {
+        return Ok(());
+    }
     let old = find_row(before, DEFAULT)?;
     let preserve_effort = row
         .get_mapping("config")
@@ -1294,7 +1321,12 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
         let providers = mapping(&mapping(&row, "config")?, "providers")?;
         restore_field(&providers, ROUTE, owned_route(&before)?);
     }
-    if snapshot.options.make_default {
+    // A profile that left under a layer above it still holds the default as
+    // the gateway set it: that goes with the route, like one still kept.
+    let set = find_row(&after, DEFAULT)?
+        .and_then(|(_, row)| row.get_mapping("config"))
+        .is_some_and(|config| string(config.get("provider")).as_deref() == Some(ROUTE));
+    if snapshot.options.make_default || set {
         restore_default(&current, &before, &after, input.configs.get(DEFAULT))?;
     }
     web::settle(
@@ -1371,21 +1403,76 @@ fn settle_detached(home: &Path, store: &mut super::model::Store) -> Result<bool>
     }
     Ok(changed)
 }
+/// Follows the default the user chooses in DSH itself. An attached profile
+/// the gateway keeps the default of, whose sessions now start elsewhere while
+/// the route stands as written, has left by the user's choice: its default is
+/// no longer kept, neither put back nor set again, the route stays for them
+/// to choose, and the web tools go back to where they were sent before. One
+/// whose sessions start with the route again has its default kept from then
+/// on. A profile that cannot be read, or whose route was changed by hand, is
+/// left to whatever asked, which says what is wrong with it. Returns whether
+/// any profile was marked.
+fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
+    let Some(dsh) = store.dsh.as_mut() else {
+        return false;
+    };
+    let mut profiles = dsh.entries();
+    let mut changed = false;
+    for profile in profiles.values_mut().filter(|p| p.active) {
+        let name = profile.options.profile.clone();
+        let Ok((input, ..)) = selection::effective(home, &name) else {
+            continue;
+        };
+        let routed = selection::default_provider(&input) == ROUTE;
+        if profile.options.make_default == routed {
+            continue;
+        }
+        if dsh
+            .for_profile(&name)
+            .is_none_or(|owned| check_owned(&owned, &input).is_err())
+        {
+            continue;
+        }
+        if routed {
+            // The row as DSH wrote it is the one kept, and put back on leaving.
+            if let Some(raw) = input.patch.before {
+                profile.patch.after = raw;
+            }
+        } else if let Ok(web) = release_web(home, profile) {
+            // Where the plugins cannot be read or changed now, the tools stay
+            // as they are until the profile is next brought up to date:
+            // `web::stale` still finds them out of place.
+            profile.web = web;
+        }
+        profile.options.make_default = routed;
+        if dsh.options.profile == name {
+            dsh.options.make_default = routed;
+            dsh.web.clone_from(&profile.web);
+            dsh.patch.after.clone_from(&profile.patch.after);
+        }
+        changed = true;
+    }
+    if changed {
+        dsh.profiles = profiles;
+    }
+    changed
+}
 /// Takes back the web tools' settings in a profile's patch that still hold
-/// what was written, and changes nothing else of it.
-fn release_web(home: &Path, profile: &ProfileSnapshot) -> Result<()> {
+/// what was written, and changes nothing else of it. Returns how the tools
+/// stand after.
+fn release_web(home: &Path, profile: &ProfileSnapshot) -> Result<web::Tools> {
     if profile.web.untouched() {
-        return Ok(());
+        return Ok(Default::default());
     }
     let input = Input::read(home, &profile.options.profile)?;
     let Some(raw) = input.patch.before.as_deref() else {
-        return Ok(());
+        return Ok(Default::default());
     };
     let (file, seq) = patch_file(raw)?;
-    web::settle(&seq, &input, web::Wanted::default(), &profile.web, 0, &[])?;
+    let (tools, _) = web::settle(&seq, &input, web::Wanted::default(), &profile.web, 0, &[])?;
     let after = refold(raw, patch_text(&file, &seq)?);
     if after == raw {
-        return Ok(());
+        return Ok(tools);
     }
     if strict(raw) && !strict(&after) {
         return Err(error("DSH 配置生成结果无效，原文件未修改"));
@@ -1396,7 +1483,8 @@ fn release_web(home: &Path, profile: &ProfileSnapshot) -> Result<()> {
         &path,
         after.as_bytes(),
         Some(&storage::revision(Some(raw.as_bytes()))),
-    )
+    )?;
+    Ok(tools)
 }
 /// The files one DSH change rewrites together. Nothing is persisted about the
 /// transaction itself: a failed write puts the already written files back.
@@ -1561,6 +1649,9 @@ pub(super) fn commit_mapping(
     store: &mut super::model::Store,
     expected: &str,
 ) -> Result<String> {
+    // A profile that left by the user's choice is brought up to date as it
+    // stands, and stops none of the others.
+    settle_away(home, store);
     let Some(snapshot) = store.dsh.clone().filter(|s| s.active) else {
         return store.persist(&data.join("gateway.json"), expected);
     };
@@ -1867,12 +1958,14 @@ impl Gateway {
         let mut settled = false;
         if let Some(home) = &home {
             let mut next = s.store.clone();
-            if settle_detached(home, &mut next)? {
-                // The loop below records the intent with the last profile it
-                // restores; it may have none left to restore.
+            // The loop below records the intent with the last profile it
+            // restores; it may have none left to restore.
+            settled = settle_detached(home, &mut next)?;
+            // A profile that left by the user's choice is given back without
+            // its default, which is theirs.
+            if settle_away(home, &mut next) || settled {
                 s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
                 self.replace_store(s, next);
-                settled = true;
             }
         }
         let snapshots = s
@@ -1931,7 +2024,103 @@ impl Gateway {
         }
         Ok(())
     }
+    /// DSH's directory and the attached profiles, while the gateway runs as
+    /// DSH's own.
+    fn attached_dsh(&self) -> Option<(PathBuf, Vec<String>)> {
+        let s = self.0.inner.lock();
+        if self.0.client != ClientId::Dsh || !s.taken_over() {
+            return None;
+        }
+        let names: Vec<_> = s
+            .store
+            .dsh
+            .as_ref()?
+            .entries()
+            .into_values()
+            .filter(|p| p.active)
+            .map(|p| p.options.profile)
+            .collect();
+        let home = s.home.clone().filter(|_| !names.is_empty())?;
+        Some((home, names))
+    }
+    /// Follows, while the gateway runs, the default the user chooses in DSH
+    /// itself: a profile whose sessions now start elsewhere takes its web
+    /// tools back from the gateway, and one whose sessions start with the
+    /// route again sends them there again, with no restart and nothing saved
+    /// here. Called round after round; the profiles are read only when one of
+    /// the files that name a default has changed since the round before.
+    pub fn follow_dsh(&self, watch: &mut Watch) {
+        let stamps = |(home, names): (PathBuf, Vec<String>)| {
+            let profiles = names.iter().map(|name| home.join("profiles").join(name));
+            let seen: Vec<_> = profiles
+                .map(|dir| dir.join(PATCH))
+                .chain([home.join(PATCH), home.join("settings.yaml")])
+                .map(|path| crate::auth_cache::user_path_state(&path))
+                .collect();
+            (home, seen)
+        };
+        let Some((home, seen)) = self.attached_dsh().map(stamps) else {
+            watch.0 = None;
+            return;
+        };
+        if watch.0.as_ref() == Some(&seen) {
+            return;
+        }
+        // Whatever starts, stops or attaches meanwhile reads the profiles
+        // itself, and is not waited for: the round after it looks again.
+        let (Ok(_listener), Ok(_lifecycle)) = (
+            self.0.registry.lifecycle.try_lock(),
+            self.0.lifecycle.try_lock(),
+        ) else {
+            return;
+        };
+        let settled = self.settle_dsh_defaults(&home);
+        // Read again once written: what this wrote is no change to follow, and
+        // what could not be written is not tried again until a file changes.
+        watch.0 = self.attached_dsh().map(stamps).map(|(_, seen)| seen);
+        if let Err(error) = settled {
+            if let Some(record) =
+                crate::events::Record::configuration_failure(ClientId::Dsh, &error, false)
+            {
+                if let Some(events) = self.0.diagnostics.lock().as_ref() {
+                    events.emit(record);
+                }
+            }
+        }
+    }
+    /// With both lifecycle locks held.
+    fn settle_dsh_defaults(&self, home: &Path) -> Result<()> {
+        let mut s = self.0.inner.lock();
+        if !s.taken_over() || s.home.as_deref() != Some(home) {
+            return Ok(());
+        }
+        let mut next = s.store.clone();
+        let moved = settle_away(home, &mut next);
+        if moved {
+            // Kept whatever becomes of the others below.
+            s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
+            self.replace_store(&mut s, next.clone());
+        }
+        let stale = web::stale(&next, home);
+        let synced = if stale {
+            commit_mapping(&self.0.data, home, &mut next, &s.revision).map(|revision| {
+                s.revision = revision;
+                self.replace_store(&mut s, next);
+            })
+        } else {
+            Ok(())
+        };
+        drop(s);
+        if moved || stale {
+            self.0.registry.changed();
+        }
+        synced
+    }
 }
+/// What the poll last saw of the files that say where the sessions of the
+/// attached profiles start.
+#[derive(Default)]
+pub struct Watch(Option<Vec<Option<crate::auth_cache::PathState>>>);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

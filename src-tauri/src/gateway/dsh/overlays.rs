@@ -87,13 +87,14 @@ fn reconcile(raw: &str, snapshot: &Change, settings: bool, restore: bool) -> Res
     let (_, applied) = configs(&snapshot.after, settings)?;
     let (_, original) = configs(snapshot.before.as_deref().unwrap_or_default(), settings)?;
     for id in [PI, DEFAULT] {
-        let Some(after) = applied.get(id) else {
-            if current.contains_key(id) {
+        let (Some(after), Some(current)) = (applied.get(id), current.get(id)) else {
+            // A default named here since, or taken out, is the user's choice
+            // of where sessions start, like one they change.
+            if id == PI && (applied.contains_key(id) || current.contains_key(id)) {
                 return Err(conflict());
             }
             continue;
         };
-        let current = current.get(id).ok_or_else(conflict)?;
         let before = original.get(id);
         if id == PI {
             let route = |map: &Mapping| map.get_mapping("providers").and_then(|m| m.get(ROUTE));
@@ -106,13 +107,18 @@ fn reconcile(raw: &str, snapshot: &Change, settings: bool, restore: bool) -> Res
                 );
             }
         } else {
+            // The default is the gateway's only while it names the gateway's
+            // route. One the user has pointed elsewhere is theirs, model and
+            // all: the profiles under it have left by their choice.
+            let routed =
+                |config: &Mapping| string(config.get("provider")).as_deref() == Some(ROUTE);
+            if !routed(after) || !routed(current) {
+                continue;
+            }
             for key in ["provider", "model"] {
                 if !equal(before.and_then(|c| c.get(key)), after.get(key)) {
                     if !equal(current.get(key), after.get(key)) {
-                        if key == "model" {
-                            continue;
-                        }
-                        return Err(conflict_field("全局默认供应商"));
+                        continue;
                     }
                     if restore {
                         restore_field(current, key, before.and_then(|c| c.get(key)));
@@ -136,7 +142,7 @@ pub(super) fn check(snapshot: &Snapshot, input: &Input) -> Result<()> {
                 .ok_or_else(conflict)?;
             reconcile(current, before, settings, false)?;
         } else if let Some(current) = current {
-            if !configs(&current.after, settings)?.1.is_empty() {
+            if configs(&current.after, settings)?.1.contains_key(PI) {
                 return Err(conflict());
             }
         }

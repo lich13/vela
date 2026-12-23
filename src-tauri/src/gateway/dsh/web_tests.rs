@@ -607,6 +607,6 @@ fn the_tools_a_request_would_find_a_taker_for_are_the_ones_wanted() {
         }
     );
     // With no profile attached there is nothing to bring up to date.
-    assert!(!stale(&store));
+    assert!(!stale(&store, Path::new("/fixture-missing")));
     assert!(view(store.dsh.as_ref()).is_none());
 }

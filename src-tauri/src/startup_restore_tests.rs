@@ -166,6 +166,50 @@ async fn resume_rejects_a_changed_home_or_managed_pair() {
     assert_eq!(std::fs::read_to_string(config_path).unwrap(), external);
 }
 
+#[tokio::test]
+async fn what_stops_a_resume_is_the_clients_own_notice_until_it_is_started_or_stopped() {
+    for stop in [false, true] {
+        let fixture = resumable_codex().await;
+        let config_path = fixture.home.join("config.toml");
+        let before = std::fs::read_to_string(&config_path).unwrap();
+        let external = before.replace("fixture-resume-token", "fixture-external-token");
+        std::fs::write(&config_path, &external).unwrap();
+        let error = fixture.gateway.resume(&fixture.home).await.unwrap_err();
+        // Told as the client's own notice, and as no error that lasts: the
+        // panel shows the one for a moment, the other until it is dealt with.
+        let view = fixture.gateway.view();
+        assert_eq!(view.resume_error.as_deref(), Some(error.message.as_str()));
+        assert!(view.error.is_none() && !view.running);
+        let told = serde_json::to_value(&view).unwrap();
+        assert_eq!(told["resumeError"], error.message.as_str());
+        assert!(told["error"].is_null());
+        // It stays through a resume that fails again, and goes once the user
+        // has the gateway stopped or started.
+        fixture.gateway.resume(&fixture.home).await.unwrap_err();
+        assert!(fixture.gateway.view().resume_error.is_some());
+        let view = if stop {
+            fixture.gateway.stop().await.unwrap()
+        } else {
+            fixture
+                .gateway
+                .start(&view.revision, &fixture.home)
+                .await
+                .unwrap()
+        };
+        assert_eq!(view.running, !stop);
+        assert!(view.resume_error.is_none() && view.error.is_none());
+        fixture.gateway.stop().await.unwrap();
+    }
+
+    // A client that comes back has nothing to say.
+    let fixture = resumable_codex().await;
+    fixture.gateway.resume(&fixture.home).await.unwrap();
+    let view = fixture.gateway.view();
+    assert!(view.running && view.resume_error.is_none());
+    assert!(serde_json::to_value(&view).unwrap()["resumeError"].is_null());
+    fixture.gateway.stop().await.unwrap();
+}
+
 async fn resumable_claude() -> (tempfile::TempDir, PathBuf, PathBuf, Gateway, Gateway) {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");

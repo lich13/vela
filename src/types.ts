@@ -319,7 +319,19 @@ export type GrokModel = {
   error: string | null;
 };
 export type CurrentConnection = {
-  kind: "gateway" | "provider" | "official" | "unmatched" | "unknown" | "mixed";
+  /**
+   * `official` is the vendor's own service reached with a key, and
+   * `officialAccount` the same reached as the account the client is signed in
+   * with.
+   */
+  kind:
+    | "gateway"
+    | "provider"
+    | "official"
+    | "officialAccount"
+    | "unmatched"
+    | "unknown"
+    | "mixed";
   id?: string;
   by?: "urlToken" | "urlOnly";
   host?: string;
@@ -505,6 +517,13 @@ export type GatewayState = {
   websocketRetries: { providerId: string; retryIn: number }[];
   transientRetries: { providerId: string; retryIn: number }[];
   error: string | null;
+  /**
+   * What stopped the client coming back as it was left when its instance
+   * started, until its gateway is started or stopped again. It is told on the
+   * client's own page and, for a moment, in its tab of the quick panel: no
+   * error of the whole app. An instance before v0.64.0 says nothing.
+   */
+  resumeError?: string | null;
   recoveryPending: boolean;
   modelCatalog: boolean;
   /** Codex only: the picker lists OpenAI's catalog instead of the queue's models. */
