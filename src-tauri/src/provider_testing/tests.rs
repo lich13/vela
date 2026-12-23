@@ -2700,10 +2700,7 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             // Reloading the shared cache cannot replace a queued job's resource.
             *service.0.lm.lock() = None;
             assert!(!Arc::ptr_eq(&service.lm_resource().unwrap(), &resource));
-            assert_eq!(
-                job.resource_version["revision"],
-                "c111a9137e411293d4e1e34f75f2a73fb5c61896"
-            );
+            assert_eq!(job.resource_version, resource.version());
             // Settings changed after a job was queued are for the next one.
             service
                 .set_platform(

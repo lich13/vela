@@ -168,7 +168,7 @@ The offline Rust SDK subset in `src-tauri/vendor/lmfpd` (`Ikaleio/dubias`, forme
 Source: https://github.com/Ikaleio/dubias/tree/c111a9137e411293d4e1e34f75f2a73fb5c61896
 Bundled data revision: https://github.com/Ikaleio/dubias/tree/c111a9137e411293d4e1e34f75f2a73fb5c61896
 
-Integration changes: local in-memory resource loading and background closed-set statistical attribution scoring; existing direct provider transport, cancellation, identity and redaction; per-client scheduling and Vela-defined strict/lenient degradation threshold rules and routing queue policies (which are independent of the upstream project and do not constitute provider authenticity certification). The SDK's network detection and mirror/cache download paths are omitted and never invoked. Public data updates are checked against the pinned algorithm and installed as one validated resource bundle.
+Integration changes: local in-memory resource loading and background closed-set statistical attribution scoring; existing direct provider transport, cancellation, identity and redaction; per-client scheduling and Vela-defined strict/lenient degradation threshold rules and routing queue policies (which are independent of the upstream project and do not constitute provider authenticity certification). The SDK's network detection and mirror/cache download paths are omitted and never invoked. Public data updates are read by the pinned SDK and installed as one validated resource bundle, marked as scored in compatibility mode when upstream scored the data with other files than the pinned ones.
 
 ## Codex model catalog
 

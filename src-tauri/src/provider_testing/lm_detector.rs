@@ -1057,6 +1057,47 @@ mod tests {
         );
     }
     #[test]
+    fn the_vendored_sdk_is_the_one_the_manifest_pins() {
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let pinned = manifest["algorithm"].as_object().unwrap();
+        let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/lmfpd");
+        // Every file of the SDK that scores is upstream's, byte for byte,
+        // and the manifest names each of them and nothing else of the SDK.
+        let mut vendored = serde_json::Map::new();
+        let mut directories = vec![vendor.join("src")];
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                let file = path.strip_prefix(vendor.join("src")).unwrap();
+                let file: Vec<_> = file.iter().map(|part| part.to_string_lossy()).collect();
+                let upstream = format!("sdk/rust/src/{}", file.join("/"));
+                if scored(&upstream) {
+                    let id = git_blob_digest(&std::fs::read(&path).unwrap());
+                    vendored.insert(upstream, id.into());
+                }
+            }
+        }
+        let sdk: serde_json::Map<_, _> = pinned
+            .iter()
+            .filter(|(path, _)| path.starts_with("sdk/"))
+            .map(|(path, id)| (path.clone(), id.clone()))
+            .collect();
+        assert_eq!(vendored, sdk);
+        assert!(pinned.keys().all(|path| scored(path)));
+        // The package says of itself which SDK it is, as the manifest does.
+        let package = std::fs::read_to_string(vendor.join("Cargo.toml")).unwrap();
+        assert_eq!(manifest["sdk"], json!(package_version(&package).unwrap()));
+        // The built-in bank is of the revision its manifest names, scored
+        // upstream by the files pinned here.
+        let bundle = unpack(BUNDLE).unwrap();
+        assert_eq!(json!(bundle.revision), manifest["revision"]);
+        assert_eq!(bundle.algorithm, manifest["algorithm"]);
+    }
+    #[test]
     fn pinned_sdk_matches_upstream_scoring_fixtures() {
         let resource = load(BUNDLE, false).unwrap();
         let fixture: Value =
@@ -1143,35 +1184,34 @@ mod tests {
         }
     }
     #[test]
-    fn bundled_bank_lists_new_models_and_keeps_a_cache_scored_by_other_files() {
+    fn bundled_bank_holds_the_models_its_manifest_lists_and_keeps_a_cache_scored_by_other_files() {
         let resource = load(BUNDLE, false).unwrap();
-        assert_eq!(resource.detector.models().len(), 83);
-        for id in [
-            "gemini-4-neon",
-            "hy4",
-            "hy4-flash",
-            "glm-5.4",
-            "swe-2.1",
-            "qwen4-max",
-            "step-5",
-            "ergo-1.0",
-            "minimax-m4",
-            "qwen4-35b-a3b",
-            "muse-ember-1.1",
-        ] {
-            assert!(
-                downgrade::lm_contains(&resource.detector, id),
-                "missing bundled model {id}"
-            );
-        }
-        let merged: Vec<_> = resource
+        // What the manifest lists is what the panel shows before the bank
+        // is read: the same models, named alike and in the same order. One
+        // that stands for several is no model a downgrade can be named by.
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let listed: Vec<_> = manifest["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["id"].as_str().unwrap(), m["name"].as_str().unwrap()))
+            .collect();
+        let held: Vec<_> = resource
             .detector
             .models()
             .iter()
-            .filter(|m| m.display_name.contains('/'))
             .map(|m| (m.id.as_str(), m.display_name.as_str()))
             .collect();
-        assert_eq!(merged, vec![("gpt-6-astra", "gpt-6-astra/6.1-sol")]);
+        assert!(!listed.is_empty());
+        assert_eq!(held, listed);
+        for (id, name) in listed {
+            if !name.contains('/') {
+                assert!(
+                    downgrade::lm_contains(&resource.detector, id),
+                    "missing bundled model {id}"
+                );
+            }
+        }
 
         // A cache whose data was scored upstream by other files than this
         // build's is read like any other and marked, as is one from a
@@ -1292,6 +1332,16 @@ mod tests {
         });
         pack(&bundle)
     }
+    /// When the built-in bank was built, moved by some milliseconds and
+    /// written as a clock eight hours east of UTC reads it.
+    fn built_in_moved(milliseconds: i64) -> String {
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let built = manifest["built_at"].as_str().unwrap();
+        (chrono::DateTime::parse_from_rfc3339(built).unwrap()
+            + chrono::Duration::milliseconds(milliseconds))
+        .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+    }
     /// Rewrites the JSON header a detector file begins with.
     fn edit_header(bundle: &mut Bundle, edit: impl FnOnce(&mut Value)) {
         let raw_detector = STANDARD.decode(&bundle.detector).unwrap();
@@ -1322,7 +1372,7 @@ mod tests {
         assert_eq!(status["source"], "builtin");
         assert_eq!(
             status["version"]["revision"],
-            "c111a9137e411293d4e1e34f75f2a73fb5c61896"
+            unpack(BUNDLE).unwrap().revision
         );
         assert!(!dir.path().join(CACHE).exists());
 
@@ -2231,11 +2281,11 @@ mod tests {
         // Timezone-offset timestamps compare by UTC instant: 1ms before manifest is superseded,
         // exact same instant is not superseded.
         let tz_earlier = retime_bundle(
-            "2026-12-09T00:48:54.049+08:00",
+            &built_in_moved(-1),
             "64d4227000000000000000000000000000000002",
         );
         let tz_equal = retime_bundle(
-            "2026-12-09T00:48:54.050+08:00",
+            &built_in_moved(0),
             "64d4227000000000000000000000000000000003",
         );
         let (dir_tz, svc_tz) = fixture();

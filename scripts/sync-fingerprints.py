@@ -1,0 +1,262 @@
+"""Bring the vendored LM Detector SDK and the bank built into the app to an
+upstream revision.
+
+usage: sync-fingerprints.py [--rev <sha>] [--clone <dir>] [--merged] [--tokenizer-ported]
+
+--rev               the upstream commit to pin, all 40 digits; upstream's main by default
+--clone             a clone of upstream to read from, in place of one fetched for the run
+--merged            lib.rs and data.rs are taken as they are (after resolving a conflict)
+--tokenizer-ported  tokenizer.rs was brought to upstream's changed sources by hand
+
+Needs git and cargo, and nothing beyond the standard library. It changes
+files in this repository and commits nothing; see docs/clients.md.
+"""
+import argparse
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+UPSTREAM = "https://github.com/Ikaleio/dubias"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+VENDOR = ROOT / "src-tauri/vendor/lmfpd"
+RESOURCES = ROOT / "src-tauri/resources/lm-detector"
+FIXTURE = ROOT / "src-tauri/src/provider_testing/fixtures/lm-analyze.json"
+NOTICES = ROOT / "THIRD_PARTY_NOTICES.md"
+LICENSES = [ROOT / "licenses/LM-Detector-MIT.txt", VENDOR / "LICENSE", RESOURCES / "LICENSE.txt"]
+SDK = "sdk/rust/src/"
+# The SDK's files this build has its own of, merged from upstream's by this
+# script or by hand, and the transport it leaves out.
+GLUE = ("data.rs", "lib.rs")
+TRANSPORT = ("request.rs", "sample.rs")
+# What the loader in lm_detector.rs reads at most, packed and unpacked.
+LIMIT = 32 * 1024 * 1024
+
+
+def scored(path):
+    """Whether a file of upstream's decides how a reply is scored: `scored`
+    in lm_detector.rs, which compares what this pins with what upstream has."""
+    if path.startswith(SDK):
+        return path[len(SDK):] not in GLUE + TRANSPORT + ("error.rs",)
+    return path.startswith("shared/tokenizer-") and path.endswith(".ts")
+
+
+def run(*command, cwd=None, expect=(0,)):
+    done = subprocess.run(
+        command,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    if done.returncode not in expect:
+        sys.exit(f"{' '.join(map(str, command))}: {done.stderr.decode(errors='replace').strip()}")
+    return done
+
+
+def package_version(manifest):
+    package = manifest.split("[package]", 1)[1].split("\n[", 1)[0]
+    return re.search(r'^version = "([0-9A-Za-z.+-]+)"$', package, re.M).group(1)
+
+
+def dependencies(manifest):
+    table = manifest.split("[dependencies]", 1)[1].split("\n[", 1)[0]
+    return {line.split("=", 1)[0].strip(): line.strip() for line in table.splitlines() if "=" in line}
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+parser.add_argument("--rev")
+parser.add_argument("--clone", type=pathlib.Path)
+parser.add_argument("--merged", action="store_true")
+parser.add_argument("--tokenizer-ported", action="store_true")
+args = parser.parse_args()
+
+manifest = json.loads((RESOURCES / "manifest.json").read_text(encoding="utf-8"))
+old = manifest["revision"]
+old_sdk = package_version((VENDOR / "Cargo.toml").read_text(encoding="utf-8"))
+new = args.rev or run("git", "ls-remote", UPSTREAM, "refs/heads/main").stdout.decode().split("\t")[0]
+if not re.fullmatch(r"[0-9a-f]{40}", new):
+    sys.exit(f"not a full commit id: {new!r}")
+
+temporary = None if args.clone else tempfile.TemporaryDirectory()
+clone = args.clone or pathlib.Path(temporary.name)
+if not args.clone:
+    # Two commits and their trees; a file is fetched when it is read.
+    run("git", "init", "--quiet", cwd=clone)
+    run("git", "remote", "add", "origin", UPSTREAM, cwd=clone)
+    run("git", "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", *{new, old}, cwd=clone)
+for commit in {new, old}:
+    if run("git", "cat-file", "-e", commit + "^{commit}", cwd=clone, expect=(0, 1, 128)).returncode:
+        run("git", "fetch", "--quiet", UPSTREAM, commit, cwd=clone)
+
+
+def read(revision, path):
+    return run("git", "cat-file", "blob", f"{revision}:{path}", cwd=clone).stdout
+
+
+# Upstream's SDK and shared sources at the new revision: path to git blob id.
+tree = run("git", "ls-tree", "-r", new, "--", SDK.rstrip("/"), "shared", cwd=clone).stdout.decode()
+files = {path: entry.split()[2] for entry, path in (line.split("\t", 1) for line in tree.splitlines())}
+algorithm = {path: sha for path, sha in sorted(files.items()) if scored(path)}
+
+# The tokenizer is a port, not a copy: a change upstream has to be carried
+# to tokenizer.rs by hand before its sources can be pinned.
+ported = [
+    path
+    for path in sorted(set(algorithm) | set(manifest["algorithm"]))
+    if path.startswith("shared/") and algorithm.get(path) != manifest["algorithm"].get(path)
+]
+if ported and not args.tokenizer_ported:
+    sys.exit(
+        f"upstream's tokenizer sources changed since {old[:7]}:\n  " + "\n  ".join(ported)
+        + "\nport the change to src-tauri/src/provider_testing/tokenizer.rs and its fixture"
+        + " (fixtures/tokenizer.json), then run again with --tokenizer-ported"
+    )
+
+# Every file to be written, by its path: nothing is until all of it is known.
+output = {}
+
+# The two files this build changed are merged over what upstream changed
+# since the revision they were last merged from.
+conflicts = []
+for name in GLUE:
+    ours = VENDOR / "src" / name
+    if args.merged:
+        if b"<<<<<<<" in ours.read_bytes():
+            sys.exit(f"{ours.relative_to(ROOT)} still has conflict markers")
+        continue
+    with tempfile.TemporaryDirectory() as scratch:
+        base, theirs = pathlib.Path(scratch, "base"), pathlib.Path(scratch, "theirs")
+        base.write_bytes(read(old, SDK + name))
+        theirs.write_bytes(read(new, SDK + name))
+        merge = run(
+            "git", "merge-file", "-p", "-L", "vela", "-L", old[:7], "-L", new[:7], ours, base, theirs,
+            expect=range(128),
+        )
+    output[ours] = merge.stdout
+    if merge.returncode:
+        conflicts.append(ours)
+if conflicts:
+    # Both are written as merged, so that --merged finds upstream's changes
+    # in the one that had no conflict too.
+    for path, content in output.items():
+        path.write_bytes(content)
+    sys.exit(
+        "conflicts in:\n  "
+        + "\n  ".join(str(path.relative_to(ROOT)) for path in conflicts)
+        + "\nresolve the markers, then run again with --merged; of this repository only "
+        + " and ".join(GLUE) + " were changed"
+    )
+
+# Everything else of the SDK is upstream's, byte for byte.
+for path in files:
+    name = path[len(SDK):]
+    if path.startswith(SDK) and name not in GLUE + TRANSPORT:
+        output[VENDOR / "src" / name] = read(new, path)
+gone = [
+    path
+    for path in sorted((VENDOR / "src").rglob("*"))
+    if path.is_file() and SDK + path.relative_to(VENDOR / "src").as_posix() not in files
+]
+
+# The bank as the app's own update packs it: the models' names and counts,
+# the detector, the tokenizer bank, and what scored them upstream.
+bank = json.loads(read(new, "data/unified_bank.json"))
+models = [
+    {key: model[key] for key in ("id", "display_name", "family", "family_name", "response_count")}
+    for model in bank["models"]
+]
+if not 0 < len(models) <= 256:
+    sys.exit(f"upstream's bank lists {len(models)} models, which the app's update refuses")
+upstream_cargo = read(new, "sdk/rust/Cargo.toml").decode()
+sdk = package_version(upstream_cargo)
+bundle = compact(
+    {
+        "revision": new,
+        "bank": {"built_at": bank["built_at"], "models": models},
+        "detector": base64.b64encode(read(new, "data/shared_detector.bin")).decode(),
+        "tokenizer": json.loads(read(new, "data/tokenizer_bank.json")),
+        "algorithm": algorithm,
+        "sdk": sdk,
+    }
+).encode()
+packed = io.BytesIO()
+with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=packed, mtime=0) as archive:
+    archive.write(bundle)
+packed = packed.getvalue()
+if max(len(bundle), len(packed)) > LIMIT:
+    sys.exit(f"the bundle is {len(bundle)} bytes ({len(packed)} packed), over the loader's {LIMIT}")
+output[RESOURCES / "bundle.json.gz"] = packed
+output[RESOURCES / "manifest.json"] = (
+    json.dumps(
+        {
+            "revision": new,
+            "sdk": sdk,
+            "sha256": hashlib.sha256(packed).hexdigest(),
+            "algorithm": algorithm,
+            "built_at": bank["built_at"],
+            "models": [{"id": model["id"], "name": model["display_name"]} for model in models],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    + "\n"
+).encode()
+
+# Upstream's own expectations of its SDK on this very data.
+conformance = json.loads(read(new, "sdk/conformance/analyze.json"))
+if conformance["data"]["built_at"] != bank["built_at"]:
+    sys.exit("upstream's conformance cases are for another build of its data")
+data = {
+    "built_at": bank["built_at"],
+    "source_revision": new,
+    "generator": "Upstream sdk/conformance/analyze.json at the same commit",
+}
+output[FIXTURE] = (compact({"data": data, "cases": conformance["cases"]}) + "\n").encode()
+
+# What names the pin: the package, the notes beside it, the notices.
+cargo = (VENDOR / "Cargo.toml").read_text(encoding="utf-8")
+output[VENDOR / "Cargo.toml"] = re.sub(r'^version = ".*"$', f'version = "{sdk}"', cargo, count=1, flags=re.M).encode()
+for path in (VENDOR / "UPSTREAM", VENDOR / "README.md", NOTICES):
+    text = path.read_text(encoding="utf-8")
+    output[path] = text.replace(old, new).replace(f"SDK {old_sdk}", f"SDK {sdk}").encode()
+for path in LICENSES:
+    output[path] = read(new, "LICENSE")
+
+for path, content in output.items():
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+for path in gone:
+    path.unlink()
+# Cargo works the package's new version into the lock file.
+run("cargo", "metadata", "--format-version", "1", "--manifest-path", ROOT / "src-tauri/Cargo.toml")
+
+before, after = dependencies(read(old, "sdk/rust/Cargo.toml").decode()), dependencies(upstream_cargo)
+changed = run(
+    "git", "status", "--porcelain", "--untracked-files=all", "--",
+    VENDOR, RESOURCES, FIXTURE, NOTICES, LICENSES[0], ROOT / "src-tauri/Cargo.lock",
+    cwd=ROOT,
+).stdout.decode()
+print(f"revision  {old} -> {new}")
+print(f"SDK       {old_sdk} -> {sdk}")
+print(f"models    {len(manifest['models'])} -> {len(models)}, built {bank['built_at']}")
+print(f"bundle    {len(packed)} bytes packed, {len(bundle)} unpacked (limit {LIMIT})")
+merged = [model["display_name"] for model in models if "/" in model["display_name"]]
+print("merged classes: " + (", ".join(merged) or "none"))
+for name in sorted(set(before) | set(after)):
+    if before.get(name) != after.get(name):
+        # The vendored package keeps its own list, without the transport's.
+        print(f"upstream dependency: {before.get(name, '(none)')} -> {after.get(name, '(none)')}")
+print("changed files:\n" + (changed.rstrip("\n") or "  (none)"))
+print("next: cargo test --locked --manifest-path src-tauri/Cargo.toml lm_detector")

@@ -6,6 +6,7 @@ import type {
   ProviderTestModels,
   ProviderTestingState,
 } from "./bridge-contracts";
+import { revision } from "../src-tauri/resources/lm-detector/manifest.json";
 import { gatewayPreview } from "./gateway-preview";
 import type { GatewayState } from "./types";
 type FingerprintBankState = ProviderTestingState["banks"]["lmDetector"];
@@ -17,7 +18,7 @@ const catalogs = new Map<string, ProviderTestModels>();
 const details = new Map<string, ProviderTestDetail>();
 const bank: FingerprintBankState = {
   source: "builtin",
-  version: { revision: "c111a9137e411293d4e1e34f75f2a73fb5c61896" },
+  version: { revision },
   models: [],
   checkedAt: null,
   updatedAt: null,
