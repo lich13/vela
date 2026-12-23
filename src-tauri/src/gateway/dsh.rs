@@ -1251,10 +1251,12 @@ fn restore_default(
     let Some((index, row)) = find_row(current, DEFAULT)? else {
         return Ok(());
     };
-    // Nor does one the user has pointed elsewhere: it is theirs, model and all.
+    // Nor does one the user has pointed elsewhere, or left naming no provider
+    // at all: it is theirs, model and all. Only a row that still names the
+    // route is the gateway's to put back.
     if row
         .get_mapping("config")
-        .is_some_and(|config| string(config.get("provider")).as_deref() != Some(ROUTE))
+        .is_none_or(|config| string(config.get("provider")).as_deref() != Some(ROUTE))
     {
         return Ok(());
     }
@@ -1434,14 +1436,18 @@ fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
             continue;
         }
         if routed {
-            // The row as DSH wrote it is the one kept, and put back on leaving.
-            if let Some(raw) = input.patch.before {
-                profile.patch.after = raw;
-            }
+            // The default as DSH wrote it is the one kept from here, and put
+            // back on leaving. Nothing else of the patch is taken for the
+            // gateway's: what the user added while away stays theirs.
+            let raw = input.patch.before.as_deref().unwrap_or("[]");
+            let Ok(after) = snapshot::chosen_again(&profile.patch.after, raw) else {
+                continue;
+            };
+            profile.patch.after = after;
         } else if let Ok(web) = release_web(home, profile) {
             // Where the plugins cannot be read or changed now, the tools stay
             // as they are until the profile is next brought up to date:
-            // `web::stale` still finds them out of place.
+            // `web::due` still finds them out of place.
             profile.web = web;
         }
         profile.options.make_default = routed;
@@ -1461,16 +1467,35 @@ fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
 /// what was written, and changes nothing else of it. Returns how the tools
 /// stand after.
 fn release_web(home: &Path, profile: &ProfileSnapshot) -> Result<web::Tools> {
-    if profile.web.untouched() {
+    settle_web(home, profile, web::Wanted::default(), 0)
+}
+/// Brings the web tools' settings in a profile's patch to `wanted`, and
+/// changes nothing else of it: the route stays as it stands, and so does the
+/// default every layer names. Returns how the tools stand after.
+fn settle_web(
+    home: &Path,
+    profile: &ProfileSnapshot,
+    wanted: web::Wanted,
+    port: u16,
+) -> Result<web::Tools> {
+    if wanted == web::Wanted::default() && profile.web.untouched() {
         return Ok(Default::default());
     }
     let input = Input::read(home, &profile.options.profile)?;
     let Some(raw) = input.patch.before.as_deref() else {
         return Ok(Default::default());
     };
-    let (file, seq) = patch_file(raw)?;
-    let (tools, _) = web::settle(&seq, &input, web::Wanted::default(), &profile.web, 0, &[])?;
+    let rows = web::rows_needed(raw, &input, wanted, &profile.web, port)?;
+    let (file, seq) = if rows.is_empty() {
+        patch_file(raw)?
+    } else {
+        editable_patch(raw, false, &rows)?
+    };
+    let (tools, missing) = web::settle(&seq, &input, wanted, &profile.web, port, &rows)?;
     let after = refold(raw, patch_text(&file, &seq)?);
+    if !missing.is_empty() || !web::holds(&sequence(&after)?, &tools) {
+        return Err(error("无法生成有效 DSH 补丁，原文件未修改"));
+    }
     if after == raw {
         return Ok(tools);
     }
@@ -1485,6 +1510,49 @@ fn release_web(home: &Path, profile: &ProfileSnapshot) -> Result<web::Tools> {
         Some(&storage::revision(Some(raw.as_bytes()))),
     )?;
     Ok(tools)
+}
+/// Sends the web tools of each attached profile where its sessions start, as
+/// the poll finds them: to the gateway where they start with the route and a
+/// provider takes the tool, and back where they were sent before otherwise.
+/// Only the tools' own settings are written, one profile at a time. The route
+/// and the default of every layer stay as they stand: what the user changed
+/// of them by hand is not written over from here, only by what they ask for.
+/// A profile that cannot be written holds up none of the others. Returns
+/// whether any profile was settled, and what the first one refused said.
+fn settle_tools(home: &Path, store: &mut super::model::Store) -> (bool, Result<()>) {
+    let taken = web::wanted(store);
+    let port = store.settings.port;
+    let mut refused = Ok(());
+    let Some(dsh) = store.dsh.as_mut() else {
+        return (false, refused);
+    };
+    let mut profiles = dsh.entries();
+    let mut changed = false;
+    for profile in profiles.values_mut().filter(|p| p.active) {
+        let Some(wanted) = web::due(taken, profile, home) else {
+            continue;
+        };
+        let name = profile.options.profile.clone();
+        let settled = dsh
+            .for_profile(&name)
+            .ok_or_else(conflict)
+            .and_then(|owned| check_owned(&owned, &Input::read(home, &name)?))
+            .and_then(|()| settle_web(home, profile, wanted, port));
+        match settled {
+            Ok(web) => {
+                profile.web = web;
+                if dsh.options.profile == name {
+                    dsh.web.clone_from(&profile.web);
+                }
+                changed = true;
+            }
+            Err(error) => refused = refused.and(Err(error)),
+        }
+    }
+    if changed {
+        dsh.profiles = profiles;
+    }
+    (changed, refused)
 }
 /// The files one DSH change rewrites together. Nothing is persisted about the
 /// transaction itself: a failed write puts the already written files back.
@@ -2047,8 +2115,10 @@ impl Gateway {
     /// itself: a profile whose sessions now start elsewhere takes its web
     /// tools back from the gateway, and one whose sessions start with the
     /// route again sends them there again, with no restart and nothing saved
-    /// here. Called round after round; the profiles are read only when one of
-    /// the files that name a default has changed since the round before.
+    /// here. Nothing else of a profile is written: not its route, nor the
+    /// default of any layer. Called round after round; the profiles are read
+    /// only when one of the files that name a default has changed since the
+    /// round before looked.
     pub fn follow_dsh(&self, watch: &mut Watch) {
         let stamps = |(home, names): (PathBuf, Vec<String>)| {
             let profiles = names.iter().map(|name| home.join("profiles").join(name));
@@ -2075,9 +2145,12 @@ impl Gateway {
             return;
         };
         let settled = self.settle_dsh_defaults(&home);
-        // Read again once written: what this wrote is no change to follow, and
-        // what could not be written is not tried again until a file changes.
-        watch.0 = self.attached_dsh().map(stamps).map(|(_, seen)| seen);
+        // What was seen before anything was done is what has been followed,
+        // whether or not all of it could be written. A file changed while this
+        // round was at work, by DSH or by the round itself, is read again by
+        // the next, which finds nothing left to write of this one's; and what
+        // could not be written is tried again once a file changes.
+        watch.0 = Some(seen);
         if let Err(error) = settled {
             if let Some(record) =
                 crate::events::Record::configuration_failure(ClientId::Dsh, &error, false)
@@ -2096,25 +2169,17 @@ impl Gateway {
         }
         let mut next = s.store.clone();
         let moved = settle_away(home, &mut next);
-        if moved {
-            // Kept whatever becomes of the others below.
+        // Nothing but the tools' settings is written from here, whatever has
+        // become of a profile's route and of the defaults around it by hand.
+        let (sent, refused) = settle_tools(home, &mut next);
+        if moved || sent {
+            // Kept whatever became of the profiles that were refused.
             s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
-            self.replace_store(&mut s, next.clone());
-        }
-        let stale = web::stale(&next, home);
-        let synced = if stale {
-            commit_mapping(&self.0.data, home, &mut next, &s.revision).map(|revision| {
-                s.revision = revision;
-                self.replace_store(&mut s, next);
-            })
-        } else {
-            Ok(())
-        };
-        drop(s);
-        if moved || stale {
+            self.replace_store(&mut s, next);
+            drop(s);
             self.0.registry.changed();
         }
-        synced
+        refused
     }
 }
 /// What the poll last saw of the files that say where the sessions of the

@@ -125,29 +125,36 @@ impl Wanted {
         }
     }
 }
-/// Whether an attached profile is not as the store's providers and its own
-/// default want it: a tool to send to the gateway with nothing settled for
-/// it, or one not to send whose settings were not taken back.
+/// What an attached profile is to send to the gateway, where it is not as
+/// the tools `taken` and its own default want it: a tool to send with
+/// nothing settled for it, or one not to send whose settings were not taken
+/// back. `None` where it stands as wanted.
+pub(super) fn due(taken: Wanted, profile: &ProfileSnapshot, home: &Path) -> Option<Wanted> {
+    let settled = |tool: &Tool| profile.web.group(*tool).state != State::Idle;
+    // Nothing taken and nothing settled is in order wherever the sessions
+    // start, and no file is read to say so.
+    if Tool::ALL
+        .iter()
+        .all(|tool| !taken.of(*tool) && !settled(tool))
+    {
+        return None;
+    }
+    // A profile that cannot be read is taken to stand as it was left.
+    let routed = routed(home, &profile.options.profile).unwrap_or(profile.options.make_default);
+    let wanted = taken.of_profile(routed);
+    Tool::ALL
+        .iter()
+        .any(|tool| wanted.of(*tool) != settled(tool))
+        .then_some(wanted)
+}
+/// Whether any attached profile is not as the store's providers and its own
+/// default want it.
 pub(in crate::gateway) fn stale(store: &Store, home: &Path) -> bool {
     let taken = wanted(store);
     store.dsh.as_ref().is_some_and(|snapshot| {
-        snapshot.entries().values().filter(|p| p.active).any(|p| {
-            let settled = |tool: &Tool| p.web.group(*tool).state != State::Idle;
-            // Nothing taken and nothing settled is in order wherever the
-            // sessions start, and no file is read to say so.
-            if Tool::ALL
-                .iter()
-                .all(|tool| !taken.of(*tool) && !settled(tool))
-            {
-                return false;
-            }
-            // A profile that cannot be read is taken to stand as it was left.
-            let routed = routed(home, &p.options.profile).unwrap_or(p.options.make_default);
-            let wanted = taken.of_profile(routed);
-            Tool::ALL
-                .iter()
-                .any(|tool| wanted.of(*tool) != settled(tool))
-        })
+        let profiles = snapshot.entries();
+        let mut attached = profiles.values().filter(|p| p.active);
+        attached.any(|p| due(taken, p, home).is_some())
     })
 }
 

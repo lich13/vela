@@ -136,11 +136,12 @@ pub(super) fn check(snapshot: &Snapshot, input: &Input) -> Result<()> {
         (&snapshot.settings, &input.settings, true),
     ] {
         if let Some(before) = before {
-            let current = current
-                .as_ref()
-                .and_then(|c| c.before.as_deref())
-                .ok_or_else(conflict)?;
-            reconcile(current, before, settings, false)?;
+            // A file taken away says nothing any more, like one emptied: a
+            // default it named is the user's to take out with it. Only the
+            // route written into it is missed.
+            let empty = if settings { "{}" } else { "[]" };
+            let current = current.as_ref().and_then(|c| c.before.as_deref());
+            reconcile(current.unwrap_or(empty), before, settings, false)?;
         } else if let Some(current) = current {
             if configs(&current.after, settings)?.1.contains_key(PI) {
                 return Err(conflict());
