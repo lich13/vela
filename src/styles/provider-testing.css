@@ -586,18 +586,10 @@
   align-items: center;
   gap: 8px;
 }
-.provider-test-banks {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
-  gap: 16px;
-}
-/* Sources share the row tracks: status cards end level and model lists start level. */
 .provider-test-bank-source {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: subgrid;
-  grid-row: span 2;
-  row-gap: 16px;
+  gap: 16px;
   min-width: 0;
 }
 .provider-test-bank-status {
@@ -614,9 +606,6 @@
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-}
-.provider-test-bank-status .provider-test-summary {
-  grid-template-columns: minmax(0, 1fr);
 }
 .provider-test-bank-status p {
   margin: 0;

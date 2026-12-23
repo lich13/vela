@@ -224,15 +224,22 @@ export type ProviderTestMode =
   | "tts"
   | "stt"
   | "realtime";
-export type DetectionEngine = "modelTrace" | "lmDetector";
 export type VerdictMode = "strict" | "relaxed";
 export type DetectionPlatform = {
-  engine: DetectionEngine;
-  modelTraceSamples: 1 | 3;
   lmDetectorSamples: 1 | 3;
   verdictMode?: VerdictMode;
   degradedModelId?: string;
 };
+/**
+ * What a server from before ModelTrace was removed (v0.63.1 and earlier) still
+ * reads from a request: the engine to use, which it takes for ModelTrace when
+ * none is named, and a sample count for that engine, which it checks. Both are
+ * fixed, and a server of this version reads past them.
+ */
+export const legacyEngine = {
+  engine: "lmDetector",
+  modelTraceSamples: 3,
+} as const;
 export type ProviderTestKind = "connection" | "fingerprint";
 export type ProviderAction = "settings" | "testing" | "edit";
 type ProviderTestRequest = {
@@ -309,7 +316,6 @@ export type ProviderTestJob = {
   automatic: boolean;
   canRetry: boolean;
   completionReason: string | null;
-  engine: DetectionEngine;
   sampleCount: number;
   resourceVersion: Record<string, unknown>;
   tokenizer: boolean;
@@ -362,7 +368,6 @@ type ProviderDegradation = {
   requestedModel: string;
   predictedModel: string;
   probability: number | null;
-  engine: DetectionEngine;
   verdictMode?: VerdictMode;
   degradedModelId?: string;
   basis?: "aggregate" | "sample_family" | null;
@@ -388,7 +393,7 @@ export type ProviderTestingState = {
   lastModels: Record<ProviderTestKind, string>;
   detection: ProviderDetection;
   degraded: Record<string, ProviderDegradation>;
-  banks: Record<DetectionEngine, FingerprintBankState>;
+  banks: { lmDetector: FingerprintBankState };
   platform: DetectionPlatform;
   error: string | null;
   detectionStatus: {
@@ -1163,7 +1168,10 @@ export type SharedCommands = {
   >;
   provider_test_save_prompt: Call<{ prompt: string }, void>;
   provider_test_set_platform: Call<
-    { clientId: ClientId; platform: DetectionPlatform },
+    {
+      clientId: ClientId;
+      platform: DetectionPlatform & typeof legacyEngine;
+    },
     void
   >;
   provider_test_start: Call<{ request: ProviderTestRequest }, ProviderTestJob>;
@@ -1194,7 +1202,7 @@ export type SharedCommands = {
     ProviderTestModels
   >;
   provider_test_update_bank: Call<
-    { engine: DetectionEngine },
+    Pick<typeof legacyEngine, "engine">,
     FingerprintBankState
   >;
   get_usage_state: Call<None, UsageState>;

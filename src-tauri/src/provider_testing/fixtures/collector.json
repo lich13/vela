@@ -15,7 +15,7 @@
         {
           "event": {
             "content_index": 0,
-            "delta": "ModelTrace ",
+            "delta": "Fixture ",
             "output_index": 0,
             "type": "response.output_text.delta"
           }
@@ -32,7 +32,7 @@
           "event": {
             "content_index": 0,
             "output_index": 0,
-            "text": "ModelTrace contract",
+            "text": "Fixture contract",
             "type": "response.output_text.done"
           }
         },
@@ -44,7 +44,7 @@
                 {
                   "content": [
                     {
-                      "text": "ModelTrace contract",
+                      "text": "Fixture contract",
                       "type": "output_text"
                     }
                   ],
@@ -78,7 +78,7 @@
         "protocol": "responses",
         "recognized": true,
         "returned_model": "fixture-model",
-        "text": "ModelTrace contract"
+        "text": "Fixture contract"
       },
       "id": "responses_delta_then_snapshot"
     },
