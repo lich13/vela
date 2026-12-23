@@ -2894,3 +2894,73 @@ async fn a_refusal_met_while_the_dials_fail_tells_how_many_did() {
         format!("error stopped 2 Tokyo：已停止自动重连：{}", error.message)
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_server_left_or_moved_while_its_first_alias_is_dialed_is_not_dialed_by_the_other() {
+    let bench = Bench::new();
+    let spare = MachineInput {
+        fallback_host: Some(SPARE.into()),
+        ..input(None, "Tokyo", HOST)
+    };
+    let saved = bench.service.save(&bench.state().revision, spare).await;
+    let tokyo = saved.unwrap().machines[0].id.clone();
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    assert_eq!(bench.fleet.dialed(), [HOST]);
+    // From here on the first alias takes longer to answer than the fallback
+    // is kept waiting for it.
+    let slow = Duration::from_secs(10);
+    let spared = |fleet: &Fleet| {
+        fleet
+            .dialed()
+            .iter()
+            .filter(|alias| *alias == SPARE)
+            .count()
+    };
+
+    // Switched away from a second into the dial that follows a loss.
+    bench.fleet.slow.lock().insert(HOST, slow);
+    bench.fleet.hang_up();
+    settle().await;
+    tokio::time::sleep(Duration::from_secs(REDIAL[0] + 1)).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed(), [HOST, HOST]);
+    bench.select(&osaka).await.unwrap();
+    tokio::time::sleep(GRACE * 12).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed(), [HOST, HOST, OTHER]);
+    assert_eq!(bench.fleet.connected().await, [OTHER]);
+
+    // Given another address a second into such a dial.
+    bench.fleet.slow.lock().clear();
+    bench.select(&tokyo).await.unwrap();
+    assert_eq!(spared(&bench.fleet), 0);
+    bench.fleet.slow.lock().insert(HOST, slow);
+    bench.fleet.hang_up();
+    settle().await;
+    tokio::time::sleep(Duration::from_secs(REDIAL[0] + 1)).await;
+    settle().await;
+    let dialed = bench.fleet.dialed().len();
+    let moved = input(Some(&tokyo), "Tokyo", "new.example.invalid");
+    let revision = bench.state().revision;
+    bench.service.save(&revision, moved).await.unwrap();
+    tokio::time::sleep(GRACE * 12).await;
+    settle().await;
+    assert_eq!(bench.fleet.dialed().len(), dialed);
+    assert_eq!(spared(&bench.fleet), 0);
+    assert!(bench.fleet.connected().await.is_empty());
+
+    // Left alone, such a dial does go on to the fallback.
+    let back = MachineInput {
+        fallback_host: Some(SPARE.into()),
+        ..input(Some(&tokyo), "Tokyo", HOST)
+    };
+    let revision = bench.state().revision;
+    bench.service.save(&revision, back).await.unwrap();
+    let again = bench.select(&tokyo).await.unwrap();
+    assert_eq!(again.connection.status, Status::Connected);
+    assert_eq!(spared(&bench.fleet), 1);
+    // The first alias finds its connection gone once it would answer.
+    tokio::time::sleep(slow).await;
+    assert_eq!(bench.fleet.connected().await, [SPARE]);
+}
