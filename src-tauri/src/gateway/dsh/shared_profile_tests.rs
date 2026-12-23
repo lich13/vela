@@ -1169,6 +1169,44 @@ async fn a_route_changed_by_hand_in_one_profile_holds_up_no_other_that_comes_bac
     assert!(kept(&gateway, "desktop"));
 }
 
+#[tokio::test]
+async fn a_default_taken_away_with_the_file_above_that_named_it_is_the_users_choice() {
+    let (home, _parent, gateway) = fixture();
+    let settings = home.path().join("settings.yaml");
+    fs::write(&settings, ABOVE).unwrap();
+    attach_all(home.path(), &gateway).await;
+    take_tools(home.path(), &gateway);
+    // Desktop is pointed elsewhere by its own row, and the file above, which
+    // named the default and held nothing of the route, is taken away.
+    pick(home.path(), "desktop", Some("relay"));
+    fs::remove_file(&settings).unwrap();
+    gateway.follow_dsh(&mut Watch::default());
+    assert!(!sent(home.path(), "desktop") && !kept(&gateway, "desktop"));
+    assert_attached(home.path(), &gateway, &["headless", "web"]);
+    gateway.stop_dsh(false).await.unwrap();
+    assert!(!settings.exists());
+    assert_eq!(
+        default_provider(home.path(), "desktop").as_deref(),
+        Some("relay")
+    );
+    for profile in ALL {
+        assert!(!routed(home.path(), profile) && !sent(home.path(), profile));
+    }
+
+    // A file above that held the route is missed: the route went with it.
+    let (home, _parent, gateway) = fixture();
+    fs::write(home.path().join(PATCH), DESKTOP).unwrap();
+    attach_all(home.path(), &gateway).await;
+    let above = fs::read_to_string(home.path().join(PATCH)).unwrap();
+    assert!(owned_route(&sequence(&above).unwrap()).unwrap().is_some());
+    fs::remove_file(home.path().join(PATCH)).unwrap();
+    let error = gateway.stop_dsh(false).await.err().unwrap();
+    assert_eq!(error.code, code::CONFLICT);
+    assert_eq!(active(&gateway), ALL);
+    fs::write(home.path().join(PATCH), above).unwrap();
+    gateway.stop_dsh(false).await.unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn what_a_round_could_not_write_is_tried_again_by_the_next() {
