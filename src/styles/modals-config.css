@@ -603,6 +603,17 @@
   flex-basis: 100%;
 }
 
+.dsh-routes {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.dsh-routes .dsh-results {
+  margin: 0;
+  font-size: 13px;
+}
+
 .dsh-mapping-row {
   display: grid;
   gap: 6px;

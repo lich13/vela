@@ -5,7 +5,11 @@ import { errorOf, type GatewayState } from "./types";
 import { useTransientError } from "./transient-error";
 import Modal from "./Modal";
 import { useDshCatalog } from "./dsh-catalog";
-import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
+import {
+  dshRouteLabel,
+  preferredDshProfile,
+  rememberDshProfile,
+} from "./dsh-profile";
 
 export async function connectDsh(
   state: GatewayState,
@@ -158,6 +162,27 @@ export default function DshProfile({
           <p className="form-error" role="alert">
             {catalog.error}
           </p>
+        )}
+        {!!preview?.states.length && (
+          <div className="dsh-routes">
+            <span className="muted">各 profile 新会话线路</span>
+            <ul className="dsh-results" aria-label="各 profile 新会话线路">
+              {preview.states.map(({ profile, current }) => (
+                <li key={profile}>
+                  <span>{profile}</span>
+                  {/* The ones that go elsewhere are the ones to notice. */}
+                  <span
+                    className={current.kind === "gateway" ? "muted" : undefined}
+                  >
+                    {dshRouteLabel(current)}
+                  </span>
+                  {current.kind === "unknown" && current.reason && (
+                    <span className="form-error">{current.reason}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {!!preview?.providers?.length && (
           <ul className="dsh-results">

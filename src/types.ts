@@ -319,7 +319,19 @@ export type GrokModel = {
   error: string | null;
 };
 export type CurrentConnection = {
-  kind: "gateway" | "provider" | "official" | "unmatched" | "unknown" | "mixed";
+  /**
+   * `official` is the vendor's own service reached with a key, and
+   * `officialAccount` the same reached as the account the client is signed in
+   * with.
+   */
+  kind:
+    | "gateway"
+    | "provider"
+    | "official"
+    | "officialAccount"
+    | "unmatched"
+    | "unknown"
+    | "mixed";
   id?: string;
   by?: "urlToken" | "urlOnly";
   host?: string;
