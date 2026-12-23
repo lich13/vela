@@ -1053,9 +1053,12 @@ impl Service {
         self.show(&mut inner, connection);
     }
 
-    /// A dial of the selected channel `number` failed, because of `error`.
-    /// The windows are told at once, unless they still show the server as
-    /// connecting after a connection lost less than `GRACE` ago.
+    /// A dial of the selected channel `number` failed, because of `error`,
+    /// whoever dialed: the dials that follow a lost connection, a retry or a
+    /// command. The windows are told at once, unless they still show the
+    /// server as connecting after a connection lost less than `GRACE` ago.
+    /// The server's own refusal, which no other dial changes, is told at
+    /// once whenever it comes, and ends the dialing after a lost connection.
     fn failed(&self, number: u64, error: &AppError) {
         let mut inner = self.inner.lock();
         // A later connection of the same channel may already be up.
@@ -1063,7 +1066,13 @@ impl Service {
         {
             return;
         }
-        if let Some(outage) = &mut inner.outage {
+        if error.code != remote::SSH {
+            if let Some(outage) = inner.outage.take() {
+                let attempt = Some(outage.failed).filter(|failed| *failed > 0);
+                let said = format!("已停止自动重连：{}", error.message);
+                self.journal(&inner, Level::Error, Action::Stopped, attempt, &said);
+            }
+        } else if let Some(outage) = &mut inner.outage {
             outage.error = error.message.clone();
             if outage.since.elapsed() < GRACE {
                 return;
@@ -1078,10 +1087,8 @@ impl Service {
     }
 
     /// A dial of the outage `id` failed. Answers whether to dial again: not
-    /// once the outage is over, and not after the server itself refused,
-    /// which no other dial changes.
+    /// once the outage is over, which the server's own refusal makes it.
     fn redial_failed(&self, id: u64, number: u64, error: &AppError) -> bool {
-        let refused = error.code != remote::SSH;
         {
             let mut inner = self.inner.lock();
             let Some(outage) = inner.outage.as_mut().filter(|outage| outage.id == id) else {
@@ -1089,21 +1096,18 @@ impl Service {
             };
             outage.failed += 1;
             let attempt = Some(outage.failed);
-            let news = outage.told.len() < TOLD && !outage.told.contains(&error.message);
+            let news = error.code == remote::SSH
+                && outage.told.len() < TOLD
+                && !outage.told.contains(&error.message);
             if news {
                 outage.told.push(error.message.clone());
-            }
-            if refused {
-                inner.outage = None;
-                let said = format!("已停止自动重连：{}", error.message);
-                self.journal(&inner, Level::Error, Action::Stopped, attempt, &said);
-            } else if news {
                 let said = format!("重连失败：{}", error.message);
                 self.journal(&inner, Level::Warning, Action::Waiting, attempt, &said);
             }
         }
         self.failed(number, error);
-        !refused
+        let inner = self.inner.lock();
+        inner.outage.as_ref().is_some_and(|outage| outage.id == id)
     }
 
     /// Tells this machine's journal what became of the selected server's
