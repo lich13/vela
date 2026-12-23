@@ -428,6 +428,62 @@ it.each([
   },
 );
 
+it("says how the scoring stands to upstream's, in the bank and on a report", async () => {
+  const user = userEvent.setup();
+  const provider = gateway.providers[0];
+  const state = states[provider.id];
+  const compat = { exact: false, sdk: "0.2.2", upstreamSdk: "0.4.0" };
+  const job = makeJob({
+    clientId: gateway.clientId,
+    providerId: provider.id,
+    expectedRevision: gateway.revision,
+    model: "gpt-6-sol",
+    endpoint: provider.baseUrl,
+    kind: "fingerprint",
+    concurrency: 1,
+  });
+  job.status = "completed";
+  job.report = {
+    prediction: "gpt-5.6-luna",
+    prediction_name: "gpt-5.6-luna",
+    probability: null,
+    used_outputs: 3,
+    results: [],
+    bank_version: { compat },
+    disposition: "downgrade",
+  };
+  state.jobs = [job];
+  open();
+  await user.click(await screen.findByRole("tab", { name: "模型指纹" }));
+  const detail = await screen.findByRole("region", { name: "测试详情" });
+  expect(await within(detail).findByText("兼容模式")).toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: "指纹库" }));
+  const source = within(screen.getByRole("region", { name: "LM Detector" }));
+  // A server from before v0.64.0 says nothing of it.
+  expect(source.queryByText("评分算法")).not.toBeInTheDocument();
+  state.banks.lmDetector.compat = compat;
+  await emit();
+  expect(source.getByText("评分算法").nextElementSibling).toHaveTextContent(
+    "兼容模式 · 上游 SDK 0.4.0，本版 SDK 0.2.2",
+  );
+  expect(source.getByText(/自动退队暂停/)).toBeInTheDocument();
+  state.banks.lmDetector.compat = { ...compat, upstreamSdk: null };
+  await emit();
+  expect(source.getByText("评分算法").nextElementSibling).toHaveTextContent(
+    "上游 SDK 未知",
+  );
+  state.banks.lmDetector.compat = {
+    exact: true,
+    sdk: "0.4.0",
+    upstreamSdk: "0.4.0",
+  };
+  await emit();
+  expect(source.getByText("评分算法").nextElementSibling).toHaveTextContent(
+    "与上游一致",
+  );
+  expect(source.queryByText(/自动退队暂停/)).not.toBeInTheDocument();
+});
+
 it("reports a failed update until the next one, with no source to choose", async () => {
   const user = userEvent.setup();
   const bank = states[gateway.providers[0].id].banks.lmDetector;

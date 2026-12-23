@@ -1,5 +1,6 @@
 {
   "revision": "c111a9137e411293d4e1e34f75f2a73fb5c61896",
+  "sdk": "0.2.2",
   "sha256": "d92457d269b54bfe97353e85d828d7eb1233ae3e0dc21114519392ce1b348a49",
   "algorithm": {
     "sdk/rust/src/analysis.rs": "9c46802905bcc228cdce2d66f5e31571054f4be3",

@@ -277,7 +277,7 @@ export type FingerprintReport = {
     minimum_numbers: number;
     accepted: boolean;
   }[];
-  bank_version: Record<string, unknown>;
+  bank_version: Record<string, unknown> & { compat?: FingerprintCompat };
 };
 type ProviderTestGroup = {
   index: number;
@@ -375,8 +375,19 @@ type ProviderDegradation = {
   queueRemoved: boolean;
   error: string | null;
 };
+/**
+ * How a build's scoring stands to the files upstream scored a bank's data
+ * with: the very same, or others that read the same data, by the SDK version
+ * on each side. A server from before v0.64.0 says nothing of it.
+ */
+type FingerprintCompat = {
+  exact: boolean;
+  sdk: string;
+  upstreamSdk: string | null;
+};
 type FingerprintBankState = {
   version?: Record<string, unknown>;
+  compat?: FingerprintCompat;
   source?: string;
   models: { id: string; name: string }[];
   checkedAt?: number | null;

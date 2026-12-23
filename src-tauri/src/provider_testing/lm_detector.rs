@@ -15,7 +15,12 @@ struct Bundle {
     bank: Value,
     detector: String,
     tokenizer: Value,
+    /// Upstream's scoring files at `revision`, each under its git blob id.
     algorithm: Value,
+    /// Upstream's SDK version at `revision`, which a bundle from before
+    /// v0.64.0 does not name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sdk: Option<String>,
 }
 pub(super) struct Resource {
     pub detector: lmfpd::Detector,
@@ -23,8 +28,13 @@ pub(super) struct Resource {
     metadata: Value,
 }
 impl Resource {
+    /// What a job records of the bank it runs on and a report of the one
+    /// that scored it: the data, and how this build stands to the files
+    /// upstream scored it with.
     pub fn version(&self) -> Value {
-        self.metadata["version"].clone()
+        let mut version = self.metadata["version"].clone();
+        version["compat"] = self.metadata["compat"].clone();
+        version
     }
     pub fn analyze(&self, outputs: &[lmfpd::Output]) -> Result<Value> {
         if outputs.is_empty() {
@@ -39,18 +49,24 @@ impl Resource {
         Ok(value)
     }
 }
+/// Whether a report was scored by the files upstream scored its data with.
+/// One that says nothing of it is from before the two could differ.
+pub(super) fn scored_as_upstream(report: &Value) -> bool {
+    report["bank_version"]["compat"]["exact"] != false
+}
 #[cfg(test)]
 fn unpack(raw: &[u8]) -> Result<Bundle> {
     let bytes = decompress_bounded(raw)?;
     let bundle: Bundle =
         serde_json::from_slice(&bytes).map_err(|_| failure("指纹资源包格式无效"))?;
-    validate(&bundle.revision, &bundle.algorithm)?;
+    validate(&bundle.revision)?;
     Ok(bundle)
 }
 #[cfg(test)]
 fn metadata(bundle: &Bundle, updated: bool) -> Value {
     json!({
         "version": {"revision": bundle.revision, "built_at": bundle.bank["built_at"]},
+        "compat": compat(&bundle.algorithm, bundle.sdk.as_deref()),
         "source": if updated { "cache" } else { "builtin" },
         "models": bundle.bank["models"]
             .as_array()
@@ -83,21 +99,46 @@ fn decompress_bounded(raw: &[u8]) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn validate(revision: &str, algorithm: &Value) -> Result<()> {
-    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
-    // Older valid caches also include SDK transport hashes; only the offline
-    // algorithms determine compatibility with this loader.
-    if !manifest["algorithm"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .all(|(path, hash)| algorithm.get(path) == Some(hash))
-        || revision.len() != 40
-        || !revision.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err(failure("上游指纹算法已变化，请升级应用"));
+/// Whether a bundle names the commit it was built from. What it holds is
+/// for the loader to read or refuse: upstream's data says of itself which
+/// layout it has, and its bank and detector name each other.
+fn validate(revision: &str) -> Result<()> {
+    if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(failure("指纹资源包格式无效"));
     }
     Ok(())
+}
+/// Whether a file of upstream's decides how a reply is scored. Of its SDK,
+/// the entry point, loader and error type are this build's own or unread by
+/// the scoring, and the transport is left out; of the shared sources, the
+/// tokenizer's are the ones ported here.
+fn scored(path: &str) -> bool {
+    match path.strip_prefix("sdk/rust/src/") {
+        Some(file) => !["data.rs", "error.rs", "lib.rs", "request.rs", "sample.rs"].contains(&file),
+        None => path.starts_with("shared/tokenizer-") && path.ends_with(".ts"),
+    }
+}
+/// How this build's scoring stands to upstream's at a bundle's revision.
+/// With the very files upstream scored the data with, the two agree; with
+/// others the data still loads and is scored, by the SDK this build pins,
+/// and what a report then says is no ground to take a provider out of the
+/// queue. A bundle from before v0.64.0 lists the files of the build that
+/// wrote it and no SDK version.
+fn compat(algorithm: &Value, sdk: Option<&str>) -> Value {
+    let manifest: Value = serde_json::from_str(MANIFEST).expect("bundled lm-detector manifest");
+    let upstream: serde_json::Map<_, _> = algorithm
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(path, _)| scored(path))
+        .map(|(path, hash)| (path.clone(), hash.clone()))
+        .collect();
+    let exact = manifest["algorithm"].as_object() == Some(&upstream);
+    json!({
+        "exact": exact,
+        "sdk": manifest["sdk"],
+        "upstreamSdk": if exact { manifest["sdk"].clone() } else { json!(sdk) },
+    })
 }
 #[derive(serde::Deserialize)]
 struct BankModelSummary {
@@ -113,11 +154,17 @@ struct BankHeaderSummary {
     #[serde(default)]
     models: Vec<BankModelSummary>,
 }
-fn metadata_from_bank_raw(revision: &str, bank_raw: &str, updated: bool) -> Result<Value> {
+fn metadata_from_bank_raw(
+    revision: &str,
+    bank_raw: &str,
+    compat: Value,
+    updated: bool,
+) -> Result<Value> {
     let header: BankHeaderSummary =
         serde_json::from_str(bank_raw).map_err(|_| failure("指纹资源包格式无效"))?;
     Ok(json!({
         "version": {"revision": revision, "built_at": header.built_at},
+        "compat": compat,
         "source": if updated { "cache" } else { "builtin" },
         "models": header.models.into_iter().map(|m| json!({"id": m.id, "name": m.display_name})).collect::<Vec<_>>(),
         "updating": false,
@@ -130,6 +177,8 @@ fn unpack_metadata(raw: &[u8], updated: bool) -> Result<Value> {
         revision: String,
         bank: Box<serde_json::value::RawValue>,
         algorithm: Value,
+        #[serde(default)]
+        sdk: Option<String>,
         // Full detector/tokenizer validation remains in the detection loader.
         #[serde(rename = "detector")]
         _detector: serde::de::IgnoredAny,
@@ -148,6 +197,7 @@ fn unpack_metadata(raw: &[u8], updated: bool) -> Result<Value> {
         revision,
         bank,
         algorithm,
+        sdk,
         _detector: _,
         _tokenizer: _,
     } = parsed.map_err(|e| {
@@ -157,8 +207,13 @@ fn unpack_metadata(raw: &[u8], updated: bool) -> Result<Value> {
             "指纹资源包格式无效"
         })
     })?;
-    validate(&revision, &algorithm)?;
-    metadata_from_bank_raw(&revision, bank.get(), updated)
+    validate(&revision)?;
+    metadata_from_bank_raw(
+        &revision,
+        bank.get(),
+        compat(&algorithm, sdk.as_deref()),
+        updated,
+    )
 }
 fn builtin_metadata() -> Value {
     let manifest: Value = serde_json::from_str(MANIFEST).expect("bundled lm-detector manifest");
@@ -167,6 +222,7 @@ fn builtin_metadata() -> Value {
             "revision": manifest["revision"],
             "built_at": manifest["built_at"],
         },
+        "compat": compat(&manifest["algorithm"], None),
         "source": "builtin",
         "models": manifest["models"],
         "updating": false,
@@ -189,9 +245,9 @@ fn load_or_fallback(directory: &Path, need_tokenizer: bool) -> Result<Resource> 
                 return Ok(resource);
             }
         }
-        // A damaged download, one scored by an older algorithm, or one built
-        // before the bundled data can only be fetched again: keeping it would
-        // be read and refused (or hide newer bundled models) at every start.
+        // A damaged download, one this build cannot read, or one built before
+        // the bundled data can only be fetched again: keeping it would be
+        // read and refused (or hide newer bundled models) at every start.
         let _ = std::fs::remove_file(&cache);
     }
     load_with(BUNDLE, false, need_tokenizer)
@@ -240,12 +296,19 @@ fn load_with(raw: &[u8], updated: bool, need_tokenizer: bool) -> Result<Resource
         #[serde(borrow)]
         tokenizer: &'a serde_json::value::RawValue,
         algorithm: Value,
+        #[serde(default)]
+        sdk: Option<String>,
     }
     let bytes = decompress_bounded(raw)?;
     let bundle: RawBundle<'_> =
         serde_json::from_slice(&bytes).map_err(|_| failure("指纹资源包格式无效"))?;
-    validate(&bundle.revision, &bundle.algorithm)?;
-    let metadata = metadata_from_bank_raw(&bundle.revision, bundle.bank.get(), updated)?;
+    validate(&bundle.revision)?;
+    let metadata = metadata_from_bank_raw(
+        &bundle.revision,
+        bundle.bank.get(),
+        compat(&bundle.algorithm, bundle.sdk.as_deref()),
+        updated,
+    )?;
     let tokenizer = need_tokenizer
         .then(|| tokenizer::Bank::from_json_str(bundle.tokenizer.get()))
         .transpose()?;
@@ -299,7 +362,13 @@ impl Service {
         Ok(resource)
     }
     fn install_lm_bundle(&self, raw: Vec<u8>) -> Result<Option<Arc<Resource>>> {
-        let resource = Arc::new(load_with(&raw, true, true)?);
+        // What was downloaded is upstream's own files, each checked against
+        // its tree. One this build cannot read is in a layout it does not
+        // know, and the data in use stays.
+        let resource = Arc::new(
+            load_with(&raw, true, true)
+                .map_err(|_| failure("上游指纹数据格式已变化，请升级应用"))?,
+        );
         if superseded(&resource.metadata["version"]["built_at"]) {
             return Ok(None);
         }
@@ -438,6 +507,44 @@ async fn tree(client: &reqwest::Client, api: &str, revision: &str) -> Result<Val
     }
     Ok(tree)
 }
+/// Every file under a directory of upstream's, by its path from there and
+/// its git blob id. A directory within it is one more request.
+async fn files(client: &reqwest::Client, api: &str, root: &str) -> Result<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    let mut pending = vec![(String::new(), root.to_owned())];
+    while let Some((prefix, sha)) = pending.pop() {
+        let tree = tree(client, api, &sha).await?;
+        for entry in tree["tree"].as_array().into_iter().flatten() {
+            let (Some(name), Some(sha)) = (entry["path"].as_str(), entry["sha"].as_str()) else {
+                continue;
+            };
+            match entry["type"].as_str() {
+                Some("blob") => found.push((format!("{prefix}{name}"), sha.to_owned())),
+                Some("tree") => pending.push((format!("{prefix}{name}/"), sha.to_owned())),
+                _ => {}
+            }
+        }
+    }
+    Ok(found)
+}
+/// The version a `Cargo.toml` gives its package.
+fn package_version(manifest: &str) -> Option<String> {
+    manifest
+        .lines()
+        .skip_while(|line| line.trim() != "[package]")
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with('['))
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "version").then(|| value.trim().trim_matches('"').to_owned())
+        })
+        .filter(|version| {
+            (1..=32).contains(&version.len())
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+        })
+}
 fn tree_entry<'a>(tree: &'a Value, path: &str, kind: &str) -> Result<&'a str> {
     tree["tree"]
         .as_array()
@@ -472,32 +579,47 @@ async fn download(
         tree(&client, api, tree_entry(&root, "sdk", "tree")?),
     )?;
     let rust = tree(&client, api, tree_entry(&sdk, "rust", "tree")?).await?;
-    let src = tree(&client, api, tree_entry(&rust, "src", "tree")?).await?;
-    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
-    for (path, hash) in manifest["algorithm"].as_object().unwrap() {
-        let directory = if path.starts_with("shared/") {
-            &shared
-        } else {
-            &src
-        };
-        let name = path.rsplit('/').next().unwrap();
-        if tree_entry(directory, name, "blob").ok() != hash.as_str() {
-            return Err(failure("上游指纹算法已变化，请升级应用"));
-        }
-    }
+    // The files upstream scores this data with go into the bundle as they
+    // are, whether or not they are the ones this build pins: what differs
+    // is shown as such, and only data that cannot be read is refused.
+    let algorithm: serde_json::Map<_, _> = files(&client, api, tree_entry(&rust, "src", "tree")?)
+        .await?
+        .into_iter()
+        .map(|(path, sha)| (format!("sdk/rust/src/{path}"), sha))
+        .chain(
+            shared["tree"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry["type"] == "blob")
+                .filter_map(|entry| {
+                    Some((
+                        format!("shared/{}", entry["path"].as_str()?),
+                        entry["sha"].as_str()?.to_owned(),
+                    ))
+                }),
+        )
+        .filter(|(path, _)| scored(path))
+        .map(|(path, sha)| (path, json!(sha)))
+        .collect();
     let mut files = HashMap::new();
-    for path in [
-        "data/unified_bank.json",
-        "data/shared_detector.bin",
-        "data/tokenizer_bank.json",
+    for (path, directory) in [
+        ("data/unified_bank.json", &data),
+        ("data/shared_detector.bin", &data),
+        ("data/tokenizer_bank.json", &data),
+        ("sdk/rust/Cargo.toml", &rust),
     ] {
-        let expected = tree_entry(&data, path.rsplit('/').next().unwrap(), "blob")?;
+        let expected = tree_entry(directory, path.rsplit('/').next().unwrap(), "blob")?;
         let raw = read(&client, &format!("{raw_source}/{revision}/{path}")).await?;
         if git_blob_digest(&raw) != expected {
             return Err(failure("指纹资源内容校验失败"));
         }
         files.insert(path, raw);
     }
+    let sdk = std::str::from_utf8(&files["sdk/rust/Cargo.toml"])
+        .ok()
+        .and_then(package_version)
+        .ok_or_else(|| failure("指纹库 SDK 版本无效"))?;
     let original: Value = serde_json::from_slice(&files["data/unified_bank.json"])
         .map_err(|_| failure("指纹库格式无效"))?;
     let models = original["models"]
@@ -527,7 +649,8 @@ async fn download(
         detector: STANDARD.encode(&files["data/shared_detector.bin"]),
         tokenizer: serde_json::from_slice(&files["data/tokenizer_bank.json"])
             .map_err(|_| failure("分词器库格式无效"))?,
-        algorithm: manifest["algorithm"].clone(),
+        algorithm: algorithm.into(),
+        sdk: Some(sdk),
     };
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
     gzip.write_all(&serde_json::to_vec(&bundle).map_err(|_| failure("指纹资源无法编码"))?)
@@ -540,62 +663,97 @@ async fn download(
 #[cfg(test)]
 mod tests {
     use super::super::tests::{
-        add, completed, enable_detection, fingerprint_request, fixture, lm_sample,
-        protocol_response, response, server, ua,
+        add, automatic_downgrade_round, completed, enable_detection, fingerprint_request,
+        fingerprint_response, fixture, lm_sample, protocol_response, response, server, ua,
     };
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[tokio::test]
-    async fn update_status_survives_restart_and_same_revision_skips_resource_requests() {
-        let bundle = unpack(BUNDLE).unwrap();
-        let files = HashMap::from([
+    /// The SDK version the stand-in upstream gives itself.
+    const UPSTREAM_SDK: &str = "9.8.7";
+    /// The files the update downloads, as upstream would serve a bundle's.
+    fn upstream_files(bundle: &Bundle) -> HashMap<String, Vec<u8>> {
+        HashMap::from([
             (
                 "data/unified_bank.json".to_owned(),
                 serde_json::to_vec(&bundle.bank).unwrap(),
             ),
             (
                 "data/shared_detector.bin".to_owned(),
-                STANDARD.decode(bundle.detector).unwrap(),
+                STANDARD.decode(&bundle.detector).unwrap(),
             ),
             (
                 "data/tokenizer_bank.json".to_owned(),
                 serde_json::to_vec(&bundle.tokenizer).unwrap(),
             ),
-        ]);
-        let branch = |path: &str, sha: char| json!({"path":path,"sha":sha.to_string().repeat(40),"type":"tree"});
-        let algorithms = |prefix: &str| {
-            bundle
-                .algorithm
-                .as_object()
-                .unwrap()
-                .iter()
-                .filter_map(|(path, sha)| {
-                    path.strip_prefix(prefix)
-                        .map(|path| json!({"path":path,"sha":sha,"type":"blob"}))
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut src = algorithms("sdk/rust/src/");
-        // Transport and entry point changes are unrelated to offline scoring.
-        src.extend(
-            ["lib.rs", "request.rs", "sample.rs"]
-                .map(|path| json!({"path":path,"sha":"changed-sdk-transport","type":"blob"})),
-        );
-        let trees = HashMap::from([
             (
-                "root".into(),
+                "sdk/rust/Cargo.toml".to_owned(),
+                format!("[package]\nname = \"lmfpd\"\nversion = \"{UPSTREAM_SDK}\"\n\n[dependencies]\nversion = \"0\"\n").into_bytes(),
+            ),
+        ])
+    }
+    /// Upstream's trees as the update asks for them, a directory a request:
+    /// the downloaded files, and what `listing` names under `sdk/rust/src/`
+    /// and `shared/`, where a directory of the SDK's is a tree of its own.
+    fn upstream_trees(listing: &Value, files: &HashMap<String, Vec<u8>>) -> HashMap<String, Value> {
+        let branch = |path: &str, sha: char| json!({"path":path,"sha":sha.to_string().repeat(40),"type":"tree"});
+        let blob = |path: &str, sha: &Value| json!({"path":path,"sha":sha,"type":"blob"});
+        let served = |path: &str| json!(git_blob_digest(&files[path]));
+        let (mut src, mut shared) = (Vec::new(), Vec::new());
+        let mut directories: HashMap<&str, Vec<Value>> = HashMap::new();
+        for (path, sha) in listing.as_object().unwrap() {
+            if let Some(name) = path.strip_prefix("shared/") {
+                shared.push(blob(name, sha));
+            } else if let Some(file) = path.strip_prefix("sdk/rust/src/") {
+                match file.split_once('/') {
+                    Some((directory, name)) => directories
+                        .entry(directory)
+                        .or_default()
+                        .push(blob(name, sha)),
+                    None => src.push(blob(file, sha)),
+                }
+            }
+        }
+        let mut trees = HashMap::new();
+        for (directory, entries) in directories {
+            let sha = git_blob_digest(directory.as_bytes());
+            src.push(json!({"path":directory,"sha":sha,"type":"tree"}));
+            trees.insert(sha, json!({"tree":entries}));
+        }
+        trees.extend([
+            (
+                "root".to_owned(),
                 json!({"tree":[branch("data", 'd'), branch("sdk", 'e'), branch("shared", 'c')]}),
             ),
             (
                 "d".repeat(40),
-                json!({"tree":files.iter().map(|(path, bytes)| json!({"path":path.strip_prefix("data/").unwrap(),"sha":git_blob_digest(bytes),"type":"blob"})).collect::<Vec<_>>()}),
+                json!({"tree":files.keys().filter_map(|path| Some(blob(path.strip_prefix("data/")?, &served(path)))).collect::<Vec<_>>()}),
             ),
             ("e".repeat(40), json!({"tree":[branch("rust", 'f')]})),
-            ("f".repeat(40), json!({"tree":[branch("src", 'a')]})),
+            (
+                "f".repeat(40),
+                json!({"tree":[branch("src", 'a'), blob("Cargo.toml", &served("sdk/rust/Cargo.toml"))]}),
+            ),
             ("a".repeat(40), json!({"tree":src})),
-            ("c".repeat(40), json!({"tree":algorithms("shared/")})),
+            ("c".repeat(40), json!({"tree":shared})),
         ]);
+        trees
+    }
+    /// The file a raw request names after its revision.
+    fn raw_file<'a>(files: &'a HashMap<String, Vec<u8>>, path: &str) -> Option<&'a Vec<u8>> {
+        files.get(path.trim_start_matches('/').split_once('/')?.1)
+    }
+
+    #[tokio::test]
+    async fn update_status_survives_restart_and_same_revision_skips_resource_requests() {
+        let bundle = unpack(BUNDLE).unwrap();
+        let files = upstream_files(&bundle);
+        let mut listing = bundle.algorithm.clone();
+        // Transport and entry point changes are unrelated to offline scoring.
+        for path in ["data.rs", "error.rs", "lib.rs", "request.rs", "sample.rs"] {
+            listing[format!("sdk/rust/src/{path}")] = "changed-sdk-transport".into();
+        }
+        let trees = upstream_trees(&listing, &files);
         let mode = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let state = mode.clone();
@@ -612,15 +770,16 @@ mod tests {
             } else if let Some(sha) = path.strip_prefix("/git/trees/") {
                 let mut tree = trees.get(sha).unwrap_or(&trees["root"]).clone();
                 if mode == 4 && sha == "a".repeat(40) {
-                    tree["tree"][0]["sha"] = json!("incompatible-algorithm");
+                    let changed = tree["tree"].as_array_mut().unwrap().iter_mut().find(|entry| entry["path"] == "analysis.rs").unwrap();
+                    changed["sha"] = json!("changed-scoring");
                 }
                 if mode == 5 { tree["truncated"] = true.into(); }
                 response(200, "application/json", tree.to_string())
-            } else if let Some((_, name)) = path.split_once("/data/") {
-                if mode == 3 {
+            } else if let Some(file) = raw_file(&files, &path) {
+                if mode == 3 && path.contains("/data/") {
                     response(200, "application/octet-stream", "corrupt fixture")
                 } else {
-                    response(200, "application/octet-stream", files[&format!("data/{name}")].clone())
+                    response(200, "application/octet-stream", file.clone())
                 }
             } else {
                 response(404, "text/plain", "unknown fixture path")
@@ -656,6 +815,7 @@ mod tests {
             3
         );
         assert_eq!(updated["version"]["revision"], "1".repeat(40));
+        assert_eq!(updated["compat"]["exact"], true);
         assert_eq!(updated["updatedAt"], service.now());
         assert_eq!(original.version()["revision"], bundle.revision);
         let saved = std::fs::read(dir.path().join(CACHE)).unwrap();
@@ -668,7 +828,7 @@ mod tests {
         assert_eq!(unchanged["result"], "up-to-date");
         assert_eq!(unchanged["updatedAt"], updated["updatedAt"]);
         assert_eq!(*requests.lock(), vec!["/commits/main"]);
-        for failure_mode in [2, 3, 4, 5] {
+        for failure_mode in [2, 3, 5] {
             mode.store(failure_mode, Ordering::SeqCst);
             service.0.clock.fetch_add(1000, Ordering::SeqCst);
             let failed = service.update_lm_bank_from(&source, &source).await.unwrap();
@@ -680,6 +840,20 @@ mod tests {
             let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
             assert_eq!(status(&mut restarted.0.data.lock()), failed);
         }
+        // Upstream scoring by another file is no failure: its data is read
+        // all the same, and says so until this build pins that file too.
+        mode.store(4, Ordering::SeqCst);
+        service.0.clock.fetch_add(1000, Ordering::SeqCst);
+        let compatible = service.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(compatible["result"], "updated");
+        assert_eq!(compatible["version"]["revision"], "2".repeat(40));
+        let pinned: Value = serde_json::from_str(MANIFEST).unwrap();
+        assert_eq!(
+            compatible["compat"],
+            json!({"exact":false,"sdk":pinned["sdk"],"upstreamSdk":UPSTREAM_SDK})
+        );
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), compatible);
 
         // An unusable local bundle is dropped without a copy, so the built-in
         // one is what a matching revision is compared with.
@@ -831,9 +1005,17 @@ mod tests {
         corrupt[end] ^= 1;
         assert!(unpack_metadata(&corrupt, false).is_err());
         assert!(unpack_metadata(&BUNDLE[..BUNDLE.len() - 8], false).is_err());
-        let mut invalid = unpack(BUNDLE).unwrap();
-        invalid.algorithm = json!({});
-        assert!(unpack_metadata(&pack(&invalid), false).is_err());
+        // Which files scored the data is told, not judged; a bundle that
+        // names no commit is not one.
+        let mut other = unpack(BUNDLE).unwrap();
+        other.algorithm = json!({});
+        assert_eq!(
+            unpack_metadata(&pack(&other), true).unwrap(),
+            metadata(&other, true)
+        );
+        assert_eq!(metadata(&other, true)["compat"]["exact"], false);
+        other.revision = "main".into();
+        assert!(unpack_metadata(&pack(&other), true).is_err());
         let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
         gzip.write_all(&serde_json::to_vec(&bundle).unwrap())
             .unwrap();
@@ -931,7 +1113,7 @@ mod tests {
         }
     }
     #[test]
-    fn bundled_bank_lists_new_models_and_evicts_previous_algorithm_cache() {
+    fn bundled_bank_lists_new_models_and_keeps_a_cache_scored_by_other_files() {
         let resource = load(BUNDLE, false).unwrap();
         assert_eq!(resource.detector.models().len(), 83);
         for id in [
@@ -961,37 +1143,58 @@ mod tests {
             .collect();
         assert_eq!(merged, vec![("gpt-6-astra", "gpt-6-astra/6.1-sol")]);
 
-        // A cache written by the previous release carries its challenge hashes.
+        // A cache whose data was scored upstream by other files than this
+        // build's is read like any other and marked, as is one from a
+        // release that listed its own files and no SDK version.
         for (changed, previous) in [
             (
                 "sdk/rust/src/challenge.rs",
                 "e6430c11899532acf55c2fd7a95f2d0d3befe51d",
             ),
             (
-                "sdk/rust/src/templates.json",
+                "sdk/rust/src/rerank/kernel.rs",
                 "d33e19614172f4c683908ebd7bc7a721b6e6a48d",
             ),
         ] {
             let (dir, service) = fixture();
-            let mut old = unpack(BUNDLE).unwrap();
-            old.revision = "59ce13d1d206f29d980a9c2f8e494d7dee36402a".into();
-            old.algorithm[changed] = previous.into();
-            std::fs::write(dir.path().join(CACHE), pack(&old)).unwrap();
+            let mut other = unpack(BUNDLE).unwrap();
+            other.revision = "59ce13d1d206f29d980a9c2f8e494d7dee36402a".into();
+            other.algorithm[changed] = previous.into();
+            std::fs::write(dir.path().join(CACHE), pack(&other)).unwrap();
             let status = initial_status(dir.path());
-            assert_eq!(status["source"], "builtin");
-            assert_eq!(
-                status["version"]["revision"],
-                "c111a9137e411293d4e1e34f75f2a73fb5c61896"
-            );
-            assert!(!dir.path().join(CACHE).exists());
-            std::fs::write(dir.path().join(CACHE), pack(&old)).unwrap();
+            assert_eq!(status["source"], "cache");
+            assert_eq!(status["version"]["revision"], other.revision);
+            assert_eq!(status["compat"]["exact"], false);
+            assert!(status["compat"]["upstreamSdk"].is_null());
             let loaded = service.lm_resource().unwrap();
-            assert_eq!(loaded.metadata["source"], "builtin");
-            assert!(!dir.path().join(CACHE).exists());
+            assert_eq!(loaded.metadata, status);
+            assert!(dir.path().join(CACHE).exists());
+            let report = loaded
+                .analyze(&[lmfpd::Output {
+                    text: lm_sample(0),
+                    expected_count: 300,
+                }])
+                .unwrap();
+            assert_eq!(report["bank_version"]["compat"], status["compat"]);
+            assert!(!scored_as_upstream(&report));
         }
+        let builtin = load(BUNDLE, false).unwrap();
+        assert_eq!(builtin.metadata["compat"]["exact"], true);
+        assert!(scored_as_upstream(
+            &builtin
+                .analyze(&[lmfpd::Output {
+                    text: lm_sample(0),
+                    expected_count: 300,
+                }])
+                .unwrap()
+        ));
+        // A report from before any of this says nothing and stands as it was.
+        assert!(scored_as_upstream(
+            &json!({"bank_version":{"revision":"fixture"}})
+        ));
     }
     #[tokio::test]
-    async fn update_after_cold_incompatible_cache_eviction_skips_redundant_download() {
+    async fn update_from_a_cold_start_keeps_a_readable_cache_and_drops_an_unreadable_one() {
         let mut old = unpack(BUNDLE).unwrap();
         let pinned_revision = old.revision.clone();
         old.revision = "33fb43f26670be0ed7817ab13e5c4c4731ccb76a".into();
@@ -1001,7 +1204,7 @@ mod tests {
 
         let requests = Arc::new(Mutex::new(Vec::new()));
         let hits = requests.clone();
-        let rev = pinned_revision.clone();
+        let rev = old.revision.clone();
         let port = server(move |request| {
             let path = request.uri().path().to_owned();
             hits.lock().push(request.uri().to_string());
@@ -1017,17 +1220,19 @@ mod tests {
         .await;
         let source = format!("http://127.0.0.1:{port}");
         let (dir, service) = fixture();
-        // Cold start directly into update_lm_bank_from with an incompatible cache on disk
-        // (no prior initial_status or lm_resource call).
+        // Cold start directly into update_lm_bank_from with a cache on disk whose data
+        // other files scored upstream (no prior initial_status or lm_resource call): it
+        // is what upstream still serves, and stays.
         std::fs::write(dir.path().join(CACHE), &stale_bytes).unwrap();
         let cold = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
         let updated = cold.update_lm_bank_from(&source, &source).await.unwrap();
         assert_eq!(updated["result"], "up-to-date");
-        assert_eq!(updated["source"], "builtin");
-        assert_eq!(updated["version"]["revision"], pinned_revision);
+        assert_eq!(updated["source"], "cache");
+        assert_eq!(updated["version"]["revision"], old.revision);
+        assert_eq!(updated["compat"]["exact"], false);
         assert!(updated["error"].is_null());
         assert_eq!(*requests.lock(), vec!["/commits/main"]);
-        assert!(!dir.path().join(CACHE).exists());
+        assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), stale_bytes);
 
         // Also confirm a cache with valid metadata but unreadable detector bytes
         // updates lm_status back to builtin even when the remote check fails.
@@ -1052,10 +1257,17 @@ mod tests {
         let mut bundle = unpack(BUNDLE).unwrap();
         bundle.revision = revision.into();
         bundle.bank["built_at"] = built_at.into();
+        edit_header(&mut bundle, |header| {
+            header["bank_built_at"] = built_at.into()
+        });
+        pack(&bundle)
+    }
+    /// Rewrites the JSON header a detector file begins with.
+    fn edit_header(bundle: &mut Bundle, edit: impl FnOnce(&mut Value)) {
         let raw_detector = STANDARD.decode(&bundle.detector).unwrap();
         let header_len = u32::from_le_bytes(raw_detector[..4].try_into().unwrap()) as usize;
         let mut header: Value = serde_json::from_slice(&raw_detector[4..4 + header_len]).unwrap();
-        header["bank_built_at"] = built_at.into();
+        edit(&mut header);
         let planes_start = (4 + header_len).div_ceil(4) * 4;
         let new_header = serde_json::to_vec(&header).unwrap();
         let mut rebuilt = Vec::new();
@@ -1066,7 +1278,6 @@ mod tests {
         }
         rebuilt.extend_from_slice(&raw_detector[planes_start..]);
         bundle.detector = STANDARD.encode(&rebuilt);
-        pack(&bundle)
     }
     #[test]
     fn bundled_bank_replaces_older_compatible_cache_and_keeps_newer_cache() {
@@ -1109,7 +1320,7 @@ mod tests {
         gzip.finish().unwrap()
     }
     #[test]
-    fn incompatible_or_corrupt_update_keeps_current_bundle() {
+    fn unreadable_or_corrupt_update_keeps_current_bundle() {
         let (dir, service) = super::super::tests::fixture();
         let current = service.lm_resource().unwrap();
         service.install_lm_bundle(BUNDLE.to_vec()).unwrap();
@@ -1117,9 +1328,19 @@ mod tests {
         let mut invalid = unpack(BUNDLE).unwrap();
         invalid.bank["built_at"] = "invalid".into();
         assert!(service.install_lm_bundle(pack(&invalid)).is_err());
-        let mut incompatible = unpack(BUNDLE).unwrap();
-        incompatible.algorithm = json!({});
-        assert!(service.install_lm_bundle(pack(&incompatible)).is_err());
+        // Data in a layout this build does not know asks for a newer build.
+        let mut relaid = unpack(BUNDLE).unwrap();
+        edit_header(&mut relaid, |header| {
+            header["schema"] = "shared-detector-v3".into()
+        });
+        assert_eq!(
+            service
+                .install_lm_bundle(pack(&relaid))
+                .err()
+                .unwrap()
+                .message,
+            "上游指纹数据格式已变化，请升级应用"
+        );
         let mut corrupt = BUNDLE.to_vec();
         corrupt[100] ^= 1;
         assert!(service.install_lm_bundle(corrupt).is_err());
@@ -1127,13 +1348,17 @@ mod tests {
         mismatched.tokenizer["classes"][0]["counts"] = json!([]);
         assert!(service.install_lm_bundle(pack(&mismatched)).is_err());
         assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), original);
-        assert_eq!(
-            current.version()["revision"],
-            "c111a9137e411293d4e1e34f75f2a73fb5c61896"
-        );
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        assert_eq!(current.version()["revision"], manifest["revision"]);
+        // Readable data is installed whichever files scored it upstream.
+        let mut other = unpack(BUNDLE).unwrap();
+        other.algorithm = json!({});
+        let installed = service.install_lm_bundle(pack(&other)).unwrap().unwrap();
+        assert_eq!(installed.metadata["compat"]["exact"], false);
+        assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), pack(&other));
     }
     #[test]
-    fn older_cache_transport_hashes_do_not_reject_compatible_scoring_data() {
+    fn older_cache_transport_hashes_leave_the_same_scoring_files_exact() {
         let (dir, service) = fixture();
         let mut legacy = unpack(BUNDLE).unwrap();
         legacy.revision = "567e11d65a48d4fbba2713cc4dfbe685cdd05a73".into();
@@ -1147,61 +1372,19 @@ mod tests {
         );
         let status = initial_status(dir.path());
         assert_eq!(status["source"], "cache");
+        assert_eq!(status["compat"]["exact"], true);
         assert!(status["error"].is_null());
         legacy.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into();
-        assert!(load(&pack(&legacy), true).is_err());
+        assert_eq!(
+            load(&pack(&legacy), true).unwrap().metadata["compat"]["exact"],
+            false
+        );
     }
+    /// An upstream serving a bundle's data, scored there by the files the
+    /// bundle lists.
     async fn mock_upstream(bundle: Bundle) -> (String, Arc<Mutex<Vec<String>>>) {
-        let files = HashMap::from([
-            (
-                "data/unified_bank.json".to_owned(),
-                serde_json::to_vec(&bundle.bank).unwrap(),
-            ),
-            (
-                "data/shared_detector.bin".to_owned(),
-                STANDARD.decode(&bundle.detector).unwrap(),
-            ),
-            (
-                "data/tokenizer_bank.json".to_owned(),
-                serde_json::to_vec(&bundle.tokenizer).unwrap(),
-            ),
-        ]);
-        let branch = |path: &str, sha: char| json!({"path": path, "sha": sha.to_string().repeat(40), "type": "tree"});
-        let algorithms = |prefix: &str| {
-            bundle
-                .algorithm
-                .as_object()
-                .unwrap()
-                .iter()
-                .filter_map(|(path, sha)| {
-                    path.strip_prefix(prefix)
-                        .map(|path| json!({"path": path, "sha": sha, "type": "blob"}))
-                })
-                .collect::<Vec<_>>()
-        };
-        let trees = HashMap::from([
-            (
-                "root".into(),
-                json!({"tree": [branch("data", 'd'), branch("sdk", 'e'), branch("shared", 'c')]}),
-            ),
-            (
-                "d".repeat(40),
-                json!({
-                    "tree": files
-                        .iter()
-                        .map(|(path, bytes)| json!({
-                            "path": path.strip_prefix("data/").unwrap(),
-                            "sha": git_blob_digest(bytes),
-                            "type": "blob",
-                        }))
-                        .collect::<Vec<_>>()
-                }),
-            ),
-            ("e".repeat(40), json!({"tree": [branch("rust", 'f')]})),
-            ("f".repeat(40), json!({"tree": [branch("src", 'a')]})),
-            ("a".repeat(40), json!({"tree": algorithms("sdk/rust/src/")})),
-            ("c".repeat(40), json!({"tree": algorithms("shared/")})),
-        ]);
+        let files = upstream_files(&bundle);
+        let trees = upstream_trees(&bundle.algorithm, &files);
         let revision = bundle.revision;
         let requests = Arc::new(Mutex::new(Vec::new()));
         let hits = requests.clone();
@@ -1217,12 +1400,8 @@ mod tests {
             } else if let Some(sha) = path.strip_prefix("/git/trees/") {
                 let tree = trees.get(sha).unwrap_or(&trees["root"]);
                 response(200, "application/json", tree.to_string())
-            } else if let Some((_, name)) = path.split_once("/data/") {
-                response(
-                    200,
-                    "application/octet-stream",
-                    files[&format!("data/{name}")].clone(),
-                )
+            } else if let Some(file) = raw_file(&files, &path) {
+                response(200, "application/octet-stream", file.clone())
             } else {
                 response(404, "text/plain", "unknown fixture path")
             };
@@ -1230,6 +1409,103 @@ mod tests {
         })
         .await;
         (format!("http://127.0.0.1:{port}"), requests)
+    }
+    #[tokio::test]
+    async fn data_scored_by_files_this_build_lacks_installs_and_stays_marked_after_restart() {
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let newer_rev = "7777777000000000000000000000000000000000";
+        let mut newer = unpack(&retime_bundle("2099-01-01T00:00:00Z", newer_rev)).unwrap();
+        // Upstream has moved on: a file changed, others came in a directory
+        // of their own, and the transport is none of this build's business.
+        for (path, sha) in [
+            ("sdk/rust/src/analysis.rs", "1".repeat(40)),
+            ("sdk/rust/src/numeric.rs", "2".repeat(40)),
+            ("sdk/rust/src/rerank/kernel.rs", "3".repeat(40)),
+            ("sdk/rust/src/rerank/mod.rs", "4".repeat(40)),
+            ("sdk/rust/src/request.rs", "5".repeat(40)),
+            ("shared/tokenizer-usage.ts", "6".repeat(40)),
+            ("shared/rerank.ts", "7".repeat(40)),
+        ] {
+            newer.algorithm[path] = sha.into();
+        }
+        let mut scoring = newer.algorithm.clone();
+        for path in ["sdk/rust/src/request.rs", "shared/rerank.ts"] {
+            scoring.as_object_mut().unwrap().remove(path);
+        }
+        let (source, requests) = mock_upstream(newer).await;
+        let (dir, service) = fixture();
+        let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(updated["result"], "updated");
+        assert_eq!(updated["source"], "cache");
+        assert_eq!(updated["version"]["revision"], newer_rev);
+        assert_eq!(
+            updated["compat"],
+            json!({"exact":false,"sdk":manifest["sdk"],"upstreamSdk":UPSTREAM_SDK})
+        );
+        // The directory was read as a tree of its own.
+        assert!(requests
+            .lock()
+            .contains(&format!("/git/trees/{}", git_blob_digest(b"rerank"))));
+        // What the bundle keeps is upstream's list, not this build's pins.
+        let cached = unpack(&std::fs::read(dir.path().join(CACHE)).unwrap()).unwrap();
+        assert_eq!(cached.algorithm, scoring);
+        assert_eq!(cached.sdk.as_deref(), Some(UPSTREAM_SDK));
+
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), updated);
+        assert_eq!(
+            restarted.lm_resource().unwrap().metadata["compat"],
+            updated["compat"]
+        );
+    }
+    #[tokio::test]
+    async fn a_downgrade_scored_by_other_files_than_upstreams_is_reported_and_dequeues_nothing() {
+        let port = server(|_| async { fingerprint_response(&lm_sample(0)) }).await;
+        let (dir, service) = fixture();
+        let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
+        ua(&service, ClientId::Codex);
+        let mut other = unpack(BUNDLE).unwrap();
+        other.revision = "7777777000000000000000000000000000000000".into();
+        other.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into();
+        std::fs::write(dir.path().join(CACHE), pack(&other)).unwrap();
+        service.0.data.lock().lm_status = None;
+
+        let round = automatic_downgrade_round(&service, &id).await;
+        assert_eq!(round.job.status, "completed");
+        let report = round.job.report.as_ref().unwrap();
+        assert_eq!(report["disposition"], "downgrade");
+        assert_eq!(report["bank_version"]["compat"]["exact"], false);
+        let state = service.state(ClientId::Codex, &id).unwrap();
+        assert!(state.degraded.is_empty());
+        let gateway = service.gateway(ClientId::Codex).unwrap();
+        assert!(gateway.test_candidates().unwrap()[0].queued);
+
+        // The same round on the files upstream scored with takes it out.
+        std::fs::remove_file(dir.path().join(CACHE)).unwrap();
+        service.0.data.lock().lm_status = None;
+        service.0.clock.fetch_add(10 * 60_000, Ordering::SeqCst);
+        let round = automatic_downgrade_round(&service, &id).await;
+        assert_eq!(
+            round.job.report.as_ref().unwrap()["bank_version"]["compat"]["exact"],
+            true
+        );
+        assert!(service.state(ClientId::Codex, &id).unwrap().degraded[&id].queue_removed);
+        assert!(!gateway.test_candidates().unwrap()[0].queued);
+    }
+    #[test]
+    fn package_version_reads_the_package_table_alone() {
+        assert_eq!(
+            package_version("[package]\nname = \"lmfpd\"\nversion = \"0.4.0\"\n[dependencies]\nversion = \"1\"\n").as_deref(),
+            Some("0.4.0")
+        );
+        for invalid in [
+            "[dependencies]\nversion = \"1\"\n",
+            "[package]\nname = \"lmfpd\"\n[dependencies]\nversion = \"1\"\n",
+            "[package]\nversion = \"<script>\"\n",
+            "[package]\nversion = \"\"\n",
+        ] {
+            assert!(package_version(invalid).is_none(), "{invalid}");
+        }
     }
     #[tokio::test]
     async fn corrupt_cache_fallback_refreshes_cached_status_and_relaxed_scheduler_catalog() {

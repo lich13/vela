@@ -1120,7 +1120,22 @@ export default function ProviderTesting({
                       <dt>更新时间</dt>
                       <dd>{date(bank.updatedAt)}</dd>
                     </div>
+                    {bank.compat && (
+                      <div>
+                        <dt>评分算法</dt>
+                        <dd>
+                          {bank.compat.exact
+                            ? "与上游一致"
+                            : `兼容模式 · 上游 SDK ${bank.compat.upstreamSdk ?? "未知"}，本版 SDK ${bank.compat.sdk}`}
+                        </dd>
+                      </div>
+                    )}
                   </dl>
+                  {bank.compat?.exact === false && (
+                    <p className="provider-test-hint">
+                      上游为这份指纹数据评分所用的算法与本版不同，本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。
+                    </p>
+                  )}
                   {!updating && failure && (
                     <p className="provider-test-error" role="alert">
                       {failure}
@@ -1406,6 +1421,9 @@ function TestResult({
                 </span>
                 {job.report?.initial && (
                   <span className="provider-test-inline-meta">初步判断</span>
+                )}
+                {job.report?.bank_version.compat?.exact === false && (
+                  <span className="provider-test-inline-meta">兼容模式</span>
                 )}
               </dd>
             </div>

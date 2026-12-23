@@ -863,7 +863,7 @@ fn three_samples(service: &Service) {
         )
         .unwrap();
 }
-fn fingerprint_response(text: &str) -> Response<Full<Bytes>> {
+pub(super) fn fingerprint_response(text: &str) -> Response<Full<Bytes>> {
     response(
         200,
         "text/event-stream",
@@ -872,6 +872,47 @@ fn fingerprint_response(text: &str) -> Response<Full<Bytes>> {
             json!({"type":"response.completed","response":{"model":"fixture-returned","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":text}]}]}})
         ),
     )
+}
+/// Queues the provider and runs one scheduled round on it, asking for a model
+/// the samples of `lm_sample` read as a downgrade of.
+pub(super) async fn automatic_downgrade_round(service: &Service, id: &str) -> Detail {
+    let gateway = service.gateway(ClientId::Codex).unwrap();
+    if !gateway.test_candidates().unwrap()[0].queued {
+        gateway
+            .edit(
+                Edit::QueueProvider {
+                    id: id.into(),
+                    queued: true,
+                },
+                &gateway.view().revision,
+                service.0.path.parent().unwrap(),
+            )
+            .unwrap();
+    }
+    seed_catalog(service, id, &[DOWNGRADED_MODEL]);
+    let state = service.state(ClientId::Codex, id).unwrap();
+    let mut detection = state.detection;
+    detection.enabled = true;
+    detection.mode = "fixed".into();
+    detection.model = DOWNGRADED_MODEL.into();
+    detection.interval_minutes = 1;
+    service
+        .set_detection(ClientId::Codex, id, detection, &state.revision)
+        .unwrap();
+    service
+        .0
+        .data
+        .lock()
+        .saved
+        .detection_timing
+        .get_mut(&scope_key(ClientId::Codex, id))
+        .unwrap()
+        .anchor_at = Some(service.now() - 60_000);
+    let mut request = fingerprint_request(service, id, 1);
+    request.model = DOWNGRADED_MODEL.into();
+    seed_catalog(service, id, &[DOWNGRADED_MODEL]);
+    let job = service.start_job(request, true).unwrap();
+    completed(service, &job.id).await
 }
 pub(super) fn fingerprint_request(service: &Service, id: &str, concurrency: usize) -> Request {
     let mut request = request(service, ClientId::Codex, id);
@@ -1467,26 +1508,8 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
         .degraded
         .is_empty());
     assert!(gateway.test_candidates().unwrap()[0].queued);
-    let state = service.state(ClientId::Codex, &id).unwrap();
-    let mut detection = state.detection;
-    detection.enabled = true;
-    detection.mode = "fixed".into();
-    detection.model = DOWNGRADED_MODEL.into();
-    detection.interval_minutes = 1;
-    service
-        .set_detection(ClientId::Codex, &id, detection, &state.revision)
-        .unwrap();
-    service
-        .0
-        .data
-        .lock()
-        .saved
-        .detection_timing
-        .get_mut(&scope_key(ClientId::Codex, &id))
-        .unwrap()
-        .anchor_at = Some(service.now() - 60_000);
-    let job = service.start_job(downgraded(), true).unwrap();
-    let result = completed(&service, &job.id).await;
+    let result = automatic_downgrade_round(&service, &id).await;
+    let job = &result.job;
     assert!(result.job.completion_reason.is_none());
     assert_eq!(
         result.job.groups.iter().map(|g| g.attempts).sum::<usize>(),

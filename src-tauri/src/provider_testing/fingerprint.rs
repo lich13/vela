@@ -243,6 +243,11 @@ impl Service {
         let Some(report) = job.report.as_ref() else {
             return;
         };
+        // Scored by other files than upstream's own, a report is shown and
+        // takes no provider out of the queue.
+        if !lm_detector::scored_as_upstream(report) {
+            return;
+        }
         let (basis, group_indexes) = if job.verdict_mode == VerdictMode::Relaxed {
             if downgrade::relaxed_verdict(&job, report) != "downgrade" {
                 return;
