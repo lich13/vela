@@ -382,10 +382,24 @@ export default function ProviderTesting({
     endpointAvailable &&
     (kind !== "connection" || !!prompt?.trim()) &&
     ((kind === "connection" && !model) || (modelAvailable && !catalogLoading));
+  // A server from before v0.64.0 says which engine a platform is set to, and
+  // runs ModelTrace unless that is LM Detector, whose settings are all this
+  // page shows and sends. Such a platform is moved over before a fingerprint
+  // test is asked of the server, or it would run what the page does not show.
+  const adoptEngine = async () => {
+    if (!platform?.engine || platform.engine === legacyEngine.engine) return;
+    await command("provider_test_set_platform", {
+      clientId: gateway.clientId,
+      platform: { ...platform, ...legacyEngine },
+    });
+  };
   const start = () =>
     perform(async () => {
       if (!(await promptState.flush())) return;
-      if (kind === "fingerprint" && !(await flushDegradedModel())) return;
+      if (kind === "fingerprint") {
+        await adoptEngine();
+        if (!(await flushDegradedModel())) return;
+      }
       const promptSnapshot = promptState.snapshot();
       const current = await command("get_gateway", {
         clientId: gateway.clientId,
@@ -1141,7 +1155,8 @@ export default function ProviderTesting({
                   </dl>
                   {bank.compat?.exact === false && (
                     <p className="provider-test-hint">
-                      上游为这份指纹数据评分所用的算法与本版不同，本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。
+                      上游为这份指纹数据评分所用的算法文件或 SDK
+                      版本与本版不同，或版本无从确认；本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动退队暂停；升级应用后恢复。
                     </p>
                   )}
                   {!updating && failure && (

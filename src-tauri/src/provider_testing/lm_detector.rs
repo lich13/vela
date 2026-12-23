@@ -119,11 +119,14 @@ fn scored(path: &str) -> bool {
     }
 }
 /// How this build's scoring stands to upstream's at a bundle's revision.
-/// With the very files upstream scored the data with, the two agree; with
-/// others the data still loads and is scored, by the SDK this build pins,
-/// and what a report then says is no ground to take a provider out of the
-/// queue. A bundle from before v0.64.0 lists the files of the build that
-/// wrote it and no SDK version.
+/// The two agree with the very files upstream scored the data with, in the
+/// SDK version this build pins: the version stands for the SDK's files no
+/// id is pinned of, its entry point and loader, which this build has its
+/// own of. With other files, another version, or none named (a bundle from
+/// before v0.64.0 lists the files of the build that wrote it and no SDK
+/// version) the data still loads and is scored, by the SDK this build
+/// pins, and what a report then says is no ground to take a provider out
+/// of the queue.
 fn compat(algorithm: &Value, sdk: Option<&str>) -> Value {
     let manifest: Value = serde_json::from_str(MANIFEST).expect("bundled lm-detector manifest");
     let upstream: serde_json::Map<_, _> = algorithm
@@ -133,11 +136,12 @@ fn compat(algorithm: &Value, sdk: Option<&str>) -> Value {
         .filter(|(path, _)| scored(path))
         .map(|(path, hash)| (path.clone(), hash.clone()))
         .collect();
-    let exact = manifest["algorithm"].as_object() == Some(&upstream);
+    let exact = manifest["algorithm"].as_object() == Some(&upstream)
+        && sdk.is_some_and(|sdk| manifest["sdk"] == sdk);
     json!({
         "exact": exact,
         "sdk": manifest["sdk"],
-        "upstreamSdk": if exact { manifest["sdk"].clone() } else { json!(sdk) },
+        "upstreamSdk": sdk,
     })
 }
 #[derive(serde::Deserialize)]
@@ -222,7 +226,7 @@ fn builtin_metadata() -> Value {
             "revision": manifest["revision"],
             "built_at": manifest["built_at"],
         },
-        "compat": compat(&manifest["algorithm"], None),
+        "compat": compat(&manifest["algorithm"], manifest["sdk"].as_str()),
         "source": "builtin",
         "models": manifest["models"],
         "updating": false,
@@ -389,18 +393,26 @@ impl Service {
         if data.lm_updating {
             return Err(failure("指纹库正在更新"));
         }
-        let cache = self.0.path.parent().unwrap().join(CACHE);
-        if let Err(error) = std::fs::remove_file(&cache) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(failure("指纹库缓存无法删除，请重试"));
-            }
-        }
-        *lm = None;
-        data.lm_status = Some(builtin_metadata());
-        data.lm_error = None;
+        // What the last update left to show is given up first. Were the
+        // download deleted first and this then not saved, it would be gone
+        // with the built-in bank shown as the one last checked and updated,
+        // and nothing left to restore from.
         let mut next = data.saved.clone();
         next.lm_bank = SavedLmBank::default();
-        let out = self.save(&mut data, next).map(|()| status(&mut data));
+        self.save(&mut data, next)?;
+        let cache = self.0.path.parent().unwrap().join(CACHE);
+        let out = match std::fs::remove_file(&cache) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                // The download stays in use, and the restore can be asked again.
+                Err(failure("指纹库缓存无法删除，请重试"))
+            }
+            _ => {
+                *lm = None;
+                data.lm_status = Some(builtin_metadata());
+                data.lm_error = None;
+                Ok(status(&mut data))
+            }
+        };
         drop(data);
         drop(lm);
         self.changed();
@@ -557,23 +569,16 @@ async fn files(client: &reqwest::Client, api: &str, root: &str) -> Result<Vec<(S
     }
     Ok(found)
 }
-/// The version a `Cargo.toml` gives its package.
+/// The version a `Cargo.toml` gives its package, where it writes one out:
+/// a package may as well take its workspace's.
 fn package_version(manifest: &str) -> Option<String> {
-    manifest
-        .lines()
-        .skip_while(|line| line.trim() != "[package]")
-        .skip(1)
-        .take_while(|line| !line.trim_start().starts_with('['))
-        .find_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            (key.trim() == "version").then(|| value.trim().trim_matches('"').to_owned())
-        })
-        .filter(|version| {
-            (1..=32).contains(&version.len())
-                && version
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
-        })
+    let manifest = manifest.parse::<toml_edit::DocumentMut>().ok()?;
+    let version = manifest.get("package")?.get("version")?.as_str()?;
+    ((1..=32).contains(&version.len())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b)))
+    .then(|| version.to_owned())
 }
 fn tree_entry<'a>(tree: &'a Value, path: &str, kind: &str) -> Result<&'a str> {
     tree["tree"]
@@ -646,10 +651,12 @@ async fn download(
         }
         files.insert(path, raw);
     }
+    // Which SDK upstream's is its package says. Where that cannot be told
+    // the data is none the worse: the bundle names no version, and is
+    // marked as scored by an SDK that is not known to be this build's.
     let sdk = std::str::from_utf8(&files["sdk/rust/Cargo.toml"])
         .ok()
-        .and_then(package_version)
-        .ok_or_else(|| failure("指纹库 SDK 版本无效"))?;
+        .and_then(package_version);
     let original: Value = serde_json::from_slice(&files["data/unified_bank.json"])
         .map_err(|_| failure("指纹库格式无效"))?;
     let models = original["models"]
@@ -680,7 +687,7 @@ async fn download(
         tokenizer: serde_json::from_slice(&files["data/tokenizer_bank.json"])
             .map_err(|_| failure("分词器库格式无效"))?,
         algorithm: algorithm.into(),
-        sdk: Some(sdk),
+        sdk,
     };
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
     gzip.write_all(&serde_json::to_vec(&bundle).map_err(|_| failure("指纹资源无法编码"))?)
@@ -699,10 +706,16 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// The SDK version the stand-in upstream gives itself.
+    /// An SDK version of upstream's other than the one this build pins.
     const UPSTREAM_SDK: &str = "9.8.7";
-    /// The files the update downloads, as upstream would serve a bundle's.
+    /// The files the update downloads, as upstream would serve a bundle's,
+    /// its SDK of the version the bundle names: one that names none takes
+    /// its version from a workspace, which the package alone does not tell.
     fn upstream_files(bundle: &Bundle) -> HashMap<String, Vec<u8>> {
+        let version = match &bundle.sdk {
+            Some(sdk) => format!("version = \"{sdk}\" # as released"),
+            None => "version.workspace = true".to_owned(),
+        };
         HashMap::from([
             (
                 "data/unified_bank.json".to_owned(),
@@ -718,7 +731,10 @@ mod tests {
             ),
             (
                 "sdk/rust/Cargo.toml".to_owned(),
-                format!("[package]\nname = \"lmfpd\"\nversion = \"{UPSTREAM_SDK}\"\n\n[dependencies]\nversion = \"0\"\n").into_bytes(),
+                format!(
+                    "[package]\nname = \"lmfpd\"\n{version}\n\n[dependencies]\nversion = \"0\"\n"
+                )
+                .into_bytes(),
             ),
         ])
     }
@@ -880,7 +896,7 @@ mod tests {
         let pinned: Value = serde_json::from_str(MANIFEST).unwrap();
         assert_eq!(
             compatible["compat"],
-            json!({"exact":false,"sdk":pinned["sdk"],"upstreamSdk":UPSTREAM_SDK})
+            json!({"exact":false,"sdk":pinned["sdk"],"upstreamSdk":pinned["sdk"]})
         );
         let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
         assert_eq!(status(&mut restarted.0.data.lock()), compatible);
@@ -1440,10 +1456,13 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), pack(&other));
     }
     #[test]
-    fn older_cache_transport_hashes_leave_the_same_scoring_files_exact() {
+    fn a_cache_from_before_sdk_versions_were_kept_is_read_and_not_taken_for_upstreams_scoring() {
         let (dir, service) = fixture();
+        // Such a cache lists the files of the build that wrote it, its entry
+        // point, loader and transport among them, and names no SDK version.
         let mut legacy = unpack(BUNDLE).unwrap();
         legacy.revision = "567e11d65a48d4fbba2713cc4dfbe685cdd05a73".into();
+        legacy.sdk = None;
         legacy.algorithm["sdk/rust/src/lib.rs"] = "old-sdk-entry".into();
         legacy.algorithm["sdk/rust/src/request.rs"] = "old-sdk-transport".into();
         legacy.algorithm["sdk/rust/src/data.rs"] = "old-loader".into();
@@ -1452,15 +1471,88 @@ mod tests {
             service.lm_resource().unwrap().version()["revision"],
             legacy.revision
         );
+        // Its scoring files are the pinned ones, of an SDK nothing tells.
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
         let status = initial_status(dir.path());
         assert_eq!(status["source"], "cache");
-        assert_eq!(status["compat"]["exact"], true);
-        assert!(status["error"].is_null());
-        legacy.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into();
         assert_eq!(
-            load(&pack(&legacy), true).unwrap().metadata["compat"]["exact"],
-            false
+            status["compat"],
+            json!({"exact":false,"sdk":manifest["sdk"],"upstreamSdk":null})
         );
+        assert!(status["error"].is_null());
+    }
+    #[tokio::test]
+    async fn only_the_pinned_files_of_the_pinned_sdk_score_as_upstream_did() {
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let pinned = &manifest["sdk"];
+        let agreed = json!({"exact":true,"sdk":pinned,"upstreamSdk":pinned});
+        let scored_by = |bundle: &Bundle| {
+            let resource = load(&pack(bundle), true).unwrap();
+            let report = resource
+                .analyze(&[lmfpd::Output {
+                    text: lm_sample(0),
+                    expected_count: 300,
+                }])
+                .unwrap();
+            assert_eq!(
+                report["bank_version"]["compat"],
+                resource.metadata["compat"]
+            );
+            (
+                resource.metadata["compat"].clone(),
+                scored_as_upstream(&report),
+            )
+        };
+        // The pinned files of the pinned SDK, as the built-in bank's are.
+        let mut bundle = unpack(BUNDLE).unwrap();
+        assert_eq!(scored_by(&bundle), (agreed.clone(), true));
+        assert_eq!(builtin_metadata()["compat"], agreed);
+        // The same files of another SDK: what changed is in a file no id is
+        // pinned of, the entry point or the loader.
+        bundle.sdk = Some(UPSTREAM_SDK.into());
+        assert_eq!(
+            scored_by(&bundle),
+            (
+                json!({"exact":false,"sdk":pinned,"upstreamSdk":UPSTREAM_SDK}),
+                false
+            )
+        );
+        // The same files of an SDK the bundle does not name.
+        bundle.sdk = None;
+        assert_eq!(
+            scored_by(&bundle),
+            (
+                json!({"exact":false,"sdk":pinned,"upstreamSdk":null}),
+                false
+            )
+        );
+        // Another file of the pinned SDK version.
+        bundle.sdk = unpack(BUNDLE).unwrap().sdk;
+        bundle.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into();
+        assert_eq!(
+            scored_by(&bundle),
+            (
+                json!({"exact":false,"sdk":pinned,"upstreamSdk":pinned}),
+                false
+            )
+        );
+
+        // An update from an upstream whose SDK version alone moved on is
+        // installed, and says which version that is.
+        let newer_rev = "7777777000000000000000000000000000000000";
+        let mut newer = unpack(&retime_bundle("2099-01-01T00:00:00Z", newer_rev)).unwrap();
+        newer.sdk = Some(UPSTREAM_SDK.into());
+        let (source, _) = mock_upstream(newer).await;
+        let (dir, service) = fixture();
+        let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(updated["result"], "updated");
+        assert_eq!(updated["version"]["revision"], newer_rev);
+        assert_eq!(
+            updated["compat"],
+            json!({"exact":false,"sdk":pinned,"upstreamSdk":UPSTREAM_SDK})
+        );
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), updated);
     }
     /// An upstream serving a bundle's data, scored there by the files the
     /// bundle lists.
@@ -1610,12 +1702,49 @@ mod tests {
         assert_eq!(service.restore_lm_bank().unwrap(), restored);
     }
     #[tokio::test]
+    async fn a_restore_whose_state_cannot_be_saved_keeps_the_downloaded_bank() {
+        let newer_rev = "7777777000000000000000000000000000000000";
+        let newer = retime_bundle("2099-01-01T00:00:00Z", newer_rev);
+        let (source, _) = mock_upstream(unpack(&newer).unwrap()).await;
+        let (dir, service) = fixture();
+        let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(updated["source"], "cache");
+        assert_eq!(updated["result"], "updated");
+        let downloaded = std::fs::read(dir.path().join(CACHE)).unwrap();
+
+        // The state file changed under the service, which saves nothing over it.
+        let mut external = std::fs::read(&service.0.path).unwrap();
+        external.push(b' ');
+        std::fs::write(&service.0.path, &external).unwrap();
+        assert!(service.restore_lm_bank().is_err());
+        assert_eq!(std::fs::read(&service.0.path).unwrap(), external);
+        assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), downloaded);
+        assert_eq!(status(&mut service.0.data.lock()), updated);
+        assert_eq!(
+            service.lm_resource().unwrap().version()["revision"],
+            newer_rev
+        );
+
+        // The download is still there to go back from, once the state is
+        // read as it now is.
+        let reread = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut reread.0.data.lock()), updated);
+        let restored = reread.restore_lm_bank().unwrap();
+        assert_eq!(restored["source"], "builtin");
+        for key in ["checkedAt", "updatedAt", "result", "error"] {
+            assert!(restored[key].is_null(), "{key}");
+        }
+        assert!(!dir.path().join(CACHE).exists());
+    }
+    #[tokio::test]
     async fn data_scored_by_files_this_build_lacks_installs_and_stays_marked_after_restart() {
         let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
         let newer_rev = "7777777000000000000000000000000000000000";
         let mut newer = unpack(&retime_bundle("2099-01-01T00:00:00Z", newer_rev)).unwrap();
-        // Upstream has moved on: a file changed, others came in a directory
-        // of their own, and the transport is none of this build's business.
+        // Upstream has moved on to another SDK: a file changed, others came
+        // in a directory of their own, and the transport is none of this
+        // build's business.
+        newer.sdk = Some(UPSTREAM_SDK.into());
         for (path, sha) in [
             ("sdk/rust/src/analysis.rs", "1".repeat(40)),
             ("sdk/rust/src/later.rs", "2".repeat(40)),
@@ -1658,53 +1787,98 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn a_downgrade_scored_by_other_files_than_upstreams_is_reported_and_dequeues_nothing() {
+    async fn a_downgrade_not_scored_as_upstream_did_is_reported_and_dequeues_nothing() {
         let port = server(|_| async { fingerprint_response(&lm_sample(0)) }).await;
-        let (dir, service) = fixture();
-        let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
-        ua(&service, ClientId::Codex);
-        let mut other = unpack(BUNDLE).unwrap();
-        other.revision = "7777777000000000000000000000000000000000".into();
-        other.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into();
-        std::fs::write(dir.path().join(CACHE), pack(&other)).unwrap();
-        service.0.data.lock().lm_status = None;
+        // Scored upstream by another file, or by the same files of another SDK.
+        let moved_on: [fn(&mut Bundle); 2] = [
+            |other: &mut Bundle| {
+                other.algorithm["sdk/rust/src/analysis.rs"] = "changed-scoring".into()
+            },
+            |other: &mut Bundle| other.sdk = Some(UPSTREAM_SDK.into()),
+        ];
+        for move_on in moved_on {
+            let (dir, service) = fixture();
+            let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
+            ua(&service, ClientId::Codex);
+            let mut other = unpack(BUNDLE).unwrap();
+            other.revision = "7777777000000000000000000000000000000000".into();
+            move_on(&mut other);
+            std::fs::write(dir.path().join(CACHE), pack(&other)).unwrap();
+            service.0.data.lock().lm_status = None;
 
-        let round = automatic_downgrade_round(&service, &id).await;
-        assert_eq!(round.job.status, "completed");
-        let report = round.job.report.as_ref().unwrap();
-        assert_eq!(report["disposition"], "downgrade");
-        assert_eq!(report["bank_version"]["compat"]["exact"], false);
-        let state = service.state(ClientId::Codex, &id).unwrap();
-        assert!(state.degraded.is_empty());
-        let gateway = service.gateway(ClientId::Codex).unwrap();
-        assert!(gateway.test_candidates().unwrap()[0].queued);
+            let round = automatic_downgrade_round(&service, &id).await;
+            assert_eq!(round.job.status, "completed");
+            let report = round.job.report.as_ref().unwrap();
+            assert_eq!(report["disposition"], "downgrade");
+            assert_eq!(report["bank_version"]["compat"]["exact"], false);
+            let state = service.state(ClientId::Codex, &id).unwrap();
+            assert!(state.degraded.is_empty());
+            let gateway = service.gateway(ClientId::Codex).unwrap();
+            assert!(gateway.test_candidates().unwrap()[0].queued);
 
-        // The same round on the files upstream scored with takes it out.
-        std::fs::remove_file(dir.path().join(CACHE)).unwrap();
-        service.0.data.lock().lm_status = None;
-        service.0.clock.fetch_add(10 * 60_000, Ordering::SeqCst);
-        let round = automatic_downgrade_round(&service, &id).await;
-        assert_eq!(
-            round.job.report.as_ref().unwrap()["bank_version"]["compat"]["exact"],
-            true
-        );
-        assert!(service.state(ClientId::Codex, &id).unwrap().degraded[&id].queue_removed);
-        assert!(!gateway.test_candidates().unwrap()[0].queued);
+            // The same round on the files upstream scored with, of its SDK,
+            // takes it out.
+            std::fs::remove_file(dir.path().join(CACHE)).unwrap();
+            service.0.data.lock().lm_status = None;
+            service.0.clock.fetch_add(10 * 60_000, Ordering::SeqCst);
+            let round = automatic_downgrade_round(&service, &id).await;
+            assert_eq!(
+                round.job.report.as_ref().unwrap()["bank_version"]["compat"]["exact"],
+                true
+            );
+            assert!(service.state(ClientId::Codex, &id).unwrap().degraded[&id].queue_removed);
+            assert!(!gateway.test_candidates().unwrap()[0].queued);
+        }
     }
     #[test]
     fn package_version_reads_the_package_table_alone() {
-        assert_eq!(
-            package_version("[package]\nname = \"lmfpd\"\nversion = \"0.4.0\"\n[dependencies]\nversion = \"1\"\n").as_deref(),
-            Some("0.4.0")
-        );
-        for invalid in [
+        for written in [
+            "[package]\nname = \"lmfpd\"\nversion = \"0.4.0\"\n[dependencies]\nversion = \"1\"\n",
+            // As TOML may write it: a comment after it, other quotes, other spacing.
+            "[package]\nversion = \"0.4.0\" # the SDK's\n",
+            "[package]\nversion='0.4.0'\n",
+            "package = { name = \"lmfpd\", version = \"0.4.0\" }\n",
+        ] {
+            assert_eq!(
+                package_version(written).as_deref(),
+                Some("0.4.0"),
+                "{written}"
+            );
+        }
+        for untold in [
             "[dependencies]\nversion = \"1\"\n",
             "[package]\nname = \"lmfpd\"\n[dependencies]\nversion = \"1\"\n",
             "[package]\nversion = \"<script>\"\n",
             "[package]\nversion = \"\"\n",
+            "[package]\nversion.workspace = true\n",
+            "[package]\nversion = 4\n",
+            "[package\nversion = \"0.4.0\"\n",
         ] {
-            assert!(package_version(invalid).is_none(), "{invalid}");
+            assert!(package_version(untold).is_none(), "{untold}");
         }
+    }
+    #[tokio::test]
+    async fn an_update_whose_sdk_version_cannot_be_told_installs_and_says_it_is_unknown() {
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let newer_rev = "7777777000000000000000000000000000000000";
+        // The very files this build pins, in a package that writes no version.
+        let mut newer = unpack(&retime_bundle("2099-01-01T00:00:00Z", newer_rev)).unwrap();
+        newer.sdk = None;
+        let (source, _) = mock_upstream(newer).await;
+        let (dir, service) = fixture();
+        let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(updated["result"], "updated");
+        assert!(updated["error"].is_null());
+        assert_eq!(updated["version"]["revision"], newer_rev);
+        assert_eq!(
+            updated["compat"],
+            json!({"exact":false,"sdk":manifest["sdk"],"upstreamSdk":null})
+        );
+        let cached = unpack(&std::fs::read(dir.path().join(CACHE)).unwrap()).unwrap();
+        assert_eq!(cached.sdk, None);
+        assert_eq!(cached.algorithm, manifest["algorithm"]);
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), updated);
     }
     #[tokio::test]
     async fn corrupt_cache_fallback_refreshes_cached_status_and_relaxed_scheduler_catalog() {
