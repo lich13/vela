@@ -1092,10 +1092,11 @@ mod tests {
         let package = std::fs::read_to_string(vendor.join("Cargo.toml")).unwrap();
         assert_eq!(manifest["sdk"], json!(package_version(&package).unwrap()));
         // The built-in bank is of the revision its manifest names, scored
-        // upstream by the files pinned here.
+        // upstream by the files pinned here, of the same SDK.
         let bundle = unpack(BUNDLE).unwrap();
         assert_eq!(json!(bundle.revision), manifest["revision"]);
         assert_eq!(bundle.algorithm, manifest["algorithm"]);
+        assert_eq!(json!(bundle.sdk), manifest["sdk"]);
     }
     #[test]
     fn pinned_sdk_matches_upstream_scoring_fixtures() {
@@ -1230,6 +1231,7 @@ mod tests {
             let mut other = unpack(BUNDLE).unwrap();
             other.revision = "59ce13d1d206f29d980a9c2f8e494d7dee36402a".into();
             other.algorithm[changed] = previous.into();
+            other.sdk = None;
             std::fs::write(dir.path().join(CACHE), pack(&other)).unwrap();
             let status = initial_status(dir.path());
             assert_eq!(status["source"], "cache");
@@ -1616,9 +1618,9 @@ mod tests {
         // of their own, and the transport is none of this build's business.
         for (path, sha) in [
             ("sdk/rust/src/analysis.rs", "1".repeat(40)),
-            ("sdk/rust/src/numeric.rs", "2".repeat(40)),
-            ("sdk/rust/src/rerank/kernel.rs", "3".repeat(40)),
-            ("sdk/rust/src/rerank/mod.rs", "4".repeat(40)),
+            ("sdk/rust/src/later.rs", "2".repeat(40)),
+            ("sdk/rust/src/later/kernel.rs", "3".repeat(40)),
+            ("sdk/rust/src/later/mod.rs", "4".repeat(40)),
             ("sdk/rust/src/request.rs", "5".repeat(40)),
             ("shared/tokenizer-usage.ts", "6".repeat(40)),
             ("shared/rerank.ts", "7".repeat(40)),
@@ -1642,7 +1644,7 @@ mod tests {
         // The directory was read as a tree of its own.
         assert!(requests
             .lock()
-            .contains(&format!("/git/trees/{}", git_blob_digest(b"rerank"))));
+            .contains(&format!("/git/trees/{}", git_blob_digest(b"later"))));
         // What the bundle keeps is upstream's list, not this build's pins.
         let cached = unpack(&std::fs::read(dir.path().join(CACHE)).unwrap()).unwrap();
         assert_eq!(cached.algorithm, scoring);
