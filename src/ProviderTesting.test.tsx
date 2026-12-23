@@ -360,6 +360,31 @@ it("renders compact fingerprint revisions and readable sources", async () => {
   expect(source.getByText("版本").nextElementSibling).toHaveTextContent("—");
 });
 
+it("lists the bank's models by name, each telling its id on hover", async () => {
+  const user = userEvent.setup();
+  states[gateway.providers[0].id].banks.lmDetector.models = [
+    { id: "fixture-one", name: "Fixture One" },
+    { id: "fixture-merged", name: "fixture-merged/other" },
+  ];
+  open();
+  await user.click(screen.getByRole("tab", { name: "指纹库" }));
+  const source = within(
+    await screen.findByRole("region", { name: "LM Detector" }),
+  );
+  expect(source.getByText("模型")).toBeInTheDocument();
+  expect(source.getByText("Fixture One")).toHaveAttribute(
+    "title",
+    "fixture-one",
+  );
+  expect(source.getByText("fixture-merged/other")).toHaveAttribute(
+    "title",
+    "fixture-merged",
+  );
+  // The id has no column of its own.
+  expect(source.queryByText("标识")).not.toBeInTheDocument();
+  expect(source.queryByText("fixture-one")).not.toBeInTheDocument();
+});
+
 it.each([
   ["up-to-date", "已是最新"],
   ["updated", "已更新"],

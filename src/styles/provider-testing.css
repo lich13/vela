@@ -496,26 +496,26 @@
   background: var(--surface);
   overflow: hidden;
 }
-.provider-test-bank > div {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
-  align-items: center;
-  gap: 16px;
+.provider-test-bank-head {
   padding: 9px 14px;
   border-bottom: 1px solid var(--line);
-}
-.provider-test-bank > div:last-child {
-  border-bottom: none;
-}
-.provider-test-bank > div > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.provider-test-bank-head {
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
+}
+/* As many columns as the panel has room for. Every name is ruled off below,
+   and the last row's rule is drawn under the frame's edge. */
+.provider-test-bank-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  margin-bottom: -1px;
+}
+.provider-test-bank-models > span {
+  min-width: 0;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
 }
 .provider-test-footer {
   flex: 0 0 auto;

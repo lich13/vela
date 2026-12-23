@@ -1151,16 +1151,14 @@ export default function ProviderTesting({
                   )}
                 </div>
                 <div className="provider-test-bank">
-                  <div className="provider-test-bank-head">
-                    <span>模型</span>
-                    <span>标识</span>
+                  <div className="provider-test-bank-head">模型</div>
+                  <div className="provider-test-bank-models">
+                    {bank.models.map((model) => (
+                      <span key={model.id} title={model.id}>
+                        {model.name}
+                      </span>
+                    ))}
                   </div>
-                  {bank.models.map((model) => (
-                    <div key={model.id}>
-                      <span>{model.name}</span>
-                      <span>{model.id}</span>
-                    </div>
-                  ))}
                 </div>
               </section>
             );
