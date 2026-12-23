@@ -1011,3 +1011,201 @@ async fn a_default_left_naming_no_provider_is_not_pointed_back_on_a_stop() {
         .unwrap();
     assert!(!row.contains_key("config"), "{raw}");
 }
+
+fn route(home: &Path, profile: &str) -> Mapping {
+    let raw = fs::read_to_string(patch_path(home, profile)).unwrap();
+    let route = owned_route(&sequence(&raw).unwrap()).unwrap().unwrap();
+    route.as_mapping().unwrap().clone()
+}
+/// Changes the gateway's route in a profile's patch by hand.
+fn edit_route(home: &Path, profile: &str, edit: impl Fn(&Mapping)) {
+    let path = patch_path(home, profile);
+    let (file, rows) = patch_file(&fs::read_to_string(&path).unwrap()).unwrap();
+    edit(owned_route(&rows).unwrap().unwrap().as_mapping().unwrap());
+    fs::write(&path, file.to_string()).unwrap();
+}
+/// A `settings.yaml` above the profiles that names their default, and what
+/// it names now.
+fn name_above(home: &Path, provider: &str) {
+    let path = home.join("settings.yaml");
+    let file = YamlFile::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let root = file.document().unwrap().as_mapping().unwrap().clone();
+    root.get_mapping(DEFAULT).unwrap().set("provider", provider);
+    fs::write(&path, file.to_string()).unwrap();
+}
+fn named_above(home: &Path) -> Option<String> {
+    let doc = yaml(&fs::read_to_string(home.join("settings.yaml")).unwrap()).unwrap();
+    string(doc.as_mapping()?.get_mapping(DEFAULT)?.get("provider"))
+}
+const ABOVE: &str = "agent-default-model: {provider: relay, model: fixture-model}\n";
+
+#[tokio::test]
+async fn a_route_tuned_by_hand_is_not_written_over_when_its_default_comes_back() {
+    let (home, _parent, gateway) = left(Some("relay")).await;
+    let mut watch = Watch::default();
+    gateway.follow_dsh(&mut watch);
+    assert!(!sent(home.path(), "desktop") && !kept(&gateway, "desktop"));
+    // Away, the user tunes what the gateway holds no one to, and then picks
+    // the route again.
+    let tuned = |route: &Mapping| {
+        let retry = route.get_mapping("retryPolicy").unwrap();
+        let compat = route.get_mapping("compat").unwrap();
+        [
+            string(route.get("streamIdleTimeoutMs")),
+            string(retry.get("maxRetries")),
+            string(compat.get("thinkingFormat")),
+        ]
+    };
+    let written = tuned(&route(home.path(), "desktop"));
+    edit_route(home.path(), "desktop", |route| {
+        route.set("streamIdleTimeoutMs", "45123");
+        route
+            .get_mapping("retryPolicy")
+            .unwrap()
+            .set("maxRetries", "2");
+        route
+            .get_mapping("compat")
+            .unwrap()
+            .set("thinkingFormat", "own");
+    });
+    let by_hand = tuned(&route(home.path(), "desktop"));
+    assert_ne!(by_hand, written);
+    pick(home.path(), "desktop", Some(ROUTE));
+    gateway.follow_dsh(&mut watch);
+    // The tools go to the gateway again, and the route stands as tuned.
+    assert!(sent(home.path(), "desktop") && kept(&gateway, "desktop"));
+    assert_eq!(tuned(&route(home.path(), "desktop")), by_hand);
+    gateway.follow_dsh(&mut watch);
+    assert_eq!(tuned(&route(home.path(), "desktop")), by_hand);
+    gateway.stop_dsh(false).await.unwrap();
+    assert!(ALL.iter().all(|profile| !routed(home.path(), profile)));
+}
+
+#[tokio::test]
+async fn a_default_picked_again_above_a_profile_leaves_the_one_it_names_itself() {
+    let (home, _parent, gateway) = fixture();
+    fs::write(home.path().join("settings.yaml"), ABOVE).unwrap();
+    attach_all(home.path(), &gateway).await;
+    take_tools(home.path(), &gateway);
+    assert_eq!(named_above(home.path()).as_deref(), Some(ROUTE));
+    // Both layers are pointed elsewhere: desktop by its own row, and every
+    // profile by the settings above them.
+    pick(home.path(), "desktop", Some("another"));
+    name_above(home.path(), "deepseek-official");
+    let mut watch = Watch::default();
+    gateway.follow_dsh(&mut watch);
+    for profile in ALL {
+        assert!(!sent(home.path(), profile), "{profile} still sends a tool");
+        assert!(
+            !kept(&gateway, profile),
+            "{profile} still keeps its default"
+        );
+    }
+    // Desktop's own row pointed at the route changes nothing of where its
+    // sessions start while the layer above says otherwise.
+    pick(home.path(), "desktop", Some(ROUTE));
+    gateway.follow_dsh(&mut watch);
+    assert!(!sent(home.path(), "desktop") && !kept(&gateway, "desktop"));
+    pick(home.path(), "desktop", Some("another"));
+    // Only the layer above is pointed at the route again. Sessions start
+    // there, so the tools go there; what desktop names itself, for when the
+    // layer above says nothing, is still the user's.
+    name_above(home.path(), ROUTE);
+    gateway.follow_dsh(&mut watch);
+    for profile in ALL {
+        assert!(sent(home.path(), profile), "{profile} sends no tool");
+        assert!(kept(&gateway, profile), "{profile} gave up its default");
+    }
+    assert_eq!(
+        default_provider(home.path(), "desktop").as_deref(),
+        Some("another")
+    );
+    for profile in ["headless", "web"] {
+        assert_eq!(
+            default_provider(home.path(), profile).as_deref(),
+            Some(ROUTE)
+        );
+    }
+    // A stop puts back what the gateway set above, and leaves desktop's own.
+    gateway.stop_dsh(false).await.unwrap();
+    assert_eq!(named_above(home.path()).as_deref(), Some("relay"));
+    assert_eq!(
+        default_provider(home.path(), "desktop").as_deref(),
+        Some("another")
+    );
+    for profile in ALL {
+        assert!(!routed(home.path(), profile) && !sent(home.path(), profile));
+    }
+    for profile in ["headless", "web"] {
+        assert_eq!(default_provider(home.path(), profile), None);
+    }
+}
+
+#[tokio::test]
+async fn a_route_changed_by_hand_in_one_profile_holds_up_no_other_that_comes_back() {
+    let (home, _parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    take_tools(home.path(), &gateway);
+    let mut watch = Watch::default();
+    pick(home.path(), "headless", Some("relay"));
+    gateway.follow_dsh(&mut watch);
+    assert!(!sent(home.path(), "headless") && !kept(&gateway, "headless"));
+    // Desktop's route is pointed elsewhere by hand and its default with it:
+    // nothing of that profile can be written. Headless picks the route again.
+    edit_route(home.path(), "desktop", |route| {
+        route.set("baseURL", "https://other.example.invalid/v1");
+    });
+    pick(home.path(), "desktop", Some("relay"));
+    let external = fs::read_to_string(patch_path(home.path(), "desktop")).unwrap();
+    pick(home.path(), "headless", Some(ROUTE));
+    gateway.follow_dsh(&mut watch);
+    assert!(sent(home.path(), "headless") && kept(&gateway, "headless"));
+    assert_attached(home.path(), &gateway, &["headless", "web"]);
+    // Desktop is kept as it was found, and is not taken to have left.
+    assert_eq!(
+        fs::read_to_string(patch_path(home.path(), "desktop")).unwrap(),
+        external
+    );
+    assert!(kept(&gateway, "desktop"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_round_could_not_write_is_tried_again_by_the_next() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, _parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    take_tools(home.path(), &gateway);
+    let mut watch = Watch::default();
+    gateway.follow_dsh(&mut watch);
+    // Two profiles leave before the same round, and one of them cannot be
+    // written just then.
+    let headless = home.path().join("profiles/headless");
+    pick(home.path(), "desktop", Some("relay"));
+    pick(home.path(), "headless", Some("relay"));
+    fs::set_permissions(&headless, fs::Permissions::from_mode(0o555)).unwrap();
+    // Whoever may write anywhere writes there all the same.
+    let unwritable = fs::File::create(headless.join("fixture-probe")).is_err();
+    gateway.follow_dsh(&mut watch);
+    fs::set_permissions(&headless, fs::Permissions::from_mode(0o755)).unwrap();
+    if !unwritable {
+        return;
+    }
+    assert!(!sent(home.path(), "desktop") && sent(home.path(), "headless"));
+    // The round changed a file after it looked, so the next looks again, and
+    // takes back what was left behind.
+    gateway.follow_dsh(&mut watch);
+    assert!(!sent(home.path(), "headless") && !kept(&gateway, "headless"));
+    assert_attached(home.path(), &gateway, &["web"]);
+    // The round after that has nothing left to write, and saves nothing.
+    let revision = gateway.view().revision;
+    let files = ALL.map(|profile| fs::read_to_string(patch_path(home.path(), profile)).unwrap());
+    for _ in 0..2 {
+        gateway.follow_dsh(&mut watch);
+        assert_eq!(gateway.view().revision, revision);
+        assert_eq!(
+            ALL.map(|profile| fs::read_to_string(patch_path(home.path(), profile)).unwrap()),
+            files
+        );
+    }
+}
