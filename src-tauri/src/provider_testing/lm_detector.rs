@@ -561,23 +561,16 @@ async fn files(client: &reqwest::Client, api: &str, root: &str) -> Result<Vec<(S
     }
     Ok(found)
 }
-/// The version a `Cargo.toml` gives its package.
+/// The version a `Cargo.toml` gives its package, where it writes one out:
+/// a package may as well take its workspace's.
 fn package_version(manifest: &str) -> Option<String> {
-    manifest
-        .lines()
-        .skip_while(|line| line.trim() != "[package]")
-        .skip(1)
-        .take_while(|line| !line.trim_start().starts_with('['))
-        .find_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            (key.trim() == "version").then(|| value.trim().trim_matches('"').to_owned())
-        })
-        .filter(|version| {
-            (1..=32).contains(&version.len())
-                && version
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
-        })
+    let manifest = manifest.parse::<toml_edit::DocumentMut>().ok()?;
+    let version = manifest.get("package")?.get("version")?.as_str()?;
+    ((1..=32).contains(&version.len())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b)))
+    .then(|| version.to_owned())
 }
 fn tree_entry<'a>(tree: &'a Value, path: &str, kind: &str) -> Result<&'a str> {
     tree["tree"]
@@ -650,10 +643,12 @@ async fn download(
         }
         files.insert(path, raw);
     }
+    // Which SDK upstream's is its package says. Where that cannot be told
+    // the data is none the worse: the bundle names no version, and is
+    // marked as scored by an SDK that is not known to be this build's.
     let sdk = std::str::from_utf8(&files["sdk/rust/Cargo.toml"])
         .ok()
-        .and_then(package_version)
-        .ok_or_else(|| failure("指纹库 SDK 版本无效"))?;
+        .and_then(package_version);
     let original: Value = serde_json::from_slice(&files["data/unified_bank.json"])
         .map_err(|_| failure("指纹库格式无效"))?;
     let models = original["models"]
@@ -684,7 +679,7 @@ async fn download(
         tokenizer: serde_json::from_slice(&files["data/tokenizer_bank.json"])
             .map_err(|_| failure("分词器库格式无效"))?,
         algorithm: algorithm.into(),
-        sdk: Some(sdk),
+        sdk,
     };
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
     gzip.write_all(&serde_json::to_vec(&bundle).map_err(|_| failure("指纹资源无法编码"))?)
@@ -706,9 +701,13 @@ mod tests {
     /// An SDK version of upstream's other than the one this build pins.
     const UPSTREAM_SDK: &str = "9.8.7";
     /// The files the update downloads, as upstream would serve a bundle's,
-    /// its SDK of the version the bundle names.
+    /// its SDK of the version the bundle names: one that names none takes
+    /// its version from a workspace, which the package alone does not tell.
     fn upstream_files(bundle: &Bundle) -> HashMap<String, Vec<u8>> {
-        let sdk = bundle.sdk.as_deref().unwrap();
+        let version = match &bundle.sdk {
+            Some(sdk) => format!("version = \"{sdk}\" # as released"),
+            None => "version.workspace = true".to_owned(),
+        };
         HashMap::from([
             (
                 "data/unified_bank.json".to_owned(),
@@ -724,7 +723,10 @@ mod tests {
             ),
             (
                 "sdk/rust/Cargo.toml".to_owned(),
-                format!("[package]\nname = \"lmfpd\"\nversion = \"{sdk}\"\n\n[dependencies]\nversion = \"0\"\n").into_bytes(),
+                format!(
+                    "[package]\nname = \"lmfpd\"\n{version}\n\n[dependencies]\nversion = \"0\"\n"
+                )
+                .into_bytes(),
             ),
         ])
     }
@@ -1787,18 +1789,53 @@ mod tests {
     }
     #[test]
     fn package_version_reads_the_package_table_alone() {
-        assert_eq!(
-            package_version("[package]\nname = \"lmfpd\"\nversion = \"0.4.0\"\n[dependencies]\nversion = \"1\"\n").as_deref(),
-            Some("0.4.0")
-        );
-        for invalid in [
+        for written in [
+            "[package]\nname = \"lmfpd\"\nversion = \"0.4.0\"\n[dependencies]\nversion = \"1\"\n",
+            // As TOML may write it: a comment after it, other quotes, other spacing.
+            "[package]\nversion = \"0.4.0\" # the SDK's\n",
+            "[package]\nversion='0.4.0'\n",
+            "package = { name = \"lmfpd\", version = \"0.4.0\" }\n",
+        ] {
+            assert_eq!(
+                package_version(written).as_deref(),
+                Some("0.4.0"),
+                "{written}"
+            );
+        }
+        for untold in [
             "[dependencies]\nversion = \"1\"\n",
             "[package]\nname = \"lmfpd\"\n[dependencies]\nversion = \"1\"\n",
             "[package]\nversion = \"<script>\"\n",
             "[package]\nversion = \"\"\n",
+            "[package]\nversion.workspace = true\n",
+            "[package]\nversion = 4\n",
+            "[package\nversion = \"0.4.0\"\n",
         ] {
-            assert!(package_version(invalid).is_none(), "{invalid}");
+            assert!(package_version(untold).is_none(), "{untold}");
         }
+    }
+    #[tokio::test]
+    async fn an_update_whose_sdk_version_cannot_be_told_installs_and_says_it_is_unknown() {
+        let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        let newer_rev = "7777777000000000000000000000000000000000";
+        // The very files this build pins, in a package that writes no version.
+        let mut newer = unpack(&retime_bundle("2099-01-01T00:00:00Z", newer_rev)).unwrap();
+        newer.sdk = None;
+        let (source, _) = mock_upstream(newer).await;
+        let (dir, service) = fixture();
+        let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(updated["result"], "updated");
+        assert!(updated["error"].is_null());
+        assert_eq!(updated["version"]["revision"], newer_rev);
+        assert_eq!(
+            updated["compat"],
+            json!({"exact":false,"sdk":manifest["sdk"],"upstreamSdk":null})
+        );
+        let cached = unpack(&std::fs::read(dir.path().join(CACHE)).unwrap()).unwrap();
+        assert_eq!(cached.sdk, None);
+        assert_eq!(cached.algorithm, manifest["algorithm"]);
+        let restarted = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut restarted.0.data.lock()), updated);
     }
     #[tokio::test]
     async fn corrupt_cache_fallback_refreshes_cached_status_and_relaxed_scheduler_catalog() {
