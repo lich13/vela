@@ -31,12 +31,13 @@ use crate::{
     storage::{AppError, Result},
     tray_quota_rpc::get_tray_quota,
     usage::commands::{
-        calculate_usage_cost, compare_model_prices, configure_pricing, get_antigravity_usage_stats,
-        get_claude_requested_models, get_claude_usage_quota, get_claude_usage_stats,
-        get_models_dev, get_pricing, get_usage_calculator_models, get_usage_calculator_totals,
-        get_usage_curves, get_usage_dashboard, get_usage_detail, get_usage_logs, get_usage_speed,
-        get_usage_state, refresh_antigravity_usage_quota, reload_pricing, search_pricing,
-        set_usage_settings, sync_usage, update_models_dev, update_pricing,
+        calculate_usage_cost, compare_model_prices, configure_pricing, forget_unmodeled_usage,
+        get_antigravity_usage_stats, get_claude_requested_models, get_claude_usage_quota,
+        get_claude_usage_stats, get_models_dev, get_pricing, get_usage_calculator_models,
+        get_usage_calculator_totals, get_usage_curves, get_usage_dashboard, get_usage_detail,
+        get_usage_logs, get_usage_speed, get_usage_state, refresh_antigravity_usage_quota,
+        reload_pricing, search_pricing, set_usage_settings, sync_usage, update_models_dev,
+        update_pricing,
     },
     usage::{pi_quota::get_pi_usage_quota, pi_sessions::get_pi_usage_stats},
 };
@@ -237,6 +238,7 @@ commands! {
     async get_usage_detail(id);
     blocking set_usage_settings(settings);
     async sync_usage(rebuild);
+    blocking forget_unmodeled_usage(entry_key, dry_run);
     blocking get_pricing();
     plain calculate_usage_cost(input);
     async get_usage_calculator_models(client);

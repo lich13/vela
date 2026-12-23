@@ -1248,6 +1248,16 @@ export type SharedCommands = {
   get_usage_detail: Call<{ id: string }, UsageRecord>;
   set_usage_settings: Call<{ settings: UsageSettings }, UsageState>;
   sync_usage: Call<{ rebuild?: string }, UsageState>;
+  /**
+   * Maintenance, with no control of its own: counts what the gateway kept
+   * under the handed-out key `entryKey` of requests that named no model and
+   * used no tokens, and removes them unless `dryRun`, which is on when
+   * left out.
+   */
+  forget_unmodeled_usage: Call<
+    { entryKey: string; dryRun?: boolean },
+    { matched: number; removed: number }
+  >;
   get_pricing: Call<None, PricingView>;
   calculate_usage_cost: Call<{ input: CostCalculatorInput }, CostCalculation>;
   get_usage_calculator_models: Call<{ client: string }, CalculatorModel[]>;
@@ -1440,6 +1450,7 @@ export const sharedCommands = names<SharedCommands>()([
   "get_usage_detail",
   "set_usage_settings",
   "sync_usage",
+  "forget_unmodeled_usage",
   "get_pricing",
   "calculate_usage_cost",
   "get_usage_calculator_models",

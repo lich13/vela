@@ -217,6 +217,37 @@ pub async fn sync_usage(r: &Runtime, rebuild: Option<String>) -> Result<State> {
         .await
         .map_err(|_| failure("同步中断"))?
 }
+/// What `forget_unmodeled_usage` found and did.
+#[derive(serde::Serialize)]
+pub struct Forgotten {
+    /// The records under the key of a request that named no model and used
+    /// no tokens.
+    pub matched: u64,
+    /// How many of them were removed: none where they were only counted.
+    pub removed: u64,
+}
+/// Maintenance, which no page asks for: counts what the gateway kept under
+/// the handed-out key `entry_key` of requests that tell nothing of what they
+/// asked for (`store::Store::forget_unmodeled`), and removes it where
+/// `dry_run` is given as `false`. Left out, it only counts.
+pub fn forget_unmodeled_usage(
+    r: &Runtime,
+    entry_key: String,
+    dry_run: Option<bool>,
+) -> Result<Forgotten> {
+    if entry_key.trim().is_empty() {
+        return Err(failure("未指定访问 Key"));
+    }
+    let dry_run = dry_run.unwrap_or(true);
+    let matched = r
+        .usage
+        .query(|store| store.forget_unmodeled(&entry_key, dry_run))?;
+    let removed = if dry_run { 0 } else { matched };
+    if removed > 0 {
+        r.emit(Event::Usage);
+    }
+    Ok(Forgotten { matched, removed })
+}
 pub fn get_pricing(r: &Runtime) -> Result<pricing::View> {
     Ok(r.usage.prices()?.view())
 }

@@ -2391,6 +2391,15 @@ pub(super) fn gateway_failed_before(c: &Connection, client: &str, at: i64) -> Re
     }
     Ok(false)
 }
+/// The gateway's records of one attempt that came in with the handed-out key
+/// `entry`.
+pub(super) fn keyed_gateway_rows(c: &Connection, entry: &str) -> Result<Vec<i64>> {
+    let mut s = db(c.prepare(
+        "SELECT rid FROM v12_records WHERE source=usage_label('proxy') AND last=0 AND entry=?1 ORDER BY rid",
+    ))?;
+    let rows = db(s.query_map([key(entry)], |r| r.get(0)))?;
+    db(rows.collect())
+}
 pub(super) fn remove_record(c: &Connection, id: &str) -> Result<()> {
     let Some(rid) = owner(c, id)? else {
         return Ok(());

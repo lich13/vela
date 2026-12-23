@@ -1779,6 +1779,29 @@ impl Store {
         }
         Ok(!done)
     }
+    /// How many records the gateway kept under the handed-out key
+    /// `entry_key` of a request that tells nothing of what it asked for
+    /// (`unmodeled`). They are removed as well unless `dry_run`.
+    pub fn forget_unmodeled(&mut self, entry_key: &str, dry_run: bool) -> Result<u64> {
+        let tx = db(self.connection.transaction())?;
+        let mut found = 0;
+        for rids in storage_v12::keyed_gateway_rows(&tx, entry_key)?.chunks(256) {
+            for r in storage_v12::load_records_batch(&tx, rids)? {
+                if r.entry_key.as_deref() != Some(entry_key) || !unmodeled(&r) {
+                    continue;
+                }
+                found += 1;
+                if !dry_run {
+                    storage_v12::remove_record(&tx, &r.id)?;
+                }
+            }
+        }
+        if found > 0 && !dry_run {
+            query::changed(&tx)?;
+        }
+        db(tx.commit())?;
+        Ok(found)
+    }
     fn remove_superseded_in_tx(tx: &Connection, ids: &[String]) -> Result<bool> {
         if ids.is_empty() {
             return Ok(false);
@@ -1916,6 +1939,32 @@ impl Store {
         query::changed(&tx)?;
         db(tx.commit())
     }
+}
+/// A record the gateway kept of a request that tells nothing of what it asked
+/// for: one attempt over HTTP, answered whole and well, that named no model
+/// and no response and counted no tokens. A question of what a key has left
+/// was kept so before the gateway knew one for what it is
+/// (`gateway::routing::balance_query`), and so is whatever else is asked for
+/// without a model.
+fn unmodeled(r: &Record) -> bool {
+    let [a] = r.attempts.as_slice() else {
+        return false;
+    };
+    r.source == "proxy"
+        && r.completed
+        && r.gateway_reported.is_none()
+        && a.repeat_count == 1
+        && a.transport == "http"
+        && !a.stream
+        && a.operation == Operation::Model
+        && a.requested_model.is_none()
+        && a.upstream_model.is_none()
+        && a.response_model.is_none()
+        && a.pricing_model.is_none()
+        && a.response_id.is_none()
+        && a.tokens == Tokens::default()
+        && a.status.is_some_and(|status| (200..300).contains(&status))
+        && a.outcome == "success"
 }
 /// An API error Claude Code wrote into a session file in place of an answer.
 fn claude_failure(r: &Record) -> bool {

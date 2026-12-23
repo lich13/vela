@@ -395,6 +395,18 @@ async fn a_question_of_a_balance_reaches_the_provider_and_is_not_recorded() {
         .chain(["GET /v1/batches", "POST /v1/usage", "POST /v1/responses"].map(str::to_owned))
         .collect();
     assert_eq!(*seen.lock(), [asked.clone(), asked].concat());
+    // What was kept of the one request that named no model is what the
+    // maintenance counts under the key it came in with, and it counts
+    // nothing that came in with the client's own.
+    let unmodeled = |key: &str| {
+        fixture
+            .usage
+            .query(|store| store.forget_unmodeled(key, true))
+            .unwrap()
+    };
+    assert_eq!(unmodeled(&id), 1);
+    assert_eq!(unmodeled(crate::usage::model::OWN_ENTRY_KEY), 0);
+    assert_eq!(records(&fixture.usage).len(), known.len());
     fixture.stop().await;
 }
 

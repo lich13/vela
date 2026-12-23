@@ -25,6 +25,8 @@ mod disconnect_tests;
 mod event_time_tests;
 #[cfg(test)]
 mod first_token_tests;
+#[cfg(test)]
+mod forget_tests;
 pub(crate) mod grok_quota;
 #[cfg(test)]
 mod grok_usage_tests;
