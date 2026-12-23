@@ -534,7 +534,7 @@ impl Service {
             let mut diag = json!({});
             let result = tokio::time::timeout(
                 Duration::from_secs(90),
-                fingerprint_stream::execute_body(&target, &body, 0, &client, None, &mut diag, true),
+                fingerprint_stream::execute_body(&target, &body, &client, None, &mut diag, true),
             )
             .await
             .unwrap_or_else(|_| Err(fingerprint_stream::Failure::new("timeout", false)));

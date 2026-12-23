@@ -47,31 +47,17 @@ impl Service {
                 .collect();
             let mut report = score(context, outputs).await?;
             if !report.is_null() {
-                let complete = detail
-                    .job
-                    .groups
-                    .iter()
-                    .filter(|g| g.status == "completed")
-                    .count()
-                    == context.sample_count;
                 if detail.job.verdict_mode == VerdictMode::Relaxed {
                     let disposition = downgrade::relaxed_verdict(&detail.job, &report);
                     report["disposition"] = disposition.into();
                     report["disposition_basis"] =
                         json!((disposition != "unknown").then_some(DegradationBasis::Aggregate));
                     report["disposition_group_indexes"] = json!([]);
-                } else if context.engine == Engine::LmDetector {
+                } else {
                     let verdict = downgrade::lm_verdict(&detail.job, &report);
                     report["disposition"] = verdict.disposition.into();
                     report["disposition_basis"] = json!(verdict.basis);
                     report["disposition_group_indexes"] = json!(verdict.group_indexes);
-                } else {
-                    report["disposition"] = if complete {
-                        downgrade::verdict(&detail.job.forwarded_model, &report)
-                    } else {
-                        "unknown"
-                    }
-                    .into();
                 }
                 report["verdict_mode"] = json!(detail.job.verdict_mode);
                 report["degraded_model_id"] = json!(detail.job.degraded_model_id);
@@ -79,8 +65,7 @@ impl Service {
                     report["disposition"] == "unknown"
                         && compat::string(&report["prediction_name"]).contains('/')
                 );
-                report["initial"] =
-                    json!(context.engine == Engine::LmDetector && context.sample_count == 1);
+                report["initial"] = json!(context.sample_count == 1);
             }
             self.progress_checked(id, |job, _| {
                 job.report = (!report.is_null()).then(|| report.into());
@@ -114,13 +99,9 @@ impl Service {
     ) -> Result<()> {
         let (expected, prompt) = &context.challenges[index];
         let target = target(context)?;
-        let body = if context.engine == Engine::LmDetector {
-            target
-                .lm_payload(prompt)
-                .map_err(|_| failure("指纹请求构造失败"))?
-        } else {
-            target.payload(prompt)
-        };
+        let body = target
+            .lm_payload(prompt)
+            .map_err(|_| failure("指纹请求构造失败"))?;
         for attempt in 0..3 {
             if let Some(expected_rev) = context.detection_revision.as_deref() {
                 let queued = self
@@ -184,11 +165,6 @@ impl Service {
                 fingerprint_stream::execute_body(
                     &target,
                     &body,
-                    if context.engine == Engine::ModelTrace {
-                        *expected
-                    } else {
-                        0
-                    },
                     client,
                     Some(callback),
                     &mut diagnostics,
@@ -211,14 +187,8 @@ impl Service {
                         group.report = (!report.is_null()).then(|| report.into());
                         group.retryable = !valid;
                         group.uncertain = false;
-                        group.error = (!valid).then(|| {
-                            if context.engine == Engine::ModelTrace {
-                                "有效整数不足 80 个，无法判定指纹"
-                            } else {
-                                "样本未通过 LM Detector 校验，请查看评分诊断"
-                            }
-                            .into()
-                        });
+                        group.error =
+                            (!valid).then(|| "样本未通过 LM Detector 校验，请查看评分诊断".into());
                         if returned.is_some() {
                             job.returned_model = returned;
                         }
@@ -278,26 +248,18 @@ impl Service {
                 return;
             }
             (Some(DegradationBasis::Aggregate), vec![])
-        } else if job.engine == Engine::LmDetector {
+        } else {
             let verdict = downgrade::lm_verdict(&job, report);
             if verdict.disposition != "downgrade" {
                 return;
             }
             (verdict.basis, verdict.group_indexes)
-        } else {
-            if report["used_outputs"].as_u64() != Some(job.sample_count as u64)
-                || downgrade::verdict(&job.forwarded_model, report) != "downgrade"
-            {
-                return;
-            }
-            (None, vec![])
         };
         let mark = Degradation {
             provider_id: job.provider_id.clone(),
             requested_model: job.forwarded_model.clone(),
             predicted_model: compat::string(&report["prediction"]).into(),
             probability: report["probability"].as_f64(),
-            engine: job.engine,
             verdict_mode: job.verdict_mode,
             degraded_model_id: job.degraded_model_id.clone(),
             basis,
@@ -374,29 +336,20 @@ pub(super) fn target(context: &Context) -> Result<fingerprint_stream::Target> {
 /// every saved job about ten times its size.
 const REPORT_RESULTS: usize = 5;
 async fn score(context: &Context, outputs: Vec<(usize, String)>) -> Result<Value> {
-    let lm = context.lm.clone();
-    let bank = context.bank.clone();
+    let lm = context
+        .lm
+        .clone()
+        .ok_or_else(|| failure("指纹库上下文已失效"))?;
     let mut report = tokio::task::spawn_blocking(move || {
-        if let Some(resource) = lm {
-            resource.analyze(
-                &outputs
-                    .into_iter()
-                    .map(|(count, text)| lmfpd::Output {
-                        text,
-                        expected_count: count as u64,
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            modeltrace::analyze_bank(
-                &outputs
-                    .into_iter()
-                    .map(|(_, text)| text)
-                    .collect::<Vec<_>>(),
-                bank.as_deref()
-                    .ok_or_else(|| failure("指纹库上下文已失效"))?,
-            )
-        }
+        lm.analyze(
+            &outputs
+                .into_iter()
+                .map(|(count, text)| lmfpd::Output {
+                    text,
+                    expected_count: count as u64,
+                })
+                .collect::<Vec<_>>(),
+        )
     })
     .await
     .map_err(|_| failure("指纹评分失败"))??;

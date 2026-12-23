@@ -1,0 +1,436 @@
+{
+  "collector_cases": [
+    {
+      "events": [
+        {
+          "event": {
+            "item": {
+              "phase": "final",
+              "type": "message"
+            },
+            "output_index": 0,
+            "type": "response.output_item.added"
+          }
+        },
+        {
+          "event": {
+            "content_index": 0,
+            "delta": "ModelTrace ",
+            "output_index": 0,
+            "type": "response.output_text.delta"
+          }
+        },
+        {
+          "event": {
+            "content_index": 0,
+            "delta": "contract",
+            "output_index": 0,
+            "type": "response.output_text.delta"
+          }
+        },
+        {
+          "event": {
+            "content_index": 0,
+            "output_index": 0,
+            "text": "ModelTrace contract",
+            "type": "response.output_text.done"
+          }
+        },
+        {
+          "event": {
+            "response": {
+              "model": "fixture-model",
+              "output": [
+                {
+                  "content": [
+                    {
+                      "text": "ModelTrace contract",
+                      "type": "output_text"
+                    }
+                  ],
+                  "phase": "final",
+                  "type": "message"
+                }
+              ],
+              "status": "completed",
+              "usage": {
+                "input_tokens": 23,
+                "output_tokens": 19,
+                "output_tokens_details": {
+                  "reasoning_tokens": 2
+                }
+              }
+            },
+            "type": "response.completed"
+          }
+        }
+      ],
+      "expected": {
+        "completed": true,
+        "end_reason": "completed",
+        "error": null,
+        "metadata": {
+          "input_tokens": 23,
+          "output_tokens": 19,
+          "provider_status": "completed",
+          "reasoning_tokens": 2
+        },
+        "protocol": "responses",
+        "recognized": true,
+        "returned_model": "fixture-model",
+        "text": "ModelTrace contract"
+      },
+      "id": "responses_delta_then_snapshot"
+    },
+    {
+      "events": [
+        {
+          "event": {
+            "item": {
+              "phase": "analysis",
+              "type": "reasoning"
+            },
+            "output_index": 0,
+            "type": "response.output_item.added"
+          }
+        },
+        {
+          "event": {
+            "delta": "private 999",
+            "output_index": 0,
+            "summary_index": 0,
+            "type": "response.reasoning_summary_text.delta"
+          }
+        },
+        {
+          "event": {
+            "output_index": 0,
+            "summary_index": 0,
+            "text": "private 999",
+            "type": "response.reasoning_summary_text.done"
+          }
+        },
+        {
+          "event": {
+            "item": {
+              "phase": "final",
+              "type": "message"
+            },
+            "output_index": 1,
+            "type": "response.output_item.added"
+          }
+        },
+        {
+          "event": {
+            "content_index": 0,
+            "delta": "1,2,3",
+            "output_index": 1,
+            "type": "response.output_text.delta"
+          }
+        },
+        {
+          "event": {
+            "response": {
+              "model": "fixture-model",
+              "output": [
+                {
+                  "summary": [
+                    {
+                      "text": "private 999",
+                      "type": "summary_text"
+                    }
+                  ],
+                  "type": "reasoning"
+                },
+                {
+                  "content": [
+                    {
+                      "text": "1,2,3",
+                      "type": "output_text"
+                    }
+                  ],
+                  "phase": "final",
+                  "type": "message"
+                }
+              ],
+              "status": "completed"
+            },
+            "type": "response.completed"
+          }
+        }
+      ],
+      "expected": {
+        "completed": true,
+        "end_reason": "completed",
+        "error": null,
+        "metadata": {
+          "provider_status": "completed"
+        },
+        "protocol": "responses",
+        "recognized": true,
+        "returned_model": "fixture-model",
+        "text": "1,2,3"
+      },
+      "id": "reasoning_is_not_answer"
+    },
+    {
+      "events": [
+        {
+          "event": {
+            "model": "fixture-model",
+            "object": "response",
+            "output": [
+              {
+                "content": [
+                  {
+                    "text": "whole response",
+                    "type": "output_text"
+                  }
+                ],
+                "phase": "final",
+                "type": "message"
+              }
+            ],
+            "status": "completed"
+          },
+          "whole": true
+        }
+      ],
+      "expected": {
+        "completed": true,
+        "end_reason": "completed",
+        "error": null,
+        "metadata": {
+          "provider_status": "completed"
+        },
+        "protocol": "responses",
+        "recognized": true,
+        "returned_model": "fixture-model",
+        "text": "whole response"
+      },
+      "id": "whole_responses_json"
+    },
+    {
+      "events": [
+        {
+          "event": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "answer ",
+                  "reasoning_content": "private"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "model": "fixture-model"
+          }
+        },
+        {
+          "event": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "done"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "model": "fixture-model"
+          }
+        },
+        {
+          "event": {
+            "choices": [
+              {
+                "delta": {},
+                "finish_reason": "stop",
+                "index": 0
+              }
+            ],
+            "model": "fixture-model"
+          }
+        }
+      ],
+      "expected": {
+        "completed": true,
+        "end_reason": "stop",
+        "error": null,
+        "metadata": {},
+        "protocol": "chat_completions",
+        "recognized": true,
+        "returned_model": "fixture-model",
+        "text": "answer done"
+      },
+      "id": "chat_delta_and_reasoning"
+    },
+    {
+      "events": [
+        {
+          "event": {
+            "choices": [
+              {
+                "finish_reason": "length",
+                "index": 0,
+                "message": {
+                  "content": "whole chat",
+                  "reasoning": "private"
+                }
+              }
+            ],
+            "model": "fixture-model",
+            "object": "chat.completion"
+          },
+          "whole": true
+        }
+      ],
+      "expected": {
+        "completed": true,
+        "end_reason": "length",
+        "error": null,
+        "metadata": {},
+        "protocol": "chat_completions",
+        "recognized": true,
+        "returned_model": "fixture-model",
+        "text": "whole chat"
+      },
+      "id": "whole_chat_json"
+    },
+    {
+      "events": [
+        {
+          "event": {
+            "response": {
+              "incomplete_details": {
+                "reason": "max_output_tokens"
+              },
+              "model": "fixture-model",
+              "output": [
+                {
+                  "content": [
+                    {
+                      "text": "budget answer",
+                      "type": "output_text"
+                    }
+                  ],
+                  "phase": "final",
+                  "type": "message"
+                }
+              ],
+              "status": "incomplete"
+            },
+            "type": "response.incomplete"
+          }
+        }
+      ],
+      "expected": {
+        "completed": true,
+        "end_reason": "max_output_tokens",
+        "error": null,
+        "metadata": {
+          "incomplete_reason": "max_output_tokens",
+          "provider_status": "incomplete"
+        },
+        "protocol": "responses",
+        "recognized": true,
+        "returned_model": "fixture-model",
+        "text": "budget answer"
+      },
+      "id": "budget_incomplete_response"
+    },
+    {
+      "events": [
+        {
+          "event": {
+            "response": {
+              "incomplete_details": {
+                "reason": "unknown"
+              },
+              "status": "incomplete"
+            },
+            "type": "response.incomplete"
+          }
+        }
+      ],
+      "expected": {
+        "completed": false,
+        "end_reason": "",
+        "error": {
+          "code": "incomplete_response",
+          "retryable": false
+        },
+        "metadata": {
+          "incomplete_reason": "unknown",
+          "provider_status": "incomplete"
+        },
+        "protocol": "responses",
+        "recognized": true,
+        "returned_model": null,
+        "text": ""
+      },
+      "id": "unknown_incomplete_response"
+    },
+    {
+      "events": [
+        {
+          "event": {
+            "delta": "1",
+            "output_index": "zero",
+            "type": "response.output_text.delta"
+          }
+        }
+      ],
+      "expected": {
+        "completed": false,
+        "end_reason": "",
+        "error": {
+          "code": "protocol_mismatch",
+          "retryable": false
+        },
+        "metadata": {},
+        "protocol": "responses",
+        "recognized": true,
+        "returned_model": null,
+        "text": ""
+      },
+      "id": "invalid_protocol_index"
+    }
+  ],
+  "isolated_answer_cases": [
+    {
+      "expected_answer": "answer tail",
+      "id": "simple_thought",
+      "input": "answer<think>private 123</think> tail"
+    },
+    {
+      "expected_answer": "AE",
+      "id": "nested_thought",
+      "input": "A<thinking>B<analysis>C</analysis>D</thinking>E"
+    },
+    {
+      "expected_answer": "AD",
+      "id": "mismatched_close",
+      "input": "A<think>B</analysis>C</think>D"
+    },
+    {
+      "expected_answer": "answer ",
+      "id": "unclosed_thought",
+      "input": "answer <reasoning>private 123"
+    },
+    {
+      "expected_answer": "answer 12 ",
+      "id": "partial_tag_at_edge",
+      "input": "answer 12 <thi"
+    },
+    {
+      "expected_answer": "答案١٢４",
+      "id": "unicode_answer",
+      "input": "答案١٢<think>秘密٣</think>４"
+    }
+  ],
+  "reference_sha": "6be7c291ed38dcc337cb88f693639040a3463899",
+  "schema_version": 1,
+  "synthetic_only": true
+}

@@ -5,13 +5,6 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Engine {
-    #[default]
-    ModelTrace,
-    LmDetector,
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum VerdictMode {
     #[default]
     Strict,
@@ -23,8 +16,6 @@ pub fn default_degraded_model_id() -> String {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlatformSettings {
-    pub engine: Engine,
-    pub model_trace_samples: usize,
     pub lm_detector_samples: usize,
     #[serde(default)]
     pub verdict_mode: VerdictMode,
@@ -34,29 +25,9 @@ pub struct PlatformSettings {
 impl Default for PlatformSettings {
     fn default() -> Self {
         Self {
-            engine: Engine::ModelTrace,
-            model_trace_samples: 3,
             lm_detector_samples: 1,
             verdict_mode: VerdictMode::Strict,
             degraded_model_id: default_degraded_model_id(),
-        }
-    }
-}
-impl PlatformSettings {
-    pub fn for_client(client: ClientId) -> Self {
-        Self {
-            engine: if client == ClientId::Codex {
-                Engine::ModelTrace
-            } else {
-                Engine::LmDetector
-            },
-            ..Self::default()
-        }
-    }
-    pub fn samples(&self) -> usize {
-        match self.engine {
-            Engine::ModelTrace => self.model_trace_samples,
-            Engine::LmDetector => self.lm_detector_samples,
         }
     }
 }
@@ -233,8 +204,6 @@ pub struct Job {
     pub automatic: bool,
     pub can_retry: bool,
     pub completion_reason: Option<String>,
-    #[serde(default)]
-    pub engine: Engine,
     #[serde(default = "three")]
     pub sample_count: usize,
     #[serde(default)]
@@ -334,8 +303,6 @@ pub struct Degradation {
     pub predicted_model: String,
     pub probability: Option<f64>,
     #[serde(default)]
-    pub engine: Engine,
-    #[serde(default)]
     pub verdict_mode: VerdictMode,
     #[serde(default = "default_degraded_model_id")]
     pub degraded_model_id: String,
@@ -353,16 +320,6 @@ pub struct Degradation {
 pub struct LastModels {
     pub connection: String,
     pub fingerprint: String,
-}
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct SavedBank {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
-    pub version: Option<Value>,
-    pub checked_at: Option<i64>,
-    pub error: Option<String>,
-    pub provenance: Option<Value>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -384,7 +341,6 @@ pub struct Persisted {
     pub last_models: BTreeMap<String, LastModels>,
     pub models: BTreeMap<String, Models>,
     pub degraded: BTreeMap<String, Degradation>,
-    pub bank: SavedBank,
     pub lm_bank: SavedLmBank,
 }
 impl Default for Persisted {
@@ -399,7 +355,6 @@ impl Default for Persisted {
             last_models: BTreeMap::new(),
             models: BTreeMap::new(),
             degraded: BTreeMap::new(),
-            bank: SavedBank::default(),
             lm_bank: SavedLmBank::default(),
         }
     }

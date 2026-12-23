@@ -1,6 +1,5 @@
 //! Direct provider diagnostics. Only summaries/configuration are persisted;
 //! connection prompts are shared globally; credentials and responses stay in this process.
-mod bank;
 mod compat;
 mod connection;
 mod downgrade;
@@ -8,7 +7,6 @@ mod errors;
 mod fingerprint;
 mod fingerprint_stream;
 mod lm_detector;
-mod modeltrace;
 mod scheduler;
 mod tokenizer;
 pub mod types;
@@ -153,16 +151,12 @@ struct Context {
     request: Request,
     target: Target,
     challenges: Vec<(usize, String)>,
-    bank: Option<Arc<modeltrace::Bank>>,
     lm: Option<Arc<lm_detector::Resource>>,
-    engine: Engine,
     sample_count: usize,
     detection_revision: Option<String>,
 }
 struct Data {
     directory: PathBuf,
-    bank: Option<bank::Resource>,
-    modeltrace_metadata: Option<Value>,
     saved: Persisted,
     revision: String,
     outputs: HashMap<String, Output>,
@@ -176,7 +170,6 @@ struct Data {
     frequency_sampled_at: Option<i64>,
     frequency_error: HashMap<String, String>,
     error: Option<String>,
-    bank_updating: bool,
     lm_updating: bool,
     lm_error: Option<String>,
     lm_status: Option<Value>,
@@ -190,36 +183,11 @@ impl Data {
         self.lm_status = Some(status.clone());
         status
     }
-    pub(super) fn ensure_bank(&mut self) -> &bank::Resource {
-        let dir = self.directory.as_path();
-        let saved = &self.saved.bank;
-        let resource = self
-            .bank
-            .get_or_insert_with(|| bank::Resource::load_at(Some(dir), saved));
-        if self.modeltrace_metadata.is_none() {
-            self.modeltrace_metadata = Some(resource.metadata.clone());
-        }
-        resource
-    }
-    pub(super) fn ensure_modeltrace_metadata(&mut self) -> Value {
-        if let Some(resource) = &self.bank {
-            let meta = resource.metadata.clone();
-            self.modeltrace_metadata = Some(meta.clone());
-            return meta;
-        }
-        if let Some(meta) = &self.modeltrace_metadata {
-            return meta.clone();
-        }
-        let meta = bank::Resource::metadata_at(Some(self.directory.as_path()), &self.saved.bank);
-        self.modeltrace_metadata = Some(meta.clone());
-        meta
-    }
-    pub(super) fn has_active_fingerprint(&self, engine: Option<Engine>) -> bool {
-        self.saved.jobs.iter().any(|job| {
-            !job.terminal()
-                && job.kind == Kind::Fingerprint
-                && engine.is_none_or(|wanted| job.engine == wanted)
-        })
+    pub(super) fn has_active_fingerprint(&self) -> bool {
+        self.saved
+            .jobs
+            .iter()
+            .any(|job| !job.terminal() && job.kind == Kind::Fingerprint)
     }
     fn output_bytes(output: &Output) -> usize {
         output.text.len()
@@ -312,15 +280,8 @@ impl Service {
                 changed = true;
             }
         }
-        if let Some(legacy_bank) = saved.bank.data.take() {
-            match serde_json::to_vec(&legacy_bank)
-                .map_err(|_| failure("指纹缓存格式无效"))
-                .and_then(|bytes| bank::write_cache(directory, &bytes))
-            {
-                Ok(()) => changed = true,
-                Err(_) => saved.bank.data = Some(legacy_bank),
-            }
-        }
+        // What the ModelTrace bank of an older version left behind.
+        let _ = std::fs::remove_file(directory.join("modeltrace-bank.json"));
         let mut revision = storage::revision(raw.as_deref());
         if changed {
             let bytes = encode(&mut saved)?;
@@ -339,8 +300,6 @@ impl Service {
             clock: std::sync::atomic::AtomicI64::new(0),
             data: Mutex::new(Data {
                 directory: directory.to_path_buf(),
-                bank: None,
-                modeltrace_metadata: None,
                 saved,
                 revision,
                 outputs: HashMap::new(),
@@ -352,7 +311,6 @@ impl Service {
                 frequency_sampled_at: None,
                 frequency_error: Default::default(),
                 error: None,
-                bank_updating: false,
                 lm_updating: false,
                 lm_error: None,
                 lm_status: None,
@@ -404,12 +362,6 @@ impl Service {
     pub fn state(&self, client: ClientId, provider: &str) -> Result<State> {
         self.gateway(client)?.test_endpoint(provider, None)?;
         let mut data = self.0.data.lock();
-        let updating = data.bank_updating;
-        let checked_at = data.saved.bank.checked_at;
-        let error = data.saved.bank.error.clone();
-        let meta = data.ensure_modeltrace_metadata();
-        let model_trace_status =
-            bank::Resource::format_status(&meta, checked_at, error.as_deref(), updating);
         let lm_detector_status = lm_detector::status(&mut data);
         let scope = |job: &&Job| job.client_id == client && job.provider_id == provider;
         let key = scope_key(client, provider);
@@ -450,8 +402,8 @@ impl Service {
                 .platforms
                 .get(client_key(client))
                 .cloned()
-                .unwrap_or_else(|| PlatformSettings::for_client(client)),
-            banks: json!({"modelTrace":model_trace_status,"lmDetector":lm_detector_status}),
+                .unwrap_or_default(),
+            banks: json!({"lmDetector":lm_detector_status}),
             jobs: data
                 .saved
                 .jobs
@@ -506,7 +458,7 @@ impl Service {
         Ok(())
     }
     pub fn start(&self, request: Request) -> Result<Job> {
-        // The fingerprint banks hold no Gemini model.
+        // The fingerprint bank holds no Gemini model.
         if request.client_id == ClientId::Agy && request.kind == Kind::Fingerprint {
             return Err(failure("Antigravity 支持连接测试"));
         }
@@ -538,9 +490,7 @@ impl Service {
         Ok(())
     }
     pub fn set_platform(&self, client: ClientId, mut settings: PlatformSettings) -> Result<()> {
-        if ![1, 3].contains(&settings.model_trace_samples)
-            || ![1, 3].contains(&settings.lm_detector_samples)
-        {
+        if ![1, 3].contains(&settings.lm_detector_samples) {
             return Err(failure("采样组数只能是 1 或 3"));
         }
         settings.degraded_model_id = settings.degraded_model_id.trim().to_owned();
@@ -560,11 +510,8 @@ impl Service {
     fn cleanup_idle_resources(&self) {
         // Lock order: self.0.lm -> self.0.data (same as lm_resource_for).
         let mut lm = self.0.lm.lock();
-        let mut data = self.0.data.lock();
-        if !data.bank_updating && !data.has_active_fingerprint(Some(Engine::ModelTrace)) {
-            data.bank = None;
-        }
-        if !data.lm_updating && !data.has_active_fingerprint(Some(Engine::LmDetector)) {
+        let data = self.0.data.lock();
+        if !data.lm_updating && !data.has_active_fingerprint() {
             *lm = None;
         }
     }
@@ -605,18 +552,15 @@ impl Service {
             .platforms
             .get(client_key(request.client_id))
             .cloned()
-            .unwrap_or_else(|| PlatformSettings::for_client(request.client_id));
-        let lm = if request.kind == Kind::Fingerprint && platform.engine == Engine::LmDetector {
+            .unwrap_or_default();
+        let samples = platform.lm_detector_samples;
+        let lm = if request.kind == Kind::Fingerprint {
             Some(self.lm_resource_for(request.tokenizer)?)
         } else {
             None
         };
-        request.concurrency = request.concurrency.min(platform.samples());
-        if request.tokenizer
-            && (automatic
-                || request.kind != Kind::Fingerprint
-                || platform.engine != Engine::LmDetector)
-        {
+        request.concurrency = request.concurrency.min(samples);
+        if request.tokenizer && (automatic || request.kind != Kind::Fingerprint) {
             return Err(failure("分词器仅用于 LM Detector 手动检测"));
         }
         let mut data = self.0.data.lock();
@@ -637,38 +581,20 @@ impl Service {
         } else {
             request.prompt = None;
         }
-        let snapshot = if request.kind == Kind::Fingerprint && platform.engine == Engine::ModelTrace
+        if request.kind == Kind::Fingerprint
+            && platform.verdict_mode == VerdictMode::Relaxed
+            && !lm
+                .as_ref()
+                .is_some_and(|lm| downgrade::lm_contains(&lm.detector, &platform.degraded_model_id))
         {
-            Some(data.ensure_bank().snapshot.clone()?)
-        } else {
-            None
-        };
-        if request.kind == Kind::Fingerprint && platform.verdict_mode == VerdictMode::Relaxed {
-            let recognized = match platform.engine {
-                Engine::LmDetector => lm.as_ref().is_some_and(|lm| {
-                    downgrade::lm_contains(&lm.detector, &platform.degraded_model_id)
-                }),
-                Engine::ModelTrace => snapshot.as_ref().is_some_and(|snapshot| {
-                    downgrade::modeltrace_contains(snapshot, &platform.degraded_model_id)
-                }),
-            };
-            if !recognized {
-                return Err(failure("当前检测库无法识别指定的降智模型"));
-            }
+            return Err(failure("当前检测库无法识别指定的降智模型"));
         }
         let challenges = if request.kind == Kind::Fingerprint {
-            if platform.engine == Engine::LmDetector {
-                lmfpd::generate_challenges(platform.samples())
-                    .map_err(|_| failure("指纹挑战生成失败"))?
-                    .into_iter()
-                    .map(|c| (c.expected_count as usize, c.prompt))
-                    .collect()
-            } else {
-                modeltrace::challenges()
-                    .into_iter()
-                    .take(platform.samples())
-                    .collect()
-            }
+            lmfpd::generate_challenges(samples)
+                .map_err(|_| failure("指纹挑战生成失败"))?
+                .into_iter()
+                .map(|c| (c.expected_count as usize, c.prompt))
+                .collect()
         } else {
             vec![]
         };
@@ -705,17 +631,12 @@ impl Service {
             automatic,
             can_retry: false,
             completion_reason: None,
-            engine: platform.engine,
             sample_count: if request.kind == Kind::Fingerprint {
-                platform.samples()
+                samples
             } else {
                 1
             },
-            resource_version: lm
-                .as_ref()
-                .map(|r| r.version())
-                .or_else(|| snapshot.as_ref().map(|r| r.version.clone()))
-                .unwrap_or(Value::Null),
+            resource_version: lm.as_ref().map(|r| r.version()).unwrap_or(Value::Null),
             tokenizer: request.tokenizer,
             tokenizer_result: None,
             verdict_mode: platform.verdict_mode,
@@ -745,10 +666,8 @@ impl Service {
                 request,
                 target,
                 challenges,
-                bank: snapshot,
                 lm,
-                engine: platform.engine,
-                sample_count: platform.samples(),
+                sample_count: samples,
                 detection_revision,
             },
         );
@@ -947,7 +866,6 @@ impl Service {
         {
             data.contexts.remove(id);
         } else if let Some(ctx) = data.contexts.get_mut(id) {
-            ctx.bank = None;
             ctx.lm = None;
         }
         drop(data);
@@ -999,26 +917,24 @@ impl Service {
                 .ok_or_else(|| failure("没有可安全重试的失败组"))?;
             (ctx, wanted)
         };
-        let reloaded_lm = if base_context.request.kind == Kind::Fingerprint
-            && base_context.engine == Engine::LmDetector
-            && base_context.lm.is_none()
-        {
-            let need_tok = base_context.request.tokenizer;
-            let mut lm = self.lm_resource_for(need_tok)?;
-            if lm.version() != wanted_version {
-                if let Ok(builtin) = Self::lm_builtin_resource_for(need_tok) {
-                    if builtin.version() == wanted_version {
-                        lm = builtin;
+        let reloaded_lm =
+            if base_context.request.kind == Kind::Fingerprint && base_context.lm.is_none() {
+                let need_tok = base_context.request.tokenizer;
+                let mut lm = self.lm_resource_for(need_tok)?;
+                if lm.version() != wanted_version {
+                    if let Ok(builtin) = Self::lm_builtin_resource_for(need_tok) {
+                        if builtin.version() == wanted_version {
+                            lm = builtin;
+                        }
                     }
                 }
-            }
-            if lm.version() != wanted_version {
-                return Err(failure("原测试所用指纹库已更新，请重新测试"));
-            }
-            Some(lm)
-        } else {
-            None
-        };
+                if lm.version() != wanted_version {
+                    return Err(failure("原测试所用指纹库已更新，请重新测试"));
+                }
+                Some(lm)
+            } else {
+                None
+            };
         let mut data = self.0.data.lock();
         let mut context = data
             .contexts
@@ -1036,28 +952,8 @@ impl Service {
             return Err(failure("该供应商已有测试正在运行"));
         }
         if context.request.kind == Kind::Fingerprint {
-            match context.engine {
-                Engine::LmDetector => {
-                    if context.lm.is_none() {
-                        context.lm = reloaded_lm;
-                    }
-                }
-                Engine::ModelTrace => {
-                    if context.bank.is_none() {
-                        let mut bank = data.ensure_bank().snapshot.clone()?;
-                        if bank.version != wanted_version {
-                            if let Ok(bundled) = modeltrace::bundled_bank() {
-                                if bundled.version == wanted_version {
-                                    bank = Arc::new(bundled);
-                                }
-                            }
-                        }
-                        if bank.version != wanted_version {
-                            return Err(failure("原测试所用指纹库已更新，请重新测试"));
-                        }
-                        context.bank = Some(bank);
-                    }
-                }
+            if context.lm.is_none() {
+                context.lm = reloaded_lm;
             }
             data.contexts.insert(id.into(), context.clone());
         }
@@ -1085,72 +981,6 @@ impl Service {
         self.launch(id.into(), receiver);
         self.changed();
         Ok(result)
-    }
-    pub async fn update_bank(&self) -> Result<Value> {
-        {
-            let mut data = self.0.data.lock();
-            if data.bank_updating {
-                return Err(failure("指纹库正在更新"));
-            }
-            if data
-                .saved
-                .bank
-                .checked_at
-                .is_some_and(|at| now() - at < 60_000)
-            {
-                return Err(failure("请稍后再更新指纹库"));
-            }
-            data.bank_updating = true;
-        }
-        self.changed();
-        let dir = self.0.path.parent().unwrap().to_path_buf();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(90), bank::update())
-            .await
-            .unwrap_or_else(|_| Err(failure("指纹库更新超时，已保留当前版本")))
-            .and_then(|(saved, raw, resource)| {
-                bank::write_cache(&dir, &raw)?;
-                Ok((saved, resource))
-            });
-        let commit_svc = self.clone();
-        let saved = tokio::task::spawn_blocking(move || {
-            let mut data = commit_svc.0.data.lock();
-            data.bank_updating = false;
-            let mut next = data.saved.clone();
-            let mut loaded_resource = None;
-            match result {
-                Ok((mut bank, resource)) => {
-                    bank.data = None;
-                    next.bank = bank;
-                    loaded_resource = Some(resource);
-                }
-                Err(error) => {
-                    next.bank.error = Some(error.message);
-                    next.bank.checked_at = Some(now());
-                }
-            }
-            commit_svc.save(&mut data, next)?;
-            if let Some(resource) = loaded_resource {
-                data.modeltrace_metadata = Some(resource.metadata.clone());
-                if data.has_active_fingerprint(Some(Engine::ModelTrace)) {
-                    data.bank = Some(resource);
-                } else {
-                    data.bank = None;
-                }
-            }
-            let checked_at = data.saved.bank.checked_at;
-            let error = data.saved.bank.error.clone();
-            let meta = data.ensure_modeltrace_metadata();
-            Ok(bank::Resource::format_status(
-                &meta,
-                checked_at,
-                error.as_deref(),
-                false,
-            ))
-        })
-        .await
-        .map_err(|_| failure("指纹库更新状态保存中断"))??;
-        self.changed();
-        Ok(saved)
     }
 }
 #[cfg(test)]

@@ -252,12 +252,6 @@ pub fn bank_contains(bank: &Value, target: &str) -> bool {
         })
     })
 }
-pub fn modeltrace_contains(bank: &super::modeltrace::Bank, target: &str) -> bool {
-    bank.models.iter().any(|model| {
-        !model.display_name.contains('/')
-            && (matches_model(&model.id, target) || matches_model(&model.display_name, target))
-    })
-}
 pub fn lm_contains(detector: &lmfpd::Detector, target: &str) -> bool {
     detector.models().iter().any(|model| {
         !model.display_name.contains('/')
@@ -266,14 +260,12 @@ pub fn lm_contains(detector: &lmfpd::Detector, target: &str) -> bool {
 }
 pub fn relaxed_verdict(job: &Job, report: &Value) -> &'static str {
     let target = normalize(&job.degraded_model_id);
-    let is_lm = job.engine == super::types::Engine::LmDetector;
     if target.is_empty()
         || ![1, 3].contains(&job.sample_count)
         || job.groups.len() != job.sample_count
         || integer(&report["used_outputs"]) != Some(job.sample_count as i64)
-        || (is_lm
-            && (!matches!(report["decision"].as_str(), Some("partial" | "scored"))
-                || report["merged_class"].as_bool() == Some(true)))
+        || !matches!(report["decision"].as_str(), Some("partial" | "scored"))
+        || report["merged_class"].as_bool() == Some(true)
         || job.groups.iter().any(|group| {
             group.status != "completed"
                 || group.uncertain
@@ -301,12 +293,11 @@ pub fn relaxed_verdict(job: &Job, report: &Value) -> &'static str {
                             | "content_filter"
                     )
                 )
-                || (is_lm
-                    && !group.report.as_ref().is_some_and(|r| {
-                        integer(&r["used_outputs"]) == Some(1)
-                            && r["merged_class"].as_bool() != Some(true)
-                            && report_members(r).is_some_and(|m| m.len() == 1)
-                    }))
+                || !group.report.as_ref().is_some_and(|r| {
+                    integer(&r["used_outputs"]) == Some(1)
+                        && r["merged_class"].as_bool() != Some(true)
+                        && report_members(r).is_some_and(|m| m.len() == 1)
+                })
         })
     {
         return "unknown";
@@ -343,7 +334,7 @@ mod tests {
             "providerName":"Fixture","providerVersion":"fixture-version","kind":"fingerprint",
             "mode":"text","requestedModel":"gpt-6-sol","forwardedModel":"gpt-6-sol",
             "status":"completed","createdAt":1,"elapsedMs":1,"automatic":false,"canRetry":false,
-            "engine":"lmDetector","sampleCount":models.len(),"report":report(aggregate, models.len()),
+            "sampleCount":models.len(),"report":report(aggregate, models.len()),
             "groups":models.iter().enumerate().map(|(index, model)| super::super::types::Group {
                 index, status:"completed".into(), report:Some(report(model, 1).into()), ..Default::default()
             }).collect::<Vec<_>>()

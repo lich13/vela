@@ -307,65 +307,18 @@ async fn a_client_without_a_gateway_is_refused_instead_of_panicking() {
     assert!(service.0.data.lock().saved.jobs.is_empty());
 }
 #[test]
-fn analyzer_and_collector_match_reference_fixtures() {
-    let fixture: Value = serde_json::from_str(include_str!("fixtures/modeltrace.json")).unwrap();
-    let snapshot = modeltrace::bundled().unwrap();
-    bank::validate(&snapshot.0).unwrap();
-    assert_eq!(snapshot.1, fixture["modeltrace"]["bank_version"]);
-    for case in fixture["modeltrace"]["validation_cases"]
-        .as_array()
-        .unwrap()
-    {
+fn collector_matches_reference_fixtures() {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/collector.json")).unwrap();
+    for case in fixture["isolated_answer_cases"].as_array().unwrap() {
         assert_eq!(
-            json!(modeltrace::validate(case["input"].as_str().unwrap())),
-            case["expected_numbers"],
+            fingerprint_stream::isolated_answer(case["input"].as_str().unwrap()),
+            case["expected_answer"].as_str().unwrap(),
             "{}",
             case["id"]
         );
     }
-    for case in fixture["modeltrace"]["scoring_cases"].as_array().unwrap() {
-        let numbers: Vec<usize> = serde_json::from_value(case["numbers"].clone()).unwrap();
-        let actual = modeltrace::scores(&numbers, &snapshot.0);
-        assert_eq!(
-            actual.len(),
-            case["expected_scores"].as_array().unwrap().len()
-        );
-        for (a, b) in actual
-            .iter()
-            .zip(case["expected_scores"].as_array().unwrap())
-        {
-            assert!((a - b.as_f64().unwrap()).abs() < 1e-12);
-        }
-    }
-    for case in fixture["modeltrace"]["analysis_cases"].as_array().unwrap() {
-        let outputs: Vec<String> = serde_json::from_value(case["outputs"].clone()).unwrap();
-        let actual = modeltrace::analyze(&outputs, &snapshot).unwrap();
-        assert_eq!(actual["prediction"], case["expected"]["prediction"]);
-        assert_eq!(actual["used_outputs"], case["expected"]["used_outputs"]);
-        if !actual.is_null() {
-            let rows = actual["results"].as_array().unwrap();
-            let expected = case["expected"]["results"].as_array().unwrap();
-            assert_eq!(rows.len(), expected.len());
-            for (row, expected) in rows.iter().zip(expected) {
-                assert_eq!(row["model"], expected["model"]);
-                for field in ["score", "probability"] {
-                    assert!(
-                        (row[field].as_f64().unwrap() - expected[field].as_f64().unwrap()).abs()
-                            < 1e-12
-                    );
-                }
-            }
-            assert!(
-                (actual["probability"].as_f64().unwrap()
-                    - case["expected"]["probability"].as_f64().unwrap())
-                .abs()
-                    < 1e-12
-            );
-        }
-    }
     for case in fixture["collector_cases"].as_array().unwrap() {
-        let mut collector =
-            fingerprint_stream::Collector::new(case["expected_numbers"].as_u64().unwrap() as usize);
+        let mut collector = fingerprint_stream::Collector::new();
         let mut failure = None;
         for item in case["events"].as_array().unwrap() {
             if let Err(error) = collector.accept(
@@ -381,13 +334,6 @@ fn analyzer_and_collector_match_reference_fixtures() {
             "returned_model":collector.returned_model,"recognized":collector.recognized,"protocol":collector.protocol,"end_reason":collector.end_reason,"metadata":collector.metadata});
         assert_eq!(actual, case["expected"], "{}", case["id"]);
     }
-    let challenges = modeltrace::challenges();
-    assert_eq!(challenges.len(), 3);
-    assert!(challenges
-        .iter()
-        .all(|(n, p)| (292..=332).contains(n) && p.contains("禁止调用")));
-    assert_ne!(challenges[0].0, challenges[1].0);
-    assert_ne!(challenges[1].0, challenges[2].0);
 }
 
 #[tokio::test]
@@ -860,7 +806,7 @@ async fn cancellation_restart_retires_appointments_and_preserves_history() {
     assert_eq!(reloaded.state(ClientId::Codex, &id).unwrap().jobs.len(), 1);
 }
 #[test]
-fn smart_tiers_config_versions_and_corrupt_bank_fallback() {
+fn smart_tiers_and_config_versions() {
     for (count, want) in [
         (0, None),
         (1, Some(30)),
@@ -901,38 +847,21 @@ fn smart_tiers_config_versions_and_corrupt_bank_fallback() {
     assert!(service
         .clear_mark(ClientId::Codex, &id, &state.revision)
         .is_err());
-    let bad = SavedBank {
-        data: Some(json!({"invalid":true})),
-        version: Some(json!({"revision":"fixture"})),
-        provenance: Some(json!({})),
-        ..Default::default()
-    };
-    assert_eq!(
-        bank::Resource::load(&bad).snapshot.unwrap().version,
-        modeltrace::bundled().unwrap().1
-    );
-    assert!(
-        bank::Resource::load(&bad).status(bad.checked_at, bad.error.as_deref(), false)["error"]
-            .is_string()
-    );
-    let same_version = SavedBank {
-        version: Some(modeltrace::bundled().unwrap().1),
-        ..bad
-    };
-    let status = bank::Resource::load(&same_version).status(
-        same_version.checked_at,
-        same_version.error.as_deref(),
-        false,
-    );
-    assert!(status["error"].is_string());
-    assert_eq!(status["source"], "builtin");
 }
-fn sample(name: &str, index: usize) -> String {
-    let fixture: Value = serde_json::from_str(include_str!("fixtures/runtime.json")).unwrap();
-    fixture["modeltrace_runtime"][name]["outputs"][index]
-        .as_str()
-        .unwrap()
-        .into()
+/// A model the samples of `lm_sample` fall short of: they read as Claude
+/// Haiku, a downgrade of this one and of no GPT model.
+const DOWNGRADED_MODEL: &str = "claude-opus-4.8";
+/// Three groups a round, for the tests that count them. One is the default.
+fn three_samples(service: &Service) {
+    service
+        .set_platform(
+            ClientId::Codex,
+            PlatformSettings {
+                lm_detector_samples: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
 }
 fn fingerprint_response(text: &str) -> Response<Full<Bytes>> {
     response(
@@ -997,7 +926,9 @@ async fn remembered_connection_prompts_do_not_change_manual_or_scheduled_challen
         async move {
             let body = r.into_body().collect().await.unwrap().to_bytes();
             let value: Value = serde_json::from_slice(&body).unwrap();
-            let text = value["input"][0]["content"][0]["text"].as_str().unwrap();
+            // A connection test sends its prompt in parts, a challenge as one string.
+            let content = &value["input"][0]["content"];
+            let text = content[0]["text"].as_str().or(content.as_str()).unwrap();
             capture.lock().push(text.to_owned());
             if text == "fixture saved greeting" {
                 response(
@@ -1006,7 +937,7 @@ async fn remembered_connection_prompts_do_not_change_manual_or_scheduled_challen
                     r#"{"output_text":"fixture reply"}"#,
                 )
             } else {
-                fingerprint_response(&sample("above_99", 0))
+                fingerprint_response(&lm_sample(0))
             }
         }
     })
@@ -1043,7 +974,8 @@ async fn remembered_connection_prompts_do_not_change_manual_or_scheduled_challen
     let seen = seen.lock();
     assert!(seen.len() >= 3);
     for challenge in &seen[1..] {
-        assert!(challenge.contains("整数"));
+        // Every language of the challenge names the range's upper end.
+        assert!(challenge.contains("355"));
         assert!(!challenge.contains("fixture"));
     }
 }
@@ -1085,7 +1017,7 @@ async fn strict_client_gate_accepts_local_identity_for_every_codex_test_path() {
                     if body["client_metadata"]["x-codex-installation-id"] != INSTALLATION_ID {
                         return response(403, "application/json", r#"{"error":{"message":"This account only allows Codex official clients"}}"#);
                     }
-                    fingerprint_response(&sample("above_99", 0))
+                    fingerprint_response(&lm_sample(0))
                 }
             }
         }).await;
@@ -1150,7 +1082,7 @@ async fn strict_client_gate_accepts_local_identity_for_every_codex_test_path() {
             completed(&service, &automatic.id).await.job.status,
             "completed"
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 12);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 8);
         let state = service.state(ClientId::Codex, &id).unwrap();
         assert!(state.degraded.is_empty());
         assert!(gateway.test_candidates().unwrap()[0].queued);
@@ -1276,6 +1208,7 @@ async fn client_restrictions_keep_complete_redacted_errors_without_retry_or_degr
         let (dir, service) = fixture();
         let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
         ua(&service, ClientId::Codex);
+        three_samples(&service);
         let gateway = service.gateway(ClientId::Codex).unwrap();
         let models = service
             .models(ClientId::Codex, &id, &gateway.view().revision, None, true)
@@ -1345,7 +1278,7 @@ async fn client_restrictions_keep_complete_redacted_errors_without_retry_or_degr
 }
 
 #[tokio::test]
-async fn fingerprint_completes_all_three_groups_even_above_99() {
+async fn fingerprint_completes_all_three_groups_at_either_concurrency() {
     for concurrency in [1, 3] {
         let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = hits.clone();
@@ -1357,20 +1290,14 @@ async fn fingerprint_completes_all_three_groups_even_above_99() {
                 let _ = r.into_body().collect().await.unwrap();
                 let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 barrier.wait().await;
-                fingerprint_response(&sample(
-                    if concurrency == 1 {
-                        "above_99"
-                    } else {
-                        "below_99"
-                    },
-                    n,
-                ))
+                fingerprint_response(&lm_sample(n))
             }
         })
         .await;
         let (dir, service) = fixture();
         let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
         ua(&service, ClientId::Codex);
+        three_samples(&service);
         let job = service
             .start(fingerprint_request(&service, &id, concurrency))
             .unwrap();
@@ -1420,10 +1347,8 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
             let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             fingerprint_response(&if n < 2 {
                 "1, 2, 3".into()
-            } else if n == 2 {
-                sample("below_99", 0)
             } else {
-                sample("above_99", 0)
+                lm_sample(n % 3)
             })
         }
     })
@@ -1431,6 +1356,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     let (dir, service) = fixture();
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
     ua(&service, ClientId::Codex);
+    three_samples(&service);
     let job = service
         .start(fingerprint_request(&service, &id, 1))
         .unwrap();
@@ -1440,14 +1366,12 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     let original_challenges = {
         let data = service.0.data.lock();
         assert!(
-            data.contexts[&job.id].bank.is_none(),
-            "idle retry context must not hold ModelTrace bank in RAM"
+            data.contexts[&job.id].lm.is_none(),
+            "idle retry context must not hold the bank in RAM"
         );
-        assert!(data.bank.is_none());
         data.contexts[&job.id].challenges.clone()
     };
-    replace_modeltrace_resource(&service);
-    assert!(service.0.data.lock().contexts[&job.id].bank.is_none());
+    assert!(service.0.lm.lock().is_none());
     assert_eq!(before.job.groups[2].status, "completed");
     let output = before.output.unwrap().groups[&2].clone();
     // A later business request must not change the identity of this job's retry.
@@ -1456,7 +1380,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
         b"fixture-new/2.0",
         "fixture-new",
     );
-    // A failed `retry()` on ModelTrace must also drop any temporarily loaded `data.bank`.
+    // A failed `retry()` must also drop the bank it loaded to compare versions.
     {
         let mut data = service.0.data.lock();
         data.saved
@@ -1468,8 +1392,8 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
     }
     assert!(service.retry(&job.id).is_err());
     assert!(
-        service.0.data.lock().bank.is_none(),
-        "failed ModelTrace retry must not leave data.bank pinned in idle RAM"
+        service.0.lm.lock().is_none(),
+        "failed retry must not leave the bank pinned in idle RAM"
     );
     {
         let mut data = service.0.data.lock();
@@ -1507,7 +1431,7 @@ async fn failed_groups_retry_without_replaying_successful_groups() {
 async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
     let port = server(|r| async {
         let _ = r.into_body().collect().await.unwrap();
-        fingerprint_response(&sample("automatic_first_group", 0))
+        fingerprint_response(&lm_sample(0))
     })
     .await;
     let (dir, service) = fixture();
@@ -1524,10 +1448,19 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
             dir.path(),
         )
         .unwrap();
-    let manual = service
-        .start(fingerprint_request(&service, &id, 1))
-        .unwrap();
-    completed(&service, &manual.id).await;
+    // What the samples read as is a downgrade of the model asked for.
+    let downgraded = || {
+        let mut request = fingerprint_request(&service, &id, 1);
+        request.model = DOWNGRADED_MODEL.into();
+        seed_catalog(&service, &id, &[DOWNGRADED_MODEL]);
+        request
+    };
+    let manual = service.start(downgraded()).unwrap();
+    let manual = completed(&service, &manual.id).await;
+    assert_eq!(
+        manual.job.report.as_ref().unwrap()["disposition"],
+        "downgrade"
+    );
     assert!(service
         .state(ClientId::Codex, &id)
         .unwrap()
@@ -1538,9 +1471,8 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
     let mut detection = state.detection;
     detection.enabled = true;
     detection.mode = "fixed".into();
-    detection.model = "gpt-6-sol".into();
+    detection.model = DOWNGRADED_MODEL.into();
     detection.interval_minutes = 1;
-    seed_catalog(&service, &id, &[DEFAULT_DETECTION_MODEL, "gpt-6-sol"]);
     service
         .set_detection(ClientId::Codex, &id, detection, &state.revision)
         .unwrap();
@@ -1553,14 +1485,12 @@ async fn automatic_summary_dequeues_and_manual_tests_never_change_queue() {
         .get_mut(&scope_key(ClientId::Codex, &id))
         .unwrap()
         .anchor_at = Some(service.now() - 60_000);
-    let job = service
-        .start_job(fingerprint_request(&service, &id, 1), true)
-        .unwrap();
+    let job = service.start_job(downgraded(), true).unwrap();
     let result = completed(&service, &job.id).await;
     assert!(result.job.completion_reason.is_none());
     assert_eq!(
         result.job.groups.iter().map(|g| g.attempts).sum::<usize>(),
-        3
+        1
     );
     assert!(!gateway.test_candidates().unwrap()[0].queued);
     let state = service.state(ClientId::Codex, &id).unwrap();
@@ -1611,7 +1541,6 @@ async fn a_provider_has_one_job_and_queued_cancellation_does_not_dispatch() {
     let request = request(&service, ClientId::Codex, &id);
     let job = service.start(request.clone()).unwrap();
     assert!(service.start(request).is_err());
-    assert!(service.0.data.lock().contexts[&job.id].bank.is_none());
     assert!(service.0.data.lock().contexts[&job.id].lm.is_none());
     service.cancel(&job.id).unwrap();
     assert_eq!(completed(&service, &job.id).await.job.status, "cancelled");
@@ -1870,7 +1799,7 @@ async fn defaults_use_each_provider_catalog_and_missing_catalog_uses_platform_de
 
 #[tokio::test]
 async fn last_manual_models_stay_per_provider_across_restart_and_ignore_scheduled_rounds() {
-    let port = server(|_| async { fingerprint_response(&sample("above_99", 0)) }).await;
+    let port = server(|_| async { fingerprint_response(&lm_sample(0)) }).await;
     let (dir, service) = fixture();
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
     let other = add(&service, dir.path(), ClientId::Codex, port, "responses");
@@ -1938,6 +1867,16 @@ async fn ordinary_chat_rejects_empty_and_incomplete_responses() {
 }
 
 pub(super) fn enable_detection(service: &Service, home: &Path, id: &str, mode: &str, minimum: u32) {
+    enable_detection_of(service, home, id, mode, minimum, "gpt-6-sol");
+}
+fn enable_detection_of(
+    service: &Service,
+    home: &Path,
+    id: &str,
+    mode: &str,
+    minimum: u32,
+    model: &str,
+) {
     let gateway = service.gateway(ClientId::Codex).unwrap();
     gateway
         .edit(
@@ -1949,7 +1888,7 @@ pub(super) fn enable_detection(service: &Service, home: &Path, id: &str, mode: &
             home,
         )
         .unwrap();
-    seed_catalog(service, id, &["gpt-6-sol"]);
+    seed_catalog(service, id, &[model]);
     let state = service.state(ClientId::Codex, id).unwrap();
     service
         .set_detection(
@@ -1958,7 +1897,7 @@ pub(super) fn enable_detection(service: &Service, home: &Path, id: &str, mode: &
             Detection {
                 enabled: true,
                 mode: mode.into(),
-                model: "gpt-6-sol".into(),
+                model: model.into(),
                 interval_minutes: 1,
                 min_interval_minutes: minimum,
                 ..Default::default()
@@ -2078,7 +2017,7 @@ async fn started_work_survives_idle_sampling_and_cooldown_uses_start_not_complet
                 incoming.notify_one();
                 gate.notified().await;
             }
-            fingerprint_response(&sample("above_99", 0))
+            fingerprint_response(&lm_sample(0))
         }
     })
     .await;
@@ -2119,7 +2058,7 @@ async fn started_work_survives_idle_sampling_and_cooldown_uses_start_not_complet
 async fn fixed_period_below_five_minutes_still_obeys_dispatch_cooldown() {
     let port = server(|r| async {
         let _ = r.into_body().collect().await;
-        fingerprint_response(&sample("above_99", 0))
+        fingerprint_response(&lm_sample(0))
     })
     .await;
     let (dir, service) = fixture();
@@ -2525,6 +2464,7 @@ async fn fingerprint_errors_retain_plain_http_and_stream_errors_per_group() {
     ] {
         let port = server(move |_| { let body = body.clone(); async move { response(status, mime, body) }}).await;
         let (dir, service) = fixture(); let id = add(&service, dir.path(), ClientId::Codex, port, "responses"); ua(&service, ClientId::Codex);
+        three_samples(&service);
         let job = service.start(fingerprint_request(&service, &id, 1)).unwrap(); let done = completed(&service, &job.id).await;
         assert_eq!(done.job.status, "failed");
         let output = done.output.unwrap();
@@ -2545,7 +2485,7 @@ async fn manual_detection_changes_prevent_old_automatic_disposition() {
         async move {
             incoming.notify_one();
             wait.notified().await;
-            fingerprint_response(&sample("automatic_first_group", 0))
+            fingerprint_response(&lm_sample(0))
         }
     })
     .await;
@@ -2553,7 +2493,7 @@ async fn manual_detection_changes_prevent_old_automatic_disposition() {
     let at = service.now();
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
     ua(&service, ClientId::Codex);
-    enable_detection(&service, dir.path(), &id, "fixed", 5);
+    enable_detection_of(&service, dir.path(), &id, "fixed", 5, DOWNGRADED_MODEL);
     service.tick(at + 60_000, false).unwrap();
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
@@ -2592,15 +2532,12 @@ async fn aggregate_downgrade_is_guarded_and_marked_providers_never_recheck() {
     let permit = service.0.jobs.clone().acquire_many_owned(2).await.unwrap();
     service.tick(at + 60_000, false).unwrap();
     let job = service.state(ClientId::Codex, &id).unwrap().jobs[0].clone();
-    let report = modeltrace::analyze(
-        &vec![sample("automatic_first_group", 0); 3],
-        &modeltrace::bundled().unwrap(),
-    )
-    .unwrap();
+    let report = downgrade_report();
     service
         .update(&job.id, |job, _| {
             for group in &mut job.groups {
                 group.status = "completed".into();
+                group.report = Some(report.clone().into());
             }
             job.report = Some(report.into());
         })
@@ -2630,6 +2567,11 @@ async fn aggregate_downgrade_is_guarded_and_marked_providers_never_recheck() {
     );
 }
 
+/// What one sample reports when it reads as the model every GPT model is
+/// downgraded to.
+fn downgrade_report() -> Value {
+    json!({"prediction":downgrade::LEGACY_TARGET,"prediction_name":downgrade::LEGACY_TARGET,"used_outputs":1,"probability":null,"decision":"partial"})
+}
 fn seed_client_catalog(service: &Service, client: ClientId, id: &str, model: &str) {
     let endpoint = service
         .gateway(client)
@@ -2713,7 +2655,6 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
                 .set_platform(
                     client,
                     PlatformSettings {
-                        engine: Engine::LmDetector,
                         lm_detector_samples: samples,
                         ..PlatformSettings::default()
                     },
@@ -2725,12 +2666,10 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
             req.concurrency = 3;
             let job = service.start(req).unwrap();
             assert_eq!(job.sample_count, samples);
-            assert_eq!(job.engine, Engine::LmDetector);
             let resource = service.lm_resource_for(false).unwrap();
             {
                 let data = service.0.data.lock();
                 let context = &data.contexts[&job.id];
-                assert!(context.bank.is_none());
                 assert!(Arc::ptr_eq(context.lm.as_ref().unwrap(), &resource));
                 // Not asked for, the tokenizer bank is not loaded.
                 assert!(resource.tokenizer.is_none());
@@ -2742,11 +2681,12 @@ async fn lm_single_and_three_samples_use_all_four_native_protocols_and_keep_snap
                 job.resource_version["revision"],
                 "c111a9137e411293d4e1e34f75f2a73fb5c61896"
             );
+            // Settings changed after a job was queued are for the next one.
             service
                 .set_platform(
                     client,
                     PlatformSettings {
-                        engine: Engine::ModelTrace,
+                        lm_detector_samples: 4 - samples,
                         ..PlatformSettings::default()
                     },
                 )
@@ -2831,7 +2771,6 @@ async fn scheduled_single_sample_dequeues_but_partial_three_does_not() {
             .set_platform(
                 client,
                 PlatformSettings {
-                    engine: Engine::LmDetector,
                     lm_detector_samples: samples,
                     ..PlatformSettings::default()
                 },
@@ -2910,7 +2849,6 @@ async fn lm_mixed_evidence_only_dequeues_automatic_jobs_in_their_own_platform() 
             .set_platform(
                 client,
                 PlatformSettings {
-                    engine: Engine::LmDetector,
                     lm_detector_samples: 3,
                     ..PlatformSettings::default()
                 },
@@ -3006,7 +2944,7 @@ async fn tokenizer_reads_late_usage_and_preserves_zero_and_message_cache_counts(
         let port=server(move |_|async move{response(200,"text/event-stream",body)}).await;
         let target=fingerprint_stream::Target{url:format!("http://127.0.0.1:{port}"),vertex:None,headers:Default::default(),model:"fixture".into(),protocol:protocol.into(),client_metadata:None};
         let mut diag=json!({});
-        let (text,_)=fingerprint_stream::execute_body(&target,&target.lm_payload("fixture").unwrap(),0,&target.client().unwrap(),None,&mut diag,true).await.unwrap();
+        let (text,_)=fingerprint_stream::execute_body(&target,&target.lm_payload("fixture").unwrap(),&target.client().unwrap(),None,&mut diag,true).await.unwrap();
         assert_eq!(text,"OK");assert_eq!(diag["input_tokens"].as_i64(),expected);
     }
 }
@@ -3027,15 +2965,6 @@ async fn tokenizer_failure_leaves_numeric_result_and_is_not_replayed_by_group_re
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
     ua(&service, ClientId::Codex);
     seed_client_catalog(&service, ClientId::Codex, &id, "fixture-model");
-    service
-        .set_platform(
-            ClientId::Codex,
-            PlatformSettings {
-                engine: Engine::LmDetector,
-                ..PlatformSettings::default()
-            },
-        )
-        .unwrap();
     let mut req = request(&service, ClientId::Codex, &id);
     req.kind = Kind::Fingerprint;
     req.tokenizer = true;
@@ -3094,15 +3023,12 @@ async fn automatic_identity_change_prevents_disposition_and_dequeue_failure_keep
     let permits = service.0.jobs.clone().acquire_many_owned(2).await.unwrap();
     service.tick(at + 60_000, false).unwrap();
     let job = service.state(ClientId::Codex, &id).unwrap().jobs[0].clone();
-    let report = modeltrace::analyze(
-        &vec![sample("automatic_first_group", 0); 3],
-        &modeltrace::bundled().unwrap(),
-    )
-    .unwrap();
+    let report = downgrade_report();
     service
         .update(&job.id, |job, _| {
             for group in &mut job.groups {
                 group.status = "completed".into();
+                group.report = Some(report.clone().into());
             }
             job.report = Some(report.into());
         })
@@ -3159,8 +3085,6 @@ fn detection_controls_and_marks_are_isolated_for_identical_provider_ids() {
     let service = Service::new(dir.path(), [codex, claude, grok, dsh, pi]).unwrap();
     let codex = service.state(ClientId::Codex, &id).unwrap();
     let claude = service.state(ClientId::Claude, &id).unwrap();
-    assert_eq!(codex.platform.engine, Engine::ModelTrace);
-    assert_eq!(claude.platform.engine, Engine::LmDetector);
     assert!(claude.detection.model.is_empty());
     assert!(!claude.detection.enabled);
     service
@@ -3189,7 +3113,6 @@ fn detection_controls_and_marks_are_isolated_for_identical_provider_ids() {
                     requested_model: "fixture".into(),
                     predicted_model: "fixture".into(),
                     probability: None,
-                    engine: Engine::LmDetector,
                     verdict_mode: VerdictMode::Strict,
                     degraded_model_id: default_degraded_model_id(),
                     queue_removed: false,
@@ -3292,15 +3215,6 @@ async fn cancelling_tokenizer_keeps_numeric_ranking_and_stops_following_requests
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
     ua(&service, ClientId::Codex);
     seed_client_catalog(&service, ClientId::Codex, &id, "fixture-model");
-    service
-        .set_platform(
-            ClientId::Codex,
-            PlatformSettings {
-                engine: Engine::LmDetector,
-                ..Default::default()
-            },
-        )
-        .unwrap();
     let mut req = request(&service, ClientId::Codex, &id);
     req.kind = Kind::Fingerprint;
     req.tokenizer = true;
@@ -3356,15 +3270,6 @@ async fn tokenizer_completes_serial_probes_with_two_controls_and_bounded_request
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
     ua(&service, ClientId::Codex);
     seed_client_catalog(&service, ClientId::Codex, &id, "fixture-model");
-    service
-        .set_platform(
-            ClientId::Codex,
-            PlatformSettings {
-                engine: Engine::LmDetector,
-                ..Default::default()
-            },
-        )
-        .unwrap();
     let mut req = request(&service, ClientId::Codex, &id);
     req.kind = Kind::Fingerprint;
     req.tokenizer = true;
@@ -3385,25 +3290,8 @@ async fn tokenizer_completes_serial_probes_with_two_controls_and_bounded_request
     );
 }
 
-fn replace_modeltrace_resource(service: &Service) {
-    let mut data = service.0.data.lock();
-    let (bank, mut version) = modeltrace::bundled().unwrap();
-    version["revision"] = "fixture-updated-resource".into();
-    let manifest = modeltrace::manifest();
-    let saved = SavedBank {
-        provenance: Some(json!({
-            "core_blob": manifest["files"]["core"]["gitBlob"],
-            "challenge_blob": manifest["files"]["challenge"]["gitBlob"],
-        })),
-        data: Some(bank),
-        version: Some(version),
-        ..Default::default()
-    };
-    data.bank = Some(bank::Resource::load(&saved));
-}
-
 #[tokio::test]
-async fn modeltrace_shares_frozen_resources_for_running_and_queued_jobs() {
+async fn running_and_queued_jobs_share_a_bank_that_a_reload_does_not_replace() {
     let gate = Arc::new(Semaphore::new(0));
     let called = Arc::new(tokio::sync::Notify::new());
     let mut ports = vec![];
@@ -3417,7 +3305,7 @@ async fn modeltrace_shares_frozen_resources_for_running_and_queued_jobs() {
                 async move {
                     called.notify_one();
                     gate.acquire().await.unwrap().forget();
-                    fingerprint_response(&sample("above_99", 0))
+                    fingerprint_response(&lm_sample(0))
                 }
             })
             .await,
@@ -3459,18 +3347,20 @@ async fn modeltrace_shares_frozen_resources_for_running_and_queued_jobs() {
                 .status,
             "queued"
         );
-        let first_bank = data.contexts[&first.id].bank.as_ref().unwrap();
-        let second_bank = data.contexts[&second.id].bank.as_ref().unwrap();
+        let first_bank = data.contexts[&first.id].lm.as_ref().unwrap();
+        let second_bank = data.contexts[&second.id].lm.as_ref().unwrap();
         assert!(Arc::ptr_eq(first_bank, second_bank));
         Arc::downgrade(first_bank)
     };
-    replace_modeltrace_resource(&service);
-    assert_eq!(
-        service.state(ClientId::Codex, &ids[0]).unwrap().banks["modelTrace"]["version"]["revision"],
-        "fixture-updated-resource"
-    );
+    // The bank read again, as after an update, is another one.
+    *service.0.lm.lock() = None;
+    assert!(!Arc::ptr_eq(
+        &service.lm_resource_for(false).unwrap(),
+        &old.upgrade().unwrap()
+    ));
+    *service.0.lm.lock() = None;
     drop(permit);
-    gate.add_permits(6);
+    gate.add_permits(2);
     for job in [&first, &second] {
         let done = completed(&service, &job.id).await;
         assert_eq!(done.job.status, "completed");
@@ -3533,15 +3423,6 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
     let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
     ua(&service, ClientId::Codex);
     seed_client_catalog(&service, ClientId::Codex, &id, "fixture-model");
-    service
-        .set_platform(
-            ClientId::Codex,
-            PlatformSettings {
-                engine: Engine::LmDetector,
-                ..Default::default()
-            },
-        )
-        .unwrap();
     let mut req = request(&service, ClientId::Codex, &id);
     req.kind = Kind::Fingerprint;
     let initial_lm = Arc::downgrade(&service.lm_resource().unwrap());
@@ -3549,7 +3430,6 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
     assert!(completed(&service, &job.id).await.job.can_retry);
     let original_challenges = {
         let data = service.0.data.lock();
-        assert!(data.contexts[&job.id].bank.is_none());
         assert!(
             data.contexts[&job.id].lm.is_none(),
             "idle retry context must not hold LM Detector resource in RAM"
@@ -3562,8 +3442,8 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
         "LM Detector resource must be dropped from RAM once job becomes idle"
     );
 
-    // If `retry()` fails (e.g. bank version mismatch), neither `self.0.lm` nor `data.bank`
-    // may remain pinned in idle RAM.
+    // If `retry()` fails (e.g. bank version mismatch), `self.0.lm` may not
+    // remain pinned in idle RAM.
     {
         let mut data = service.0.data.lock();
         data.saved
@@ -3575,7 +3455,7 @@ async fn lm_retry_retains_its_resource_and_releases_context_after_success() {
     }
     assert!(service.retry(&job.id).is_err());
     assert!(
-        service.0.lm.lock().is_none() && service.0.data.lock().bank.is_none(),
+        service.0.lm.lock().is_none(),
         "failed retry must release temporarily loaded bank resources when idle"
     );
     {
@@ -3676,9 +3556,7 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
         request: req.clone(),
         target: target.clone(),
         challenges: vec![],
-        bank: None,
         lm: None,
-        engine: Engine::ModelTrace,
         sample_count: 1,
         detection_revision: None,
     };
@@ -3712,7 +3590,6 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
             automatic: false,
             can_retry: retryable,
             completion_reason: None,
-            engine: Engine::ModelTrace,
             sample_count: 1,
             resource_version: Value::Null,
             tokenizer: false,
@@ -3756,7 +3633,6 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
         automatic: false,
         can_retry: false,
         completion_reason: None,
-        engine: Engine::ModelTrace,
         sample_count: 1,
         resource_version: Value::Null,
         tokenizer: false,
@@ -3863,7 +3739,6 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
         automatic: false,
         can_retry: true,
         completion_reason: None,
-        engine: Engine::ModelTrace,
         sample_count: 1,
         resource_version: Value::Null,
         tokenizer: false,
@@ -3907,7 +3782,6 @@ fn caps_retained_terminal_outputs_and_retry_contexts_while_preserving_job_summar
             automatic: true,
             can_retry: true,
             completion_reason: None,
-            engine: Engine::ModelTrace,
             sample_count: 1,
             resource_version: Value::Null,
             tokenizer: false,
@@ -3980,7 +3854,7 @@ fn relaxed_verdict_mode_validates_target_model_and_active_bank_support() {
             PlatformSettings {
                 verdict_mode: VerdictMode::Relaxed,
                 degraded_model_id: "   ".into(),
-                ..PlatformSettings::for_client(ClientId::Codex)
+                ..PlatformSettings::default()
             },
         )
         .is_err());
@@ -3991,7 +3865,7 @@ fn relaxed_verdict_mode_validates_target_model_and_active_bank_support() {
             PlatformSettings {
                 verdict_mode: VerdictMode::Relaxed,
                 degraded_model_id: "unrecognized-custom-model".into(),
-                ..PlatformSettings::for_client(ClientId::Codex)
+                ..PlatformSettings::default()
             },
         )
         .unwrap();
@@ -4054,7 +3928,7 @@ async fn freezing_keeps_started_detection_rounds_and_manual_tests_running() {
                     entered.notify_one();
                     release.acquire().await.unwrap().forget();
                 }
-                fingerprint_response(&sample("above_99", n % 3))
+                fingerprint_response(&lm_sample(0))
             }
         }
     })
@@ -4080,8 +3954,8 @@ async fn freezing_keeps_started_detection_rounds_and_manual_tests_running() {
     release.add_permits(1);
     let done = completed(&service, &job.id).await;
     assert_eq!(done.job.status, "completed");
-    assert_eq!(done.job.report.unwrap()["used_outputs"], 3);
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(done.job.report.unwrap()["used_outputs"], 1);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     let manual = service
         .start(fingerprint_request(&service, &id, 1))
         .unwrap();
@@ -4089,87 +3963,7 @@ async fn freezing_keeps_started_detection_rounds_and_manual_tests_running() {
         completed(&service, &manual.id).await.job.status,
         "completed"
     );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 6);
-}
-
-#[test]
-fn modeltrace_accepts_verified_compatible_cache_and_rejects_unknown_algorithms() {
-    let manifest = modeltrace::manifest();
-    let (data, version) = modeltrace::bundled().unwrap();
-    assert_eq!(data["models"].as_array().unwrap().len(), 37);
-    assert_eq!(manifest["builtAt"], data["built_at"]);
-    let raw = include_bytes!("../../resources/modeltrace/unified_bank.json");
-    assert_eq!(
-        crate::storage::digest(raw),
-        manifest["files"]["bank"]["sha256"]
-    );
-    assert_eq!(
-        bank::git_blob_digest(raw),
-        manifest["files"]["bank"]["gitBlob"]
-    );
-    for blob in [
-        manifest["files"]["core"]["gitBlob"].clone(),
-        manifest["files"]["core"]["compatibleGitBlobs"][0].clone(),
-    ] {
-        let mut saved = SavedBank {
-            data: Some(data.clone()),
-            version: Some(version.clone()),
-            provenance: Some(
-                json!({ "core_blob": blob, "challenge_blob": manifest["files"]["challenge"]["gitBlob"] }),
-            ),
-            ..Default::default()
-        };
-        assert_eq!(
-            bank::Resource::load(&saved).status(None, None, false)["source"],
-            "cache"
-        );
-        saved.provenance.as_mut().unwrap()["core_blob"] = "unverified-core".into();
-        assert_eq!(
-            bank::Resource::load(&saved).status(None, None, false)["source"],
-            "builtin"
-        );
-        saved.provenance.as_mut().unwrap()["core_blob"] = blob;
-        saved.provenance.as_mut().unwrap()["challenge_blob"] = "unverified-challenge".into();
-        assert_eq!(
-            bank::Resource::load(&saved).status(None, None, false)["source"],
-            "builtin"
-        );
-        saved.provenance.as_mut().unwrap()["challenge_blob"] =
-            manifest["files"]["challenge"]["compatibleGitBlobs"][0].clone();
-        assert_eq!(
-            bank::Resource::load(&saved).status(None, None, false)["source"],
-            "cache"
-        );
-    }
-}
-
-#[test]
-fn modeltrace_bundled_bank_replaces_an_older_cache() {
-    let manifest = modeltrace::manifest();
-    let (mut data, mut version) = modeltrace::bundled().unwrap();
-    let provenance = json!({
-        "core_blob": manifest["files"]["core"]["gitBlob"],
-        "challenge_blob": manifest["files"]["challenge"]["gitBlob"],
-    });
-    let status = |data: &Value, version: &Value| {
-        bank::Resource::load(&SavedBank {
-            data: Some(data.clone()),
-            version: Some(version.clone()),
-            provenance: Some(provenance.clone()),
-            ..Default::default()
-        })
-        .status(None, None, false)
-    };
-    for (built_at, source) in [
-        ("2026-01-01T00:00:00+00:00", "builtin"),
-        ("2099-01-01T00:00:00+00:00", "cache"),
-    ] {
-        data["built_at"] = built_at.into();
-        version["built_at"] = built_at.into();
-        let status = status(&data, &version);
-        assert_eq!(status["source"], source);
-        assert!(status["error"].is_null());
-    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -4180,12 +3974,12 @@ async fn in_manual_mode_automatic_detection_skips_unselected_queued_providers() 
     let b_seen = b_hits.clone();
     let port_a = server(move |_| {
         a_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        async { fingerprint_response(&sample("above_99", 0)) }
+        async { fingerprint_response(&lm_sample(0)) }
     })
     .await;
     let port_b = server(move |_| {
         b_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        async { fingerprint_response(&sample("above_99", 0)) }
+        async { fingerprint_response(&lm_sample(0)) }
     })
     .await;
     let (dir, service) = fixture();
@@ -4222,60 +4016,110 @@ async fn in_manual_mode_automatic_detection_skips_unselected_queued_providers() 
 }
 
 #[test]
-fn legacy_inline_modeltrace_bank_migrates_to_separate_file_keeping_schema_3_idle_ram_slim() {
-    let dir = tempfile::tempdir().unwrap();
-    let codex = Gateway::new(dir.path().join("codex")).unwrap();
-    let claude = codex.companion(dir.path().join("claude")).unwrap();
-    let grok = codex.grok_companion(dir.path().join("grok")).unwrap();
-    let dsh = codex.dsh_companion(dir.path().join("dsh")).unwrap();
-    let pi = codex.pi_companion(dir.path().join("pi")).unwrap();
-    let gateways = [codex, claude, grok, dsh, pi];
-
-    let manifest = modeltrace::manifest();
-    let (mut data, mut version) = modeltrace::bundled().unwrap();
-    data["built_at"] = "2099-06-01T00:00:00+00:00".into();
-    version["built_at"] = "2099-06-01T00:00:00+00:00".into();
-    version["revision"] = "abcd1234abcd1234abcd1234abcd1234abcd1234".into();
-    let legacy = Persisted {
-        schema: 3,
-        bank: SavedBank {
-            data: Some(data),
-            version: Some(version.clone()),
-            checked_at: Some(1_767_800_000_000),
-            error: None,
-            provenance: Some(json!({
-                "core_blob": manifest["files"]["core"]["gitBlob"],
-                "challenge_blob": manifest["files"]["challenge"]["gitBlob"],
-            })),
-        },
-        ..Persisted::default()
+fn a_state_file_from_before_modeltrace_was_removed_keeps_its_settings_and_history() {
+    let (dir, service) = fixture();
+    let id = add(&service, dir.path(), ClientId::Codex, 1, "responses");
+    let path = dir.path().join("provider-tests.json");
+    // A job as the version before wrote it, with the engine that ran it.
+    let job = |job_id: &str, engine: &str| {
+        json!({
+            "id":job_id,"clientId":"codex","providerId":id,"providerName":"Fixture",
+            "providerVersion":"fixture-version","endpoint":null,"kind":"fingerprint","mode":"text",
+            "requestedModel":"gpt-6-sol","forwardedModel":"gpt-6-sol","returnedModel":null,
+            "status":"completed","createdAt":1,"startedAt":1,"completedAt":2,"elapsedMs":1,
+            "firstByteMs":null,"error":null,
+            "report":{"prediction":"gpt-6-sol","used_outputs":3,"bank_version":{"revision":"fixture","analyzer_version":1}},
+            "groups":[],"automatic":false,"canRetry":false,"completionReason":null,"engine":engine,
+            "sampleCount":3,"resourceVersion":{"revision":"fixture"},"tokenizer":false,
+            "tokenizerResult":null,"verdictMode":"strict","degradedModelId":"gpt-5.6-luna"
+        })
     };
-    let state_path = dir.path().join("provider-tests.json");
-    std::fs::write(&state_path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
-
-    let service = Service::new(dir.path(), gateways).unwrap();
-    let id = add(&service, dir.path(), ClientId::Codex, 18095, "responses");
-    assert!(dir.path().join(bank::CACHE_FILE).is_file());
-    assert!(
-        service.0.data.lock().saved.bank.data.is_none(),
-        "migrated SavedBank must not hold multi-MB JSON in data.saved"
-    );
-    let rewritten: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(rewritten["schema"], 3);
-    assert!(rewritten["bank"].get("data").is_none());
-
-    // Loading state reads metadata from `modeltrace-bank.json` and drops `data.bank` when idle.
-    let state = service.state(ClientId::Codex, &id).unwrap();
-    assert_eq!(state.banks["modelTrace"]["source"], "cache");
+    let old = json!({
+        "schema":3,
+        "connectionPrompt":"fixture kept greeting",
+        "platforms":{
+            "codex":{"engine":"modelTrace","modelTraceSamples":3,"lmDetectorSamples":3,"verdictMode":"relaxed","degradedModelId":"gpt-5.6-luna"},
+            "claude":{"engine":"lmDetector","modelTraceSamples":3,"lmDetectorSamples":1}
+        },
+        "jobs":[job("fixture-modeltrace-job", "modelTrace"), job("fixture-lm-job", "lmDetector")],
+        "degraded":{(scope_key(ClientId::Codex, &id)):{
+            "providerId":id,"requestedModel":"gpt-6-sol","predictedModel":"gpt-5.6-luna",
+            "probability":0.9,"engine":"modelTrace","queueRemoved":true,"error":null
+        }},
+        "bank":{
+            "version":{"revision":"fixture","sha256":"fixture","built_at":"2026-11-19T09:26:12.477882+00:00","analyzer_version":1},
+            "checkedAt":1,"error":null,
+            "provenance":{"core_blob":"fixture","challenge_blob":"fixture","bank_blob":"fixture"}
+        },
+        "lmBank":{"checkedAt":2,"updatedAt":null,"result":"up-to-date","error":null}
+    });
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    std::fs::write(dir.path().join("modeltrace-bank.json"), b"{}").unwrap();
+    let reopened = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+    // Not taken for a file it cannot read, which is set aside and replaced.
+    assert!(std::fs::read_dir(dir.path()).unwrap().all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .contains(".corrupt-")));
+    // The bank the removed engine had downloaded goes.
+    assert!(!dir.path().join("modeltrace-bank.json").exists());
+    let state = reopened.state(ClientId::Codex, &id).unwrap();
+    assert_eq!(state.connection_prompt, "fixture kept greeting");
+    assert_eq!(state.platform.lm_detector_samples, 3);
+    assert_eq!(state.platform.verdict_mode, VerdictMode::Relaxed);
+    assert_eq!(state.platform.degraded_model_id, "gpt-5.6-luna");
+    let jobs: Vec<_> = state.jobs.iter().map(|job| job.id.as_str()).collect();
+    assert_eq!(jobs, ["fixture-lm-job", "fixture-modeltrace-job"]);
+    assert_eq!(state.jobs[1].report.as_ref().unwrap()["used_outputs"], 3);
+    assert!(state.degraded[&id].queue_removed);
+    assert_eq!(state.banks["lmDetector"]["checkedAt"], 2);
     assert_eq!(
-        state.banks["modelTrace"]["version"]["revision"],
-        "abcd1234abcd1234abcd1234abcd1234abcd1234"
+        reopened.state(ClientId::Claude, &id).err().map(|e| e.code),
+        service.state(ClientId::Claude, &id).err().map(|e| e.code)
     );
-    assert!(service.0.data.lock().bank.is_none());
+    // The next save keeps the history and leaves out what is read no more.
+    reopened.set_prompt("fixture new greeting".into()).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("fixture-modeltrace-job"));
+    assert!(!saved.contains("modelTrace") && !saved.contains("\"bank\""));
+    let again = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+    assert_eq!(again.state(ClientId::Codex, &id).unwrap().jobs.len(), 2);
+}
 
-    // Subsequent unrelated saves keep `provider-tests.json` free of inline bank data.
-    service.set_prompt("updated greeting".into()).unwrap();
-    let after_save: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!(after_save["schema"], 3);
-    assert!(after_save["bank"].get("data").is_none());
+#[tokio::test]
+async fn a_desktop_that_still_names_an_engine_is_answered_and_the_engine_is_read_past() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".vela")).unwrap();
+    let runtime = crate::runtime::Runtime::at(
+        Arc::new(crate::runtime::Silent),
+        root.to_path_buf(),
+        root.join(".codex"),
+    )
+    .unwrap();
+    // An update under way refuses another at once, before any network.
+    runtime.provider_tests.0.data.lock().lm_updating = true;
+    for engine in ["modelTrace", "lmDetector", "fixture-unknown"] {
+        crate::rpc::call(
+            &runtime,
+            "provider_test_set_platform",
+            json!({"clientId":"codex","platform":{
+                "engine":engine,"modelTraceSamples":3,"lmDetectorSamples":3,
+                "verdictMode":"strict","degradedModelId":"gpt-5.6-luna"
+            }}),
+        )
+        .await
+        .unwrap();
+        let busy = crate::rpc::call(
+            &runtime,
+            "provider_test_update_bank",
+            json!({"engine":engine}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(busy.message, "指纹库正在更新");
+    }
+    let data = runtime.provider_tests.0.data.lock();
+    assert_eq!(data.saved.platforms["codex"].lm_detector_samples, 3);
 }

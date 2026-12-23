@@ -2,6 +2,7 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use sha1::{Digest, Sha1};
 use std::io::{Read, Write};
 
 const BUNDLE: &[u8] = include_bytes!("../../resources/lm-detector/bundle.json.gz");
@@ -60,6 +61,13 @@ fn metadata(bundle: &Bundle, updated: bool) -> Value {
         "updating": false,
         "error": null,
     })
+}
+/// The id git gives a file of these bytes, which is how upstream's tree names it.
+fn git_blob_digest(raw: &[u8]) -> String {
+    let mut hash = Sha1::new();
+    hash.update(format!("blob {}\0", raw.len()));
+    hash.update(raw);
+    format!("{:x}", hash.finalize())
 }
 fn decompress_bounded(raw: &[u8]) -> Result<Vec<u8>> {
     if raw.len() as u64 > LIMIT {
@@ -392,7 +400,7 @@ impl Service {
                     Err(error)
                 }
             };
-            if !data.has_active_fingerprint(Some(Engine::LmDetector)) {
+            if !data.has_active_fingerprint() {
                 *lm = None;
             }
             out
@@ -485,7 +493,7 @@ async fn download(
     ] {
         let expected = tree_entry(&data, path.rsplit('/').next().unwrap(), "blob")?;
         let raw = read(&client, &format!("{raw_source}/{revision}/{path}")).await?;
-        if bank::git_blob_digest(&raw) != expected {
+        if git_blob_digest(&raw) != expected {
             return Err(failure("指纹资源内容校验失败"));
         }
         files.insert(path, raw);
@@ -581,7 +589,7 @@ mod tests {
             ),
             (
                 "d".repeat(40),
-                json!({"tree":files.iter().map(|(path, bytes)| json!({"path":path.strip_prefix("data/").unwrap(),"sha":bank::git_blob_digest(bytes),"type":"blob"})).collect::<Vec<_>>()}),
+                json!({"tree":files.iter().map(|(path, bytes)| json!({"path":path.strip_prefix("data/").unwrap(),"sha":git_blob_digest(bytes),"type":"blob"})).collect::<Vec<_>>()}),
             ),
             ("e".repeat(40), json!({"tree":[branch("rust", 'f')]})),
             ("f".repeat(40), json!({"tree":[branch("src", 'a')]})),
@@ -1183,7 +1191,7 @@ mod tests {
                         .iter()
                         .map(|(path, bytes)| json!({
                             "path": path.strip_prefix("data/").unwrap(),
-                            "sha": bank::git_blob_digest(bytes),
+                            "sha": git_blob_digest(bytes),
                             "type": "blob",
                         }))
                         .collect::<Vec<_>>()
@@ -1266,10 +1274,9 @@ mod tests {
             .set_platform(
                 ClientId::Codex,
                 PlatformSettings {
-                    engine: Engine::LmDetector,
                     verdict_mode: VerdictMode::Relaxed,
                     degraded_model_id: "glm-5.4".into(),
-                    ..PlatformSettings::for_client(ClientId::Codex)
+                    ..PlatformSettings::default()
                 },
             )
             .unwrap();
@@ -1382,9 +1389,8 @@ mod tests {
             .set_platform(
                 ClientId::Codex,
                 PlatformSettings {
-                    engine: Engine::LmDetector,
                     verdict_mode: VerdictMode::Strict,
-                    ..PlatformSettings::for_client(ClientId::Codex)
+                    ..PlatformSettings::default()
                 },
             )
             .unwrap();
@@ -1425,10 +1431,9 @@ mod tests {
             .set_platform(
                 ClientId::Codex,
                 PlatformSettings {
-                    engine: Engine::LmDetector,
                     verdict_mode: VerdictMode::Relaxed,
                     degraded_model_id: "not-in-any-bank".into(),
-                    ..PlatformSettings::for_client(ClientId::Codex)
+                    ..PlatformSettings::default()
                 },
             )
             .unwrap();
@@ -1458,10 +1463,9 @@ mod tests {
             .set_platform(
                 ClientId::Codex,
                 PlatformSettings {
-                    engine: Engine::LmDetector,
                     verdict_mode: VerdictMode::Relaxed,
                     degraded_model_id: "glm-5.4".into(),
-                    ..PlatformSettings::for_client(ClientId::Codex)
+                    ..PlatformSettings::default()
                 },
             )
             .unwrap();
@@ -1547,15 +1551,6 @@ mod tests {
             let (dir, service) = fixture();
             let id = add(&service, dir.path(), ClientId::Codex, port, "responses");
             ua(&service, ClientId::Codex);
-            service
-                .set_platform(
-                    ClientId::Codex,
-                    PlatformSettings {
-                        engine: Engine::LmDetector,
-                        ..PlatformSettings::for_client(ClientId::Codex)
-                    },
-                )
-                .unwrap();
             let barrier = Arc::new(std::sync::Barrier::new(4));
 
             let svc_loader = service.clone();
