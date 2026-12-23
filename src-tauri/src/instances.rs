@@ -1018,6 +1018,9 @@ impl Service {
             None,
             &error.message,
         );
+        // What is known of the server stays. By its version a window opened
+        // meanwhile tells this from a first connection, and reads its pages
+        // again once the server is back.
         let connection = Connection {
             status: Status::Connecting,
             error: None,

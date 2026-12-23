@@ -45,11 +45,14 @@ export function setInstanceState(state: InstanceState) {
   // connection is no return: what was asked while it came up, it answers. A
   // server that had answered and is connecting again was lost, however soon
   // it is back: the desktop app dials it again by itself, and tells of it
-  // as offline only when that takes long.
+  // as offline only when that takes long. It had answered when this window
+  // saw it connected, or when the state still holds the version it answered
+  // with, which a window opened in the meantime goes by.
   const switched = state.active !== snapshot.state.active;
   const met = snapshot.met && !switched;
   const lost = snapshot.lost && !switched;
   const back = lost && status === "connected";
+  const answered = met || state.connection.version !== null;
   snapshot = {
     state,
     switches: snapshot.switches + (switched ? 1 : 0),
@@ -57,7 +60,7 @@ export function setInstanceState(state: InstanceState) {
     met: met || status === "connected",
     lost:
       status === "offline" ||
-      (met && status === "connecting") ||
+      (answered && status === "connecting") ||
       (lost && !back),
   };
   for (const fn of listeners) fn();

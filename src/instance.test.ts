@@ -85,6 +85,24 @@ it("takes the first connection of another server for no return, whatever the one
   expect(store.moved()).toEqual({ switches: 2, returns: 1, key: true });
 });
 
+it("counts a return for a server first seen while it is dialed again, which the version it answered with tells", () => {
+  const store = follow();
+  act(() =>
+    setInstanceState({
+      ...shown("m1", "connecting"),
+      connection: {
+        status: "connecting",
+        version: "0.63.1",
+        error: null,
+        unsupported: [],
+      },
+    }),
+  );
+  expect(store.moved()).toEqual({ switches: 1, returns: 0, key: true });
+  store.set("m1", "connected");
+  expect(store.moved()).toEqual({ switches: 1, returns: 1, key: true });
+});
+
 it("counts another instance shown apart, and leaves the loss with the one that had it", () => {
   setInstanceState(shown("m1", "offline"));
   const store = follow();
