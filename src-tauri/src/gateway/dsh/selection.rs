@@ -5,6 +5,22 @@ use crate::gateway::{
     takeover::Pair,
 };
 
+/// The route DSH starts new sessions with where no layer names another: the
+/// one that sends DeepSeek an API key. A desktop install keeps its bundles
+/// inside its own archive, where what they name cannot be read.
+const SHIPPED: &str = "deepseek-official";
+/// DSH's route for the DeepSeek account it is signed in with.
+const ACCOUNT: &str = "deepseek-account";
+
+/// The provider a profile's sessions start with, as `effective` read it.
+pub(super) fn default_provider(input: &Input) -> String {
+    input
+        .configs
+        .get(DEFAULT)
+        .and_then(|d| string(d.get("provider")))
+        .unwrap_or_else(|| SHIPPED.into())
+}
+
 pub(super) fn profiles(home: &Path) -> Result<Vec<String>> {
     let mut profiles = vec![];
     if home.join("profiles").is_dir() {
@@ -227,8 +243,7 @@ fn choose(
     let default = input.configs.get(DEFAULT);
     let provider = selected
         .map(str::to_owned)
-        .or_else(|| default.and_then(|d| string(d.get("provider"))))
-        .ok_or_else(|| error("DSH 默认供应商无法静态解析"))?;
+        .unwrap_or_else(|| default_provider(&input));
     let model = default
         .and_then(|d| string(d.get("model")))
         .and_then(|s| crate::events::safe_model(&s));
@@ -268,8 +283,12 @@ fn choose(
         .as_ref()
         .and_then(|r| string(r.get("displayName")))
         .unwrap_or_else(|| provider.clone());
-    let mut result = if provider == "deepseek-official" && route.is_none() {
+    // DSH's two routes to DeepSeek itself are plugins of their own, not
+    // routes of the model plugin's.
+    let mut result = if provider == SHIPPED && route.is_none() {
         Current::new(Kind::Official)
+    } else if provider == ACCOUNT && route.is_none() {
+        Current::new(Kind::OfficialAccount)
     } else if let Some(route) = route {
         let base = string(route.get("baseURL"));
         let official_host = base.as_ref().is_some_and(|b| {
@@ -314,7 +333,7 @@ fn choose(
             .as_ref()
             .is_some_and(|r| string(r.get("kind")).as_deref() == Some("grant"))
         {
-            if official_host || provider == "deepseek-official" {
+            if official_host || provider == SHIPPED {
                 Current::new(Kind::Official)
             } else {
                 Current::unknown("DSH 选择了授权记录，无法静态确定访问凭据")

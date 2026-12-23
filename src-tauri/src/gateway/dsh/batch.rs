@@ -76,7 +76,10 @@ impl Gateway {
         let snapshot = {
             let mut s = self.0.inner.lock();
             let mut next = s.store.clone();
-            if settle_detached(home, &mut next)? {
+            let detached = settle_detached(home, &mut next)?;
+            // A profile that left by the user's choice comes back attached
+            // as it stands: its default is not set again.
+            if settle_away(home, &mut next) || detached {
                 if self.view_revision(&s) != expected {
                     return Err(conflict());
                 }

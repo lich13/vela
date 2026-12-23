@@ -461,6 +461,7 @@ impl Runtime {
             let mut agy_auth_error: Option<String> = None;
             let mut claude_auth_watch = claude_auth::Watch::default();
             let mut pi_auth_watch = crate::pi_auth::Watch::default();
+            let mut dsh_watch = gateway::dsh::Watch::default();
             loop {
                 let attentive = runtime.sink.attentive();
                 wait_next_background_poll(attentive, &runtime.poll_wake).await;
@@ -631,6 +632,9 @@ impl Runtime {
                 claude_auth::poll(&runtime, &mut claude_auth_watch, attentive).await;
                 // And a new pi login.
                 crate::pi_auth::poll(&runtime, &mut pi_auth_watch).await;
+                // And the default the user gives a profile in DSH itself,
+                // which the web tools of an attached one go by.
+                runtime.dsh.follow_dsh(&mut dsh_watch);
                 runtime.sink.tick();
             }
         });

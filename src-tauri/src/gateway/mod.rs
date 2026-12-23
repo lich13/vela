@@ -2450,9 +2450,12 @@ impl Gateway {
                 config_revision,
             )?;
             storage::digest(after.as_bytes())
-        } else if sync_dsh_models || (self.0.client == ClientId::Dsh && dsh::web::stale(&next)) {
+        } else if sync_dsh_models
+            || (!key_edit && self.0.client == ClientId::Dsh && dsh::web::stale(&next, home))
+        {
             // The attached profiles also follow which of the two web tools a
-            // provider takes, whatever kind of edit changed that.
+            // provider takes, whatever kind of edit changed that. A key is
+            // nothing of that: it is kept whatever became of DSH's files.
             dsh::commit_mapping(&self.0.data, home, &mut next, &s.revision)?
         } else {
             if key_edit && s.running {

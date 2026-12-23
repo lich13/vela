@@ -112,16 +112,41 @@ pub(in crate::gateway) fn wanted(store: &Store) -> Wanted {
         fetch: taken(Delegated::WebFetch),
     }
 }
-/// Whether an attached profile is not as the store's providers want it: a
-/// tool with a taker and nothing settled for it, or one with none whose
-/// settings were not taken back.
-pub(in crate::gateway) fn stale(store: &Store) -> bool {
-    let wanted = wanted(store);
+impl Wanted {
+    /// The tools one profile is to send to the gateway: those with a taker,
+    /// while the profile's sessions start with the gateway's route. One that
+    /// starts them elsewhere asks whoever serves it there for its searches
+    /// and pages as well, as it did before it was attached.
+    pub(super) fn of_profile(self, routed: bool) -> Self {
+        if routed {
+            self
+        } else {
+            Self::default()
+        }
+    }
+}
+/// Whether an attached profile is not as the store's providers and its own
+/// default want it: a tool to send to the gateway with nothing settled for
+/// it, or one not to send whose settings were not taken back.
+pub(in crate::gateway) fn stale(store: &Store, home: &Path) -> bool {
+    let taken = wanted(store);
     store.dsh.as_ref().is_some_and(|snapshot| {
         snapshot.entries().values().filter(|p| p.active).any(|p| {
+            let settled = |tool: &Tool| p.web.group(*tool).state != State::Idle;
+            // Nothing taken and nothing settled is in order wherever the
+            // sessions start, and no file is read to say so.
+            if Tool::ALL
+                .iter()
+                .all(|tool| !taken.of(*tool) && !settled(tool))
+            {
+                return false;
+            }
+            // A profile that cannot be read is taken to stand as it was left.
+            let routed = routed(home, &p.options.profile).unwrap_or(p.options.make_default);
+            let wanted = taken.of_profile(routed);
             Tool::ALL
                 .iter()
-                .any(|tool| wanted.of(*tool) != (p.web.group(*tool).state != State::Idle))
+                .any(|tool| wanted.of(*tool) != settled(tool))
         })
     })
 }

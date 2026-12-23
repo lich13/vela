@@ -504,3 +504,392 @@ async fn a_patch_whose_only_route_was_restored_is_attached_again_on_resume() {
     gateway.stop_dsh(false).await.unwrap();
     assert_eq!(fs::read_to_string(&desktop).unwrap(), RESTORED);
 }
+
+const ALL: [&str; 3] = ["desktop", "headless", "web"];
+/// Pages fetched over plain HTTP by the profile's own word, as a desktop
+/// install says before anything of the gateway's is written.
+const OWN_FETCH: &str = "- id: web\n  config:\n    fetchProvider: http\n";
+
+fn setting(home: &Path, profile: &str, id: &str, key: &str) -> Option<String> {
+    let raw = fs::read_to_string(patch_path(home, profile)).unwrap();
+    let (_, row) = find_row(&sequence(&raw).unwrap(), id).unwrap()?;
+    string(row.get_mapping("config")?.get(key))
+}
+/// Whether the profile on disk sends its searches and its pages to the gateway.
+fn sent(home: &Path, profile: &str) -> bool {
+    let picked = |key: &str| setting(home, profile, web::WEB, key);
+    let whole = [
+        picked("searchProvider").as_deref() == Some("deepseek-search-api"),
+        picked("fetchProvider").as_deref() == Some("deepseek-fetch-api"),
+        setting(home, profile, web::WEB_API, "searchBaseURL").is_some(),
+        setting(home, profile, web::WEB_API, "fetchBaseURL").is_some(),
+    ];
+    assert!(whole.iter().all(|held| *held == whole[0]), "{whole:?}");
+    whole[0]
+}
+/// Whether the gateway keeps the profile's default: sets it, and puts it back.
+fn kept(gateway: &Gateway, profile: &str) -> bool {
+    let state = gateway.0.inner.lock();
+    let snapshot = state.store.dsh.as_ref().unwrap();
+    snapshot.entries()[profile].options.make_default
+}
+/// Has the provider imported from desktop take both web tools.
+fn take_tools(home: &Path, gateway: &Gateway) {
+    let view = gateway.view();
+    let provider = &view.providers[0];
+    let form = serde_json::json!({
+        "op": "saveDshProvider", "id": provider.id, "baseUrl": provider.base_url,
+        "token": "", "protocol": "chat_completions",
+        "takeWebSearch": true, "takeWebFetch": true,
+    });
+    gateway
+        .edit(serde_json::from_value(form).unwrap(), &view.revision, home)
+        .unwrap();
+}
+/// What DSH writes where the user picks another provider for new sessions.
+/// For the one it ships with, `None`, it takes the row out.
+fn pick(home: &Path, profile: &str, provider: Option<&str>) {
+    let path = patch_path(home, profile);
+    let (file, rows) = patch_file(&fs::read_to_string(&path).unwrap()).unwrap();
+    let (index, row) = find_row(&rows, DEFAULT).unwrap().unwrap();
+    match provider {
+        Some(provider) => row.get_mapping("config").unwrap().set("provider", provider),
+        None => {
+            rows.remove(index);
+        }
+    }
+    fs::write(&path, patch_text(&file, &rows).unwrap()).unwrap();
+}
+/// The three profiles attached and sending both tools to the gateway, and
+/// then `provider` picked for desktop in DSH.
+async fn left(provider: Option<&str>) -> (tempfile::TempDir, Gateway, Gateway) {
+    let (home, parent, gateway) = fixture();
+    fs::write(
+        patch_path(home.path(), "desktop"),
+        format!("{DESKTOP}{OWN_FETCH}"),
+    )
+    .unwrap();
+    attach_all(home.path(), &gateway).await;
+    take_tools(home.path(), &gateway);
+    for profile in ALL {
+        assert!(sent(home.path(), profile), "{profile} sends no tool");
+        assert_eq!(
+            default_provider(home.path(), profile).as_deref(),
+            Some(ROUTE)
+        );
+    }
+    pick(home.path(), "desktop", provider);
+    (home, parent, gateway)
+}
+/// Desktop as the user left it: the default theirs, and the two tools where
+/// they were sent before the gateway took them.
+fn assert_left(home: &Path, provider: Option<&str>) {
+    assert_eq!(default_provider(home, "desktop").as_deref(), provider);
+    assert!(!sent(home, "desktop"));
+    let picked = |key: &str| setting(home, "desktop", web::WEB, key);
+    assert_eq!(picked("fetchProvider").as_deref(), Some("http"));
+    assert_eq!(picked("searchProvider"), None);
+    let raw = fs::read_to_string(patch_path(home, "desktop")).unwrap();
+    assert!(!raw.contains("/v1/tools") && !raw.contains("api.deepseek.com"));
+}
+/// The profiles the user left alone, still the gateway's in full.
+fn assert_attached(home: &Path, gateway: &Gateway, profiles: &[&str]) {
+    for profile in profiles {
+        assert!(routed(home, profile), "{profile} lost its route");
+        assert!(sent(home, profile), "{profile} sends no tool");
+        assert!(kept(gateway, profile), "{profile} gave up its default");
+        assert_eq!(default_provider(home, profile).as_deref(), Some(ROUTE));
+    }
+}
+const PICKED: [Option<&str>; 2] = [Some("relay"), None];
+
+#[tokio::test]
+async fn a_default_picked_in_dsh_is_the_users_through_a_saved_mapping_a_resume_and_a_stop() {
+    for provider in PICKED {
+        let (home, parent, gateway) = left(provider).await;
+        // Saving a mapping brings every profile up to date: desktop as it
+        // stands, without its default.
+        let id = gateway.view().providers[0].id.clone();
+        let mapping = ModelMapping(BTreeMap::from([(
+            models::FLASH.into(),
+            Some("fixture-model".into()),
+        )]));
+        gateway
+            .edit(
+                crate::gateway::Edit::DshModelsProvider { id, mapping },
+                &gateway.view().revision,
+                home.path(),
+            )
+            .unwrap();
+        assert_left(home.path(), provider);
+        assert!(routed(home.path(), "desktop") && !kept(&gateway, "desktop"));
+        assert_attached(home.path(), &gateway, &["headless", "web"]);
+
+        // Started again, the profile is attached and the default not seized.
+        let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+        gateway.resume(home.path()).await.unwrap();
+        let view = gateway.try_view().unwrap();
+        assert!(view.running && view.error.is_none() && view.config_error.is_none());
+        assert_eq!(view.current.state, Kind::Mixed);
+        assert_eq!(active(&gateway), ALL);
+        assert_left(home.path(), provider);
+        assert!(routed(home.path(), "desktop") && !kept(&gateway, "desktop"));
+        assert_attached(home.path(), &gateway, &["headless", "web"]);
+
+        // Stopped, the route goes and the default stays the user's.
+        gateway.stop_dsh(false).await.unwrap();
+        assert!(active(&gateway).is_empty());
+        assert_left(home.path(), provider);
+        for profile in ALL {
+            assert!(!routed(home.path(), profile), "{profile} kept its route");
+        }
+        for profile in ["headless", "web"] {
+            assert_eq!(default_provider(home.path(), profile), None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_default_picked_in_dsh_is_not_seized_after_an_exit_nor_by_a_run_for_pi_alone() {
+    for provider in PICKED {
+        let (home, parent, gateway) = left(provider).await;
+        gateway.stop_for_exit().await.unwrap();
+        assert!(active(&gateway).is_empty() && desired(&gateway));
+        assert_left(home.path(), provider);
+        assert!(!routed(home.path(), "desktop"));
+        let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+        gateway.resume(home.path()).await.unwrap();
+        assert_eq!(active(&gateway), ALL);
+        assert_left(home.path(), provider);
+        assert!(routed(home.path(), "desktop") && !kept(&gateway, "desktop"));
+        assert_attached(home.path(), &gateway, &["headless", "web"]);
+
+        let view = gateway
+            .set_pi_only(true, &gateway.view().revision, home.path())
+            .await
+            .unwrap();
+        assert!(!view.running && view.pi_only);
+        assert!(active(&gateway).is_empty());
+        assert_left(home.path(), provider);
+        assert!(!routed(home.path(), "desktop"));
+        gateway
+            .set_pi_only(false, &view.revision, home.path())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_route_changed_by_hand_is_a_conflict_whatever_became_of_the_default() {
+    let (home, _parent, gateway) = left(Some("relay")).await;
+    let path = patch_path(home.path(), "desktop");
+    let written = fs::read_to_string(&path).unwrap();
+    let (file, rows) = patch_file(&written).unwrap();
+    owned_route(&rows)
+        .unwrap()
+        .unwrap()
+        .as_mapping()
+        .unwrap()
+        .set("baseURL", "https://other.example.invalid/v1");
+    let external = file.to_string();
+    fs::write(&path, &external).unwrap();
+    let error = gateway.stop_dsh(false).await.err().unwrap();
+    assert_eq!(error.code, code::CONFLICT);
+    assert!(error.message.contains("网关地址"), "{}", error.message);
+    // Nothing of the profile was touched, and it is not taken to have left.
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+    assert!(kept(&gateway, "desktop"));
+    assert_eq!(active(&gateway), ALL);
+    // Nor does a mapping go through, or the next start.
+    let id = gateway.view().providers[0].id.clone();
+    let mapping = ModelMapping(BTreeMap::from([(
+        models::FLASH.into(),
+        Some("fixture-model".into()),
+    )]));
+    let edit = crate::gateway::Edit::DshModelsProvider { id, mapping };
+    let error = gateway.edit(edit, &gateway.view().revision, home.path());
+    assert_eq!(error.err().unwrap().code, code::CONFLICT);
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+
+    // With the route as it was written, the profile is the user's to leave.
+    fs::write(&path, &written).unwrap();
+    gateway.stop_dsh(false).await.unwrap();
+    assert_left(home.path(), Some("relay"));
+    assert!(!routed(home.path(), "desktop"));
+}
+
+#[tokio::test]
+async fn the_default_named_above_the_profiles_says_whether_they_left() {
+    // The default `settings.yaml` names, which every profile starts with.
+    let above = |home: &Path| {
+        let doc = yaml(&fs::read_to_string(home.join("settings.yaml")).unwrap()).unwrap();
+        let default = doc.as_mapping().unwrap().get_mapping(DEFAULT).unwrap();
+        string(default.get("provider")).unwrap()
+    };
+    let attached = |provider: Option<&'static str>| async move {
+        let (home, parent, gateway) = fixture();
+        let settings = home.path().join("settings.yaml");
+        fs::write(
+            &settings,
+            "# legacy\nagent-default-model: {provider: relay, model: fixture-model}\nunrelated: keep\n",
+        )
+        .unwrap();
+        fs::write(
+            patch_path(home.path(), "desktop"),
+            format!("{DESKTOP}{OWN_FETCH}"),
+        )
+        .unwrap();
+        attach_all(home.path(), &gateway).await;
+        take_tools(home.path(), &gateway);
+        assert_eq!(above(home.path()), ROUTE);
+        if let Some(provider) = provider {
+            let file = YamlFile::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+            let root = file.document().unwrap().as_mapping().unwrap();
+            root.get_mapping(DEFAULT).unwrap().set("provider", provider);
+            fs::write(&settings, file.to_string()).unwrap();
+        }
+        (home, parent, gateway)
+    };
+
+    // DeepSeek's own key picked above every profile: all of them have left,
+    // whatever their own rows still say.
+    let (home, _parent, gateway) = attached(Some("deepseek-official")).await;
+    gateway.follow_dsh(&mut Watch::default());
+    for profile in ALL {
+        assert!(!sent(home.path(), profile), "{profile} still sends a tool");
+        assert!(
+            !kept(&gateway, profile),
+            "{profile} still keeps its default"
+        );
+        assert!(routed(home.path(), profile), "{profile} lost its route");
+    }
+    assert_eq!(gateway.try_view().unwrap().current.state, Kind::Official);
+    gateway.stop_dsh(false).await.unwrap();
+    assert_eq!(above(home.path()), "deepseek-official");
+    // What the gateway wrote under it went with the route.
+    assert_eq!(
+        default_provider(home.path(), "desktop").as_deref(),
+        Some("relay")
+    );
+    for profile in ["headless", "web"] {
+        assert_eq!(default_provider(home.path(), profile), None);
+    }
+
+    // A row taken out under a default that still names the route changes
+    // nothing of where sessions start: the profile is in use as before.
+    let (home, _parent, gateway) = attached(None).await;
+    pick(home.path(), "desktop", None);
+    gateway.follow_dsh(&mut Watch::default());
+    assert!(sent(home.path(), "desktop") && kept(&gateway, "desktop"));
+    assert_attached(home.path(), &gateway, &["headless", "web"]);
+    assert_eq!(gateway.try_view().unwrap().current.state, Kind::Gateway);
+    gateway.stop_dsh(false).await.unwrap();
+    assert_eq!(above(home.path()), "relay");
+    assert!(!routed(home.path(), "desktop") && !sent(home.path(), "desktop"));
+}
+
+#[tokio::test]
+async fn a_start_finds_one_profile_restored_one_left_and_the_rest_attached() {
+    const SIX: [&str; 6] = ["acp", "desktop", "headless", "sdk", "sdk-minimal", "web"];
+    let (home, parent, gateway) = fixture();
+    for profile in ["acp", "sdk", "sdk-minimal"] {
+        let path = home.path().join("profiles").join(profile);
+        fs::create_dir_all(&path).unwrap();
+        fs::copy(
+            home.path().join("profiles/web/package.json"),
+            path.join("package.json"),
+        )
+        .unwrap();
+        fs::write(path.join(PATCH), EMPTY).unwrap();
+    }
+    let desktop = patch_path(home.path(), "desktop");
+    fs::write(&desktop, format!("{DESKTOP}{OWN_FETCH}")).unwrap();
+    attach_all(home.path(), &gateway).await;
+    take_tools(home.path(), &gateway);
+    assert_eq!(active(&gateway), SIX);
+    // The last exit gave acp back and was refused at desktop, which the user
+    // had picked DeepSeek's own key for in DSH: its row is gone, its route
+    // and its tools still as the gateway wrote them.
+    let written = fs::read_to_string(&desktop).unwrap();
+    let (file, rows) = patch_file(&written).unwrap();
+    owned_route(&rows)
+        .unwrap()
+        .unwrap()
+        .as_mapping()
+        .unwrap()
+        .set("baseURL", "https://other.example.invalid/v1");
+    fs::write(&desktop, file.to_string()).unwrap();
+    assert!(gateway.stop_for_exit().await.is_err());
+    fs::write(&desktop, &written).unwrap();
+    pick(home.path(), "desktop", None);
+    assert_eq!(active(&gateway), SIX[1..]);
+    assert!(!routed(home.path(), "acp") && sent(home.path(), "desktop"));
+
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    gateway.resume(home.path()).await.unwrap();
+    let view = gateway.try_view().unwrap();
+    assert!(view.running && view.error.is_none() && view.config_error.is_none());
+    assert_eq!(view.current.state, Kind::Mixed);
+    assert_eq!(active(&gateway), SIX);
+    // Desktop is attached as the user left it; the rest as they were, acp
+    // anew like any profile given back at an exit.
+    assert_left(home.path(), None);
+    assert!(routed(home.path(), "desktop") && !kept(&gateway, "desktop"));
+    assert_attached(
+        home.path(),
+        &gateway,
+        &["acp", "headless", "sdk", "sdk-minimal", "web"],
+    );
+    let tools = view.dsh_web_tools.unwrap();
+    let idle: Vec<_> = tools
+        .profiles
+        .iter()
+        .filter(|p| (p.search, p.fetch) == (web::State::Idle, web::State::Idle))
+        .map(|p| p.profile.as_str())
+        .collect();
+    assert_eq!(idle, ["desktop"]);
+    gateway.stop_dsh(false).await.unwrap();
+    assert_left(home.path(), None);
+}
+
+#[tokio::test]
+async fn a_key_is_handed_out_and_taken_back_whatever_became_of_the_profiles() {
+    // Desktop left with its tools still to take back, and its route changed
+    // by hand: nothing can be written to it.
+    let (home, _parent, gateway) = left(Some("relay")).await;
+    let path = patch_path(home.path(), "desktop");
+    let (file, rows) = patch_file(&fs::read_to_string(&path).unwrap()).unwrap();
+    owned_route(&rows)
+        .unwrap()
+        .unwrap()
+        .as_mapping()
+        .unwrap()
+        .set("baseURL", "https://other.example.invalid/v1");
+    let external = file.to_string();
+    fs::write(&path, &external).unwrap();
+    let rename = crate::gateway::Edit::RenameProvider {
+        id: gateway.view().providers[0].id.clone(),
+        name: "Renamed".into(),
+    };
+    let error = gateway.edit(rename, &gateway.view().revision, home.path());
+    assert_eq!(error.err().unwrap().code, code::CONFLICT);
+
+    let save = crate::gateway::Edit::SaveEntryKey {
+        id: None,
+        name: "fixture-partner".into(),
+    };
+    let view = gateway
+        .edit(save, &gateway.view().revision, home.path())
+        .unwrap();
+    assert_eq!(view.entry_keys.len(), 1);
+    let id = view.entry_keys[0].id.clone();
+    let view = gateway
+        .edit(
+            crate::gateway::Edit::DeleteEntryKey { id },
+            &view.revision,
+            home.path(),
+        )
+        .unwrap();
+    assert!(view.entry_keys.is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+}

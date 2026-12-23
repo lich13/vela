@@ -1,12 +1,16 @@
 //! Read effective selection without applying takeover-specific restrictions.
 use super::{grok_config, grok_layers, model::Store, takeover::Pair, ClientId};
 use serde::Serialize;
+/// `Official` is the vendor's own service reached with a key, and
+/// `OfficialAccount` the same reached as the account the client is signed in
+/// with.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Kind {
     Gateway,
     Provider { id: String, by: Match },
     Official,
+    OfficialAccount,
     Mixed,
     Unmatched { host: String },
     Unknown { reason: String },
