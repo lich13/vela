@@ -35,6 +35,9 @@ const GRACE: Duration = Duration::from_secs(10);
 /// The seconds waited before each dial that follows a lost connection. The
 /// last is waited before every later one.
 const REDIAL: [u64; 5] = [1, 2, 5, 10, 30];
+/// How many different failures of the dials after one lost connection go
+/// into the journal.
+const TOLD: usize = 8;
 
 /// What runs Vela on a machine. A file from before there were Macs lists
 /// Linux servers only.
@@ -232,9 +235,9 @@ struct Outage {
     failed: u32,
     /// Why there is no connection, as last heard.
     error: String,
-    /// The failed dial the journal was last told of. The same one again is
-    /// not told again.
-    told: Option<String>,
+    /// Why dials failed, as the journal was told. The same again is not
+    /// told again, and neither is one more than `TOLD` kinds of it.
+    told: Vec<String>,
 }
 
 struct Parked {
@@ -1006,7 +1009,7 @@ impl Service {
             since,
             failed: 0,
             error: error.message.clone(),
-            told: None,
+            told: Vec::new(),
         });
         self.journal(
             &inner,
@@ -1083,9 +1086,9 @@ impl Service {
             };
             outage.failed += 1;
             let attempt = Some(outage.failed);
-            let news = outage.told.as_deref() != Some(&error.message);
+            let news = outage.told.len() < TOLD && !outage.told.contains(&error.message);
             if news {
-                outage.told = Some(error.message.clone());
+                outage.told.push(error.message.clone());
             }
             if refused {
                 inner.outage = None;
@@ -1155,13 +1158,12 @@ impl Service {
             tokio::pin!(changed);
             // Listening before the look, so no change between them is missed.
             changed.as_mut().enable();
-            match &self.inner.lock().channel {
-                Some((current, channel)) if *current == number => {
-                    if channel.is_open() {
-                        return true;
-                    }
-                }
+            let open = match &self.inner.lock().channel {
+                Some((current, channel)) if *current == number => channel.is_open(),
                 _ => return false,
+            };
+            if open {
+                return true;
             }
             if tokio::time::timeout_at(until, changed).await.is_err() {
                 return false;
