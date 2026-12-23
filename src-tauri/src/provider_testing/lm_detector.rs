@@ -393,18 +393,26 @@ impl Service {
         if data.lm_updating {
             return Err(failure("指纹库正在更新"));
         }
-        let cache = self.0.path.parent().unwrap().join(CACHE);
-        if let Err(error) = std::fs::remove_file(&cache) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(failure("指纹库缓存无法删除，请重试"));
-            }
-        }
-        *lm = None;
-        data.lm_status = Some(builtin_metadata());
-        data.lm_error = None;
+        // What the last update left to show is given up first. Were the
+        // download deleted first and this then not saved, it would be gone
+        // with the built-in bank shown as the one last checked and updated,
+        // and nothing left to restore from.
         let mut next = data.saved.clone();
         next.lm_bank = SavedLmBank::default();
-        let out = self.save(&mut data, next).map(|()| status(&mut data));
+        self.save(&mut data, next)?;
+        let cache = self.0.path.parent().unwrap().join(CACHE);
+        let out = match std::fs::remove_file(&cache) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                // The download stays in use, and the restore can be asked again.
+                Err(failure("指纹库缓存无法删除，请重试"))
+            }
+            _ => {
+                *lm = None;
+                data.lm_status = Some(builtin_metadata());
+                data.lm_error = None;
+                Ok(status(&mut data))
+            }
+        };
         drop(data);
         drop(lm);
         self.changed();
@@ -1692,6 +1700,41 @@ mod tests {
         assert_eq!(service.lm_resource().unwrap().version()["revision"], pinned);
         // The built-in bank is restored to itself.
         assert_eq!(service.restore_lm_bank().unwrap(), restored);
+    }
+    #[tokio::test]
+    async fn a_restore_whose_state_cannot_be_saved_keeps_the_downloaded_bank() {
+        let newer_rev = "7777777000000000000000000000000000000000";
+        let newer = retime_bundle("2099-01-01T00:00:00Z", newer_rev);
+        let (source, _) = mock_upstream(unpack(&newer).unwrap()).await;
+        let (dir, service) = fixture();
+        let updated = service.update_lm_bank_from(&source, &source).await.unwrap();
+        assert_eq!(updated["source"], "cache");
+        assert_eq!(updated["result"], "updated");
+        let downloaded = std::fs::read(dir.path().join(CACHE)).unwrap();
+
+        // The state file changed under the service, which saves nothing over it.
+        let mut external = std::fs::read(&service.0.path).unwrap();
+        external.push(b' ');
+        std::fs::write(&service.0.path, &external).unwrap();
+        assert!(service.restore_lm_bank().is_err());
+        assert_eq!(std::fs::read(&service.0.path).unwrap(), external);
+        assert_eq!(std::fs::read(dir.path().join(CACHE)).unwrap(), downloaded);
+        assert_eq!(status(&mut service.0.data.lock()), updated);
+        assert_eq!(
+            service.lm_resource().unwrap().version()["revision"],
+            newer_rev
+        );
+
+        // The download is still there to go back from, once the state is
+        // read as it now is.
+        let reread = Service::new(dir.path(), service.0.gateways.clone()).unwrap();
+        assert_eq!(status(&mut reread.0.data.lock()), updated);
+        let restored = reread.restore_lm_bank().unwrap();
+        assert_eq!(restored["source"], "builtin");
+        for key in ["checkedAt", "updatedAt", "result", "error"] {
+            assert!(restored[key].is_null(), "{key}");
+        }
+        assert!(!dir.path().join(CACHE).exists());
     }
     #[tokio::test]
     async fn data_scored_by_files_this_build_lacks_installs_and_stays_marked_after_restart() {
