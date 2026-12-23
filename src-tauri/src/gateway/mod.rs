@@ -278,7 +278,8 @@ pub struct View {
     pub error: Option<String>,
     /// What stopped the client coming back as it was left when Vela started,
     /// until it is started or stopped again. Told on the client's own page
-    /// and, for a moment, in its tab of the quick panel: no error that lasts.
+    /// and, for a moment, in its tab of the quick panel: no error that lasts,
+    /// and none of `error`, which is told beside it.
     pub resume_error: Option<String>,
     pub recovery_pending: bool,
     pub model_catalog: bool,
@@ -358,10 +359,10 @@ mod inner_state {
         pub(in crate::gateway) revision: String,
         pub(in crate::gateway) shutdown: Option<watch::Sender<bool>>,
         pub(in crate::gateway) error: Option<String>,
-        /// The failure of the last resume, which is also left in `error`. It
-        /// is told as a resume's while `error` still holds it: whatever
-        /// starts or stops the gateway after, or fails otherwise, ends that.
-        pub(in crate::gateway) resume_error: Option<String>,
+        /// What stopped the client coming back as it was left when Vela
+        /// started. It is kept apart from `error`, which whatever else fails
+        /// writes and whatever else succeeds clears.
+        resume_error: Option<String>,
         pub(in crate::gateway) circuits: HashMap<String, Circuit>,
         pub(in crate::gateway) model_circuits: HashMap<String, model_health::Models>,
         pub(in crate::gateway) affinity: HashMap<[u8; 32], (String, Option<String>, Instant)>,
@@ -443,7 +444,32 @@ mod inner_state {
             )
         }
 
+        /// What stopped the client coming back as it was left when Vela
+        /// started, until its gateway is started or stopped. A gateway that
+        /// runs has been started, by whichever of the ways there are to
+        /// start one, and has nothing of the kind to say.
+        pub(in crate::gateway) fn resume_error(&self) -> Option<&String> {
+            self.resume_error
+                .as_ref()
+                .filter(|_| !self.editable.running)
+        }
+
+        /// Keeps what stopped the client coming back, or forgets it, and
+        /// returns what was kept until now.
+        pub(in crate::gateway) fn set_resume_error(
+            &mut self,
+            notice: Option<String>,
+        ) -> Option<String> {
+            std::mem::replace(&mut self.resume_error, notice)
+        }
+
         pub(in crate::gateway) fn editable_mut(&mut self) -> &mut EditableState {
+            // Whether the gateway runs is changed through here alone: what
+            // stopped one that runs now is forgotten before the gateway can
+            // be stopped, and so does not come up again with that.
+            if self.editable.running {
+                self.resume_error = None;
+            }
             self.editable_digest.take();
             self.quota_versions.take();
             self.pair_hashes.take();
@@ -1336,10 +1362,6 @@ impl Gateway {
         let endpoint_rows = self.0.endpoints.view_batch(&endpoint_inputs);
         let health = |key: &str| s.circuits.get(key).cloned().unwrap_or_default().health();
         let official = self.0.official.lock().clone();
-        let resume_error = s
-            .resume_error
-            .clone()
-            .filter(|notice| s.error.as_ref() == Some(notice));
         let mut view = View {
             listener: listener.clone(),
             grok_managed: s.store.grok_api_model.is_some(),
@@ -1504,10 +1526,9 @@ impl Gateway {
             error: s
                 .error
                 .clone()
-                .filter(|_| resume_error.is_none())
                 .or_else(|| self.0.compaction.error())
                 .or_else(|| self.0.endpoints.error()),
-            resume_error,
+            resume_error: s.resume_error().cloned(),
             recovery_pending: s.recovery_error.is_some(),
             model_catalog: s.store.model_catalog,
             model_catalog_official: s.store.model_catalog_official,
@@ -2696,8 +2717,9 @@ impl Gateway {
         self.resumed(self.resume_as_left(home).await)
     }
     /// Keeps what stopped the client coming back as its own notice, for its
-    /// page and its tab of the quick panel: it is no error of the whole app.
-    /// One that came back has none.
+    /// page and its tab of the quick panel: it is no error of the whole app,
+    /// and none of the gateway's that lasts, whose place it neither takes nor
+    /// shares. One that came back has none.
     pub fn resumed(&self, result: Result<()>) -> Result<()> {
         let mut s = self.0.inner.lock();
         // A transaction still to be finished is a state that lasts, and is
@@ -2707,11 +2729,8 @@ impl Gateway {
             .err()
             .filter(|_| s.recovery_error.is_none())
             .map(|error| error.message.clone());
-        if notice.is_some() {
-            s.error.clone_from(&notice);
-        }
         let told = notice.is_some();
-        s.resume_error = notice;
+        s.set_resume_error(notice);
         drop(s);
         if told {
             self.changed();
@@ -2789,15 +2808,28 @@ impl Gateway {
         expected_config: Option<&str>,
         preserve_intent: bool,
     ) -> Result<View> {
-        if self.0.client == ClientId::Agy {
-            return self.stop_agy(preserve_intent).await;
+        let mut view = match self.0.client {
+            ClientId::Agy => self.stop_agy(preserve_intent).await,
+            ClientId::Pi => self.stop_pi(preserve_intent).await,
+            ClientId::Dsh => self.stop_dsh(preserve_intent).await,
+            _ => self.stop_taken_over(expected_config, preserve_intent).await,
+        }?;
+        // Stopped, the gateway is as the user would have it: what stopped it
+        // coming back when Vela started is dealt with. A gateway that ran had
+        // none left; one that was off and is now told to stay off still had.
+        if self.0.inner.lock().set_resume_error(None).is_some() {
+            view.resume_error = None;
+            self.changed();
         }
-        if self.0.client == ClientId::Pi {
-            return self.stop_pi(preserve_intent).await;
-        }
-        if self.0.client == ClientId::Dsh {
-            return self.stop_dsh(preserve_intent).await;
-        }
+        Ok(view)
+    }
+    /// Stops the gateway of a client whose connection it took over in the
+    /// client's own configuration file.
+    async fn stop_taken_over(
+        &self,
+        expected_config: Option<&str>,
+        preserve_intent: bool,
+    ) -> Result<View> {
         let _listener_guard = self.0.registry.lifecycle.lock().await;
         let _guard = self.0.lifecycle.lock().await;
         {

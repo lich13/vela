@@ -198,7 +198,9 @@ async fn what_stops_a_resume_is_the_clients_own_notice_until_it_is_started_or_st
         };
         assert_eq!(view.running, !stop);
         assert!(view.resume_error.is_none() && view.error.is_none());
-        fixture.gateway.stop().await.unwrap();
+        // Nor does it come up again with a later stop.
+        let view = fixture.gateway.stop().await.unwrap();
+        assert!(!view.running && view.resume_error.is_none());
     }
 
     // A client that comes back has nothing to say.
@@ -208,6 +210,81 @@ async fn what_stops_a_resume_is_the_clients_own_notice_until_it_is_started_or_st
     assert!(view.running && view.resume_error.is_none());
     assert!(serde_json::to_value(&view).unwrap()["resumeError"].is_null());
     fixture.gateway.stop().await.unwrap();
+}
+
+/// A Codex gateway that was on when Vela last ran, whose token in Codex's
+/// file was changed since: it does not come back.
+async fn changed_since() -> Resumable {
+    let fixture = resumable_codex().await;
+    let config_path = fixture.home.join("config.toml");
+    let before = std::fs::read_to_string(&config_path).unwrap();
+    let external = before.replace("fixture-resume-token", "fixture-external-token");
+    assert_ne!(before, external);
+    std::fs::write(&config_path, external).unwrap();
+    fixture
+}
+
+#[tokio::test]
+async fn a_resume_notice_and_another_error_of_the_gateway_are_kept_apart() {
+    // The model lists are filled in while the clients come back: whichever
+    // of the two fails first, neither takes the other's place.
+    let models = "模型列表读取失败";
+    for models_first in [true, false] {
+        let fixture = changed_since().await;
+        let report = || {
+            fixture
+                .gateway
+                .report_model_error(crate::storage::AppError::new("NETWORK", models));
+        };
+        if models_first {
+            report();
+        }
+        let error = fixture.gateway.resume(&fixture.home).await.unwrap_err();
+        if !models_first {
+            report();
+        }
+        let view = fixture.gateway.view();
+        assert_eq!(view.resume_error.as_deref(), Some(error.message.as_str()));
+        assert_eq!(view.error.as_deref(), Some(models));
+        // The other error goes on being told when another takes its place,
+        // and the notice stays until the gateway is started or stopped.
+        fixture
+            .gateway
+            .report_model_error(crate::storage::AppError::new("NETWORK", "模型列表仍未读到"));
+        let view = fixture.gateway.view();
+        assert_eq!(view.resume_error.as_deref(), Some(error.message.as_str()));
+        assert_eq!(view.error.as_deref(), Some("模型列表仍未读到"));
+        let view = fixture
+            .gateway
+            .start(&view.revision, &fixture.home)
+            .await
+            .unwrap();
+        assert!(view.running && view.resume_error.is_none() && view.error.is_none());
+        fixture.gateway.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_gateway_started_for_pi_alone_has_no_resume_notice_left() {
+    let fixture = changed_since().await;
+    fixture.gateway.resume(&fixture.home).await.unwrap_err();
+    let view = fixture.gateway.view();
+    assert!(view.resume_error.is_some() && !view.pi_only);
+    // Running for pi alone is a way of its own to start the gateway.
+    let view = fixture
+        .gateway
+        .set_pi_only(true, &view.revision, &fixture.home)
+        .await
+        .unwrap();
+    assert!(view.pi_only && !view.running);
+    assert!(view.resume_error.is_none() && view.error.is_none());
+    // Nor does the notice come up again once that run is stopped.
+    let view = fixture
+        .gateway
+        .set_pi_only(false, &view.revision, &fixture.home)
+        .await
+        .unwrap();
+    assert!(!view.pi_only && !view.running && view.resume_error.is_none());
 }
 
 async fn resumable_claude() -> (tempfile::TempDir, PathBuf, PathBuf, Gateway, Gateway) {

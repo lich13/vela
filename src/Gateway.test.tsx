@@ -1535,6 +1535,33 @@ describe("page errors", () => {
     }
   });
 
+  it("keeps what stopped a client coming back beside another error of its gateway", async () => {
+    const notice = "受管地址或 Token 在退出后已被修改，自动恢复已停止";
+    state.resumeError = notice;
+    state.error = "模型列表读取失败";
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    const said = () =>
+      screen.queryAllByRole("alert").map((bar) => bar.textContent);
+    await waitFor(() => expect(said()).toEqual(["模型列表读取失败", notice]));
+    // Another error taking the place of the first, or that one clearing, is
+    // nothing to the notice.
+    act(() =>
+      mock.listeners.get("gateway-state")!({ ...state, error: "端口被占用" }),
+    );
+    expect(said()).toEqual(["端口被占用", notice]);
+    act(() => mock.listeners.get("gateway-state")!({ ...state, error: null }));
+    expect(said()).toEqual([notice]);
+    // Started or stopped, the gateway says neither.
+    act(() =>
+      mock.listeners.get("gateway-state")!({
+        ...state,
+        error: null,
+        resumeError: null,
+      }),
+    );
+    expect(said()).toEqual([]);
+  });
+
   it("keeps a failed first read until a state arrives", async () => {
     mock.command.mockImplementation(async (name: string) => {
       if (name === "get_gateway") throw { code: "IO", message: "读取网关失败" };
