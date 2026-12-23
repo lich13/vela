@@ -75,14 +75,16 @@ impl Gateway {
         let mut revision = expected.to_owned();
         let snapshot = {
             let mut s = self.0.inner.lock();
+            // Asked for of a state since changed, nothing is done: settling
+            // the profiles below already writes to those that left.
+            if self.view_revision(&s) != expected {
+                return Err(conflict());
+            }
             let mut next = s.store.clone();
             let detached = settle_detached(home, &mut next)?;
             // A profile that left by the user's choice comes back attached
             // as it stands: its default is not set again.
             if settle_away(home, &mut next) || detached {
-                if self.view_revision(&s) != expected {
-                    return Err(conflict());
-                }
                 s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
                 self.replace_store(&mut s, next);
                 revision = self.view_revision(&s);

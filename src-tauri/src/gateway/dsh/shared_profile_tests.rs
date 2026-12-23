@@ -1247,3 +1247,31 @@ async fn what_a_round_could_not_write_is_tried_again_by_the_next() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_start_asked_for_of_a_state_since_changed_writes_nothing() {
+    let (home, _parent, gateway) = left(Some("relay")).await;
+    // Something else is saved between the state the start was asked for of
+    // and the start itself.
+    let stale = gateway.view().revision;
+    let save = crate::gateway::Edit::SaveEntryKey {
+        id: None,
+        name: "fixture-partner".into(),
+    };
+    gateway.edit(save, &stale, home.path()).unwrap();
+    let path = patch_path(home.path(), "desktop");
+    let before = fs::read_to_string(&path).unwrap();
+    let error = gateway.start(&stale, home.path()).await.err().unwrap();
+    assert_eq!(error.code, code::CONFLICT);
+    // Desktop left, but nothing of that was settled for a start refused.
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    assert!(sent(home.path(), "desktop") && kept(&gateway, "desktop"));
+
+    // Asked for of the state as it stands, the start finds desktop left.
+    let revision = gateway.view().revision;
+    let view = gateway.start(&revision, home.path()).await.unwrap();
+    assert!(view.running);
+    assert_left(home.path(), Some("relay"));
+    assert!(routed(home.path(), "desktop") && !kept(&gateway, "desktop"));
+    assert_attached(home.path(), &gateway, &["headless", "web"]);
+}
