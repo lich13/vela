@@ -169,7 +169,7 @@ impl super::Gateway {
             return Err(AppError::new(code::TOKEN, "请输入 DeepSeek API Key"));
         }
         if key.chars().any(char::is_control) {
-            return Err(AppError::new(code::TOKEN, "Token 不得包含换行"));
+            return Err(AppError::new(code::TOKEN, "Key 不得包含换行"));
         }
         let name = match name.filter(|name| !name.trim().is_empty()) {
             Some(name) => super::model::name(name)?,
@@ -507,13 +507,7 @@ mod tests {
         // compaction, an auxiliary request, a search and a fetch on.
         type Taken<'a> = Option<(Option<&'a str>, Option<&'a str>)>;
         let on = |model: &'static str| -> Taken<'static> { Some((Some(model), none)) };
-        let cases: [(
-            ClientId,
-            &str,
-            Protocol,
-            Option<MessagesAuth>,
-            [Taken<'_>; 4],
-        ); 4] = [
+        let cases = [
             (
                 ClientId::Codex,
                 "https://api.deepseek.com/v1",
@@ -684,7 +678,7 @@ mod tests {
 
     #[test]
     fn deepseek_has_its_search_its_tools_and_its_files() {
-        let has = |ability| serves(ability);
+        let has = serves;
         assert!(has(Ability::AlphaSearch) && has(Ability::HostedSearch) && has(Ability::Files));
         assert!(has(Ability::ToolSearch) && has(Ability::ToolFetch));
         assert!(has(Ability::ToolOcr) && has(Ability::ToolAsr) && has(Ability::ToolTts));

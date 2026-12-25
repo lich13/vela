@@ -554,12 +554,11 @@ async fn a_key_of_deepseeks_own_api_is_asked_its_balance_once_with_the_key() {
 
     // Each was one request, for the balance alone, with the key as a bearer
     // token.
-    let asked = asked.lock();
+    let asked = asked.lock().clone();
     assert_eq!(asked.len(), 6);
-    for (method, uri, key) in asked.iter() {
+    for (method, uri, key) in &asked {
         assert_eq!((method.as_str(), uri.as_str()), ("GET", "/user/balance"));
         assert_eq!(key.as_ref().unwrap(), "Bearer fixture-token");
     }
-    drop(asked);
     running_server.stop().await;
 }
