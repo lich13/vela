@@ -11,15 +11,15 @@ pub(super) fn transport_retry(received: bool, eligible: bool, failure: &str) -> 
     eligible && !received && failure != code::FIRST_BYTE_TIMEOUT
 }
 
-/// The current queue order without hard-denied provider versions, and the
-/// routes among it that speak the request path.
+/// `ids`, the providers a request may go to as the gateway now stands in
+/// their order, without hard-denied provider versions, and the routes among
+/// them that speak the request path.
 pub(super) fn queue(
     gateway: &super::Gateway,
-    pinned: Option<&str>,
+    mut ids: Vec<String>,
     hard_denied: &std::collections::HashSet<(String, String)>,
     path: &str,
 ) -> (Vec<String>, std::collections::HashMap<String, super::Route>) {
-    let mut ids = gateway.routing_ids(pinned);
     let snapshot = gateway.routes_snapshot(Some(&ids));
     let mut routes = std::collections::HashMap::with_capacity(snapshot.len());
     ids.retain(|id| {

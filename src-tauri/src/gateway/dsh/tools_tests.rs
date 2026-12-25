@@ -404,22 +404,34 @@ async fn a_tool_goes_only_to_a_provider_that_may_serve_it() {
 }
 
 #[tokio::test]
-async fn a_tool_its_takers_all_fail_does_not_fall_to_the_ordinary_queue() {
+async fn a_tool_its_takers_all_fail_falls_to_the_ordinary_queue() {
     let upstreams = Upstreams::new(2, |provider, path| match (provider, path) {
         (1, FETCH) => reply(500, r#"{"error":{"message":"fixture failure"}}"#),
         _ => served(path),
     })
     .await;
     let fixture = Fixture::new(&upstreams.bases(), false).await;
-    fixture.takes(1, None, Some(true));
-    let (status, _) = fixture.called(FETCH, FETCH_BODY).await;
-    assert!(status >= 500, "{status}");
-    assert!(upstreams
-        .asked()
-        .iter()
-        .all(|seen| seen == &asked(1, FETCH)));
-    assert!(upstreams.count(FETCH) >= 1);
-    // The provider that failed the page still has its conversations.
+    // The one provider that takes pages takes nothing else.
+    fixture.change(fixture.form(1, json!({"takeWebFetch": true, "specialOnly": true})));
+    assert_eq!(fixture.called(FETCH, FETCH_BODY).await, (200, PAGE.into()));
+    // The taker had the page first, and the head of the ordinary queue once
+    // it failed, as the client sent it.
+    let seen = upstreams.asked();
+    let (last, taken) = seen.split_last().unwrap();
+    assert!(!taken.is_empty());
+    assert!(taken.iter().all(|seen| seen == &asked(1, FETCH)));
+    assert_eq!(last, &asked(0, FETCH));
+    assert_eq!(upstreams.seen.lock().last().unwrap().body, FETCH_BODY);
+    // Both are in the one record of the call, the last as an ordinary one.
+    let record = &fixture.recorded(&mut vec![], 1).await[0];
+    assert_eq!(
+        record.attempts[0].routing_decision,
+        Some(RoutingDecision::WebFetchTakeover)
+    );
+    assert_eq!(takeover(record), None);
+    assert_eq!(record.final_attempt().unwrap().status, Some(200));
+    // The taker has no conversation, with the ordinary queue's provider out
+    // of the queue either.
     let response = fixture.request(models::FLASH, false).await;
     assert_eq!(response.status(), 200);
     response.bytes().await.unwrap();
@@ -427,6 +439,13 @@ async fn a_tool_its_takers_all_fail_does_not_fall_to_the_ordinary_queue() {
         upstreams.asked().last(),
         Some(&asked(0, "/v1/chat/completions"))
     );
+    let id = fixture.gateway.view().providers[0].id.clone();
+    fixture.change(Edit::QueueProvider { id, queued: false });
+    let asked_before = upstreams.asked().len();
+    let response = fixture.request(models::FLASH, false).await;
+    assert_ne!(response.status(), 200);
+    response.bytes().await.unwrap();
+    assert_eq!(upstreams.asked().len(), asked_before);
     fixture.gateway.stop().await.unwrap();
 }
 

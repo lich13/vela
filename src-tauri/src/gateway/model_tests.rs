@@ -1472,3 +1472,173 @@ fn a_model_mapping_takes_the_four_family_keys_and_no_other() {
         );
     }
 }
+
+#[test]
+fn a_provider_that_takes_no_ordinary_request_is_a_taker_and_never_the_chosen_one() {
+    let mut store = Store::default();
+    let save = |name: &str, special: bool| {
+        form(json!({
+            "name": name, "baseUrl": format!("https://{name}.example.invalid"),
+            "token": "fixture", "specialOnly": special
+        }))
+    };
+    let names = |providers: Vec<&Provider>| -> Vec<String> {
+        providers.into_iter().map(|p| p.name.clone()).collect()
+    };
+    // The first provider added is the chosen one, unless it takes no
+    // ordinary request.
+    store.edit(save("only", true), false).unwrap();
+    assert_eq!(store.selected, None);
+    store.edit(save("first", false), false).unwrap();
+    store.edit(save("second", false), false).unwrap();
+    let ids: Vec<_> = store.providers.iter().map(|p| p.id.clone()).collect();
+    assert_eq!(store.selected.as_ref(), Some(&ids[1]));
+
+    // In the queue it is asked first for what it takes over, and is no one
+    // of the ordinary queue.
+    store
+        .edit(
+            Edit::Mode {
+                mode: "auto".into(),
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(names(store.queue()), ["first", "second"]);
+    assert_eq!(names(store.in_use()), ["first", "second"]);
+    assert_eq!(names(store.takers()), ["only", "first", "second"]);
+    assert!(!store.routes_to(&store.providers[0]) && store.serves(&store.providers[0]));
+
+    // With one chosen, it still takes over, ahead of the chosen one alone.
+    store
+        .edit(Edit::Select { id: ids[2].clone() }, false)
+        .unwrap();
+    assert_eq!(names(store.in_use()), ["second"]);
+    assert_eq!(names(store.takers()), ["only", "second"]);
+    assert!(!store.serves(&store.providers[1]));
+    // It cannot be chosen itself.
+    let refused = store
+        .edit(Edit::Select { id: ids[0].clone() }, false)
+        .unwrap_err();
+    assert_eq!(
+        refused.message,
+        "该供应商仅处理特殊请求，不能选为当前供应商"
+    );
+    assert_eq!(store.selected.as_ref(), Some(&ids[2]));
+
+    // The chosen one set to take no ordinary request leaves the choice to
+    // the first that does; so does deleting it, and to none where none does.
+    store
+        .edit(
+            form(json!({
+                "id": ids[2], "baseUrl": "https://second.example.invalid",
+                "token": "", "specialOnly": true
+            })),
+            false,
+        )
+        .unwrap();
+    assert_eq!(store.selected.as_ref(), Some(&ids[1]));
+    assert_eq!(names(store.takers()), ["only", "second", "first"]);
+    store
+        .edit(Edit::DeleteProvider { id: ids[1].clone() }, false)
+        .unwrap();
+    assert_eq!(store.selected, None);
+    assert!(store.in_use().is_empty());
+
+    // Out of the queue it takes nothing over either.
+    store
+        .edit(
+            Edit::QueueProvider {
+                id: ids[0].clone(),
+                queued: false,
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(names(store.takers()), ["second"]);
+    assert!(!store.serves(&store.providers[0]));
+
+    // Providers taken in together: the first that takes ordinary requests
+    // is the chosen one.
+    let copies = [&ids[0], &ids[2]]
+        .map(|id| store.provider_copy(id).unwrap().1)
+        .into_iter()
+        .chain([{
+            let mut ordinary = store.provider_copy(&ids[2]).unwrap().1;
+            ordinary.provider.special_only = false;
+            ordinary.provider.name = "ordinary".into();
+            ordinary
+        }])
+        .collect();
+    let mut other = Store::default();
+    other.edit(Edit::ImportCopies { copies }, false).unwrap();
+    assert_eq!(
+        other.selected.as_ref(),
+        other
+            .providers
+            .iter()
+            .find(|p| p.name == "ordinary")
+            .map(|p| &p.id)
+    );
+    assert!(other.providers[0].special_only && other.providers[1].special_only);
+}
+
+#[test]
+fn a_store_saved_before_providers_took_no_ordinary_request_routes_as_it_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.json");
+    let mut value = serde_json::to_value(Store::default()).unwrap();
+    value["providers"] = json!([
+        {"id":"one","name":"One","baseUrl":"https://one.example.invalid","token":"fixture","queued":true,"version":"one"},
+        {"id":"two","name":"Two","baseUrl":"https://two.example.invalid","token":"fixture","queued":false,"version":"two"}
+    ]);
+    value["mode"] = json!("auto");
+    value["delegates"] = json!({"one": {"auxiliary": true}});
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let (store, _) = Store::load(&path).unwrap();
+    assert!(store.providers.iter().all(|p| !p.special_only));
+    let ids = |providers: Vec<&Provider>| -> Vec<String> {
+        providers.into_iter().map(|p| p.id.clone()).collect()
+    };
+    assert_eq!(ids(store.queue()), ["one"]);
+    assert_eq!(ids(store.takers()), ["one"]);
+    assert!(!store.delegates["one"].auxiliary_skips_review);
+}
+
+#[test]
+fn stopping_writes_back_no_provider_that_takes_no_ordinary_request() {
+    let mut store = Store::default();
+    for (name, special) in [("only", true), ("first", false), ("second", false)] {
+        let edit = form(json!({
+            "name": name, "baseUrl": format!("https://{name}.example.invalid"),
+            "token": "fixture", "specialOnly": special
+        }));
+        store.edit(edit, false).unwrap();
+    }
+    store
+        .edit(
+            Edit::Mode {
+                mode: "auto".into(),
+            },
+            false,
+        )
+        .unwrap();
+    let ids: Vec<_> = store.providers.iter().map(|p| p.id.clone()).collect();
+    let exit = |store: &Store, last: Option<&str>| {
+        Gateway::exit_provider(store, last).map(|p| p.name.clone())
+    };
+    // The head of the ordinary queue, or the one of it that answered last:
+    // never the one above it that only takes requests over, though it
+    // answered last.
+    assert_eq!(exit(&store, None).as_deref(), Some("first"));
+    assert_eq!(exit(&store, Some(&ids[2])).as_deref(), Some("second"));
+    assert_eq!(exit(&store, Some(&ids[0])).as_deref(), Some("first"));
+    for id in &ids[1..] {
+        let edit = Edit::QueueProvider {
+            id: id.clone(),
+            queued: false,
+        };
+        store.edit(edit, false).unwrap();
+    }
+    assert_eq!(exit(&store, None), None);
+}

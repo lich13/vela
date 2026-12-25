@@ -4,7 +4,8 @@
 //! new threads or compaction handoffs.  Search requests still carry a reliable
 //! thread id, but must use the existing owner reservation without consuming
 //! the compaction boundary or changing ownership. With a provider set to take
-//! web searches, a search is that queue's alone.
+//! web searches, a search is that queue's first, and the ordinary queue's
+//! once none of it served the search.
 use super::*;
 use crate::gateway::test_support::form;
 use crate::usage::{
@@ -1088,7 +1089,7 @@ async fn search_safety_rejection_is_not_sent_to_another_provider() {
 }
 
 #[tokio::test]
-async fn a_search_visits_its_takers_in_list_order_and_never_the_ordinary_queue() {
+async fn a_search_visits_its_takers_in_list_order_and_the_ordinary_queue_after_them() {
     for all_fail in [false, true] {
         let hits = Arc::new(Mutex::new(vec![0usize; 3]));
         let mut bases = vec![];
@@ -1101,10 +1102,10 @@ async fn a_search_visits_its_takers_in_list_order_and_never_the_ordinary_queue()
                     let search = request.uri().path().ends_with("/alpha/search");
                     let _ = request.into_body().collect().await.unwrap();
                     assert!(
-                        index != 0 || !search,
-                        "the ordinary queue received a search"
+                        index != 0 || !search || all_fail,
+                        "the ordinary queue received a search a taker served"
                     );
-                    if !search || (index == 2 && !all_fail) {
+                    if !search || index == 0 || (index == 2 && !all_fail) {
                         super::json_response(
                             StatusCode::OK,
                             Bytes::from_static(SEARCH_RESPONSE),
@@ -1127,17 +1128,13 @@ async fn a_search_visits_its_takers_in_list_order_and_never_the_ordinary_queue()
         settings.max_retries = 0;
         super::update(&gateway, &dir, Edit::Settings { settings });
         super::start(&gateway, &dir).await;
+        // A search every taker failed is the ordinary queue's, whose first
+        // provider serves it.
         let response = search_request(&gateway, "/alpha/search", &[], SEARCH_REQUEST).await;
-        assert_eq!(
-            response.status(),
-            if all_fail {
-                StatusCode::BAD_GATEWAY
-            } else {
-                StatusCode::OK
-            }
-        );
-        let _ = response_bytes(response).await;
-        assert_eq!(*hits.lock(), [0, 1, 1]);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_bytes(response).await, SEARCH_RESPONSE);
+        let ordinary = usize::from(all_fail);
+        assert_eq!(*hits.lock(), [ordinary, 1, 1]);
         // A provider that takes searches is still one of the ordinary queue:
         // with the first provider out of it, the conversation is theirs.
         super::update(
@@ -1157,7 +1154,7 @@ async fn a_search_visits_its_takers_in_list_order_and_never_the_ordinary_queue()
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         let _ = response_bytes(response).await;
-        assert_eq!(*hits.lock(), [0, 2, 1]);
+        assert_eq!(*hits.lock(), [ordinary, 2, 1]);
         gateway.stop().await.unwrap();
     }
 }

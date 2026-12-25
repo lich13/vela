@@ -603,8 +603,7 @@ impl Gateway {
         let recent = Service::fresh(&self.0.endpoints.samples.lock(), id, &config)
             .is_some_and(|b| b.checked >= requested);
         if recent
-            || (!force
-                && (!self.is_mode_eligible(id) || !self.0.endpoints.due(&provider, &urls, seconds)))
+            || (!force && (!self.serves(id) || !self.0.endpoints.due(&provider, &urls, seconds)))
         {
             return Ok(());
         }
@@ -641,9 +640,9 @@ impl Gateway {
                         || {
                             force
                                 || (!self.freeze_gate().is_frozen(self.client_id())
-                                    && self.is_mode_eligible(id))
+                                    && self.serves(id))
                         },
-                        || force || self.is_mode_eligible(id),
+                        || force || self.serves(id),
                     )
                     .await
                 }
@@ -668,7 +667,7 @@ impl Gateway {
         };
         let s = self.request_state();
         if let Some(current) = s.store.providers.iter().find(|p| p.id == id) {
-            if (force || s.store.routes_to(current))
+            if (force || s.store.serves(current))
                 && Service::config(current, &Self::endpoint_urls(&s.store, current)) == config
             {
                 self.0.endpoints.samples.lock().insert(
@@ -696,7 +695,7 @@ impl Gateway {
         s.store
             .providers
             .iter()
-            .filter(|p| s.store.routes_to(p))
+            .filter(|p| s.store.serves(p))
             .filter_map(|p| {
                 self.0.endpoints.wait_until_due(
                     p,
@@ -719,7 +718,7 @@ impl Gateway {
                 .providers
                 .iter()
                 .filter(|p| {
-                    s.store.routes_to(p)
+                    s.store.serves(p)
                         && self.0.endpoints.due(
                             p,
                             &Self::endpoint_urls(&s.store, p),

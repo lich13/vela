@@ -407,7 +407,7 @@ impl Gateway {
             .store
             .providers
             .iter()
-            .filter(|p| p.queued)
+            .filter(|p| p.ordinary())
             .map(|p| {
                 let v = self.0.catalog.cached(&p.id, &p.version);
                 Provider {
@@ -566,7 +566,7 @@ impl Gateway {
                 .store
                 .providers
                 .iter()
-                .filter(|p| p.queued && ids.as_ref().is_none_or(|ids| ids.contains(&p.id)))
+                .filter(|p| p.ordinary() && ids.as_ref().is_none_or(|ids| ids.contains(&p.id)))
                 .map(|p| p.id.clone())
                 .collect()
         };
@@ -593,7 +593,7 @@ impl Gateway {
                 .providers
                 .iter()
                 .filter(|p| {
-                    p.queued
+                    p.ordinary()
                         && !file.backfilled.contains(&p.id)
                         && self
                             .0
@@ -885,6 +885,12 @@ mod tests {
         assert_eq!(
             g.model_union(Some(Protocol::ChatCompletions)),
             ["shared", "second", "manual"]
+        );
+        // A provider that takes no ordinary request adds none of its models.
+        g.0.inner.lock().editable_mut().store.providers[1].special_only = true;
+        assert_eq!(
+            g.model_union(Some(Protocol::ChatCompletions)),
+            ["manual", "shared"]
         );
         // A damaged local list still permits the provider union and forwarding.
         let corrupt_path = dir.path().join("corrupt/model-list.json");

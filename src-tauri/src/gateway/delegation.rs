@@ -2,9 +2,10 @@
 //! providers set to take them from the ordinary one. There are five queues:
 //! the ordinary one, and those of the providers that take compactions, that
 //! take web searches, that take the fetching of web pages and that take
-//! auxiliary requests, each in list order.
-//! A kind that has a queue is served by that queue alone: its requests go
-//! from one provider of it to the next and never to the ordinary queue.
+//! auxiliary requests, each in list order: the providers that take nothing
+//! else first, then those of the ordinary queue.
+//! A request of a kind that has a queue goes from one provider of it to the
+//! next, and to the ordinary queue once none of them served it.
 use super::{
     declared::HostedTool, model::Delegated, replay::RequestHints, routing::Requirement, ClientId,
     Route,

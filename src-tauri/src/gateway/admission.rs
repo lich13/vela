@@ -63,6 +63,8 @@ struct State {
     limits: HashMap<String, u32>,
     order: HashMap<String, usize>,
     queued: std::collections::HashSet<String>,
+    /// Those of `queued` that only take requests over from the others.
+    special: std::collections::HashSet<String>,
     versions: HashMap<String, String>,
     rpm_limits: HashMap<String, u32>,
     models: HashMap<String, Option<Vec<String>>>,
@@ -88,9 +90,12 @@ impl State {
             .find(|entry| entry.providers.iter().any(|p| p == provider_id))
             .map(|entry| entry.wake.clone())
     }
+    /// Whether the provider `id` is sent anything as the mode stands
+    /// (`Store::serves`): one that only takes requests over is in either
+    /// mode. Whether a request is one it may have is its caller's to tell.
     fn mode_eligible(&self, id: &str) -> bool {
         if self.manual {
-            self.selected.as_deref() == Some(id)
+            self.selected.as_deref() == Some(id) || self.special.contains(id)
         } else {
             self.queued.contains(id)
         }
@@ -398,22 +403,30 @@ impl Scheduler {
             .filter(|p| p.queued)
             .map(|p| p.id.clone())
             .collect();
+        let next_special: std::collections::HashSet<_> = providers
+            .iter()
+            .filter(|p| p.special())
+            .map(|p| p.id.clone())
+            .collect();
         let next_eligible = |id: &str| {
             if manual {
-                selected == Some(id)
+                selected == Some(id) || next_special.contains(id)
             } else {
                 next_queued.contains(id)
             }
         };
         // A provider whose connection alone changed keeps its retries spaced;
-        // losing mode/queue/selection eligibility advances resets immediately.
+        // losing mode/queue/selection eligibility advances resets immediately,
+        // and so does turning to or from taking requests over only.
         let changed: Vec<_> = s
             .versions
             .iter()
             .filter_map(|(id, version)| {
                 let provider = providers.iter().find(|p| &p.id == id);
                 let kept = provider.is_some_and(|p| {
-                    p.queued == s.queued.contains(id) && s.mode_eligible(id) == next_eligible(id)
+                    p.queued == s.queued.contains(id)
+                        && p.special() == s.special.contains(id)
+                        && s.mode_eligible(id) == next_eligible(id)
                 });
                 (!kept || provider.is_some_and(|p| p.version != *version))
                     .then(|| (id.clone(), kept))
@@ -482,6 +495,7 @@ impl Scheduler {
             .map(|(i, p)| (p.id.clone(), i))
             .collect();
         s.queued = next_queued;
+        s.special = next_special;
         let paces: HashMap<_, _> = providers
             .iter()
             .map(|p| (p.id.clone(), Pace::of(p)))
@@ -892,7 +906,12 @@ impl Scheduler {
             (
                 ticket,
                 s.epoch,
-                (s.manual, s.selected.clone(), s.queued.clone()),
+                (
+                    s.manual,
+                    s.selected.clone(),
+                    s.queued.clone(),
+                    s.special.clone(),
+                ),
             )
         };
         let _wait = CapacityWait {
@@ -918,6 +937,7 @@ impl Scheduler {
                         || s.manual != initial_mode.0
                         || s.selected != initial_mode.1
                         || s.queued != initial_mode.2
+                        || s.special != initial_mode.3
                 } else {
                     sources.iter().any(|src| !s.mode_eligible(&src.provider_id))
                 };
