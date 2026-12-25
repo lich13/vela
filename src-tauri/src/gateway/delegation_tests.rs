@@ -1697,6 +1697,77 @@ async fn a_provider_that_takes_nothing_else_retries_where_it_was_whatever_the_mo
     f.stop().await;
 }
 
+#[tokio::test]
+async fn a_codex_command_review_is_left_to_the_others_by_a_taker_set_to_leave_it() {
+    let (main, main_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_main_{n}")))).await;
+    let (side, side_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_side_{n}")))).await;
+    let (next, next_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_next_{n}")))).await;
+    let (f, _) = listed(ClientId::Codex, &[&main, &side, &next]).await;
+    takes(&f, 1, None, Some("aux-model"));
+    special(&f, 1);
+    f.edit(saving(
+        &f,
+        1,
+        DelegateEdit {
+            auxiliary_skips_review: Some(true),
+            ..Default::default()
+        },
+    ));
+    let view = serde_json::to_value(&f.gateway.view().providers[1]).unwrap();
+    assert_eq!(view["auxiliarySkipsReview"], json!(true));
+    f.start().await;
+    let seen = || {
+        (
+            main_seen.lock().len(),
+            side_seen.lock().len(),
+            next_seen.lock().len(),
+        )
+    };
+    // The review of a command, as the agent that runs it and as the thread
+    // it runs in say so.
+    let reviews = [
+        [("x-openai-subagent", "guardian")],
+        [(
+            "x-codex-turn-metadata",
+            r#"{"thread_source":"guardian_review","request_kind":"turn"}"#,
+        )],
+    ];
+    let title = [(
+        "x-codex-turn-metadata",
+        r#"{"thread_source":"thread_title","request_kind":"turn"}"#,
+    )];
+
+    // With no other taker of errands, a review is the ordinary queue's as
+    // it came.
+    for headers in &reviews {
+        let (status, _) = send(&f.gateway, "/v1/responses", headers, TURN).await;
+        assert_eq!(status, 200, "{headers:?}");
+    }
+    assert_eq!(seen(), (2, 0, 0));
+    assert!(main_seen.lock().iter().all(|body| body.as_ref() == TURN));
+    // The taker's other errands are its own.
+    let (status, _) = send(&f.gateway, "/v1/responses", &title, TURN).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (2, 1, 0));
+    assert_eq!(parsed(&side_seen.lock()[0]), on_model(TURN, "aux-model"));
+
+    // A taker that leaves none has the reviews, and the other errands after
+    // the one that takes nothing else.
+    takes(&f, 2, None, Some("next-model"));
+    for (n, headers) in reviews.iter().enumerate() {
+        let (status, _) = send(&f.gateway, "/v1/responses", headers, TURN).await;
+        assert_eq!(status, 200, "{headers:?}");
+        assert_eq!(parsed(&next_seen.lock()[n]), on_model(TURN, "next-model"));
+    }
+    let (status, _) = send(&f.gateway, "/v1/responses", &title, TURN).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (2, 2, 2));
+    f.stop().await;
+}
+
 /// An upstream that counts the turns it is sent, over HTTP or a socket, and
 /// completes each.
 async fn conversing() -> (LoopbackServer, Arc<AtomicUsize>) {

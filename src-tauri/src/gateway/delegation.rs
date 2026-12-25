@@ -7,8 +7,11 @@
 //! A request of a kind that has a queue goes from one provider of it to the
 //! next, and to the ordinary queue once none of them served it.
 use super::{
-    declared::HostedTool, model::Delegated, replay::RequestHints, routing::Requirement, ClientId,
-    Route,
+    declared::HostedTool,
+    model::{Delegate, Delegated},
+    replay::RequestHints,
+    routing::Requirement,
+    ClientId, Route,
 };
 use crate::usage::model::Operation;
 
@@ -34,24 +37,44 @@ struct TurnMetadata {
     request_kind: Option<String>,
 }
 
-fn codex_auxiliary(headers: &hyper::HeaderMap) -> bool {
+/// The agents Codex says the request is run by.
+fn codex_agents(headers: &hyper::HeaderMap) -> impl Iterator<Item = &str> {
     headers
         .get_all("x-openai-subagent")
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .any(|agent| CODEX_AGENTS.contains(&agent.trim()))
-        || headers
-            .get_all("x-codex-turn-metadata")
-            .iter()
-            .filter(|value| value.len() <= 64 * 1024)
-            .filter_map(|value| serde_json::from_slice::<TurnMetadata>(value.as_bytes()).ok())
-            .any(|metadata| {
-                metadata.request_kind.as_deref() == Some("memory")
-                    || metadata
-                        .thread_source
-                        .as_deref()
-                        .is_some_and(|source| CODEX_THREADS.contains(&source))
-            })
+        .map(str::trim)
+}
+/// What Codex says of the turn the request is part of.
+fn codex_turns(headers: &hyper::HeaderMap) -> impl Iterator<Item = TurnMetadata> + '_ {
+    headers
+        .get_all("x-codex-turn-metadata")
+        .iter()
+        .filter(|value| value.len() <= 64 * 1024)
+        .filter_map(|value| serde_json::from_slice::<TurnMetadata>(value.as_bytes()).ok())
+}
+fn codex_auxiliary(headers: &hyper::HeaderMap) -> bool {
+    codex_agents(headers).any(|agent| CODEX_AGENTS.contains(&agent))
+        || codex_turns(headers).any(|metadata| {
+            metadata.request_kind.as_deref() == Some("memory")
+                || metadata
+                    .thread_source
+                    .as_deref()
+                    .is_some_and(|source| CODEX_THREADS.contains(&source))
+        })
+}
+/// Whether the request is Codex's review of a command it is about to run:
+/// one of the errands `codex_auxiliary` tells, named by the guardian agent
+/// that runs it or by the thread it runs in.
+pub(super) fn codex_review(headers: &hyper::HeaderMap) -> bool {
+    codex_agents(headers).any(|agent| agent == "guardian")
+        || codex_turns(headers)
+            .any(|metadata| metadata.thread_source.as_deref() == Some("guardian_review"))
+}
+/// Whether a provider set to take requests of `kind` leaves this one to the
+/// others: Codex's `review` of a command, where the provider is set to.
+pub(super) fn leaves(delegate: &Delegate, kind: Delegated, review: bool) -> bool {
+    review && kind == Delegated::Auxiliary && delegate.auxiliary_skips_review
 }
 
 /// Whether Claude Code marks the request as an errand of its own (a title, a

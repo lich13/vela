@@ -1238,6 +1238,9 @@ struct Plan {
     /// The kind of request this is, when a provider may take it over. A
     /// continuation stays where its conversation is.
     delegated: Option<Delegated>,
+    /// The request is Codex's review of a command it is about to run, which
+    /// a provider may leave to the others (`Delegate::auxiliary_skips_review`).
+    review: bool,
     /// What the request does with what a Gemini provider, or DeepSeek's,
     /// keeps for the client.
     keeping: Option<super::extra::Keeping>,
@@ -1616,6 +1619,8 @@ async fn plan(
         gateway.usage_operation(model.as_deref(), operation, entry_key)
     };
     let resource_pinned = keeping.as_ref().is_some_and(|k| k.owner.is_some());
+    let review = gateway.client_id() == super::ClientId::Codex
+        && super::delegation::codex_review(&parts.headers);
     let delegated = (!websocket && !continuation && !resource_pinned)
         .then(|| {
             // Only the providers a request may be handed to as the mode
@@ -1625,7 +1630,9 @@ async fn plan(
             let taken = |kind| {
                 takers.iter().any(|id| {
                     routes.get(id).is_some_and(|route| {
-                        route.delegate.takes(kind).is_some() && gateway.admits(route, needs)
+                        route.delegate.takes(kind).is_some()
+                            && gateway.admits(route, needs)
+                            && !super::delegation::leaves(&route.delegate, kind, review)
                     })
                 })
             };
@@ -1667,6 +1674,7 @@ async fn plan(
         established_capacity_owner,
         usage_trace,
         delegated,
+        review,
         keeping,
         linked,
     })
@@ -1948,9 +1956,10 @@ impl Exchange<'_> {
         let mut eligible = self.gateway.taker_ids();
         eligible.retain(|id| {
             !self.unsupported.contains(id)
-                && routes
-                    .get(id)
-                    .is_none_or(|route| self.gateway.admits(route, self.plan.needs))
+                && routes.get(id).is_none_or(|route| {
+                    self.gateway.admits(route, self.plan.needs)
+                        && !super::delegation::leaves(&route.delegate, kind, self.plan.review)
+                })
         });
         let owner = if live_manual {
             None
