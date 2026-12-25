@@ -361,13 +361,25 @@ function ProviderApiForm({
     savedTakeover.webSearchEffort,
   );
   // The efforts a takeover may name, weakest first as the client's API spells
-  // them, with a saved one that is not among them.
-  const efforts = (saved: string) => {
+  // them, then the saved and the chosen one where they are not among them.
+  // Claude's have "none", which switches thinking off, at DeepSeek's own
+  // address alone: Anthropic's models mostly refuse it.
+  const efforts = (...held: string[]) => {
     const known =
       clientId === "claude"
-        ? ["low", "medium", "high", "xhigh", "max"]
+        ? [
+            ...(isDeepSeekOfficial(baseUrl) ? ["none"] : []),
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+          ]
         : EFFORT_ORDER;
-    return saved && !known.includes(saved) ? [...known, saved] : known;
+    return [
+      ...known,
+      ...new Set(held.filter((effort) => effort && !known.includes(effort))),
+    ];
   };
   // The provider's listed models, offered as suggestions for a takeover's model.
   const [models, setModels] = useState<string[]>([]);
@@ -571,9 +583,9 @@ function ProviderApiForm({
           onChange={(e) => setEffort(e.target.value)}
         >
           <option value="">跟随客户端</option>
-          {efforts(savedEffort).map((effort) => (
-            <option key={effort} value={effort}>
-              {effort}
+          {efforts(savedEffort, effort).map((level) => (
+            <option key={level} value={level}>
+              {level}
             </option>
           ))}
         </select>

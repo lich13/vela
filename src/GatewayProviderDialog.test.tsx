@@ -758,6 +758,55 @@ describe("request takeover", () => {
     );
   });
 
+  it("offers a Claude provider at DeepSeek's own address a takeover with thinking off, and keeps it chosen at another", async () => {
+    const user = userEvent.setup();
+    const save = open("claude");
+    const effort = () => screen.getByRole("combobox", { name: "压缩思考强度" });
+    const levels = (select: HTMLElement) =>
+      within(select)
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+    const address = screen.getByLabelText("ANTHROPIC_BASE_URL");
+    await user.type(address, "https://api.deepseek.com/anthropic");
+    expect(levels(effort())).toEqual([
+      "跟随客户端",
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    await user.selectOptions(effort(), "none");
+
+    // Anthropic's own models mostly refuse it: another address offers it no
+    // more, and what was chosen stays so.
+    await user.clear(address);
+    await user.type(address, "https://fixture.example.invalid");
+    expect(effort()).toHaveValue("none");
+    expect(levels(effort())).toEqual([
+      "跟随客户端",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "none",
+    ]);
+    expect(
+      levels(screen.getByRole("combobox", { name: "辅助思考强度" })),
+    ).toEqual(["跟随客户端", "low", "medium", "high", "xhigh", "max"]);
+    await user.type(
+      screen.getByLabelText("ANTHROPIC_AUTH_TOKEN"),
+      "fixture-token",
+    );
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ compactionEffort: "none", auxiliaryEffort: "" }),
+      "fixture-revision",
+    );
+  });
+
   it("offers a new Grok provider the web searches alone", async () => {
     const user = userEvent.setup();
     const save = open("grok");
