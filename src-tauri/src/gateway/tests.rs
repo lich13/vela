@@ -1455,6 +1455,8 @@ mod claude_gateway_tests;
 
 #[path = "capacity_tests.rs"]
 mod capacity;
+#[path = "claude_official_tests.rs"]
+mod claude_official;
 #[path = "claude_tests.rs"]
 mod claude_tests;
 #[path = "providerless_tests.rs"]

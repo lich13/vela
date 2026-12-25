@@ -733,6 +733,24 @@ pub fn unprovided_exit(data: &Path) -> Result<Pair> {
         &record.applied,
     ))
 }
+/// What stopping writes where Claude Code is to be left signed in to
+/// Anthropic: neither an address nor a key. A file that named no address
+/// before is put back as it was, so that a key the user keeps there stays.
+pub fn official(before: &Pair) -> Pair {
+    if before.base_url.is_some() {
+        Pair {
+            base_url: None,
+            token: None,
+        }
+    } else {
+        before.clone()
+    }
+}
+/// The same for the takeover in progress.
+pub fn official_exit(data: &Path) -> Result<Pair> {
+    let record = load(data)?.ok_or_else(|| AppError::new(code::RECOVERY, "缺少网关事务记录"))?;
+    Ok(official(&record.before))
+}
 #[allow(clippy::too_many_arguments)]
 pub fn commit_store_for(
     client: ClientId,

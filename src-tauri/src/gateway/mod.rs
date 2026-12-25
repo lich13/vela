@@ -451,7 +451,7 @@ mod inner_state {
                 &store.mode,
                 &store.selected,
                 (&store.local_token, &store.entry_keys),
-                (running, store.pi_only),
+                (running, store.pi_only, store.official_login),
                 home,
                 has_recovery_error,
             );
@@ -2365,6 +2365,9 @@ impl Gateway {
         }
 
         let direct_select = !s.running && matches!(&edit, Edit::Select { .. });
+        // Claude Code's settings follow the switch at once wherever the
+        // gateway does not hold them, run for pi alone or not at all.
+        let direct_official = !s.taken_over() && matches!(&edit, Edit::OfficialLogin { .. });
         if direct_select
             && self.0.client == ClientId::Codex
             && crate::official::blocks_gateway(&self.0.data)
@@ -2468,7 +2471,8 @@ impl Gateway {
         // A Codex config without a `custom` connection is only written by a
         // start: choosing a provider while stopped leaves the file alone.
         // Nor is an account provider written there: it has no address and
-        // key the client could be pointed at.
+        // key the client could be pointed at. Nor is any provider written
+        // for a Claude Code that is left signed in to Anthropic.
         let selected_account = next.selected.as_ref().is_some_and(|id| {
             next.providers
                 .iter()
@@ -2476,23 +2480,41 @@ impl Gateway {
         });
         let select_only = direct_select
             && (selected_account
+                || next.official_login
                 || (self.0.client == ClientId::Codex
                     && next.connection == codex_api::Connection::Bearer
                     && takeover::codex_lacks_custom(home)?));
+        let switched = if direct_official {
+            self.official_switch(&s, &next, home, config_revision)?
+        } else {
+            None
+        };
         // DSH, Antigravity and pi keep no connection in a client file to follow the choice,
         // and a gateway run for pi alone has taken no client file over.
         // Nor does any client's file say anything of a handed-out key, so what
         // became of that file cannot stand in the way of revoking one.
         let revision = if !key_edit
             && !matches!(self.0.client, ClientId::Agy | ClientId::Dsh | ClientId::Pi)
-            && (s.taken_over() || direct_select)
+            && (s.taken_over() || direct_select || switched.is_some())
             && !select_only
         {
-            let target = match Self::exit_provider(&next, s.last_successful.as_deref()) {
-                Some(p) => takeover::Pair::direct(self.0.client, p),
-                None => takeover::unprovided_exit(&self.0.data)?,
+            // The settings the switch was decided by are the ones written.
+            let (target, config_revision) = match &switched {
+                Some((target, revision)) => (target.clone(), Some(revision.as_str())),
+                // Taken over, a Claude Code left signed in to Anthropic is
+                // given no provider back, whichever the edit leaves chosen.
+                None if next.official_login => {
+                    (takeover::official_exit(&self.0.data)?, config_revision)
+                }
+                None => (
+                    match Self::exit_provider(&next, s.last_successful.as_deref()) {
+                        Some(p) => takeover::Pair::direct(self.0.client, p),
+                        None => takeover::unprovided_exit(&self.0.data)?,
+                    },
+                    config_revision,
+                ),
             };
-            let resume_target = if self.0.client == ClientId::Grok && s.running {
+            let resume_target = if self.0.client == ClientId::Grok && s.taken_over() {
                 takeover::exit_pair(&self.0.data)?
                     .ok_or_else(|| AppError::new(code::RECOVERY, "缺少 Grok 恢复目标"))?
             } else {
@@ -2500,7 +2522,7 @@ impl Gateway {
             };
             next.resume = Some(model::Resume {
                 home: home.to_owned(),
-                desired: s.running,
+                desired: s.taken_over(),
                 pair_hash: resume_target.fingerprint(),
             });
             let path = self.0.data.join("gateway.json");
@@ -2521,7 +2543,7 @@ impl Gateway {
                 before_text,
                 after.clone(),
                 target,
-                s.running,
+                s.taken_over(),
                 config_revision,
             )?;
             storage::digest(after.as_bytes())
@@ -2599,6 +2621,50 @@ impl Gateway {
         }
         self.try_view()
     }
+    /// What throwing the switch that leaves Claude Code signed in to
+    /// Anthropic leaves in its settings while the gateway does not hold them,
+    /// with the revision they were read at; nothing where they stand so
+    /// already. Turned on, the address and key are taken out, where they are
+    /// ones Vela knows: the gateway's own, or a provider's, however its
+    /// address was written. Any other address is the user's, and refuses the
+    /// switch. Turned off, the provider stopping would write is written, if
+    /// there is one.
+    fn official_switch(
+        &self,
+        s: &Inner,
+        next: &Store,
+        home: &Path,
+        expected: Option<&str>,
+    ) -> Result<Option<(takeover::Pair, String)>> {
+        let (revision, current) = takeover::read_connection(self.0.client, home, &next.connection)?;
+        if expected.is_some_and(|expected| expected != revision) {
+            return Err(AppError::new(code::CONFLICT, "配置已变化，请刷新后重试"));
+        }
+        let target = if next.official_login {
+            let known = current.base_url.as_deref().is_none_or(|base| {
+                current.is_gateway(
+                    self.0.client,
+                    &next.local_token,
+                    &[next.settings.port, s.store.settings.port],
+                ) || current.token.as_deref().is_some_and(|token| {
+                    next.holds(base, token, provider_protocol::Protocol::Messages, None)
+                })
+            });
+            if !known {
+                return Err(AppError::new(
+                    code::CONFLICT,
+                    "settings.json 里的连接地址不属于 Vela 的供应商，已保留；请先移除后再开启官方登录",
+                ));
+            }
+            takeover::official(&current)
+        } else {
+            match Self::exit_provider(next, s.last_successful.as_deref()) {
+                Some(provider) => takeover::Pair::direct(self.0.client, provider),
+                None => return Ok(None),
+            }
+        };
+        Ok((target != current).then_some((target, revision)))
+    }
     pub async fn start(&self, expected: &str, home: &Path) -> Result<View> {
         self.start_checked(expected, home, None).await
     }
@@ -2655,14 +2721,18 @@ impl Gateway {
             }
             let (current, original_pair) =
                 takeover::read_connection(self.0.client, home, &s.store.connection)?;
-            let exit = match Self::exit_provider(&s.store, None) {
-                Some(p) => takeover::Pair::direct(self.0.client, p),
-                None => takeover::unprovided(
-                    self.0.client,
-                    &s.store.connection,
-                    &original_pair,
-                    &takeover::Pair::new(&self.0.client.address(listener.port), &token),
-                ),
+            let exit = if s.store.official_login {
+                takeover::official(&original_pair)
+            } else {
+                match Self::exit_provider(&s.store, None) {
+                    Some(p) => takeover::Pair::direct(self.0.client, p),
+                    None => takeover::unprovided(
+                        self.0.client,
+                        &s.store.connection,
+                        &original_pair,
+                        &takeover::Pair::new(&self.0.client.address(listener.port), &token),
+                    ),
+                }
             };
             let grok_text = if self.0.client == ClientId::Grok {
                 Some(grok_config::read(home)?.1)
@@ -3026,19 +3096,20 @@ impl Gateway {
                 return;
             }
             // A gateway run for pi alone has no client file to follow the
-            // answer, nor has an account provider an address to write there.
-            let needs_disk = s.store.mode == "auto"
-                && !s.store.pi_only
-                && canonical.kind.is_none()
-                && !matches!(
-                    self.0.client,
-                    ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
-                )
-                && !s
-                    .store
-                    .resume
-                    .as_ref()
-                    .is_some_and(|r| r.pair_hash == s.cached_pair_hash(self.0.client, canonical));
+            // answer, nor has an account provider an address to write there,
+            // nor is any written for a Claude Code left signed in to Anthropic.
+            let needs_disk =
+                s.store.mode == "auto"
+                    && !s.store.pi_only
+                    && !s.store.official_login
+                    && canonical.kind.is_none()
+                    && !matches!(
+                        self.0.client,
+                        ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
+                    )
+                    && !s.store.resume.as_ref().is_some_and(|r| {
+                        r.pair_hash == s.cached_pair_hash(self.0.client, canonical)
+                    });
             if needs_disk
                 && s.failed_checkpoints
                     .get(&s.cached_pair_hash(self.0.client, canonical))
@@ -3080,6 +3151,7 @@ impl Gateway {
         let mut changed = false;
         if s.store.mode == "auto"
             && !s.store.pi_only
+            && !s.store.official_login
             && canonical.kind.is_none()
             && !matches!(
                 self.0.client,
