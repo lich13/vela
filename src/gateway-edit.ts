@@ -22,7 +22,9 @@ export async function saveGatewayEdit(
       clientId,
       edit,
       expectedRevision: expected ?? current.revision,
-      ...(edit.op === "select" && !current.running
+      // Both write the client's own file while the gateway does not hold it.
+      ...((edit.op === "select" || edit.op === "officialLogin") &&
+      !current.running
         ? { expectedConfigRevision: current.configRevision }
         : {}),
     }));

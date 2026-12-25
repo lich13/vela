@@ -1753,3 +1753,153 @@ describe("DSH profiles on the gateway page", () => {
     expect(calls("attach_dsh_profiles")).toHaveLength(2);
   });
 });
+
+describe("Claude Code's own login", () => {
+  const official = () => screen.findByRole("button", { name: "官方登录" });
+  const idleNote = "settings.json 仍有连接地址，官方登录未生效";
+  beforeEach(() => {
+    localStorage.setItem("vela.main.client", "claude");
+    claudeState.officialLogin = false;
+    mock.command.mockImplementation(
+      async (
+        name: string,
+        args?: { edit?: { op: string; enabled?: boolean } },
+      ) => {
+        if (name === "update_gateway" && args?.edit?.op === "officialLogin")
+          claudeState = {
+            ...claudeState,
+            officialLogin: !!args.edit.enabled,
+            revision: `${claudeState.revision}+`,
+          };
+        if (name === "get_gateway" || name === "update_gateway")
+          return structuredClone(claudeState);
+      },
+    );
+  });
+
+  it("is switched from beside 启用, with the file's revision while the gateway does not hold it", async () => {
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    const button = await official();
+    expect(button.parentElement).toBe(
+      screen.getByRole("button", { name: "启用" }).parentElement,
+    );
+    expect(button).toHaveClass("secondary");
+    expect(button).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(button);
+    expect(calls("update_gateway")).toEqual([
+      [
+        "update_gateway",
+        {
+          clientId: "claude",
+          edit: { op: "officialLogin", enabled: true },
+          expectedRevision: claudeGatewayDemo.revision,
+          expectedConfigRevision: claudeGatewayDemo.configRevision,
+        },
+      ],
+    ]);
+    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+    expect(notify).toHaveBeenLastCalledWith(
+      "已改用官方登录，请重新打开 Claude Code",
+    );
+
+    await user.click(button);
+    expect(calls("update_gateway")[1][1]).toMatchObject({
+      edit: { op: "officialLogin", enabled: false },
+      expectedConfigRevision: claudeGatewayDemo.configRevision,
+    });
+    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
+    expect(notify).toHaveBeenLastCalledWith(
+      "已改为直连所选供应商，请重新打开 Claude Code",
+    );
+  });
+
+  it("changes only where stopping leaves Claude Code while the gateway holds it", async () => {
+    claudeState.running = true;
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    const button = await official();
+    await user.click(button);
+    // No file is written, so none is held to.
+    expect(calls("update_gateway")[0][1]).toEqual({
+      clientId: "claude",
+      edit: { op: "officialLogin", enabled: true },
+      expectedRevision: claudeGatewayDemo.revision,
+    });
+    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+    expect(notify).toHaveBeenLastCalledWith("官方登录已开启，停用网关后生效");
+    await user.click(button);
+    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
+    expect(notify).toHaveBeenLastCalledWith(
+      "官方登录已关闭，停用网关后直连所选供应商",
+    );
+  });
+
+  it("says the login is not in effect while settings.json still names an address", async () => {
+    claudeState.officialLogin = true;
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    const button = await official();
+    const note = screen.getByText(idleNote);
+    expect(note).toHaveClass("muted");
+    // Outside the group the switch is in.
+    expect(button.parentElement).not.toContainElement(note);
+    expect(button.parentElement!.parentElement).toContainElement(note);
+    const tell = (next: Partial<GatewayState>) =>
+      act(() =>
+        mock.listeners.get("gateway-state")!({ ...claudeState, ...next }),
+      );
+    const bare = { model: null, modelSource: null, warning: null };
+    // No address in the file: Claude Code is on its own login.
+    tell({ current: { kind: "official", ...bare }, configProvider: null });
+    expect(screen.queryByText(idleNote)).toBeNull();
+    // An address nobody here wrote counts as one.
+    tell({
+      current: { kind: "unmatched", host: "relay.example.invalid", ...bare },
+      configProvider: null,
+    });
+    expect(screen.getByText(idleNote)).toBeInTheDocument();
+    // Taken over, the file is the gateway's to hold.
+    tell({ running: true, current: { kind: "gateway", ...bare } });
+    expect(screen.queryByText(idleNote)).toBeNull();
+    // With the switch off the file is meant to name a provider.
+    tell({ officialLogin: false });
+    expect(screen.queryByText(idleNote)).toBeNull();
+  });
+
+  it("says a provider chosen with the login on waits for the gateway", async () => {
+    claudeState.officialLogin = true;
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "选择" }));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith("已选择供应商，启用网关后生效"),
+    );
+  });
+
+  it("is offered on Claude Code's page alone, and by an instance that has it", async () => {
+    // An instance before v0.65.0 tells no such switch.
+    const { officialLogin: _, ...old } = claudeState;
+    claudeState = old;
+    const user = userEvent.setup();
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    await screen.findByLabelText(`${claudeState.providers[0].name} 操作`);
+    expect(screen.queryByRole("button", { name: "官方登录" })).toBeNull();
+    act(() =>
+      mock.listeners.get("gateway-state")!({
+        ...claudeState,
+        officialLogin: false,
+      }),
+    );
+    expect(screen.getByRole("button", { name: "官方登录" })).toBeInTheDocument();
+    mock.command.mockImplementation(async (name: string) =>
+      name === "get_gateway" ? structuredClone(state) : undefined,
+    );
+    await user.click(screen.getByRole("button", { name: "Codex" }));
+    await screen.findByLabelText(`${state.providers[0].name} 操作`);
+    expect(screen.queryByRole("button", { name: "官方登录" })).toBeNull();
+  });
+});

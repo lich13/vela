@@ -1097,3 +1097,33 @@ it("shows long waits immediately on reopen when background elapsed time crosses 
   expect(directory).toHaveLength(6);
   expect(directory[0].clientId).toBe("codex");
 });
+
+it("says a Claude provider chosen with the official login on waits for the gateway", async () => {
+  localStorage.setItem("vela.quick.client", "claude");
+  const user = userEvent.setup();
+  const original = mock.command.getMockImplementation()!;
+  const gateway = { ...structuredClone(claudeGatewayDemo), officialLogin: true };
+  mock.command.mockImplementation(
+    async (name: string, args: Record<string, unknown>) =>
+      name === "get_gateway" || name === "update_gateway"
+        ? structuredClone(gateway)
+        : original(name, args),
+  );
+  render(<QuickPanel />);
+  const choose = await screen.findByRole("button", {
+    name: `选择 ${gateway.providers[1].name}`,
+  });
+  // settings.json is left as it is: there is nothing to reopen Claude Code for.
+  await user.click(choose);
+  expect(
+    await screen.findByText("已选择供应商，启用网关后生效"),
+  ).toBeInTheDocument();
+  // With the login off the provider chosen is written into the file.
+  act(() =>
+    mock.listeners.get("gateway-state")!({ ...gateway, officialLogin: false }),
+  );
+  await user.click(choose);
+  expect(
+    await screen.findByText("配置已切换，请重新打开 Claude Code"),
+  ).toBeInTheDocument();
+});

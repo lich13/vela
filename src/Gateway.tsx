@@ -49,6 +49,7 @@ import {
   Copy,
   Import,
   Pi,
+  BadgeCheck,
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
@@ -478,6 +479,37 @@ function GatewayContent({
               : "已仅为 pi 开启，pi 网关启用后写入接入节点",
       );
     });
+  // Claude Code left to its own login: where the gateway does not hold it,
+  // settings.json names no provider. An instance before v0.65.0 has no such
+  // switch and says nothing of it.
+  const officialOffered =
+    clientId === "claude" && state.officialLogin !== undefined;
+  // The switch is on, yet the file still names an address to connect to.
+  const officialIdle =
+    officialOffered &&
+    !!state.officialLogin &&
+    !state.running &&
+    (state.current.kind === "provider" ||
+      state.current.kind === "unmatched" ||
+      state.current.kind === "gateway");
+  const toggleOfficial = () =>
+    run(async () => {
+      const enabled = !state.officialLogin;
+      await edit({ op: "officialLogin", enabled });
+      notify(
+        // While taken over the file is left alone: only where stopping
+        // leaves Claude Code changes.
+        state.running
+          ? enabled
+            ? "官方登录已开启，停用网关后生效"
+            : "官方登录已关闭，停用网关后直连所选供应商"
+          : enabled
+            ? `已改用官方登录，请重新打开 ${clientName(clientId)}`
+            : state.providers.length
+              ? `已改为直连所选供应商，请重新打开 ${clientName(clientId)}`
+              : "官方登录已关闭",
+      );
+    });
   const choose = (p: Provider) =>
     run(async () => {
       await edit({ op: "select", id: p.id });
@@ -486,8 +518,9 @@ function GatewayContent({
           ? "已切换供应商，新请求立即生效"
           : clientId === "dsh"
             ? "已选择供应商，可在接入面板启用路由"
-            : // Neither writes a file of its client's until its gateway is on.
-              clientId === "agy" || clientId === "pi"
+            : // None writes a file of its client's until its gateway is on:
+              // Claude Code's is left alone while it keeps its own login.
+              clientId === "agy" || clientId === "pi" || state.officialLogin
               ? "已选择供应商，启用网关后生效"
               : `文件已切换，请重新打开 ${clientName(clientId)}`,
       );
@@ -627,10 +660,27 @@ function GatewayContent({
               仅为 pi 开启
             </button>
           )}
+          {officialOffered && (
+            <button
+              className="secondary"
+              aria-pressed={!!state.officialLogin}
+              disabled={busy}
+              title="网关未接管时不写入供应商地址和 Token，Claude Code 使用自己的官方登录"
+              onClick={toggleOfficial}
+            >
+              <BadgeCheck size={15} />
+              官方登录
+            </button>
+          )}
         </div>
         {piOnlyOffered && state.piOnly && !piRunning && (
-          <span className="muted gateway-pi-only-note">
+          <span className="muted gateway-route-note">
             pi 网关未启用，接入节点将在其启用后写入
+          </span>
+        )}
+        {officialIdle && (
+          <span className="muted gateway-route-note">
+            settings.json 仍有连接地址，官方登录未生效
           </span>
         )}
         <div className="gateway-provider-actions">

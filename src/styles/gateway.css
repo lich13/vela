@@ -63,7 +63,7 @@
   gap: 6px;
 }
 
-/* "仅为 pi 开启" pressed: the same emphasis as a provider's queue toggle. */
+/* "仅为 pi 开启" or "官方登录" pressed: the same emphasis as a provider's queue toggle. */
 .gateway-route-actions > .secondary[aria-pressed="true"] {
   color: var(--ink);
   background: var(--accent-soft);
@@ -75,8 +75,13 @@
 }
 
 /* Sits beside the route actions and leaves the provider actions on the right. */
-.gateway-pi-only-note {
+.gateway-route-note {
   margin-right: auto;
+}
+
+/* Of two notes, the last alone takes the space. */
+.gateway-route-note:has(+ .gateway-route-note) {
+  margin-right: 0;
 }
 
 .gateway-client-actions {

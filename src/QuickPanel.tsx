@@ -367,8 +367,9 @@ function QuickContent({
             ? "供应商已切换，新请求已生效"
             : clientId === "dsh"
               ? "已选择供应商，可在接入面板启用路由"
-              : // Neither writes a file of its client's until its gateway is on.
-                clientId === "agy" || clientId === "pi"
+              : // None writes a file of its client's until its gateway is on:
+                // Claude Code's is left alone while it keeps its own login.
+                clientId === "agy" || clientId === "pi" || current.officialLogin
                 ? "已选择供应商，启用网关后生效"
                 : `配置已切换，请重新打开 ${clientName(clientId)}`,
         );

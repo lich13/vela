@@ -22,3 +22,28 @@ it("revalidates a fresh retry rather than removing optimistic concurrency", asyn
   expect(command).toHaveBeenCalledWith("update_gateway", expect.objectContaining({ expectedRevision: "fresh" }));
   expect(calls("update_gateway")).toHaveLength(1);
 });
+
+it("holds a switch of Claude Code's own login to the file's revision only while the gateway does not hold the client", async () => {
+  command.mockReset();
+  command.mockImplementation(async () => gatewayDemo);
+  const edit = { op: "officialLogin", enabled: true } as const;
+  await saveGatewayEdit("claude", gatewayDemo, edit, undefined, vi.fn());
+  expect(calls("update_gateway")[0][1]).toEqual({
+    clientId: "claude",
+    edit,
+    expectedRevision: gatewayDemo.revision,
+    expectedConfigRevision: gatewayDemo.configRevision,
+  });
+  await saveGatewayEdit(
+    "claude",
+    { ...gatewayDemo, running: true },
+    edit,
+    undefined,
+    vi.fn(),
+  );
+  expect(calls("update_gateway")[1][1]).toEqual({
+    clientId: "claude",
+    edit,
+    expectedRevision: gatewayDemo.revision,
+  });
+});

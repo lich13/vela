@@ -45,8 +45,13 @@ export default function ClaudeAccounts({
   const { state, busy, loadError, load, attempt, run, take } =
     useAccountLibrary("claude-auth-state", read, notify, setError);
   // While the Claude gateway runs, requests go to its provider, not to the
-  // account chosen here.
-  const [gatewayRunning, setGatewayRunning] = useState(false);
+  // account chosen here. Where stopping leaves Claude Code goes by the
+  // gateway's "官方登录": its own login, or the provider written back. An
+  // instance before v0.65.0 has no such switch and is told as it was.
+  const [gateway, setGateway] = useState<{
+    running: boolean;
+    officialLogin?: boolean;
+  }>({ running: false });
   const [dialog, setDialog] = useState<{
     type: "rename" | "delete";
     item: ClaudeAccountItem;
@@ -61,18 +66,26 @@ export default function ClaudeAccounts({
     let gone = false;
     // An event is newer than a first read that is still on its way.
     let gatewayKnown = false;
+    // The gateway tells its state often: only these two are kept.
+    const tell = (next: typeof gateway) =>
+      setGateway((was) =>
+        was.running === next.running &&
+        was.officialLogin === next.officialLogin
+          ? was
+          : { running: next.running, officialLogin: next.officialLogin },
+      );
     // Only the note depends on this read, and the gateway page reports what
     // fails there: without an answer the note stays away.
     void command("get_gateway", { clientId: "claude" })
       .then((next) => {
-        if (!gone && !gatewayKnown) setGatewayRunning(next.running);
+        if (!gone && !gatewayKnown) tell(next);
       })
       .catch(() => {});
     const events = subscriptions((e) => setError(errorOf(e).message));
     events.watch("gateway-state", (next) => {
       if (next.clientId !== "claude") return;
       gatewayKnown = true;
-      setGatewayRunning(next.running);
+      tell(next);
     });
     return () => {
       gone = true;
@@ -115,13 +128,13 @@ export default function ClaudeAccounts({
         onRefresh={() => void load()}
       />
 
-      {gatewayRunning && (
+      {gateway.running && (
         <div className="banner" role="note">
           <Info size={14} />
           <span>
-            {
-              "Claude 网关接管中：Claude Code 的请求走网关供应商，官方账号在停用网关后才用于请求。"
-            }
+            {gateway.officialLogin === false
+              ? "Claude 网关接管中：Claude Code 的请求走网关供应商；停用网关后直连所选供应商，在网关页打开“官方登录”后才使用官方账号。"
+              : "Claude 网关接管中：Claude Code 的请求走网关供应商，官方账号在停用网关后才用于请求。"}
           </span>
         </div>
       )}
