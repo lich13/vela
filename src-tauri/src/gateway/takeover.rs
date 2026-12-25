@@ -59,6 +59,11 @@ impl Pair {
             token: Some(token.into()),
         }
     }
+    /// A provider as it is written into the client's own file, for the
+    /// client to reach it without the gateway.
+    pub fn direct(client: ClientId, provider: &super::model::Provider) -> Self {
+        Self::new(&client.direct_base(&provider.base_url), &provider.token)
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Journal {

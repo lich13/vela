@@ -545,22 +545,26 @@ mod inner_state {
                 .or(self.editable.store.successful_codex_identity.as_ref())
         }
 
-        pub(in crate::gateway) fn cached_pair_hash(&self, p: &super::model::Provider) -> String {
+        /// The fingerprint of `p` as `client`'s own file is given it.
+        pub(in crate::gateway) fn cached_pair_hash(
+            &self,
+            client: ClientId,
+            p: &super::model::Provider,
+        ) -> String {
             let map = self.pair_hashes.get_or_init(|| {
                 self.editable
                     .store
                     .providers
                     .iter()
                     .map(|prov| {
-                        let hash =
-                            super::takeover::Pair::new(&prov.base_url, &prov.token).fingerprint();
+                        let hash = super::takeover::Pair::direct(client, prov).fingerprint();
                         ((prov.id.clone(), prov.version.clone()), hash)
                     })
                     .collect()
             });
             map.get(&(p.id.clone(), p.version.clone()))
                 .cloned()
-                .unwrap_or_else(|| super::takeover::Pair::new(&p.base_url, &p.token).fingerprint())
+                .unwrap_or_else(|| super::takeover::Pair::direct(client, p).fingerprint())
         }
 
         pub(in crate::gateway) fn invalidate_routes(&mut self) {
@@ -1521,7 +1525,11 @@ impl Gateway {
                         account: None,
                         special_only: p.special_only,
                         quota_off: p.quota_off,
-                        direct_base_url: None,
+                        direct_base_url: p
+                            .kind
+                            .is_none()
+                            .then(|| self.0.client.direct_base(&p.base_url))
+                            .filter(|direct| *direct != p.base_url),
                     }
                 })
                 .collect(),
@@ -2481,7 +2489,7 @@ impl Gateway {
             && !select_only
         {
             let target = match Self::exit_provider(&next, s.last_successful.as_deref()) {
-                Some(p) => takeover::Pair::new(&p.base_url, &p.token),
+                Some(p) => takeover::Pair::direct(self.0.client, p),
                 None => takeover::unprovided_exit(&self.0.data)?,
             };
             let resume_target = if self.0.client == ClientId::Grok && s.running {
@@ -2648,7 +2656,7 @@ impl Gateway {
             let (current, original_pair) =
                 takeover::read_connection(self.0.client, home, &s.store.connection)?;
             let exit = match Self::exit_provider(&s.store, None) {
-                Some(p) => takeover::Pair::new(&p.base_url, &p.token),
+                Some(p) => takeover::Pair::direct(self.0.client, p),
                 None => takeover::unprovided(
                     self.0.client,
                     &s.store.connection,
@@ -2819,9 +2827,13 @@ impl Gateway {
                     &state.store.local_token,
                     &[self.listener_view().port, state.store.settings.port],
                 )
+                // The target may have been recorded by a version that wrote
+                // Claude Code the address as it is kept, `/v1` and all.
                 && state.store.providers.iter().any(|provider| {
-                    takeover::Pair::new(&provider.base_url, &provider.token).fingerprint()
+                    takeover::Pair::direct(self.0.client, provider).fingerprint()
                         == intent.pair_hash
+                        || takeover::Pair::new(&provider.base_url, &provider.token).fingerprint()
+                            == intent.pair_hash
                 })
         };
         if pair.fingerprint() != intent.pair_hash && !gateway_after_unclean_exit {
@@ -3026,10 +3038,10 @@ impl Gateway {
                     .store
                     .resume
                     .as_ref()
-                    .is_some_and(|r| r.pair_hash == s.cached_pair_hash(canonical));
+                    .is_some_and(|r| r.pair_hash == s.cached_pair_hash(self.0.client, canonical));
             if needs_disk
                 && s.failed_checkpoints
-                    .get(&s.cached_pair_hash(canonical))
+                    .get(&s.cached_pair_hash(self.0.client, canonical))
                     .is_some_and(|again| Instant::now() < *again)
             {
                 // It was refused for this target a moment ago and nothing has
@@ -3076,7 +3088,7 @@ impl Gateway {
         {
             // Routes may use an auxiliary URL. Client configuration and recovery
             // always restore the canonical primary URL saved by the user.
-            let target = takeover::Pair::new(&canonical.base_url, &canonical.token);
+            let target = takeover::Pair::direct(self.0.client, &canonical);
             let pair_hash = target.fingerprint();
             let update = (|| -> Result<bool> {
                 if s.store

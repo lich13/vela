@@ -219,17 +219,17 @@ async fn visual_config_save_keeps_gateway_fields_and_conflicts_do_not_lose_draft
     let stopped = claude.read_config(&home).unwrap();
     assert!(!stopped.guarded);
     assert!(stopped.text.contains("English"));
+    // The provider is kept with `/v1` after its address, and written back
+    // without: Claude Code adds it on its own.
+    assert_eq!(
+        claude.view().providers[0].base_url,
+        "https://fixture.invalid/sub/v1"
+    );
     let original_pair = takeover::pair_for(ClientId::Claude, &original.text).unwrap();
     let stopped_pair = takeover::pair_for(ClientId::Claude, &stopped.text).unwrap();
-    let expected_base = super::model::base_url(
-        original_pair.base_url.as_deref().unwrap(),
-        claude.listener_view().port,
-    )
-    .unwrap()
-    .to_string();
     assert_eq!(
         stopped_pair.base_url.as_deref(),
-        Some(expected_base.as_str())
+        Some("https://fixture.invalid/sub")
     );
     assert_eq!(stopped_pair.token, original_pair.token);
     assert!(!codex.view().running);
@@ -512,4 +512,111 @@ async fn external_managed_env_edits_are_preserved_and_legacy_journal_is_compatib
         "0"
     );
     assert!(!journal_path.exists());
+}
+
+#[tokio::test]
+async fn a_provider_is_written_back_as_claude_code_reads_an_address() {
+    let (_temp, _codex, claude, home) =
+        claude_fixture("https://fixture.example.invalid/anthropic", "fixture-key").await;
+    let written = || takeover::read_for(ClientId::Claude, &home).unwrap().1;
+    let edit = |e| claude.edit(e, &claude.view().revision, &home).unwrap();
+    edit(form(serde_json::json!({
+        "baseUrl": "https://root.example.invalid",
+        "token": "fixture-root",
+    })));
+    edit(form(serde_json::json!({
+        "baseUrl": "https://aiplatform.googleapis.com/v1/publishers/anthropic",
+        "token": "fixture-vertex",
+    })));
+    let view = claude.view();
+    let told: Vec<_> = view
+        .providers
+        .iter()
+        .map(|p| (p.base_url.as_str(), p.direct_base_url.as_deref()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (
+                "https://fixture.example.invalid/anthropic/v1",
+                Some("https://fixture.example.invalid/anthropic")
+            ),
+            (
+                "https://root.example.invalid/v1",
+                Some("https://root.example.invalid")
+            ),
+            // Vertex AI's address is one Claude Code cannot be given.
+            (
+                "https://aiplatform.googleapis.com/v1/publishers/anthropic",
+                None
+            ),
+        ]
+    );
+    let [first, root, _] = [0, 1, 2].map(|i| view.providers[i].id.clone());
+    // What the file names without the `/v1` is the provider kept with it.
+    assert_eq!(view.config_provider.as_deref(), Some(first.as_str()));
+
+    // Chosen while the gateway is off.
+    edit(Edit::Select { id: root.clone() });
+    assert!(written() == takeover::Pair::new("https://root.example.invalid", "fixture-root"));
+    assert_eq!(
+        claude.view().config_provider.as_deref(),
+        Some(root.as_str())
+    );
+
+    // Chosen while it runs, and written as it stops.
+    claude.start(&claude.view().revision, &home).await.unwrap();
+    edit(Edit::Select { id: first.clone() });
+    claude.stop().await.unwrap();
+    assert!(
+        written()
+            == takeover::Pair::new("https://fixture.example.invalid/anthropic", "fixture-key")
+    );
+    assert_eq!(
+        claude.view().config_provider.as_deref(),
+        Some(first.as_str())
+    );
+}
+
+#[tokio::test]
+async fn what_a_version_that_wrote_the_address_as_kept_left_behind_comes_back() {
+    // That version left the address with its `/v1` in the file, or after an
+    // unclean exit the gateway's own, and either way the fingerprint of the
+    // address with its `/v1` in the store.
+    for unclean in [false, true] {
+        let (temp, codex, claude, home) =
+            claude_fixture("https://fixture.example.invalid/anthropic", "fixture-key").await;
+        let path = home.join("settings.json");
+        claude.start(&claude.view().revision, &home).await.unwrap();
+        let live = std::fs::read_to_string(&path).unwrap();
+        claude.stop_for_exit().await.unwrap();
+        let provider = claude.0.inner.lock().store.providers[0].clone();
+        let kept = takeover::Pair::new(&provider.base_url, &provider.token);
+        let store_path = temp.path().join("data/claude/gateway.json");
+        let mut store: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&store_path).unwrap()).unwrap();
+        assert_eq!(
+            store["resume"]["pairHash"],
+            takeover::Pair::direct(ClientId::Claude, &provider).fingerprint()
+        );
+        store["resume"]["pairHash"] = kept.fingerprint().into();
+        std::fs::write(&store_path, serde_json::to_vec(&store).unwrap()).unwrap();
+        let left = if unclean {
+            live
+        } else {
+            claude_config::patch(&std::fs::read_to_string(&path).unwrap(), &kept).unwrap()
+        };
+        std::fs::write(&path, left).unwrap();
+        drop((codex, claude));
+
+        let codex = Gateway::new(temp.path().join("data")).unwrap();
+        let claude = codex.companion(temp.path().join("data/claude")).unwrap();
+        claude.resume(&home).await.unwrap();
+        assert!(claude.view().running, "unclean: {unclean}");
+        claude.stop().await.unwrap();
+        assert!(
+            takeover::read_for(ClientId::Claude, &home).unwrap().1
+                == takeover::Pair::new("https://fixture.example.invalid/anthropic", "fixture-key")
+        );
+    }
 }

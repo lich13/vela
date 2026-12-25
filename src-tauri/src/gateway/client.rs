@@ -75,6 +75,31 @@ impl ClientId {
             }
         )
     }
+    /// A provider's address as the client's own file is given it. Claude Code
+    /// adds `/v1` on its own, so the `/v1` an address is kept with is left
+    /// off, where putting it back gives the address as it is kept: one with a
+    /// version further up its path, or Vertex AI's, cannot be told to Claude
+    /// Code any other way and stays whole.
+    pub fn direct_base(self, base: &str) -> String {
+        if self != Self::Claude {
+            return base.to_owned();
+        }
+        let Ok(url) = url::Url::parse(base) else {
+            return base.to_owned();
+        };
+        let path = url.path().trim_end_matches('/');
+        let Some(bare) = path.strip_suffix("/v1") else {
+            return base.to_owned();
+        };
+        let mut direct = url.clone();
+        direct.set_path(bare);
+        let mut kept = direct.clone();
+        super::model::normalize_api_path(&mut kept);
+        if kept.path() != path {
+            return base.to_owned();
+        }
+        direct.as_str().trim_end_matches('/').to_owned()
+    }
     /// The file a gateway manages for its client. Antigravity has none and
     /// never asks: its gateway comes from the shell that starts it.
     pub fn config(self, home: &Path) -> PathBuf {
@@ -252,6 +277,82 @@ mod tests {
             ClientId::Dsh,
         ] {
             assert!(!client.speaks_gemini() && client.speaks_standard());
+        }
+    }
+
+    #[test]
+    fn claude_code_is_given_an_address_without_the_v1_it_adds_itself() {
+        for (kept, direct) in [
+            ("https://a.example.invalid/v1", "https://a.example.invalid"),
+            ("https://a.example.invalid/v1/", "https://a.example.invalid"),
+            (
+                "https://a.example.invalid:8443/v1",
+                "https://a.example.invalid:8443",
+            ),
+            (
+                "https://a.example.invalid/anthropic/v1",
+                "https://a.example.invalid/anthropic",
+            ),
+            (
+                "https://a.example.invalid/api/anthropic/v1/",
+                "https://a.example.invalid/api/anthropic",
+            ),
+            // Nothing to leave off.
+            ("https://a.example.invalid", "https://a.example.invalid"),
+            (
+                "https://a.example.invalid/anthropic",
+                "https://a.example.invalid/anthropic",
+            ),
+            (
+                "https://a.example.invalid/v1beta",
+                "https://a.example.invalid/v1beta",
+            ),
+            // A version further up the path: without its last segment the
+            // address would not be read back as the one kept.
+            (
+                "https://a.example.invalid/v1/proxy",
+                "https://a.example.invalid/v1/proxy",
+            ),
+            (
+                "https://a.example.invalid/v2/site/v1",
+                "https://a.example.invalid/v2/site/v1",
+            ),
+            (
+                "https://a.example.invalid/messages/v1",
+                "https://a.example.invalid/messages/v1",
+            ),
+            // Vertex AI.
+            (
+                "https://aiplatform.googleapis.com/v1/publishers/anthropic",
+                "https://aiplatform.googleapis.com/v1/publishers/anthropic",
+            ),
+            (
+                "https://us-east5-aiplatform.googleapis.com/v1/projects/fixture/locations/us-east5/publishers/anthropic",
+                "https://us-east5-aiplatform.googleapis.com/v1/projects/fixture/locations/us-east5/publishers/anthropic",
+            ),
+            ("not an address", "not an address"),
+        ] {
+            assert_eq!(ClientId::Claude.direct_base(kept), direct, "{kept}");
+            // What Claude Code is given is read back as the address kept.
+            if let Ok(mut read) = url::Url::parse(direct) {
+                let mut stored = url::Url::parse(kept).unwrap();
+                crate::gateway::model::normalize_api_path(&mut read);
+                crate::gateway::model::normalize_api_path(&mut stored);
+                assert_eq!(read, stored, "{kept}");
+            }
+        }
+        // Every other client adds nothing to the address it is given.
+        for client in [
+            ClientId::Codex,
+            ClientId::Agy,
+            ClientId::Grok,
+            ClientId::Dsh,
+            ClientId::Pi,
+        ] {
+            assert_eq!(
+                client.direct_base("https://a.example.invalid/v1"),
+                "https://a.example.invalid/v1"
+            );
         }
     }
 
