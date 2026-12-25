@@ -372,3 +372,148 @@ async fn nothing_takes_a_client_over_once_the_app_leaves() {
     .await;
     assert!(back.err().is_none_or(|e| e.code != code::BUSY));
 }
+
+#[tokio::test]
+async fn deepseek_s_key_is_added_to_each_client_once_whatever_becomes_of_the_others() {
+    use crate::gateway::ClientId;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let client = |name: &str| root.join(name).to_string_lossy().into_owned();
+    std::fs::create_dir_all(root.join(".vela")).unwrap();
+    std::fs::write(
+        root.join(".vela/accounts.json"),
+        json!({
+            "schema": 1,
+            "profiles": [],
+            "preferences": {
+                "codexHome": client(".codex"),
+                "claudeHome": client(".claude"),
+                "grokHome": client(".grok"),
+                "dshHome": client(".dsh"),
+                "piHome": client(".pi/agent"),
+                "cliPath": "",
+                "theme": "system",
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rt = Arc::new(
+        crate::runtime::Runtime::at(
+            Arc::new(crate::runtime::Silent),
+            root.to_path_buf(),
+            root.join(".codex"),
+        )
+        .unwrap(),
+    );
+    let add = |clients: Value, key: &str, name: Value| {
+        let rt = rt.clone();
+        let args = json!({"clients": clients, "key": key, "name": name});
+        async move { call(&rt, "add_deepseek_key", args).await }
+    };
+    let providers = |client: ClientId| {
+        serde_json::to_value(&rt.gateway(client).try_view().unwrap().providers).unwrap()
+    };
+    let all = json!(["codex", "claude", "grok", "dsh", "pi"]);
+
+    // A key or a name that cannot be kept is refused before any client is
+    // asked, and so is a client there is none of.
+    for (clients, key, name, refused) in [
+        (all.clone(), "  ", Value::Null, code::TOKEN),
+        (all.clone(), "sk-\ntest", Value::Null, code::TOKEN),
+        (all.clone(), "sk-test", json!("x".repeat(121)), code::NAME),
+        (
+            json!(["codex", "cursor"]),
+            "sk-test",
+            Value::Null,
+            code::JSON,
+        ),
+    ] {
+        let error = add(clients, key, name).await.unwrap_err();
+        assert_eq!(error.code, refused, "{key:?}");
+        assert!(!error.message.contains("sk-"), "{}", error.message);
+    }
+    for client in [
+        ClientId::Codex,
+        ClientId::Claude,
+        ClientId::Grok,
+        ClientId::Dsh,
+    ] {
+        assert_eq!(providers(client), json!([]), "{client:?}");
+    }
+
+    // Claude Code's gateway has a change of its own left undone: it takes
+    // nothing in, and the others are none the worse for it.
+    let undone = root.join(".vela/claude/gateway-recovery.json");
+    std::fs::create_dir_all(undone.parent().unwrap()).unwrap();
+    std::fs::write(&undone, "{}").unwrap();
+    let answer = add(all.clone(), " sk-test ", Value::Null).await.unwrap();
+    assert_eq!(
+        answer,
+        json!([
+            {"clientId": "codex", "status": "added"},
+            {"clientId": "claude", "status": "failed", "message": "请先处理未完成的配置事务"},
+            {"clientId": "grok", "status": "added"},
+            {"clientId": "dsh", "status": "added"},
+            {"clientId": "pi", "status": "failed", "message": "该客户端不支持添加 DeepSeek 官方 Key"},
+        ])
+    );
+    assert!(!answer.to_string().contains("sk-test"));
+    assert_eq!(providers(ClientId::Claude), json!([]));
+    assert_eq!(providers(ClientId::Pi), json!([]));
+    for (client, address) in [
+        (ClientId::Codex, "https://api.deepseek.com/v1"),
+        (ClientId::Grok, "https://api.deepseek.com/v1"),
+        (ClientId::Dsh, "https://api.deepseek.com/v1"),
+    ] {
+        let listed = providers(client);
+        assert_eq!(listed.as_array().unwrap().len(), 1, "{client:?}");
+        assert_eq!(
+            (&listed[0]["name"], &listed[0]["baseUrl"]),
+            (&json!("DeepSeek"), &json!(address)),
+            "{client:?}"
+        );
+        assert_eq!(listed[0]["specialOnly"], true, "{client:?}");
+        assert_eq!(listed[0]["takeWebSearch"], true, "{client:?}");
+        assert!(!listed.to_string().contains("sk-test"), "{client:?}");
+    }
+
+    // Asked again once that is settled, only the client that lacks it takes
+    // it; the others have it, under the name they were given first.
+    std::fs::remove_file(&undone).unwrap();
+    let four = json!(["codex", "claude", "grok", "dsh"]);
+    let answer = add(four.clone(), "sk-test", json!("Mine")).await.unwrap();
+    assert_eq!(
+        answer,
+        json!([
+            {"clientId": "codex", "status": "exists"},
+            {"clientId": "claude", "status": "added"},
+            {"clientId": "grok", "status": "exists"},
+            {"clientId": "dsh", "status": "exists"},
+        ])
+    );
+    let claude = providers(ClientId::Claude);
+    assert_eq!(
+        (&claude[0]["name"], &claude[0]["baseUrl"]),
+        (
+            &json!("Mine"),
+            &json!("https://api.deepseek.com/anthropic/v1")
+        )
+    );
+    assert_eq!(providers(ClientId::Codex)[0]["name"], "DeepSeek");
+    for client in [
+        ClientId::Codex,
+        ClientId::Claude,
+        ClientId::Grok,
+        ClientId::Dsh,
+    ] {
+        assert_eq!(providers(client).as_array().unwrap().len(), 1, "{client:?}");
+    }
+    // Another key is another provider.
+    let answer = add(json!(["codex"]), "sk-other", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(answer, json!([{"clientId": "codex", "status": "added"}]));
+    assert_eq!(providers(ClientId::Codex).as_array().unwrap().len(), 2);
+}

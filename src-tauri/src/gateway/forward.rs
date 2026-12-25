@@ -354,6 +354,12 @@ fn quota_spent() -> Response<WireBody> {
 fn is_messages_path(path: &str) -> bool {
     path.trim_end_matches('/') == "/v1/messages"
 }
+fn is_chat_path(path: &str) -> bool {
+    matches!(
+        path.trim_end_matches('/'),
+        "/chat/completions" | "/v1/chat/completions"
+    )
+}
 fn is_count_tokens_path(path: &str) -> bool {
     path.trim_end_matches('/') == "/v1/messages/count_tokens"
 }
@@ -981,6 +987,55 @@ enum Unbuilt {
     Skip,
     Reject(Box<Response<WireBody>>),
 }
+/// How a request at `path` is made to run at the reasoning effort `level` a
+/// provider names. Anthropic keeps the effort among the output settings of a
+/// message, OpenAI among the reasoning settings of a response and at the top
+/// of a chat completion. `model::EFFORT_NONE` runs it without thinking: a
+/// message has thinking turned off where it is set and no effort beside it;
+/// a chat completion that sets `thinking`, which comes before its effort
+/// where both are read, has it turned off there as well, and one that sets
+/// none is given none, for the providers that know no such member.
+pub(super) fn effort_patches(path: &str, level: &str) -> Vec<replay::Patch> {
+    use replay::Patch;
+    let off = level == super::model::EFFORT_NONE;
+    let disabled = |added| Patch::Replace {
+        member: "thinking",
+        value: serde_json::json!({"type": "disabled"}),
+        added,
+    };
+    if is_messages_path(path) {
+        if off {
+            return vec![
+                disabled(true),
+                Patch::Remove {
+                    holder: "output_config",
+                    member: "effort",
+                },
+            ];
+        }
+        return vec![Patch::Within {
+            holder: "output_config",
+            member: "effort",
+            text: level.to_owned(),
+        }];
+    }
+    if is_chat_path(path) {
+        let effort = Patch::Top {
+            member: "reasoning_effort",
+            text: level.to_owned(),
+        };
+        return if off {
+            vec![effort, disabled(false)]
+        } else {
+            vec![effort]
+        };
+    }
+    vec![Patch::Within {
+        holder: "reasoning",
+        member: "effort",
+        text: level.to_owned(),
+    }]
+}
 /// The request sent to one provider: the replayed body, the provider's
 /// address and its credentials. `model` is what the request is routed as and
 /// `client_model` what the client wrote: the body is rewritten when the
@@ -1015,16 +1070,6 @@ async fn upstream_request(
     let sent_model = upstream_model
         .as_deref()
         .filter(|upstream| Some(*upstream) != client_model);
-    // Anthropic keeps the effort among the output settings of a message,
-    // OpenAI among the reasoning settings of a response.
-    let effort = effort.map(|level| {
-        let holder = if is_messages_path(parts.uri.path()) {
-            "output_config"
-        } else {
-            "reasoning"
-        };
-        (holder, level)
-    });
     // Codex's installation goes in a request for a response as well, where
     // the body is held in memory: a larger one is sent on as it streams, and
     // carries it in its headers alone.
@@ -1034,9 +1079,14 @@ async fn upstream_request(
             && replay.length <= replay::MEMORY_LIMIT as u64
     });
     let within: Vec<_> = effort
-        .map(|(holder, level)| (holder, "effort", level))
+        .map(|level| effort_patches(parts.uri.path(), level))
+        .unwrap_or_default()
         .into_iter()
-        .chain(installation.map(|id| ("client_metadata", "x-codex-installation-id", id)))
+        .chain(installation.map(|id| replay::Patch::Within {
+            holder: "client_metadata",
+            member: "x-codex-installation-id",
+            text: id.to_owned(),
+        }))
         .collect();
     let encoding = content_encoding(&parts.headers).unwrap_or("identity");
     let mapped = if route.client_id == super::ClientId::Agy {
@@ -3722,9 +3772,9 @@ impl Exchange<'_> {
     }
     /// The search a response of `route` must show it ran: none where the
     /// provider is one whose own service it is, whose model may answer
-    /// without one.
+    /// without one (`ability::own_search`).
     fn expected(&self, route: &Route) -> Option<super::special::Expected> {
-        if self.websocket || super::ability::official(&route.provider) {
+        if self.websocket || super::ability::own_search(route.client_id, &route.provider) {
             return None;
         }
         super::special::expected(self.plan.needs, self.plan.hints.as_ref().ok())

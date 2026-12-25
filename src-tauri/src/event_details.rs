@@ -70,6 +70,8 @@ pub enum QuotaVerdict {
 pub enum QuotaSource {
     Sub2Api,
     NewApi,
+    /// DeepSeek's own API, asked what a key's account holds.
+    Deepseek,
     #[serde(other)]
     Unknown,
 }

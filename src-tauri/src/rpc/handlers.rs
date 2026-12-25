@@ -660,17 +660,50 @@ pub(crate) async fn import_provider_copy(
     let _ = r.refresh();
     Ok(())
 }
+/// How adding DeepSeek's key went for one client: `added`, `exists` where
+/// it has a provider of that key already, or `failed` with why.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeepSeekKeyResult {
+    client_id: ClientId,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
 /// Adds DeepSeek's own key to the gateway of each of `clients`, as a provider
 /// that takes over what DeepSeek serves of that client's special requests.
-/// Answers how it went for each: `added`, `exists` or `failed`.
+/// Answers how it went for each: `added`, `exists` or `failed`. A key or a
+/// name that cannot be kept fails the call; one client's failure leaves the
+/// others' providers as they were added.
 pub(crate) async fn add_deepseek_key(
     r: &Runtime,
     clients: Vec<ClientId>,
     key: String,
     name: Option<String>,
-) -> Result<serde_json::Value> {
-    let _ = (r, clients, key, name);
-    Err(crate::rpc::unsupported())
+) -> Result<Vec<DeepSeekKeyResult>> {
+    let (key, name) = gateway::Gateway::deepseek_entry(&key, name.as_deref())?;
+    let _official_guard = r.official_tx.lock().await;
+    let results = clients
+        .into_iter()
+        .map(|client_id| {
+            let added = r
+                .home(client_id)
+                .and_then(|home| r.gateway(client_id).add_deepseek(&key, &name, &home))
+                .map_err(|e| r.config_failure(client_id, e));
+            let (status, message) = match added {
+                Ok(true) => ("added", None),
+                Ok(false) => ("exists", None),
+                Err(e) => ("failed", Some(e.message)),
+            };
+            DeepSeekKeyResult {
+                client_id,
+                status,
+                message,
+            }
+        })
+        .collect();
+    let _ = r.refresh();
+    Ok(results)
 }
 pub(crate) async fn start_gateway(
     r: &Runtime,

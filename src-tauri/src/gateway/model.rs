@@ -310,6 +310,9 @@ pub(crate) enum Delegated {
     /// provider can.
     WebFetch,
 }
+/// The effort that runs a request a provider takes over without thinking:
+/// thinking is turned off where the request's protocol sets it.
+pub(super) const EFFORT_NONE: &str = "none";
 /// What one provider takes from the others, and the model and reasoning
 /// effort it runs it on. Either one set here replaces whatever the client
 /// asked for.
@@ -1283,6 +1286,28 @@ impl ProviderCopy {
             delegate: None,
         }
     }
+    /// A provider made of DeepSeek's own key for `client`, set as
+    /// `deepseek::defaults` has it. One of DeepSeek Harness serves each of
+    /// its models as the model of that name.
+    pub(super) fn deepseek(client: super::ClientId, name: String, token: String) -> Result<Self> {
+        let defaults = super::deepseek::defaults(client)
+            .ok_or_else(|| AppError::new(code::PROVIDER, "该客户端不支持添加 DeepSeek 官方 Key"))?;
+        let models = defaults.models.iter().map(|model| (*model).to_owned());
+        let mut copy = Self::external(
+            name,
+            defaults.base_url.to_owned(),
+            token,
+            defaults.connection,
+            Some(models.collect()),
+        );
+        copy.provider.queued = defaults.queued;
+        copy.provider.special_only = defaults.special_only;
+        copy.provider.max_concurrency = defaults.max_concurrency;
+        copy.provider.max_rpm = defaults.max_rpm;
+        copy.delegate = Some(defaults.delegate);
+        copy.dsh_models = (client == super::ClientId::Dsh).then(super::deepseek::own_models);
+        Ok(copy)
+    }
 }
 /// Whether a provider on `connection` is sent its key as a bearer token
 /// where its protocol, Messages, would send `x-api-key`. Every other
@@ -1769,7 +1794,17 @@ impl Store {
                     },
                     running,
                 )?;
-                self.save_connection(existing, replacing_token, protocol, None)?;
+                let new = existing.is_none();
+                let id = self.save_connection(existing, replacing_token, protocol, None)?;
+                // A new provider at DeepSeek's own API serves each of
+                // DeepSeek Harness's models as the model of that name: it
+                // has them. One saved before keeps the mapping it was given.
+                let provider = self.provider_mut(&id)?;
+                if new && provider.kind.is_none() && super::deepseek::official(&provider.base_url) {
+                    let mapping = super::deepseek::own_models();
+                    provider.allowed_models = Some(mapping.allowed());
+                    self.dsh_models.insert(id, mapping);
+                }
             }
             Edit::SavePiProvider {
                 buffer_complete_response,

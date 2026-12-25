@@ -20,6 +20,8 @@ use std::{
 };
 use tokio::sync::{broadcast, watch, Semaphore};
 const LIMIT: usize = 2_000_000;
+/// Where DeepSeek's own API says what a key's account holds.
+const BALANCE: &str = "/user/balance";
 pub use crate::storage::now_secs as now;
 #[derive(Clone, Serialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -769,6 +771,44 @@ fn newapi(v: &Value) -> Option<Data> {
     }
     Some(data)
 }
+/// What DeepSeek's own API says of a key (`GET /user/balance`): what its
+/// account holds in each currency it holds any of, in every one where it
+/// holds none, and whether the key may still be used.
+fn deepseek(v: &Value) -> Option<Data> {
+    let held: Vec<_> = v["balance_infos"]
+        .as_array()?
+        .iter()
+        .filter_map(|info| Some((string(info, "currency")?, n(info, "total_balance")?)))
+        .collect();
+    let empty = held.iter().all(|(_, balance)| *balance == 0.);
+    Some(Data {
+        source: "deepseek",
+        plans: held
+            .iter()
+            .filter(|(_, balance)| empty || *balance != 0.)
+            .map(|(currency, balance)| {
+                plan("账户余额", Some(*balance), None, None, currency, false)
+            })
+            .collect(),
+        key_status: (v["is_available"] == false).then(|| "余额不足".into()),
+        ..Default::default()
+    })
+}
+/// The balance of a key of DeepSeek's own API, asked for at `url`.
+async fn deepseek_balance(input: &Query, url: String) -> std::result::Result<Data, Failure> {
+    let reply = get(input, url, true).await?;
+    let message = match reply.status {
+        401 | 403 => "额度接口认证失败，请检查 Key 或访问权限",
+        500..=599 => "额度服务暂时不可用",
+        _ => "余额接口未返回有效余额",
+    };
+    reply
+        .body
+        .as_ref()
+        .filter(|_| (200..300).contains(&reply.status))
+        .and_then(deepseek)
+        .ok_or_else(|| Failure::new(message))
+}
 fn convert(d: &mut Data, status: &Value) {
     let s = &status["data"];
     let Some(per) = n(s, "quota_per_unit").filter(|n| *n > 0.) else {
@@ -825,8 +865,12 @@ async fn key_quota(input: &Query, reply: &Reply, status: &str) -> Option<Data> {
     Some(data)
 }
 /// The quota of a provider. `last` is the interface it was read from before,
-/// where it was read at all.
+/// where it was read at all. A key of DeepSeek's own API is asked its
+/// balance there, and nothing a relay would be.
 async fn fetch(input: &Query, last: Option<&str>) -> std::result::Result<Option<Data>, Failure> {
+    if let Some(url) = super::deepseek::beside_protocols(&input.base, BALANCE) {
+        return deepseek_balance(input, url.into()).await.map(Some);
+    }
     let (sub, new, status) = urls(&input.base)?;
     if let Some(token) = input.quota_access_token.as_deref() {
         let account = format!("{}/user/self", status.trim_end_matches("/status"));
@@ -955,6 +999,61 @@ mod subscription_tests;
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn deepseek_balance_is_listed_in_each_currency_the_account_holds() {
+        let held = |v: &Value| -> Vec<(String, Option<f64>)> {
+            let data = deepseek(v).unwrap();
+            assert_eq!(data.source, "deepseek");
+            assert!(data.plans.iter().all(|p| p.name == "账户余额"
+                && !p.unlimited
+                && p.used.is_none()
+                && p.total.is_none()));
+            data.plans
+                .into_iter()
+                .map(|p| (p.unit, p.remaining))
+                .collect()
+        };
+        let info = |currency: &str, total: &str| {
+            json!({"currency": currency, "total_balance": total,
+                "granted_balance": "0.00", "topped_up_balance": total})
+        };
+        // A currency it holds none of is left out beside one it holds.
+        let both = json!({"is_available": true,
+            "balance_infos": [info("CNY", "110.50"), info("USD", "0.00")]});
+        assert_eq!(held(&both), [("CNY".to_owned(), Some(110.5))]);
+        assert_eq!(deepseek(&both).unwrap().key_status, None);
+        let each = json!({"is_available": true,
+            "balance_infos": [info("CNY", "3.20"), info("USD", "12.00")]});
+        assert_eq!(
+            held(&each),
+            [("CNY".to_owned(), Some(3.2)), ("USD".to_owned(), Some(12.))]
+        );
+        // One that holds nothing anywhere shows every currency, and says the
+        // key can no longer be used.
+        let spent = json!({"is_available": false,
+            "balance_infos": [info("CNY", "0.00"), info("USD", "0")]});
+        assert_eq!(
+            held(&spent),
+            [("CNY".to_owned(), Some(0.)), ("USD".to_owned(), Some(0.))]
+        );
+        assert_eq!(
+            deepseek(&spent).unwrap().key_status.as_deref(),
+            Some("余额不足")
+        );
+        // What it owes is told as it is.
+        let owed = json!({"is_available": false,
+            "balance_infos": [info("CNY", "-1.25"), info("USD", "0.00")]});
+        assert_eq!(held(&owed), [("CNY".to_owned(), Some(-1.25))]);
+        assert!(held(&json!({"is_available": true, "balance_infos": []})).is_empty());
+        // Nothing else is a balance.
+        for v in [
+            json!({"is_available": true}),
+            json!({"error": {"message": "Authentication Fails"}}),
+            json!({"balance_infos": "none"}),
+        ] {
+            assert!(deepseek(&v).is_none(), "{v}");
+        }
+    }
     #[test]
     fn protocol_urls_preserve_deployment_prefix() {
         for base in [

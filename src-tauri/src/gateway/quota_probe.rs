@@ -218,6 +218,9 @@ impl Service {
     }
 }
 async fn fetch_probe(input: &Query) -> std::result::Result<QuotaCheck, Failure> {
+    if let Some(url) = crate::gateway::deepseek::beside_protocols(&input.base, BALANCE) {
+        return deepseek_probe(input, url.into()).await;
+    }
     let (sub, new, _) = urls(&input.base)?;
     let first = get(input, sub, true).await?;
     if (200..300).contains(&first.status) || matches!(first.status, 401 | 403) {
@@ -445,4 +448,23 @@ fn new_api_evidence(value: &Value) -> QuotaCheck {
         None => (QuotaVerdict::Unknown, QuotaBasis::Incomplete),
     };
     evidence(verdict, QuotaSource::NewApi, basis)
+}
+/// A key of DeepSeek's own API, asked at `url` what its account holds.
+async fn deepseek_probe(input: &Query, url: String) -> std::result::Result<QuotaCheck, Failure> {
+    let reply = get(input, url, true).await?;
+    Ok(reply
+        .body
+        .as_ref()
+        .filter(|_| (200..300).contains(&reply.status))
+        .map_or_else(unknown, deepseek_evidence))
+}
+/// DeepSeek says in so many words whether a key may still be used: its
+/// account holds something, in whichever currency.
+fn deepseek_evidence(value: &Value) -> QuotaCheck {
+    let (verdict, basis) = match value["is_available"].as_bool() {
+        Some(true) => (QuotaVerdict::Available, QuotaBasis::Wallet),
+        Some(false) => (QuotaVerdict::Exhausted, QuotaBasis::Wallet),
+        None => (QuotaVerdict::Unknown, QuotaBasis::Incomplete),
+    };
+    evidence(verdict, QuotaSource::Deepseek, basis)
 }

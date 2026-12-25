@@ -76,7 +76,8 @@ pub(super) fn needs(
 /// search: Codex's search endpoint its answer, a hosted search that it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Expected {
-    /// Codex's search endpoint: an `output` or `results`, empty or not.
+    /// Codex's search endpoint: `results`, empty or not, or an `output`
+    /// that is not an empty text.
     Alpha,
     /// A hosted search of the web, of X, or of either where both are
     /// declared and neither is named; `forced` where the request names a
@@ -562,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_search_answers_with_output_or_results_empty_or_not() {
+    fn codex_search_answers_with_results_empty_or_not_or_an_output_that_holds_something() {
         for (body, verdict) in [
             (json!({"results": []}), Verdict::Served),
             (
@@ -572,6 +573,16 @@ mod tests {
             (json!({"output": "fixture"}), Verdict::Served),
             (json!({"output": "x".repeat(8192)}), Verdict::Served),
             (json!({"output": []}), Verdict::Served),
+            // As DeepSeek's endpoint answers a search it ran, and one that
+            // found nothing.
+            (
+                json!({"output": "[{\"url\":\"https://example.invalid\"}]",
+                    "results": [{"url": "https://example.invalid"}]}),
+                Verdict::Served,
+            ),
+            (json!({"output": "", "results": []}), Verdict::Served),
+            // And what it does not know how to run: an empty text alone.
+            (json!({"output": ""}), Verdict::Skipped),
             (json!({"provider": "ordinary"}), Verdict::Skipped),
             (json!({}), Verdict::Skipped),
         ] {

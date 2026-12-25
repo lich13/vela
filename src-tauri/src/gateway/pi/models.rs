@@ -4,7 +4,7 @@
 //! expects; and one for each other platform's gateway pi is linked to, with
 //! that gateway's models in the protocol its client speaks.
 use super::super::{
-    client::pi_address, dsh, model::Store, provider_protocol::Protocol, ClientId, Gateway,
+    client::pi_address, deepseek, dsh, model::Store, provider_protocol::Protocol, ClientId, Gateway,
 };
 use crate::storage::Result;
 use serde::{Deserialize, Serialize};
@@ -105,6 +105,10 @@ pub(crate) struct Model {
     pub input: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
+    /// What the model asks of pi beside its node's: DeepSeek's own Chat
+    /// Completions, where that is what answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compat: Option<Compat>,
 }
 
 /// A node of `providers`, in the order its members are written.
@@ -165,9 +169,10 @@ impl Gateway {
     /// requests may go to, with what models.dev and the user tell of each. A
     /// model only typed in goes by the first of those providers that allows
     /// it, and is left out where none does. Grok's and pi's own are each sent
-    /// by its provider's protocol; every other client's gateway is spoken to
-    /// in its client's, whatever its providers speak; DSH's holds DeepSeek's
-    /// two official models alone.
+    /// by its provider's protocol, and one that goes to DeepSeek's own API in
+    /// Chat Completions is spoken to as DSH's are; every other client's
+    /// gateway is spoken to in its client's, whatever its providers speak;
+    /// DSH's holds DeepSeek's two official models alone.
     pub(crate) fn pi_models(&self, port: u16) -> Result<Vec<Model>> {
         let client = self.0.client;
         let models = self.union_models(None, Store::in_use);
@@ -189,17 +194,26 @@ impl Gateway {
         let candidates = s.store.in_use();
         let mut out = Vec::new();
         for model in models {
-            let protocol = match model.providers.first() {
-                Some(provider) => protocol_of(&provider.id),
+            let provider = match model.providers.first() {
+                Some(provider) => provider.id.as_str(),
                 None => match candidates.iter().find(|p| {
                     p.allowed_models
                         .as_ref()
                         .is_none_or(|allowed| allowed.contains(&model.id))
                 }) {
-                    Some(provider) => protocol_of(&provider.id),
+                    Some(provider) => provider.id.as_str(),
                     None => continue,
                 },
             };
+            let protocol = protocol_of(provider);
+            // DeepSeek's own Chat Completions is spoken as DSH speaks it:
+            // its thinking and what it asks of a conversation are its own.
+            let compat = (protocol == Protocol::ChatCompletions
+                && s.store
+                    .providers
+                    .iter()
+                    .any(|p| p.id == provider && deepseek::official(&p.base_url)))
+            .then(|| Compat::of(ClientId::Dsh));
             let source = model.source.as_deref();
             let meta = prices
                 .as_ref()
@@ -220,6 +234,7 @@ impl Gateway {
                 max_tokens: meta.output,
                 reasoning: meta.reasoning,
                 input,
+                compat,
                 id: model.id,
             });
         }
@@ -263,6 +278,7 @@ fn dsh_models(
                 max_tokens: model["maxTokens"].as_u64(),
                 reasoning: model.get("reasoningEfforts").map(|_| true),
                 input,
+                compat: None,
                 id,
             })
         })
@@ -340,6 +356,7 @@ mod tests {
             reasoning: None,
             input: vec!["text".into()],
             cost: None,
+            compat: None,
         };
         let node = Node::new(
             port,
