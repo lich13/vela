@@ -323,8 +323,9 @@ async fn a_tool_some_provider_takes_stays_among_those_that_take_it() {
         [(false, false), (true, false), (true, false)]
     );
     let mut known = vec![];
-    // A search is the takers' alone, in their order: the one that fails it
-    // hands it to the next, and the head of the ordinary queue never sees it.
+    // A search is its takers' first, in their order: the one that fails it
+    // hands it to the next, and the head of the ordinary queue does not see
+    // what a taker served.
     assert_eq!(
         fixture.called(SEARCH, SEARCH_BODY).await,
         (200, FOUND.into())
