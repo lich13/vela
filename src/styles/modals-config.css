@@ -585,35 +585,6 @@
   overflow-wrap: anywhere;
 }
 
-.dsh-results {
-  padding: 0;
-  list-style: none;
-}
-
-.dsh-results li {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 6px 12px;
-  padding: 8px 0;
-  border-top: 1px solid var(--line);
-}
-
-.dsh-results .form-error {
-  flex-basis: 100%;
-}
-
-.dsh-routes {
-  display: grid;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.dsh-routes .dsh-results {
-  margin: 0;
-  font-size: 13px;
-}
-
 .dsh-mapping-row {
   display: grid;
   gap: 6px;

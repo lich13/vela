@@ -228,3 +228,20 @@ it("sends no model on ordinary sync and sends an explicitly changed model", asyn
     }),
   );
 });
+
+it("asks to keep a profile sent elsewhere only where the caller says so", async () => {
+  const preview = {
+    ...(await mock.command("preview_dsh_profile", {})),
+    attached: true,
+  } as DshPreview;
+  // The dialog's own confirmation takes every profile back.
+  await connectDsh({ ...state, running: true }, preview);
+  expect(calls("attach_dsh_profiles").at(-1)![1]).not.toHaveProperty(
+    "keepChosen",
+  );
+  await connectDsh({ ...state, running: true }, preview, false, true);
+  expect(calls("attach_dsh_profiles").at(-1)![1]).toMatchObject({
+    keepChosen: true,
+    options: { model: null, makeDefault: true },
+  });
+});

@@ -5,6 +5,7 @@ import { piReloadHint, piToggleNotice, piWebNotice } from "./pi-gateway";
 import PiGatewayControls from "./PiGatewayControls";
 import PiLinks, { type PiWebModels } from "./PiLinks";
 import { dshWebNotes } from "./dsh-web-tools";
+import DshRoutes from "./DshRoutes";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
 import { subscriptions } from "./subscriptions";
@@ -358,8 +359,19 @@ function GatewayContent({
         setDialog({ kind: "dsh" });
         return;
       }
+      // An instance before v0.65.0 tells no routes and does not know
+      // `keepChosen`: its sync would take back a profile the user sent
+      // elsewhere in DSH, so the dialog asks first.
+      if (
+        state.running &&
+        !state.dshRoutes &&
+        preview.states.some(({ current }) => current.kind !== "gateway")
+      ) {
+        setDialog({ kind: "dsh" });
+        return;
+      }
       const { connectDsh } = await import("./DshProfile");
-      setState(await connectDsh(state, preview));
+      setState(await connectDsh(state, preview, false, true));
       notify(state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用");
     });
   const importGrok = () =>
@@ -564,9 +576,6 @@ function GatewayContent({
               <button className="secondary" disabled={busy} onClick={importDsh}>
                 {state.running ? "同步 DSH" : "导入并接入"}
               </button>
-              {state.dshProfile && (
-                <span className="muted">{state.dshProfile.profile}</span>
-              )}
               {dshWebNotes(state.dshWebTools).map((note) => (
                 <span key={note} className="muted">
                   {note}
@@ -645,6 +654,7 @@ function GatewayContent({
           )}
         </div>
       </div>
+      {clientId === "dsh" && <DshRoutes routes={state.dshRoutes} />}
       {state.configWarning && (
         <div className="inline-error" role="status">
           {state.configWarning}

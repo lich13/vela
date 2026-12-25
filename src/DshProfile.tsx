@@ -5,16 +5,19 @@ import { errorOf, type GatewayState } from "./types";
 import { useTransientError } from "./transient-error";
 import Modal from "./Modal";
 import { useDshCatalog } from "./dsh-catalog";
-import {
-  dshRouteLabel,
-  preferredDshProfile,
-  rememberDshProfile,
-} from "./dsh-profile";
+import DshRoutes from "./DshRoutes";
+import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 
+/**
+ * Attaches every profile. With `keepChosen`, a profile the user sent elsewhere
+ * in DSH stays where it is: the page's one-click sync asks for that, and the
+ * dialog's own confirmation takes every profile back.
+ */
 export async function connectDsh(
   state: GatewayState,
   preview: DshPreview,
   changeModel = false,
+  keepChosen = false,
 ) {
   if (!preview.profile) throw new Error("没有可用的 DSH profile");
   const result = await command("attach_dsh_profiles", {
@@ -27,6 +30,7 @@ export async function connectDsh(
     },
     expectedRevision: state.revision,
     previewRevision: preview.revision,
+    ...(keepChosen ? { keepChosen: true } : {}),
   });
   const failed = result.results.filter((item) => item.status !== "success");
   if (failed.length)
@@ -163,27 +167,7 @@ export default function DshProfile({
             {catalog.error}
           </p>
         )}
-        {!!preview?.states.length && (
-          <div className="dsh-routes">
-            <span className="muted">各 profile 新会话线路</span>
-            <ul className="dsh-results" aria-label="各 profile 新会话线路">
-              {preview.states.map(({ profile, current }) => (
-                <li key={profile}>
-                  <span>{profile}</span>
-                  {/* The ones that go elsewhere are the ones to notice. */}
-                  <span
-                    className={current.kind === "gateway" ? "muted" : undefined}
-                  >
-                    {dshRouteLabel(current)}
-                  </span>
-                  {current.kind === "unknown" && current.reason && (
-                    <span className="form-error">{current.reason}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <DshRoutes routes={preview?.states} />
         {!!preview?.providers?.length && (
           <ul className="dsh-results">
             {preview.providers

@@ -1,7 +1,14 @@
 import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import type { ClientId, GatewayState, ProviderQuota } from "./types";
+import type {
+  ClientId,
+  CurrentConnection,
+  DshProfileCurrent,
+  GatewayState,
+  ProviderQuota,
+} from "./types";
+import type { DshPreview } from "./bridge-contracts";
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
@@ -1577,5 +1584,172 @@ describe("page errors", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("DSH profiles on the gateway page", () => {
+  const current = (
+    kind: CurrentConnection["kind"],
+    more: Partial<CurrentConnection> = {},
+  ): CurrentConnection => ({
+    kind,
+    model: null,
+    modelSource: null,
+    warning: null,
+    ...more,
+  });
+  const elsewhere: DshProfileCurrent[] = [
+    { profile: "desktop", current: current("official") },
+    { profile: "acp", current: current("gateway") },
+  ];
+  /** Answers the page and the attach dialog, with a preview of `states`. */
+  const serve = (states: DshProfileCurrent[]) =>
+    mock.command.mockImplementation(async (name: string) => {
+      if (name === "get_gateway") return structuredClone(state);
+      if (name === "dsh_official_models") return { models: [], error: null };
+      if (name === "preview_dsh_profile")
+        return {
+          profiles: ["desktop", "acp"],
+          profile: "desktop",
+          protocol: "chat_completions",
+          revision: "fixture-preview",
+          models: [],
+          attached: state.running,
+          model: "deepseek-flash",
+          makeDefault: true,
+          warning: null,
+          current: current("mixed"),
+          states,
+          providers: [],
+        } satisfies DshPreview;
+      if (name === "attach_dsh_profiles")
+        return {
+          state: structuredClone(state),
+          results: [{ profile: "desktop", status: "success", error: null }],
+        };
+    });
+  beforeEach(() => {
+    localStorage.setItem("vela.main.client", "dsh");
+    state = {
+      ...state,
+      clientId: "dsh",
+      running: true,
+      mode: "auto",
+      dshProfile: {
+        profile: "desktop",
+        protocol: "chat_completions",
+        model: null,
+        makeDefault: true,
+      },
+      dshRoutes: elsewhere,
+    };
+    serve(elsewhere);
+  });
+
+  it("names where each profile's sessions start under the actions, and no profile beside the button", async () => {
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    const list = await screen.findByRole("list", {
+      name: "各 profile 新会话线路",
+    });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(["desktop官方 Key", "acp网关"]);
+    // The profile that left is the one that stands out.
+    expect(within(list).getByText("官方 Key")).not.toHaveClass("muted");
+    expect(within(list).getByText("网关")).toHaveClass("muted");
+    expect(
+      document.querySelector(".gateway-action-row")!.nextElementSibling,
+    ).toBe(list.parentElement);
+    // The attached profile's name no longer stands beside the button.
+    const actions = screen.getByRole("button", { name: "同步 DSH" })
+      .parentElement!;
+    expect(within(actions).queryByText("desktop")).not.toBeInTheDocument();
+
+    // No profile to name, or an instance that tells none: no list.
+    act(() => mock.listeners.get("gateway-state")!({ ...state, dshRoutes: [] }));
+    expect(screen.queryByRole("list", { name: "各 profile 新会话线路" })).toBeNull();
+    const { dshRoutes: _, ...old } = state;
+    act(() => mock.listeners.get("gateway-state")!(old));
+    expect(screen.queryByRole("list", { name: "各 profile 新会话线路" })).toBeNull();
+  });
+
+  it("syncs in one click and leaves a profile sent elsewhere where it is", async () => {
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
+    expect(calls("attach_dsh_profiles")).toEqual([
+      [
+        "attach_dsh_profiles",
+        {
+          all: true,
+          options: {
+            profile: "desktop",
+            protocol: "chat_completions",
+            model: null,
+            makeDefault: true,
+          },
+          expectedRevision: state.revision,
+          previewRevision: "fixture-preview",
+          keepChosen: true,
+        },
+      ],
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("asks before an instance that keeps no choice takes a profile back, and takes it back as confirmed", async () => {
+    // An instance before v0.65.0 tells no routes and ignores `keepChosen`.
+    const { dshRoutes: _, ...old } = state;
+    state = old;
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "同步 DSH" }),
+    );
+    expect(calls("attach_dsh_profiles")).toHaveLength(0);
+    expect(notify).not.toHaveBeenCalled();
+    // The dialog names the profile that would be taken back.
+    expect(
+      within(
+        await dialog.findByRole("list", { name: "各 profile 新会话线路" }),
+      ).getByText("官方 Key"),
+    ).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "同步" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
+    expect(calls("attach_dsh_profiles")).toHaveLength(1);
+    expect(calls("attach_dsh_profiles")[0][1]).not.toHaveProperty("keepChosen");
+  });
+
+  it("syncs such an instance at once while every profile is the gateway's, and attaches one for the first time at once", async () => {
+    const { dshRoutes: _, ...old } = state;
+    state = old;
+    serve([
+      { profile: "desktop", current: current("gateway") },
+      { profile: "acp", current: current("gateway") },
+    ]);
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    const first = render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    first.unmount();
+
+    // Nothing is attached yet, so no profile is a choice to take back.
+    state = { ...state, running: false, dshProfile: null };
+    serve(elsewhere);
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "导入并接入" }));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith("DSH 已接入，自动切换已启用"),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls("attach_dsh_profiles")).toHaveLength(2);
   });
 });
