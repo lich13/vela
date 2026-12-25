@@ -606,14 +606,18 @@ function QuickContent({
                           {p.specialOnly && (
                             <span className="provider-binding">仅特殊请求</span>
                           )}
-                          <QuotaInfo
-                            compact
-                            terse
-                            clientId={clientId}
-                            provider={p}
-                            quota={quota.quotaFor(p)}
-                            refresh={() => void quota.refresh(p.id)}
-                          />
+                          {/* Switched off, its quota has no capsule and
+                              nothing to refresh. */}
+                          {!p.quotaOff && (
+                            <QuotaInfo
+                              compact
+                              terse
+                              clientId={clientId}
+                              provider={p}
+                              quota={quota.quotaFor(p)}
+                              refresh={() => void quota.refresh(p.id)}
+                            />
+                          )}
 
                           <button
                             className="quick-select"

@@ -576,7 +576,8 @@ export type ProviderQuota = {
   providerId: string;
   version: string;
   state: "idle" | "loading" | "ok" | "unsupported" | "error";
-  source: "sub2api" | "newapi" | null;
+  /** `deepseek` is DeepSeek's own balance, read with the provider's key; an instance before v0.65.0 sends none. */
+  source: "sub2api" | "newapi" | "deepseek" | null;
   checkedAt: number | null;
   successAt: number | null;
   retryAt: number | null;

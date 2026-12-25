@@ -227,6 +227,11 @@
   margin-right: auto;
 }
 
+/* In the capsule's place where a provider's quota is switched off. */
+.provider-main .provider-spacer {
+  margin-right: auto;
+}
+
 .priority {
   display: inline-flex;
   align-items: center;

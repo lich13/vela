@@ -805,14 +805,20 @@ function GatewayContent({
                     {p.specialOnly && (
                       <span className="provider-binding">仅特殊请求</span>
                     )}
-                    <QuotaInfo
-                      compact
-                      clientId={clientId}
-                      provider={p}
-                      quota={quota.quotaFor(p)}
-                      refresh={() => void quota.refresh(p.id)}
-                      details={() => setDialog({ kind: "quota", item: p })}
-                    />
+                    {p.quotaOff ? (
+                      // Its quota is switched off: no capsule and nothing to
+                      // refresh, and what follows stays on the right.
+                      <span className="provider-spacer" />
+                    ) : (
+                      <QuotaInfo
+                        compact
+                        clientId={clientId}
+                        provider={p}
+                        quota={quota.quotaFor(p)}
+                        refresh={() => void quota.refresh(p.id)}
+                        details={() => setDialog({ kind: "quota", item: p })}
+                      />
+                    )}
                     {status && (
                       <button
                         className="provider-alert"

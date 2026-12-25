@@ -1970,3 +1970,31 @@ describe("a provider kept for what it takes over", () => {
     ).toBeInTheDocument();
   });
 });
+
+it("shows no quota and no refresh for a provider whose quota is switched off, and asks nothing of it", async () => {
+  const [off, asked] = state.providers;
+  // The other says nothing of the switch, as an instance before it: asked.
+  off.quotaOff = true;
+  render(<Gateway notify={() => {}} />);
+  const row = (await screen.findByText(off.name, { selector: ".provider-title" }))
+    .closest<HTMLElement>("[data-provider-id]")!;
+  expect(within(row).queryByLabelText(`${off.name} 额度`)).toBeNull();
+  expect(
+    within(row).queryByRole("button", { name: `刷新 ${off.name} 额度` }),
+  ).toBeNull();
+  // The rest of the row keeps its place on the right.
+  expect(row.querySelector(".provider-main .provider-spacer")).not.toBeNull();
+  expect(screen.getByLabelText(`${asked.name} 额度`)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(mock.command).toHaveBeenCalledWith("query_provider_quota", {
+      clientId: "codex",
+      providerId: asked.id,
+      force: false,
+    }),
+  );
+  expect(
+    calls("query_provider_quota").some(
+      ([, args]) => args.providerId === off.id,
+    ),
+  ).toBe(false);
+});

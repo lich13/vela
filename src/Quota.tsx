@@ -98,7 +98,8 @@ export function useProviderQuota(
   const refresh = useCallback(
     (id: string, force = true): Promise<void> => {
       const provider = latest.current.find((p) => p.id === id);
-      if (!provider) return Promise.resolve();
+      // A provider whose quota is switched off is asked nothing.
+      if (!provider || provider.quotaOff) return Promise.resolve();
       const flight = `${clientId}:${id}:${provider.quotaVersion}`;
       const existing = flights.current.get(flight);
       if (existing) return existing;
@@ -145,7 +146,11 @@ export function useProviderQuota(
     },
     [accept, clientId, refreshSeconds],
   );
-  const identity = providers.map((p) => p.id + p.quotaVersion).join("|");
+  // The schedule is made of the providers whose quota is asked for.
+  const identity = providers
+    .filter((p) => !p.quotaOff)
+    .map((p) => p.id + p.quotaVersion)
+    .join("|");
   const quotaFor = (p: Provider) => {
     const q = values[p.id];
     return q?.version === p.quotaVersion ? q : (p.quota ?? undefined);
@@ -156,6 +161,7 @@ export function useProviderQuota(
       : refreshSeconds;
   let earliestDeadline = Infinity;
   for (const p of providers) {
+    if (p.quotaOff) continue;
     const q = quotaFor(p);
     const at = Math.max(
       q?.nextRefreshAt ?? (q?.checkedAt ? q.checkedAt + delayFor(q) : 0),
@@ -175,6 +181,7 @@ export function useProviderQuota(
       let next = Infinity;
       const due: Promise<void>[] = [];
       for (const p of latest.current) {
+        if (p.quotaOff) continue;
         const cached = snapshots.current[p.id];
         const q = cached?.version === p.quotaVersion ? cached : p.quota;
         const at = Math.max(
@@ -189,6 +196,7 @@ export function useProviderQuota(
         const afterNow = Date.now() / 1000;
         next = Infinity;
         for (const p of latest.current) {
+          if (p.quotaOff) continue;
           const cached = snapshots.current[p.id];
           const q = cached?.version === p.quotaVersion ? cached : p.quota;
           const fallback = afterNow + delayFor(q);
@@ -207,6 +215,12 @@ export function useProviderQuota(
   }, [active, visible, frozen, identity, nextDeadline, refreshSeconds, refresh]);
   return { quotaFor, refresh };
 }
+/** Where a quota was read from, as the details name it. */
+const QUOTA_SOURCES: Record<NonNullable<ProviderQuota["source"]>, string> = {
+  sub2api: "Sub2API",
+  newapi: "New API",
+  deepseek: "DeepSeek",
+};
 function emptyQuota(p: Provider): ProviderQuota {
   return {
     providerId: p.id,
@@ -421,12 +435,7 @@ export function QuotaInfo({
   const compactHeadline = terse && quota?.plans[0]
     ? capsuleAmount(quota.plans[0], "未返回额度")
     : formatHeadline(capsuleAmount);
-  const source =
-    quota?.source === "sub2api"
-      ? "Sub2API"
-      : quota?.source === "newapi"
-        ? "New API"
-        : "";
+  const source = quota?.source ? QUOTA_SOURCES[quota.source] : "";
   const expiry = quota?.expiresAtUnix
     ? shortDate(quota.expiresAtUnix * 1000)
     : quota?.expiresAt

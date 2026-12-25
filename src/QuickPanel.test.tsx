@@ -1169,3 +1169,35 @@ it("marks a provider kept for what it takes over, numbers it among none and neve
     screen.getByRole("button", { name: `选择 ${gateway.providers[1].name}` }),
   ).toBeEnabled();
 });
+
+it("shows no quota and no refresh for a provider whose quota is switched off, and asks nothing of it", async () => {
+  const gateway = structuredClone(gatewayDemo);
+  const [off, asked] = gateway.providers;
+  off.quotaOff = true;
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(
+    async (name: string, args: Record<string, unknown>) =>
+      name === "get_gateway" ? structuredClone(gateway) : original(name, args),
+  );
+  render(<QuickPanel />);
+  const row = (await screen.findByText(off.name)).closest<HTMLElement>(
+    "[data-provider-id]",
+  )!;
+  expect(within(row).queryByLabelText(`${off.name} 额度`)).toBeNull();
+  expect(
+    within(row).queryByRole("button", { name: `刷新 ${off.name} 额度` }),
+  ).toBeNull();
+  expect(screen.getByLabelText(`${asked.name} 额度`)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(mock.command).toHaveBeenCalledWith("query_provider_quota", {
+      clientId: "codex",
+      providerId: asked.id,
+      force: false,
+    }),
+  );
+  expect(
+    calls("query_provider_quota").some(
+      ([, args]) => args.providerId === off.id,
+    ),
+  ).toBe(false);
+});
