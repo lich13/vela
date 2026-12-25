@@ -30,6 +30,7 @@ import ClaudeModelMapping from "./ClaudeModelMapping";
 import ProviderEndpoints from "./ProviderEndpoints";
 import { useProviderAbilities } from "./ProviderAbilities";
 import { limitLabel } from "./limit-labels";
+import { isDeepSeekOfficial } from "./deepseek-host";
 import AccountProviderFields, {
   ACCOUNT_KIND_NAMES,
   accountKinds,
@@ -291,7 +292,7 @@ function ProviderApiForm({
     clientId === "dsh" ||
     (clientId === "grok" && protocol === "responses");
   // DSH's search and fetch tools call endpoints of their own, which name no
-  // model and which few providers have: a new provider starts with both off.
+  // model and which few providers have.
   const toolsOffered = clientId === "dsh";
   const abilities = useProviderAbilities(clientId, protocol, dialog.item, busy);
   const searchModelOffered = !toolsOffered && clientId !== "agy";
@@ -310,14 +311,24 @@ function ProviderApiForm({
   );
   const authOffered = clientId === "pi" && protocol === "messages";
   const threadsOffered = clientId === "pi" && protocol !== "gemini_native";
-  const [takeWebSearch, setTakeWebSearch] = useState(
+  // A new provider takes the searches over too. A new DSH provider's two
+  // tools are on where both endpoints are known to be there, at DeepSeek's
+  // own address and on a DeepSeek account, and off anywhere else: null goes
+  // by what the form holds now, until the option is set by hand.
+  const [searchPick, setTakeWebSearch] = useState<boolean | null>(
     dialog.item
       ? Boolean(dialog.item.takeWebSearch)
-      : !toolsOffered && clientId !== "agy",
+      : toolsOffered
+        ? null
+        : true,
   );
-  const [takeWebFetch, setTakeWebFetch] = useState(
-    Boolean(dialog.item?.takeWebFetch),
+  const [fetchPick, setTakeWebFetch] = useState<boolean | null>(
+    dialog.item || !toolsOffered ? Boolean(dialog.item?.takeWebFetch) : null,
   );
+  const bothTools =
+    kind === "deepseek_account" || (!kind && isDeepSeekOfficial(baseUrl));
+  const takeWebSearch = searchPick ?? bothTools;
+  const takeWebFetch = fetchPick ?? bothTools;
   // What a takeover's model and effort send while its option is switched off
   // or hidden.
   const savedTakeover = {
