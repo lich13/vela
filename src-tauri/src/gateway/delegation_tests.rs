@@ -340,8 +340,53 @@ async fn a_taker_without_a_model_runs_what_the_client_asked_for() {
     f.stop().await;
 }
 
+/// The usage records once `done` holds of them. An attempt is written when
+/// it ends, and the last of a request may follow the client's answer.
+async fn recorded_once(usage: &Service, done: impl Fn(&[Record]) -> bool) -> Vec<Record> {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let rows = records(usage);
+            if done(&rows) {
+                return rows;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("fixture usage record was not written")
+}
+/// Whether the last attempt of each of the `count` records was `provider`'s.
+fn ended_at(rows: &[Record], count: usize, provider: &str) -> bool {
+    rows.len() == count
+        && rows.iter().all(|row| {
+            row.attempts
+                .last()
+                .is_some_and(|attempt| attempt.provider.as_deref() == Some(provider))
+        })
+}
+/// Who was asked for the request, in order, and as what.
+fn chain(row: &Record) -> Vec<(String, Option<RoutingDecision>)> {
+    row.attempts
+        .iter()
+        .map(|attempt| (attempt.provider.clone().unwrap(), attempt.routing_decision))
+        .collect()
+}
+/// The fixture's provider at `index` takes no ordinary request from here.
+fn special(f: &Fixture, index: usize) {
+    f.edit(saving(
+        f,
+        index,
+        DelegateEdit {
+            special_only: Some(true),
+            ..Default::default()
+        },
+    ));
+}
+const FAILURE: &str =
+    r#"{"type":"error","error":{"type":"api_error","message":"fixture failure"}}"#;
+
 #[tokio::test]
-async fn a_request_its_taker_does_not_serve_is_answered_and_stays_out_of_the_queue() {
+async fn a_request_its_taker_does_not_serve_falls_to_the_ordinary_queue_as_the_client_sent_it() {
     // A failing service, a refused request, a refused key, and no service at all.
     for failure in [Some(500), Some(400), Some(401), None] {
         let (main, main_seen) =
@@ -365,39 +410,62 @@ async fn a_request_its_taker_does_not_serve_is_answered_and_stays_out_of_the_que
             })));
         }
         takes(&f, 1, None, Some("aux-model"));
+        efforts(&f, 1, "", "low");
         f.start().await;
 
-        let (status, _) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
-        // The client is answered with the taker's failure.
-        assert_eq!(status, failure.unwrap_or(502), "{failure:?}");
-        // The ordinary queue, which could serve the request, is not asked.
-        assert!(main_seen.lock().is_empty(), "{failure:?}");
+        // The ordinary queue has the request after the taker, as the client
+        // sent it: on the client's model, and at no effort of the taker's.
+        let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+        assert_eq!(
+            (status, body.as_ref()),
+            (200, message("msg_main_1").as_bytes()),
+            "{failure:?}"
+        );
+        assert_eq!(
+            main_seen.lock().as_slice(),
+            [Bytes::from_static(ASKED)],
+            "{failure:?}"
+        );
         assert_eq!(
             side_seen.lock().is_empty(),
             failure.is_none(),
             "{failure:?}"
         );
 
-        let rows = recorded(&f.usage, 1).await;
-        let attempts = &rows[0].attempts;
-        assert!(!attempts.is_empty(), "{failure:?}");
-        for attempt in attempts {
+        // What the taker made of it stays in the request's record, ahead of
+        // the attempt of the ordinary queue, which is recorded as one.
+        let rows = recorded_once(&f.usage, |rows| ended_at(rows, 1, &ids[0])).await;
+        let (served, taken) = rows[0].attempts.split_last().unwrap();
+        assert!(!taken.is_empty(), "{failure:?}");
+        for attempt in taken {
             assert_eq!(attempt.provider.as_deref(), Some(ids[1].as_str()));
             assert_eq!(attempt.status, failure);
             assert_eq!(attempt.upstream_model.as_deref(), Some("aux-model"));
+            assert_eq!(
+                attempt.routing_decision,
+                Some(RoutingDecision::AuxiliaryTakeover)
+            );
         }
+        assert_eq!(
+            (
+                served.status,
+                &served.upstream_model,
+                &served.reasoning_effort
+            ),
+            (Some(200), &None, &None),
+            "{failure:?}"
+        );
+        assert_ne!(
+            served.routing_decision,
+            Some(RoutingDecision::AuxiliaryTakeover)
+        );
         f.stop().await;
     }
 }
 
 #[tokio::test]
-async fn the_takers_of_a_kind_are_asked_in_list_order_and_the_ordinary_queue_never() {
-    let failing = || {
-        answered(
-            500,
-            r#"{"type":"error","error":{"type":"api_error","message":"fixture failure"}}"#.into(),
-        )
-    };
+async fn the_takers_of_a_kind_are_asked_in_list_order_and_the_ordinary_queue_after_them() {
+    let failing = || answered(500, FAILURE.into());
     let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
     let (first, first_seen) = upstream(move |_| failing()).await;
     // The second taker serves its first request only.
@@ -428,65 +496,115 @@ async fn the_takers_of_a_kind_are_asked_in_list_order_and_the_ordinary_queue_nev
     assert_eq!(parsed(&second_seen.lock()[0]), sent);
     assert!(main_seen.lock().is_empty());
 
-    // With every taker failing it, the client is answered with the last
-    // one's failure; the request is still not the ordinary queue's.
+    // With every taker failing it, the request is the ordinary queue's, as
+    // the client sent it.
     let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
-    assert_eq!(status, 500);
-    assert!(String::from_utf8_lossy(&body).contains("fixture failure"));
-    assert!(main_seen.lock().is_empty());
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_main_1").as_bytes())
+    );
+    assert_eq!(main_seen.lock().as_slice(), [Bytes::from_static(ASKED)]);
     assert_eq!((first_seen.lock().len(), second_seen.lock().len()), (2, 2));
 
-    let rows = recorded(&f.usage, 2).await;
-    let asked = |row: &Record| -> Vec<_> {
-        row.attempts
-            .iter()
-            .map(|attempt| (attempt.provider.clone().unwrap(), attempt.routing_decision))
-            .collect()
-    };
+    let rows = recorded_once(&f.usage, |rows| {
+        rows.len() == 2 && rows.iter().map(|row| row.attempts.len()).sum::<usize>() == 5
+    })
+    .await;
     let taken = Some(RoutingDecision::AuxiliaryTakeover);
     let served = rows
         .iter()
         .find(|row| row.attempts.len() == 2)
         .expect("the request the second taker served");
     assert_eq!(
-        asked(served),
+        chain(served),
         [(ids[1].clone(), taken), (ids[2].clone(), taken)]
     );
-    let failed = rows
-        .iter()
-        .find(|row| !std::ptr::eq(*row, served))
-        .expect("the request every taker failed");
+    let fallen = chain(
+        rows.iter()
+            .find(|row| row.attempts.len() == 3)
+            .expect("the request every taker failed"),
+    );
     assert_eq!(
-        asked(failed),
+        fallen[..2],
         [(ids[1].clone(), taken), (ids[2].clone(), taken)]
     );
+    assert_eq!(fallen[2].0, ids[0]);
+    assert_ne!(fallen[2].1, taken);
     f.stop().await;
 }
 
 #[tokio::test]
-async fn a_kind_its_takers_cannot_serve_is_refused_and_not_the_ordinary_queues() {
+async fn a_provider_that_takes_nothing_else_is_asked_before_the_ordinary_queues_takers() {
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    let (only, only_seen) = upstream(|n| match n {
+        1 => answered(200, message("msg_only_1")),
+        _ => answered(500, FAILURE.into()),
+    })
+    .await;
+    let (f, ids) = pair(ClientId::Claude, &main, &only).await;
+    // Both take errands: the first in the list, and the one that takes no
+    // ordinary request.
+    takes(&f, 0, None, Some("main-model"));
+    takes(&f, 1, None, Some("only-model"));
+    special(&f, 1);
+    f.start().await;
+
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_only_1").as_bytes())
+    );
+    assert_eq!(parsed(&only_seen.lock()[0]), on_model(ASKED, "only-model"));
+    assert!(main_seen.lock().is_empty());
+    // Once it fails the request, the taker of the ordinary queue has it.
+    let (status, _) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(status, 200);
+    assert_eq!(parsed(&main_seen.lock()[0]), on_model(ASKED, "main-model"));
+    // The conversation is never its own, however the ordinary queue fares.
+    for _ in 0..2 {
+        let (status, _) = send(&f.gateway, "/v1/messages", &[], ASKED).await;
+        assert_eq!(status, 200);
+    }
+    assert_eq!((main_seen.lock().len(), only_seen.lock().len()), (3, 2));
+    f.edit(Edit::QueueProvider {
+        id: ids[0].clone(),
+        queued: false,
+    });
+    let (status, _) = send(&f.gateway, "/v1/messages", &[], ASKED).await;
+    assert_eq!(status, 503);
+    assert_eq!((main_seen.lock().len(), only_seen.lock().len()), (3, 2));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_kind_its_takers_cannot_serve_is_the_ordinary_queues() {
     let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
     let (side, side_seen) = upstream(|n| answered(200, message(&format!("msg_side_{n}")))).await;
     let (f, ids) = pair(ClientId::Claude, &main, &side).await;
     takes(&f, 1, None, Some(""));
-    // The only taker of errands does not serve the model the client asks for.
+    special(&f, 1);
+    // The only taker of errands does not serve the model the client asks for:
+    // it is as though none took them.
     f.edit(Edit::ModelsProvider {
         id: ids[1].clone(),
         allowed_models: Some(vec!["other-model".into()]),
     });
     f.start().await;
     let (status, _) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
-    assert_eq!(status, 503);
-    assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (0, 0));
-    // The conversation is still the ordinary queue's.
-    let (status, _) = send(&f.gateway, "/v1/messages", &[], ASKED).await;
     assert_eq!(status, 200);
     assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (1, 0));
+    assert_eq!(main_seen.lock()[0].as_ref(), ASKED);
+    let rows = recorded(&f.usage, 1).await;
+    assert_eq!(rows[0].attempts.len(), 1);
+    assert_ne!(
+        rows[0].attempts[0].routing_decision,
+        Some(RoutingDecision::AuxiliaryTakeover)
+    );
     f.stop().await;
 }
 
 #[tokio::test]
-async fn a_model_a_taker_lacks_sends_the_request_to_the_next_taker_alone() {
+async fn a_model_a_taker_lacks_sends_the_request_to_the_next_taker_or_the_ordinary_queue() {
     let missing = || {
         answered(
             404,
@@ -520,22 +638,19 @@ async fn a_model_a_taker_lacks_sends_the_request_to_the_next_taker_alone() {
         f.edit(edit);
         f.start().await;
         let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
-        if next {
-            assert_eq!(
-                (status, body.as_ref()),
-                (200, message("msg_second_1").as_bytes()),
-                "{endless}"
-            );
-        } else {
-            assert_eq!(status, 404);
-        }
+        let served = if next { "msg_second_1" } else { "msg_main_1" };
+        assert_eq!(
+            (status, body.as_ref()),
+            (200, message(served).as_bytes()),
+            "{endless} {next}"
+        );
         assert_eq!(
             (
                 main_seen.lock().len(),
                 first_seen.lock().len(),
                 second_seen.lock().len()
             ),
-            (0, 1, usize::from(next)),
+            (usize::from(!next), 1, usize::from(next)),
             "{endless} {next}"
         );
         f.stop().await;
@@ -596,24 +711,25 @@ async fn an_endless_taker_retries_a_rate_limit_where_it_was() {
 }
 
 #[tokio::test]
-async fn a_request_waits_in_line_once_no_taker_of_its_kind_has_room() {
+async fn a_request_no_taker_has_room_for_waits_in_line_only_where_the_ordinary_queue_has_none() {
     let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
     let (first, first_seen) = upstream(|n| answered(200, message(&format!("msg_first_{n}")))).await;
     let (second, second_seen) =
         upstream(|n| answered(200, message(&format!("msg_second_{n}")))).await;
     let (f, ids) = listed(ClientId::Claude, &[&main, &first, &second]).await;
     for index in [1, 2] {
-        takes(&f, index, None, Some(""));
+        takes(&f, index, None, Some("aux-model"));
+        special(&f, index);
+    }
+    for id in &ids {
         f.edit(Edit::ConcurrencyProvider {
-            id: ids[index].clone(),
+            id: id.clone(),
             max_concurrency: 1,
         });
     }
-    // The wait for a taker is cut short of the request's whole waiting
-    // budget, which would otherwise answer the client first.
     let mut settings = f.gateway.view().settings.clone();
-    settings.queue_seconds = 2;
-    settings.retry_budget_seconds = 2;
+    settings.queue_seconds = 1;
+    settings.retry_budget_seconds = 4;
     f.edit(Edit::Settings { settings });
     f.start().await;
     let seen = || {
@@ -632,32 +748,45 @@ async fn a_request_waits_in_line_once_no_taker_of_its_kind_has_room() {
     assert!(started.elapsed() < Duration::from_millis(900));
     assert_eq!(seen(), (0, 0, 1));
 
-    // With none of them free the request waits for the first, rather than
-    // going to the ordinary queue, which has room.
+    // With none of them free the request is the ordinary queue's at once,
+    // which has room, as the client sent it.
     let second_held = occupy(&f, &ids[2]).await;
+    let started = std::time::Instant::now();
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_main_1").as_bytes())
+    );
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert_eq!(seen(), (1, 0, 1));
+    assert_eq!(main_seen.lock()[0].as_ref(), ASKED);
+
+    // With no room there either, the request waits in line for the first
+    // taker.
+    let main_held = occupy(&f, &ids[0]).await;
     let gateway = f.gateway.clone();
     let waiting =
         tokio::spawn(async move { send(&gateway, "/v1/messages", &[AUXILIARY], ASKED).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!waiting.is_finished());
-    assert_eq!(seen(), (0, 0, 1));
+    assert_eq!(seen(), (1, 0, 1));
     drop(first_held);
     let (status, body) = waiting.await.unwrap();
     assert_eq!(
         (status, body.as_ref()),
         (200, message("msg_first_1").as_bytes())
     );
-    assert_eq!(seen(), (0, 1, 1));
+    assert_eq!(seen(), (1, 1, 1));
 
-    // A wait that outlasts the queue's patience is answered as a full
-    // queue is, and not by the ordinary queue.
+    // A wait that outlasts the queue's patience ends in the ordinary queue,
+    // which answers as a full queue does once it has waited its own.
     let first_held = occupy(&f, &ids[1]).await;
     let started = std::time::Instant::now();
     let (status, _) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
     assert_eq!(status, 429);
-    assert!(started.elapsed() >= Duration::from_millis(900));
-    assert_eq!(seen(), (0, 1, 1));
-    drop((first_held, second_held));
+    assert!(started.elapsed() >= Duration::from_millis(1800));
+    assert_eq!(seen(), (1, 1, 1));
+    drop((main_held, first_held, second_held));
     f.stop().await;
 }
 
@@ -905,13 +1034,20 @@ async fn a_claude_search_goes_to_the_provider_that_takes_searches() {
     const CONVERSATION: &[u8] = br#"{"model":"claude-fixture","stream":false,"max_tokens":32,
       "tools":[{"name":"WebSearch","description":"fixture","input_schema":{"type":"object"}}],
       "messages":[{"role":"user","content":"fixture"}]}"#;
-    let failing = || {
+    let failing = || answered(500, FAILURE.into());
+    // Its second request is a search.
+    let (main, main_seen) = upstream(|n| {
+        let id = format!("msg_main_{n}");
         answered(
-            500,
-            r#"{"type":"error","error":{"type":"api_error","message":"fixture failure"}}"#.into(),
+            200,
+            if n == 2 {
+                searched_message(&id)
+            } else {
+                message(&id)
+            },
         )
-    };
-    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    })
+    .await;
     // Its first request is the search.
     let (errand, errand_seen) = upstream(|n| {
         let id = format!("msg_errand_{n}");
@@ -993,14 +1129,28 @@ async fn a_claude_search_goes_to_the_provider_that_takes_searches() {
     assert_eq!(seen(), (1, 2, 2));
     assert_eq!(main_seen.lock()[0].as_ref(), CONVERSATION);
 
-    // A search its provider does not serve is answered with that failure:
-    // it goes neither to the ordinary queue nor on to the providers that
-    // take errands.
-    let (status, _) = send(&f.gateway, "/v1/messages", &[AUXILIARY], SEARCH).await;
-    assert_ne!(status, 200);
-    assert_eq!(seen(), (1, 2, 3));
+    // A search its provider does not serve is the ordinary queue's, as the
+    // client sent it: it does not go on to the providers that take errands
+    // as one of theirs.
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], SEARCH).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, searched_message("msg_main_2").as_bytes())
+    );
+    assert_eq!(seen(), (2, 2, 3));
+    assert_eq!(main_seen.lock()[1].as_ref(), SEARCH);
 
-    let rows = recorded(&f.usage, 6).await;
+    let rows = recorded_once(&f.usage, |rows| {
+        rows.len() == 6 && rows.iter().map(|row| row.attempts.len()).sum::<usize>() == 7
+    })
+    .await;
+    let fallen = chain(rows.iter().find(|row| row.attempts.len() == 2).unwrap());
+    assert_eq!(
+        fallen[0],
+        (ids[2].clone(), Some(RoutingDecision::WebSearchTakeover))
+    );
+    assert_eq!(fallen[1].0, ids[0]);
+    assert_ne!(fallen[1].1, Some(RoutingDecision::WebSearchTakeover));
     let taken: Vec<_> = rows
         .iter()
         .flat_map(|row| &row.attempts)
@@ -1190,7 +1340,9 @@ async fn claude_auxiliary_with_web_search_reaches_queued_search_taker_outside_th
       "tools":[{"type":"web_search_20250305","name":"web_search"}],
       "messages":[{"role":"user","content":"find docs"}]}"#;
     let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
-    let (side, side_seen) = upstream(|n| answered(200, message(&format!("msg_side_{n}")))).await;
+    // An answer that shows no search is one the ordinary queue is asked for.
+    let (side, side_seen) =
+        upstream(|n| answered(200, searched_message(&format!("msg_side_{n}")))).await;
     let (f, _ids) = pair(ClientId::Claude, &main, &side).await;
     searches(&f, 1, Some(("search-model", "")));
     f.start().await;
@@ -1227,33 +1379,34 @@ async fn editable_digest_advances_revision_on_model_map_and_delegates() {
     assert_ne!(r1, r2, "delegates edit must advance gateway view revision");
 }
 
+/// An upstream that keeps what it is sent, tells `arrived` of each request
+/// and answers it with a failure once `proceed` is told.
+async fn held(
+    arrived: &Arc<tokio::sync::Notify>,
+    proceed: &Arc<tokio::sync::Notify>,
+) -> (LoopbackServer, Seen) {
+    let seen = Seen::default();
+    let (bodies, arrived, proceed) = (seen.clone(), arrived.clone(), proceed.clone());
+    let upstream = server(move |request, _| {
+        let (bodies, arrived, proceed) = (bodies.clone(), arrived.clone(), proceed.clone());
+        async move {
+            let body = request.into_body().collect().await.unwrap().to_bytes();
+            bodies.lock().push(body);
+            arrived.notify_one();
+            proceed.notified().await;
+            answered(500, FAILURE.into())
+        }
+    })
+    .await;
+    (upstream, seen)
+}
+
 #[tokio::test]
-async fn manual_mode_delegated_request_does_not_switch_to_newly_selected_taker_after_upstream_attempt(
-) {
+async fn in_manual_mode_a_request_its_taker_failed_goes_on_to_the_provider_chosen_since() {
     for manual_resend in [false, true] {
         let arrived = Arc::new(tokio::sync::Notify::new());
         let proceed = Arc::new(tokio::sync::Notify::new());
-        let arrived_a = arrived.clone();
-        let proceed_a = proceed.clone();
-        let seen_a: Seen = Seen::default();
-        let seen_a_cap = seen_a.clone();
-        let side_a = server(move |request, _| {
-            let arrived_a = arrived_a.clone();
-            let proceed_a = proceed_a.clone();
-            let seen_a_cap = seen_a_cap.clone();
-            async move {
-                let body = request.into_body().collect().await.unwrap().to_bytes();
-                seen_a_cap.lock().push(body);
-                arrived_a.notify_one();
-                proceed_a.notified().await;
-                answered(
-                    500,
-                    r#"{"type":"error","error":{"type":"api_error","message":"manual taker a failed"}}"#
-                        .into(),
-                )
-            }
-        })
-        .await;
+        let (side_a, seen_a) = held(&arrived, &proceed).await;
         let (side_b, seen_b) = upstream(|n| answered(200, message(&format!("msg_b_{n}")))).await;
         let (f, ids) = pair(ClientId::Claude, &side_a, &side_b).await;
         f.edit(Edit::Select { id: ids[0].clone() });
@@ -1268,7 +1421,9 @@ async fn manual_mode_delegated_request_does_not_switch_to_newly_selected_taker_a
             .await
             .unwrap();
 
-        // Switch manual selection to provider B after provider A has started the upstream attempt.
+        // The other provider is chosen once the first has the request. What
+        // holds a request sent once where it is, is the ordinary queue's
+        // rule: the one chosen now takes the errand over next.
         f.edit(Edit::Select { id: ids[1].clone() });
         if manual_resend {
             let req_id = f.gateway.view().pending_requests[0].request_id.clone();
@@ -1277,13 +1432,17 @@ async fn manual_mode_delegated_request_does_not_switch_to_newly_selected_taker_a
             proceed.notify_waiters();
         }
 
-        let (status, _) = call.await.unwrap();
-        assert_ne!(status, 200, "manual_resend={manual_resend}");
+        let (status, body) = call.await.unwrap();
+        assert_eq!(
+            (status, body.as_ref()),
+            (200, message("msg_b_1").as_bytes()),
+            "manual_resend={manual_resend}"
+        );
         assert_eq!(seen_a.lock().len(), 1, "manual_resend={manual_resend}");
         assert_eq!(
-            seen_b.lock().len(),
-            0,
-            "manual_resend={manual_resend}: provider B must receive 0 requests once manual attempt started on A"
+            parsed(&seen_b.lock()[0]),
+            on_model(ASKED, "aux-model-b"),
+            "manual_resend={manual_resend}"
         );
         proceed.notify_waiters();
         f.stop().await;
@@ -1291,8 +1450,118 @@ async fn manual_mode_delegated_request_does_not_switch_to_newly_selected_taker_a
 }
 
 #[tokio::test]
-async fn auto_delegated_request_does_not_restore_ordinary_queue_after_earlier_taker_settled_upstream(
+async fn in_manual_mode_a_provider_that_takes_nothing_else_takes_over_and_the_chosen_one_has_what_it_fails(
 ) {
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    // It serves its first request only.
+    let (only, only_seen) = upstream(|n| match n {
+        1 => answered(200, message("msg_only_1")),
+        _ => answered(500, FAILURE.into()),
+    })
+    .await;
+    let (other, other_seen) = upstream(|n| answered(200, message(&format!("msg_other_{n}")))).await;
+    let (f, ids) = listed(ClientId::Claude, &[&main, &only, &other]).await;
+    takes(&f, 1, None, Some("only-model"));
+    special(&f, 1);
+    // A provider neither chosen nor set to take nothing else takes nothing.
+    takes(&f, 2, None, Some("other-model"));
+    f.edit(Edit::Select { id: ids[0].clone() });
+    f.start().await;
+    let seen = || {
+        (
+            main_seen.lock().len(),
+            only_seen.lock().len(),
+            other_seen.lock().len(),
+        )
+    };
+
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_only_1").as_bytes())
+    );
+    assert_eq!(parsed(&only_seen.lock()[0]), on_model(ASKED, "only-model"));
+    assert_eq!(seen(), (0, 1, 0));
+    // What it fails is the chosen provider's, as the client sent it.
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_main_1").as_bytes())
+    );
+    assert_eq!(main_seen.lock().as_slice(), [Bytes::from_static(ASKED)]);
+    assert_eq!(seen(), (1, 2, 0));
+    // The conversation is the chosen provider's alone.
+    let (status, _) = send(&f.gateway, "/v1/messages", &[], ASKED).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (2, 2, 0));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn in_manual_mode_a_request_back_in_the_ordinary_queue_stays_where_it_was_sent() {
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let proceed = Arc::new(tokio::sync::Notify::new());
+    let (main, main_seen) = held(&arrived, &proceed).await;
+    let (only, only_seen) = upstream(|_| answered(500, FAILURE.into())).await;
+    let (other, other_seen) = upstream(|n| answered(200, message(&format!("msg_other_{n}")))).await;
+    let (f, ids) = listed(ClientId::Claude, &[&main, &only, &other]).await;
+    takes(&f, 1, None, Some("only-model"));
+    special(&f, 1);
+    f.edit(Edit::Select { id: ids[0].clone() });
+    f.start().await;
+
+    // The taker fails the errand, and the chosen provider has it next.
+    let gateway = f.gateway.clone();
+    let call =
+        tokio::spawn(async move { send(&gateway, "/v1/messages", &[AUXILIARY], ASKED).await });
+    tokio::time::timeout(WAIT, arrived.notified())
+        .await
+        .unwrap();
+    assert_eq!(only_seen.lock().len(), 1);
+    // Another is chosen while it is there: what the taker made of the
+    // request did not hold it, and what the ordinary queue sent does.
+    f.edit(Edit::Select { id: ids[2].clone() });
+    proceed.notify_waiters();
+    let (status, body) = call.await.unwrap();
+    assert_eq!(status, 500);
+    assert!(String::from_utf8_lossy(&body).contains("fixture failure"));
+    assert_eq!(main_seen.lock().as_slice(), [Bytes::from_static(ASKED)]);
+    assert!(other_seen.lock().is_empty());
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn with_the_ordinary_queue_failing_it_too_the_client_has_the_last_failure() {
+    let (main, main_seen) = upstream(|_| {
+        answered(
+            500,
+            r#"{"type":"error","error":{"type":"api_error","message":"ordinary failure"}}"#.into(),
+        )
+    })
+    .await;
+    let (only, only_seen) = upstream(|_| answered(500, FAILURE.into())).await;
+    let (f, ids) = pair(ClientId::Claude, &main, &only).await;
+    takes(&f, 1, None, Some("only-model"));
+    special(&f, 1);
+    f.start().await;
+
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(status, 500);
+    assert!(String::from_utf8_lossy(&body).contains("ordinary failure"));
+    assert!(!main_seen.lock().is_empty());
+    // The taker is not asked again as one of the ordinary queue, which it is
+    // not.
+    assert_eq!(only_seen.lock().len(), 1);
+    let rows = recorded_once(&f.usage, |rows| ended_at(rows, 1, &ids[0])).await;
+    assert_eq!(
+        chain(&rows[0])[0],
+        (ids[1].clone(), Some(RoutingDecision::AuxiliaryTakeover))
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_waiting_on_a_taker_taken_out_of_the_queue_falls_to_the_ordinary_queue() {
     for (endless, a_status, a_body) in [
         (
             false,
@@ -1314,6 +1583,9 @@ async fn auto_delegated_request_does_not_restore_ordinary_queue_after_earlier_ta
         let (f, ids) = listed(ClientId::Claude, &[&ordinary, &taker_a, &taker_b]).await;
         takes(&f, 1, None, Some("aux-a"));
         takes(&f, 2, None, Some("aux-b"));
+        for index in [1, 2] {
+            special(&f, index);
+        }
         if endless {
             let mut edit = saving(&f, 1, Default::default());
             if let Edit::SaveProvider { endless_mode, .. } = &mut edit {
@@ -1321,19 +1593,25 @@ async fn auto_delegated_request_does_not_restore_ordinary_queue_after_earlier_ta
             }
             f.edit(edit);
         }
-        f.edit(Edit::ConcurrencyProvider {
-            id: ids[2].clone(),
-            max_concurrency: 1,
-        });
+        for index in [0, 2] {
+            f.edit(Edit::ConcurrencyProvider {
+                id: ids[index].clone(),
+                max_concurrency: 1,
+            });
+        }
         f.start().await;
 
+        // With no room at the second taker nor in the ordinary queue, the
+        // request the first taker failed waits in line for the second.
         let held_b = occupy(&f, &ids[2]).await;
+        let held_ordinary = occupy(&f, &ids[0]).await;
         let gw_req = f.gateway.clone();
         let delegated =
             tokio::spawn(async move { send(&gw_req, "/v1/messages", &[AUXILIARY], ASKED).await });
         settled(|| !taker_a_seen.lock().is_empty() && f.gateway.view().waiting_requests > 0).await;
 
-        // Dequeue both takers while the delegated request is queued at B (`attempted == 0` on B).
+        // Both takers leave the queue while it waits: the request is the
+        // ordinary queue's, whatever the first taker made of it.
         f.edit(Edit::QueueProvider {
             id: ids[1].clone(),
             queued: false,
@@ -1342,24 +1620,292 @@ async fn auto_delegated_request_does_not_restore_ordinary_queue_after_earlier_ta
             id: ids[2].clone(),
             queued: false,
         });
+        drop(held_ordinary);
 
-        let (status, _) = tokio::time::timeout(Duration::from_secs(5), delegated)
+        let (status, body) = tokio::time::timeout(Duration::from_secs(5), delegated)
             .await
             .unwrap()
             .unwrap();
-        assert_ne!(
-            status, 200,
-            "endless={endless}: delegated request must fail instead of falling back to ordinary"
+        assert_eq!(
+            (status, body.as_ref()),
+            (200, message("msg_ord_1").as_bytes()),
+            "endless={endless}"
         );
         assert_eq!(taker_a_seen.lock().len(), 1, "endless={endless}");
         assert_eq!(taker_b_seen.lock().len(), 0, "endless={endless}");
         assert_eq!(
-            ordinary_seen.lock().len(),
-            0,
-            "endless={endless}: ordinary provider must receive 0 requests after taker A already settled upstream"
+            ordinary_seen.lock().as_slice(),
+            [Bytes::from_static(ASKED)],
+            "endless={endless}"
         );
 
         drop(held_b);
         f.stop().await;
     }
+}
+
+#[tokio::test]
+async fn a_provider_that_takes_nothing_else_retries_where_it_was_whatever_the_mode_becomes() {
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    let (only, only_seen) = upstream(|n| match n {
+        1 => answered(
+            429,
+            r#"{"type":"error","error":{"type":"rate_limit_error","message":"rate limit"}}"#.into(),
+        ),
+        _ => answered(200, message(&format!("msg_only_{n}"))),
+    })
+    .await;
+    let (f, ids) = pair(ClientId::Claude, &main, &only).await;
+    takes(&f, 1, None, Some("only-model"));
+    special(&f, 1);
+    let mut edit = saving(&f, 1, Default::default());
+    if let Edit::SaveProvider {
+        endless_mode,
+        limit_retry_seconds,
+        limit_rest_seconds,
+        retry_intensity,
+        ..
+    } = &mut edit
+    {
+        *endless_mode = Some(true);
+        *limit_retry_seconds = Some(1);
+        *limit_rest_seconds = Some(0);
+        *retry_intensity = Some(0);
+    }
+    f.edit(edit);
+    f.start().await;
+
+    let gateway = f.gateway.clone();
+    let call =
+        tokio::spawn(async move { send(&gateway, "/v1/messages", &[AUXILIARY], ASKED).await });
+    settled(|| only_seen.lock().len() == 1).await;
+    // A provider is chosen by hand while the request waits its interval at
+    // the taker, which is one in either mode.
+    f.edit(Edit::Select { id: ids[0].clone() });
+    let (status, body) = call.await.unwrap();
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_only_2").as_bytes())
+    );
+    // So it is for a request that comes with one chosen.
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_only_3").as_bytes())
+    );
+    assert_eq!((main_seen.lock().len(), only_seen.lock().len()), (0, 3));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_codex_command_review_is_left_to_the_others_by_a_taker_set_to_leave_it() {
+    let (main, main_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_main_{n}")))).await;
+    let (side, side_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_side_{n}")))).await;
+    let (next, next_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_next_{n}")))).await;
+    let (f, _) = listed(ClientId::Codex, &[&main, &side, &next]).await;
+    takes(&f, 1, None, Some("aux-model"));
+    special(&f, 1);
+    f.edit(saving(
+        &f,
+        1,
+        DelegateEdit {
+            auxiliary_skips_review: Some(true),
+            ..Default::default()
+        },
+    ));
+    let view = serde_json::to_value(&f.gateway.view().providers[1]).unwrap();
+    assert_eq!(view["auxiliarySkipsReview"], json!(true));
+    f.start().await;
+    let seen = || {
+        (
+            main_seen.lock().len(),
+            side_seen.lock().len(),
+            next_seen.lock().len(),
+        )
+    };
+    // The review of a command, as the agent that runs it and as the thread
+    // it runs in say so.
+    let reviews = [
+        [("x-openai-subagent", "guardian")],
+        [(
+            "x-codex-turn-metadata",
+            r#"{"thread_source":"guardian_review","request_kind":"turn"}"#,
+        )],
+    ];
+    let title = [(
+        "x-codex-turn-metadata",
+        r#"{"thread_source":"thread_title","request_kind":"turn"}"#,
+    )];
+
+    // With no other taker of errands, a review is the ordinary queue's as
+    // it came.
+    for headers in &reviews {
+        let (status, _) = send(&f.gateway, "/v1/responses", headers, TURN).await;
+        assert_eq!(status, 200, "{headers:?}");
+    }
+    assert_eq!(seen(), (2, 0, 0));
+    assert!(main_seen.lock().iter().all(|body| body.as_ref() == TURN));
+    // The taker's other errands are its own.
+    let (status, _) = send(&f.gateway, "/v1/responses", &title, TURN).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (2, 1, 0));
+    assert_eq!(parsed(&side_seen.lock()[0]), on_model(TURN, "aux-model"));
+
+    // A taker that leaves none has the reviews, and the other errands after
+    // the one that takes nothing else.
+    takes(&f, 2, None, Some("next-model"));
+    for (n, headers) in reviews.iter().enumerate() {
+        let (status, _) = send(&f.gateway, "/v1/responses", headers, TURN).await;
+        assert_eq!(status, 200, "{headers:?}");
+        assert_eq!(parsed(&next_seen.lock()[n]), on_model(TURN, "next-model"));
+    }
+    let (status, _) = send(&f.gateway, "/v1/responses", &title, TURN).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (2, 2, 2));
+    f.stop().await;
+}
+
+/// An upstream that counts the turns it is sent, over HTTP or a socket, and
+/// completes each.
+async fn conversing() -> (LoopbackServer, Arc<AtomicUsize>) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let upstream = server(move |mut request, tasks| {
+        let seen = seen.clone();
+        async move {
+            if !request.headers().contains_key("upgrade") {
+                let _ = request.into_body().collect().await;
+                let turn = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                return answered(200, completed_response(&format!("resp_{turn}")));
+            }
+            let (response, upgrade) = yawc::WebSocket::upgrade(&mut request).unwrap();
+            tasks.spawn(async move {
+                let mut socket = upgrade.await.unwrap();
+                while let Some(frame) = socket.next().await {
+                    if frame.opcode() == yawc::OpCode::Close {
+                        break;
+                    }
+                    if frame.opcode() == yawc::OpCode::Ping {
+                        socket
+                            .send(yawc::Frame::pong(frame.payload().to_vec()))
+                            .await
+                            .unwrap();
+                        continue;
+                    }
+                    if frame.opcode().is_control() {
+                        continue;
+                    }
+                    let turn = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                    socket
+                        .send(yawc::Frame::text(completed(turn as u64)))
+                        .await
+                        .unwrap();
+                }
+            });
+            response.map(|_| replay::empty())
+        }
+    })
+    .await;
+    (upstream, hits)
+}
+
+#[tokio::test]
+async fn a_provider_that_takes_nothing_else_has_no_turn_thread_or_socket_of_the_conversation() {
+    let (only, only_hits) = conversing().await;
+    let (main, main_hits) = conversing().await;
+    // It heads the list, and is set to take new threads besides.
+    let (f, ids) = pair(ClientId::Codex, &only, &main).await;
+    takes(&f, 0, Some(""), Some(""));
+    special(&f, 0);
+    f.edit(Edit::TakeoverProvider {
+        id: ids[0].clone(),
+        handoff_after_compaction: Some(true),
+        take_new_threads: Some(true),
+    });
+    f.start().await;
+    let hits = || {
+        (
+            only_hits.load(Ordering::SeqCst),
+            main_hits.load(Ordering::SeqCst),
+        )
+    };
+
+    // A turn that names no thread, and the first of a thread.
+    let (status, _) = send(&f.gateway, "/v1/responses", &[], TURN).await;
+    assert_eq!(status, 200);
+    let thread = [("session_id", "fixture-thread")];
+    let (status, _) = send(&f.gateway, "/v1/responses", &thread, TURN).await;
+    assert_eq!(status, 200);
+    assert_eq!(hits(), (0, 2));
+    let key = super::super::test_support::digest("fixture-thread");
+    let ledger = f.gateway.0.compaction.clone();
+    settled(|| ledger.owner(&key).as_deref() == Some(ids[1].as_str())).await;
+    // A turn sent over a socket.
+    let mut socket = websocket(&f.gateway).await;
+    socket
+        .send(yawc::Frame::text(
+            r#"{"type":"response.create","model":"gpt-ws-fixture","input":"fixture"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_text_frame(&mut socket).await.payload().as_ref(),
+        completed(3).as_bytes()
+    );
+    assert_eq!(hits(), (0, 3));
+    // With the ordinary queue empty the conversation has no provider.
+    f.edit(Edit::QueueProvider {
+        id: ids[1].clone(),
+        queued: false,
+    });
+    let (status, _) = send(&f.gateway, "/v1/responses", &[], TURN).await;
+    assert_eq!(status, 503);
+    assert_eq!(hits(), (0, 3));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_whose_taker_is_cooling_is_the_ordinary_queues_at_once() {
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    let (only, only_seen) = upstream(|_| {
+        Response::builder()
+            .status(429)
+            .header("content-type", "application/json")
+            .header("retry-after", "30")
+            .body(full(
+                r#"{"type":"error","error":{"type":"rate_limit_error","message":"rate limit"}}"#,
+            ))
+            .unwrap()
+    })
+    .await;
+    let (f, ids) = pair(ClientId::Claude, &main, &only).await;
+    takes(&f, 1, None, Some("only-model"));
+    special(&f, 1);
+    f.start().await;
+
+    // The taker is rate limited, and the request the ordinary queue's.
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_main_1").as_bytes())
+    );
+    assert_eq!((main_seen.lock().len(), only_seen.lock().len()), (1, 1));
+    // While it cools the next one does not wait for it, nor is it asked.
+    let started = std::time::Instant::now();
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_main_2").as_bytes())
+    );
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert_eq!((main_seen.lock().len(), only_seen.lock().len()), (2, 1));
+    let rows = recorded_once(&f.usage, |rows| {
+        ended_at(rows, 2, &ids[0]) && rows.iter().map(|row| row.attempts.len()).sum::<usize>() == 3
+    })
+    .await;
+    assert!(rows.iter().any(|row| row.attempts.len() == 1));
+    f.stop().await;
 }

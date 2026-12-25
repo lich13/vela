@@ -1288,6 +1288,9 @@ struct Plan {
     /// The kind of request this is, when a provider may take it over. A
     /// continuation stays where its conversation is.
     delegated: Option<Delegated>,
+    /// The request is Codex's review of a command it is about to run, which
+    /// a provider may leave to the others (`Delegate::auxiliary_skips_review`).
+    review: bool,
     /// What the request does with what a Gemini provider, or DeepSeek's,
     /// keeps for the client.
     keeping: Option<super::extra::Keeping>,
@@ -1666,13 +1669,20 @@ async fn plan(
         gateway.usage_operation(model.as_deref(), operation, entry_key)
     };
     let resource_pinned = keeping.as_ref().is_some_and(|k| k.owner.is_some());
+    let review = gateway.client_id() == super::ClientId::Codex
+        && super::delegation::codex_review(&parts.headers);
     let delegated = (!websocket && !continuation && !resource_pinned)
         .then(|| {
-            // Only mode-eligible providers may take requests over.
+            // Only the providers a request may be handed to as the mode
+            // stands take requests over: those that take nothing else, and
+            // those ordinary requests go to.
+            let takers = gateway.taker_ids();
             let taken = |kind| {
-                eligible_ids.iter().any(|id| {
+                takers.iter().any(|id| {
                     routes.get(id).is_some_and(|route| {
-                        route.delegate.takes(kind).is_some() && gateway.admits(route, needs)
+                        route.delegate.takes(kind).is_some()
+                            && gateway.admits(route, needs)
+                            && !super::delegation::leaves(&route.delegate, kind, review)
                     })
                 })
             };
@@ -1714,6 +1724,7 @@ async fn plan(
         established_capacity_owner,
         usage_trace,
         delegated,
+        review,
         keeping,
         linked,
     })
@@ -1765,7 +1776,8 @@ enum Turn {
 }
 /// A request in the hands of a provider that takes its kind over, and what
 /// was planned for it before: the model the client asked for and the
-/// ordinary queue, which the next provider of the kind's queue is picked from.
+/// ordinary queue, which the request comes back to once no provider of the
+/// kind's queue served it.
 struct Ordinary {
     kind: Delegated,
     /// The reasoning effort the provider runs the kind on, when it names one.
@@ -1880,6 +1892,10 @@ struct Exchange<'a> {
     unbounded: bool,
     /// Set while a provider that takes this kind of request has it.
     ordinary: Option<Ordinary>,
+    /// The attempts made of the request before it came back from the kind's
+    /// queue to the ordinary one. Manual selection keeps a request where it
+    /// was sent by those made since.
+    taken_attempts: usize,
     /// The providers of the kind's queue that have had the request.
     asked: Vec<String>,
     /// Those of them that had no room for it when asked.
@@ -1912,8 +1928,27 @@ impl Unsearched {
     }
 }
 impl Exchange<'_> {
-    fn live_eligible_ids(&self) -> Vec<String> {
-        self.gateway.routing_ids(None)
+    /// Whether the provider `id` may have the request as the mode stands:
+    /// any that is sent requests while one that took it over has it, and
+    /// otherwise one ordinary requests go to.
+    fn eligible(&self, id: &str) -> bool {
+        if self.ordinary.is_some() {
+            self.gateway.serves(id)
+        } else {
+            self.gateway.is_mode_eligible(id)
+        }
+    }
+    /// The providers the request may go to as the mode stands: the one that
+    /// took it over alone while it has the request, and otherwise those
+    /// ordinary requests go to, or the one of them the request is fixed to.
+    fn live_ids(&self) -> Vec<String> {
+        match (&self.ordinary, &self.plan.pinned) {
+            (Some(_), Some(taker)) => Some(taker.clone())
+                .filter(|taker| self.gateway.serves(taker))
+                .into_iter()
+                .collect(),
+            _ => self.gateway.routing_ids(self.plan.pinned.as_deref()),
+        }
     }
     /// The answer that showed none of the search, where one was kept: the
     /// client has it now.
@@ -1944,14 +1979,13 @@ impl Exchange<'_> {
     }
     /// The provider of the queue for `kind` the request goes to next, and
     /// how it comes to it. Each provider of the queue is offered the request
-    /// once, in list order and without waiting. When none of them had room,
-    /// the request waits in line for the first that was only busy; and when
-    /// the rest are cooling, for the one that recovers first.
+    /// once, those that take nothing else first, each in list order and
+    /// without waiting. When none of them had room, the request waits in
+    /// line for the first that was only busy; and when the rest are cooling,
+    /// for the one that recovers first. Manual selection leaves the queue the
+    /// providers that take nothing else and the one chosen.
     fn next_taker(&self, kind: Delegated) -> Option<(super::delegation::Taker, Turn)> {
         let live_manual = self.gateway.request_state().store.mode == "manual";
-        if (self.mode == "manual" || live_manual) && self.total_attempted > 0 {
-            return None;
-        }
         let (_, routes, model, requirement) = match &self.ordinary {
             Some(o) => (&o.ids, &o.routes, o.model.as_deref(), &o.requirement),
             None => (
@@ -1969,12 +2003,13 @@ impl Exchange<'_> {
                 Requirement::Resource | Requirement::Tool(_) | Requirement::App(_)
             )
         });
-        let mut eligible = self.live_eligible_ids();
+        let mut eligible = self.gateway.taker_ids();
         eligible.retain(|id| {
             !self.unsupported.contains(id)
-                && routes
-                    .get(id)
-                    .is_none_or(|route| self.gateway.admits(route, self.plan.needs))
+                && routes.get(id).is_none_or(|route| {
+                    self.gateway.admits(route, self.plan.needs)
+                        && !super::delegation::leaves(&route.delegate, kind, self.plan.review)
+                })
         });
         let owner = if live_manual {
             None
@@ -2021,22 +2056,28 @@ impl Exchange<'_> {
     /// Hands the request to the next provider in the queue that takes its
     /// kind. The request is then that provider's alone, on the model and at
     /// the reasoning effort the provider names. Reports whether there was
-    /// such a provider.
+    /// such a provider. One the request would have to wait for is none while
+    /// the ordinary queue can have the request at once. The request is left
+    /// as it was where there is none.
     fn delegate(&mut self, kind: Delegated) -> bool {
-        if self.manual_locked() {
-            return false;
-        }
-        let eligible = self.live_eligible_ids();
+        let eligible = self.gateway.taker_ids();
         self.ensure_routes(&eligible);
         let Some((taker, turn)) = self.next_taker(kind) else {
+            return false;
+        };
+        if turn != Turn::Offered && self.ordinary_serves() {
+            return false;
+        }
+        let routes = match &self.ordinary {
+            Some(o) => &o.routes,
+            None => &self.routes,
+        };
+        let Some(route) = routes.get(&taker.id).cloned() else {
             return false;
         };
         if let Some(ordinary) = self.ordinary.take() {
             self.restore(ordinary);
         }
-        let Some(route) = self.routes.get(&taker.id).cloned() else {
-            return false;
-        };
         let id = taker.id;
         let waits = turn != Turn::Offered;
         if turn == Turn::Busy {
@@ -2094,10 +2135,10 @@ impl Exchange<'_> {
     }
     /// The provider that took the request over did not serve it: the request
     /// goes on to the next provider of that queue, as though it had just
-    /// arrived. It never leaves the queue: after the last provider of it the
-    /// request is over. `reply` is what the client would have been answered
+    /// arrived, and after the last provider of it to the ordinary queue
+    /// (`fall_back`). `reply` is what the client would have been answered
     /// with, kept in case nothing better comes. Reports whether the request
-    /// went on.
+    /// went on: it does wherever a provider had taken it over.
     fn hand_back(&mut self, reply: Option<Response<WireBody>>) -> bool {
         let Some(kind) = self.ordinary.as_ref().map(|o| o.kind) else {
             return false;
@@ -2106,8 +2147,7 @@ impl Exchange<'_> {
             self.last = reply;
         }
         if !self.delegate(kind) {
-            self.ids.clear();
-            return false;
+            return self.fall_back();
         }
         self.unfix();
         self.request_budget.begin_again();
@@ -2121,6 +2161,69 @@ impl Exchange<'_> {
         self.rpm_retry_after = None;
         self.end_capacity_wait();
         true
+    }
+    /// No provider of the kind's queue served the request, or none is left
+    /// to: the request is the ordinary queue's from here, as the client sent
+    /// it and as though it had just arrived. What a provider answered as a
+    /// taker is not held against it there, on the client's model; it stays
+    /// in the request's record, and is the client's answer where the
+    /// ordinary queue gives none. Reports whether a provider had taken the
+    /// request over.
+    fn fall_back(&mut self) -> bool {
+        let Some(ordinary) = self.ordinary.take() else {
+            return false;
+        };
+        self.restore(ordinary);
+        self.unfix();
+        self.request_budget.begin_again();
+        self.request_budget.attach_traffic(&self.traffic);
+        self.attempted = 0;
+        self.ordinary_attempts = 0;
+        self.transient_retries = 0;
+        self.taken_attempts = self.total_attempted;
+        self.hard_denied.clear();
+        self.capacity_protected = false;
+        self.rpm_retry_after = None;
+        self.end_capacity_wait();
+        self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
+        self.request_budget.describe(
+            self.plan.pinned.as_deref(),
+            self.plan.model.as_deref(),
+            "admission",
+        );
+        true
+    }
+    /// Whether the ordinary queue could have the request now, as the client
+    /// sent it: one of the providers planned for it that ordinary requests
+    /// still go to serves its model and what it needs, and has room.
+    fn ordinary_serves(&self) -> bool {
+        let (ids, routes, requirement) = match &self.ordinary {
+            Some(o) => (&o.ids, &o.routes, &o.requirement),
+            None => (&self.ids, &self.routes, &self.plan.requirement),
+        };
+        let candidates: Vec<_> = ids
+            .iter()
+            .filter_map(|id| routes.get(id))
+            .filter(|route| {
+                self.gateway.is_mode_eligible(&route.provider.id)
+                    && !self.unsupported.contains(&route.provider.id)
+                    && requirement.allows(route.provider.allowed_models.as_deref())
+                    && self.gateway.admits(route, self.plan.needs)
+            })
+            .collect();
+        self.gateway
+            .0
+            .admission
+            .peek(&candidates, requirement)
+            .contains(&super::admission::Gate::Ready)
+    }
+    /// Whether a request a provider took over has somewhere to go once that
+    /// provider has not served it: the next provider of the kind's queue, or
+    /// the ordinary queue where it can have the request now.
+    fn goes_on(&self) -> bool {
+        self.ordinary
+            .as_ref()
+            .is_some_and(|o| self.next_taker(o.kind).is_some() || self.ordinary_serves())
     }
     /// The request has no provider to go back to any more: not the one
     /// endless mode fixed it to, with what that set aside, nor the one a
@@ -2138,23 +2241,6 @@ impl Exchange<'_> {
         self.capacity_retry_after = None;
         self.capacity_sources.clear();
     }
-    /// A provider this request may go to is set to take requests of `kind`:
-    /// the kind has a queue, and the request is not the ordinary queue's.
-    fn queued_for(&self, kind: Delegated) -> bool {
-        let eligible = self.live_eligible_ids();
-        let snapshot = self.gateway.routes_snapshot(Some(&eligible));
-        let path = self.parts.uri.path();
-        eligible.iter().any(|id| {
-            snapshot
-                .get(id)
-                .filter(|route| route.accepts_protocol(path))
-                .is_some_and(|route| {
-                    route.delegate.takes(kind).is_some()
-                        && !self.unsupported.contains(id)
-                        && self.gateway.admits(route, self.plan.needs)
-                })
-        })
-    }
     /// The model the client asked for, whatever the request is routed as.
     fn client_model(&self) -> Option<&str> {
         self.ordinary
@@ -2163,14 +2249,9 @@ impl Exchange<'_> {
     }
     /// What follows a failure the client would otherwise be answered with or
     /// kept waiting on: a request a provider took over goes on to the next
-    /// provider of that queue, while there is one.
+    /// provider of that queue, or to the ordinary queue, while either has it.
     fn after(&self, action: Action) -> Action {
-        if matches!(action, Action::Returned | Action::Waiting)
-            && self
-                .ordinary
-                .as_ref()
-                .is_some_and(|o| self.next_taker(o.kind).is_some())
-        {
+        if matches!(action, Action::Returned | Action::Waiting) && self.goes_on() {
             Action::TryingNext
         } else {
             action
@@ -2283,9 +2364,10 @@ impl Exchange<'_> {
         true
     }
     /// Manual selection, when the request began or now, keeps a request that
-    /// was sent once where it is.
+    /// was sent once where it is. What the providers of a kind's queue had
+    /// of it before it came back to the ordinary queue is not counted.
     fn manual_locked(&self) -> bool {
-        self.total_attempted > 0
+        self.total_attempted > self.taken_attempts
             && (self.mode == "manual" || self.gateway.request_state().store.mode == "manual")
     }
     /// The queue is free to send the request elsewhere: it follows no response
@@ -2299,38 +2381,18 @@ impl Exchange<'_> {
     /// The provider `id`, which the request was to be sent to next, has lost
     /// live mode eligibility: the request leaves it for the queue or manual
     /// selection as it is now. Delegated requests move to the next eligible
-    /// taker or restore the ordinary queue if nothing was settled yet;
+    /// taker, or to the ordinary queue after the last;
     /// cursor-bound requests terminate without sending to an ineligible route.
     fn release(&mut self, id: &str) -> bool {
-        if self.gateway.is_mode_eligible(id) {
+        if self.eligible(id) {
             return false;
         }
-        if let Some(kind) = self.ordinary.as_ref().map(|o| o.kind) {
-            let manual_locked = self.manual_locked();
+        if self.ordinary.is_some() {
             if self.previous_provider.as_deref() != Some(id) {
                 self.asked.retain(|asked| asked != id);
             }
             self.busy.retain(|busy| busy != id);
-            if !manual_locked && self.delegate(kind) {
-                self.unfix();
-                self.request_budget.begin_again();
-                self.request_budget.attach_traffic(&self.traffic);
-                self.attempted = 0;
-                self.ordinary_attempts = 0;
-                self.transient_retries = 0;
-                self.end_capacity_wait();
-                return true;
-            }
-            let settled_any =
-                self.total_attempted > 0 || self.last_error.is_some() || self.last.is_some();
-            if !manual_locked && !settled_any && !self.queued_for(kind) {
-                let ordinary = self.ordinary.take().expect("delegated state");
-                self.restore(ordinary);
-            } else {
-                self.unfix();
-                self.ids.clear();
-                return false;
-            }
+            return self.hand_back(None);
         }
         if !self.reselects() {
             self.unfix();
@@ -2367,7 +2429,7 @@ impl Exchange<'_> {
         self.wait_budget = admission_budget(self.settings, &self.traffic, &self.plan);
         (self.ids, self.routes) = super::attempt::queue(
             self.gateway,
-            self.plan.pinned.as_deref(),
+            self.live_ids(),
             &self.hard_denied,
             self.parts.uri.path(),
         );
@@ -2410,7 +2472,7 @@ impl Exchange<'_> {
                 // queue is rebuilt now instead of after the wait.
                 (self.ids, self.routes) = super::attempt::queue(
                     self.gateway,
-                    self.plan.pinned.as_deref(),
+                    self.live_ids(),
                     &self.hard_denied,
                     self.parts.uri.path(),
                 );
@@ -2427,10 +2489,7 @@ impl Exchange<'_> {
                 // request to the queue as it is now.
                 let id = self.ids.remove(position);
                 if !self.release(&id) {
-                    let ready = self
-                        .gateway
-                        .routing_ids(self.plan.pinned.as_deref())
-                        .contains(&id)
+                    let ready = self.live_ids().contains(&id)
                         && self
                             .routes
                             .get(&id)
@@ -2641,7 +2700,7 @@ impl Exchange<'_> {
         } else {
             super::connectivity::Verdict::Reachable
         };
-        if !self.gateway.is_mode_eligible(&route.provider.id) {
+        if !self.eligible(&route.provider.id) {
             answer(&mut self.last);
             return if self.release(&route.provider.id) {
                 End::Again
@@ -2680,7 +2739,7 @@ impl Exchange<'_> {
         };
         match result {
             Ok(()) => {
-                if !self.gateway.is_mode_eligible(&route.provider.id) {
+                if !self.eligible(&route.provider.id) {
                     answer(&mut self.last);
                     return if self.release(&route.provider.id) {
                         End::Again
@@ -2780,13 +2839,13 @@ impl Exchange<'_> {
                 .plan
                 .pinned
                 .as_deref()
-                .is_some_and(|id| !self.gateway.is_mode_eligible(id))
+                .is_some_and(|id| !self.eligible(id))
             {
                 return End::Stop;
             }
             (self.ids, self.routes) = super::attempt::queue(
                 self.gateway,
-                self.plan.pinned.as_deref(),
+                self.live_ids(),
                 &self.hard_denied,
                 self.parts.uri.path(),
             );
@@ -2818,7 +2877,7 @@ impl Exchange<'_> {
             })
             .collect();
         let mut observed_candidates = candidates.clone();
-        let live_ids = self.gateway.routing_ids(self.plan.pinned.as_deref());
+        let live_ids = self.live_ids();
         let live_snapshot = self.gateway.routes_snapshot(Some(&live_ids));
         observed_candidates.extend(
             live_ids
@@ -2913,7 +2972,7 @@ impl Exchange<'_> {
                 }
                 (self.ids, self.routes) = super::attempt::queue(
                     self.gateway,
-                    self.plan.pinned.as_deref(),
+                    self.live_ids(),
                     &self.hard_denied,
                     self.parts.uri.path(),
                 );
@@ -3535,10 +3594,7 @@ impl Exchange<'_> {
             .await;
         match waited {
             Ok(()) => {
-                if self
-                    .gateway
-                    .routing_ids(self.plan.pinned.as_deref())
-                    .contains(id)
+                if self.live_ids().contains(id)
                     && route.health_for(&self.plan.requirement).available
                 {
                     self.ids.insert(0, id.clone());
@@ -3803,8 +3859,8 @@ impl Exchange<'_> {
         let id = attempt.route.provider.id.clone();
         super::special::learn_skipped(self.gateway, &attempt.route, expected);
         self.unsupported.insert(id.clone());
-        let next = match self.ordinary.as_ref().map(|o| o.kind) {
-            Some(kind) => self.next_taker(kind).is_some(),
+        let next = match &self.ordinary {
+            Some(_) => self.goes_on(),
             None => {
                 let rest = match (&self.claude_owner, &self.unpinned) {
                     (Some(_), Some((rest, _))) => rest,
@@ -5078,7 +5134,7 @@ impl Exchange<'_> {
             }
             Err(Unbuilt::Reject(response)) => return Err(End::Reply(response)),
         };
-        if !self.gateway.is_mode_eligible(&route.provider.id) {
+        if !self.eligible(&route.provider.id) {
             let mut admission = admission;
             admission.permits.neutral(self.settings);
             drop(admission);
@@ -5327,18 +5383,28 @@ impl Exchange<'_> {
         }
     }
     /// The request needs what the queue's providers are set, or were seen,
-    /// not to serve: none of those that would take its path has it.
+    /// not to serve: none of those that would take its path has it, neither
+    /// of the ordinary queue nor of the queue of its kind.
     fn unserved(&self) -> bool {
         if self.plan.needs.is_empty() {
             return false;
         }
-        let live = self.live_eligible_ids();
+        let ordinary = self.gateway.routing_ids(None);
+        // The providers of the ordinary queue are among them.
+        let live = self.gateway.taker_ids();
         let path = self.parts.uri.path();
         let routes: Vec<_> = self
             .gateway
             .routes_snapshot(Some(&live))
             .into_values()
-            .filter(|route| route.accepts_protocol(path))
+            .filter(|route| {
+                route.accepts_protocol(path)
+                    && (ordinary.contains(&route.provider.id)
+                        || self
+                            .plan
+                            .delegated
+                            .is_some_and(|kind| route.delegate.takes(kind).is_some()))
+            })
             .collect();
         !routes.is_empty()
             && routes.iter().all(|route| {
@@ -5392,16 +5458,9 @@ async fn forward_inner(
                 .find(|key| key.id == id)
                 .and_then(|key| key.origin)
         });
-        let ids = if s.store.mode == "auto" {
-            s.store
-                .providers
-                .iter()
-                .filter(|p| p.queued)
-                .map(|p| p.id.clone())
-                .collect::<Vec<_>>()
-        } else {
-            s.store.selected.iter().cloned().collect()
-        };
+        // The providers ordinary requests go to; one that only takes
+        // requests over is found by the kind of request it takes.
+        let ids: Vec<_> = s.store.in_use().into_iter().map(|p| p.id.clone()).collect();
         (
             s.store.settings.clone(),
             s.store.mode.clone(),
@@ -5608,16 +5667,16 @@ async fn forward_inner(
             unpinned: None,
             unbounded: false,
             ordinary: None,
+            taken_attempts: 0,
             asked: Vec::new(),
             busy: Vec::new(),
             unsupported: std::collections::HashSet::new(),
             unsearched: None,
         };
         if let Some(kind) = cx.plan.delegated {
-            if !cx.delegate(kind) && cx.queued_for(kind) {
-                // The kind's queue cannot serve it, and no other may.
-                cx.ids.clear();
-            }
+            // With no provider of the kind's queue to have it, the request
+            // is the ordinary queue's as it came.
+            cx.delegate(kind);
         }
         loop {
             cx.refresh_endless();
@@ -5644,7 +5703,8 @@ async fn forward_inner(
                 None => cx.resend(before),
                 Some(Err(End::Again)) => {}
                 // Before any output, a provider that took the request over
-                // failing it is not the request failing.
+                // failing it is not the request failing: the next of its
+                // queue has it, and the ordinary queue after the last.
                 Some(Err(End::Stop)) => {
                     if !cx.hand_back(None) {
                         break;
@@ -5657,12 +5717,7 @@ async fn forward_inner(
                     if cx.ordinary.is_none() {
                         return cx.unsearched_answer().unwrap_or(*response);
                     }
-                    if !cx.hand_back(Some(*response)) {
-                        match cx.unsearched_answer().or_else(|| cx.last.take()) {
-                            Some(last) => return last,
-                            None => break,
-                        }
-                    }
+                    cx.hand_back(Some(*response));
                 }
                 Some(Ok(Accepted::Tunnel(attempt, response))) => {
                     return cx.tunnel(attempt, *response)

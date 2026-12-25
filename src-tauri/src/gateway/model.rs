@@ -219,6 +219,15 @@ fn default_normal_retry_seconds() -> u64 {
     DEFAULT_NORMAL_RETRY_SECONDS
 }
 impl Provider {
+    /// One of the ordinary queue: it takes part, and not only in what it
+    /// takes over from the others.
+    pub(super) fn ordinary(&self) -> bool {
+        self.queued && !self.special_only
+    }
+    /// It takes part only in what it takes over from the others.
+    pub(super) fn special(&self) -> bool {
+        self.queued && self.special_only
+    }
     pub(super) fn retry_intensity(&self) -> u8 {
         self.retry_intensity
             .unwrap_or(DEFAULT_RETRY_INTENSITY)
@@ -1319,18 +1328,43 @@ pub(super) fn sends_bearer(connection: Option<&super::provider_protocol::Connect
     })
 }
 impl Store {
-    /// Whether requests may go to `provider` as the mode stands: one of the
-    /// queue, or in manual mode the one chosen.
+    /// Whether ordinary requests may go to `provider` as the mode stands:
+    /// one of the ordinary queue, or in manual mode the one chosen. One that
+    /// only takes requests over is neither.
     pub(super) fn routes_to(&self, provider: &Provider) -> bool {
         if self.mode == "auto" {
-            provider.queued
+            provider.ordinary()
         } else {
-            self.selected.as_deref() == Some(provider.id.as_str())
+            self.selected.as_deref() == Some(provider.id.as_str()) && !provider.special_only
         }
     }
-    /// The queue, in its order.
+    /// The ordinary queue, in its order.
     pub(super) fn queue(&self) -> Vec<&Provider> {
-        self.providers.iter().filter(|p| p.queued).collect()
+        self.providers.iter().filter(|p| p.ordinary()).collect()
+    }
+    /// Whether `provider` is sent anything as the mode stands: ordinary
+    /// requests, or those it takes over. One that only takes requests over
+    /// does so in either mode.
+    pub(super) fn serves(&self, provider: &Provider) -> bool {
+        provider.special() || self.routes_to(provider)
+    }
+    /// The providers a request may be handed to as the mode stands, in the
+    /// order they are asked: those that only take requests over, then those
+    /// ordinary requests go to, each in list order.
+    pub(super) fn takers(&self) -> Vec<&Provider> {
+        self.providers
+            .iter()
+            .filter(|p| p.special())
+            .chain(self.providers.iter().filter(|p| self.routes_to(p)))
+            .collect()
+    }
+    /// The provider chosen in place of one that can be chosen no more: the
+    /// first that takes ordinary requests, if any does.
+    fn choice(&self) -> Option<String> {
+        self.providers
+            .iter()
+            .find(|p| !p.special_only)
+            .map(|p| p.id.clone())
     }
     /// The providers requests may go to as the mode stands, in queue order.
     pub(super) fn in_use(&self) -> Vec<&Provider> {
@@ -1889,9 +1923,12 @@ impl Store {
                     self.add_copy(copy, self.providers.len());
                 }
                 // As a provider added by hand, the first one is chosen when
-                // none was.
+                // none was: the first that takes ordinary requests.
                 if self.selected.is_none() {
-                    self.selected = self.providers.get(first).map(|p| p.id.clone());
+                    self.selected = self.providers[first..]
+                        .iter()
+                        .find(|p| !p.special_only)
+                        .map(|p| p.id.clone());
                 }
             }
             Edit::ImportLink {
@@ -2067,6 +2104,11 @@ impl Store {
                     if credentials_changed {
                         p.version = uuid::Uuid::new_v4().to_string();
                     }
+                    // The chosen provider takes ordinary requests: one that
+                    // takes them no more leaves the choice to the next.
+                    if p.special_only && self.selected.as_deref() == Some(id.as_str()) {
+                        self.selected = self.choice();
+                    }
                 } else {
                     if kind.is_none() && token.trim().is_empty() {
                         return Err(AppError::new(code::TOKEN, "请输入供应商 Token"));
@@ -2102,7 +2144,7 @@ impl Store {
                         special_only: special_only.unwrap_or(false),
                         quota_off: quota_off.unwrap_or(false),
                     });
-                    if self.selected.is_none() {
+                    if self.selected.is_none() && special_only != Some(true) {
                         self.selected = Some(id);
                     }
                 }
@@ -2164,7 +2206,7 @@ impl Store {
                 self.delegates.remove(&id);
                 self.provider_endpoints.remove(&id);
                 if self.selected.as_deref() == Some(&id) {
-                    self.selected = self.providers.first().map(|p| p.id.clone());
+                    self.selected = self.choice();
                 }
             }
             Edit::QueueProvider { id, queued } => self.provider_mut(&id)?.queued = queued,
@@ -2273,7 +2315,12 @@ impl Store {
                     .sort_by_key(|p| ids.iter().position(|id| id == &p.id).unwrap_or(usize::MAX));
             }
             Edit::Select { id } => {
-                self.provider_mut(&id)?;
+                if self.provider_mut(&id)?.special_only {
+                    return Err(AppError::new(
+                        code::PROVIDER,
+                        "该供应商仅处理特殊请求，不能选为当前供应商",
+                    ));
+                }
                 self.selected = Some(id);
                 self.mode = "manual".into();
             }

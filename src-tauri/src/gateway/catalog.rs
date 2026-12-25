@@ -427,7 +427,12 @@ const AGY_NO_MODELS: &str =
 /// in its place. `None` when no provider is queued at all.
 fn providers_unlisted(gateway: &super::Gateway) -> Option<Vec<(String, String)>> {
     let state = gateway.0.inner.lock();
-    let mut queued = state.store.providers.iter().filter(|p| p.queued).peekable();
+    let mut queued = state
+        .store
+        .providers
+        .iter()
+        .filter(|p| p.ordinary())
+        .peekable();
     queued.peek()?;
     Some(
         queued

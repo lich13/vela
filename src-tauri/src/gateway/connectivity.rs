@@ -129,7 +129,7 @@ pub(super) async fn settle(
     if !settings.network_probe {
         return Verdict::Reachable;
     }
-    if !gateway.is_mode_eligible(&route.provider.id) {
+    if !gateway.serves(&route.provider.id) {
         return Verdict::Unreachable;
     }
     // The verdict may take as long as a freeze lasts. Until it comes the
@@ -162,7 +162,7 @@ pub(super) async fn settle(
         tokio::pin!(edited);
         edited.as_mut().enable();
         let state = *link.borrow_and_update();
-        if state != Link::Up && !gateway.is_mode_eligible(&route.provider.id) {
+        if state != Link::Up && !gateway.serves(&route.provider.id) {
             return Verdict::Unreachable;
         }
         match state {
@@ -187,7 +187,7 @@ pub(super) async fn settle(
         tokio::select! {
             changed = link.changed() => {
                 if changed.is_err() {
-                    return if gateway.is_mode_eligible(&route.provider.id) {
+                    return if gateway.serves(&route.provider.id) {
                         Verdict::Reachable
                     } else {
                         Verdict::Unreachable
@@ -214,9 +214,9 @@ async fn probe(
     let mut thaw = freeze.subscribe_control();
     let mut failures = 0u32;
     loop {
-        if !gateway.is_mode_eligible(&route.provider.id) {
+        if !gateway.serves(&route.provider.id) {
             let mut links = gateway.0.links.0.entries.lock();
-            if !gateway.is_mode_eligible(&route.provider.id) {
+            if !gateway.serves(&route.provider.id) {
                 links.remove(&key);
                 drop(links);
                 gateway.0.links.0.changes.send_replace(());

@@ -369,19 +369,15 @@ impl Gateway {
     }
     pub(crate) fn test_candidates(&self) -> Result<Vec<Candidate>> {
         let state = self.request_state();
-        let manual = state.store.mode == "manual";
-        let selected = state.store.selected.as_deref();
         Ok(state
             .store
             .providers
             .iter()
             .map(|p| Candidate {
                 id: p.id.clone(),
-                queued: if manual {
-                    p.queued && selected == Some(p.id.as_str())
-                } else {
-                    p.queued
-                },
+                // One that is sent requests as the mode stands, those it
+                // only takes over included.
+                queued: p.queued && state.store.serves(p),
             })
             .collect())
     }

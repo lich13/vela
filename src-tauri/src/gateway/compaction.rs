@@ -44,13 +44,14 @@ pub fn unidentified_candidates(routes: Vec<super::Route>) -> Vec<super::Route> {
         .collect()
 }
 
+/// The ordinary queue: the providers a conversation may be kept by.
 pub fn queued(gateway: &super::Gateway) -> Vec<super::model::Provider> {
     gateway
         .request_state()
         .store
         .providers
         .iter()
-        .filter(|provider| provider.queued)
+        .filter(|provider| provider.ordinary())
         .cloned()
         .collect()
 }
@@ -341,7 +342,7 @@ fn model_detour(
         && matches!(requirement, super::routing::Requirement::Model(_))
         && queued.iter().any(|provider| {
             provider.id == entry.provider
-                && provider.queued
+                && provider.ordinary()
                 && !requirement.allows(provider.allowed_models.as_deref())
         })
 }
@@ -354,7 +355,7 @@ impl RequestPolicy<'_> {
     fn receivers(&self, owner: &str) -> Vec<String> {
         self.queued
             .iter()
-            .filter(|p| p.queued && self.requirement.allows(p.allowed_models.as_deref()))
+            .filter(|p| p.ordinary() && self.requirement.allows(p.allowed_models.as_deref()))
             .take_while(|p| p.id != owner)
             .filter(|p| p.handoff_after_compaction)
             .map(|p| p.id.clone())
@@ -815,7 +816,7 @@ impl Registry {
         }
         let eligible: Vec<_> = queued
             .iter()
-            .filter(|p| p.queued && requirement.allows(p.allowed_models.as_deref()))
+            .filter(|p| p.ordinary() && requirement.allows(p.allowed_models.as_deref()))
             .cloned()
             .collect();
         let mut ordered = eligible.to_vec();
@@ -1236,7 +1237,7 @@ impl Lease {
             .store
             .providers
             .iter()
-            .find(|p| p.id == provider.id && (p.queued || pinned))
+            .find(|p| p.id == provider.id && (p.ordinary() || pinned))
             .ok_or_else(|| AppError::new(code::NO_ELIGIBLE_PROVIDER, "供应商队列已变化，请重试"))?;
         if current.version != provider.version {
             return Err(AppError::new(code::PROVIDER, "供应商配置已变化，请重试"));
@@ -1278,7 +1279,7 @@ impl Lease {
                 .store
                 .providers
                 .iter()
-                .filter(|p| p.queued)
+                .filter(|p| p.ordinary())
                 .take_while(|p| self.owner.as_deref() != Some(p.id.as_str()))
                 .any(|p| p.id == provider.id);
             let fallback = self

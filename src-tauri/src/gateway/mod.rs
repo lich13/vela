@@ -1540,7 +1540,7 @@ impl Gateway {
                     &s.store
                         .providers
                         .iter()
-                        .filter(|p| p.queued)
+                        .filter(|p| p.ordinary())
                         .cloned()
                         .collect::<Vec<_>>(),
                     &self.0.admission,
@@ -2023,10 +2023,10 @@ impl Gateway {
                 store
                     .providers
                     .iter()
-                    .find(|p| p.id == id && p.queued)
+                    .find(|p| p.id == id && p.ordinary())
                     .filter(direct)
             })
-            .or_else(|| store.providers.iter().filter(direct).find(|p| p.queued))
+            .or_else(|| store.providers.iter().filter(direct).find(|p| p.ordinary()))
         }
     }
     pub fn directory_view(&self) -> DirectoryClientView {
@@ -3753,7 +3753,7 @@ impl Gateway {
     }
 
     fn sync_single_protection(&self, state: &Inner) {
-        let mut queue = state.store.providers.iter().filter(|p| p.queued);
+        let mut queue = state.store.providers.iter().filter(|p| p.ordinary());
         let first = queue.next();
         let single = if self.0.client == ClientId::Codex
             && state.store.mode == "auto"
@@ -3814,12 +3814,29 @@ impl Gateway {
                     .abilities()
                     .admits(&route.provider, needs, std::time::SystemTime::now()))
     }
+    /// Whether ordinary requests may go to the provider `id` as the mode
+    /// stands (`Store::routes_to`).
     pub(super) fn is_mode_eligible(&self, id: &str) -> bool {
         let s = self.0.inner.lock();
         s.store
             .providers
             .iter()
             .any(|p| p.id == id && s.store.routes_to(p))
+    }
+    /// Whether the provider `id` is sent anything as the mode stands, a
+    /// request it takes over included (`Store::serves`).
+    pub(super) fn serves(&self, id: &str) -> bool {
+        let s = self.0.inner.lock();
+        s.store
+            .providers
+            .iter()
+            .any(|p| p.id == id && s.store.serves(p))
+    }
+    /// The providers a request may be handed to as the mode stands, in the
+    /// order they are asked (`Store::takers`).
+    fn taker_ids(&self) -> Vec<String> {
+        let s = self.0.inner.lock();
+        s.store.takers().into_iter().map(|p| p.id.clone()).collect()
     }
     fn routing_ids(&self, pinned: Option<&str>) -> Vec<String> {
         let s = self.0.inner.lock();

@@ -1274,7 +1274,7 @@ fn requeue(
     *pinned = manual
         .then(|| g.routing_ids(None).into_iter().next())
         .flatten();
-    super::attempt::queue(g, pinned.as_deref(), hard_denied, path)
+    super::attempt::queue(g, g.routing_ids(pinned.as_deref()), hard_denied, path)
 }
 /// Admits and connects the first provider for a session, moving through the
 /// queue on failures. `None` means the client went away while connecting.
@@ -1341,12 +1341,16 @@ async fn connect(
             let next_selected = live.first().cloned();
             if *pinned != next_selected {
                 *pinned = next_selected;
-                (ids, routes) =
-                    super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+                (ids, routes) = super::attempt::queue(
+                    g,
+                    g.routing_ids(pinned.as_deref()),
+                    hard_denied,
+                    uri.path(),
+                );
             }
         } else if pinned.is_some() {
             *pinned = None;
-            (ids, routes) = super::attempt::queue(g, None, hard_denied, uri.path());
+            (ids, routes) = super::attempt::queue(g, g.routing_ids(None), hard_denied, uri.path());
         }
         let attempts_spent = *ordinary_attempts > cfg.max_retries
             || (unknown_affinity && !*capacity_protected && *attempts > 0);
@@ -1419,7 +1423,7 @@ async fn connect(
                     failover.finish(super::failover::Exit::NoEligibleProvider);
                     return Err((1008, code::CONFLICT));
                 }
-                super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path())
+                super::attempt::queue(g, g.routing_ids(pinned.as_deref()), hard_denied, uri.path())
             } else {
                 requeue(g, pinned, hard_denied, uri.path())
             };
@@ -1494,8 +1498,12 @@ async fn connect(
                     failover.failure(super::failover::Failure::AccountRejected);
                     *last_error = cause.map(Into::into);
                 }
-                (ids, routes) =
-                    super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+                (ids, routes) = super::attempt::queue(
+                    g,
+                    g.routing_ids(pinned.as_deref()),
+                    hard_denied,
+                    uri.path(),
+                );
                 continue;
             }
         }
@@ -1566,8 +1574,12 @@ async fn connect(
             {
                 manual = g.request_state().store.mode == "manual";
                 *pinned = manual.then(|| live.first().cloned()).flatten();
-                (ids, routes) =
-                    super::attempt::queue(g, pinned.as_deref(), hard_denied, uri.path());
+                (ids, routes) = super::attempt::queue(
+                    g,
+                    g.routing_ids(pinned.as_deref()),
+                    hard_denied,
+                    uri.path(),
+                );
                 continue;
             }
         }

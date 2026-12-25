@@ -568,9 +568,10 @@ async fn with_no_provider_that_searches_the_client_has_the_answer_it_got() {
 
 #[tokio::test]
 async fn an_unsearched_answer_the_client_gets_after_all_is_followed_where_it_came_from() {
-    // The ordinary queue's first provider, and two that take searches over:
-    // the first of them answers without searching, the other fails.
-    let (first, first_hits) = upstream(searched).await;
+    // The ordinary queue's first provider, which fails, and two that take
+    // searches over: the first of them answers without searching, the other
+    // fails.
+    let (first, first_hits) = upstream(|| json_response(StatusCode::BAD_GATEWAY, "{}", None)).await;
     let (taker, taker_hits) = upstream(unsearched).await;
     let (failing, failing_hits) =
         upstream(|| json_response(StatusCode::BAD_GATEWAY, "{}", None)).await;
@@ -588,7 +589,10 @@ async fn an_unsearched_answer_the_client_gets_after_all_is_followed_where_it_cam
     let (status, body) = post(&gateway, "/v1/responses", FORCED).await;
     assert_eq!(status, 200);
     assert_eq!(body["output"][0]["type"], "message");
-    assert_eq!(first_hits.load(Ordering::SeqCst), 0);
+    // The ordinary queue was asked after the two, and not the provider seen
+    // not to search a second time.
+    let asked = first_hits.load(Ordering::SeqCst);
+    assert!(asked >= 1);
     assert_eq!(taker_hits.load(Ordering::SeqCst), 1);
     assert!(failing_hits.load(Ordering::SeqCst) >= 1);
     // The next turn follows the answer to the provider that gave it, not to
@@ -597,9 +601,63 @@ async fn an_unsearched_answer_the_client_gets_after_all_is_followed_where_it_cam
                       "previous_response_id": body["id"]});
     let (status, _) = post(&gateway, "/v1/responses", &next.to_string()).await;
     assert_eq!(status, 200);
-    assert_eq!(first_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(first_hits.load(Ordering::SeqCst), asked);
     assert_eq!(taker_hits.load(Ordering::SeqCst), 2);
     gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_search_its_only_taker_does_not_serve_is_the_ordinary_queues() {
+    // A taker without the search endpoint, and one that answers a forced
+    // search without searching: neither takes an ordinary request.
+    type Answer = fn() -> Response<WireBody>;
+    for (path, request, served, taker, ability) in [
+        (
+            SEARCH,
+            SEARCH_REQUEST,
+            found as Answer,
+            (|| text(404, NOT_FOUND)) as Answer,
+            Ability::AlphaSearch,
+        ),
+        (
+            "/v1/responses",
+            FORCED,
+            searched as Answer,
+            unsearched as Answer,
+            Ability::HostedSearch,
+        ),
+    ] {
+        let (dir, gateway, ids, one, two) = two(served, taker).await;
+        set(
+            &gateway,
+            &dir,
+            &ids[1],
+            json!({"takeWebSearch": true, "specialOnly": true}),
+        );
+        start(&gateway, &dir).await;
+        let (status, body) = post(&gateway, path, request).await;
+        assert_eq!(status, 200, "{path}");
+        if path == SEARCH {
+            assert_eq!(body["results"], json!([]));
+        } else {
+            assert_eq!(body["output"][0]["type"], "web_search_call");
+        }
+        assert_eq!(
+            (one.load(Ordering::SeqCst), two.load(Ordering::SeqCst)),
+            (1, 1),
+            "{path}"
+        );
+        // Seen not to serve it, the taker is as though none took searches.
+        assert!(learned(&gateway, &ids[1], ability).is_some(), "{path}");
+        let (status, _) = post(&gateway, path, request).await;
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(
+            (one.load(Ordering::SeqCst), two.load(Ordering::SeqCst)),
+            (2, 1),
+            "{path}"
+        );
+        gateway.stop().await.unwrap();
+    }
 }
 
 #[tokio::test]
