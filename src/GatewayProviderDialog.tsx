@@ -391,12 +391,13 @@ function ProviderApiForm({
   // The efforts a takeover may name, weakest first as the client's API spells
   // them, then the saved and the chosen one where they are not among them.
   // Claude's have "none", which switches thinking off, at DeepSeek's own
-  // address alone: Anthropic's models mostly refuse it.
+  // address alone: Anthropic's models mostly refuse it. An instance from
+  // before v0.65.0 would send it as an effort like any other.
   const efforts = (...held: string[]) => {
     const known =
       clientId === "claude"
         ? [
-            ...(isDeepSeekOfficial(baseUrl) ? ["none"] : []),
+            ...(current && isDeepSeekOfficial(baseUrl) ? ["none"] : []),
             "low",
             "medium",
             "high",

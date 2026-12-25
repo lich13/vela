@@ -803,7 +803,10 @@ describe("request takeover", () => {
     );
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({ compactionEffort: "none", auxiliaryEffort: "" }),
+      expect.objectContaining({
+        compactionEffort: "none",
+        auxiliaryEffort: "",
+      }),
       "fixture-revision",
     );
   });
@@ -859,7 +862,9 @@ describe("request takeover", () => {
     unmount();
     // Claude Code's auxiliary requests do not tell a review from the rest.
     open("claude");
-    expect(screen.getByRole("checkbox", { name: "接管辅助请求" })).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "接管辅助请求" }),
+    ).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "不含命令审批" })).toBeNull();
   });
 
@@ -1146,7 +1151,7 @@ describe("ordinary requests and quota queries", () => {
 
   it("hides the quota choice on a saved provider that tells of none", () => {
     // An instance from before the switch names no `quotaOff`.
-    open("codex", {});
+    open("codex", { quotaOff: undefined });
     expect(screen.queryByRole("checkbox", { name: quota })).toBeNull();
     expect(screen.getByText(accessToken)).toBeInTheDocument();
   });
@@ -1171,6 +1176,22 @@ describe("ordinary requests and quota queries", () => {
     expect(save).toHaveBeenCalledTimes(1);
     for (const field of ["specialOnly", "auxiliarySkipsReview", "quotaOff"])
       expect(save.mock.calls[0][0]).not.toHaveProperty(field);
+  });
+
+  it("offers an instance from before it no Claude takeover with thinking off", async () => {
+    const user = userEvent.setup();
+    setInstanceState(instanceState("m1", ["add_deepseek_key"]));
+    open("claude");
+    await user.type(
+      screen.getByLabelText("ANTHROPIC_BASE_URL"),
+      "https://api.deepseek.com/anthropic",
+    );
+    // It would send "none" as an effort like any other.
+    expect(
+      within(screen.getByRole("combobox", { name: "压缩思考强度" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["跟随客户端", "low", "medium", "high", "xhigh", "max"]);
   });
 });
 
