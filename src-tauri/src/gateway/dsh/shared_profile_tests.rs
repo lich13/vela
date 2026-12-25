@@ -1275,3 +1275,70 @@ async fn a_start_asked_for_of_a_state_since_changed_writes_nothing() {
     assert!(routed(home.path(), "desktop") && !kept(&gateway, "desktop"));
     assert_attached(home.path(), &gateway, &["headless", "web"]);
 }
+
+#[tokio::test]
+async fn a_default_that_named_no_provider_is_given_back_as_it_was_found() {
+    for reopened in [false, true] {
+        let (home, parent, gateway) = fixture();
+        // Desktop's default names a model and no provider, headless's row
+        // holds no config, and web has no row at all.
+        let own = "  config: {model: own-model, reasoningEffort: high}\n";
+        let unnamed = DESKTOP.replace("  config: {provider: relay, model: fixture-model}\n", own);
+        assert_ne!(unnamed, DESKTOP);
+        fs::write(patch_path(home.path(), "desktop"), unnamed).unwrap();
+        fs::write(
+            patch_path(home.path(), "headless"),
+            "- id: agent-default-model\n  name: fixture-plugin\n",
+        )
+        .unwrap();
+        let state = |profile: &str| {
+            let states = status(home.path(), &Store::default(), &[43721], &|_| None).1;
+            let found = states.into_iter().find(|s| s.profile == profile);
+            found.unwrap().current.state
+        };
+        let unknown = state("desktop");
+        assert!(matches!(unknown, Kind::Unknown { .. }));
+        attach_all(home.path(), &gateway).await;
+        for profile in ALL {
+            assert_eq!(
+                default_provider(home.path(), profile).as_deref(),
+                Some(ROUTE)
+            );
+        }
+        // The snapshot read back from the store holds of a row only what the
+        // gateway owns in it.
+        let gateway = if reopened {
+            let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+            gateway.resume(home.path()).await.unwrap();
+            gateway
+        } else {
+            gateway
+        };
+        gateway.stop_dsh(false).await.unwrap();
+        // No config is left that names a model and no provider but the one
+        // that was there, with all it held.
+        let config = |profile: &str, key: &str| setting(home.path(), profile, DEFAULT, key);
+        assert_eq!(config("desktop", "provider"), None);
+        assert_eq!(config("desktop", "model").as_deref(), Some("own-model"));
+        assert_eq!(
+            config("desktop", "reasoningEffort").as_deref(),
+            Some("high")
+        );
+        assert_eq!(state("desktop"), unknown);
+        let raw = fs::read_to_string(patch_path(home.path(), "headless")).unwrap();
+        let (_, row) = find_row(&sequence(&raw).unwrap(), DEFAULT)
+            .unwrap()
+            .unwrap();
+        assert!(
+            row.contains_key("name") && !row.contains_key("config"),
+            "{raw}"
+        );
+        let raw = fs::read_to_string(patch_path(home.path(), "web")).unwrap();
+        assert!(find_row(&sequence(&raw).unwrap(), DEFAULT)
+            .unwrap()
+            .is_none());
+        for profile in ["headless", "web"] {
+            assert_eq!(state(profile), Kind::Official);
+        }
+    }
+}

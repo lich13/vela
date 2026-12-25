@@ -11,14 +11,19 @@ use crate::gateway::{
 const SHIPPED: &str = "deepseek-official";
 /// DSH's route for the DeepSeek account it is signed in with.
 const ACCOUNT: &str = "deepseek-account";
+/// The model plugin's own provider for DeepSeek, reached at DeepSeek's API
+/// where its route gives no address.
+const BUILT_IN: &str = "deepseek";
 
-/// The provider a profile's sessions start with, as `effective` read it.
-pub(super) fn default_provider(input: &Input) -> String {
-    input
-        .configs
-        .get(DEFAULT)
-        .and_then(|d| string(d.get("provider")))
-        .unwrap_or_else(|| SHIPPED.into())
+/// The provider a profile's sessions start with, as `effective` read it: the
+/// one its default's config names, or with no config in any layer the one
+/// DSH ships with. A config that names none starts them nowhere that can be
+/// told from here.
+pub(super) fn default_provider(input: &Input) -> Option<String> {
+    match input.configs.get(DEFAULT) {
+        Some(config) if !config.is_empty() => string(config.get("provider")),
+        _ => Some(SHIPPED.into()),
+    }
 }
 
 pub(super) fn profiles(home: &Path) -> Result<Vec<String>> {
@@ -42,7 +47,8 @@ pub(super) fn profiles(home: &Path) -> Result<Vec<String>> {
 pub(super) struct Selection {
     pub current: Current,
     pub pair: Pair,
-    pub provider: String,
+    /// The provider chosen, where the default names one.
+    pub provider: Option<String>,
     pub models: Vec<String>,
 }
 
@@ -243,15 +249,14 @@ fn choose(
     let default = input.configs.get(DEFAULT);
     let provider = selected
         .map(str::to_owned)
-        .unwrap_or_else(|| default_provider(&input));
+        .or_else(|| default_provider(&input));
     let model = default
         .and_then(|d| string(d.get("model")))
         .and_then(|s| crate::events::safe_model(&s));
-    let route = input
-        .configs
-        .get(PI)
-        .and_then(|c| c.get_mapping("providers"))
-        .and_then(|p| p.get_mapping(&provider));
+    let route = provider.as_deref().and_then(|provider| {
+        let routes = input.configs.get(PI)?.get_mapping("providers")?;
+        routes.get_mapping(provider)
+    });
     let models = route
         .as_ref()
         .and_then(|r| r.get_sequence("models"))
@@ -282,84 +287,84 @@ fn choose(
     let provider_name = route
         .as_ref()
         .and_then(|r| string(r.get("displayName")))
-        .unwrap_or_else(|| provider.clone());
-    // DSH's two routes to DeepSeek itself are plugins of their own, not
-    // routes of the model plugin's.
-    let mut result = if provider == SHIPPED && route.is_none() {
-        Current::new(Kind::Official)
-    } else if provider == ACCOUNT && route.is_none() {
-        Current::new(Kind::OfficialAccount)
-    } else if let Some(route) = route {
-        let base = string(route.get("baseURL"));
-        let official_host = base
-            .as_ref()
-            .is_some_and(|b| crate::gateway::deepseek::official(b));
-        let credential = credentials(input.credentials.before.as_deref())?;
-        let record = credential
-            .get_mapping("records")
-            .and_then(|r| r.get_mapping(format!("llm-pi-ai/{provider}")));
-        let mut token = string(route.get("apiKey"));
-        if token.is_none() {
-            token = record
-                .as_ref()
-                .filter(|r| string(r.get("kind")).as_deref() == Some("api-key"))
-                .and_then(|r| string(r.get("key")));
-        }
-        if token.is_none() {
-            if let Some(key) = string(route.get("apiKeyEnv")) {
-                token = credential
-                    .get_mapping("refs")
-                    .and_then(|r| string(r.get(&key)));
-                // A launch/project environment is not observable in another process.
-                // Preserve a known mismatch; warn when a launch/project environment
-                // could differ from the visible fallback.
-                if token.is_none() {
-                    let fallback = resolve(&key).or_else(|| {
-                        super::super::grok_import::environment(
-                            input.environment.before.as_deref().unwrap_or(""),
-                        )
-                        .ok()
-                        .and_then(|v| v.get(&key).cloned())
-                    });
-                    if fallback.is_some() {
-                        warning
-                            .push_str("；环境凭据匹配仅适用于当前可见环境，启动环境或项目可能覆盖");
+        .or_else(|| provider.clone());
+    let mut result = match (provider.as_deref(), route) {
+        (None, _) => Current::unknown("DSH 默认模型配置未指定供应商，无法判断新会话的线路"),
+        // DSH's two routes to DeepSeek itself are plugins of their own, not
+        // routes of the model plugin's; the model plugin's own goes there
+        // as well where nothing is said of it.
+        (Some(SHIPPED | BUILT_IN), None) => Current::new(Kind::Official),
+        (Some(ACCOUNT), None) => Current::new(Kind::OfficialAccount),
+        (Some(_), None) => Current::unknown("DSH 所选供应商未在有效配置中定义"),
+        (Some(provider), Some(route)) => {
+            let base = string(route.get("baseURL"));
+            // A route to DeepSeek's own API sends DeepSeek a key of its own,
+            // whether or not that key can be read here and whoever else is
+            // reached with it. One of the routes above that gives no address
+            // goes there too.
+            let official = match &base {
+                Some(base) => crate::gateway::deepseek::official(base),
+                None => matches!(provider, SHIPPED | BUILT_IN),
+            };
+            let credential = credentials(input.credentials.before.as_deref())?;
+            let record = credential
+                .get_mapping("records")
+                .and_then(|r| r.get_mapping(format!("llm-pi-ai/{provider}")));
+            let mut token = string(route.get("apiKey"));
+            if token.is_none() {
+                token = record
+                    .as_ref()
+                    .filter(|r| string(r.get("kind")).as_deref() == Some("api-key"))
+                    .and_then(|r| string(r.get("key")));
+            }
+            if token.is_none() {
+                if let Some(key) = string(route.get("apiKeyEnv")) {
+                    token = credential
+                        .get_mapping("refs")
+                        .and_then(|r| string(r.get(&key)));
+                    // A launch/project environment is not observable in another process.
+                    // Preserve a known mismatch; warn when a launch/project environment
+                    // could differ from the visible fallback.
+                    if token.is_none() {
+                        let fallback = resolve(&key).or_else(|| {
+                            super::super::grok_import::environment(
+                                input.environment.before.as_deref().unwrap_or(""),
+                            )
+                            .ok()
+                            .and_then(|v| v.get(&key).cloned())
+                        });
+                        // Nothing is matched by the key of a route to DeepSeek.
+                        if fallback.is_some() && !official {
+                            warning.push_str(
+                                "；环境凭据匹配仅适用于当前可见环境，启动环境或项目可能覆盖",
+                            );
+                        }
+                        token = fallback;
                     }
-                    token = fallback;
                 }
             }
-        }
-        if record
-            .as_ref()
-            .is_some_and(|r| string(r.get("kind")).as_deref() == Some("grant"))
-        {
-            if official_host || provider == SHIPPED {
+            let granted = record
+                .as_ref()
+                .is_some_and(|r| string(r.get("kind")).as_deref() == Some("grant"));
+            if !granted {
+                selected_pair = Pair {
+                    base_url: base,
+                    token,
+                };
+            }
+            if official || (granted && provider == SHIPPED) {
                 Current::new(Kind::Official)
-            } else {
+            } else if granted {
                 Current::unknown("DSH 选择了授权记录，无法静态确定访问凭据")
-            }
-        } else {
-            selected_pair = Pair {
-                base_url: base,
-                token,
-            };
-            let matched = current::pair(ClientId::Dsh, &selected_pair, store, ports);
-            if official_host
-                && selected_pair.token.is_none()
-                && matches!(matched.state, Kind::Unmatched { .. })
-            {
-                Current::new(Kind::Official)
             } else {
-                matched
+                current::pair(ClientId::Dsh, &selected_pair, store, ports)
             }
         }
-    } else {
-        Current::unknown("DSH 所选供应商未在有效配置中定义")
     };
     result.model = model;
     result.model_source = Some(source);
     result.warning = (!warning.is_empty()).then_some(warning);
-    result.provider_name = crate::events::safe_message(&provider_name);
+    result.provider_name = provider_name.and_then(|name| crate::events::safe_message(&name));
     result.address = super::super::grok_import::safe_address(selected_pair.base_url.as_deref());
     result.protocol = protocol;
     Ok(Selection {

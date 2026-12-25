@@ -82,12 +82,16 @@ async fn sync_restart_and_stop_preserve_each_profiles_model_and_reasoning() {
         Some("max")
     );
     gateway.stop_dsh(false).await.unwrap();
+    // Headless had no default of its own: the row the gateway made goes with
+    // the route, and leaves no config behind that names no provider.
     let (headless, _, _) = selection::effective(home.path(), "headless").unwrap();
-    assert_eq!(
-        string(headless.configs[DEFAULT].get("reasoningEffort")).as_deref(),
-        Some("low")
-    );
+    assert!(!headless.configs.contains_key(DEFAULT));
+    // Desktop's names again the provider it named before, and keeps the rest.
     let (input, _, _) = selection::effective(home.path(), "desktop").unwrap();
+    assert_eq!(
+        string(input.configs[DEFAULT].get("provider")).as_deref(),
+        Some("relay")
+    );
     assert_eq!(
         string(input.configs[DEFAULT].get("reasoningEffort")).as_deref(),
         Some("max")

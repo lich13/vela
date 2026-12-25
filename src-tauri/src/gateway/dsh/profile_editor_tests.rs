@@ -531,7 +531,7 @@ async fn editor_rejects_duplicate_managed_rows_and_invalid_root_symlinks() {
 }
 
 #[test]
-fn official_api_key_route_is_discoverable_and_matched_as_provider() {
+fn a_route_to_deepseek_s_own_api_is_discoverable_and_is_deepseek_s_key() {
     let home = super::tests::fixture();
     let official_url = format!("https://{}/v1", "api.deepseek.com");
     fs::write(
@@ -583,14 +583,90 @@ fn official_api_key_route_is_discoverable_and_matched_as_provider() {
             false,
         )
         .unwrap();
+    // The key is DeepSeek's own though a provider here is reached with it,
+    // and the provider is still found to import.
     let current = super::tests::current(home.path(), &store, &[43721], &|_| None);
-    assert!(matches!(
-        current.state,
-        Kind::Provider {
-            by: Match::UrlToken,
-            ..
-        }
-    ));
+    assert_eq!(current.state, Kind::Official);
+    assert_eq!(
+        current.address.as_deref(),
+        Some("https://api.deepseek.com/v1")
+    );
+    let discovered = discover(home.path(), "default", &store, 43721).unwrap();
+    let found = discovered.iter().find(|(d, _)| d.name == "deepseek-api");
+    let pair = &found.unwrap().1.as_ref().unwrap().pair;
+    assert_eq!(pair.token.as_deref(), Some("sk-official-fixture"));
+}
+
+#[test]
+fn where_a_profile_s_sessions_start_is_told_by_the_route_and_not_by_its_key() {
+    let home = super::tests::fixture();
+    let patch = home.path().join("profiles/default").join(PATCH);
+    let own = format!("https://{}", "api.deepseek.com");
+    let store = Store::default();
+    let read = |routes: &str, default: &str| {
+        fs::write(
+            &patch,
+            format!("- id: llm-pi-ai\n  config:\n    providers:\n{routes}- id: agent-default-model\n{default}"),
+        )
+        .unwrap();
+        // A key of the environment is found for whatever route names it.
+        super::tests::current(home.path(), &store, &[43721], &|name| {
+            (name == "FIXTURE_KEY").then(|| "fixture-environment".into())
+        })
+    };
+    let named =
+        |provider: &str| format!("  config: {{provider: {provider}, model: fixture-model}}\n");
+    // DeepSeek's own API, at any of its paths and whatever is known of the
+    // key: none, one that cannot be read, one found in the environment.
+    for route in [
+        format!("      mine: {{baseURL: '{own}/v1'}}\n"),
+        format!("      mine: {{baseURL: '{own}/anthropic', api: anthropic-messages}}\n"),
+        format!("      mine: {{baseURL: '{own}/v1', apiKeyEnv: FIXTURE_MISSING}}\n"),
+        format!("      mine: {{baseURL: '{own}/v1', apiKeyEnv: FIXTURE_KEY}}\n"),
+    ] {
+        let current = read(&route, &named("mine"));
+        assert_eq!(current.state, Kind::Official, "{route}");
+        // No key was matched, so nothing is said of where one came from.
+        assert_eq!(current.warning, None, "{route}");
+    }
+    // The model plugin's own provider for DeepSeek gives no address, with a
+    // route that says something else of it or with none at all; nor does
+    // the route DSH ships with where one is written for it.
+    for (routes, provider) in [
+        ("      deepseek: {apiKeyEnv: FIXTURE_KEY}\n", "deepseek"),
+        (
+            "      other: {baseURL: 'https://relay.example.invalid/v1'}\n",
+            "deepseek",
+        ),
+        (
+            "      deepseek-official: {models: [{id: fixture-model}]}\n",
+            "deepseek-official",
+        ),
+    ] {
+        let current = read(routes, &named(provider));
+        assert_eq!(current.state, Kind::Official, "{routes}");
+    }
+    // The same routes sent elsewhere are whoever is reached there.
+    for (routes, provider) in [
+        ("      deepseek: {baseURL: 'https://relay.example.invalid/v1', apiKeyEnv: FIXTURE_KEY}\n", "deepseek"),
+        ("      mine: {baseURL: 'https://api.deepseek.com.example.invalid/v1'}\n", "mine"),
+    ] {
+        let current = read(routes, &named(provider));
+        assert!(matches!(current.state, Kind::Unmatched { .. }), "{routes}");
+    }
+
+    // A default with no config is the one DSH ships with; one whose config
+    // names no provider starts sessions nowhere that can be told.
+    let relay = "      relay: {baseURL: 'https://relay.example.invalid/v1'}\n";
+    for row in ["  name: fixture-plugin\n", "  config: {}\n"] {
+        assert_eq!(read(relay, row).state, Kind::Official, "{row}");
+    }
+    let current = read(relay, "  config: {model: fixture-model}\n");
+    let Kind::Unknown { reason } = &current.state else {
+        panic!("a config that names no provider was told as a choice");
+    };
+    assert_eq!(reason, "DSH 默认模型配置未指定供应商，无法判断新会话的线路");
+    assert_eq!(current.model.as_deref(), Some("fixture-model"));
 }
 
 #[test]

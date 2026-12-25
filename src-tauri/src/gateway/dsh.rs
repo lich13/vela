@@ -1125,7 +1125,8 @@ fn prepare_shared(
 /// does. Only then are the web tools the gateway's to take, and both what is
 /// written for them and whether that is out of date go by this.
 fn routed(home: &Path, profile: &str) -> Result<bool> {
-    Ok(selection::default_provider(&selection::effective(home, profile)?.0) == ROUTE)
+    let (input, ..) = selection::effective(home, profile)?;
+    Ok(selection::default_provider(&input).as_deref() == Some(ROUTE))
 }
 fn owned_route(seq: &Sequence) -> Result<Option<YamlNode>> {
     Ok(find_row(seq, PI)?
@@ -1240,6 +1241,13 @@ fn restore_field(map: &Mapping, key: &str, original: Option<YamlNode>) {
         map.remove(key);
     }
 }
+/// The config a stop puts a default's provider back from, where the row
+/// still names the route: the one the row held before the profile was
+/// attached, or with none there the one the bundles give the plugin.
+fn restored_default(before: &Sequence, inherited: Option<&Mapping>) -> Result<Option<Mapping>> {
+    let held = find_row(before, DEFAULT)?.and_then(|(_, row)| row.get_mapping("config"));
+    Ok(held.or_else(|| inherited.cloned()))
+}
 fn restore_default(
     current: &Sequence,
     before: &Sequence,
@@ -1292,13 +1300,34 @@ fn restore_default(
         row.remove("config");
         return Ok(());
     }
-    let original = original.as_ref().or(inherited);
+    let restored = restored_default(before, inherited)?;
+    if restored
+        .as_ref()
+        .is_none_or(|config| !config.contains_key("provider"))
+    {
+        // There is no provider to put back, and a config that names none is
+        // one DSH cannot start a session with. A row the gateway made goes
+        // as it came, whatever was added to it since: with no row sessions
+        // start with what DSH ships. A row that was there holds again what
+        // it held before in the two fields that are the gateway's, and with
+        // no config before it has none again.
+        if old.is_none() {
+            current.remove(index);
+        } else if let Some(original) = &original {
+            for key in ["provider", "model"] {
+                restore_field(&config, key, original.get(key));
+            }
+        } else {
+            row.remove("config");
+        }
+        return Ok(());
+    }
     for key in ["provider", "model"] {
         let applied = find_row(after, DEFAULT)?
             .and_then(|(_, r)| r.get_mapping("config"))
             .and_then(|c| c.get(key));
         if key == "provider" || equal(config.get(key), applied) {
-            restore_field(&config, key, original.and_then(|c| c.get(key)));
+            restore_field(&config, key, restored.as_ref().and_then(|c| c.get(key)));
         }
     }
     Ok(())
@@ -1425,7 +1454,7 @@ fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
         let Ok((input, ..)) = selection::effective(home, &name) else {
             continue;
         };
-        let routed = selection::default_provider(&input) == ROUTE;
+        let routed = selection::default_provider(&input).as_deref() == Some(ROUTE);
         if profile.options.make_default == routed {
             continue;
         }
