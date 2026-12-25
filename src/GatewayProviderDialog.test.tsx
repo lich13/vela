@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import GatewayProviderDialog from "./GatewayProviderDialog";
 import { command } from "./bridge";
-import { claudeGatewayDemo } from "./test-fixtures";
-import type { GatewayAccounts, Provider } from "./types";
+import { setInstanceState } from "./instance";
+import { claudeGatewayDemo, instanceState } from "./test-fixtures";
+import type { ClientId, GatewayAccounts, Provider } from "./types";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
@@ -936,6 +937,113 @@ describe("request takeover", () => {
   });
 });
 
+describe("ordinary requests and quota queries", () => {
+  afterEach(() => {
+    vi.mocked(command).mockReset();
+    act(() => setInstanceState(instanceState()));
+  });
+  const ordinary = "处理普通请求";
+  /** Opens the form on a saved provider, or on a new one without `item`. */
+  const open = (
+    clientId: ClientId,
+    item?: Partial<Provider>,
+    accounts?: GatewayAccounts,
+  ) => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId={clientId}
+        connectionMode="bearer"
+        dialog={{
+          kind: "provider",
+          item: item && { ...claudeGatewayDemo.providers[0], ...item },
+        }}
+        accounts={accounts}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+      />,
+    );
+    return save;
+  };
+  const box = (name: string) => screen.getByRole("checkbox", { name });
+  const press = (user: ReturnType<typeof userEvent.setup>) =>
+    user.click(screen.getByRole("button", { name: "保存" }));
+
+  it.each([
+    ["codex", "saveProvider"],
+    ["claude", "saveProvider"],
+    ["agy", "saveProvider"],
+    ["grok", "saveGrokProvider"],
+    ["dsh", "saveDshProvider"],
+  ] as const)(
+    "has a %s provider handle ordinary requests until it is kept to what it takes over",
+    async (clientId, op) => {
+      const user = userEvent.setup();
+      const save = open(clientId, {
+        protocol: "responses",
+        takeWebSearch: true,
+      });
+      expect(box(ordinary)).toBeChecked();
+      // Ahead of the takeovers it leaves the provider to.
+      expect(
+        box(ordinary).compareDocumentPosition(box("接管网络搜索请求")) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      await press(user);
+      expect(save.mock.calls[0][0]).not.toHaveProperty("specialOnly");
+
+      await user.click(box(ordinary));
+      await press(user);
+      expect(save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ op, specialOnly: true }),
+        "fixture-revision",
+      );
+    },
+  );
+
+  it("opens a provider kept to its takeovers with ordinary requests off, and sends them back on", async () => {
+    const user = userEvent.setup();
+    const save = open("codex", { specialOnly: true, takeCompaction: true });
+    expect(box(ordinary)).not.toBeChecked();
+    await press(user);
+    expect(save.mock.calls[0][0]).not.toHaveProperty("specialOnly");
+    await user.click(box(ordinary));
+    await press(user);
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ specialOnly: false }),
+      "fixture-revision",
+    );
+  });
+
+  it("refuses a provider that handles no ordinary request and takes nothing over", async () => {
+    const user = userEvent.setup();
+    const save = open("dsh", {});
+    await user.click(box(ordinary));
+    await press(user);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "不处理普通请求时，请至少勾选一项接管请求",
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(box(ordinary)).not.toBeChecked();
+
+    // Any one takeover is enough.
+    await user.click(box("接管网页抓取请求"));
+    await press(user);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveDshProvider",
+        specialOnly: true,
+        takeWebSearch: false,
+        takeWebFetch: true,
+      }),
+      "fixture-revision",
+    );
+  });
+});
+
 describe("risk codes met on the same host", () => {
   afterEach(() => vi.mocked(command).mockReset());
 
@@ -1179,7 +1287,9 @@ describe("pi provider", () => {
     expect(screen.queryByLabelText("experimental_bearer_token")).toBeNull();
     expect(screen.queryByRole("button", { name: "Vertex AI" })).toBeNull();
     expect(screen.queryByRole("group", { name: "认证方式" })).toBeNull();
+    // pi has nothing to take over, so no provider to keep to that.
     for (const name of [
+      "处理普通请求",
       "接管压缩请求",
       "接管辅助请求",
       "接管网络搜索请求",

@@ -301,6 +301,10 @@ function ProviderApiForm({
   const [skipsReview, setSkipsReview] = useState(
     Boolean(dialog.item?.auxiliarySkipsReview),
   );
+  // Every client but pi has requests to take over, and a provider of theirs
+  // can be kept to those: one that handles no ordinary request.
+  const specialOffered = clientId !== "pi" && current;
+  const [ordinary, setOrdinary] = useState(!dialog.item?.specialOnly);
   // Codex, Claude, Antigravity, Grok and DSH providers can serve the web
   // searches their client sends. Grok's is a Responses request, which a
   // provider on another protocol is never sent. Antigravity names the model
@@ -545,6 +549,7 @@ function ProviderApiForm({
     normalRetrySeconds,
     riskDraft,
     retryIntensity,
+    ordinary,
     takeCompaction,
     compactionModel,
     compactionEffort,
@@ -661,6 +666,22 @@ function ProviderApiForm({
           setError("请选择要绑定的 ChatGPT 账号");
           return;
         }
+        const compacting = takeoverOffered && takeCompaction,
+          assisting = takeoverOffered && takeAuxiliary,
+          searching = searchOffered && takeWebSearch;
+        // A provider kept to what it takes over, and taking nothing over,
+        // would be sent no request at all.
+        const specialOnly = specialOffered && !ordinary;
+        if (
+          specialOnly &&
+          !compacting &&
+          !assisting &&
+          !searching &&
+          !(toolsOffered && takeWebFetch)
+        ) {
+          setError("不处理普通请求时，请至少勾选一项接管请求");
+          return;
+        }
         setError("");
         setBusy(true);
         const draft = {
@@ -675,6 +696,8 @@ function ProviderApiForm({
           ...(kind === "chatgpt_account" ? { account } : {}),
           ...abilities.payload,
         };
+        const special =
+          specialOnly !== Boolean(item?.specialOnly) ? { specialOnly } : {};
         const endless = endlessMode
           ? {
               endlessMode,
@@ -686,8 +709,6 @@ function ProviderApiForm({
               retryIntensity: Number(retryIntensity),
             }
           : { endlessMode, ...savedEndless };
-        const compacting = takeoverOffered && takeCompaction,
-          assisting = takeoverOffered && takeAuxiliary;
         const takeover = {
           takeCompaction: compacting,
           compactionModel: (compacting
@@ -711,7 +732,6 @@ function ProviderApiForm({
             ? { auxiliarySkipsReview: skipsReview }
             : {}),
         };
-        const searching = searchOffered && takeWebSearch;
         const search = {
           takeWebSearch: searching,
           webSearchModel: (searching
@@ -729,6 +749,7 @@ function ProviderApiForm({
                 ...draft,
                 protocol,
                 ...search,
+                ...special,
                 bufferCompleteResponse,
               }
             : clientId === "pi"
@@ -749,6 +770,7 @@ function ProviderApiForm({
                     ...endless,
                     takeWebSearch: searching,
                     takeWebFetch,
+                    ...special,
                     bufferCompleteResponse,
                   }
                 : {
@@ -756,6 +778,7 @@ function ProviderApiForm({
                     ...draft,
                     ...endless,
                     ...takeover,
+                    ...special,
                     bufferCompleteResponse,
                     ...(clientId === "codex" ? search : {}),
                     ...(clientId === "agy" ? { takeWebSearch: searching } : {}),
@@ -1147,11 +1170,25 @@ function ProviderApiForm({
             <span>接管新线程</span>
           </label>
         )}
+        {specialOffered && (
+          <label
+            className="provider-search-setting"
+            title="关闭后，本供应商只处理下面勾选的接管请求，不接普通对话"
+          >
+            <input
+              type="checkbox"
+              checked={ordinary}
+              disabled={busy}
+              onChange={(e) => setOrdinary(e.target.checked)}
+            />
+            <span>处理普通请求</span>
+          </label>
+        )}
         {takeoverOffered && (
           <>
             <label
               className="provider-search-setting"
-              title="开启后，本供应商加入压缩队列：压缩请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列"
+              title="开启后，本供应商加入压缩队列：压缩请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列"
             >
               <input
                 type="checkbox"
@@ -1171,7 +1208,7 @@ function ProviderApiForm({
               )}
             <label
               className="provider-search-setting"
-              title="开启后，本供应商加入辅助队列：自动审批、标题、摘要、记忆等非主对话请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列"
+              title="开启后，本供应商加入辅助队列：自动审批、标题、摘要、记忆等非主对话请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列"
             >
               <input
                 type="checkbox"
@@ -1210,7 +1247,7 @@ function ProviderApiForm({
           <>
             <label
               className="provider-search-setting"
-              title="开启后，本供应商加入搜索队列：客户端搜索工具发出的网络搜索请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列。请只在供应商支持网络搜索时开启"
+              title="开启后，本供应商加入搜索队列：客户端搜索工具发出的网络搜索请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网络搜索时开启"
             >
               <input
                 type="checkbox"
@@ -1243,7 +1280,7 @@ function ProviderApiForm({
         {toolsOffered && (
           <label
             className="provider-search-setting"
-            title="开启后，本供应商加入抓取队列：客户端抓取工具发出的网页抓取请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列。请只在供应商支持网页抓取时开启"
+            title="开启后，本供应商加入抓取队列：客户端抓取工具发出的网页抓取请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网页抓取时开启"
           >
             <input
               type="checkbox"
