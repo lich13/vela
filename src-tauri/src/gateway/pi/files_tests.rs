@@ -725,3 +725,65 @@ async fn a_file_changed_outside_meanwhile_is_left_when_a_cut_off_change_is_finis
         Some("m-one")
     );
 }
+
+#[tokio::test]
+async fn a_model_deepseeks_own_chat_completions_answers_is_spoken_to_as_dsh_is() {
+    let f = fixture().await;
+    // A provider at DeepSeek's own API: only named here, never asked.
+    let own = |protocol: &str, models: &[&str]| {
+        let view = f
+            .edit(json!({
+                "op": "savePiProvider",
+                "name": format!("DeepSeek {protocol}"),
+                "baseUrl": "https://api.deepseek.com/v1",
+                "token": "sk-test",
+                "protocol": protocol,
+            }))
+            .unwrap();
+        let id = view.providers.last().unwrap().id.clone();
+        f.edit(json!({"op": "modelsProvider", "id": id, "allowedModels": models}))
+            .unwrap();
+    };
+    own("chat_completions", &["deepseek-flash", "deepseek-v4-pro"]);
+    own("messages", &["deepseek-messages"]);
+    f.add("chat", "chat_completions", &["m-chat"]);
+    let models: Vec<Value> =
+        f.pi.pi_models(1)
+            .unwrap()
+            .iter()
+            .map(|m| serde_json::to_value(m).unwrap())
+            .collect();
+    let told: Vec<_> = models
+        .iter()
+        .map(|m| (m["id"].as_str().unwrap(), m["api"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("deepseek-flash", "openai-completions"),
+            ("deepseek-v4-pro", "openai-completions"),
+            ("deepseek-messages", "anthropic-messages"),
+            ("m-chat", "openai-completions"),
+        ]
+    );
+    // Its thinking, and what else it asks of a conversation, with what the
+    // node asks of every model.
+    let deepseek = json!({
+        "sendSessionAffinityHeaders": true,
+        "maxTokensField": "max_tokens",
+        "requiresReasoningContentOnAssistantMessages": true,
+        "thinkingFormat": "deepseek",
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+    });
+    assert_eq!(models[0]["compat"], deepseek);
+    assert_eq!(models[1]["compat"], deepseek);
+    // Neither another protocol of DeepSeek's nor Chat Completions anywhere
+    // else is.
+    assert_eq!(models[2].get("compat"), None);
+    assert_eq!(models[3].get("compat"), None);
+    // The node is read back as it was written.
+    let node = nodes::Node::new(1, "fixture", f.pi.pi_models(1).unwrap());
+    let read: nodes::Node = serde_json::from_value(node.value()).unwrap();
+    assert_eq!(read, node);
+}

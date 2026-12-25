@@ -8,7 +8,10 @@
 //! body is read, what shows it was served, what it is charged by and whether
 //! it may be sent twice are its own (`App`). A file is the provider's it was
 //! uploaded to (`super::resources`), and is asked for nowhere else.
-use super::{model::Ability, ClientId};
+//!
+//! A provider at the host of DeepSeek's own API is known for what that
+//! serves (`serves`).
+use super::{dsh, model::Ability, ClientId};
 use crate::usage::model::Operation;
 use hyper::Method;
 use serde::{de, Deserialize, Deserializer};
@@ -19,6 +22,48 @@ pub(super) const HOST: &str = "api.deepseek.com";
 /// protocols the path is of.
 pub(super) fn official(base: &str) -> bool {
     url::Url::parse(base).is_ok_and(|u| u.host_str() == Some(HOST))
+}
+/// Where DeepSeek's own API is asked for what is of the key and not of a
+/// protocol, its models and its balance, by a provider reached at `base`
+/// in any of its protocols: `path` at the host itself. `None` where `base`
+/// is not an address of DeepSeek's.
+pub(super) fn beside_protocols(base: &str, path: &str) -> Option<url::Url> {
+    let mut url = url::Url::parse(base).ok()?;
+    (url.host_str() == Some(HOST)).then(|| {
+        url.set_path(path);
+        url
+    })
+}
+/// The models of DeepSeek's own API, which a provider made of its key is
+/// kept to.
+pub(super) const MODELS: [&str; 2] = [dsh::models::FLASH, dsh::models::PRO];
+/// DeepSeek Harness's models each served as the model of that name, as
+/// DeepSeek's own API has them.
+pub(super) fn own_models() -> dsh::ModelMapping {
+    dsh::ModelMapping(
+        MODELS
+            .iter()
+            .map(|model| ((*model).to_owned(), Some((*model).to_owned())))
+            .collect(),
+    )
+}
+/// Whether DeepSeek's own API serves `ability`: what a provider at its host
+/// is taken to have while it is set to tell (`super::ability`). The search
+/// its models run, Codex's search endpoint, its tools and its files it has;
+/// a search of X it answers without running, and of images, embeddings and
+/// cached contents it has no endpoint.
+pub(super) fn serves(ability: Ability) -> bool {
+    match ability {
+        Ability::AlphaSearch
+        | Ability::HostedSearch
+        | Ability::ToolSearch
+        | Ability::ToolFetch
+        | Ability::ToolOcr
+        | Ability::ToolAsr
+        | Ability::ToolTts
+        | Ability::Files => true,
+        Ability::XSearch | Ability::Images | Ability::Embeddings | Ability::CachedContents => false,
+    }
 }
 
 /// A call of one of DeepSeek's endpoints beside its models.
@@ -256,6 +301,98 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gateway::model::{Edit, Store};
+    use serde_json::json;
+
+    const FLASH: &str = "deepseek-flash";
+    const PRO: &str = "deepseek-v4-pro";
+
+    #[test]
+    fn what_is_of_the_key_is_asked_at_the_host_whatever_the_protocol() {
+        for base in [
+            "https://api.deepseek.com",
+            "https://api.deepseek.com/v1",
+            "https://api.deepseek.com/anthropic",
+            "https://API.deepseek.com/anthropic/v1/",
+        ] {
+            assert!(official(base), "{base}");
+            for (path, asked) in [
+                ("/v1/models", "https://api.deepseek.com/v1/models"),
+                ("/user/balance", "https://api.deepseek.com/user/balance"),
+            ] {
+                assert_eq!(
+                    beside_protocols(base, path).unwrap().as_str(),
+                    asked,
+                    "{base}"
+                );
+            }
+        }
+        for base in [
+            "https://relay.example.invalid/deepseek/v1",
+            "https://api.deepseek.com.example.invalid/v1",
+            "http://127.0.0.1:9/v1",
+            "",
+        ] {
+            assert!(!official(base), "{base}");
+            assert_eq!(beside_protocols(base, "/v1/models"), None, "{base}");
+        }
+    }
+
+    #[test]
+    fn a_new_dsh_provider_at_deepseeks_own_api_serves_its_models_by_name() {
+        let save = |id: Option<&str>, base: &str| -> Edit {
+            serde_json::from_value(json!({
+                "op": "saveDshProvider", "id": id, "baseUrl": base, "token": "sk-test",
+                "protocol": "chat_completions",
+            }))
+            .unwrap()
+        };
+        let mut store = Store::default();
+        store
+            .edit(save(None, "https://api.deepseek.com"), false)
+            .unwrap();
+        store
+            .edit(save(None, "https://relay.example.invalid/v1"), false)
+            .unwrap();
+        let (own, relay) = (store.providers[0].clone(), store.providers[1].clone());
+        assert_eq!(own.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(store.dsh_models[&own.id], own_models());
+        assert_eq!(
+            own.allowed_models.as_deref(),
+            Some([FLASH.to_owned(), PRO.to_owned()].as_slice())
+        );
+        // A relay's models are whatever it names them: none is guessed.
+        assert_eq!(store.dsh_models.get(&relay.id), None);
+        assert_eq!(relay.allowed_models, None);
+        // What the user mapped since is kept when the provider is saved
+        // again, and a provider moved to DeepSeek's is given nothing.
+        let mapping = dsh::ModelMapping([(FLASH.to_owned(), None)].into());
+        let id = own.id.clone();
+        store
+            .edit(Edit::DshModelsProvider { id, mapping }, false)
+            .unwrap();
+        let kept = store.dsh_models[&own.id].clone();
+        store
+            .edit(save(Some(&own.id), "https://api.deepseek.com/v1"), false)
+            .unwrap();
+        store
+            .edit(save(Some(&relay.id), "https://api.deepseek.com/v1"), false)
+            .unwrap();
+        assert_eq!(store.dsh_models[&own.id], kept);
+        assert_eq!(store.providers[0].allowed_models, Some(vec![]));
+        assert_eq!(store.dsh_models.get(&relay.id), None);
+        assert_eq!(store.providers[1].allowed_models, None);
+    }
+
+    #[test]
+    fn deepseek_has_its_search_its_tools_and_its_files() {
+        let has = |ability| serves(ability);
+        assert!(has(Ability::AlphaSearch) && has(Ability::HostedSearch) && has(Ability::Files));
+        assert!(has(Ability::ToolSearch) && has(Ability::ToolFetch));
+        assert!(has(Ability::ToolOcr) && has(Ability::ToolAsr) && has(Ability::ToolTts));
+        assert!(!has(Ability::XSearch) && !has(Ability::Images));
+        assert!(!has(Ability::Embeddings) && !has(Ability::CachedContents));
+    }
 
     #[test]
     fn each_endpoint_is_dshs_alone_at_its_own_address() {

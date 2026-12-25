@@ -3772,9 +3772,9 @@ impl Exchange<'_> {
     }
     /// The search a response of `route` must show it ran: none where the
     /// provider is one whose own service it is, whose model may answer
-    /// without one.
+    /// without one (`ability::own_search`).
     fn expected(&self, route: &Route) -> Option<super::special::Expected> {
-        if self.websocket || super::ability::official(&route.provider) {
+        if self.websocket || super::ability::own_search(route.client_id, &route.provider) {
             return None;
         }
         super::special::expected(self.plan.needs, self.plan.hints.as_ref().ok())

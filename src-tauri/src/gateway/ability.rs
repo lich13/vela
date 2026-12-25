@@ -6,8 +6,10 @@
 //! A provider is set to each ability `Auto`, `On` or `Off`. `Auto` takes an
 //! official host to serve it and any other to perhaps serve it, until an
 //! answer shows it does not; that is remembered, in memory, for a while and
-//! for the provider's version only.
+//! for the provider's version only. DeepSeek's host is taken to serve what
+//! DeepSeek has and nothing else (`deepseek::serves`).
 use super::model::{Ability, AbilityMode, Delegated, Provider};
+use super::{deepseek, ClientId};
 use parking_lot::Mutex;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -19,7 +21,8 @@ use std::{
 /// not.
 pub(crate) const LEARNED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The hosts of the providers' own APIs, which serve every ability of theirs.
+/// The hosts of the providers' own APIs, which serve every ability of
+/// theirs.
 const OFFICIAL_HOSTS: [&str; 6] = [
     "api.openai.com",
     "chatgpt.com",
@@ -32,12 +35,12 @@ const OFFICIAL_HOSTS: [&str; 6] = [
 /// Whether a provider serves an ability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Availability {
-    /// Set `On`, or `Auto` on an official host.
+    /// Set `On`, or `Auto` on an official host that has it.
     Supported,
     /// `Auto` elsewhere, and not seen to fail: it may be tried.
     Unknown,
-    /// Set `Off` (`None`), or `Auto` and seen not to serve it until the time
-    /// given.
+    /// Set `Off` or `Auto` on an official host that has no such thing
+    /// (`None`), or `Auto` and seen not to serve it until the time given.
     Unsupported(Option<SystemTime>),
 }
 impl Availability {
@@ -94,17 +97,33 @@ pub(crate) fn official(provider: &Provider) -> bool {
             .is_some_and(|host| OFFICIAL_HOSTS.contains(&host.as_str()))
 }
 
-/// What the provider's settings alone say of `ability`, with nothing learned.
+/// Whether a search `client` has the provider run is the provider's own
+/// service, whose model may answer without one: that of a provider at the
+/// host of its vendor's own API. DeepSeek's is its own for DeepSeek Harness
+/// alone: for any other client it stands in for the search of that client's
+/// vendor, and is seen to have run it as a relay is.
+pub(crate) fn own_search(client: ClientId, provider: &Provider) -> bool {
+    official(provider) && (client == ClientId::Dsh || !deepseek::official(&provider.base_url))
+}
+
+/// What where the provider is reached says of `ability`: at the host of its
+/// vendor's own API whether that serves it, which DeepSeek's does not all
+/// of them, and `None` anywhere else.
+fn hosted(provider: &Provider, ability: Ability) -> Option<bool> {
+    official(provider).then(|| !deepseek::official(&provider.base_url) || deepseek::serves(ability))
+}
+
+/// What the provider's settings alone say of `ability`, with nothing
+/// learned: `hosted` is what where it is reached says of it.
 fn configured(
     modes: &BTreeMap<Ability, AbilityMode>,
-    official: bool,
+    hosted: Option<bool>,
     ability: Ability,
 ) -> Availability {
-    match modes.get(&ability).copied().unwrap_or_default() {
-        AbilityMode::On => Availability::Supported,
-        AbilityMode::Off => Availability::Unsupported(None),
-        AbilityMode::Auto if official => Availability::Supported,
-        AbilityMode::Auto => Availability::Unknown,
+    match (modes.get(&ability).copied().unwrap_or_default(), hosted) {
+        (AbilityMode::On, _) | (AbilityMode::Auto, Some(true)) => Availability::Supported,
+        (AbilityMode::Off, _) | (AbilityMode::Auto, Some(false)) => Availability::Unsupported(None),
+        (AbilityMode::Auto, None) => Availability::Unknown,
     }
 }
 
@@ -115,9 +134,9 @@ pub(crate) fn configured_admits(provider: &Provider, needs: Needs) -> bool {
     if needs.is_empty() {
         return true;
     }
-    let official = official(provider);
     needs.iter().all(|ability| {
-        served(provider, ability) && configured(&provider.abilities, official, ability).eligible()
+        served(provider, ability)
+            && configured(&provider.abilities, hosted(provider, ability), ability).eligible()
     })
 }
 /// Whether what the provider is lets it serve `ability` at all: an account
@@ -162,7 +181,7 @@ impl Learned {
                 return Availability::Unsupported(Some(until));
             }
         }
-        configured(modes, official(provider), ability)
+        configured(modes, hosted(provider, ability), ability)
     }
     /// The one rule every place that picks a provider asks: whether
     /// `provider` may have a request that needs `needs`.

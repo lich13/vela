@@ -440,3 +440,126 @@ async fn probe_new_zero_rejects_after_old_positive_cache() {
     assert_eq!(responses.load(Ordering::SeqCst), 2);
     running_server.stop().await;
 }
+
+#[test]
+fn deepseek_says_whether_a_key_may_still_be_used() {
+    for (body, verdict, basis) in [
+        (
+            json!({"is_available": true, "balance_infos": []}),
+            QuotaVerdict::Available,
+            QuotaBasis::Wallet,
+        ),
+        (
+            json!({"is_available": false}),
+            QuotaVerdict::Exhausted,
+            QuotaBasis::Wallet,
+        ),
+        (
+            json!({"balance_infos": []}),
+            QuotaVerdict::Unknown,
+            QuotaBasis::Incomplete,
+        ),
+    ] {
+        let check = deepseek_evidence(&body);
+        assert_eq!(
+            (check.verdict, check.source, check.basis),
+            (verdict, QuotaSource::Deepseek, basis),
+            "{body}"
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(QuotaSource::Deepseek).unwrap(),
+        json!("deepseek")
+    );
+}
+
+#[tokio::test]
+async fn a_key_of_deepseeks_own_api_is_asked_its_balance_once_with_the_key() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = asked.clone();
+    let answers = Arc::new(Mutex::new((StatusCode::OK, true)));
+    let answering = answers.clone();
+    let running_server = server(move |request| {
+        let key = request.headers().get("authorization").cloned();
+        kept.lock()
+            .push((request.method().to_string(), request.uri().to_string(), key));
+        let (status, available) = *answering.lock();
+        async move {
+            let held = if available { "8.00" } else { "0.00" };
+            let body = json!({"is_available": available, "balance_infos": [
+                {"currency": "CNY", "total_balance": held, "granted_balance": "0.00",
+                    "topped_up_balance": held},
+                {"currency": "USD", "total_balance": "0.00", "granted_balance": "0.00",
+                    "topped_up_balance": "0.00"}]});
+            json_response(status, body)
+        }
+    })
+    .await;
+    // Where DeepSeek's own API is asked, at a loopback address in its place.
+    let base = format!("http://127.0.0.1:{}", running_server.port);
+    let url = format!("{base}{BALANCE}");
+    let input = query(format!("{base}/anthropic/v1"), "deepseek", "v1");
+
+    let Ok(data) = deepseek_balance(&input, url.clone()).await else {
+        panic!("a balance")
+    };
+    assert_eq!(data.source, "deepseek");
+    assert_eq!(data.key_status, None);
+    let held: Vec<_> = data
+        .plans
+        .iter()
+        .map(|p| (p.name.as_str(), p.unit.as_str(), p.remaining))
+        .collect();
+    assert_eq!(held, [("账户余额", "CNY", Some(8.))]);
+    let Ok(check) = deepseek_probe(&input, url.clone()).await else {
+        panic!("a check")
+    };
+    assert_eq!(
+        (check.verdict, check.source, check.basis),
+        (
+            QuotaVerdict::Available,
+            QuotaSource::Deepseek,
+            QuotaBasis::Wallet
+        )
+    );
+
+    *answers.lock() = (StatusCode::OK, false);
+    let Ok(data) = deepseek_balance(&input, url.clone()).await else {
+        panic!("a balance")
+    };
+    assert_eq!(data.key_status.as_deref(), Some("余额不足"));
+    assert_eq!(data.plans.len(), 2);
+    let Ok(check) = deepseek_probe(&input, url.clone()).await else {
+        panic!("a check")
+    };
+    assert_eq!(check.verdict, QuotaVerdict::Exhausted);
+
+    // A key it refuses has no balance, and is not known to be spent.
+    *answers.lock() = (StatusCode::UNAUTHORIZED, true);
+    let Err(refused) = deepseek_balance(&input, url.clone()).await else {
+        panic!("a refusal")
+    };
+    assert_eq!(refused.message, "额度接口认证失败，请检查 Key 或访问权限");
+    let Ok(check) = deepseek_probe(&input, url).await else {
+        panic!("a check")
+    };
+    assert_eq!(
+        (check.verdict, check.source, check.basis),
+        (
+            QuotaVerdict::Unknown,
+            QuotaSource::Unknown,
+            QuotaBasis::QueryFailed
+        )
+    );
+
+    // Each was one request, for the balance alone, with the key as a bearer
+    // token.
+    let asked = asked.lock();
+    assert_eq!(asked.len(), 6);
+    for (method, uri, key) in asked.iter() {
+        assert_eq!((method.as_str(), uri.as_str()), ("GET", "/user/balance"));
+        assert_eq!(key.as_ref().unwrap(), "Bearer fixture-token");
+    }
+    drop(asked);
+    running_server.stop().await;
+}

@@ -1765,7 +1765,17 @@ impl Store {
                     },
                     running,
                 )?;
-                self.save_connection(existing, replacing_token, protocol, None)?;
+                let new = existing.is_none();
+                let id = self.save_connection(existing, replacing_token, protocol, None)?;
+                // A new provider at DeepSeek's own API serves each of
+                // DeepSeek Harness's models as the model of that name: it
+                // has them. One saved before keeps the mapping it was given.
+                let provider = self.provider_mut(&id)?;
+                if new && provider.kind.is_none() && super::deepseek::official(&provider.base_url) {
+                    let mapping = super::deepseek::own_models();
+                    provider.allowed_models = Some(mapping.allowed());
+                    self.dsh_models.insert(id, mapping);
+                }
             }
             Edit::SavePiProvider {
                 buffer_complete_response,

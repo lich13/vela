@@ -24,7 +24,6 @@ fn an_official_host_serves_every_ability_and_any_other_may() {
         "https://api.x.ai/v1",
         "https://API.anthropic.com",
         "https://generativelanguage.googleapis.com/v1beta",
-        "https://api.deepseek.com",
     ] {
         let provider = provider_at(base);
         assert!(ability::official(&provider), "{base}");
@@ -34,6 +33,10 @@ fn an_official_host_serves_every_ability_and_any_other_may() {
                 Availability::Supported,
                 "{base}"
             );
+        }
+        // The search its model runs is its own, whichever client asks.
+        for client in [ClientId::Codex, ClientId::Claude, ClientId::Dsh] {
+            assert!(ability::own_search(client, &provider), "{base}");
         }
     }
     for base in [
@@ -49,7 +52,89 @@ fn an_official_host_serves_every_ability_and_any_other_may() {
         );
         // Not known to serve it is no reason to pass it over.
         assert!(learned.admits(&provider, Needs::of(&Ability::ALL), NOW));
+        assert!(!ability::own_search(ClientId::Dsh, &provider), "{base}");
     }
+}
+
+#[test]
+fn deepseeks_host_serves_what_deepseek_has_and_nothing_else() {
+    const HAS: [Ability; 8] = [
+        Ability::AlphaSearch,
+        Ability::HostedSearch,
+        Ability::ToolSearch,
+        Ability::ToolFetch,
+        Ability::ToolOcr,
+        Ability::ToolAsr,
+        Ability::ToolTts,
+        Ability::Files,
+    ];
+    let learned = Learned::default();
+    for base in [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/v1",
+        "https://API.deepseek.com/anthropic/v1",
+    ] {
+        let mut provider = provider_at(base);
+        assert!(ability::official(&provider), "{base}");
+        for ability in Ability::ALL {
+            let has = HAS.contains(&ability);
+            assert_eq!(
+                learned.able(&provider, ability, NOW),
+                if has {
+                    Availability::Supported
+                } else {
+                    Availability::Unsupported(None)
+                },
+                "{base} {ability:?}"
+            );
+            let needs = Needs::of(&[ability]);
+            assert_eq!(learned.admits(&provider, needs, NOW), has);
+            assert_eq!(ability::configured_admits(&provider, needs), has);
+        }
+        assert!(learned.admits(&provider, Needs::of(&HAS), NOW));
+        // What it is set to holds over what the host is known for.
+        provider.abilities = set(&[
+            (Ability::XSearch, AbilityMode::On),
+            (Ability::Images, AbilityMode::On),
+            (Ability::HostedSearch, AbilityMode::Off),
+        ]);
+        assert_eq!(
+            learned.able(&provider, Ability::XSearch, NOW),
+            Availability::Supported
+        );
+        assert!(ability::configured_admits(
+            &provider,
+            Needs::of(&[Ability::XSearch, Ability::Images, Ability::AlphaSearch])
+        ));
+        assert_eq!(
+            learned.able(&provider, Ability::HostedSearch, NOW),
+            Availability::Unsupported(None)
+        );
+        assert_eq!(
+            learned.able(&provider, Ability::Embeddings, NOW),
+            Availability::Unsupported(None)
+        );
+        // A search it runs for DeepSeek Harness is its own; one it runs for
+        // another client stands in for that client's, and must show it ran.
+        assert!(ability::own_search(ClientId::Dsh, &provider), "{base}");
+        for client in [
+            ClientId::Codex,
+            ClientId::Claude,
+            ClientId::Grok,
+            ClientId::Pi,
+        ] {
+            assert!(!ability::own_search(client, &provider), "{base} {client:?}");
+        }
+    }
+    // What it was seen not to serve is learned as anywhere.
+    let provider = provider_at("https://api.deepseek.com/v1");
+    let until = learned
+        .learn_unsupported(&provider, Ability::AlphaSearch, at(10))
+        .unwrap();
+    assert_eq!(
+        learned.able(&provider, Ability::AlphaSearch, at(11)),
+        Availability::Unsupported(Some(until))
+    );
 }
 
 #[test]

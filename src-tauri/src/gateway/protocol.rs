@@ -35,8 +35,8 @@ pub struct Observation {
     /// Whether a response read whole holds what a fetched page is asked for:
     /// its `content` is not empty. `None` where it has none.
     pub page_content: Option<bool>,
-    /// A response read whole has an `output` at its top: Codex's search
-    /// endpoint answers there, whatever it found.
+    /// A response read whole has an `output` at its top that is not an
+    /// empty text: Codex's search endpoint answers there, whatever it found.
     pub output_field: bool,
     pub opaque_output: bool,
     pub compaction_fingerprint: Option<String>,
@@ -147,7 +147,11 @@ impl Observation {
                 self.page_content = Some(!content.is_empty());
             }
             // A long answer is projected as a null: it is there all the same.
-            self.output_field |= outer.get("output").is_some();
+            // An empty text is no answer: DeepSeek's endpoint gives one to
+            // what it does not know how to run.
+            self.output_field |= outer
+                .get("output")
+                .is_some_and(|output| output.as_str() != Some(""));
         }
         let event = outer.get("type").and_then(Value::as_str).unwrap_or("");
         let status = value.get("status").and_then(Value::as_str).unwrap_or("");

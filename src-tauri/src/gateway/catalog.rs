@@ -1008,7 +1008,14 @@ async fn fetch(
     {
         return Err(fail("Vertex AI 没有模型列表接口，请在白名单填写模型 ID"));
     }
-    let target = if gemini {
+    // DeepSeek's own API lists its models at one address, whichever of its
+    // protocols the provider is reached in: under Anthropic's it has none.
+    let deepseek = (!gemini)
+        .then(|| super::deepseek::beside_protocols(&input.base, "/v1/models"))
+        .flatten();
+    let target = if let Some(listed) = &deepseek {
+        listed.as_str().parse().map_err(Into::into)
+    } else if gemini {
         super::gemini::target(
             &input.base,
             &"/v1beta/models?pageSize=1000"
@@ -1055,9 +1062,10 @@ async fn fetch(
                 .authenticate(request.headers_mut(), &input.token)
                 .map_err(|_| fail("供应商请求头无效"))?;
         }
-        if gemini && !native {
+        if (gemini && !native) || deepseek.is_some() {
             // OpenAI's list is asked for as OpenAI's are: the relay that
-            // keeps one reads the key from nowhere else.
+            // keeps one reads the key from nowhere else, and neither does
+            // DeepSeek's, whose provider may send it as Anthropic's are.
             let headers = request.headers_mut();
             headers.remove("x-goog-api-key");
             if !headers.contains_key(header::AUTHORIZATION) {
