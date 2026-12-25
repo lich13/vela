@@ -188,16 +188,26 @@ pub(super) fn protected_patch(snapshot: &Snapshot, raw: &str, saved: bool) -> Re
         if id == DEFAULT && !snapshot.options.make_default {
             continue;
         }
-        let row = find_row(&current, id)?;
-        // DSH takes the row out where the default chosen is the one it ships.
-        if id == DEFAULT && !saved && row.is_none() {
+        let row = find_row(&current, id)?.map(|(_, row)| row);
+        let written = find_row(&applied, id)?.map(|(_, row)| row);
+        // DSH takes the default's row out where the provider chosen is the
+        // one it ships, and writes a row of its own for any other: one that
+        // names the route no more is the user's, whatever else it holds.
+        let routed = row
+            .as_ref()
+            .and_then(|row| row.get_mapping("config"))
+            .is_some_and(|config| string(config.get("provider")).as_deref() == Some(ROUTE));
+        if id == DEFAULT && !saved && !routed {
             continue;
         }
         for key in ["name", "disabled"] {
-            if !equal(
-                row.as_ref().and_then(|(_, r)| r.get(key)),
-                find_row(&applied, id)?.and_then(|(_, r)| r.get(key)),
-            ) {
+            let held = written.as_ref().and_then(|row| row.get(key));
+            // A row DSH wrote names its plugin, and still does once the route
+            // is chosen in it again; one the gateway made names none.
+            if id == DEFAULT && key == "name" && held.is_none() {
+                continue;
+            }
+            if !equal(row.as_ref().and_then(|row| row.get(key)), held) {
                 return Err(conflict());
             }
         }

@@ -425,8 +425,6 @@ pub(crate) async fn attach_dsh_profiles(
     preview_revision: String,
     keep_chosen: Option<bool>,
 ) -> Result<gateway::dsh::Batch> {
-    // Which profiles the user sent elsewhere stay there: not yet told apart.
-    let _ = keep_chosen;
     r.dsh
         .attach_dsh_profiles(
             &r.home(ClientId::Dsh)?,
@@ -434,6 +432,7 @@ pub(crate) async fn attach_dsh_profiles(
             all,
             &expected_revision,
             Some(&preview_revision),
+            keep_chosen.unwrap_or(false),
         )
         .await
         .map_err(|e| r.config_failure(ClientId::Dsh, e))

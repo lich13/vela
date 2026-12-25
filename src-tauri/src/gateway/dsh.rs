@@ -1492,6 +1492,69 @@ fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
     }
     changed
 }
+/// Follows the default the user chose in DSH while a profile was not
+/// attached. One given back with its default, to be attached with it again,
+/// whose row now names a provider that is neither the route nor the one the
+/// stop put back there, was pointed there by the user since: its default is
+/// theirs from here, and the profile comes back attached without it. A row
+/// taken out, as DSH does for the provider it ships with, is what a stop
+/// leaves of a row the gateway made, and is not told from it. Returns whether
+/// any profile was marked.
+fn settle_chosen(home: &Path, store: &mut super::model::Store) -> bool {
+    let Some(dsh) = store.dsh.as_mut() else {
+        return false;
+    };
+    let mut profiles = dsh.entries();
+    let mut changed = false;
+    let kept = |p: &&mut ProfileSnapshot| !p.active && p.options.make_default;
+    for profile in profiles.values_mut().filter(kept) {
+        if !chosen(home, profile).unwrap_or(false) {
+            continue;
+        }
+        profile.options.make_default = false;
+        if dsh.options.profile == profile.options.profile {
+            dsh.options.make_default = false;
+        }
+        changed = true;
+    }
+    if changed {
+        dsh.profiles = profiles;
+    }
+    changed
+}
+/// Whether the default's row of a profile that is not attached names a
+/// provider the user chose since the profile was given back.
+fn chosen(home: &Path, profile: &ProfileSnapshot) -> Result<bool> {
+    let input = Input::read(home, &profile.options.profile)?;
+    let named = find_row(
+        &sequence(input.patch.before.as_deref().unwrap_or("[]"))?,
+        DEFAULT,
+    )?
+    .and_then(|(_, row)| row.get_mapping("config"))
+    .and_then(|config| string(config.get("provider")));
+    let before = sequence(profile.patch.before.as_deref().unwrap_or("[]"))?;
+    let restored = restored_default(&before, input.configs.get(DEFAULT))?
+        .and_then(|config| string(config.get("provider")));
+    Ok(named.is_some_and(|named| named != ROUTE && Some(&named) != restored.as_ref()))
+}
+/// Whether a profile's default is the user's own as its files stand: the
+/// sessions of an attached one start elsewhere than with the route, and one
+/// that is not attached was given back without its default, or had it chosen
+/// since.
+fn left(home: &Path, profile: &ProfileSnapshot) -> bool {
+    if profile.active {
+        // One that cannot be read is taken to stand as it was left.
+        routed(home, &profile.options.profile).map_or(!profile.options.make_default, |r| !r)
+    } else {
+        !profile.options.make_default || chosen(home, profile).unwrap_or(false)
+    }
+}
+/// Follows what the user chose in DSH of each profile's default, attached
+/// (`settle_away`) or not (`settle_chosen`). Returns whether any profile was
+/// marked.
+fn settle_choices(home: &Path, store: &mut super::model::Store) -> bool {
+    settle_away(home, store) | settle_chosen(home, store)
+}
 /// Takes back the web tools' settings in a profile's patch that still hold
 /// what was written, and changes nothing else of it. Returns how the tools
 /// stand after.

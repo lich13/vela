@@ -72,6 +72,7 @@ async fn desktop_without_bundle_is_recognized_imported_and_shared_with_empty_pro
             true,
             &gateway.try_view().unwrap().revision,
             Some(&preview.revision),
+            false,
         )
         .await
         .unwrap();
@@ -107,6 +108,7 @@ async fn shared_overrides_restore_only_owned_fields_and_refuse_external_changes(
             true,
             &gateway.try_view().unwrap().revision,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -166,6 +168,7 @@ async fn attach_all(home: &Path, gateway: &Gateway) {
             true,
             &gateway.try_view().unwrap().revision,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -546,19 +549,96 @@ fn take_tools(home: &Path, gateway: &Gateway) {
         .edit(serde_json::from_value(form).unwrap(), &view.revision, home)
         .unwrap();
 }
+/// Whether a node takes lines of its own under what holds it.
+fn nested(node: &YamlNode) -> bool {
+    node.as_mapping().is_some_and(|map| !map.is_empty())
+        || node.as_sequence().is_some_and(|seq| !seq.is_empty())
+}
+/// The items of a sequence, each laid out under its dash.
+fn items(nodes: impl Iterator<Item = YamlNode>) -> Vec<String> {
+    let item = |node: YamlNode| {
+        let lines = laid_out(&node).into_iter().enumerate();
+        let dashed = lines.map(|(index, line)| format!("{}{line}", ["- ", "  "][index.min(1)]));
+        dashed.collect::<Vec<_>>()
+    };
+    nodes.flat_map(item).collect()
+}
+/// A node as DSH lays it out where it writes a file: every collection in
+/// block style, every string quoted, and no comment kept.
+fn laid_out(node: &YamlNode) -> Vec<String> {
+    if let Some(map) = node.as_mapping() {
+        if map.is_empty() {
+            return vec!["{}".into()];
+        }
+        let entry = |(key, value): (YamlNode, YamlNode)| -> Vec<String> {
+            let key = string(Some(key)).unwrap();
+            let lines = laid_out(&value);
+            if !nested(&value) {
+                return vec![format!("{key}: {}", lines[0])];
+            }
+            let under = lines.into_iter().map(|line| format!("  {line}"));
+            std::iter::once(format!("{key}:")).chain(under).collect()
+        };
+        return map.iter().flat_map(entry).collect();
+    }
+    if let Some(seq) = node.as_sequence() {
+        return if seq.is_empty() {
+            vec!["[]".into()]
+        } else {
+            items(seq.values())
+        };
+    }
+    let scalar = node.as_scalar().unwrap();
+    let plain = scalar.is_null()
+        || scalar.as_bool().is_some()
+        || scalar.as_i64().is_some()
+        || scalar.as_f64().is_some();
+    let text = scalar.as_string();
+    vec![if plain {
+        text
+    } else {
+        serde_json::to_string(&text).unwrap()
+    }]
+}
 /// What DSH writes where the user picks another provider for new sessions.
-/// For the one it ships with, `None`, it takes the row out.
+/// For the one it ships with, `None`, it takes the row out. For any other it
+/// gives the row a config that holds the provider and a model of it and
+/// nothing else, or adds a row that names its plugin where there was none.
+/// Either way it lays the whole file out again.
 fn pick(home: &Path, profile: &str, provider: Option<&str>) {
     let path = patch_path(home, profile);
-    let (file, rows) = patch_file(&fs::read_to_string(&path).unwrap()).unwrap();
-    let (index, row) = find_row(&rows, DEFAULT).unwrap().unwrap();
-    match provider {
-        Some(provider) => row.get_mapping("config").unwrap().set("provider", provider),
-        None => {
-            rows.remove(index);
+    let file = sequence(&fs::read_to_string(&path).unwrap()).unwrap();
+    let mut rows: Vec<_> = file.values().collect();
+    let held = rows
+        .iter()
+        .position(|row| string(row.as_mapping().unwrap().get("id")).as_deref() == Some(DEFAULT));
+    if let Some(provider) = provider {
+        let model = if provider == ROUTE {
+            models::FLASH
+        } else {
+            "fixture-model"
+        };
+        let made = format!(
+            "- id: {DEFAULT}\n  name: '@deepseek-ai/dsh-agent-default-model'\n  config: {{provider: {provider}, model: {model}}}\n"
+        );
+        let made = sequence(&made).unwrap().get(0).unwrap();
+        match held {
+            Some(index) => {
+                let config = made.as_mapping().unwrap().get_mapping("config").unwrap();
+                rows[index].as_mapping().unwrap().set("config", config);
+            }
+            None => rows.push(made),
         }
+    } else if let Some(index) = held {
+        rows.remove(index);
     }
-    fs::write(&path, patch_text(&file, &rows).unwrap()).unwrap();
+    let lines = items(rows.into_iter());
+    let text = if lines.is_empty() {
+        "[]\n".into()
+    } else {
+        lines.join("\n") + "\n"
+    };
+    fs::write(&path, text).unwrap();
 }
 /// The three profiles attached and sending both tools to the gateway, and
 /// then `provider` picked for desktop in DSH.
@@ -1274,6 +1354,153 @@ async fn a_start_asked_for_of_a_state_since_changed_writes_nothing() {
     assert_left(home.path(), Some("relay"));
     assert!(routed(home.path(), "desktop") && !kept(&gateway, "desktop"));
     assert_attached(home.path(), &gateway, &["headless", "web"]);
+}
+
+#[tokio::test]
+async fn a_provider_picked_in_dsh_while_no_profile_was_attached_is_not_taken_back() {
+    for mode in ["start", "resume", "sync"] {
+        let (home, parent, gateway) = fixture();
+        fs::write(
+            patch_path(home.path(), "desktop"),
+            format!("{DESKTOP}{OWN_FETCH}"),
+        )
+        .unwrap();
+        // Web has desktop's providers and names no default: its row is one
+        // the gateway makes, and takes out again with the route.
+        let unnamed = DESKTOP.replace(
+            "- id: agent-default-model\n  config: {provider: relay, model: fixture-model}\n",
+            "",
+        );
+        fs::write(patch_path(home.path(), "web"), unnamed).unwrap();
+        attach_all(home.path(), &gateway).await;
+        take_tools(home.path(), &gateway);
+        let (_parent, gateway) = if mode == "resume" {
+            gateway.stop_for_exit().await.unwrap();
+            reopen(home.path(), parent, gateway).await
+        } else {
+            gateway.stop_dsh(false).await.unwrap();
+            (parent, gateway)
+        };
+        assert!(active(&gateway).is_empty(), "{mode}");
+        assert_eq!(
+            default_provider(home.path(), "desktop").as_deref(),
+            Some("relay")
+        );
+        assert_eq!(default_provider(home.path(), "web"), None);
+        // With every profile given back the user picks in DSH: another
+        // provider for desktop than the one put back there, and for web one
+        // where no row was left.
+        pick(home.path(), "desktop", Some("another"));
+        pick(home.path(), "web", Some("relay"));
+        match mode {
+            "start" => {
+                let revision = gateway.view().revision;
+                gateway.start(&revision, home.path()).await.unwrap();
+            }
+            "resume" => {
+                gateway.resume(home.path()).await.unwrap();
+            }
+            // A sync that keeps what was picked finds it with nothing running.
+            _ => {
+                let revision = gateway.try_view().unwrap().revision;
+                let result = gateway
+                    .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                    .await
+                    .unwrap();
+                assert!(result.results.iter().all(|r| r.status == "success"));
+            }
+        }
+        assert_eq!(active(&gateway), ALL, "{mode}");
+        // Both come back attached, and their defaults and tools are theirs.
+        let picked = [("desktop", "another"), ("web", "relay")];
+        for (profile, provider) in picked {
+            assert_eq!(
+                default_provider(home.path(), profile).as_deref(),
+                Some(provider),
+                "{mode}"
+            );
+            assert!(routed(home.path(), profile), "{mode}: {profile}");
+            assert!(!kept(&gateway, profile), "{mode}: {profile}");
+            assert!(!sent(home.path(), profile), "{mode}: {profile}");
+        }
+        assert_attached(home.path(), &gateway, &["headless"]);
+        gateway.stop_dsh(false).await.unwrap();
+        for (profile, provider) in picked {
+            assert_eq!(
+                default_provider(home.path(), profile).as_deref(),
+                Some(provider),
+                "{mode}"
+            );
+            assert!(!routed(home.path(), profile), "{mode}: {profile}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sync_that_keeps_what_was_picked_in_dsh_attaches_it_without_its_default() {
+    for provider in PICKED {
+        // Asked for before the gateway has looked, and after it has let go.
+        for seen in [false, true] {
+            let (home, _parent, gateway) = left(provider).await;
+            if seen {
+                gateway.follow_dsh(&mut Watch::default());
+                assert!(!kept(&gateway, "desktop"));
+            }
+            let preview = gateway.preview_dsh(home.path(), Some("desktop")).unwrap();
+            let result = gateway
+                .attach_dsh_profiles(
+                    home.path(),
+                    options(),
+                    true,
+                    &gateway.try_view().unwrap().revision,
+                    Some(&preview.revision),
+                    true,
+                )
+                .await
+                .unwrap();
+            assert!(result.results.iter().all(|r| r.status == "success"));
+            assert_eq!(active(&gateway), ALL);
+            assert_left(home.path(), provider);
+            assert!(routed(home.path(), "desktop") && !kept(&gateway, "desktop"));
+            assert_attached(home.path(), &gateway, &["headless", "web"]);
+            gateway.stop_dsh(false).await.unwrap();
+            assert_left(home.path(), provider);
+            assert!(ALL.iter().all(|profile| !routed(home.path(), profile)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_default_picked_twice_before_the_gateway_looks_is_no_change_made_by_hand() {
+    for first in PICKED {
+        // Desktop's row was its own before the gateway, headless's the
+        // gateway made. Both are pointed elsewhere and then at the route
+        // again before the gateway has looked: DSH wrote a config of its own
+        // into the row, or took it out and wrote a row that names its plugin.
+        let (home, _parent, gateway) = left(first).await;
+        pick(home.path(), "headless", first);
+        for profile in ["desktop", "headless"] {
+            pick(home.path(), profile, Some(ROUTE));
+        }
+        let mut watch = Watch::default();
+        gateway.follow_dsh(&mut watch);
+        let view = gateway.try_view().unwrap();
+        assert!(view.error.is_none() && view.config_error.is_none());
+        assert_eq!(view.current.state, Kind::Gateway);
+        assert_attached(home.path(), &gateway, &ALL);
+        // A sync goes through, and so does a stop.
+        attach_all(home.path(), &gateway).await;
+        assert_attached(home.path(), &gateway, &ALL);
+        gateway.stop_dsh(false).await.unwrap();
+        for profile in ALL {
+            assert!(!routed(home.path(), profile) && !sent(home.path(), profile));
+        }
+        assert_eq!(
+            default_provider(home.path(), "desktop").as_deref(),
+            Some("relay")
+        );
+        assert_eq!(default_provider(home.path(), "headless"), None);
+    }
 }
 
 #[tokio::test]
