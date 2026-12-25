@@ -50,6 +50,7 @@ import {
   Import,
   Pi,
   BadgeCheck,
+  KeyRound,
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
@@ -60,6 +61,7 @@ import "./styles/gateway.css";
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
 const DshProfile = lazy(() => import("./DshProfile"));
 const GrokImport = lazy(() => import("./GrokImport"));
+const DeepSeekKey = lazy(() => import("./DeepSeekKey"));
 const PiImport = lazy(() => import("./PiImport"));
 const GatewayModels = lazy(() => import("./GatewayModels"));
 
@@ -71,6 +73,11 @@ function safeUrlHost(raw: string): string {
   }
 }
 
+/**
+ * The platforms DeepSeek's own key can be added to: agy speaks Gemini alone,
+ * and pi has no special request for a provider to take over.
+ */
+const DEEPSEEK_CLIENTS: readonly ClientId[] = ["codex", "claude", "grok", "dsh"];
 /** Why a provider kept for what it takes over cannot be chosen. */
 const SPECIAL_ONLY_HINT = "仅承接特殊请求，不处理普通对话";
 
@@ -82,6 +89,7 @@ type Dialog =
     }
   | { kind: "grokImport" }
   | { kind: "piImport" }
+  | { kind: "deepseek" }
   | { kind: "dsh" }
   | { kind: "provider"; item?: Provider; tab?: ProviderTab }
   | { kind: "quota"; item: Provider }
@@ -206,6 +214,8 @@ function GatewayContent({
     quotaRefreshSeconds,
     setError,
   );
+  // Reads the gateway again, for what changes it without answering with it.
+  const reread = useRef(() => {});
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
@@ -225,6 +235,7 @@ function GatewayContent({
       }
     };
     void refresh();
+    reread.current = () => void refresh();
     events.watch("app-visibility", (visible) => {
       if (visible) void refresh();
       else sequence++;
@@ -695,6 +706,18 @@ function GatewayContent({
             <Plus size={15} />
             添加
           </button>
+          {DEEPSEEK_CLIENTS.includes(clientId) &&
+            supports("add_deepseek_key") && (
+              <button
+                className="secondary"
+                disabled={busy}
+                title="填一次 DeepSeek 官方 Key，添加到所选平台承接特殊请求"
+                onClick={() => setDialog({ kind: "deepseek" })}
+              >
+                <KeyRound size={15} />
+                DeepSeek Key
+              </button>
+            )}
           {clientId === "pi" && supports("preview_pi_import") && (
             <button
               className="secondary"
@@ -1102,6 +1125,19 @@ function GatewayContent({
       {dialog?.kind === "piImport" && (
         <Suspense fallback={null}>
           <PiImport close={() => setDialog(null)} update={setState} />
+        </Suspense>
+      )}
+      {dialog?.kind === "deepseek" && (
+        <Suspense fallback={null}>
+          <DeepSeekKey
+            // Only the platforms the instance shows are offered.
+            clients={DEEPSEEK_CLIENTS.filter((id) =>
+              visibleClients.includes(id),
+            )}
+            close={() => setDialog(null)}
+            notify={notify}
+            refresh={() => reread.current()}
+          />
         </Suspense>
       )}
       {dialog?.kind === "testing" && (

@@ -16,6 +16,7 @@ import {
   claudeGatewayDemo,
   gatewayDemo,
   instanceState,
+  piGatewayDemo,
   tokyo,
 } from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
@@ -1997,4 +1998,104 @@ it("shows no quota and no refresh for a provider whose quota is switched off, an
       ([, args]) => args.providerId === off.id,
     ),
   ).toBe(false);
+});
+
+describe("DeepSeek's own key", () => {
+  const entry = () => screen.queryByRole("button", { name: "DeepSeek Key" });
+  /** Shows `clientId`'s page, on Codex's providers. */
+  const page = (clientId: ClientId, more: Partial<GatewayState> = {}) => {
+    localStorage.setItem("vela.main.client", clientId);
+    const shown = { ...structuredClone(state), clientId, ...more };
+    mock.command.mockImplementation(async (name: string) =>
+      name === "get_gateway" ? structuredClone(shown) : undefined,
+    );
+    return shown;
+  };
+
+  it.each(["codex", "claude", "grok", "dsh"] as const)(
+    "is entered from beside 添加 on %s's page",
+    async (clientId) => {
+      page(clientId);
+      render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+      const add = await screen.findByRole("button", { name: "添加" });
+      expect(add.nextElementSibling).toBe(entry());
+      expect(entry()).toHaveClass("secondary");
+    },
+  );
+
+  it.each(["agy", "pi"] as const)(
+    "is not offered on %s's page, which it has nothing to take over for",
+    async (clientId) => {
+      page(clientId, clientId === "pi" ? { pi: piGatewayDemo.pi } : {});
+      render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+      await screen.findByRole("button", { name: "添加" });
+      expect(entry()).toBeNull();
+    },
+  );
+
+  it("is not offered by an instance from before the command", async () => {
+    const { setInstanceState } = await import("./instance");
+    setInstanceState({
+      ...instanceState("m1", ["add_deepseek_key"]),
+      machines: [tokyo],
+    });
+    try {
+      page("codex");
+      render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+      await screen.findByRole("button", { name: "添加" });
+      expect(entry()).toBeNull();
+    } finally {
+      setInstanceState(instanceState());
+    }
+  });
+
+  it("offers the platforms the instance shows, and reads the page's gateway again once the key is added", async () => {
+    page("claude");
+    answer("add_deepseek_key", () => [
+      { clientId: "codex", status: "added" },
+      { clientId: "claude", status: "added" },
+    ]);
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <Gateway
+        notify={notify}
+        quotaRefreshSeconds={0}
+        enabledClients={["codex", "claude", "agy", "pi"]}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "DeepSeek Key" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "添加 DeepSeek Key" }),
+    );
+    expect(
+      dialog
+        .getAllByRole("checkbox")
+        .map((box) => box.closest("label")!.textContent),
+    ).toEqual(["Codex", "Claude Code"]);
+    const reads = calls("get_gateway").length;
+    await user.type(
+      dialog.getByLabelText("DeepSeek API Key"),
+      "sk-fixture-deepseek",
+    );
+    await user.click(dialog.getByRole("button", { name: "添加" }));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith("已添加到 Codex、Claude Code"),
+    );
+    expect(calls("add_deepseek_key")).toEqual([
+      [
+        "add_deepseek_key",
+        {
+          clients: ["codex", "claude"],
+          key: "sk-fixture-deepseek",
+          name: null,
+        },
+      ],
+    ]);
+    expect(calls("get_gateway")).toHaveLength(reads + 1);
+    expect(calls("get_gateway").at(-1)![1]).toEqual({ clientId: "claude" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+  });
 });
