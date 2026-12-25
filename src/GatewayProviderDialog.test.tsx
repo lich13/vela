@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import GatewayProviderDialog from "./GatewayProviderDialog";
 import { command } from "./bridge";
-import { claudeGatewayDemo } from "./test-fixtures";
-import type { Provider } from "./types";
+import { setInstanceState } from "./instance";
+import { claudeGatewayDemo, instanceState } from "./test-fixtures";
+import type { ClientId, GatewayAccounts, Provider } from "./types";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
@@ -272,6 +273,9 @@ describe("request takeover", () => {
   const takeovers = ["接管压缩请求", "接管辅助请求"];
   const search = "接管网络搜索请求";
   const fetch = "接管网页抓取请求";
+  /** A new DSH provider's address: its label holds a button ahead of it. */
+  const dshAddress = () =>
+    screen.getByPlaceholderText("https://api.deepseek.com/v1");
   const fields = [
     "takeCompaction",
     "compactionModel",
@@ -284,6 +288,7 @@ describe("request takeover", () => {
   const open = (
     clientId: "codex" | "claude" | "grok" | "dsh",
     item?: Partial<Provider>,
+    accounts?: GatewayAccounts,
   ) => {
     const save = vi.fn().mockResolvedValue(undefined);
     render(
@@ -296,6 +301,7 @@ describe("request takeover", () => {
           kind: "provider",
           item: item && { ...claudeGatewayDemo.providers[0], ...item },
         }}
+        accounts={accounts}
         revision="fixture-revision"
         close={() => {}}
         save={save}
@@ -515,10 +521,11 @@ describe("request takeover", () => {
     },
   );
 
-  it("offers a new DSH provider the searches and the fetches, both off and neither with a model", async () => {
+  it("offers a new DSH provider the searches and the fetches, neither with a model, and keeps what is set by hand", async () => {
     const user = userEvent.setup();
     const save = open("dsh");
-    // Few providers have the two tool endpoints: a new one starts without.
+    // Few providers have the two tool endpoints: one with no address yet
+    // starts without.
     for (const name of [search, fetch])
       expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
 
@@ -529,10 +536,9 @@ describe("request takeover", () => {
     expect(screen.queryByLabelText("搜索思考强度")).toBeNull();
     await user.click(screen.getByRole("checkbox", { name: fetch }));
 
-    await user.type(
-      screen.getByLabelText("base_url"),
-      "https://fixture.example.invalid/v1",
-    );
+    // An address that would have left both off changes neither.
+    await user.type(dshAddress(), "https://fixture.example.invalid/v1");
+    expect(screen.getByRole("checkbox", { name: search })).toBeChecked();
     await user.type(screen.getByLabelText("api_key"), "fixture-token");
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(save).toHaveBeenCalledWith(
@@ -547,6 +553,100 @@ describe("request takeover", () => {
     );
     for (const field of [...fields, "webSearchModel", "webSearchEffort"])
       expect(save.mock.calls[0][0]).not.toHaveProperty(field);
+  });
+
+  it.each([
+    ["https://api.deepseek.com/v1", true],
+    ["https://fixture.example.invalid/v1", false],
+  ])(
+    "has a new DSH provider at %s take its two tools over: %s",
+    async (address, taken) => {
+      const user = userEvent.setup();
+      const save = open("dsh");
+      await user.type(dshAddress(), address);
+      // DeepSeek's own address has both endpoints; another is not known to.
+      for (const name of [search, fetch])
+        expect(screen.getByRole("checkbox", { name })).toHaveProperty(
+          "checked",
+          taken,
+        );
+      await user.type(screen.getByLabelText("api_key"), "fixture-token");
+      await user.click(screen.getByRole("button", { name: "保存" }));
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          op: "saveDshProvider",
+          id: null,
+          baseUrl: address,
+          takeWebSearch: taken,
+          takeWebFetch: taken,
+        }),
+        "fixture-revision",
+      );
+    },
+  );
+
+  it("has a new DeepSeek account take DSH's two tools over", async () => {
+    const user = userEvent.setup();
+    const save = open("dsh", undefined, {
+      kinds: ["deepseek_account"],
+      chatgpt: [],
+      deepseek: null,
+    });
+    for (const name of [search, fetch])
+      expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "类型" }),
+      "deepseek_account",
+    );
+    for (const name of [search, fetch])
+      expect(screen.getByRole("checkbox", { name })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveDshProvider",
+        kind: "deepseek_account",
+        takeWebSearch: true,
+        takeWebFetch: true,
+      }),
+      "fixture-revision",
+    );
+  });
+
+  it("stops a new DSH provider's tool following its address once it is set by hand", async () => {
+    const user = userEvent.setup();
+    const save = open("dsh");
+    const box = (name: string) => screen.getByRole("checkbox", { name });
+    await user.click(screen.getByText("填入 DeepSeek 官方地址"));
+    expect(box(search)).toBeChecked();
+    expect(box(fetch)).toBeChecked();
+    // Switched off at DeepSeek's own address, the searches stay off there.
+    await user.click(box(search));
+    expect(box(search)).not.toBeChecked();
+    expect(box(fetch)).toBeChecked();
+
+    // The fetches, not set yet, still go by the address.
+    const address = dshAddress();
+    await user.clear(address);
+    await user.type(address, "https://fixture.example.invalid/v1");
+    expect(box(fetch)).not.toBeChecked();
+    await user.click(box(fetch));
+    await user.clear(address);
+    await user.type(address, "https://api.deepseek.com/v1");
+    expect(box(search)).not.toBeChecked();
+    await user.clear(address);
+    await user.type(address, "https://fixture.example.invalid/v1");
+    expect(box(fetch)).toBeChecked();
+
+    await user.type(screen.getByLabelText("api_key"), "fixture-token");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveDshProvider",
+        takeWebSearch: false,
+        takeWebFetch: true,
+      }),
+      "fixture-revision",
+    );
   });
 
   it("loads a saved DSH provider's two tool takeovers, reads no model list and saves each on its own", async () => {
@@ -659,6 +759,115 @@ describe("request takeover", () => {
     );
   });
 
+  it("offers a Claude provider at DeepSeek's own address a takeover with thinking off, and keeps it chosen at another", async () => {
+    const user = userEvent.setup();
+    const save = open("claude");
+    const effort = () => screen.getByRole("combobox", { name: "压缩思考强度" });
+    const levels = (select: HTMLElement) =>
+      within(select)
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+    const address = screen.getByLabelText("ANTHROPIC_BASE_URL");
+    await user.type(address, "https://api.deepseek.com/anthropic");
+    expect(levels(effort())).toEqual([
+      "跟随客户端",
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    await user.selectOptions(effort(), "none");
+
+    // Anthropic's own models mostly refuse it: another address offers it no
+    // more, and what was chosen stays so.
+    await user.clear(address);
+    await user.type(address, "https://fixture.example.invalid");
+    expect(effort()).toHaveValue("none");
+    expect(levels(effort())).toEqual([
+      "跟随客户端",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "none",
+    ]);
+    expect(
+      levels(screen.getByRole("combobox", { name: "辅助思考强度" })),
+    ).toEqual(["跟随客户端", "low", "medium", "high", "xhigh", "max"]);
+    await user.type(
+      screen.getByLabelText("ANTHROPIC_AUTH_TOKEN"),
+      "fixture-token",
+    );
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        compactionEffort: "none",
+        auxiliaryEffort: "",
+      }),
+      "fixture-revision",
+    );
+  });
+
+  it("lets a Codex provider leave the command reviews out of its auxiliary takeover, and sends that only when changed", async () => {
+    const user = userEvent.setup();
+    const save = open("codex", {
+      takeAuxiliary: true,
+      auxiliarySkipsReview: true,
+    });
+    const review = () => screen.getByRole("checkbox", { name: "不含命令审批" });
+    expect(review()).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save.mock.calls[0][0]).not.toHaveProperty("auxiliarySkipsReview");
+
+    await user.click(review());
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        takeAuxiliary: true,
+        auxiliarySkipsReview: false,
+      }),
+      "fixture-revision",
+    );
+
+    // It goes with the takeover, and what is saved stays while that is off.
+    await user.click(screen.getByRole("checkbox", { name: "接管辅助请求" }));
+    expect(screen.queryByRole("checkbox", { name: "不含命令审批" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ takeAuxiliary: false }),
+      "fixture-revision",
+    );
+    expect(save.mock.calls[2][0]).not.toHaveProperty("auxiliarySkipsReview");
+  });
+
+  it("has a new Codex provider take the command reviews with the rest, and offers Claude no such choice", async () => {
+    const { unmount } = render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="codex"
+        connectionMode="bearer"
+        dialog={{ kind: "provider" }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "不含命令审批" }),
+    ).not.toBeChecked();
+    unmount();
+    // Claude Code's auxiliary requests do not tell a review from the rest.
+    open("claude");
+    expect(
+      screen.getByRole("checkbox", { name: "接管辅助请求" }),
+    ).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "不含命令审批" })).toBeNull();
+  });
+
   it("offers a new Grok provider the web searches alone", async () => {
     const user = userEvent.setup();
     const save = open("grok");
@@ -730,6 +939,259 @@ describe("request takeover", () => {
       }),
       "fixture-revision",
     );
+  });
+});
+
+describe("ordinary requests and quota queries", () => {
+  afterEach(() => {
+    vi.mocked(command).mockReset();
+    act(() => setInstanceState(instanceState()));
+  });
+  const ordinary = "处理普通请求";
+  const quota = "查询额度";
+  const accessToken = "账号访问令牌（可选）";
+  /** Opens the form on a saved provider, or on a new one without `item`. */
+  const open = (
+    clientId: ClientId,
+    item?: Partial<Provider>,
+    accounts?: GatewayAccounts,
+  ) => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId={clientId}
+        connectionMode="bearer"
+        dialog={{
+          kind: "provider",
+          item: item && { ...claudeGatewayDemo.providers[0], ...item },
+        }}
+        accounts={accounts}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+      />,
+    );
+    return save;
+  };
+  const box = (name: string) => screen.getByRole("checkbox", { name });
+  const press = (user: ReturnType<typeof userEvent.setup>) =>
+    user.click(screen.getByRole("button", { name: "保存" }));
+
+  it.each([
+    ["codex", "saveProvider"],
+    ["claude", "saveProvider"],
+    ["agy", "saveProvider"],
+    ["grok", "saveGrokProvider"],
+    ["dsh", "saveDshProvider"],
+  ] as const)(
+    "has a %s provider handle ordinary requests until it is kept to what it takes over",
+    async (clientId, op) => {
+      const user = userEvent.setup();
+      const save = open(clientId, {
+        protocol: "responses",
+        takeWebSearch: true,
+      });
+      expect(box(ordinary)).toBeChecked();
+      // Ahead of the takeovers it leaves the provider to.
+      expect(
+        box(ordinary).compareDocumentPosition(box("接管网络搜索请求")) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      await press(user);
+      expect(save.mock.calls[0][0]).not.toHaveProperty("specialOnly");
+
+      await user.click(box(ordinary));
+      await press(user);
+      expect(save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ op, specialOnly: true }),
+        "fixture-revision",
+      );
+    },
+  );
+
+  it("opens a provider kept to its takeovers with ordinary requests off, and sends them back on", async () => {
+    const user = userEvent.setup();
+    const save = open("codex", { specialOnly: true, takeCompaction: true });
+    expect(box(ordinary)).not.toBeChecked();
+    await press(user);
+    expect(save.mock.calls[0][0]).not.toHaveProperty("specialOnly");
+    await user.click(box(ordinary));
+    await press(user);
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ specialOnly: false }),
+      "fixture-revision",
+    );
+  });
+
+  it("refuses a provider that handles no ordinary request and takes nothing over", async () => {
+    const user = userEvent.setup();
+    const save = open("dsh", {});
+    await user.click(box(ordinary));
+    await press(user);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "不处理普通请求时，请至少勾选一项接管请求",
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(box(ordinary)).not.toBeChecked();
+
+    // Any one takeover is enough.
+    await user.click(box("接管网页抓取请求"));
+    await press(user);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveDshProvider",
+        specialOnly: true,
+        takeWebSearch: false,
+        takeWebFetch: true,
+      }),
+      "fixture-revision",
+    );
+  });
+
+  it.each([
+    ["codex", "saveProvider"],
+    ["grok", "saveGrokProvider"],
+    ["dsh", "saveDshProvider"],
+    ["pi", "savePiProvider"],
+  ] as const)(
+    "asks for a %s provider's quota until told not to, and then neither shows nor sends the access token",
+    async (clientId, op) => {
+      const user = userEvent.setup();
+      const dirty = vi.fn();
+      const save = vi.fn().mockResolvedValue(undefined);
+      render(
+        <GatewayProviderDialog
+          update={() => {}}
+          notify={() => {}}
+          clientId={clientId}
+          connectionMode="bearer"
+          dialog={{
+            kind: "provider",
+            item: {
+              ...claudeGatewayDemo.providers[0],
+              quotaOff: false,
+              hasQuotaAccessToken: true,
+            },
+          }}
+          revision="fixture-revision"
+          close={() => {}}
+          save={save}
+          onDirtyChange={dirty}
+        />,
+      );
+      expect(box(quota)).toBeChecked();
+      await press(user);
+      expect(save.mock.calls[0][0]).not.toHaveProperty("quotaOff");
+
+      // What was typed for the token goes unsent with it: the saved one stays.
+      await user.type(
+        screen.getByPlaceholderText("已配置，留空保留"),
+        "fixture-access",
+      );
+      await user.click(box(quota));
+      expect(dirty).toHaveBeenLastCalledWith(true);
+      expect(screen.queryByText(accessToken)).toBeNull();
+      await press(user);
+      expect(save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ op, quotaOff: true }),
+        "fixture-revision",
+      );
+      expect(save.mock.calls[1][0]).not.toHaveProperty("quotaAccessToken");
+    },
+  );
+
+  it("opens a provider whose quota is not asked for without the access token, and asks again", async () => {
+    const user = userEvent.setup();
+    const save = open("claude", { quotaOff: true, hasQuotaAccessToken: true });
+    expect(box(quota)).not.toBeChecked();
+    expect(screen.queryByText(accessToken)).toBeNull();
+    await user.click(box(quota));
+    expect(screen.getByPlaceholderText("已配置，留空保留")).toHaveValue("");
+    await press(user);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "saveProvider", quotaOff: false }),
+      "fixture-revision",
+    );
+    expect(save.mock.calls[0][0]).not.toHaveProperty("quotaAccessToken");
+  });
+
+  it("asks for a new provider's quota, and gives an account no such choice", async () => {
+    const user = userEvent.setup();
+    const save = open("codex", undefined, {
+      kinds: ["chatgpt_account"],
+      chatgpt: [],
+      deepseek: null,
+    });
+    expect(box(quota)).toBeChecked();
+    expect(screen.getByText(accessToken)).toBeInTheDocument();
+    // An account has no quota of its own to ask for.
+    const kind = screen.getByRole("combobox", { name: "类型" });
+    await user.selectOptions(kind, "chatgpt_account");
+    expect(screen.queryByRole("checkbox", { name: quota })).toBeNull();
+    await user.selectOptions(kind, "");
+
+    await user.click(box(quota));
+    expect(screen.queryByText(accessToken)).toBeNull();
+    await user.type(
+      screen.getByLabelText("base_url"),
+      "https://fixture.example.invalid/v1",
+    );
+    await user.type(
+      screen.getByLabelText("experimental_bearer_token"),
+      "fixture-token",
+    );
+    await press(user);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "saveProvider", id: null, quotaOff: true }),
+      "fixture-revision",
+    );
+  });
+
+  it("hides the quota choice on a saved provider that tells of none", () => {
+    // An instance from before the switch names no `quotaOff`.
+    open("codex", { quotaOff: undefined });
+    expect(screen.queryByRole("checkbox", { name: quota })).toBeNull();
+    expect(screen.getByText(accessToken)).toBeInTheDocument();
+  });
+
+  it("offers an instance from before them none of the three, and sends none", async () => {
+    const user = userEvent.setup();
+    setInstanceState(instanceState("m1", ["add_deepseek_key"]));
+    const save = open("codex");
+    expect(box("接管辅助请求")).toBeChecked();
+    for (const name of [ordinary, "不含命令审批", quota])
+      expect(screen.queryByRole("checkbox", { name })).toBeNull();
+    expect(screen.getByText(accessToken)).toBeInTheDocument();
+    await user.type(
+      screen.getByLabelText("base_url"),
+      "https://fixture.example.invalid/v1",
+    );
+    await user.type(
+      screen.getByLabelText("experimental_bearer_token"),
+      "fixture-token",
+    );
+    await press(user);
+    expect(save).toHaveBeenCalledTimes(1);
+    for (const field of ["specialOnly", "auxiliarySkipsReview", "quotaOff"])
+      expect(save.mock.calls[0][0]).not.toHaveProperty(field);
+  });
+
+  it("offers an instance from before it no Claude takeover with thinking off", async () => {
+    const user = userEvent.setup();
+    setInstanceState(instanceState("m1", ["add_deepseek_key"]));
+    open("claude");
+    await user.type(
+      screen.getByLabelText("ANTHROPIC_BASE_URL"),
+      "https://api.deepseek.com/anthropic",
+    );
+    // It would send "none" as an effort like any other.
+    expect(
+      within(screen.getByRole("combobox", { name: "压缩思考强度" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["跟随客户端", "low", "medium", "high", "xhigh", "max"]);
   });
 });
 
@@ -816,6 +1278,47 @@ describe("risk codes met on the same host", () => {
     expect(screen.getByText("暂无已遇到的报错")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "风控代码" })).toHaveValue(
       "520",
+    );
+  });
+});
+
+describe("Claude provider address", () => {
+  it("shows a saved address as Claude Code is given it and sends it back so", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    const dirty = vi.fn();
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="claude"
+        connectionMode="bearer"
+        dialog={{
+          kind: "provider",
+          item: {
+            ...claudeGatewayDemo.providers[0],
+            baseUrl: "https://fixture.example.invalid/v1",
+            directBaseUrl: "https://fixture.example.invalid",
+          },
+        }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+        onDirtyChange={dirty}
+      />,
+    );
+    expect(screen.getByLabelText("ANTHROPIC_BASE_URL")).toHaveValue(
+      "https://fixture.example.invalid",
+    );
+    // Showing it the other way is not an edit.
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveProvider",
+        baseUrl: "https://fixture.example.invalid",
+      }),
+      "fixture-revision",
     );
   });
 });
@@ -935,7 +1438,9 @@ describe("pi provider", () => {
     expect(screen.queryByLabelText("experimental_bearer_token")).toBeNull();
     expect(screen.queryByRole("button", { name: "Vertex AI" })).toBeNull();
     expect(screen.queryByRole("group", { name: "认证方式" })).toBeNull();
+    // pi has nothing to take over, so no provider to keep to that.
     for (const name of [
+      "处理普通请求",
       "接管压缩请求",
       "接管辅助请求",
       "接管网络搜索请求",
@@ -1131,5 +1636,40 @@ describe("Antigravity search takeover", () => {
     for (const field of ["webSearchModel", "webSearchEffort"])
       expect(save.mock.calls[0][0]).not.toHaveProperty(field);
     expect(command).not.toHaveBeenCalled();
+  });
+
+  it("has a new provider take the searches over", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="agy"
+        connectionMode="bearer"
+        dialog={{ kind: "provider" }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+      />,
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "接管网络搜索请求" }),
+    ).toBeChecked();
+    expect(screen.queryByLabelText("搜索模型")).toBeNull();
+    await user.type(
+      screen.getByLabelText("base_url"),
+      "https://fixture.example.invalid",
+    );
+    await user.type(screen.getByLabelText("API Key"), "fixture-token");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveProvider",
+        id: null,
+        takeWebSearch: true,
+      }),
+      "fixture-revision",
+    );
   });
 });

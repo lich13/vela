@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { subscriptions } from "./subscriptions";
 import { command } from "./bridge";
@@ -30,6 +37,7 @@ import ClaudeModelMapping from "./ClaudeModelMapping";
 import ProviderEndpoints from "./ProviderEndpoints";
 import { useProviderAbilities } from "./ProviderAbilities";
 import { limitLabel } from "./limit-labels";
+import { isDeepSeekOfficial } from "./deepseek-host";
 import AccountProviderFields, {
   ACCOUNT_KIND_NAMES,
   accountKinds,
@@ -175,14 +183,20 @@ function ProviderApiForm({
   onBusyChange: (busy: boolean) => void;
 }) {
   const baseline = useRef<EditRevision>(revision);
-  const { remote } = useInstance();
+  const { remote, supports } = useInstance();
+  // What v0.65.0 added to a provider is offered where the instance has a
+  // command of that version: an older one would drop the fields unsaid.
+  const current = supports("add_deepseek_key");
   const [busy, setBusy] = useState(false),
     [error, setError] = useTransientError();
   useBusyReport(busy, onBusyChange);
   // The name the gateway holds, which a retry must not rename to again.
   const savedName = useRef(dialog.item?.name);
   const [name, setName] = useState(dialog.item ? dialog.item.name : ""),
-    [baseUrl, setBaseUrl] = useState(dialog.item?.baseUrl ?? ""),
+    // A Claude provider's address is shown as Claude Code itself is given it.
+    [baseUrl, setBaseUrl] = useState(
+      dialog.item?.directBaseUrl ?? dialog.item?.baseUrl ?? "",
+    ),
     [token, setToken] = useState("");
   // An account sends a login kept elsewhere in place of an address and a
   // key; what a provider is stays as it was made.
@@ -217,6 +231,13 @@ function ProviderApiForm({
   const [quotaAccessToken, setQuotaAccessToken] = useState<
     string | undefined
   >();
+  // Whether the provider's quota is asked for; while it is not, the token
+  // for asking is neither shown nor sent, and the saved one stays. An account
+  // has no such choice. A saved provider always tells of `quotaOff` where
+  // the instance knows it.
+  const [quotaAsked, setQuotaAsked] = useState(!dialog.item?.quotaOff);
+  const quotaOffered =
+    !kind && (dialog.item ? dialog.item.quotaOff !== undefined : current);
   const [endOnMessageStop, setEndOnMessageStop] = useState(
     Boolean(dialog.item?.endOnMessageStop),
   );
@@ -280,6 +301,17 @@ function ProviderApiForm({
   const [takeAuxiliary, setTakeAuxiliary] = useState(
     dialog.item ? Boolean(dialog.item.takeAuxiliary) : true,
   );
+  // Codex's auxiliary requests include the review of a command about to run,
+  // which a provider can leave to the others. What is saved stays while the
+  // auxiliary takeover is off.
+  const reviewOffered = clientId === "codex" && current;
+  const [skipsReview, setSkipsReview] = useState(
+    Boolean(dialog.item?.auxiliarySkipsReview),
+  );
+  // Every client but pi has requests to take over, and a provider of theirs
+  // can be kept to those: one that handles no ordinary request.
+  const specialOffered = clientId !== "pi" && current;
+  const [ordinary, setOrdinary] = useState(!dialog.item?.specialOnly);
   // Codex, Claude, Antigravity, Grok and DSH providers can serve the web
   // searches their client sends. Grok's is a Responses request, which a
   // provider on another protocol is never sent. Antigravity names the model
@@ -291,7 +323,7 @@ function ProviderApiForm({
     clientId === "dsh" ||
     (clientId === "grok" && protocol === "responses");
   // DSH's search and fetch tools call endpoints of their own, which name no
-  // model and which few providers have: a new provider starts with both off.
+  // model and which few providers have.
   const toolsOffered = clientId === "dsh";
   const abilities = useProviderAbilities(clientId, protocol, dialog.item, busy);
   const searchModelOffered = !toolsOffered && clientId !== "agy";
@@ -310,14 +342,24 @@ function ProviderApiForm({
   );
   const authOffered = clientId === "pi" && protocol === "messages";
   const threadsOffered = clientId === "pi" && protocol !== "gemini_native";
-  const [takeWebSearch, setTakeWebSearch] = useState(
+  // A new provider takes the searches over too. A new DSH provider's two
+  // tools are on where both endpoints are known to be there, at DeepSeek's
+  // own address and on a DeepSeek account, and off anywhere else: null goes
+  // by what the form holds now, until the option is set by hand.
+  const [searchPick, setTakeWebSearch] = useState<boolean | null>(
     dialog.item
       ? Boolean(dialog.item.takeWebSearch)
-      : !toolsOffered && clientId !== "agy",
+      : toolsOffered
+        ? null
+        : true,
   );
-  const [takeWebFetch, setTakeWebFetch] = useState(
-    Boolean(dialog.item?.takeWebFetch),
+  const [fetchPick, setTakeWebFetch] = useState<boolean | null>(
+    dialog.item || !toolsOffered ? Boolean(dialog.item?.takeWebFetch) : null,
   );
+  const bothTools =
+    kind === "deepseek_account" || (!kind && isDeepSeekOfficial(baseUrl));
+  const takeWebSearch = searchPick ?? bothTools;
+  const takeWebFetch = fetchPick ?? bothTools;
   // What a takeover's model and effort send while its option is switched off
   // or hidden.
   const savedTakeover = {
@@ -347,13 +389,26 @@ function ProviderApiForm({
     savedTakeover.webSearchEffort,
   );
   // The efforts a takeover may name, weakest first as the client's API spells
-  // them, with a saved one that is not among them.
-  const efforts = (saved: string) => {
+  // them, then the saved and the chosen one where they are not among them.
+  // Claude's have "none", which switches thinking off, at DeepSeek's own
+  // address alone: Anthropic's models mostly refuse it. An instance from
+  // before v0.65.0 would send it as an effort like any other.
+  const efforts = (...held: string[]) => {
     const known =
       clientId === "claude"
-        ? ["low", "medium", "high", "xhigh", "max"]
+        ? [
+            ...(current && isDeepSeekOfficial(baseUrl) ? ["none"] : []),
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+          ]
         : EFFORT_ORDER;
-    return saved && !known.includes(saved) ? [...known, saved] : known;
+    return [
+      ...known,
+      ...new Set(held.filter((effort) => effort && !known.includes(effort))),
+    ];
   };
   // The provider's listed models, offered as suggestions for a takeover's model.
   const [models, setModels] = useState<string[]>([]);
@@ -492,6 +547,7 @@ function ProviderApiForm({
     token,
     protocol,
     quotaAccessToken,
+    quotaAsked,
     endOnMessageStop,
     filterCountTokens,
     bufferCompleteResponse,
@@ -502,12 +558,14 @@ function ProviderApiForm({
     normalRetrySeconds,
     riskDraft,
     retryIntensity,
+    ordinary,
     takeCompaction,
     compactionModel,
     compactionEffort,
     takeAuxiliary,
     auxiliaryModel,
     auxiliaryEffort,
+    skipsReview,
     takeWebSearch,
     webSearchModel,
     webSearchEffort,
@@ -519,7 +577,8 @@ function ProviderApiForm({
   const initialDraft = useRef(snapshot);
   useDirtyReport(snapshot !== initialDraft.current, onDirtyChange);
   // The model and effort a takeover sends its requests with. A search has no
-  // thread whose effort it would otherwise keep.
+  // thread whose effort it would otherwise keep. `more` is what else the
+  // takeover's block holds.
   const takeoverModel = (
     name: string,
     requests: string,
@@ -527,6 +586,7 @@ function ProviderApiForm({
     [effort, setEffort]: [string, (value: string) => void],
     savedEffort: string,
     threaded = true,
+    more?: ReactNode,
   ) => (
     <div className="provider-retry-settings">
       <label
@@ -557,13 +617,14 @@ function ProviderApiForm({
           onChange={(e) => setEffort(e.target.value)}
         >
           <option value="">跟随客户端</option>
-          {efforts(savedEffort).map((effort) => (
-            <option key={effort} value={effort}>
-              {effort}
+          {efforts(savedEffort, effort).map((level) => (
+            <option key={level} value={level}>
+              {level}
             </option>
           ))}
         </select>
       </label>
+      {more}
     </div>
   );
   // One of the endless mode's whole-number settings.
@@ -614,20 +675,43 @@ function ProviderApiForm({
           setError("请选择要绑定的 ChatGPT 账号");
           return;
         }
+        const compacting = takeoverOffered && takeCompaction,
+          assisting = takeoverOffered && takeAuxiliary,
+          searching = searchOffered && takeWebSearch;
+        // A provider kept to what it takes over, and taking nothing over,
+        // would be sent no request at all.
+        const specialOnly = specialOffered && !ordinary;
+        if (
+          specialOnly &&
+          !compacting &&
+          !assisting &&
+          !searching &&
+          !(toolsOffered && takeWebFetch)
+        ) {
+          setError("不处理普通请求时，请至少勾选一项接管请求");
+          return;
+        }
         setError("");
         setBusy(true);
+        const quotaOff = quotaOffered && !quotaAsked;
+        // What v0.65.0 added is sent only where it was changed.
         const draft = {
           id: dialog.item?.id ?? null,
           baseUrl: kind ? "" : baseUrl,
           token: kind ? "" : token,
-          ...(quotaAccessToken !== undefined && !kind
+          ...(quotaAccessToken !== undefined && !kind && quotaAsked
             ? { quotaAccessToken }
+            : {}),
+          ...(quotaOffered && quotaOff !== Boolean(item?.quotaOff)
+            ? { quotaOff }
             : {}),
           ...(!dialog.item ? { name } : {}),
           ...(kind ? { kind } : {}),
           ...(kind === "chatgpt_account" ? { account } : {}),
           ...abilities.payload,
         };
+        const special =
+          specialOnly !== Boolean(item?.specialOnly) ? { specialOnly } : {};
         const endless = endlessMode
           ? {
               endlessMode,
@@ -639,8 +723,6 @@ function ProviderApiForm({
               retryIntensity: Number(retryIntensity),
             }
           : { endlessMode, ...savedEndless };
-        const compacting = takeoverOffered && takeCompaction,
-          assisting = takeoverOffered && takeAuxiliary;
         const takeover = {
           takeCompaction: compacting,
           compactionModel: (compacting
@@ -658,8 +740,12 @@ function ProviderApiForm({
           auxiliaryEffort: assisting
             ? auxiliaryEffort
             : savedTakeover.auxiliaryEffort,
+          ...(reviewOffered &&
+          assisting &&
+          skipsReview !== Boolean(item?.auxiliarySkipsReview)
+            ? { auxiliarySkipsReview: skipsReview }
+            : {}),
         };
-        const searching = searchOffered && takeWebSearch;
         const search = {
           takeWebSearch: searching,
           webSearchModel: (searching
@@ -677,6 +763,7 @@ function ProviderApiForm({
                 ...draft,
                 protocol,
                 ...search,
+                ...special,
                 bufferCompleteResponse,
               }
             : clientId === "pi"
@@ -697,6 +784,7 @@ function ProviderApiForm({
                     ...endless,
                     takeWebSearch: searching,
                     takeWebFetch,
+                    ...special,
                     bufferCompleteResponse,
                   }
                 : {
@@ -704,6 +792,7 @@ function ProviderApiForm({
                     ...draft,
                     ...endless,
                     ...takeover,
+                    ...special,
                     bufferCompleteResponse,
                     ...(clientId === "codex" ? search : {}),
                     ...(clientId === "agy" ? { takeWebSearch: searching } : {}),
@@ -975,7 +1064,22 @@ function ProviderApiForm({
           </>
         )}
       </>
-      {!kind && (
+      {quotaOffered && (
+        <label className="provider-search-setting">
+          <input
+            type="checkbox"
+            checked={quotaAsked}
+            disabled={busy}
+            onChange={(e) => {
+              // The token's field goes with it, and what was read into it.
+              if (!e.target.checked) access.hide();
+              setQuotaAsked(e.target.checked);
+            }}
+          />
+          <span>查询额度</span>
+        </label>
+      )}
+      {!kind && quotaAsked && (
         <label>
           账号访问令牌（可选）
           <span className="provider-token-input">
@@ -1095,11 +1199,25 @@ function ProviderApiForm({
             <span>接管新线程</span>
           </label>
         )}
+        {specialOffered && (
+          <label
+            className="provider-search-setting"
+            title="关闭后，本供应商只处理下面勾选的接管请求，不接普通对话"
+          >
+            <input
+              type="checkbox"
+              checked={ordinary}
+              disabled={busy}
+              onChange={(e) => setOrdinary(e.target.checked)}
+            />
+            <span>处理普通请求</span>
+          </label>
+        )}
         {takeoverOffered && (
           <>
             <label
               className="provider-search-setting"
-              title="开启后，本供应商加入压缩队列：压缩请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列"
+              title="开启后，本供应商加入压缩队列：压缩请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列"
             >
               <input
                 type="checkbox"
@@ -1119,7 +1237,7 @@ function ProviderApiForm({
               )}
             <label
               className="provider-search-setting"
-              title="开启后，本供应商加入辅助队列：自动审批、标题、摘要、记忆等非主对话请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列"
+              title="开启后，本供应商加入辅助队列：自动审批、标题、摘要、记忆等非主对话请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列"
             >
               <input
                 type="checkbox"
@@ -1136,6 +1254,21 @@ function ProviderApiForm({
                 [auxiliaryModel, setAuxiliaryModel],
                 [auxiliaryEffort, setAuxiliaryEffort],
                 savedTakeover.auxiliaryEffort,
+                true,
+                reviewOffered && (
+                  <label
+                    className="provider-search-setting provider-takeover-model"
+                    title="勾选后，命令自动审批不交给本供应商，仍由队列里的其他供应商处理"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={skipsReview}
+                      disabled={busy}
+                      onChange={(e) => setSkipsReview(e.target.checked)}
+                    />
+                    <span>不含命令审批</span>
+                  </label>
+                ),
               )}
           </>
         )}
@@ -1143,7 +1276,7 @@ function ProviderApiForm({
           <>
             <label
               className="provider-search-setting"
-              title="开启后，本供应商加入搜索队列：客户端搜索工具发出的网络搜索请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列。请只在供应商支持网络搜索时开启"
+              title="开启后，本供应商加入搜索队列：客户端搜索工具发出的网络搜索请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网络搜索时开启"
             >
               <input
                 type="checkbox"
@@ -1176,7 +1309,7 @@ function ProviderApiForm({
         {toolsOffered && (
           <label
             className="provider-search-setting"
-            title="开启后，本供应商加入抓取队列：客户端抓取工具发出的网页抓取请求按列表顺序交给队列里的供应商，都未能完成时返回错误，不回到普通队列。请只在供应商支持网页抓取时开启"
+            title="开启后，本供应商加入抓取队列：客户端抓取工具发出的网页抓取请求按列表顺序交给队列里的供应商，都未能完成时回到普通队列。请只在供应商支持网页抓取时开启"
           >
             <input
               type="checkbox"
