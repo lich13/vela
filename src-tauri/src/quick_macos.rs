@@ -588,13 +588,16 @@ pub fn power_notice(client: ClientId, on: bool) -> String {
 }
 
 /// What the panel says once a provider of this machine's `client` was
-/// chosen, with its gateway `running` or not.
-pub fn select_notice(client: ClientId, running: bool) -> String {
+/// chosen, with its gateway `running` or not. `official` is Claude Code left
+/// signed in to Anthropic.
+pub fn select_notice(client: ClientId, running: bool, official: bool) -> String {
     match client {
         _ if running => "供应商已切换，新请求已生效".into(),
         ClientId::Dsh => "已选择供应商，可在接入面板启用路由".into(),
         // Neither writes a file of its client's until its gateway is on.
         ClientId::Agy | ClientId::Pi => "已选择供应商，启用网关后生效".into(),
+        // Nor is a provider written for a Claude Code left signed in.
+        ClientId::Claude if official => "已选择供应商，启用网关后生效".into(),
         _ => format!("配置已切换，请重新打开 {}", client.name()),
     }
 }
@@ -796,6 +799,9 @@ struct Lens {
     /// Run for pi alone; only this machine's gateway tells it.
     #[serde(skip)]
     pi_only: bool,
+    /// Claude Code is left signed in to Anthropic; only Claude's tells it.
+    #[serde(default)]
+    official_login: bool,
     mode: String,
     providers: Vec<LensProvider>,
     #[serde(skip)]
@@ -1111,6 +1117,7 @@ impl Host {
                 revision: view.revision,
                 running: view.running,
                 pi_only: view.pi_only,
+                official_login: view.official_login == Some(true),
                 mode: view.mode,
                 providers: view
                     .providers
@@ -1827,9 +1834,11 @@ impl Host {
                     if host.active_instance_id() != origin_instance {
                         return;
                     }
-                    let running_before = host
-                        .lens(cid)
+                    let before = host.lens(cid);
+                    let running_before = before
+                        .as_ref()
                         .is_some_and(|view| view.running || view.pi_only);
+                    let official = before.is_some_and(|view| view.official_login);
                     // A server says what the choice did itself, as it does to every window.
                     if host
                         .commit_gateway_edit(
@@ -1843,7 +1852,7 @@ impl Host {
                         && origin_instance == instances::LOCAL
                         && host.active_instance_id() == origin_instance
                     {
-                        host.set_notice(select_notice(cid, running_before));
+                        host.set_notice(select_notice(cid, running_before, official));
                     }
                 });
             }
@@ -3706,20 +3715,34 @@ mod tests {
             "配置已切换，请重新打开 Claude Code"
         );
         assert_eq!(
-            select_notice(ClientId::Pi, false),
+            select_notice(ClientId::Pi, false, false),
             "已选择供应商，启用网关后生效"
         );
         assert_eq!(
-            select_notice(ClientId::Pi, true),
+            select_notice(ClientId::Pi, true, false),
             "供应商已切换，新请求已生效"
         );
         assert_eq!(
-            select_notice(ClientId::Dsh, false),
+            select_notice(ClientId::Dsh, false, false),
             "已选择供应商，可在接入面板启用路由"
         );
         assert_eq!(
-            select_notice(ClientId::Codex, false),
+            select_notice(ClientId::Codex, false, false),
             "配置已切换，请重新打开 Codex"
+        );
+        // A provider goes into Claude Code's settings as it is chosen, unless
+        // Claude Code is left signed in to Anthropic.
+        assert_eq!(
+            select_notice(ClientId::Claude, false, false),
+            "配置已切换，请重新打开 Claude Code"
+        );
+        assert_eq!(
+            select_notice(ClientId::Claude, false, true),
+            "已选择供应商，启用网关后生效"
+        );
+        assert_eq!(
+            select_notice(ClientId::Claude, true, true),
+            "供应商已切换，新请求已生效"
         );
     }
 
