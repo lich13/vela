@@ -66,6 +66,18 @@ pub fn normalize_base(raw: &str) -> Option<String> {
     url.set_path(if path.is_empty() { "/v1" } else { &path });
     Some(url.to_string())
 }
+/// An address as it is compared with another of `client`'s. Claude Code is
+/// given its addresses without the `/v1` they are kept with, so both sides
+/// are read as they are kept; any other client's file names an address whole.
+fn comparable(client: ClientId, raw: &str) -> Option<String> {
+    let base = normalize_base(raw)?;
+    if client != ClientId::Claude {
+        return Some(base);
+    }
+    let mut url = url::Url::parse(&base).ok()?;
+    super::model::normalize_api_path(&mut url);
+    Some(url.to_string())
+}
 pub(super) fn pair(client: ClientId, pair: &Pair, store: &Store, ports: &[u16]) -> Current {
     let gateway = pair.is_gateway(client, &store.local_token, ports)
         || (client == ClientId::Dsh
@@ -76,13 +88,17 @@ pub(super) fn pair(client: ClientId, pair: &Pair, store: &Store, ports: &[u16]) 
     if gateway {
         return Current::new(Kind::Gateway);
     }
-    let Some(base) = pair.base_url.as_deref().and_then(normalize_base) else {
+    let Some(base) = pair
+        .base_url
+        .as_deref()
+        .and_then(|base| comparable(client, base))
+    else {
         return Current::unknown("未找到可识别的连接地址");
     };
     let candidates: Vec<_> = store
         .providers
         .iter()
-        .filter(|p| normalize_base(&p.base_url).as_deref() == Some(&base))
+        .filter(|p| comparable(client, &p.base_url).as_deref() == Some(&base))
         .collect();
     let matched: Vec<_> = candidates
         .iter()
@@ -235,6 +251,86 @@ pub(super) mod tests {
             Kind::Unknown {
                 reason: "受 requirements 限制".into()
             }
+        );
+    }
+    #[test]
+    fn claude_code_s_address_is_matched_as_it_is_kept_and_no_other_client_s() {
+        let mut store = Store {
+            local_token: "fixture-local".into(),
+            ..Default::default()
+        };
+        for base in [
+            "https://root.example.invalid",
+            "https://site.example.invalid/anthropic",
+            "https://aiplatform.googleapis.com/v1/publishers/anthropic",
+        ] {
+            store
+                .edit(
+                    crate::gateway::test_support::form(serde_json::json!({
+                        "baseUrl": base,
+                        "token": "fixture-key",
+                    })),
+                    false,
+                )
+                .unwrap();
+        }
+        let kept: Vec<_> = store.providers.iter().map(|p| p.base_url.clone()).collect();
+        assert_eq!(
+            kept,
+            [
+                "https://root.example.invalid/v1",
+                "https://site.example.invalid/anthropic/v1",
+                "https://aiplatform.googleapis.com/v1/publishers/anthropic",
+            ]
+        );
+        let found = |client, base: &str| match pair(
+            client,
+            &Pair::new(base, "fixture-key"),
+            &store,
+            &[43721],
+        )
+        .state
+        {
+            Kind::Provider { id, by } => {
+                assert_eq!(by, Match::UrlToken);
+                store.providers.iter().position(|p| p.id == id)
+            }
+            Kind::Unmatched { .. } => None,
+            other => panic!("{base}: {other:?}"),
+        };
+        // As Claude Code is given it, as an earlier version wrote it, and
+        // with a slash after either.
+        for (base, provider) in [
+            ("https://root.example.invalid", 0),
+            ("https://root.example.invalid/", 0),
+            ("https://root.example.invalid/v1", 0),
+            ("https://site.example.invalid/anthropic", 1),
+            ("https://site.example.invalid/anthropic/", 1),
+            ("https://site.example.invalid/anthropic/v1", 1),
+            (
+                "https://aiplatform.googleapis.com/v1/publishers/anthropic",
+                2,
+            ),
+        ] {
+            assert_eq!(found(ClientId::Claude, base), Some(provider), "{base}");
+        }
+        assert_eq!(
+            found(ClientId::Claude, "https://site.example.invalid/other"),
+            None
+        );
+        // Codex's file names the whole address: one without the `/v1` is
+        // another address.
+        assert_eq!(
+            found(ClientId::Codex, "https://site.example.invalid/anthropic/v1"),
+            Some(1)
+        );
+        assert_eq!(
+            found(ClientId::Codex, "https://site.example.invalid/anthropic"),
+            None
+        );
+        assert_eq!(
+            found(ClientId::Codex, "https://root.example.invalid"),
+            Some(0)
         );
     }
     #[test]

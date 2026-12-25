@@ -67,7 +67,13 @@ async fn resume_checkpoints_do_not_invalidate_editors_for_either_client() {
         g.stop().await.unwrap();
         assert_ne!(g.view().revision, running);
         let (_, pair) = takeover::read_for(g.0.client, &home).unwrap();
-        assert_eq!(pair.base_url.as_deref(), Some("https://b.invalid/v1"));
+        // Claude Code adds the `/v1` on its own.
+        let written = if g.0.client == ClientId::Codex {
+            "https://b.invalid/v1"
+        } else {
+            "https://b.invalid"
+        };
+        assert_eq!(pair.base_url.as_deref(), Some(written));
         assert_eq!(pair.token.as_deref(), Some("b"));
         assert_eq!(
             std::fs::read(home.join("auth.json")).unwrap(),

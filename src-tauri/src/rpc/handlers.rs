@@ -577,6 +577,10 @@ pub(crate) async fn update_gateway(
     if selected {
         if result.running || result.pi_only {
             r.notice("已切换供应商，新请求立即生效");
+        } else if result.official_login == Some(true) {
+            // Left signed in to Anthropic, Claude Code's settings name no
+            // provider: the choice is only kept for the gateway.
+            r.notice("已选择供应商，启用网关后生效");
         } else {
             r.notice(&format!("文件已切换，请重新打开 {}", client_id.name()));
         }
@@ -736,6 +740,9 @@ pub(crate) async fn stop_gateway(
         r.notice("已停用，新运行的 agy 恢复直连");
     } else if client_id == ClientId::Pi {
         r.notice("网关已停用");
+    } else if result.official_login == Some(true) {
+        // No provider was written: the address and key were taken out.
+        r.notice(&format!("已改回官方登录，请重新打开 {}", client_id.name()));
     } else {
         r.notice(&format!(
             "已写入当前供应商，请重新打开 {}",

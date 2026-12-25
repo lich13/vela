@@ -227,10 +227,7 @@ async fn dual_hot_switch_preserves_live_config_hashes_and_stops_to_each_selected
         std::fs::read_to_string(f.claude_home.join("settings.json")).unwrap(),
         claude_config::patch(
             &original_claude,
-            &takeover::Pair::new(
-                "https://claude-b.fixture.invalid/deployment/v1",
-                CLAUDE_TOKEN,
-            )
+            &takeover::Pair::new("https://claude-b.fixture.invalid/deployment", CLAUDE_TOKEN)
         )
         .unwrap()
     );
