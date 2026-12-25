@@ -1903,3 +1903,70 @@ describe("Claude Code's own login", () => {
     expect(screen.queryByRole("button", { name: "官方登录" })).toBeNull();
   });
 });
+
+describe("a provider kept for what it takes over", () => {
+  const row = (name: string) =>
+    within(
+      screen
+        .getByText(name, { selector: ".provider-title" })
+        .closest<HTMLElement>("[data-provider-id]")!,
+    );
+  beforeEach(() => {
+    // Ahead of the ordinary providers, as the key's entry adds it.
+    state.providers.unshift({
+      ...structuredClone(state.providers[1]),
+      id: "deepseek",
+      name: "DeepSeek",
+      baseUrl: "https://api.deepseek.com/v1",
+      specialOnly: true,
+    });
+    for (const p of state.providers.slice(1)) p.specialOnly = false;
+  });
+
+  it("is marked, numbered among none, never the one chosen, and owns no thread", async () => {
+    state.mode = "manual";
+    state.selected = "primary";
+    const user = userEvent.setup();
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    await screen.findByText("DeepSeek", { selector: ".provider-title" });
+    const special = row("DeepSeek");
+    expect(special.getByText("仅特殊请求")).toHaveClass("provider-binding");
+    expect(document.querySelector(".provider-main .priority")).not.toBeNull();
+    expect(
+      [...document.querySelectorAll("[data-provider-id]")].map(
+        (item) => item.querySelector(".priority")?.textContent ?? null,
+      ),
+    ).toEqual([null, "P1", "P2"]);
+    const choose = special.getByRole("button", { name: "选择" });
+    expect(choose).toBeDisabled();
+    expect(choose).toHaveAttribute("title", "仅承接特殊请求，不处理普通对话");
+    await user.click(choose);
+    expect(calls("update_gateway")).toHaveLength(0);
+    expect(
+      special.queryByRole("button", { name: "DeepSeek 压缩后接管" }),
+    ).toBeNull();
+    expect(
+      special.queryByRole("button", { name: "DeepSeek 新线程接管" }),
+    ).toBeNull();
+    // It is in the queue all the same, and can be taken out of it.
+    expect(
+      special.getByRole("button", { name: "DeepSeek 移出队列" }),
+    ).toBeEnabled();
+    // In manual mode it is no provider left unchosen: its row is as any other.
+    expect(
+      screen
+        .getByText("DeepSeek", { selector: ".provider-title" })
+        .closest("[data-provider-id]")!.className.trim(),
+    ).toBe("provider-row");
+
+    // The ordinary ones are as they were.
+    const ordinary = row(state.providers[2].name);
+    expect(ordinary.queryByText("仅特殊请求")).toBeNull();
+    expect(ordinary.getByRole("button", { name: "选择" })).toBeEnabled();
+    expect(
+      ordinary.getByRole("button", {
+        name: `${state.providers[2].name} 压缩后接管`,
+      }),
+    ).toBeInTheDocument();
+  });
+});

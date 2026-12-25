@@ -133,3 +133,36 @@ it("failed persistence restores the authoritative order without changing queue m
   ).toEqual(["a", "b", "c"]);
   expect(screen.getByText("c P2")).toBeInTheDocument();
 });
+
+it("numbers only the providers that take ordinary requests", () => {
+  const rows = [
+    { ...providers[0], id: "special", name: "special", specialOnly: true },
+    providers[0],
+    providers[1],
+    providers[2],
+  ];
+  render(
+    <SortableProviders
+      providers={rows}
+      revision="r1"
+      disabled={false}
+      commit={vi.fn()}
+      report={vi.fn()}
+      rowClass={() => "row"}
+    >
+      {(p, priority) => (
+        <span data-testid="row">
+          {p.name}
+          {priority ? ` P${priority}` : ""}
+        </span>
+      )}
+    </SortableProviders>,
+  );
+  // Queued for what it takes over alone, or not queued at all: no number.
+  expect(screen.getAllByTestId("row").map((row) => row.textContent)).toEqual([
+    "special",
+    "a P1",
+    "b",
+    "c P2",
+  ]);
+});

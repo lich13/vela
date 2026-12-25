@@ -1127,3 +1127,45 @@ it("says a Claude provider chosen with the official login on waits for the gatew
     await screen.findByText("配置已切换，请重新打开 Claude Code"),
   ).toBeInTheDocument();
 });
+
+it("marks a provider kept for what it takes over, numbers it among none and never chooses it", async () => {
+  const gateway = structuredClone(gatewayDemo);
+  gateway.providers.unshift({
+    ...structuredClone(gateway.providers[1]),
+    id: "deepseek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    specialOnly: true,
+  });
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(
+    async (name: string, args: Record<string, unknown>) =>
+      name === "get_gateway" ? structuredClone(gateway) : original(name, args),
+  );
+  const user = userEvent.setup();
+  render(<QuickPanel />);
+  const special = within(
+    (await screen.findByText("DeepSeek")).closest<HTMLElement>(
+      "[data-provider-id]",
+    )!,
+  );
+  expect(special.getByText("仅特殊请求")).toHaveClass("provider-binding");
+  expect(
+    [...document.querySelectorAll("[data-provider-id]")].map(
+      (item) => item.querySelector(".quick-priority")?.textContent ?? null,
+    ),
+  ).toEqual([null, "P1", "P2"]);
+  const choose = special.getByRole("button", { name: "选择 DeepSeek" });
+  expect(choose).toBeDisabled();
+  await user.click(choose);
+  expect(calls("update_gateway")).toHaveLength(0);
+  expect(
+    special.queryByRole("button", { name: "DeepSeek 压缩后接管" }),
+  ).toBeNull();
+  expect(
+    special.queryByRole("button", { name: "DeepSeek 新线程接管" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: `选择 ${gateway.providers[1].name}` }),
+  ).toBeEnabled();
+});

@@ -223,7 +223,11 @@ export default function SortableProviders({
             <SortableRow
               key={provider.id}
               provider={provider}
-              priority={provider.queued ? ++priority : null}
+              // A provider kept for what it takes over has no place in the
+              // order ordinary requests go by.
+              priority={
+                provider.queued && !provider.specialOnly ? ++priority : null
+              }
               disabled={disabled || Boolean(pending)}
               busy={disabled || Boolean(active) || Boolean(pending)}
               className={rowClass(provider)}

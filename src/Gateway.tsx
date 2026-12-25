@@ -71,6 +71,9 @@ function safeUrlHost(raw: string): string {
   }
 }
 
+/** Why a provider kept for what it takes over cannot be chosen. */
+const SPECIAL_ONLY_HINT = "仅承接特殊请求，不处理普通对话";
+
 type Edit = GatewayEdit;
 type Dialog =
   | {
@@ -799,6 +802,9 @@ function GatewayContent({
                         {ACCOUNT_KIND_NAMES[p.kind]}
                       </span>
                     )}
+                    {p.specialOnly && (
+                      <span className="provider-binding">仅特殊请求</span>
+                    )}
                     <QuotaInfo
                       compact
                       clientId={clientId}
@@ -831,7 +837,10 @@ function GatewayContent({
 
                     <button
                       className="secondary compact"
-                      disabled={rowBusy}
+                      // Ordinary requests are what a choice sends: a provider
+                      // kept for what it takes over cannot be the one chosen.
+                      disabled={rowBusy || !!p.specialOnly}
+                      title={p.specialOnly ? SPECIAL_ONLY_HINT : undefined}
                       onClick={() => choose(p)}
                     >
                       {selected ? (

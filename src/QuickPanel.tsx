@@ -603,6 +603,9 @@ function QuickContent({
                           >
                             {p.name}
                           </span>
+                          {p.specialOnly && (
+                            <span className="provider-binding">仅特殊请求</span>
+                          )}
                           <QuotaInfo
                             compact
                             terse
@@ -614,7 +617,15 @@ function QuickContent({
 
                           <button
                             className="quick-select"
-                            disabled={rowBusy}
+                            // Ordinary requests are what a choice sends: a
+                            // provider kept for what it takes over cannot be
+                            // the one chosen.
+                            disabled={rowBusy || !!p.specialOnly}
+                            title={
+                              p.specialOnly
+                                ? "仅承接特殊请求，不处理普通对话"
+                                : undefined
+                            }
                             onClick={() =>
                               run(() => edit({ op: "select", id: p.id }))
                             }
