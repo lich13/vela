@@ -1504,6 +1504,66 @@ async fn a_default_picked_twice_before_the_gateway_looks_is_no_change_made_by_ha
 }
 
 #[tokio::test]
+async fn the_view_tells_where_each_profile_starts_and_tells_it_again_once_dsh_changes_it() {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let (home, parent, gateway) = fixture();
+    // No other client's view tells of DSH's profiles.
+    assert!(parent.try_view().unwrap().dsh_routes.is_none());
+    gateway.observe_home(home.path());
+    let routes = |gateway: &Gateway| -> Vec<(String, Kind)> {
+        let view = gateway.try_view().unwrap();
+        assert!(!serde_json::to_string(&view)
+            .unwrap()
+            .contains("fixture-provider-secret"));
+        let routes = view.dsh_routes.unwrap().into_iter();
+        routes.map(|r| (r.profile, r.current.state)).collect()
+    };
+    // Before anything is attached: desktop with its relay, and the two that
+    // name nothing with what DSH ships.
+    let seen = routes(&gateway);
+    assert_eq!(seen.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ALL);
+    assert!(matches!(seen[0].1, Kind::Unmatched { .. }));
+    assert!(seen[1..].iter().all(|r| r.1 == Kind::Official));
+    attach_all(home.path(), &gateway).await;
+    assert!(routes(&gateway).iter().all(|r| r.1 == Kind::Gateway));
+
+    // Whether anything was told since the last time this was asked.
+    let mut changes = gateway.subscribe();
+    let mut told = || {
+        let mut any = false;
+        loop {
+            match changes.try_recv() {
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break any,
+                _ => any = true,
+            }
+        }
+    };
+    let mut watch = Watch::default();
+    gateway.follow_dsh(&mut watch);
+    told();
+    // A round that finds no file changed tells nothing.
+    gateway.follow_dsh(&mut watch);
+    assert!(!told());
+    // Desktop is pointed elsewhere in DSH: the round that finds it tells so.
+    pick(home.path(), "desktop", Some("another"));
+    gateway.follow_dsh(&mut watch);
+    assert!(told() && !kept(&gateway, "desktop"));
+    let seen = routes(&gateway);
+    assert!(matches!(seen[0].1, Kind::Unmatched { .. }));
+    assert!(seen[1..].iter().all(|r| r.1 == Kind::Gateway));
+    // And then at a provider the gateway has. Nothing is left to settle of
+    // a profile already away, and the view is told again all the same.
+    pick(home.path(), "desktop", Some("relay"));
+    let revision = gateway.view().revision;
+    gateway.follow_dsh(&mut watch);
+    assert_eq!(gateway.view().revision, revision);
+    assert!(told());
+    assert!(matches!(routes(&gateway)[0].1, Kind::Provider { .. }));
+    gateway.follow_dsh(&mut watch);
+    assert!(!told());
+}
+
+#[tokio::test]
 async fn a_default_that_named_no_provider_is_given_back_as_it_was_found() {
     for reopened in [false, true] {
         let (home, parent, gateway) = fixture();

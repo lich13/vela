@@ -2237,6 +2237,10 @@ impl Gateway {
             return;
         };
         let settled = self.settle_dsh_defaults(&home);
+        // Where each profile's sessions start is on DSH's page, which is
+        // told again whatever was settled: a default picked a second time
+        // while away settles nothing and still names another provider.
+        self.changed();
         // What was seen before anything was done is what has been followed,
         // whether or not all of it could be written. A file changed while this
         // round was at work, by DSH or by the round itself, is read again by

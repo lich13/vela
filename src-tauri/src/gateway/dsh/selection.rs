@@ -64,6 +64,8 @@ pub(in crate::gateway) fn profile_names(home: &Path) -> Vec<String> {
 
 pub(in crate::gateway) struct WatchedStatus {
     pub current: Current,
+    /// Where each profile sends a new conversation.
+    pub states: Vec<ProfileCurrent>,
     pub cacheable: bool,
     pub profiles: Vec<String>,
     pub paths: Vec<PathBuf>,
@@ -89,6 +91,7 @@ pub(in crate::gateway) fn watched_status(
         Err(e) => {
             return WatchedStatus {
                 current: Current::unknown(&e.message),
+                states: vec![],
                 cacheable: false,
                 profiles: vec![],
                 paths,
@@ -135,11 +138,24 @@ pub(in crate::gateway) fn watched_status(
         .collect();
     WatchedStatus {
         current: combined_current(&selections),
+        states: states(selections),
         cacheable,
         profiles: names,
         paths,
         envs,
     }
+}
+/// Each profile's own selection, one that cannot be read told as that.
+fn states(selections: Vec<(String, Result<Selection>)>) -> Vec<ProfileCurrent> {
+    selections
+        .into_iter()
+        .map(|(profile, selection)| ProfileCurrent {
+            profile,
+            current: selection
+                .map(|s| s.current)
+                .unwrap_or_else(|e| Current::unknown(&e.message)),
+        })
+        .collect()
 }
 
 pub fn status(
@@ -159,17 +175,7 @@ pub fn status(
             (profile, selection)
         })
         .collect();
-    let current = combined_current(&selections);
-    let profiles = selections
-        .into_iter()
-        .map(|(profile, selection)| ProfileCurrent {
-            profile,
-            current: selection
-                .map(|s| s.current)
-                .unwrap_or_else(|e| Current::unknown(&e.message)),
-        })
-        .collect();
-    (current, profiles)
+    (combined_current(&selections), states(selections))
 }
 
 pub(super) fn read_current(

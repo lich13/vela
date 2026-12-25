@@ -640,6 +640,7 @@ struct DshStatusCache {
     stamps: Vec<(PathBuf, crate::auth_cache::PathState)>,
     envs: Vec<(String, Option<String>)>,
     current: current::Current,
+    states: Vec<dsh::ProfileCurrent>,
 }
 
 #[derive(Default)]
@@ -1719,6 +1720,7 @@ impl Gateway {
                             .all(|(k, v)| resolve(k).as_ref() == v.as_ref())
                 }) {
                     let current = hit.current.clone();
+                    view.dsh_routes = Some(hit.states.clone());
                     drop(cache_guard);
                     view.config_provider = match &current.state {
                         current::Kind::Provider { id, .. } => Some(id.clone()),
@@ -1745,9 +1747,11 @@ impl Gateway {
                         stamps,
                         envs: watched.envs,
                         current: watched.current.clone(),
+                        states: watched.states.clone(),
                     });
                 }
             }
+            view.dsh_routes = Some(watched.states);
             let current = watched.current;
             view.config_provider = match &current.state {
                 current::Kind::Provider { id, .. } => Some(id.clone()),
