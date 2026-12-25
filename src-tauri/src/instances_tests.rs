@@ -2964,3 +2964,99 @@ async fn a_server_left_or_moved_while_its_first_alias_is_dialed_is_not_dialed_by
     tokio::time::sleep(slow).await;
     assert_eq!(bench.fleet.connected().await, [SPARE]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_set_as_an_older_target_cannot_keep_it_is_not_copied_there() {
+    use crate::gateway::ClientId;
+    let bench = Bench::new();
+    let (_home, runtime) = this_machine();
+    // Servers from before a provider could take no ordinary request or have
+    // no quota asked for: they hand a copy out and take one in as they
+    // always did.
+    let whole = |fields: Value| {
+        let mut provider = json!({
+            "id": "fixture-id", "name": "Fixture", "baseUrl": "https://one.example.invalid/v1",
+            "token": "fixture-token", "queued": true, "version": "fixture-version"
+        });
+        let set = fields.as_object().unwrap().clone();
+        provider.as_object_mut().unwrap().extend(set);
+        json!({"provider": provider})
+    };
+    bench.fleet.answers("import_provider_copy", Ok(Value::Null));
+    bench
+        .fleet
+        .answers("export_provider_copy", Ok(whole(json!({}))));
+    let tokyo = bench.add("Tokyo", HOST).await;
+    let osaka = bench.add("Osaka", OTHER).await;
+    bench.select(&tokyo).await.unwrap();
+    let copied = |from: &str, to: &str| {
+        let (service, runtime) = (bench.service.clone(), runtime.clone());
+        let (from, to) = (from.to_owned(), to.to_owned());
+        async move {
+            copy_provider_between(
+                &service,
+                &runtime,
+                &from,
+                ClientId::Codex,
+                "fixture-id",
+                &to,
+            )
+            .await
+        }
+    };
+
+    for field in ["specialOnly", "quotaOff"] {
+        let copy = whole(json!({field: true}));
+        bench.fleet.answers("export_provider_copy", Ok(copy));
+        // To a machine that is not selected and to the selected one.
+        for (from, to) in [(&*tokyo, &*osaka), (&*osaka, &*tokyo)] {
+            let refused = copied(from, to).await.unwrap_err();
+            assert_eq!(
+                (refused.code.as_str(), refused.message.as_str()),
+                (code::UNSUPPORTED, OUTDATED),
+                "{field} {to}"
+            );
+        }
+    }
+    // Neither was asked to take anything in.
+    let asked = bench.fleet.asked();
+    assert_eq!(asked.len(), 4);
+    assert!(asked
+        .iter()
+        .all(|asked| asked.ends_with(" export_provider_copy")));
+    bench.fleet.forget();
+
+    // A copy set neither way goes as it always did.
+    let plain = whole(json!({"specialOnly": false}));
+    bench
+        .fleet
+        .answers("export_provider_copy", Ok(plain.clone()));
+    copied(&tokyo, &osaka).await.unwrap();
+    assert_eq!(
+        bench.fleet.own("import_provider_copy"),
+        json!({"clientId": "codex", "copy": plain})
+    );
+    bench.fleet.forget();
+
+    // A target that lists the command the two settings came with takes the
+    // copy in as it is set, and so does this machine.
+    bench.fleet.commands.lock().push("add_deepseek_key");
+    let kept = whole(json!({"specialOnly": true, "quotaOff": true}));
+    bench
+        .fleet
+        .answers("export_provider_copy", Ok(kept.clone()));
+    copied(&tokyo, &osaka).await.unwrap();
+    assert_eq!(
+        bench.fleet.own("import_provider_copy"),
+        json!({"clientId": "codex", "copy": kept})
+    );
+    copied(&tokyo, LOCAL).await.unwrap();
+    let taken = here(&runtime, "get_gateway", json!({"clientId": "codex"})).await;
+    assert_eq!(
+        (
+            &taken["providers"][0]["specialOnly"],
+            &taken["providers"][0]["quotaOff"]
+        ),
+        (&json!(true), &json!(true))
+    );
+}

@@ -1192,6 +1192,12 @@ impl Reached {
     pub(crate) async fn ask(&self, name: &str, args: Value) -> Result<Value> {
         self.0.call(name, args, true).await
     }
+
+    /// Whether the handshake of that connection listed the command `name`.
+    fn lists(&self, name: &str) -> bool {
+        let commands = &self.0.capabilities().commands;
+        commands.iter().any(|known| known == name)
+    }
 }
 
 /// Dials the selected server again after its connection was lost, until one
@@ -1342,13 +1348,50 @@ pub(crate) async fn copy_provider(
     provider_id: String,
     target: String,
 ) -> Result<()> {
+    copy_provider_between(
+        &service,
+        &runtime,
+        &instance,
+        client_id,
+        &provider_id,
+        &target,
+    )
+    .await
+}
+
+/// What ends the copy of a provider set as the target's version cannot keep
+/// it.
+const OUTDATED: &str =
+    "目标实例的 Vela 版本过旧，无法保留该供应商的“仅特殊请求”或“不查询额度”设置，请先升级目标实例";
+
+/// A provider that takes no ordinary request, or whose quota is not asked
+/// for, goes only to a target that knows the setting: one from before it
+/// would take the copy in without it, and send the provider ordinary requests
+/// or ask for its quota. The target's handshake tells, by the command that
+/// came with the two settings.
+pub(crate) async fn copy_provider_between(
+    service: &Service,
+    runtime: &Arc<crate::runtime::Runtime>,
+    instance: &str,
+    client_id: crate::gateway::ClientId,
+    provider_id: &str,
+    target: &str,
+) -> Result<()> {
+    use serde_json::json;
     if instance == target {
         return Err(AppError::new(code::STALE, "请选择另一个实例"));
     }
-    let named = serde_json::json!({"clientId": client_id, "providerId": provider_id});
-    let copy = on(&service, &runtime, &instance, "export_provider_copy", named).await?;
-    let handed = serde_json::json!({"clientId": client_id, "copy": copy});
-    on(&service, &runtime, &target, "import_provider_copy", handed).await?;
+    let named = json!({"clientId": client_id, "providerId": provider_id});
+    let copy = on(service, runtime, instance, "export_provider_copy", named).await?;
+    let to = Place::of(service, runtime, target, &["import_provider_copy"]).await?;
+    let provider = &copy["provider"];
+    if (provider["specialOnly"] == true || provider["quotaOff"] == true)
+        && !to.lists("add_deepseek_key")
+    {
+        return Err(AppError::new(code::UNSUPPORTED, OUTDATED));
+    }
+    let handed = json!({"clientId": client_id, "copy": copy});
+    to.ask("import_provider_copy", handed).await?;
     Ok(())
 }
 
@@ -1401,6 +1444,15 @@ impl<'a> Place<'a> {
         match self {
             Self::Here(runtime) => crate::rpc::call(runtime, name, args).await,
             Self::There(reached) => reached.ask(name, args).await,
+        }
+    }
+
+    /// Whether the instance answers the command `name`: this machine every
+    /// one of its table, another what its handshake listed.
+    fn lists(&self, name: &str) -> bool {
+        match self {
+            Self::Here(_) => true,
+            Self::There(reached) => reached.lists(name),
         }
     }
 }
