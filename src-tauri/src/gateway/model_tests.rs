@@ -1472,3 +1472,79 @@ fn a_model_mapping_takes_the_four_family_keys_and_no_other() {
         );
     }
 }
+
+#[test]
+fn every_provider_form_turns_the_quota_off_and_one_that_names_nothing_keeps_it() {
+    for op in [
+        "saveProvider",
+        "saveGrokProvider",
+        "saveDshProvider",
+        "savePiProvider",
+    ] {
+        let form = |fields: serde_json::Value| -> Edit {
+            let mut form = json!({
+                "op": op, "id": null, "baseUrl": "https://one.example.invalid/v1",
+                "token": "fixture", "protocol": "chat_completions",
+            });
+            form.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            serde_json::from_value(form).unwrap()
+        };
+        let saved = |store: &Store| serde_json::to_value(store).unwrap()["providers"].take();
+        let mut store = Store::default();
+        store.edit(form(json!({})), false).unwrap();
+        let id = store.providers[0].id.clone();
+        let version = store.providers[0].version.clone();
+        // A new provider's quota is asked for, and nothing is written of it.
+        assert!(!store.providers[0].quota_off, "{op}");
+        assert!(saved(&store)[0].get("quotaOff").is_none(), "{op}");
+
+        let edit = |store: &mut Store, fields: serde_json::Value| {
+            let mut fields = fields;
+            fields["id"] = json!(id);
+            fields["token"] = json!("");
+            store.edit(form(fields), false).unwrap();
+        };
+        edit(&mut store, json!({"quotaOff": true}));
+        assert!(store.providers[0].quota_off, "{op}");
+        assert_eq!(saved(&store)[0]["quotaOff"], true, "{op}");
+        // It is nothing of how the provider is reached: its conversations stay.
+        assert_eq!(store.providers[0].version, version, "{op}");
+        // A form that does not name it leaves it as saved.
+        edit(&mut store, json!({}));
+        assert!(store.providers[0].quota_off, "{op}");
+
+        // A copy keeps it, beside the original and on another instance.
+        store
+            .edit(Edit::DuplicateProvider { id: id.clone() }, false)
+            .unwrap();
+        assert!(store.providers[1].quota_off, "{op}");
+        let handed = serde_json::to_value(store.provider_copy(&id).unwrap().1).unwrap();
+        let mut other = Store::default();
+        let copy = Box::new(serde_json::from_value(handed).unwrap());
+        other.edit(Edit::ImportCopy { copy }, false).unwrap();
+        assert!(other.providers[0].quota_off, "{op}");
+
+        edit(&mut store, json!({"quotaOff": false}));
+        assert!(!store.providers[0].quota_off, "{op}");
+        assert!(saved(&store)[0].get("quotaOff").is_none(), "{op}");
+        // A new provider may be saved with it off.
+        store.edit(form(json!({"quotaOff": true})), false).unwrap();
+        assert!(store.providers.last().unwrap().quota_off, "{op}");
+    }
+
+    // A store written before the setting reads it as asked for, and is
+    // written back without it.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.json");
+    let mut value = serde_json::to_value(Store::default()).unwrap();
+    value["providers"] = json!([
+        {"id":"kept","name":"Kept","baseUrl":"https://one.example.invalid","token":"fixture","queued":true,"version":"one"}
+    ]);
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let (store, revision) = Store::load(&path).unwrap();
+    assert!(!store.providers[0].quota_off);
+    store.persist(&path, &revision).unwrap();
+    assert!(!fs::read_to_string(&path).unwrap().contains("quotaOff"));
+}

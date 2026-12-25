@@ -494,38 +494,33 @@ mod inner_state {
             &mut self.editable
         }
 
+        /// What a provider's quota is kept under: whom it is asked of and
+        /// with what, and whether it is asked at all. A quota kept under
+        /// another version is dropped, here and wherever it is shown.
         pub(in crate::gateway) fn cached_quota_version(
             &self,
             p: &super::model::Provider,
         ) -> String {
+            let version = |prov: &super::model::Provider| {
+                storage::digest(
+                    &serde_json::to_vec(&(
+                        &prov.version,
+                        &prov.base_url,
+                        self.editable.store.quota_access_tokens.get(&prov.id),
+                        prov.quota_off,
+                    ))
+                    .expect("quota credentials serialize"),
+                )
+            };
             let map = self.quota_versions.get_or_init(|| {
                 self.editable
                     .store
                     .providers
                     .iter()
-                    .map(|prov| {
-                        let version = storage::digest(
-                            &serde_json::to_vec(&(
-                                &prov.version,
-                                &prov.base_url,
-                                self.editable.store.quota_access_tokens.get(&prov.id),
-                            ))
-                            .expect("quota credentials serialize"),
-                        );
-                        (prov.id.clone(), version)
-                    })
+                    .map(|prov| (prov.id.clone(), version(prov)))
                     .collect()
             });
-            map.get(&p.id).cloned().unwrap_or_else(|| {
-                storage::digest(
-                    &serde_json::to_vec(&(
-                        &p.version,
-                        &p.base_url,
-                        self.editable.store.quota_access_tokens.get(&p.id),
-                    ))
-                    .expect("quota credentials serialize"),
-                )
-            })
+            map.get(&p.id).cloned().unwrap_or_else(|| version(p))
         }
 
         pub(in crate::gateway) fn effective_user_agent(&self) -> Option<&[u8]> {
@@ -3182,14 +3177,15 @@ impl Gateway {
     }
     /// What an account provider's quota is asked for: nothing. Its login is
     /// no key a provider's balance is asked with; the account's own limits
-    /// are the account list's to show.
+    /// are the account list's to show. Nor is anything asked for a provider
+    /// whose quota is turned off.
     fn account_quota(&self, id: &str) -> Option<QuotaView> {
         let s = self.0.inner.lock();
         let p = s
             .store
             .providers
             .iter()
-            .find(|p| p.id == id && p.kind.is_some())?;
+            .find(|p| p.id == id && (p.kind.is_some() || p.quota_off))?;
         Some(QuotaView {
             state: "unsupported".into(),
             checked_at: Some(quota::now()),
@@ -3236,6 +3232,10 @@ impl Gateway {
         }
         Ok(view)
     }
+    /// What the provider `id` is asked with: its quota where `quota`, its
+    /// models otherwise. Every request for a quota, shown or probed after a
+    /// usage limit, takes its input from here, so one whose quota is turned
+    /// off is sent none.
     fn query_snapshot(
         &self,
         id: &str,
@@ -3255,6 +3255,9 @@ impl Gateway {
                     code::PROVIDER,
                     "账号型供应商不按地址和 Key 查询",
                 ));
+            }
+            if quota && p.quota_off {
+                return Err(AppError::new(code::QUOTA, "该供应商已关闭额度查询"));
             }
             let connection = (matches!(
                 self.client_id(),

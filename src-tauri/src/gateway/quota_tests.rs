@@ -178,3 +178,58 @@ async fn a_site_read_as_new_api_is_asked_that_interface_first() {
     assert_eq!(settled.state, "ok");
     assert_eq!(taken(), ["/v1/usage"]);
 }
+
+#[tokio::test]
+async fn a_provider_whose_quota_is_off_is_asked_nothing_until_it_is_on_again() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = hits.clone();
+    let port = server(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        async { Response::new(full(quota_body())) }
+    })
+    .await;
+    let url = format!("http://127.0.0.1:{port}/v1");
+    let (t, g) = fixture(vec![url.clone()]).await;
+    let asked = g.view().providers.remove(0);
+    let id = asked.id.clone();
+    assert!(!asked.quota_off);
+    assert_eq!(g.query_quota(&id, true).await.unwrap().state, "ok");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let turn = |off: bool| {
+        update(
+            &g,
+            &t,
+            form(serde_json::json!({
+                "id": id, "baseUrl": url, "token": "", "quotaOff": off,
+            })),
+        );
+        g.view().providers.remove(0)
+    };
+
+    // Turned off, what was read of it is dropped under a version of its own,
+    // which whoever shows the quota drops theirs by.
+    let off = turn(true);
+    assert!(off.quota_off && off.quota.is_none());
+    assert_ne!(off.quota_version, asked.quota_version);
+    // A quota shown, one asked for by hand and the probe that follows a usage
+    // limit: none of them is sent.
+    for force in [false, true] {
+        let view = g.query_quota(&id, force).await.unwrap();
+        assert_eq!(view.state, "unsupported");
+        assert_eq!(view.version, off.quota_version);
+        assert!(view.plans.is_empty());
+    }
+    assert_eq!(g.query_input(&id).err().unwrap().code, "QUOTA");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(g.view().providers[0].quota.is_none());
+    // Its models are still asked for: the address and key are as they were.
+    assert!(g.query_snapshot(&id, false).is_ok());
+
+    // Turned on again it is asked as one never asked before.
+    let on = turn(false);
+    assert!(!on.quota_off);
+    assert_eq!(on.quota_version, asked.quota_version);
+    assert_eq!(g.query_quota(&id, false).await.unwrap().state, "ok");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(g.query_input(&id).unwrap().version, on.quota_version);
+}

@@ -792,3 +792,137 @@ async fn websocket_established_owner_usage_limit_probes_then_switches_provider()
     primary.stop().await;
     backup.stop().await;
 }
+
+/// A session's owner answers its second request with a usage limit that
+/// says nothing of the balance, which reads as used up when asked for.
+/// Returns who answered that request, after how long, and how often the
+/// quota was asked for.
+async fn limited_owner(quota_off: bool) -> (Value, Duration, usize) {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let queries = Arc::new(AtomicUsize::new(0));
+    let primary = server({
+        let (attempts, queries) = (attempts.clone(), queries.clone());
+        move |request| {
+            let (attempts, queries) = (attempts.clone(), queries.clone());
+            async move {
+                if request.method() == hyper::Method::GET {
+                    queries.fetch_add(1, Ordering::SeqCst);
+                    return json_response(StatusCode::OK, r#"{"mode":"wallet","balance":0}"#, None);
+                }
+                if attempts.fetch_add(1, Ordering::SeqCst) == 1 {
+                    return json_response(StatusCode::TOO_MANY_REQUESTS, TEMPORARY_429, None);
+                }
+                json_response(StatusCode::OK, r#"{"provider":"primary"}"#, None)
+            }
+        }
+    })
+    .await;
+    let backup =
+        server(|_| async { json_response(StatusCode::OK, r#"{"provider":"backup"}"#, None) }).await;
+    let url = format!("http://127.0.0.1:{}/v1", primary.port);
+    let (dir, gateway) = fixture(vec![
+        url.clone(),
+        format!("http://127.0.0.1:{}/v1", backup.port),
+    ])
+    .await;
+    configure(&gateway, &dir);
+    let provider = gateway.view().providers[0].id.clone();
+    update(
+        &gateway,
+        &dir,
+        crate::gateway::test_support::form(serde_json::json!({
+            "id": provider, "baseUrl": url, "token": "", "quotaOff": quota_off,
+        })),
+    );
+    start(&gateway, &dir).await;
+    let body = br#"{"model":"fixture-model","input":[{"role":"user","content":"fixture"}]}"#;
+    let owner = request(&gateway, "fixture-limited-owner", body).await;
+    assert_eq!(owner.status(), StatusCode::OK);
+    owner.into_body().collect().await.unwrap();
+    let began = Instant::now();
+    let response = tokio::time::timeout(
+        Duration::from_secs(6),
+        request(&gateway, "fixture-limited-owner", body),
+    )
+    .await
+    .expect("the limited request did not finish");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let took = began.elapsed();
+    assert_eq!(gateway.view().waiting_requests, 0);
+    gateway.stop().await.unwrap();
+    primary.stop().await;
+    backup.stop().await;
+    (
+        serde_json::from_slice::<Value>(&bytes).unwrap()["provider"].take(),
+        took,
+        queries.load(Ordering::SeqCst),
+    )
+}
+
+#[tokio::test]
+async fn a_usage_limit_of_a_provider_whose_quota_is_off_is_waited_out_unprobed() {
+    // Asked, the balance is found used up and the request goes on at once.
+    let (answered, _, queries) = limited_owner(false).await;
+    assert_eq!((answered.as_str(), queries), (Some("backup"), 1));
+    // Not asked, nothing is known of it: the provider is waited for as long
+    // as the limit's own wait runs, here a second, and then sent to again.
+    let (answered, took, queries) = limited_owner(true).await;
+    assert_eq!((answered.as_str(), queries), (Some("primary"), 0));
+    assert!(took >= Duration::from_millis(900), "{took:?}");
+}
+
+#[tokio::test]
+async fn a_spent_quota_the_response_itself_names_still_moves_on_with_the_quota_off() {
+    let queries = Arc::new(AtomicUsize::new(0));
+    let asked = queries.clone();
+    let primary = server(move |request| {
+        if request.method() == hyper::Method::GET {
+            asked.fetch_add(1, Ordering::SeqCst);
+        }
+        async {
+            json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                r#"{"error":{"code":"429","reason":"DAILY_LIMIT_EXCEEDED","message":"quota exhausted"}}"#,
+                Some("45"),
+            )
+        }
+    })
+    .await;
+    let backup =
+        server(|_| async { json_response(StatusCode::OK, r#"{"provider":"backup"}"#, None) }).await;
+    let url = format!("http://127.0.0.1:{}/v1", primary.port);
+    let (dir, gateway) = fixture(vec![
+        url.clone(),
+        format!("http://127.0.0.1:{}/v1", backup.port),
+    ])
+    .await;
+    configure(&gateway, &dir);
+    let provider = gateway.view().providers[0].id.clone();
+    update(
+        &gateway,
+        &dir,
+        crate::gateway::test_support::form(serde_json::json!({
+            "id": provider, "baseUrl": url, "token": "", "quotaOff": true,
+        })),
+    );
+    start(&gateway, &dir).await;
+    let started = Instant::now();
+    let response = request(
+        &gateway,
+        "fixture-spent-quota",
+        br#"{"model":"fixture-model","input":"fixture"}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["provider"],
+        "backup"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(queries.load(Ordering::SeqCst), 0);
+    gateway.stop().await.unwrap();
+    primary.stop().await;
+    backup.stop().await;
+}
