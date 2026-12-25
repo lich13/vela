@@ -121,7 +121,11 @@ pub struct QuotaCardModel {
 pub struct ProviderCardModel {
     pub id: String,
     pub name: String,
+    /// Its place among the queued providers that take ordinary requests.
     pub priority: Option<String>,
+    /// Queued to take only what it takes over from the others: it has no
+    /// place among those and cannot be chosen.
+    pub special_only: bool,
     pub selected: bool,
     pub select_label: String,
     pub handoff_status: Option<String>,
@@ -143,6 +147,9 @@ pub struct ProviderCardModel {
     pub queue_label: String,
     pub can_move_up: bool,
     pub can_move_down: bool,
+    /// Its quota is not asked for: the row shows neither an amount nor the
+    /// button that refreshes one.
+    pub quota_off: bool,
     pub quota: QuotaCardModel,
 }
 
@@ -1063,7 +1070,8 @@ pub(crate) fn derive_gateway_card(
         .iter()
         .enumerate()
         .map(|(idx, p)| {
-            let priority = if p.queued {
+            let special_only = p.queued && p.special_only;
+            let priority = if p.queued && !p.special_only {
                 priority_index += 1;
                 Some(format!("P{priority_index}"))
             } else {
@@ -1090,6 +1098,7 @@ pub(crate) fn derive_gateway_card(
                 id: p.id.clone(),
                 name: p.name.clone(),
                 priority,
+                special_only,
                 selected,
                 select_label: if selected { "已选择" } else { "选择" }.into(),
                 handoff_status: provider_handoff_status(p, view),
@@ -1119,6 +1128,7 @@ pub(crate) fn derive_gateway_card(
                 .into(),
                 can_move_up: idx > 0,
                 can_move_down: idx + 1 < total_providers,
+                quota_off: p.quota_off,
                 quota: derive_quota_card(quota_ref, now_secs),
             }
         })

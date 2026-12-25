@@ -382,6 +382,10 @@ pub fn next_quota_schedule_step(
     let mut due = Vec::new();
     let mut next_at = u64::MAX;
     for p in providers {
+        // One whose quota is turned off has none to refresh.
+        if p.quota_off {
+            continue;
+        }
         let pv = (p.id.clone(), p.quota_version.clone());
         let wildcard = (p.id.clone(), String::new());
         if in_flight.contains(&pv) || in_flight.contains(&wildcard) {
@@ -4029,6 +4033,85 @@ mod tests {
         assert_eq!(due2, vec![("retry".to_owned(), "v1".to_owned())]);
         // unsupported checked_at=1000 + max(60, 86400) = 87_400
         assert_eq!(next_at2, 87_400);
+    }
+
+    #[test]
+    fn the_quota_scheduler_passes_over_a_provider_whose_quota_is_off() {
+        let mut asked = sample_provider("asked", "Asked");
+        asked.quota_version = "v1".into();
+        let mut off = sample_provider("off", "Off");
+        off.quota_version = "v1".into();
+        off.quota_off = true;
+        // What was read of it before does not say when it is next looked at.
+        let cached = HashMap::from([(
+            "off".to_owned(),
+            QuotaView {
+                checked_at: Some(1_000),
+                next_refresh_at: Some(1_110),
+                ..empty_quota("off", "v1")
+            },
+        )]);
+        let step = |providers: &[ProviderView]| {
+            next_quota_schedule_step(
+                providers,
+                &cached,
+                &HashSet::new(),
+                &HashMap::new(),
+                60,
+                1_100,
+            )
+        };
+        // Neither was ever read on its own count; only the one asked is due.
+        assert_eq!(
+            step(&[off.clone(), asked]),
+            (vec![("asked".to_owned(), "v1".to_owned())], 1_160)
+        );
+        assert_eq!(step(&[off]), (Vec::new(), 1_160));
+    }
+
+    #[test]
+    fn a_row_tells_a_quota_turned_off_and_a_provider_that_takes_only_what_it_takes_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let gw = gateway::Gateway::new(dir.path().to_path_buf()).unwrap();
+        let mut view = gw.try_view().unwrap();
+        let provider = |id: &str, queued: bool, special_only: bool| {
+            let mut p = sample_provider(id, id);
+            p.queued = queued;
+            p.special_only = special_only;
+            p
+        };
+        view.providers = vec![
+            provider("first", true, false),
+            provider("taker", true, true),
+            provider("idle", false, true),
+            provider("second", true, false),
+        ];
+        view.providers[3].quota_off = true;
+        let card = derive_gateway_card(&view, &HashMap::new(), 1_000, &HashSet::new());
+        let rows: Vec<_> = card
+            .providers
+            .iter()
+            .map(|p| {
+                (
+                    p.id.as_str(),
+                    p.priority.as_deref(),
+                    p.special_only,
+                    p.quota_off,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("first", Some("P1"), false, false),
+                // Queued for what it takes over alone, it has no place among
+                // the priorities, which go on past it.
+                ("taker", None, true, false),
+                // Out of the queue it takes nothing, and is marked as nothing.
+                ("idle", None, false, false),
+                ("second", Some("P2"), false, true),
+            ]
+        );
     }
 
     #[test]

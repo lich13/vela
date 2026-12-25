@@ -103,6 +103,7 @@ struct ProviderCardModel: Codable, Equatable, Identifiable {
     let id: String
     let name: String
     let priority: String?
+    let specialOnly: Bool
     let selected: Bool
     let selectLabel: String
     let handoffStatus: String?
@@ -121,6 +122,7 @@ struct ProviderCardModel: Codable, Equatable, Identifiable {
     let queueLabel: String
     let canMoveUp: Bool
     let canMoveDown: Bool
+    let quotaOff: Bool
     let quota: QuotaCardModel
 }
 
@@ -382,16 +384,18 @@ extension QuotaCardModel {
 
 extension ProviderCardModel {
     private enum CodingKeys: String, CodingKey {
-        case id, name, priority, selected, selectLabel, handoffStatus
+        case id, name, priority, specialOnly, selected, selectLabel, handoffStatus
         case runtimeAlert, faultEventId, faultProviderId, showCodexPolicies, showNewThreads
         case handoffAfterCompaction, takeNewThreads, concurrencyLabel, maxConcurrency
-        case rpmLabel, maxRpm, queued, queueLabel, canMoveUp, canMoveDown, quota
+        case rpmLabel, maxRpm, queued, queueLabel, canMoveUp, canMoveDown, quotaOff, quota
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         priority = try c.decodeIfPresent(String.self, forKey: .priority)
+        // A server from before either tells neither: every row is ordinary.
+        specialOnly = try c.decodeIfPresent(Bool.self, forKey: .specialOnly) ?? false
         selected = try c.decodeIfPresent(Bool.self, forKey: .selected) ?? false
         selectLabel = try c.decodeIfPresent(String.self, forKey: .selectLabel) ?? "选择"
         handoffStatus = try c.decodeIfPresent(String.self, forKey: .handoffStatus)
@@ -410,6 +414,7 @@ extension ProviderCardModel {
         queueLabel = try c.decodeIfPresent(String.self, forKey: .queueLabel) ?? "加入队列"
         canMoveUp = try c.decodeIfPresent(Bool.self, forKey: .canMoveUp) ?? false
         canMoveDown = try c.decodeIfPresent(Bool.self, forKey: .canMoveDown) ?? false
+        quotaOff = try c.decodeIfPresent(Bool.self, forKey: .quotaOff) ?? false
         quota = try c.decodeIfPresent(QuotaCardModel.self, forKey: .quota) ?? .empty
     }
 }
@@ -671,8 +676,9 @@ final class QuickPanelStore: ObservableObject {
         if let drag = activeDrag, let gw = next.gateway, drag.expectedRevision != gw.revision {
             activeDrag = nil
         }
+        // The detail goes with the provider, and with its quota once turned off.
         if let qid = quotaDetailProviderId,
-           next.gateway?.providers.contains(where: { $0.id == qid }) != true {
+           next.gateway?.providers.contains(where: { $0.id == qid && !$0.quotaOff }) != true {
             quotaDetailProviderId = nil
         }
     }
@@ -1743,6 +1749,16 @@ struct QuickProviderRowView: View {
                                 )
                         )
                         .fixedSize(horizontal: true, vertical: false)
+                } else if provider.specialOnly {
+                    // No place among the priorities: it takes only what it takes over.
+                    Text("仅特殊请求")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(palette.muted)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 20)
+                        .background(Capsule().fill(palette.surfaceSubtle))
+                        .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 Text(provider.name)
@@ -1755,61 +1771,64 @@ struct QuickProviderRowView: View {
 
                 // Compact Quota Pill: the amount with its unit, never cut short (the
                 // name gives way); the subscription title stays in the tooltip and
-                // the detail overlay.
-                HStack(spacing: 2) {
-                    Button(action: {
-                        store.quotaUsageExpanded = false
-                        store.quotaDetailProviderId = provider.id
-                    }) {
-                        Text(provider.quota.compactValue)
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundColor(palette.quotaColor(provider.quota.tone, clientId: clientId))
-                            .lineLimit(1)
-                            .padding(.horizontal, 6.5)
-                            .frame(height: 22)
-                            .background(
-                                Capsule().fill(palette.quotaPillFill(provider.quota.tone, clientId: clientId))
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    palette.quotaPillBorder(provider.quota.tone, clientId: clientId),
-                                    lineWidth: 1
+                // the detail overlay. A provider whose quota is turned off shows
+                // neither the pill nor the button that refreshes it.
+                if !provider.quotaOff {
+                    HStack(spacing: 2) {
+                        Button(action: {
+                            store.quotaUsageExpanded = false
+                            store.quotaDetailProviderId = provider.id
+                        }) {
+                            Text(provider.quota.compactValue)
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundColor(palette.quotaColor(provider.quota.tone, clientId: clientId))
+                                .lineLimit(1)
+                                .padding(.horizontal, 6.5)
+                                .frame(height: 22)
+                                .background(
+                                    Capsule().fill(palette.quotaPillFill(provider.quota.tone, clientId: clientId))
                                 )
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuickHoverButtonStyle())
-                    .help(
-                        [provider.quota.subscriptionLabel, provider.quota.headline]
-                            .compactMap { $0 }
-                            .joined(separator: " · ")
-                    )
-
-                    Button(action: {
-                        store.dispatch([
-                            "op": "refreshQuota",
-                            "id": provider.id,
-                            "instanceId": store.activeInstanceId,
-                            "clientId": clientId
-                        ])
-                    }) {
-                        QuickRefreshIconView(
-                            loading: provider.quota.loading,
-                            color: provider.quota.hasError ? palette.error : palette.muted,
-                            fontSize: 11
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        palette.quotaPillBorder(provider.quota.tone, clientId: clientId),
+                                        lineWidth: 1
+                                    )
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(QuickHoverButtonStyle())
+                        .help(
+                            [provider.quota.subscriptionLabel, provider.quota.headline]
+                                .compactMap { $0 }
+                                .joined(separator: " · ")
                         )
-                        .frame(width: 20, height: 22)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuickHoverButtonStyle())
-                    .disabled(provider.quota.refreshDisabled)
-                    .opacity(provider.quota.refreshDisabled ? 0.42 : 1.0)
-                    .accessibilityLabel("刷新 \(provider.name) 额度")
-                    .help(provider.quota.refreshTitle)
-                }
-                .fixedSize(horizontal: true, vertical: false)
 
-                // Select Button
+                        Button(action: {
+                            store.dispatch([
+                                "op": "refreshQuota",
+                                "id": provider.id,
+                                "instanceId": store.activeInstanceId,
+                                "clientId": clientId
+                            ])
+                        }) {
+                            QuickRefreshIconView(
+                                loading: provider.quota.loading,
+                                color: provider.quota.hasError ? palette.error : palette.muted,
+                                fontSize: 11
+                            )
+                            .frame(width: 20, height: 22)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(QuickHoverButtonStyle())
+                        .disabled(provider.quota.refreshDisabled)
+                        .opacity(provider.quota.refreshDisabled ? 0.42 : 1.0)
+                        .accessibilityLabel("刷新 \(provider.name) 额度")
+                        .help(provider.quota.refreshTitle)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+
+                // Select Button: not for a provider that takes no ordinary request.
                 Button(action: {
                     store.dispatch([
                         "op": "selectProvider",
@@ -1838,7 +1857,8 @@ struct QuickProviderRowView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(QuickHoverButtonStyle())
-                .disabled(rowDisabled)
+                .disabled(rowDisabled || provider.specialOnly)
+                .opacity(provider.specialOnly ? 0.42 : 1.0)
                 .fixedSize(horizontal: true, vertical: false)
 
                 // Reset Circuit
