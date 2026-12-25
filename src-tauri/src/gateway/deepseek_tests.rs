@@ -217,3 +217,46 @@ async fn a_taker_that_runs_without_thinking_turns_it_off_in_what_it_takes_over()
     );
     f.stop().await;
 }
+
+#[tokio::test]
+async fn what_a_provider_that_takes_nothing_else_fails_without_thinking_is_sent_on_as_the_client_thought_it(
+) {
+    const AUXILIARY: (&str, &str) = ("x-claude-code-request-class", "auxiliary");
+    const THOUGHT: &[u8] = br#"{"model":"claude-fixture","stream":false,"max_tokens":32,
+      "thinking":{"type":"adaptive"},"output_config":{"effort":"xhigh"},
+      "messages":[{"role":"user","content":"fixture"}]}"#;
+    const FAILURE: &str =
+        r#"{"type":"error","error":{"type":"api_error","message":"fixture failure"}}"#;
+    let parsed = |body: &[u8]| serde_json::from_slice::<Value>(body).unwrap();
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    let (side, side_seen) = upstream(|_| answered(500, FAILURE.into())).await;
+    // As a key of DeepSeek's is added: beside the provider chosen, taking
+    // nothing but what it takes over, and that without thinking.
+    let f = Fixture::new(ClientId::Claude, &[main.url(""), side.url("")]).await;
+    let view = f.gateway.view();
+    let taker = &view.providers[1];
+    f.edit(form(json!({
+        "id": taker.id, "baseUrl": taker.base_url, "token": "", "specialOnly": true,
+        "takeAuxiliary": true, "auxiliaryModel": "aux-model", "auxiliaryEffort": EFFORT_NONE,
+    })));
+    f.start().await;
+
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], THOUGHT).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_main_1").as_bytes())
+    );
+    // It had the request with thinking off, each time it was asked.
+    let mut sent = parsed(THOUGHT);
+    sent["model"] = json!("aux-model");
+    sent["thinking"] = json!({"type": "disabled"});
+    sent.as_object_mut().unwrap().remove("output_config");
+    let asked = side_seen.lock().clone();
+    assert!(!asked.is_empty());
+    for body in &asked {
+        assert_eq!(parsed(body), sent);
+    }
+    // The ordinary queue has it byte for byte as the client wrote it.
+    assert_eq!(main_seen.lock().as_slice(), [Bytes::from_static(THOUGHT)]);
+    f.stop().await;
+}

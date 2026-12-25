@@ -1100,10 +1100,11 @@ function EventDetail({
                   [
                     "查询来源",
                     (
-                      { sub2_api: "Sub2API", new_api: "new-api" } as Record<
-                        string,
-                        string
-                      >
+                      {
+                        sub2_api: "Sub2API",
+                        new_api: "new-api",
+                        deepseek: "DeepSeek",
+                      } as Record<string, string>
                     )[r.details.quotaCheck.source] ?? "未识别来源",
                   ],
                   ["查询依据", quotaBasisLabel(r.details.quotaCheck.basis)],

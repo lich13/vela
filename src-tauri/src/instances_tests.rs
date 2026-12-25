@@ -3005,8 +3005,14 @@ async fn a_provider_set_as_an_older_target_cannot_keep_it_is_not_copied_there() 
         }
     };
 
-    for field in ["specialOnly", "quotaOff"] {
-        let copy = whole(json!({field: true}));
+    let mut reviewless = whole(json!({}));
+    reviewless["delegate"] = json!({"auxiliary": true, "auxiliarySkipsReview": true});
+    let set = [
+        ("specialOnly", whole(json!({"specialOnly": true}))),
+        ("quotaOff", whole(json!({"quotaOff": true}))),
+        ("auxiliarySkipsReview", reviewless),
+    ];
+    for (field, copy) in set {
         bench.fleet.answers("export_provider_copy", Ok(copy));
         // To a machine that is not selected and to the selected one.
         for (from, to) in [(&*tokyo, &*osaka), (&*osaka, &*tokyo)] {
@@ -3020,14 +3026,15 @@ async fn a_provider_set_as_an_older_target_cannot_keep_it_is_not_copied_there() 
     }
     // Neither was asked to take anything in.
     let asked = bench.fleet.asked();
-    assert_eq!(asked.len(), 4);
+    assert_eq!(asked.len(), 6);
     assert!(asked
         .iter()
         .all(|asked| asked.ends_with(" export_provider_copy")));
     bench.fleet.forget();
 
-    // A copy set neither way goes as it always did.
-    let plain = whole(json!({"specialOnly": false}));
+    // A copy set none of the ways goes as it always did.
+    let mut plain = whole(json!({"specialOnly": false}));
+    plain["delegate"] = json!({"auxiliary": true});
     bench
         .fleet
         .answers("export_provider_copy", Ok(plain.clone()));

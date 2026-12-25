@@ -1362,13 +1362,14 @@ pub(crate) async fn copy_provider(
 /// What ends the copy of a provider set as the target's version cannot keep
 /// it.
 const OUTDATED: &str =
-    "目标实例的 Vela 版本过旧，无法保留该供应商的“仅特殊请求”或“不查询额度”设置，请先升级目标实例";
+    "目标实例的 Vela 版本过旧，无法保留该供应商的“仅特殊请求”“不查询额度”或“不含命令审批”设置，请先升级目标实例";
 
-/// A provider that takes no ordinary request, or whose quota is not asked
-/// for, goes only to a target that knows the setting: one from before it
-/// would take the copy in without it, and send the provider ordinary requests
-/// or ask for its quota. The target's handshake tells, by the command that
-/// came with the two settings.
+/// A provider that takes no ordinary request, whose quota is not asked for,
+/// or that leaves Codex's review of a command to the others, goes only to a
+/// target that knows the setting: one from before it would take the copy in
+/// without it, and send the provider ordinary requests, ask for its quota or
+/// hand it the reviews. The target's handshake tells, by the command that
+/// came with the three settings.
 pub(crate) async fn copy_provider_between(
     service: &Service,
     runtime: &Arc<crate::runtime::Runtime>,
@@ -1385,9 +1386,10 @@ pub(crate) async fn copy_provider_between(
     let copy = on(service, runtime, instance, "export_provider_copy", named).await?;
     let to = Place::of(service, runtime, target, &["import_provider_copy"]).await?;
     let provider = &copy["provider"];
-    if (provider["specialOnly"] == true || provider["quotaOff"] == true)
-        && !to.lists("add_deepseek_key")
-    {
+    let set = provider["specialOnly"] == true
+        || provider["quotaOff"] == true
+        || copy["delegate"]["auxiliarySkipsReview"] == true;
+    if set && !to.lists("add_deepseek_key") {
         return Err(AppError::new(code::UNSUPPORTED, OUTDATED));
     }
     let handed = json!({"clientId": client_id, "copy": copy});
