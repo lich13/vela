@@ -213,6 +213,7 @@ pub struct ProviderView {
     pub take_auxiliary: bool,
     pub auxiliary_model: String,
     pub auxiliary_effort: String,
+    pub auxiliary_skips_review: bool,
     pub take_web_search: bool,
     pub web_search_model: String,
     pub web_search_effort: String,
@@ -235,6 +236,14 @@ pub struct ProviderView {
     /// How the login an account provider sends as stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<account::AccountStatus>,
+    /// It takes no ordinary request, only what it takes over.
+    pub special_only: bool,
+    /// Its quota is neither asked for nor refreshed.
+    pub quota_off: bool,
+    /// The address as the client itself is given it, where that is not
+    /// `base_url`: Claude Code's, which adds `/v1` on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_base_url: Option<String>,
 }
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -293,6 +302,13 @@ pub struct View {
     /// What may be added as an account provider; only Codex and DSH have one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<account::AccountsView>,
+    /// Claude Code is left signed in to Anthropic wherever the gateway does
+    /// not hold it; only Claude's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub official_login: Option<bool>,
+    /// Where each profile of DSH sends a new conversation; only DSH's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dsh_routes: Option<Vec<dsh::ProfileCurrent>>,
 }
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -1197,7 +1213,10 @@ impl Gateway {
                     .port
                     .load(std::sync::atomic::Ordering::Relaxed),
             )?;
-            next.edit(Edit::new_provider(base_url, token, None), false)?;
+            next.edit(
+                Edit::new_provider(base_url, token, None, Default::default()),
+                false,
+            )?;
         }
         next.initialized = true;
         s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
@@ -1466,6 +1485,7 @@ impl Gateway {
                         take_auxiliary: delegate.auxiliary,
                         auxiliary_model: delegate.auxiliary_model.unwrap_or_default(),
                         auxiliary_effort: delegate.auxiliary_effort.unwrap_or_default(),
+                        auxiliary_skips_review: delegate.auxiliary_skips_review,
                         take_web_search: delegate.web_search,
                         web_search_model: delegate.web_search_model.unwrap_or_default(),
                         web_search_effort: delegate.web_search_effort.unwrap_or_default(),
@@ -1499,6 +1519,9 @@ impl Gateway {
                         ),
                         kind: p.kind,
                         account: None,
+                        special_only: p.special_only,
+                        quota_off: p.quota_off,
+                        direct_base_url: None,
                     }
                 })
                 .collect(),
@@ -1537,6 +1560,8 @@ impl Gateway {
             model_catalog_error: self.0.catalog_error.lock().clone(),
             entry_keys: s.store.entry_keys.iter().map(EntryKeyView::from).collect(),
             accounts: None,
+            official_login: (self.0.client == ClientId::Claude).then_some(s.store.official_login),
+            dsh_routes: None,
         };
         // Selection readers need only connection identity and provider matching data.
         let mut config = Store::view_skeleton(
@@ -2181,6 +2206,9 @@ impl Gateway {
         if self.0.client != ClientId::Codex && matches!(&edit, Edit::ModelCatalogSource { .. }) {
             return Err(AppError::new(code::CLIENT, "官方模型列表仅适用于 Codex"));
         }
+        if self.0.client != ClientId::Claude && matches!(&edit, Edit::OfficialLogin { .. }) {
+            return Err(AppError::new(code::CLIENT, "官方登录仅适用于 Claude Code"));
+        }
         if self.0.client != ClientId::Grok && matches!(&edit, Edit::SaveGrokProvider { .. }) {
             return Err(AppError::new(code::CLIENT, "此操作仅适用于 Grok Build"));
         }
@@ -2398,7 +2426,10 @@ impl Gateway {
                     ));
                 }
                 let (base_url, token) = Self::import_pair(self.0.client, home, &next.connection)?;
-                next.edit(Edit::new_provider(base_url, token, None), s.running)?;
+                next.edit(
+                    Edit::new_provider(base_url, token, None, Default::default()),
+                    s.running,
+                )?;
             }
             edit => next.edit(edit, s.running)?,
         }

@@ -70,6 +70,8 @@ fn gateway(home: &Path) -> Gateway {
                 protocol: Protocol::ChatCompletions,
                 abilities: None,
                 kind: None,
+                quota_off: None,
+                special_only: None,
             },
             false,
         )
@@ -575,6 +577,8 @@ fn official_api_key_route_is_discoverable_and_matched_as_provider() {
                 protocol: Protocol::ChatCompletions,
                 abilities: None,
                 kind: None,
+                quota_off: None,
+                special_only: None,
             },
             false,
         )

@@ -291,9 +291,9 @@ fn choose(
         Current::new(Kind::OfficialAccount)
     } else if let Some(route) = route {
         let base = string(route.get("baseURL"));
-        let official_host = base.as_ref().is_some_and(|b| {
-            url::Url::parse(b).is_ok_and(|u| u.host_str() == Some("api.deepseek.com"))
-        });
+        let official_host = base
+            .as_ref()
+            .is_some_and(|b| crate::gateway::deepseek::official(b));
         let credential = credentials(input.credentials.before.as_deref())?;
         let record = credential
             .get_mapping("records")

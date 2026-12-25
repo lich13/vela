@@ -586,6 +586,7 @@ fn auxiliary_endpoint_clear_preserves_connection_and_deleted_providers_leave_no_
                 token: "fixture".into(),
                 quota_access_token: None,
                 protocol: grok_config::Protocol::Messages,
+                quota_off: None,
             },
             false,
         )
@@ -993,6 +994,8 @@ fn a_copy_takes_everything_but_the_identity_and_sits_below_its_original() {
         limit_rest_seconds: None,
         abilities: None,
         kind: None,
+        quota_off: None,
+        special_only: None,
     };
     store.edit(save("Original"), false).unwrap();
     store.edit(save("Last"), false).unwrap();

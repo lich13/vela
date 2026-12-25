@@ -41,11 +41,7 @@ fn official_token(home: &Path, store: &super::super::model::Store) -> Result<Str
     store
         .providers
         .iter()
-        .find(|p| {
-            !p.token.trim().is_empty()
-                && url::Url::parse(&p.base_url)
-                    .is_ok_and(|u| u.host_str() == Some("api.deepseek.com"))
-        })
+        .find(|p| !p.token.trim().is_empty() && crate::gateway::deepseek::official(&p.base_url))
         .map(|p| p.token.clone())
         .ok_or_else(|| error("请先在 DSH 登录官方账号，再刷新模型"))
 }

@@ -2305,6 +2305,8 @@ fn import_selection(
                     protocol: Protocol::ChatCompletions,
                     abilities: None,
                     kind: None,
+                    quota_off: None,
+                    special_only: None,
                 },
                 false,
             )?;
@@ -2642,6 +2644,8 @@ mod tests {
                             protocol,
                             abilities: None,
                             kind: None,
+                            quota_off: None,
+                            special_only: None,
                         },
                         false,
                     )

@@ -824,6 +824,7 @@ mod tests {
                             base_url: format!("https://{name}.example.invalid/v1"),
                             token: format!("fixture-{name}"),
                             protocol,
+                            quota_off: None,
                         },
                         false,
                     )

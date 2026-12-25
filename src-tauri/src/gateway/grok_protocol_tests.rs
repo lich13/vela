@@ -216,6 +216,7 @@ fn add_provider(fixture: &Fixture, base_url: String, token: &str, protocol: Prot
         token: token.to_owned(),
         name: Some(format!("fixture-{}", protocol.name())),
         protocol,
+        quota_off: None,
     });
 }
 
@@ -351,6 +352,7 @@ async fn grok_gateway_routes_each_native_protocol_with_private_connection_data()
         token: NEW_RESPONSES_TOKEN.into(),
         name: None,
         protocol: Protocol::Responses,
+        quota_off: None,
     });
     add_provider(
         &fixture,
@@ -681,6 +683,7 @@ async fn grok_initial_discovery_is_read_only_and_manual_connection_survives_reop
                 token: "fixture-manual-messages-token".into(),
                 name: Some("fixture-manual-messages".into()),
                 protocol: Protocol::Messages,
+                quota_off: None,
             },
             &gateway.view().revision,
             &home,

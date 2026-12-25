@@ -376,6 +376,7 @@ fn add_provider(gateway: &Gateway, home: &Path, base_url: &str, token: &str) {
             token: token.to_owned(),
             name: Some("fixture-provider".into()),
             protocol: Protocol::Responses,
+            quota_off: None,
         },
         ClientId::Codex | ClientId::Claude => form(json!({
             "name": "fixture-provider",

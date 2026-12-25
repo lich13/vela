@@ -76,6 +76,7 @@ impl Fixture {
             token: "fixture-upstream".into(),
             name: Some(name.into()),
             protocol,
+            quota_off: None,
         };
         self.add(ClientId::Grok, edit, models);
     }

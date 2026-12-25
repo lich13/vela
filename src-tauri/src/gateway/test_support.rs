@@ -184,6 +184,8 @@ pub(crate) fn policy_provider(id: &str, handoff: bool, take: bool) -> Provider {
         abilities: Default::default(),
         kind: None,
         account: None,
+        quota_off: false,
+        special_only: false,
     }
 }
 

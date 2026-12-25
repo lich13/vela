@@ -175,6 +175,7 @@ fn saving(f: &Fixture, index: usize, delegate: DelegateEdit) -> Edit {
         limit_rest_seconds: None,
         kind: None,
         account: None,
+        quota_off: None,
     }
 }
 /// Two providers in automatic mode: the queue's own, and one beside it.

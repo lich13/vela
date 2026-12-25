@@ -274,6 +274,8 @@ export type Provider = {
   auxiliaryModel: string;
   /** Replaces the reasoning effort an auxiliary request asked for; "" keeps it. */
   auxiliaryEffort: string;
+  /** Codex: of the auxiliary requests, the review of a command about to run is left to the others; absent before v0.65.0. */
+  auxiliarySkipsReview?: boolean;
   /** Codex, Claude, Antigravity, Grok and DSH: this provider serves the searches the client's web search tool sends. */
   takeWebSearch: boolean;
   /** DSH: this provider serves the pages the client's web fetch tool asks for. */
@@ -304,6 +306,12 @@ export type Provider = {
   kind?: ProviderKind;
   /** An account provider's login as it stands. */
   account?: AccountStatus;
+  /** Takes no ordinary request, only what it takes over; absent before v0.65.0, which has no such provider. */
+  specialOnly?: boolean;
+  /** Its quota is neither asked for nor refreshed; absent before v0.65.0, which has no such switch. */
+  quotaOff?: boolean;
+  /** Claude: the address as Claude Code itself is given it, where that is not `baseUrl`. */
+  directBaseUrl?: string;
 };
 export type GatewayListener = {
   port: number;
@@ -473,6 +481,10 @@ export type GatewayState = {
   piOnly?: boolean;
   /** Codex and DSH: what may be added as an account provider; absent before v0.60.0. */
   accounts?: GatewayAccounts;
+  /** Claude only: Claude Code is left signed in to Anthropic wherever the gateway does not hold it; absent before v0.65.0. */
+  officialLogin?: boolean;
+  /** DSH only: where each profile sends a new conversation; absent before v0.65.0. */
+  dshRoutes?: DshProfileCurrent[];
   address: string;
   mode: "manual" | "auto";
   selected: string | null;

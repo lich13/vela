@@ -1046,6 +1046,7 @@ async fn providers_come_as_gemini_addresses_and_from_nowhere_else() {
         token: "fixture-key".into(),
         display_name: "Fixture".into(),
         protocol,
+        delegate: Default::default(),
     };
     let revision = f.agy.view().revision;
     assert!(f

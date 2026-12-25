@@ -13,6 +13,14 @@ use crate::usage::model::Operation;
 use hyper::Method;
 use serde::{de, Deserialize, Deserializer};
 
+/// The host of DeepSeek's own API.
+pub(super) const HOST: &str = "api.deepseek.com";
+/// Whether `base` is an address of DeepSeek's own API, whichever of its
+/// protocols the path is of.
+pub(super) fn official(base: &str) -> bool {
+    url::Url::parse(base).is_ok_and(|u| u.host_str() == Some(HOST))
+}
+
 /// A call of one of DeepSeek's endpoints beside its models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum App {

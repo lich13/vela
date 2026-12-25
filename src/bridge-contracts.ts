@@ -566,6 +566,12 @@ export type DshFileView = {
   readOnly: boolean;
   canRestore: boolean;
 };
+/** How adding DeepSeek's key went for one client: `message` says why it failed. */
+export type DeepSeekKeyResult = {
+  clientId: ClientId;
+  status: "added" | "exists" | "failed";
+  message?: string | null;
+};
 type DshBatch = {
   state: GatewayState;
   results: {
@@ -587,6 +593,8 @@ export type GatewayEdit =
       auxiliaryModel?: string;
       /** "" clears the effort. */
       auxiliaryEffort?: string;
+      /** Codex: the review of a command about to run is left to the others. */
+      auxiliarySkipsReview?: boolean;
       /** Codex and Claude; a Grok provider's is sent with `saveGrokProvider`. */
       takeWebSearch?: boolean;
       /** "" clears the model. */
@@ -614,6 +622,10 @@ export type GatewayEdit =
       kind?: ProviderKind;
       /** The account of the list a ChatGPT account is bound to. */
       account?: string;
+      /** Takes no ordinary request, only what it takes over. Absent keeps it. */
+      specialOnly?: boolean;
+      /** Its quota is neither asked for nor refreshed. Absent keeps it. */
+      quotaOff?: boolean;
     }
   | {
       op: "saveGrokProvider";
@@ -631,6 +643,8 @@ export type GatewayEdit =
       quotaAccessToken?: string;
       name?: string | null;
       protocol: GrokProtocol;
+      specialOnly?: boolean;
+      quotaOff?: boolean;
     }
   | {
       op: "saveDshProvider";
@@ -655,6 +669,8 @@ export type GatewayEdit =
       protocol: GrokProtocol;
       /** DSH's own DeepSeek login, with no address or token. Fixed once saved. */
       kind?: ProviderKind;
+      specialOnly?: boolean;
+      quotaOff?: boolean;
     }
   | {
       /** pi has no search of its own to take over. */
@@ -678,6 +694,7 @@ export type GatewayEdit =
       /** Messages protocol only; null goes back to the protocol's default. */
       messagesAuth?: "apiKey" | "bearer" | null;
       takeNewThreads?: boolean;
+      quotaOff?: boolean;
     }
   /** Writes the managed default model into pi's settings.json, or with null removes it. */
   | { op: "setPiDefault"; model: string | null; provider?: string | null }
@@ -735,6 +752,8 @@ export type GatewayEdit =
   | { op: "mode" | "connection"; mode: string }
   | { op: "modelCatalog"; enabled: boolean }
   | { op: "modelCatalogSource"; official: boolean }
+  /** Claude only: leaves Claude Code signed in to Anthropic wherever the gateway does not hold it. */
+  | { op: "officialLogin"; enabled: boolean }
   | {
       op: "upsertFailureRule";
       rule: import("./failure-policy-types").FailureRule;
@@ -1104,8 +1123,14 @@ export type SharedCommands = {
     { profile: string | null; key: DshFileKey } & Revision,
     DshFileView
   >;
+  /** `keepChosen` leaves a profile the user sent elsewhere in DSH where it is; an instance before v0.65.0 ignores it. */
   attach_dsh_profiles: Call<
-    { options: DshOptions; all: boolean; previewRevision: string } & Revision,
+    {
+      options: DshOptions;
+      all: boolean;
+      previewRevision: string;
+      keepChosen?: boolean;
+    } & Revision,
     DshBatch
   >;
   preview_dsh_profile: Call<{ profile?: string | null }, DshPreview>;
@@ -1135,6 +1160,15 @@ export type SharedCommands = {
   set_gateway_pi_only: Call<
     Client & Revision & { enabled: boolean },
     GatewayState
+  >;
+  /**
+   * Adds DeepSeek's own key to the gateway of each client named, as a provider
+   * that takes over what DeepSeek serves of that client's special requests.
+   * One client failing leaves the others as they went. Absent before v0.65.0.
+   */
+  add_deepseek_key: Call<
+    { clients: ClientId[]; key: string; name?: string | null },
+    DeepSeekKeyResult[]
   >;
   start_gateway: Call<
     Client & Revision & { expectedConfigRevision?: string | null },
@@ -1446,6 +1480,7 @@ export const sharedCommands = names<SharedCommands>()([
   "update_gateway",
   "set_pi_link",
   "set_gateway_pi_only",
+  "add_deepseek_key",
   "start_gateway",
   "stop_gateway",
   "query_provider_quota",

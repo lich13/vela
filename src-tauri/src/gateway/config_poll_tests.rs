@@ -390,6 +390,7 @@ fn try_view_config_cache_tracks_codex_api_key_and_grok_edits_and_provider_switch
                 token: "grok-tok-a".into(),
                 name: Some("GrokA".into()),
                 protocol: grok_config::Protocol::ChatCompletions,
+                quota_off: None,
             },
             &grok_rev,
             &grok_home,

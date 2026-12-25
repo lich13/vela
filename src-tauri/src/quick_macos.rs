@@ -3009,6 +3009,7 @@ mod tests {
                 name: Some(name.into()),
                 kind: None,
                 account: None,
+                quota_off: None,
             },
             &gw.try_view().unwrap().revision,
             &home,

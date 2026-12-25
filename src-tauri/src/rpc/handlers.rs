@@ -423,7 +423,10 @@ pub(crate) async fn attach_dsh_profiles(
     all: bool,
     expected_revision: String,
     preview_revision: String,
+    keep_chosen: Option<bool>,
 ) -> Result<gateway::dsh::Batch> {
+    // Which profiles the user sent elsewhere stay there: not yet told apart.
+    let _ = keep_chosen;
     r.dsh
         .attach_dsh_profiles(
             &r.home(ClientId::Dsh)?,
@@ -653,6 +656,18 @@ pub(crate) async fn import_provider_copy(
         .map_err(|e| r.config_failure(client_id, e))?;
     let _ = r.refresh();
     Ok(())
+}
+/// Adds DeepSeek's own key to the gateway of each of `clients`, as a provider
+/// that takes over what DeepSeek serves of that client's special requests.
+/// Answers how it went for each: `added`, `exists` or `failed`.
+pub(crate) async fn add_deepseek_key(
+    r: &Runtime,
+    clients: Vec<ClientId>,
+    key: String,
+    name: Option<String>,
+) -> Result<serde_json::Value> {
+    let _ = (r, clients, key, name);
+    Err(crate::rpc::unsupported())
 }
 pub(crate) async fn start_gateway(
     r: &Runtime,

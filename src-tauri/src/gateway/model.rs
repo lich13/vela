@@ -76,6 +76,13 @@ pub struct Provider {
     /// sends as; it names nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The provider takes no ordinary request: it is sent only what it takes
+    /// over from the others (`Delegate`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub special_only: bool,
+    /// Its quota is neither asked for nor refreshed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota_off: bool,
 }
 /// A provider that is an account the user signed in to elsewhere, sent as it
 /// stands signed in there and never renewed by Vela (`super::account`).
@@ -321,6 +328,10 @@ pub struct Delegate {
     pub auxiliary_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auxiliary_effort: Option<String>,
+    /// Of the auxiliary requests, Codex's review of a command it is about to
+    /// run is left to the others.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auxiliary_skips_review: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub web_search: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -368,6 +379,7 @@ pub struct DelegateEdit {
     pub take_auxiliary: Option<bool>,
     pub auxiliary_model: Option<String>,
     pub auxiliary_effort: Option<String>,
+    pub auxiliary_skips_review: Option<bool>,
     pub take_web_search: Option<bool>,
     pub web_search_model: Option<String>,
     pub web_search_effort: Option<String>,
@@ -375,6 +387,8 @@ pub struct DelegateEdit {
     /// The provider's abilities, all of them: one left out is `Auto`. Absent
     /// keeps them as they are.
     pub abilities: Option<BTreeMap<Ability, AbilityMode>>,
+    /// As `Provider::special_only`.
+    pub special_only: Option<bool>,
 }
 impl DelegateEdit {
     /// The form of a new provider that says nothing of what it takes over:
@@ -454,6 +468,9 @@ impl DelegateEdit {
         }
         if let Some(value) = self.auxiliary_effort {
             delegate.auxiliary_effort = effort(value)?;
+        }
+        if let Some(value) = self.auxiliary_skips_review {
+            delegate.auxiliary_skips_review = value;
         }
         if let Some(value) = self.take_web_search {
             delegate.web_search = value;
@@ -728,6 +745,10 @@ pub struct Store {
     /// that the gateway comes back the same way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pi_only: bool,
+    /// Claude Code is left signed in to Anthropic wherever the gateway does
+    /// not hold it: no provider's address and key are written back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub official_login: bool,
 }
 /// A key requests may come in with besides the client's own: it has a name
 /// to tell it by, and what comes in with it is counted apart.
@@ -802,6 +823,7 @@ impl Store {
             selected: None,
             resume: None,
             pi_only: false,
+            official_login: false,
             local_token,
             entry_keys: vec![],
         }
@@ -828,6 +850,8 @@ pub enum Edit {
         token: String,
         display_name: String,
         protocol: super::provider_protocol::Protocol,
+        /// What the provider takes over from the others.
+        delegate: DelegateEdit,
     },
     SaveProvider {
         #[serde(default)]
@@ -868,6 +892,9 @@ pub enum Edit {
         /// bound to.
         #[serde(default)]
         account: Option<String>,
+        /// As `Provider::quota_off`; absent keeps it.
+        #[serde(default)]
+        quota_off: Option<bool>,
     },
     SaveGrokProvider {
         #[serde(default)]
@@ -883,6 +910,8 @@ pub enum Edit {
         #[serde(default)]
         name: Option<String>,
         protocol: super::grok_config::Protocol,
+        #[serde(default)]
+        quota_off: Option<bool>,
     },
     SaveDshProvider {
         #[serde(default)]
@@ -923,6 +952,11 @@ pub enum Edit {
         /// As `SaveProvider::kind`.
         #[serde(default)]
         kind: Option<ProviderKind>,
+        /// As `Provider::special_only`.
+        #[serde(default)]
+        special_only: Option<bool>,
+        #[serde(default)]
+        quota_off: Option<bool>,
     },
     /// A provider of pi's: its connection is kept as Grok's are, its endless
     /// mode as DeepSeek Harness's. pi has no search of its own to take over.
@@ -965,6 +999,8 @@ pub enum Edit {
         #[serde(default)]
         name: Option<String>,
         protocol: super::grok_config::Protocol,
+        #[serde(default)]
+        quota_off: Option<bool>,
     },
     /// Writes the default model of pi's settings, or with none takes it out.
     /// The model is one of the node `provider`'s; `vela` where none is named.
@@ -1102,14 +1138,23 @@ pub enum Edit {
     ModelCatalogSource {
         official: bool,
     },
+    /// As `Store::official_login`. Claude's gateway alone has it.
+    OfficialLogin {
+        enabled: bool,
+    },
     Import,
 }
 impl Edit {
     /// The form of a new provider that says only how it is reached and,
     /// maybe, its name: everything else is as a form that leaves it out.
-    pub(super) fn new_provider(base_url: String, token: String, name: Option<String>) -> Self {
+    pub(super) fn new_provider(
+        base_url: String,
+        token: String,
+        name: Option<String>,
+        delegate: DelegateEdit,
+    ) -> Self {
         Self::SaveProvider {
-            delegate: Default::default(),
+            delegate,
             end_on_message_stop: None,
             filter_count_tokens: None,
             buffer_complete_response: None,
@@ -1127,6 +1172,7 @@ impl Edit {
             name,
             kind: None,
             account: None,
+            quota_off: None,
         }
     }
 }
@@ -1219,6 +1265,8 @@ impl ProviderCopy {
                 abilities: BTreeMap::new(),
                 kind: None,
                 account: None,
+                special_only: false,
+                quota_off: false,
             },
             quota_access_token: None,
             endpoints: None,
@@ -1630,6 +1678,7 @@ impl Store {
                 quota_access_token,
                 name,
                 protocol,
+                quota_off,
             } => {
                 let existing = id.clone();
                 let replacing_token = !token.is_empty();
@@ -1653,6 +1702,7 @@ impl Store {
                         name,
                         kind: None,
                         account: None,
+                        quota_off,
                     },
                     running,
                 )?;
@@ -1677,6 +1727,8 @@ impl Store {
                 name,
                 protocol,
                 kind,
+                special_only,
+                quota_off,
             } => {
                 let existing = id.clone();
                 let replacing_token = !token.is_empty();
@@ -1686,6 +1738,7 @@ impl Store {
                             take_web_search,
                             take_web_fetch,
                             abilities,
+                            special_only,
                             ..Default::default()
                         },
                         end_on_message_stop: None,
@@ -1705,6 +1758,7 @@ impl Store {
                         name,
                         kind,
                         account: None,
+                        quota_off,
                     },
                     running,
                 )?;
@@ -1728,6 +1782,7 @@ impl Store {
                 quota_access_token,
                 name,
                 protocol,
+                quota_off,
             } => {
                 let existing = id.clone();
                 let replacing_token = !token.is_empty();
@@ -1754,6 +1809,7 @@ impl Store {
                         name,
                         kind: None,
                         account: None,
+                        quota_off,
                     },
                     running,
                 )?;
@@ -1801,6 +1857,7 @@ impl Store {
                 token,
                 display_name,
                 protocol,
+                delegate,
             } => {
                 base_url(&raw, self.settings.port)?;
                 if self.holds(&raw, &token, protocol, None) {
@@ -1808,7 +1865,7 @@ impl Store {
                 }
                 let selected = self.selected.clone();
                 self.edit(
-                    Edit::new_provider(raw.clone(), token, Some(display_name)),
+                    Edit::new_provider(raw.clone(), token, Some(display_name), delegate),
                     running,
                 )?;
                 if let Some(p) = self.providers.last_mut() {
@@ -1842,6 +1899,7 @@ impl Store {
                 name: display_name,
                 kind,
                 account,
+                quota_off,
             } => {
                 // A saved provider stays what it was made, and a form that
                 // names no login keeps the one it is bound to.
@@ -1869,6 +1927,7 @@ impl Store {
                 let intensity = intensity.map(retry_intensity).transpose()?;
                 let mut delegate = delegate;
                 let abilities = delegate.abilities.take().map(ability_modes);
+                let special_only = delegate.special_only.take();
                 let delegate = delegate.applied(
                     id.as_ref()
                         .and_then(|id| self.delegates.get(id).cloned())
@@ -1949,6 +2008,12 @@ impl Store {
                     if let Some(abilities) = abilities {
                         p.abilities = abilities;
                     }
+                    if let Some(value) = special_only {
+                        p.special_only = value;
+                    }
+                    if let Some(value) = quota_off {
+                        p.quota_off = value;
+                    }
                     p.base_url = base_url;
                     if !token.is_empty() {
                         p.token = token;
@@ -1992,6 +2057,8 @@ impl Store {
                         abilities: abilities.unwrap_or_default(),
                         kind,
                         account,
+                        special_only: special_only.unwrap_or(false),
+                        quota_off: quota_off.unwrap_or(false),
                     });
                     if self.selected.is_none() {
                         self.selected = Some(id);
@@ -2223,6 +2290,7 @@ impl Store {
             }
             Edit::ModelCatalog { enabled } => self.model_catalog = enabled,
             Edit::ModelCatalogSource { official } => self.model_catalog_official = official,
+            Edit::OfficialLogin { enabled } => self.official_login = enabled,
             Edit::Import | Edit::Reset { .. } | Edit::Connection { .. } => {
                 unreachable!("handled by gateway")
             }

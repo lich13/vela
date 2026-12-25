@@ -133,6 +133,8 @@ fn incompatible_protocol_is_explained_and_ambiguous_mapping_is_left_empty() {
                 token: "fixture".into(),
                 protocol: Protocol::Responses,
                 kind: None,
+                quota_off: None,
+                special_only: None,
             },
             false
         )
@@ -188,6 +190,8 @@ impl Fixture {
                         protocol: Protocol::ChatCompletions,
                         abilities: None,
                         kind: None,
+                        quota_off: None,
+                        special_only: None,
                     },
                     false,
                 )
@@ -292,6 +296,8 @@ async fn a_profile_attaches_with_no_provider_and_the_last_one_can_go_while_it_ru
         protocol: Protocol::ChatCompletions,
         abilities: None,
         kind: None,
+        quota_off: None,
+        special_only: None,
     })
     .providers[0]
         .id
@@ -1213,6 +1219,8 @@ fn endless_settings(fixture: &Fixture, class: RetryClass, codes: Option<Vec<u16>
                 protocol: Protocol::ChatCompletions,
                 abilities: None,
                 kind: None,
+                quota_off: None,
+                special_only: None,
             },
             &view.revision,
             fixture.home.path(),
@@ -1343,6 +1351,8 @@ async fn a_dsh_provider_answering_whole_drops_a_cut_stream_and_sends_the_whole_o
             protocol: Protocol::ChatCompletions,
             abilities: None,
             kind: None,
+            quota_off: None,
+            special_only: None,
         },
     ] {
         fixture
