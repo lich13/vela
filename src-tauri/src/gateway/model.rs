@@ -393,8 +393,12 @@ pub struct DelegateEdit {
 impl DelegateEdit {
     /// The form of a new provider that says nothing of what it takes over:
     /// the provider takes every kind `client` has, each on the model and
-    /// effort the request names.
-    pub(super) fn or_everything(mut self, client: super::ClientId) -> Self {
+    /// effort the request names. DeepSeek Harness's two web tools are asked
+    /// of endpoints only DeepSeek is known to have, and a profile that sends
+    /// them to the gateway finds them nowhere else: there a provider takes
+    /// them only where it is `deepseek`, reached at DeepSeek's own API or
+    /// with the DeepSeek account.
+    pub(super) fn or_everything(mut self, client: super::ClientId, deepseek: bool) -> Self {
         use super::ClientId;
         if self.take_compaction.is_some()
             || self.take_auxiliary.is_some()
@@ -404,9 +408,12 @@ impl DelegateEdit {
             return self;
         }
         let both = matches!(client, ClientId::Codex | ClientId::Claude);
+        let tools = client == ClientId::Dsh && deepseek;
         self.take_compaction = both.then_some(true);
         self.take_auxiliary = both.then_some(true);
-        self.take_web_search = (both || client == ClientId::Grok).then_some(true);
+        self.take_web_search =
+            (both || matches!(client, ClientId::Grok | ClientId::Agy) || tools).then_some(true);
+        self.take_web_fetch = tools.then_some(true);
         self
     }
     /// The form asks this provider to take requests of `kind` over.

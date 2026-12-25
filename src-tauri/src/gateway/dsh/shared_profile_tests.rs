@@ -1629,3 +1629,35 @@ async fn a_default_that_named_no_provider_is_given_back_as_it_was_found() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_provider_imported_on_attach_takes_the_tools_only_deepseek_s_own_api_has() {
+    // A relay found in a profile is taken for neither tool.
+    let (home, _parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    let relay = &gateway.view().providers[0];
+    assert!(!relay.take_web_search && !relay.take_web_fetch);
+    assert!(ALL.iter().all(|profile| !sent(home.path(), profile)));
+
+    // DeepSeek's own API is taken for both, and the profiles attached with
+    // it send both to the gateway from that same attach.
+    let (home, _parent, gateway) = fixture();
+    let own = format!("https://{}/v1", "api.deepseek.com");
+    fs::write(
+        patch_path(home.path(), "desktop"),
+        DESKTOP.replace("https://relay.example.invalid/v1", &own),
+    )
+    .unwrap();
+    attach_all(home.path(), &gateway).await;
+    let view = gateway.view();
+    assert_eq!(view.providers.len(), 1);
+    assert_eq!(view.providers[0].base_url, own);
+    assert!(view.providers[0].take_web_search && view.providers[0].take_web_fetch);
+    assert!(ALL.iter().all(|profile| sent(home.path(), profile)));
+    gateway.stop_dsh(false).await.unwrap();
+    assert!(ALL.iter().all(|profile| !sent(home.path(), profile)));
+    assert_eq!(
+        fs::read_to_string(patch_path(home.path(), "desktop")).unwrap(),
+        DESKTOP.replace("https://relay.example.invalid/v1", &own)
+    );
+}

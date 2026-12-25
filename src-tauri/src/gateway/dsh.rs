@@ -2014,10 +2014,13 @@ impl Gateway {
         }
         let token = self.0.registry.unique_local_token(self.0.client, &token);
         let previous = old.as_ref().and_then(|s| s.for_profile(&options.profile));
-        let (mut route_settings, tools) = {
-            let s = self.0.inner.lock();
-            (s.store.settings.clone(), web::wanted(&s.store))
-        };
+        // A provider imported now is among those that may take the web
+        // tools, in the patch this attach writes.
+        let mut imported = self.0.inner.lock().store.clone();
+        let mut route_settings = imported.settings.clone();
+        if import {
+            import_selection(home, &options, &mut imported, listener.port)?;
+        }
         route_settings.port = listener.port;
         let snapshot = prepare_shared(
             &mut input,
@@ -2025,14 +2028,10 @@ impl Gateway {
             &token,
             &route_settings,
             &models,
-            tools,
+            web::wanted(&imported),
             previous.as_ref(),
             old.as_ref(),
         )?;
-        let mut imported = self.0.inner.lock().store.clone();
-        if import {
-            import_selection(home, &options, &mut imported, listener.port)?;
-        }
         let mut s = self.0.inner.lock();
         if self.view_revision_with_listener(&s, &listener.revision) != expected {
             return Err(conflict());
@@ -2381,11 +2380,14 @@ fn import_selection(
             id
         } else {
             store.settings.port = port;
+            // No form says what a provider found in a profile takes over.
+            let taken = super::model::DelegateEdit::default()
+                .or_everything(ClientId::Dsh, super::deepseek::official(&base));
             store.edit(
                 super::model::Edit::SaveDshProvider {
                     buffer_complete_response: None,
-                    take_web_search: None,
-                    take_web_fetch: None,
+                    take_web_search: taken.take_web_search,
+                    take_web_fetch: taken.take_web_fetch,
                     endless_mode: None,
                     upstream_retry_seconds: None,
                     normal_retry_seconds: None,

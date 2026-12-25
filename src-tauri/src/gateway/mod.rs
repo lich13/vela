@@ -1214,10 +1214,8 @@ impl Gateway {
                     .port
                     .load(std::sync::atomic::Ordering::Relaxed),
             )?;
-            next.edit(
-                Edit::new_provider(base_url, token, None, Default::default()),
-                false,
-            )?;
+            let delegate = self.new_provider_delegate(&base_url);
+            next.edit(Edit::new_provider(base_url, token, None, delegate), false)?;
         }
         next.initialized = true;
         s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
@@ -2050,16 +2048,48 @@ impl Gateway {
     /// The edit a client's provider form sends, with a new provider that
     /// names nothing to take over set to take every kind the client has.
     pub fn with_new_provider_defaults(&self, mut edit: Edit) -> Edit {
-        if let Edit::SaveProvider {
-            delegate, id: None, ..
-        }
-        | Edit::SaveGrokProvider {
-            delegate, id: None, ..
-        } = &mut edit
-        {
-            *delegate = std::mem::take(delegate).or_everything(self.0.client);
+        match &mut edit {
+            Edit::SaveProvider {
+                delegate,
+                id: None,
+                base_url,
+                ..
+            }
+            | Edit::SaveGrokProvider {
+                delegate,
+                id: None,
+                base_url,
+                ..
+            } => {
+                *delegate = std::mem::take(delegate)
+                    .or_everything(self.0.client, deepseek::official(base_url));
+            }
+            Edit::SaveDshProvider {
+                take_web_search,
+                take_web_fetch,
+                id: None,
+                base_url,
+                kind,
+                ..
+            } => {
+                let named = model::DelegateEdit {
+                    take_web_search: *take_web_search,
+                    take_web_fetch: *take_web_fetch,
+                    ..Default::default()
+                };
+                let own = *kind == Some(model::ProviderKind::DeepseekAccount)
+                    || deepseek::official(base_url);
+                let taken = named.or_everything(self.0.client, own);
+                (*take_web_search, *take_web_fetch) = (taken.take_web_search, taken.take_web_fetch);
+            }
+            _ => {}
         }
         edit
+    }
+    /// What a provider made from an address and a key alone takes over: one
+    /// that comes through no form, where the user would say.
+    fn new_provider_delegate(&self, base_url: &str) -> model::DelegateEdit {
+        model::DelegateEdit::default().or_everything(self.0.client, deepseek::official(base_url))
     }
     /// The provider `id` with its tokens, for another instance to add.
     pub fn provider_copy(&self, id: &str) -> Result<ProviderCopy> {
@@ -2430,10 +2460,30 @@ impl Gateway {
                     ));
                 }
                 let (base_url, token) = Self::import_pair(self.0.client, home, &next.connection)?;
+                let delegate = self.new_provider_delegate(&base_url);
                 next.edit(
-                    Edit::new_provider(base_url, token, None, Default::default()),
+                    Edit::new_provider(base_url, token, None, delegate),
                     s.running,
                 )?;
+            }
+            // A link is confirmed with nothing said of what its provider
+            // takes over, and comes through no form that would say it.
+            Edit::ImportLink {
+                base_url,
+                token,
+                display_name,
+                protocol,
+                delegate,
+            } => {
+                let delegate = delegate.or_everything(self.0.client, deepseek::official(&base_url));
+                let link = Edit::ImportLink {
+                    base_url,
+                    token,
+                    display_name,
+                    protocol,
+                    delegate,
+                };
+                next.edit(link, s.running)?;
             }
             edit => next.edit(edit, s.running)?,
         }

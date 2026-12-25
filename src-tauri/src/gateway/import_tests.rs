@@ -36,6 +36,9 @@ async fn import_link_only_adds_and_keeps_the_existing_or_empty_selection() {
         let imported = view.providers.last().unwrap();
         assert_eq!(imported.name, "链接供应商");
         assert_eq!(imported.base_url, "https://imported.example.invalid/v1");
+        // A link's provider takes over what a form's does that says nothing.
+        assert!(imported.take_compaction && imported.take_auxiliary && imported.take_web_search);
+        assert!(!imported.take_web_fetch);
 
         assert!(!serde_json::to_string(&view)
             .unwrap()
