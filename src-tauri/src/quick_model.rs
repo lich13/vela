@@ -1105,14 +1105,17 @@ pub(crate) fn derive_gateway_card(
                 runtime_alert: (!runtime_status.is_empty()).then_some(runtime_status),
                 fault_event_id: fault.map(|f| f.event_id.clone()),
                 fault_provider_id: fault.map(|_| p.id.clone()),
-                show_codex_policies: matches!(view.client_id, ClientId::Codex | ClientId::Claude),
-                show_new_threads: match view.client_id {
-                    ClientId::Codex | ClientId::Claude => true,
-                    ClientId::Pi => {
-                        p.protocol != Some(gateway::grok_config::Protocol::GeminiNative)
-                    }
-                    _ => false,
-                },
+                // One that takes no ordinary request is handed no thread.
+                show_codex_policies: !p.special_only
+                    && matches!(view.client_id, ClientId::Codex | ClientId::Claude),
+                show_new_threads: !p.special_only
+                    && match view.client_id {
+                        ClientId::Codex | ClientId::Claude => true,
+                        ClientId::Pi => {
+                            p.protocol != Some(gateway::grok_config::Protocol::GeminiNative)
+                        }
+                        _ => false,
+                    },
                 handoff_after_compaction: p.handoff_after_compaction,
                 take_new_threads: p.take_new_threads,
                 concurrency_label: format!("并发 {}/{conc_cap}", p.active_requests),

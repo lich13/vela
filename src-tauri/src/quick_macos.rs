@@ -4112,6 +4112,14 @@ mod tests {
                 ("second", Some("P2"), false, true),
             ]
         );
+        // One that takes no ordinary request is handed no thread, so it has
+        // neither of the switches that hand one over.
+        let policies: Vec<_> = card
+            .providers
+            .iter()
+            .map(|p| p.show_codex_policies && p.show_new_threads)
+            .collect();
+        assert_eq!(policies, [true, false, false, true]);
     }
 
     #[test]
