@@ -1279,6 +1279,28 @@ impl ProviderCopy {
             delegate: None,
         }
     }
+    /// A provider made of DeepSeek's own key for `client`, set as
+    /// `deepseek::defaults` has it. One of DeepSeek Harness serves each of
+    /// its models as the model of that name.
+    pub(super) fn deepseek(client: super::ClientId, name: String, token: String) -> Result<Self> {
+        let defaults = super::deepseek::defaults(client)
+            .ok_or_else(|| AppError::new(code::PROVIDER, "该客户端不支持添加 DeepSeek 官方 Key"))?;
+        let models = defaults.models.iter().map(|model| (*model).to_owned());
+        let mut copy = Self::external(
+            name,
+            defaults.base_url.to_owned(),
+            token,
+            defaults.connection,
+            Some(models.collect()),
+        );
+        copy.provider.queued = defaults.queued;
+        copy.provider.special_only = defaults.special_only;
+        copy.provider.max_concurrency = defaults.max_concurrency;
+        copy.provider.max_rpm = defaults.max_rpm;
+        copy.delegate = Some(defaults.delegate);
+        copy.dsh_models = (client == super::ClientId::Dsh).then(super::deepseek::own_models);
+        Ok(copy)
+    }
 }
 /// Whether a provider on `connection` is sent its key as a bearer token
 /// where its protocol, Messages, would send `x-api-key`. Every other

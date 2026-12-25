@@ -10,11 +10,22 @@
 //! uploaded to (`super::resources`), and is asked for nowhere else.
 //!
 //! A provider at the host of DeepSeek's own API is known for what that
-//! serves (`serves`).
-use super::{dsh, model::Ability, ClientId};
-use crate::usage::model::Operation;
+//! serves (`serves`), and one is made of DeepSeek's key for a client with
+//! what it takes over there already set (`defaults`).
+use super::{
+    dsh,
+    model::{Ability, Delegate, Edit, ProviderCopy, EFFORT_NONE},
+    provider_protocol::{Connection, MessagesAuth, Protocol},
+    ClientId,
+};
+use crate::{
+    errors::code,
+    storage::{self, AppError},
+    usage::model::Operation,
+};
 use hyper::Method;
 use serde::{de, Deserialize, Deserializer};
+use std::path::Path;
 
 /// The host of DeepSeek's own API.
 pub(super) const HOST: &str = "api.deepseek.com";
@@ -46,6 +57,145 @@ pub(super) fn own_models() -> dsh::ModelMapping {
             .map(|model| ((*model).to_owned(), Some((*model).to_owned())))
             .collect(),
     )
+}
+
+/// What a provider made of DeepSeek's key is for one client until its form
+/// says otherwise: where it is reached and how, what of the queue it is,
+/// and what it takes over, on which model and at which effort.
+pub(super) struct Defaults {
+    pub(super) base_url: &'static str,
+    pub(super) connection: Connection,
+    pub(super) queued: bool,
+    /// Kept to what it takes over, and out of the conversations.
+    pub(super) special_only: bool,
+    pub(super) models: &'static [&'static str],
+    /// Zero for no limit, each.
+    pub(super) max_concurrency: u32,
+    pub(super) max_rpm: u32,
+    pub(super) delegate: Delegate,
+}
+/// The name such a provider is given where none is asked for.
+const NAME: &str = "DeepSeek";
+/// What a provider made of DeepSeek's key is for `client`, every setting of
+/// it in this one place; `None` for a client DeepSeek's API speaks no
+/// protocol of.
+pub(super) fn defaults(client: ClientId) -> Option<Defaults> {
+    const OPENAI: &str = "https://api.deepseek.com/v1";
+    const ANTHROPIC: &str = "https://api.deepseek.com/anthropic";
+    let flash = || Some(dsh::models::FLASH.to_owned());
+    let pro = || Some(dsh::models::PRO.to_owned());
+    // Whatever it takes over runs without thinking.
+    let none = || Some(EFFORT_NONE.to_owned());
+    let (base_url, protocol, messages_auth, delegate) = match client {
+        // DeepSeek has no endpoint that compacts a conversation, and of its
+        // two models only the larger runs a search asked of a response.
+        ClientId::Codex => (
+            OPENAI,
+            Protocol::Responses,
+            None,
+            Delegate {
+                auxiliary: true,
+                auxiliary_model: flash(),
+                auxiliary_effort: none(),
+                auxiliary_skips_review: true,
+                web_search: true,
+                web_search_model: pro(),
+                web_search_effort: none(),
+                ..Delegate::default()
+            },
+        ),
+        ClientId::Claude => (
+            ANTHROPIC,
+            Protocol::Messages,
+            Some(MessagesAuth::Bearer),
+            Delegate {
+                compaction: true,
+                compaction_model: flash(),
+                compaction_effort: none(),
+                auxiliary: true,
+                auxiliary_model: flash(),
+                auxiliary_effort: none(),
+                web_search: true,
+                web_search_model: flash(),
+                web_search_effort: none(),
+                ..Delegate::default()
+            },
+        ),
+        ClientId::Grok => (
+            OPENAI,
+            Protocol::Responses,
+            None,
+            Delegate {
+                web_search: true,
+                web_search_model: pro(),
+                web_search_effort: none(),
+                ..Delegate::default()
+            },
+        ),
+        // Its two tools of the web are run on no model.
+        ClientId::Dsh => (
+            OPENAI,
+            Protocol::ChatCompletions,
+            None,
+            Delegate {
+                web_search: true,
+                web_fetch: true,
+                ..Delegate::default()
+            },
+        ),
+        ClientId::Agy | ClientId::Pi => return None,
+    };
+    Some(Defaults {
+        base_url,
+        connection: Connection {
+            protocol,
+            messages_auth,
+            ..Connection::default()
+        },
+        queued: true,
+        special_only: true,
+        models: &MODELS,
+        max_concurrency: 0,
+        max_rpm: 0,
+        delegate,
+    })
+}
+impl super::Gateway {
+    /// The key and the name a provider is made of DeepSeek's key with, as
+    /// they were typed: the key itself, and the name asked for or `NAME`.
+    pub fn deepseek_entry(key: &str, name: Option<&str>) -> storage::Result<(String, String)> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(AppError::new(code::TOKEN, "请输入 DeepSeek API Key"));
+        }
+        if key.chars().any(char::is_control) {
+            return Err(AppError::new(code::TOKEN, "Token 不得包含换行"));
+        }
+        let name = match name.filter(|name| !name.trim().is_empty()) {
+            Some(name) => super::model::name(name)?,
+            None => NAME.to_owned(),
+        };
+        Ok((key.to_owned(), name))
+    }
+    /// Adds DeepSeek's `key` as a provider of this client's, set as
+    /// `defaults` has it and named `name`. `false` where the client has a
+    /// provider of that key at DeepSeek's own API already: it is left as it
+    /// is.
+    pub fn add_deepseek(&self, key: &str, name: &str, home: &Path) -> storage::Result<bool> {
+        let copy = ProviderCopy::deepseek(self.0.client, name.to_owned(), key.to_owned())?;
+        if self
+            .request_state()
+            .store
+            .providers
+            .iter()
+            .any(|p| p.token == key && official(&p.base_url))
+        {
+            return Ok(false);
+        }
+        let copy = Box::new(copy);
+        self.edit_checked(Edit::ImportCopy { copy }, &self.revision(), home, None)?;
+        Ok(true)
+    }
 }
 /// Whether DeepSeek's own API serves `ability`: what a provider at its host
 /// is taken to have while it is set to tell (`super::ability`). The search
@@ -301,7 +451,10 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::model::{Edit, Store};
+    use crate::gateway::{
+        model::{Delegated, Store},
+        test_support::form,
+    };
     use serde_json::json;
 
     const FLASH: &str = "deepseek-flash";
@@ -335,6 +488,151 @@ mod tests {
         ] {
             assert!(!official(base), "{base}");
             assert_eq!(beside_protocols(base, "/v1/models"), None, "{base}");
+        }
+    }
+
+    /// The store of `client`'s gateway once DeepSeek's key is added to it.
+    fn added(client: ClientId) -> Store {
+        let mut store = Store::default();
+        let copy = ProviderCopy::deepseek(client, "DeepSeek".into(), "sk-test".into()).unwrap();
+        let copy = Box::new(copy);
+        store.edit(Edit::ImportCopy { copy }, false).unwrap();
+        store
+    }
+
+    #[test]
+    fn a_provider_of_deepseeks_key_is_set_for_each_client_as_its_defaults_are() {
+        let none = Some("none");
+        // Where it is reached and how, then the model and effort it runs a
+        // compaction, an auxiliary request, a search and a fetch on.
+        type Taken<'a> = Option<(Option<&'a str>, Option<&'a str>)>;
+        let on = |model: &'static str| -> Taken<'static> { Some((Some(model), none)) };
+        let cases: [(
+            ClientId,
+            &str,
+            Protocol,
+            Option<MessagesAuth>,
+            [Taken<'_>; 4],
+        ); 4] = [
+            (
+                ClientId::Codex,
+                "https://api.deepseek.com/v1",
+                Protocol::Responses,
+                None,
+                [None, on(FLASH), on(PRO), None],
+            ),
+            (
+                ClientId::Claude,
+                "https://api.deepseek.com/anthropic/v1",
+                Protocol::Messages,
+                Some(MessagesAuth::Bearer),
+                [on(FLASH), on(FLASH), on(FLASH), None],
+            ),
+            (
+                ClientId::Grok,
+                "https://api.deepseek.com/v1",
+                Protocol::Responses,
+                None,
+                [None, None, on(PRO), None],
+            ),
+            (
+                ClientId::Dsh,
+                "https://api.deepseek.com/v1",
+                Protocol::ChatCompletions,
+                None,
+                [None, None, Some((None, None)), Some((None, None))],
+            ),
+        ];
+        for (client, address, protocol, auth, taken) in cases {
+            let store = added(client);
+            let [provider] = store.providers.as_slice() else {
+                panic!("{client:?}");
+            };
+            assert_eq!(
+                (provider.name.as_str(), provider.token.as_str()),
+                ("DeepSeek", "sk-test")
+            );
+            assert!(official(&provider.base_url));
+            assert_eq!(provider.base_url, address, "{client:?}");
+            // As the form keeps the address it is given.
+            let mut typed = Store::default();
+            let entered = defaults(client).unwrap().base_url;
+            typed
+                .edit(form(json!({"baseUrl": entered, "token": "sk-test"})), false)
+                .unwrap();
+            assert_eq!(typed.providers[0].base_url, address, "{client:?}");
+            assert!(provider.queued && provider.special_only, "{client:?}");
+            assert!(!provider.quota_off && provider.kind.is_none());
+            assert_eq!((provider.max_concurrency, provider.max_rpm), (0, 0));
+            assert_eq!(
+                provider.allowed_models.as_deref(),
+                Some([FLASH.to_owned(), PRO.to_owned()].as_slice())
+            );
+            let connection = &store.grok_connections[&provider.id];
+            assert_eq!(
+                (connection.protocol, connection.messages_auth),
+                (protocol, auth),
+                "{client:?}"
+            );
+            assert!(connection.headers.is_empty() && connection.query.is_empty());
+            let delegate = &store.delegates[&provider.id];
+            assert_eq!(
+                [
+                    Delegated::Compaction,
+                    Delegated::Auxiliary,
+                    Delegated::WebSearch,
+                    Delegated::WebFetch
+                ]
+                .map(|kind| delegate.takes(kind)),
+                taken,
+                "{client:?}"
+            );
+            // Codex's review of a command is left to the others.
+            assert_eq!(
+                delegate.auxiliary_skips_review,
+                client == ClientId::Codex,
+                "{client:?}"
+            );
+            // DeepSeek Harness's models are each served as the one named.
+            let mapping = store.dsh_models.get(&provider.id);
+            assert_eq!(mapping.is_some(), client == ClientId::Dsh, "{client:?}");
+            if let Some(mapping) = mapping {
+                assert_eq!(mapping, &own_models());
+                assert_eq!(
+                    (mapping.resolve(FLASH), mapping.resolve(PRO)),
+                    (Some(FLASH), Some(PRO))
+                );
+                assert_eq!(Some(mapping.allowed()), provider.allowed_models);
+            }
+            // The first provider of a gateway is not chosen for its
+            // conversations by being added.
+            assert_eq!(store.selected, None);
+        }
+        for client in [ClientId::Agy, ClientId::Pi] {
+            assert!(defaults(client).is_none());
+            assert!(ProviderCopy::deepseek(client, "DeepSeek".into(), "sk-test".into()).is_err());
+        }
+    }
+
+    #[test]
+    fn the_key_and_the_name_are_kept_as_typed_or_refused() {
+        let entry = super::super::Gateway::deepseek_entry;
+        assert_eq!(
+            entry(" sk-test\n", None).unwrap(),
+            ("sk-test".to_owned(), "DeepSeek".to_owned())
+        );
+        assert_eq!(entry("sk-test", Some("  ")).unwrap().1, "DeepSeek");
+        assert_eq!(entry("sk-test", Some(" Mine ")).unwrap().1, "Mine");
+        for key in ["", "  ", "sk-\ntest", "sk-\ttest"] {
+            assert_eq!(entry(key, None).unwrap_err().code, code::TOKEN, "{key:?}");
+        }
+        let long = "x".repeat(121);
+        for name in [long.as_str(), "line\nbreak"] {
+            assert_eq!(
+                entry("sk-test", Some(name)).unwrap_err().code,
+                code::NAME,
+                "{name:?}"
+            );
         }
     }
 
