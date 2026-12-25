@@ -1097,3 +1097,107 @@ it("shows long waits immediately on reopen when background elapsed time crosses 
   expect(directory).toHaveLength(6);
   expect(directory[0].clientId).toBe("codex");
 });
+
+it("says a Claude provider chosen with the official login on waits for the gateway", async () => {
+  localStorage.setItem("vela.quick.client", "claude");
+  const user = userEvent.setup();
+  const original = mock.command.getMockImplementation()!;
+  const gateway = { ...structuredClone(claudeGatewayDemo), officialLogin: true };
+  mock.command.mockImplementation(
+    async (name: string, args: Record<string, unknown>) =>
+      name === "get_gateway" || name === "update_gateway"
+        ? structuredClone(gateway)
+        : original(name, args),
+  );
+  render(<QuickPanel />);
+  const choose = await screen.findByRole("button", {
+    name: `选择 ${gateway.providers[1].name}`,
+  });
+  // settings.json is left as it is: there is nothing to reopen Claude Code for.
+  await user.click(choose);
+  expect(
+    await screen.findByText("已选择供应商，启用网关后生效"),
+  ).toBeInTheDocument();
+  // With the login off the provider chosen is written into the file.
+  act(() =>
+    mock.listeners.get("gateway-state")!({ ...gateway, officialLogin: false }),
+  );
+  await user.click(choose);
+  expect(
+    await screen.findByText("配置已切换，请重新打开 Claude Code"),
+  ).toBeInTheDocument();
+});
+
+it("marks a provider kept for what it takes over, numbers it among none and never chooses it", async () => {
+  const gateway = structuredClone(gatewayDemo);
+  gateway.providers.unshift({
+    ...structuredClone(gateway.providers[1]),
+    id: "deepseek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    specialOnly: true,
+  });
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(
+    async (name: string, args: Record<string, unknown>) =>
+      name === "get_gateway" ? structuredClone(gateway) : original(name, args),
+  );
+  const user = userEvent.setup();
+  render(<QuickPanel />);
+  const special = within(
+    (await screen.findByText("DeepSeek")).closest<HTMLElement>(
+      "[data-provider-id]",
+    )!,
+  );
+  expect(special.getByText("仅特殊请求")).toHaveClass("provider-binding");
+  expect(
+    [...document.querySelectorAll("[data-provider-id]")].map(
+      (item) => item.querySelector(".quick-priority")?.textContent ?? null,
+    ),
+  ).toEqual([null, "P1", "P2"]);
+  const choose = special.getByRole("button", { name: "选择 DeepSeek" });
+  expect(choose).toBeDisabled();
+  await user.click(choose);
+  expect(calls("update_gateway")).toHaveLength(0);
+  expect(
+    special.queryByRole("button", { name: "DeepSeek 压缩后接管" }),
+  ).toBeNull();
+  expect(
+    special.queryByRole("button", { name: "DeepSeek 新线程接管" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: `选择 ${gateway.providers[1].name}` }),
+  ).toBeEnabled();
+});
+
+it("shows no quota and no refresh for a provider whose quota is switched off, and asks nothing of it", async () => {
+  const gateway = structuredClone(gatewayDemo);
+  const [off, asked] = gateway.providers;
+  off.quotaOff = true;
+  const original = mock.command.getMockImplementation()!;
+  mock.command.mockImplementation(
+    async (name: string, args: Record<string, unknown>) =>
+      name === "get_gateway" ? structuredClone(gateway) : original(name, args),
+  );
+  render(<QuickPanel />);
+  const row = (await screen.findByText(off.name)).closest<HTMLElement>(
+    "[data-provider-id]",
+  )!;
+  expect(within(row).queryByLabelText(`${off.name} 额度`)).toBeNull();
+  expect(
+    within(row).queryByRole("button", { name: `刷新 ${off.name} 额度` }),
+  ).toBeNull();
+  expect(screen.getByLabelText(`${asked.name} 额度`)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(mock.command).toHaveBeenCalledWith("query_provider_quota", {
+      clientId: "codex",
+      providerId: asked.id,
+      force: false,
+    }),
+  );
+  expect(
+    calls("query_provider_quota").some(
+      ([, args]) => args.providerId === off.id,
+    ),
+  ).toBe(false);
+});

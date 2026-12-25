@@ -1033,3 +1033,86 @@ it("clamps retryAt timers exceeding 24.85 days to 2_147_483_647ms and re-arms un
     setTimeoutSpy.mockRestore();
   }
 });
+
+it.each([
+  ["sub2api", "Sub2API"],
+  ["newapi", "New API"],
+  ["deepseek", "DeepSeek"],
+] as const)("names %s as where the quota was read from", (source, label) => {
+  const q = quotaFixture(provider, {
+    source,
+    plans: [quotaPlan({ name: "账户余额", remaining: 12.5, unit: "CNY" })],
+  });
+  const view = render(
+    <QuotaInfo provider={provider} quota={q} refresh={() => {}} />,
+  );
+  expect(
+    within(view.container.querySelector(".quota-freshness")!).getByText(label),
+  ).toBeInTheDocument();
+  view.rerender(
+    <QuotaInfo
+      provider={provider}
+      quota={{ ...q, source: null }}
+      refresh={() => {}}
+    />,
+  );
+  expect(screen.queryByText(label)).not.toBeInTheDocument();
+});
+
+it("asks nothing of a provider whose quota is switched off, by schedule or by hand, until it is on again", async () => {
+  vi.useFakeTimers();
+  const off = { ...provider, quotaOff: true };
+  let refresh!: (id: string) => Promise<void>;
+  function Probe({ providers }: { providers: Provider[] }) {
+    const q = useProviderQuota(providers, true, "app-visibility", "codex", 60);
+    refresh = q.refresh;
+    return null;
+  }
+  const view = render(<Probe providers={[off]} />);
+  await flush();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(180_000);
+  });
+  expect(mock.command).not.toHaveBeenCalled();
+  // Nothing is left waiting to ask later either.
+  expect(vi.getTimerCount()).toBe(0);
+  await act(async () => {
+    await refresh(off.id);
+  });
+  expect(mock.command).not.toHaveBeenCalled();
+
+  // Beside one that is asked, it stays out of every round.
+  const asked = { ...provider, id: "fixture-asked", quotaOff: false };
+  mock.command.mockImplementation(async () => ({
+    ...result(asked),
+    nextRefreshAt: Date.now() / 1000 + 60,
+  }));
+  view.rerender(<Probe providers={[off, asked]} />);
+  await flush();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(120_000);
+  });
+  expect(mock.command.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(
+    mock.command.mock.calls.every(
+      ([name, args]) =>
+        name === "query_provider_quota" && args.providerId === asked.id,
+    ),
+  ).toBe(true);
+
+  // Switched on again it is asked at once.
+  mock.command.mockClear();
+  mock.command.mockImplementation(async (_name, args) => ({
+    ...result(args.providerId === asked.id ? asked : provider),
+    nextRefreshAt: Date.now() / 1000 + 60,
+  }));
+  view.rerender(
+    <Probe providers={[{ ...provider, quotaOff: false }, asked]} />,
+  );
+  await flush();
+  expect(mock.command).toHaveBeenCalledWith("query_provider_quota", {
+    clientId: "codex",
+    providerId: provider.id,
+    force: false,
+  });
+});

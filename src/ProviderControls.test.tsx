@@ -383,3 +383,29 @@ it("keeps the search policy out of row controls and hides generation intake for 
   ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /并发上限/ })).toBeInTheDocument();
 });
+
+it("offers a provider kept for what it takes over no thread to own, and its caps and queue as any other", () => {
+  for (const clientId of ["codex", "claude"] as const) {
+    const view = render(
+      <ProviderControls
+        provider={{ ...provider, specialOnly: true }}
+        clientId={clientId}
+        revision="r"
+        disabled={false}
+        commit={vi.fn()}
+        report={vi.fn()}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: `${provider.name} 压缩后接管` }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: `${provider.name} 新线程接管` }),
+    ).not.toBeInTheDocument();
+    for (const name of ["并发上限", "RPM 上限", "移出队列"])
+      expect(
+        screen.getByRole("button", { name: `${provider.name} ${name}` }),
+      ).toBeEnabled();
+    view.unmount();
+  }
+});

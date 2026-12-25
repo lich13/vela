@@ -1,7 +1,14 @@
 import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import type { ClientId, GatewayState, ProviderQuota } from "./types";
+import type {
+  ClientId,
+  CurrentConnection,
+  DshProfileCurrent,
+  GatewayState,
+  ProviderQuota,
+} from "./types";
+import type { DshPreview } from "./bridge-contracts";
 import { answer, calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
@@ -9,6 +16,7 @@ import {
   claudeGatewayDemo,
   gatewayDemo,
   instanceState,
+  piGatewayDemo,
   tokyo,
 } from "./test-fixtures";
 import { providerTestingPreview } from "./provider-testing-preview";
@@ -1577,5 +1585,517 @@ describe("page errors", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("DSH profiles on the gateway page", () => {
+  const current = (
+    kind: CurrentConnection["kind"],
+    more: Partial<CurrentConnection> = {},
+  ): CurrentConnection => ({
+    kind,
+    model: null,
+    modelSource: null,
+    warning: null,
+    ...more,
+  });
+  const elsewhere: DshProfileCurrent[] = [
+    { profile: "desktop", current: current("official") },
+    { profile: "acp", current: current("gateway") },
+  ];
+  /** Answers the page and the attach dialog, with a preview of `states`. */
+  const serve = (states: DshProfileCurrent[]) =>
+    mock.command.mockImplementation(async (name: string) => {
+      if (name === "get_gateway") return structuredClone(state);
+      if (name === "dsh_official_models") return { models: [], error: null };
+      if (name === "preview_dsh_profile")
+        return {
+          profiles: ["desktop", "acp"],
+          profile: "desktop",
+          protocol: "chat_completions",
+          revision: "fixture-preview",
+          models: [],
+          attached: state.running,
+          model: "deepseek-flash",
+          makeDefault: true,
+          warning: null,
+          current: current("mixed"),
+          states,
+          providers: [],
+        } satisfies DshPreview;
+      if (name === "attach_dsh_profiles")
+        return {
+          state: structuredClone(state),
+          results: [{ profile: "desktop", status: "success", error: null }],
+        };
+    });
+  beforeEach(() => {
+    localStorage.setItem("vela.main.client", "dsh");
+    state = {
+      ...state,
+      clientId: "dsh",
+      running: true,
+      mode: "auto",
+      dshProfile: {
+        profile: "desktop",
+        protocol: "chat_completions",
+        model: null,
+        makeDefault: true,
+      },
+      dshRoutes: elsewhere,
+    };
+    serve(elsewhere);
+  });
+
+  it("names where each profile's sessions start under the actions, and no profile beside the button", async () => {
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    const list = await screen.findByRole("list", {
+      name: "各 profile 新会话线路",
+    });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(["desktop官方 Key", "acp网关"]);
+    // The profile that left is the one that stands out.
+    expect(within(list).getByText("官方 Key")).not.toHaveClass("muted");
+    expect(within(list).getByText("网关")).toHaveClass("muted");
+    expect(
+      document.querySelector(".gateway-action-row")!.nextElementSibling,
+    ).toBe(list.parentElement);
+    // The attached profile's name no longer stands beside the button.
+    const actions = screen.getByRole("button", { name: "同步 DSH" })
+      .parentElement!;
+    expect(within(actions).queryByText("desktop")).not.toBeInTheDocument();
+
+    // No profile to name, or an instance that tells none: no list.
+    act(() => mock.listeners.get("gateway-state")!({ ...state, dshRoutes: [] }));
+    expect(screen.queryByRole("list", { name: "各 profile 新会话线路" })).toBeNull();
+    const { dshRoutes: _, ...old } = state;
+    act(() => mock.listeners.get("gateway-state")!(old));
+    expect(screen.queryByRole("list", { name: "各 profile 新会话线路" })).toBeNull();
+  });
+
+  it("syncs in one click and leaves a profile sent elsewhere where it is", async () => {
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
+    expect(calls("attach_dsh_profiles")).toEqual([
+      [
+        "attach_dsh_profiles",
+        {
+          all: true,
+          options: {
+            profile: "desktop",
+            protocol: "chat_completions",
+            model: null,
+            makeDefault: true,
+          },
+          expectedRevision: state.revision,
+          previewRevision: "fixture-preview",
+          keepChosen: true,
+        },
+      ],
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("asks before an instance that keeps no choice takes a profile back, and takes it back as confirmed", async () => {
+    // An instance before v0.65.0 tells no routes and ignores `keepChosen`.
+    const { dshRoutes: _, ...old } = state;
+    state = old;
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "同步 DSH" }),
+    );
+    expect(calls("attach_dsh_profiles")).toHaveLength(0);
+    expect(notify).not.toHaveBeenCalled();
+    // The dialog names the profile that would be taken back.
+    expect(
+      within(
+        await dialog.findByRole("list", { name: "各 profile 新会话线路" }),
+      ).getByText("官方 Key"),
+    ).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "同步" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
+    expect(calls("attach_dsh_profiles")).toHaveLength(1);
+    expect(calls("attach_dsh_profiles")[0][1]).not.toHaveProperty("keepChosen");
+  });
+
+  it("syncs such an instance at once while every profile is the gateway's, and attaches one for the first time at once", async () => {
+    const { dshRoutes: _, ...old } = state;
+    state = old;
+    serve([
+      { profile: "desktop", current: current("gateway") },
+      { profile: "acp", current: current("gateway") },
+    ]);
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    const first = render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    first.unmount();
+
+    // Nothing is attached yet, so no profile is a choice to take back.
+    state = { ...state, running: false, dshProfile: null };
+    serve(elsewhere);
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "导入并接入" }));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith("DSH 已接入，自动切换已启用"),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls("attach_dsh_profiles")).toHaveLength(2);
+  });
+});
+
+describe("Claude Code's own login", () => {
+  const official = () => screen.findByRole("button", { name: "官方登录" });
+  const idleNote = "settings.json 仍有连接地址，官方登录未生效";
+  beforeEach(() => {
+    localStorage.setItem("vela.main.client", "claude");
+    claudeState.officialLogin = false;
+    mock.command.mockImplementation(
+      async (
+        name: string,
+        args?: { edit?: { op: string; enabled?: boolean } },
+      ) => {
+        if (name === "update_gateway" && args?.edit?.op === "officialLogin")
+          claudeState = {
+            ...claudeState,
+            officialLogin: !!args.edit.enabled,
+            revision: `${claudeState.revision}+`,
+          };
+        if (name === "get_gateway" || name === "update_gateway")
+          return structuredClone(claudeState);
+      },
+    );
+  });
+
+  it("is switched from beside 启用, with the file's revision while the gateway does not hold it", async () => {
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    const button = await official();
+    expect(button.parentElement).toBe(
+      screen.getByRole("button", { name: "启用" }).parentElement,
+    );
+    expect(button).toHaveClass("secondary");
+    expect(button).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(button);
+    expect(calls("update_gateway")).toEqual([
+      [
+        "update_gateway",
+        {
+          clientId: "claude",
+          edit: { op: "officialLogin", enabled: true },
+          expectedRevision: claudeGatewayDemo.revision,
+          expectedConfigRevision: claudeGatewayDemo.configRevision,
+        },
+      ],
+    ]);
+    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+    expect(notify).toHaveBeenLastCalledWith(
+      "已改用官方登录，请重新打开 Claude Code",
+    );
+
+    await user.click(button);
+    expect(calls("update_gateway")[1][1]).toMatchObject({
+      edit: { op: "officialLogin", enabled: false },
+      expectedConfigRevision: claudeGatewayDemo.configRevision,
+    });
+    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
+    expect(notify).toHaveBeenLastCalledWith(
+      "已改为直连所选供应商，请重新打开 Claude Code",
+    );
+  });
+
+  it("changes only where stopping leaves Claude Code while the gateway holds it", async () => {
+    claudeState.running = true;
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    const button = await official();
+    await user.click(button);
+    // No file is written, so none is held to.
+    expect(calls("update_gateway")[0][1]).toEqual({
+      clientId: "claude",
+      edit: { op: "officialLogin", enabled: true },
+      expectedRevision: claudeGatewayDemo.revision,
+    });
+    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+    expect(notify).toHaveBeenLastCalledWith("官方登录已开启，停用网关后生效");
+    await user.click(button);
+    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
+    expect(notify).toHaveBeenLastCalledWith(
+      "官方登录已关闭，停用网关后直连所选供应商",
+    );
+  });
+
+  it("says the login is not in effect while settings.json still names an address", async () => {
+    claudeState.officialLogin = true;
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    const button = await official();
+    const note = screen.getByText(idleNote);
+    expect(note).toHaveClass("muted");
+    // Outside the group the switch is in.
+    expect(button.parentElement).not.toContainElement(note);
+    expect(button.parentElement!.parentElement).toContainElement(note);
+    const tell = (next: Partial<GatewayState>) =>
+      act(() =>
+        mock.listeners.get("gateway-state")!({ ...claudeState, ...next }),
+      );
+    const bare = { model: null, modelSource: null, warning: null };
+    // No address in the file: Claude Code is on its own login.
+    tell({ current: { kind: "official", ...bare }, configProvider: null });
+    expect(screen.queryByText(idleNote)).toBeNull();
+    // An address nobody here wrote counts as one.
+    tell({
+      current: { kind: "unmatched", host: "relay.example.invalid", ...bare },
+      configProvider: null,
+    });
+    expect(screen.getByText(idleNote)).toBeInTheDocument();
+    // Taken over, the file is the gateway's to hold.
+    tell({ running: true, current: { kind: "gateway", ...bare } });
+    expect(screen.queryByText(idleNote)).toBeNull();
+    // With the switch off the file is meant to name a provider.
+    tell({ officialLogin: false });
+    expect(screen.queryByText(idleNote)).toBeNull();
+  });
+
+  it("says a provider chosen with the login on waits for the gateway", async () => {
+    claudeState.officialLogin = true;
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    await user.click(await screen.findByRole("button", { name: "选择" }));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith("已选择供应商，启用网关后生效"),
+    );
+  });
+
+  it("is offered on Claude Code's page alone, and by an instance that has it", async () => {
+    // An instance before v0.65.0 tells no such switch.
+    const { officialLogin: _, ...old } = claudeState;
+    claudeState = old;
+    const user = userEvent.setup();
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    await screen.findByLabelText(`${claudeState.providers[0].name} 操作`);
+    expect(screen.queryByRole("button", { name: "官方登录" })).toBeNull();
+    act(() =>
+      mock.listeners.get("gateway-state")!({
+        ...claudeState,
+        officialLogin: false,
+      }),
+    );
+    expect(screen.getByRole("button", { name: "官方登录" })).toBeInTheDocument();
+    mock.command.mockImplementation(async (name: string) =>
+      name === "get_gateway" ? structuredClone(state) : undefined,
+    );
+    await user.click(screen.getByRole("button", { name: "Codex" }));
+    await screen.findByLabelText(`${state.providers[0].name} 操作`);
+    expect(screen.queryByRole("button", { name: "官方登录" })).toBeNull();
+  });
+});
+
+describe("a provider kept for what it takes over", () => {
+  const row = (name: string) =>
+    within(
+      screen
+        .getByText(name, { selector: ".provider-title" })
+        .closest<HTMLElement>("[data-provider-id]")!,
+    );
+  beforeEach(() => {
+    // Ahead of the ordinary providers, as the key's entry adds it.
+    state.providers.unshift({
+      ...structuredClone(state.providers[1]),
+      id: "deepseek",
+      name: "DeepSeek",
+      baseUrl: "https://api.deepseek.com/v1",
+      specialOnly: true,
+    });
+    for (const p of state.providers.slice(1)) p.specialOnly = false;
+  });
+
+  it("is marked, numbered among none, never the one chosen, and owns no thread", async () => {
+    state.mode = "manual";
+    state.selected = "primary";
+    const user = userEvent.setup();
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    await screen.findByText("DeepSeek", { selector: ".provider-title" });
+    const special = row("DeepSeek");
+    expect(special.getByText("仅特殊请求")).toHaveClass("provider-binding");
+    expect(document.querySelector(".provider-main .priority")).not.toBeNull();
+    expect(
+      [...document.querySelectorAll("[data-provider-id]")].map(
+        (item) => item.querySelector(".priority")?.textContent ?? null,
+      ),
+    ).toEqual([null, "P1", "P2"]);
+    const choose = special.getByRole("button", { name: "选择" });
+    expect(choose).toBeDisabled();
+    expect(choose).toHaveAttribute("title", "仅承接特殊请求，不处理普通对话");
+    await user.click(choose);
+    expect(calls("update_gateway")).toHaveLength(0);
+    expect(
+      special.queryByRole("button", { name: "DeepSeek 压缩后接管" }),
+    ).toBeNull();
+    expect(
+      special.queryByRole("button", { name: "DeepSeek 新线程接管" }),
+    ).toBeNull();
+    // It is in the queue all the same, and can be taken out of it.
+    expect(
+      special.getByRole("button", { name: "DeepSeek 移出队列" }),
+    ).toBeEnabled();
+    // In manual mode it is no provider left unchosen: its row is as any other.
+    expect(
+      screen
+        .getByText("DeepSeek", { selector: ".provider-title" })
+        .closest("[data-provider-id]")!.className.trim(),
+    ).toBe("provider-row");
+
+    // The ordinary ones are as they were.
+    const ordinary = row(state.providers[2].name);
+    expect(ordinary.queryByText("仅特殊请求")).toBeNull();
+    expect(ordinary.getByRole("button", { name: "选择" })).toBeEnabled();
+    expect(
+      ordinary.getByRole("button", {
+        name: `${state.providers[2].name} 压缩后接管`,
+      }),
+    ).toBeInTheDocument();
+  });
+});
+
+it("shows no quota and no refresh for a provider whose quota is switched off, and asks nothing of it", async () => {
+  const [off, asked] = state.providers;
+  // The other says nothing of the switch, as an instance before it: asked.
+  off.quotaOff = true;
+  render(<Gateway notify={() => {}} />);
+  const row = (await screen.findByText(off.name, { selector: ".provider-title" }))
+    .closest<HTMLElement>("[data-provider-id]")!;
+  expect(within(row).queryByLabelText(`${off.name} 额度`)).toBeNull();
+  expect(
+    within(row).queryByRole("button", { name: `刷新 ${off.name} 额度` }),
+  ).toBeNull();
+  // The rest of the row keeps its place on the right.
+  expect(row.querySelector(".provider-main .provider-spacer")).not.toBeNull();
+  expect(screen.getByLabelText(`${asked.name} 额度`)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(mock.command).toHaveBeenCalledWith("query_provider_quota", {
+      clientId: "codex",
+      providerId: asked.id,
+      force: false,
+    }),
+  );
+  expect(
+    calls("query_provider_quota").some(
+      ([, args]) => args.providerId === off.id,
+    ),
+  ).toBe(false);
+});
+
+describe("DeepSeek's own key", () => {
+  const entry = () => screen.queryByRole("button", { name: "DeepSeek Key" });
+  /** Shows `clientId`'s page, on Codex's providers. */
+  const page = (clientId: ClientId, more: Partial<GatewayState> = {}) => {
+    localStorage.setItem("vela.main.client", clientId);
+    const shown = { ...structuredClone(state), clientId, ...more };
+    mock.command.mockImplementation(async (name: string) =>
+      name === "get_gateway" ? structuredClone(shown) : undefined,
+    );
+    return shown;
+  };
+
+  it.each(["codex", "claude", "grok", "dsh"] as const)(
+    "is entered from beside 添加 on %s's page",
+    async (clientId) => {
+      page(clientId);
+      render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+      const add = await screen.findByRole("button", { name: "添加" });
+      expect(add.nextElementSibling).toBe(entry());
+      expect(entry()).toHaveClass("secondary");
+    },
+  );
+
+  it.each(["agy", "pi"] as const)(
+    "is not offered on %s's page, which it has nothing to take over for",
+    async (clientId) => {
+      page(clientId, clientId === "pi" ? { pi: piGatewayDemo.pi } : {});
+      render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+      await screen.findByRole("button", { name: "添加" });
+      expect(entry()).toBeNull();
+    },
+  );
+
+  it("is not offered by an instance from before the command", async () => {
+    const { setInstanceState } = await import("./instance");
+    setInstanceState({
+      ...instanceState("m1", ["add_deepseek_key"]),
+      machines: [tokyo],
+    });
+    try {
+      page("codex");
+      render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+      await screen.findByRole("button", { name: "添加" });
+      expect(entry()).toBeNull();
+    } finally {
+      setInstanceState(instanceState());
+    }
+  });
+
+  it("offers the platforms the instance shows, and reads the page's gateway again once the key is added", async () => {
+    page("claude");
+    answer("add_deepseek_key", () => [
+      { clientId: "codex", status: "added" },
+      { clientId: "claude", status: "added" },
+    ]);
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <Gateway
+        notify={notify}
+        quotaRefreshSeconds={0}
+        enabledClients={["codex", "claude", "agy", "pi"]}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "DeepSeek Key" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "添加 DeepSeek Key" }),
+    );
+    expect(
+      dialog
+        .getAllByRole("checkbox")
+        .map((box) => box.closest("label")!.textContent),
+    ).toEqual(["Codex", "Claude Code"]);
+    const reads = calls("get_gateway").length;
+    await user.type(
+      dialog.getByLabelText("DeepSeek API Key"),
+      "sk-fixture-deepseek",
+    );
+    await user.click(dialog.getByRole("button", { name: "添加" }));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith("已添加到 Codex、Claude Code"),
+    );
+    expect(calls("add_deepseek_key")).toEqual([
+      [
+        "add_deepseek_key",
+        {
+          clients: ["codex", "claude"],
+          key: "sk-fixture-deepseek",
+          name: null,
+        },
+      ],
+    ]);
+    expect(calls("get_gateway")).toHaveLength(reads + 1);
+    expect(calls("get_gateway").at(-1)![1]).toEqual({ clientId: "claude" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
   });
 });

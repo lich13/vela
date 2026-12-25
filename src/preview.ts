@@ -12,6 +12,7 @@ import { providerTestingPreview } from "./provider-testing-preview";
 import { agentCommands, agentPreview } from "./agent-preview";
 import type {
   ClaudeAuthState,
+  DeepSeekKeyResult,
   PiImportResult,
   QuickPreferences,
 } from "./bridge-contracts";
@@ -498,6 +499,14 @@ export async function run(
     const result = gatewayPreview(name, args);
     emit("gateway-state", gatewayPreview("get_gateway", args));
     return result;
+  }
+  if (name === "add_deepseek_key") {
+    const results = gatewayPreview(name, args) as DeepSeekKeyResult[];
+    // Each gateway a provider was added to tells its state anew.
+    for (const { clientId, status } of results)
+      if (status === "added")
+        emit("gateway-state", gatewayPreview("get_gateway", { clientId }));
+    return results;
   }
   if (name === "export_usage_bill") {
     const clean = Boolean(

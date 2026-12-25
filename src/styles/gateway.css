@@ -63,7 +63,7 @@
   gap: 6px;
 }
 
-/* "仅为 pi 开启" pressed: the same emphasis as a provider's queue toggle. */
+/* "仅为 pi 开启" or "官方登录" pressed: the same emphasis as a provider's queue toggle. */
 .gateway-route-actions > .secondary[aria-pressed="true"] {
   color: var(--ink);
   background: var(--accent-soft);
@@ -75,8 +75,13 @@
 }
 
 /* Sits beside the route actions and leaves the provider actions on the right. */
-.gateway-pi-only-note {
+.gateway-route-note {
   margin-right: auto;
+}
+
+/* Of two notes, the last alone takes the space. */
+.gateway-route-note:has(+ .gateway-route-note) {
+  margin-right: 0;
 }
 
 .gateway-client-actions {
@@ -125,6 +130,42 @@
   background: color-mix(in srgb, var(--surface-subtle) 72%, var(--surface));
   font-size: 12px;
   color: var(--muted);
+}
+
+/* Rows of a result or of DSH's profiles: on the page and in the dialogs it opens. */
+.dsh-results {
+  padding: 0;
+  list-style: none;
+}
+
+.dsh-results li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.dsh-results .form-error {
+  flex-basis: 100%;
+}
+
+.dsh-routes {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.dsh-routes .dsh-results {
+  margin: 0;
+  font-size: 13px;
+}
+
+/* On the page the list keeps a dialog's width: a profile stays beside its route. */
+.gateway-page > .dsh-routes {
+  max-width: 440px;
+  margin-bottom: 16px;
 }
 
 /* Provider cards */
@@ -183,6 +224,11 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 36%;
+  margin-right: auto;
+}
+
+/* In the capsule's place where a provider's quota is switched off. */
+.provider-main .provider-spacer {
   margin-right: auto;
 }
 

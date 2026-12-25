@@ -174,15 +174,19 @@ function ProviderControls({
       setSaving(false);
     }
   };
+  // A thread is owned by a provider that takes ordinary requests: one kept
+  // for what it takes over is offered neither.
+  const owns = !provider.specialOnly;
   // pi's sessions are told apart, so a provider may take new ones; pi sends
   // no session with Gemini, and its summaries carry none to hand off after.
   const newThreads =
-    clientId === "codex" ||
-    clientId === "claude" ||
-    (clientId === "pi" && provider.protocol !== "gemini_native");
+    owns &&
+    (clientId === "codex" ||
+      clientId === "claude" ||
+      (clientId === "pi" && provider.protocol !== "gemini_native"));
   return (
     <div className="provider-controls">
-      {(clientId === "codex" || clientId === "claude") && (
+      {owns && (clientId === "codex" || clientId === "claude") && (
         <button
           type="button"
           className="provider-takeover"

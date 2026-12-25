@@ -1,11 +1,14 @@
 import type { FailureRule } from "./failure-policy-types";
 import type {
+  DeepSeekKeyResult,
   GatewayModels,
   DshFileView,
   DshFileKey,
   PiImportResult,
 } from "./bridge-contracts";
 import type {
+  ClientId,
+  CurrentConnection,
   GatewayState,
   GatewaySettings,
   GrokProtocol,
@@ -97,13 +100,36 @@ if (densePreview) {
 export const grokGatewayDemo: GatewayState = densePreview
   ? grokGatewayOf(gatewayDemo)
   : structuredClone(baseGrokGatewayDemo);
+const connection = (
+  kind: CurrentConnection["kind"],
+  more: Partial<CurrentConnection> = {},
+): CurrentConnection => ({
+  kind,
+  model: null,
+  modelSource: null,
+  warning: null,
+  ...more,
+});
 const dshGatewayDemo: GatewayState = {
   ...structuredClone(grokGatewayDemo),
   clientId: "dsh",
   revision: "preview-dsh",
   providers: [],
   running: false,
+  // Before anything is attached: DeepSeek's own key, and a relay.
+  dshRoutes: [
+    { profile: "desktop", current: connection("official") },
+    {
+      profile: "default",
+      current: connection("unmatched", {
+        providerName: "Fixture",
+        model: "fixture-model",
+        modelSource: "profile default",
+      }),
+    },
+  ],
 };
+const dshRoutesBefore = structuredClone(dshGatewayDemo.dshRoutes ?? []);
 const agyGatewayDemo: GatewayState = {
   ...structuredClone(grokGatewayDemo),
   clientId: "agy",
@@ -126,6 +152,79 @@ const gateways = [
   dshGatewayDemo,
   piGatewayDemo,
 ];
+const deepseekHost = (baseUrl: string) =>
+  /^https:\/\/api\.deepseek\.com(\/|$)/.test(baseUrl);
+/**
+ * A provider of DeepSeek's own key, kept for what it takes over, as the key's
+ * entry adds one to `clientId`'s gateway.
+ */
+function deepseekProvider(
+  clientId: ClientId,
+  name: string,
+  id: string = crypto.randomUUID(),
+): Provider {
+  const baseUrl =
+    clientId === "claude"
+      ? "https://api.deepseek.com/anthropic"
+      : "https://api.deepseek.com/v1";
+  return {
+    ...structuredClone(idle),
+    ...(clientId === "grok"
+      ? { protocol: "responses" as const }
+      : clientId === "dsh"
+        ? { protocol: "chat_completions" as const }
+        : {}),
+    id,
+    name,
+    baseUrl,
+    preferredBaseUrl: baseUrl,
+    queued: true,
+    specialOnly: true,
+    quotaOff: false,
+    takeCompaction: clientId === "claude",
+    takeAuxiliary: clientId === "codex" || clientId === "claude",
+    auxiliarySkipsReview: clientId === "codex",
+    takeWebSearch: clientId !== "codex",
+    takeWebFetch: clientId === "dsh",
+    health: { ...healthy },
+    quotaVersion: `preview-quota-${id}`,
+    quota: null,
+    maxConcurrency: 0,
+    maxRpm: 0,
+    activeRequests: 0,
+    rpmUsed: 0,
+    rpmRetryIn: 0,
+    rpmLimited: false,
+    allowedModels: ["deepseek-flash", "deepseek-v4-pro"],
+    handoffAfterCompaction: false,
+    takeNewThreads: false,
+    riskCodes: [...DEFAULT_RISK_CODES[clientId]],
+  };
+}
+// Codex's list shows one such provider from the start.
+gatewayDemo.providers.push(deepseekProvider("codex", "DeepSeek", "deepseek"));
+// The preview answers as an instance of v0.65.0 does: every provider says
+// whether it takes ordinary requests and whether its quota is asked for, and
+// Claude's gateway whether Claude Code is left to its own login.
+for (const gw of gateways)
+  for (const p of gw.providers) {
+    p.specialOnly ??= false;
+    p.quotaOff ??= false;
+    p.auxiliarySkipsReview ??= false;
+  }
+claudeGatewayDemo.officialLogin = false;
+/**
+ * Claude's settings.json as the gateway leaves it while it does not hold the
+ * client: no address with the official login on, else the provider chosen.
+ */
+function leaveClaude(s: GatewayState) {
+  if (s.officialLogin === undefined) return;
+  s.configProvider = s.officialLogin ? null : s.selected;
+  s.current =
+    s.officialLogin || !s.selected
+      ? connection("official")
+      : connection("provider", { id: s.selected, by: "urlToken" });
+}
 function syncListener(port = gatewayDemo.settings.port, changed = false) {
   const states = gateways;
   const revision = changed
@@ -314,8 +413,9 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
             },
           },
         ],
+        // The models of the providers that take ordinary requests.
         providers: s.providers
-          .filter((p) => p.queued)
+          .filter((p) => p.queued && !p.specialOnly)
           .map((p) => ({
             id: p.id,
             name: p.name,
@@ -472,21 +572,18 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
         warning: null,
         protocol: "chat_completions",
       },
-      states: ["desktop", "default"].map((profile) => ({
-        profile,
-        current: {
-          kind: "unmatched",
-          providerName: "Fixture",
-          model: "fixture-model",
-          modelSource: `profile ${profile}`,
-          warning: null,
-        },
-      })),
+      // The same routes the gateway's own state tells.
+      states: structuredClone(dshGatewayDemo.dshRoutes ?? []),
       warning: "默认模型仅影响新会话",
     };
   if (name === "attach_dsh_profiles") {
     dshGatewayDemo.running = true;
     dshGatewayDemo.dshProfile = args.options as GatewayState["dshProfile"];
+    // Every profile is taken: the preview has no DSH to send one elsewhere in.
+    dshGatewayDemo.dshRoutes = dshRoutesBefore.map(({ profile }) => ({
+      profile,
+      current: connection("gateway"),
+    }));
     syncListener();
     return {
       state: structuredClone(dshGatewayDemo),
@@ -601,6 +698,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     s.piOnly = Boolean(args.enabled);
     s.running = false;
     s.configProvider = s.selected;
+    leaveClaude(s);
     const link = piGatewayDemo.pi?.links?.find(
       (l) => l.clientId === s.clientId,
     );
@@ -623,6 +721,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     s.running = true;
     s.piOnly = false;
     s.configProvider = null;
+    if (s.officialLogin !== undefined) s.current = connection("gateway");
     // Turning pi's gateway on writes its nodes, and off takes them away.
     if (s.pi) s.pi.node = "managed";
     syncListener();
@@ -632,12 +731,64 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
     s.running = false;
     s.piOnly = false;
     s.configProvider = s.selected;
+    leaveClaude(s);
+    // DSH's profiles go back to where they were before they were attached.
+    if (s.dshRoutes) s.dshRoutes = structuredClone(dshRoutesBefore);
     if (s.pi) s.pi.node = "absent";
     syncListener();
     syncLinks();
   }
+  if (name === "add_deepseek_key") {
+    const label = String(args.name ?? "").trim() || "DeepSeek";
+    return (args.clients as ClientId[]).map((clientId): DeepSeekKeyResult => {
+      const gw = gateways.find((gw) => gw.clientId === clientId);
+      if (!gw || clientId === "agy" || clientId === "pi")
+        return {
+          clientId,
+          status: "failed",
+          message: "该平台不能添加 DeepSeek Key",
+        };
+      // The preview keeps no key to compare: one such provider is the key's.
+      if (gw.providers.some((p) => p.specialOnly && deepseekHost(p.baseUrl)))
+        return { clientId, status: "exists" };
+      gw.providers.push(deepseekProvider(clientId, label));
+      gw.revision = crypto.randomUUID();
+      return { clientId, status: "added" };
+    });
+  }
   if (name === "query_provider_quota") {
     const provider = s.providers.find((p) => p.id === args.providerId)!;
+    if (deepseekHost(provider.baseUrl)) {
+      // DeepSeek's own balance, a plan to a currency.
+      const now = Math.floor(Date.now() / 1000);
+      return (provider.quota = {
+        providerId: provider.id,
+        version: provider.quotaVersion,
+        state: "ok",
+        source: "deepseek",
+        checkedAt: now,
+        successAt: now,
+        retryAt: null,
+        stale: false,
+        error: null,
+        keyStatus: null,
+        plans: [
+          {
+            name: "账户余额",
+            remaining: 42.35,
+            used: null,
+            total: null,
+            unit: "CNY",
+            unlimited: false,
+            resetAt: null,
+          },
+        ],
+        expiresAt: null,
+        expiresAtUnix: null,
+        today: null,
+        totalUsage: null,
+      });
+    }
     const result: ProviderQuota = {
       providerId: provider.id,
       version: provider.quotaVersion,
@@ -797,7 +948,16 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
       s.mode = "manual";
       if (!s.running) {
         s.configProvider = id;
+        // With the official login on, Claude's file is left as it is.
+        leaveClaude(s);
       }
+    }
+    if (e.op === "officialLogin") {
+      if (s.clientId !== "claude")
+        throw new Error("官方登录仅适用于 Claude Code");
+      s.officialLogin = Boolean(e.enabled);
+      // Taken over, the file is the gateway's until it stops.
+      if (!s.running) leaveClaude(s);
     }
     if (e.op === "queueProvider" && p) p.queued = Boolean(e.queued);
     if (e.op === "concurrencyProvider" && p)
@@ -903,6 +1063,15 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           p.retryIntensity = Number(e.retryIntensity);
         if (e.endOnMessageStop !== undefined)
           p.endOnMessageStop = Boolean(e.endOnMessageStop);
+        if (e.auxiliarySkipsReview !== undefined)
+          p.auxiliarySkipsReview = Boolean(e.auxiliarySkipsReview);
+        if (e.specialOnly !== undefined) p.specialOnly = Boolean(e.specialOnly);
+        if (e.quotaOff !== undefined) {
+          p.quotaOff = Boolean(e.quotaOff);
+          // As the gateway does: what was read of the quota no longer stands.
+          p.quotaVersion = crypto.randomUUID();
+          p.quota = null;
+        }
       } else
         s.providers.push({
           ...structuredClone(idle),
@@ -919,6 +1088,9 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           takeAuxiliary: Boolean(e.takeAuxiliary),
           auxiliaryModel: String(e.auxiliaryModel ?? ""),
           auxiliaryEffort: String(e.auxiliaryEffort ?? ""),
+          auxiliarySkipsReview: Boolean(e.auxiliarySkipsReview),
+          specialOnly: Boolean(e.specialOnly),
+          quotaOff: Boolean(e.quotaOff),
           takeWebSearch: Boolean(e.takeWebSearch),
           takeWebFetch: Boolean(e.takeWebFetch),
           webSearchModel: String(e.webSearchModel ?? ""),

@@ -5,6 +5,7 @@ import { piReloadHint, piToggleNotice, piWebNotice } from "./pi-gateway";
 import PiGatewayControls from "./PiGatewayControls";
 import PiLinks, { type PiWebModels } from "./PiLinks";
 import { dshWebNotes } from "./dsh-web-tools";
+import DshRoutes from "./DshRoutes";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
 import { subscriptions } from "./subscriptions";
@@ -48,6 +49,8 @@ import {
   Copy,
   Import,
   Pi,
+  BadgeCheck,
+  KeyRound,
 } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
@@ -58,6 +61,7 @@ import "./styles/gateway.css";
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
 const DshProfile = lazy(() => import("./DshProfile"));
 const GrokImport = lazy(() => import("./GrokImport"));
+const DeepSeekKey = lazy(() => import("./DeepSeekKey"));
 const PiImport = lazy(() => import("./PiImport"));
 const GatewayModels = lazy(() => import("./GatewayModels"));
 
@@ -69,6 +73,14 @@ function safeUrlHost(raw: string): string {
   }
 }
 
+/**
+ * The platforms DeepSeek's own key can be added to: agy speaks Gemini alone,
+ * and pi has no special request for a provider to take over.
+ */
+const DEEPSEEK_CLIENTS: readonly ClientId[] = ["codex", "claude", "grok", "dsh"];
+/** Why a provider kept for what it takes over cannot be chosen. */
+const SPECIAL_ONLY_HINT = "仅承接特殊请求，不处理普通对话";
+
 type Edit = GatewayEdit;
 type Dialog =
   | {
@@ -77,6 +89,7 @@ type Dialog =
     }
   | { kind: "grokImport" }
   | { kind: "piImport" }
+  | { kind: "deepseek" }
   | { kind: "dsh" }
   | { kind: "provider"; item?: Provider; tab?: ProviderTab }
   | { kind: "quota"; item: Provider }
@@ -201,6 +214,8 @@ function GatewayContent({
     quotaRefreshSeconds,
     setError,
   );
+  // Reads the gateway again, for what changes it without answering with it.
+  const reread = useRef(() => {});
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
@@ -220,6 +235,7 @@ function GatewayContent({
       }
     };
     void refresh();
+    reread.current = () => void refresh();
     events.watch("app-visibility", (visible) => {
       if (visible) void refresh();
       else sequence++;
@@ -358,8 +374,19 @@ function GatewayContent({
         setDialog({ kind: "dsh" });
         return;
       }
+      // An instance before v0.65.0 tells no routes and does not know
+      // `keepChosen`: its sync would take back a profile the user sent
+      // elsewhere in DSH, so the dialog asks first.
+      if (
+        state.running &&
+        !state.dshRoutes &&
+        preview.states.some(({ current }) => current.kind !== "gateway")
+      ) {
+        setDialog({ kind: "dsh" });
+        return;
+      }
       const { connectDsh } = await import("./DshProfile");
-      setState(await connectDsh(state, preview));
+      setState(await connectDsh(state, preview, false, true));
       notify(state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用");
     });
   const importGrok = () =>
@@ -466,6 +493,37 @@ function GatewayContent({
               : "已仅为 pi 开启，pi 网关启用后写入接入节点",
       );
     });
+  // Claude Code left to its own login: where the gateway does not hold it,
+  // settings.json names no provider. An instance before v0.65.0 has no such
+  // switch and says nothing of it.
+  const officialOffered =
+    clientId === "claude" && state.officialLogin !== undefined;
+  // The switch is on, yet the file still names an address to connect to.
+  const officialIdle =
+    officialOffered &&
+    !!state.officialLogin &&
+    !state.running &&
+    (state.current.kind === "provider" ||
+      state.current.kind === "unmatched" ||
+      state.current.kind === "gateway");
+  const toggleOfficial = () =>
+    run(async () => {
+      const enabled = !state.officialLogin;
+      await edit({ op: "officialLogin", enabled });
+      notify(
+        // While taken over the file is left alone: only where stopping
+        // leaves Claude Code changes.
+        state.running
+          ? enabled
+            ? "官方登录已开启，停用网关后生效"
+            : "官方登录已关闭，停用网关后直连所选供应商"
+          : enabled
+            ? `已改用官方登录，请重新打开 ${clientName(clientId)}`
+            : state.providers.length
+              ? `已改为直连所选供应商，请重新打开 ${clientName(clientId)}`
+              : "官方登录已关闭",
+      );
+    });
   const choose = (p: Provider) =>
     run(async () => {
       await edit({ op: "select", id: p.id });
@@ -474,8 +532,9 @@ function GatewayContent({
           ? "已切换供应商，新请求立即生效"
           : clientId === "dsh"
             ? "已选择供应商，可在接入面板启用路由"
-            : // Neither writes a file of its client's until its gateway is on.
-              clientId === "agy" || clientId === "pi"
+            : // None writes a file of its client's until its gateway is on:
+              // Claude Code's is left alone while it keeps its own login.
+              clientId === "agy" || clientId === "pi" || state.officialLogin
               ? "已选择供应商，启用网关后生效"
               : `文件已切换，请重新打开 ${clientName(clientId)}`,
       );
@@ -564,9 +623,6 @@ function GatewayContent({
               <button className="secondary" disabled={busy} onClick={importDsh}>
                 {state.running ? "同步 DSH" : "导入并接入"}
               </button>
-              {state.dshProfile && (
-                <span className="muted">{state.dshProfile.profile}</span>
-              )}
               {dshWebNotes(state.dshWebTools).map((note) => (
                 <span key={note} className="muted">
                   {note}
@@ -618,10 +674,27 @@ function GatewayContent({
               仅为 pi 开启
             </button>
           )}
+          {officialOffered && (
+            <button
+              className="secondary"
+              aria-pressed={!!state.officialLogin}
+              disabled={busy}
+              title="网关未接管时不写入供应商地址和 Token，Claude Code 使用自己的官方登录"
+              onClick={toggleOfficial}
+            >
+              <BadgeCheck size={15} />
+              官方登录
+            </button>
+          )}
         </div>
         {piOnlyOffered && state.piOnly && !piRunning && (
-          <span className="muted gateway-pi-only-note">
+          <span className="muted gateway-route-note">
             pi 网关未启用，接入节点将在其启用后写入
+          </span>
+        )}
+        {officialIdle && (
+          <span className="muted gateway-route-note">
+            settings.json 仍有连接地址，官方登录未生效
           </span>
         )}
         <div className="gateway-provider-actions">
@@ -633,6 +706,18 @@ function GatewayContent({
             <Plus size={15} />
             添加
           </button>
+          {DEEPSEEK_CLIENTS.includes(clientId) &&
+            supports("add_deepseek_key") && (
+              <button
+                className="secondary"
+                disabled={busy}
+                title="填一次 DeepSeek 官方 Key，添加到所选平台承接特殊请求"
+                onClick={() => setDialog({ kind: "deepseek" })}
+              >
+                <KeyRound size={15} />
+                DeepSeek Key
+              </button>
+            )}
           {clientId === "pi" && supports("preview_pi_import") && (
             <button
               className="secondary"
@@ -645,6 +730,7 @@ function GatewayContent({
           )}
         </div>
       </div>
+      {clientId === "dsh" && <DshRoutes routes={state.dshRoutes} />}
       {state.configWarning && (
         <div className="inline-error" role="status">
           {state.configWarning}
@@ -739,14 +825,23 @@ function GatewayContent({
                         {ACCOUNT_KIND_NAMES[p.kind]}
                       </span>
                     )}
-                    <QuotaInfo
-                      compact
-                      clientId={clientId}
-                      provider={p}
-                      quota={quota.quotaFor(p)}
-                      refresh={() => void quota.refresh(p.id)}
-                      details={() => setDialog({ kind: "quota", item: p })}
-                    />
+                    {p.specialOnly && (
+                      <span className="provider-binding">仅特殊请求</span>
+                    )}
+                    {p.quotaOff ? (
+                      // Its quota is switched off: no capsule and nothing to
+                      // refresh, and what follows stays on the right.
+                      <span className="provider-spacer" />
+                    ) : (
+                      <QuotaInfo
+                        compact
+                        clientId={clientId}
+                        provider={p}
+                        quota={quota.quotaFor(p)}
+                        refresh={() => void quota.refresh(p.id)}
+                        details={() => setDialog({ kind: "quota", item: p })}
+                      />
+                    )}
                     {status && (
                       <button
                         className="provider-alert"
@@ -771,7 +866,10 @@ function GatewayContent({
 
                     <button
                       className="secondary compact"
-                      disabled={rowBusy}
+                      // Ordinary requests are what a choice sends: a provider
+                      // kept for what it takes over cannot be the one chosen.
+                      disabled={rowBusy || !!p.specialOnly}
+                      title={p.specialOnly ? SPECIAL_ONLY_HINT : undefined}
                       onClick={() => choose(p)}
                     >
                       {selected ? (
@@ -1027,6 +1125,19 @@ function GatewayContent({
       {dialog?.kind === "piImport" && (
         <Suspense fallback={null}>
           <PiImport close={() => setDialog(null)} update={setState} />
+        </Suspense>
+      )}
+      {dialog?.kind === "deepseek" && (
+        <Suspense fallback={null}>
+          <DeepSeekKey
+            // Only the platforms the instance shows are offered.
+            clients={DEEPSEEK_CLIENTS.filter((id) =>
+              visibleClients.includes(id),
+            )}
+            close={() => setDialog(null)}
+            notify={notify}
+            refresh={() => reread.current()}
+          />
         </Suspense>
       )}
       {dialog?.kind === "testing" && (

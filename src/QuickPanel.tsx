@@ -367,8 +367,9 @@ function QuickContent({
             ? "供应商已切换，新请求已生效"
             : clientId === "dsh"
               ? "已选择供应商，可在接入面板启用路由"
-              : // Neither writes a file of its client's until its gateway is on.
-                clientId === "agy" || clientId === "pi"
+              : // None writes a file of its client's until its gateway is on:
+                // Claude Code's is left alone while it keeps its own login.
+                clientId === "agy" || clientId === "pi" || current.officialLogin
                 ? "已选择供应商，启用网关后生效"
                 : `配置已切换，请重新打开 ${clientName(clientId)}`,
         );
@@ -602,18 +603,33 @@ function QuickContent({
                           >
                             {p.name}
                           </span>
-                          <QuotaInfo
-                            compact
-                            terse
-                            clientId={clientId}
-                            provider={p}
-                            quota={quota.quotaFor(p)}
-                            refresh={() => void quota.refresh(p.id)}
-                          />
+                          {p.specialOnly && (
+                            <span className="provider-binding">仅特殊请求</span>
+                          )}
+                          {/* Switched off, its quota has no capsule and
+                              nothing to refresh. */}
+                          {!p.quotaOff && (
+                            <QuotaInfo
+                              compact
+                              terse
+                              clientId={clientId}
+                              provider={p}
+                              quota={quota.quotaFor(p)}
+                              refresh={() => void quota.refresh(p.id)}
+                            />
+                          )}
 
                           <button
                             className="quick-select"
-                            disabled={rowBusy}
+                            // Ordinary requests are what a choice sends: a
+                            // provider kept for what it takes over cannot be
+                            // the one chosen.
+                            disabled={rowBusy || !!p.specialOnly}
+                            title={
+                              p.specialOnly
+                                ? "仅承接特殊请求，不处理普通对话"
+                                : undefined
+                            }
                             onClick={() =>
                               run(() => edit({ op: "select", id: p.id }))
                             }

@@ -500,6 +500,33 @@ describe("ClaudeAccounts", () => {
     expect(notes()).toEqual([gatewayNote]);
   });
 
+  it("says where stopping the gateway leaves Claude Code, by the gateway's official login", async () => {
+    const directNote =
+      "Claude 网关接管中：Claude Code 的请求走网关供应商；停用网关后直连所选供应商，在网关页打开“官方登录”后才使用官方账号。";
+    const gateway = (running: boolean, officialLogin?: boolean) => ({
+      clientId: "claude",
+      running,
+      ...(officialLogin === undefined ? {} : { officialLogin }),
+    });
+    // With the login off, stopping writes the provider back: the account
+    // chosen here is still not the one requests go to.
+    answer({ get_gateway: () => gateway(true, false) });
+    render(<ClaudeAccounts notify={vi.fn()} setError={vi.fn()} />);
+    await screen.findByText("工作账号");
+    await waitFor(() => expect(notes()).toEqual([directNote]));
+    expect(screen.getByRole("note")).not.toHaveClass("warning");
+    act(() => mock.listeners.get("gateway-state")?.(gateway(true, true)));
+    expect(notes()).toEqual([gatewayNote]);
+    // Not taken over, the page says nothing either way.
+    act(() => mock.listeners.get("gateway-state")?.(gateway(false, true)));
+    expect(notes()).toEqual([]);
+    act(() => mock.listeners.get("gateway-state")?.(gateway(false, false)));
+    expect(notes()).toEqual([]);
+    // An instance with no such switch is told as before.
+    act(() => mock.listeners.get("gateway-state")?.(gateway(true)));
+    expect(notes()).toEqual([gatewayNote]);
+  });
+
   it("keeps a newer gateway event when the first gateway read finishes late, and stays quiet when it fails", async () => {
     let finish!: (gateway: unknown) => void;
     answer({
