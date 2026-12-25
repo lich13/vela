@@ -231,6 +231,13 @@ function ProviderApiForm({
   const [quotaAccessToken, setQuotaAccessToken] = useState<
     string | undefined
   >();
+  // Whether the provider's quota is asked for; while it is not, the token
+  // for asking is neither shown nor sent, and the saved one stays. An account
+  // has no such choice. A saved provider always tells of `quotaOff` where
+  // the instance knows it.
+  const [quotaAsked, setQuotaAsked] = useState(!dialog.item?.quotaOff);
+  const quotaOffered =
+    !kind && (dialog.item ? dialog.item.quotaOff !== undefined : current);
   const [endOnMessageStop, setEndOnMessageStop] = useState(
     Boolean(dialog.item?.endOnMessageStop),
   );
@@ -539,6 +546,7 @@ function ProviderApiForm({
     token,
     protocol,
     quotaAccessToken,
+    quotaAsked,
     endOnMessageStop,
     filterCountTokens,
     bufferCompleteResponse,
@@ -684,12 +692,17 @@ function ProviderApiForm({
         }
         setError("");
         setBusy(true);
+        const quotaOff = quotaOffered && !quotaAsked;
+        // What v0.65.0 added is sent only where it was changed.
         const draft = {
           id: dialog.item?.id ?? null,
           baseUrl: kind ? "" : baseUrl,
           token: kind ? "" : token,
-          ...(quotaAccessToken !== undefined && !kind
+          ...(quotaAccessToken !== undefined && !kind && quotaAsked
             ? { quotaAccessToken }
+            : {}),
+          ...(quotaOffered && quotaOff !== Boolean(item?.quotaOff)
+            ? { quotaOff }
             : {}),
           ...(!dialog.item ? { name } : {}),
           ...(kind ? { kind } : {}),
@@ -1050,7 +1063,22 @@ function ProviderApiForm({
           </>
         )}
       </>
-      {!kind && (
+      {quotaOffered && (
+        <label className="provider-search-setting">
+          <input
+            type="checkbox"
+            checked={quotaAsked}
+            disabled={busy}
+            onChange={(e) => {
+              // The token's field goes with it, and what was read into it.
+              if (!e.target.checked) access.hide();
+              setQuotaAsked(e.target.checked);
+            }}
+          />
+          <span>查询额度</span>
+        </label>
+      )}
+      {!kind && quotaAsked && (
         <label>
           账号访问令牌（可选）
           <span className="provider-token-input">

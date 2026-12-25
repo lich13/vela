@@ -943,6 +943,8 @@ describe("ordinary requests and quota queries", () => {
     act(() => setInstanceState(instanceState()));
   });
   const ordinary = "处理普通请求";
+  const quota = "查询额度";
+  const accessToken = "账号访问令牌（可选）";
   /** Opens the form on a saved provider, or on a new one without `item`. */
   const open = (
     clientId: ClientId,
@@ -1041,6 +1043,134 @@ describe("ordinary requests and quota queries", () => {
       }),
       "fixture-revision",
     );
+  });
+
+  it.each([
+    ["codex", "saveProvider"],
+    ["grok", "saveGrokProvider"],
+    ["dsh", "saveDshProvider"],
+    ["pi", "savePiProvider"],
+  ] as const)(
+    "asks for a %s provider's quota until told not to, and then neither shows nor sends the access token",
+    async (clientId, op) => {
+      const user = userEvent.setup();
+      const dirty = vi.fn();
+      const save = vi.fn().mockResolvedValue(undefined);
+      render(
+        <GatewayProviderDialog
+          update={() => {}}
+          notify={() => {}}
+          clientId={clientId}
+          connectionMode="bearer"
+          dialog={{
+            kind: "provider",
+            item: {
+              ...claudeGatewayDemo.providers[0],
+              quotaOff: false,
+              hasQuotaAccessToken: true,
+            },
+          }}
+          revision="fixture-revision"
+          close={() => {}}
+          save={save}
+          onDirtyChange={dirty}
+        />,
+      );
+      expect(box(quota)).toBeChecked();
+      await press(user);
+      expect(save.mock.calls[0][0]).not.toHaveProperty("quotaOff");
+
+      // What was typed for the token goes unsent with it: the saved one stays.
+      await user.type(
+        screen.getByPlaceholderText("已配置，留空保留"),
+        "fixture-access",
+      );
+      await user.click(box(quota));
+      expect(dirty).toHaveBeenLastCalledWith(true);
+      expect(screen.queryByText(accessToken)).toBeNull();
+      await press(user);
+      expect(save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ op, quotaOff: true }),
+        "fixture-revision",
+      );
+      expect(save.mock.calls[1][0]).not.toHaveProperty("quotaAccessToken");
+    },
+  );
+
+  it("opens a provider whose quota is not asked for without the access token, and asks again", async () => {
+    const user = userEvent.setup();
+    const save = open("claude", { quotaOff: true, hasQuotaAccessToken: true });
+    expect(box(quota)).not.toBeChecked();
+    expect(screen.queryByText(accessToken)).toBeNull();
+    await user.click(box(quota));
+    expect(screen.getByPlaceholderText("已配置，留空保留")).toHaveValue("");
+    await press(user);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "saveProvider", quotaOff: false }),
+      "fixture-revision",
+    );
+    expect(save.mock.calls[0][0]).not.toHaveProperty("quotaAccessToken");
+  });
+
+  it("asks for a new provider's quota, and gives an account no such choice", async () => {
+    const user = userEvent.setup();
+    const save = open("codex", undefined, {
+      kinds: ["chatgpt_account"],
+      chatgpt: [],
+      deepseek: null,
+    });
+    expect(box(quota)).toBeChecked();
+    expect(screen.getByText(accessToken)).toBeInTheDocument();
+    // An account has no quota of its own to ask for.
+    const kind = screen.getByRole("combobox", { name: "类型" });
+    await user.selectOptions(kind, "chatgpt_account");
+    expect(screen.queryByRole("checkbox", { name: quota })).toBeNull();
+    await user.selectOptions(kind, "");
+
+    await user.click(box(quota));
+    expect(screen.queryByText(accessToken)).toBeNull();
+    await user.type(
+      screen.getByLabelText("base_url"),
+      "https://fixture.example.invalid/v1",
+    );
+    await user.type(
+      screen.getByLabelText("experimental_bearer_token"),
+      "fixture-token",
+    );
+    await press(user);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "saveProvider", id: null, quotaOff: true }),
+      "fixture-revision",
+    );
+  });
+
+  it("hides the quota choice on a saved provider that tells of none", () => {
+    // An instance from before the switch names no `quotaOff`.
+    open("codex", {});
+    expect(screen.queryByRole("checkbox", { name: quota })).toBeNull();
+    expect(screen.getByText(accessToken)).toBeInTheDocument();
+  });
+
+  it("offers an instance from before them none of the three, and sends none", async () => {
+    const user = userEvent.setup();
+    setInstanceState(instanceState("m1", ["add_deepseek_key"]));
+    const save = open("codex");
+    expect(box("接管辅助请求")).toBeChecked();
+    for (const name of [ordinary, "不含命令审批", quota])
+      expect(screen.queryByRole("checkbox", { name })).toBeNull();
+    expect(screen.getByText(accessToken)).toBeInTheDocument();
+    await user.type(
+      screen.getByLabelText("base_url"),
+      "https://fixture.example.invalid/v1",
+    );
+    await user.type(
+      screen.getByLabelText("experimental_bearer_token"),
+      "fixture-token",
+    );
+    await press(user);
+    expect(save).toHaveBeenCalledTimes(1);
+    for (const field of ["specialOnly", "auxiliarySkipsReview", "quotaOff"])
+      expect(save.mock.calls[0][0]).not.toHaveProperty(field);
   });
 });
 
