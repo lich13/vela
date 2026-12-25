@@ -1386,6 +1386,97 @@ fn a_new_provider_that_names_nothing_takes_every_kind_its_client_hands_over() {
         ),
         (None, None, None, None, None)
     );
+    // Antigravity's has its searches to take.
+    assert_eq!(
+        taken(ClientId::Agy, form("saveProvider", json!({}))),
+        (None, None, Some(true), None, None)
+    );
+}
+
+#[test]
+fn what_a_new_provider_takes_is_every_kind_its_client_has() {
+    use crate::gateway::model::DelegateEdit;
+    let taken = |client: ClientId, deepseek: bool| {
+        let taken = DelegateEdit::default().or_everything(client, deepseek);
+        [
+            taken.take_compaction,
+            taken.take_auxiliary,
+            taken.take_web_search,
+            taken.take_web_fetch,
+        ]
+    };
+    let on = Some(true);
+    for deepseek in [false, true] {
+        assert_eq!(taken(ClientId::Codex, deepseek), [on, on, on, None]);
+        assert_eq!(taken(ClientId::Claude, deepseek), [on, on, on, None]);
+        assert_eq!(taken(ClientId::Grok, deepseek), [None, None, on, None]);
+        assert_eq!(taken(ClientId::Agy, deepseek), [None, None, on, None]);
+        // pi hands nothing over.
+        assert_eq!(taken(ClientId::Pi, deepseek), [None; 4]);
+    }
+    // DeepSeek Harness's two tools are asked of endpoints only DeepSeek is
+    // known to have: a relay is left out of them.
+    assert_eq!(taken(ClientId::Dsh, true), [None, None, on, on]);
+    assert_eq!(taken(ClientId::Dsh, false), [None; 4]);
+    // One named, on or off, and the rest are as the form left them.
+    for value in [true, false] {
+        let named = DelegateEdit {
+            take_web_fetch: Some(value),
+            ..Default::default()
+        };
+        let named = named.or_everything(ClientId::Dsh, true);
+        assert_eq!(
+            (named.take_web_search, named.take_web_fetch),
+            (None, Some(value))
+        );
+    }
+}
+
+#[test]
+fn a_new_provider_of_dsh_takes_the_web_tools_only_where_it_is_deepseek_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let gateway = Gateway::new_client(dir.path().join("data"), ClientId::Dsh, None).unwrap();
+    let taken = |extra: serde_json::Value| {
+        let mut form = json!({"op": "saveDshProvider", "protocol": "chat_completions"});
+        form.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        match gateway.with_new_provider_defaults(serde_json::from_value(form).unwrap()) {
+            Edit::SaveDshProvider {
+                take_web_search,
+                take_web_fetch,
+                ..
+            } => (take_web_search, take_web_fetch),
+            _ => unreachable!(),
+        }
+    };
+    let own = format!("https://{}/v1", "api.deepseek.com");
+    let both = (Some(true), Some(true));
+    // DeepSeek's own API, whichever of its paths the address is of.
+    assert_eq!(taken(json!({"baseUrl": own, "token": "fixture"})), both);
+    assert_eq!(
+        taken(json!({"baseUrl": format!("{own}/chat/completions"), "token": "fixture"})),
+        both
+    );
+    // The DeepSeek account, which has no address.
+    assert_eq!(taken(json!({"kind": "deepseek_account"})), both);
+    // A relay may have neither endpoint: nothing is taken for it.
+    let relay = json!({"baseUrl": "https://relay.example.invalid/v1", "token": "fixture"});
+    assert_eq!(taken(relay), (None, None));
+    // A form that names either of the two is taken at its word.
+    assert_eq!(
+        taken(json!({"baseUrl": own, "token": "fixture", "takeWebSearch": false})),
+        (Some(false), None)
+    );
+    assert_eq!(
+        taken(json!({"kind": "deepseek_account", "takeWebFetch": true})),
+        (None, Some(true))
+    );
+    // So is the form of a provider that already exists.
+    assert_eq!(
+        taken(json!({"id": "saved", "baseUrl": own, "token": "fixture"})),
+        (None, None)
+    );
 }
 
 #[test]

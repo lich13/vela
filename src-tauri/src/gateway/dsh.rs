@@ -1125,7 +1125,8 @@ fn prepare_shared(
 /// does. Only then are the web tools the gateway's to take, and both what is
 /// written for them and whether that is out of date go by this.
 fn routed(home: &Path, profile: &str) -> Result<bool> {
-    Ok(selection::default_provider(&selection::effective(home, profile)?.0) == ROUTE)
+    let (input, ..) = selection::effective(home, profile)?;
+    Ok(selection::default_provider(&input).as_deref() == Some(ROUTE))
 }
 fn owned_route(seq: &Sequence) -> Result<Option<YamlNode>> {
     Ok(find_row(seq, PI)?
@@ -1240,6 +1241,13 @@ fn restore_field(map: &Mapping, key: &str, original: Option<YamlNode>) {
         map.remove(key);
     }
 }
+/// The config a stop puts a default's provider back from, where the row
+/// still names the route: the one the row held before the profile was
+/// attached, or with none there the one the bundles give the plugin.
+fn restored_default(before: &Sequence, inherited: Option<&Mapping>) -> Result<Option<Mapping>> {
+    let held = find_row(before, DEFAULT)?.and_then(|(_, row)| row.get_mapping("config"));
+    Ok(held.or_else(|| inherited.cloned()))
+}
 fn restore_default(
     current: &Sequence,
     before: &Sequence,
@@ -1292,13 +1300,34 @@ fn restore_default(
         row.remove("config");
         return Ok(());
     }
-    let original = original.as_ref().or(inherited);
+    let restored = restored_default(before, inherited)?;
+    if restored
+        .as_ref()
+        .is_none_or(|config| !config.contains_key("provider"))
+    {
+        // There is no provider to put back, and a config that names none is
+        // one DSH cannot start a session with. A row the gateway made goes
+        // as it came, whatever was added to it since: with no row sessions
+        // start with what DSH ships. A row that was there holds again what
+        // it held before in the two fields that are the gateway's, and with
+        // no config before it has none again.
+        if old.is_none() {
+            current.remove(index);
+        } else if let Some(original) = &original {
+            for key in ["provider", "model"] {
+                restore_field(&config, key, original.get(key));
+            }
+        } else {
+            row.remove("config");
+        }
+        return Ok(());
+    }
     for key in ["provider", "model"] {
         let applied = find_row(after, DEFAULT)?
             .and_then(|(_, r)| r.get_mapping("config"))
             .and_then(|c| c.get(key));
         if key == "provider" || equal(config.get(key), applied) {
-            restore_field(&config, key, original.and_then(|c| c.get(key)));
+            restore_field(&config, key, restored.as_ref().and_then(|c| c.get(key)));
         }
     }
     Ok(())
@@ -1425,7 +1454,7 @@ fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
         let Ok((input, ..)) = selection::effective(home, &name) else {
             continue;
         };
-        let routed = selection::default_provider(&input) == ROUTE;
+        let routed = selection::default_provider(&input).as_deref() == Some(ROUTE);
         if profile.options.make_default == routed {
             continue;
         }
@@ -1462,6 +1491,69 @@ fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
         dsh.profiles = profiles;
     }
     changed
+}
+/// Follows the default the user chose in DSH while a profile was not
+/// attached. One given back with its default, to be attached with it again,
+/// whose row now names a provider that is neither the route nor the one the
+/// stop put back there, was pointed there by the user since: its default is
+/// theirs from here, and the profile comes back attached without it. A row
+/// taken out, as DSH does for the provider it ships with, is what a stop
+/// leaves of a row the gateway made, and is not told from it. Returns whether
+/// any profile was marked.
+fn settle_chosen(home: &Path, store: &mut super::model::Store) -> bool {
+    let Some(dsh) = store.dsh.as_mut() else {
+        return false;
+    };
+    let mut profiles = dsh.entries();
+    let mut changed = false;
+    let kept = |p: &&mut ProfileSnapshot| !p.active && p.options.make_default;
+    for profile in profiles.values_mut().filter(kept) {
+        if !chosen(home, profile).unwrap_or(false) {
+            continue;
+        }
+        profile.options.make_default = false;
+        if dsh.options.profile == profile.options.profile {
+            dsh.options.make_default = false;
+        }
+        changed = true;
+    }
+    if changed {
+        dsh.profiles = profiles;
+    }
+    changed
+}
+/// Whether the default's row of a profile that is not attached names a
+/// provider the user chose since the profile was given back.
+fn chosen(home: &Path, profile: &ProfileSnapshot) -> Result<bool> {
+    let input = Input::read(home, &profile.options.profile)?;
+    let named = find_row(
+        &sequence(input.patch.before.as_deref().unwrap_or("[]"))?,
+        DEFAULT,
+    )?
+    .and_then(|(_, row)| row.get_mapping("config"))
+    .and_then(|config| string(config.get("provider")));
+    let before = sequence(profile.patch.before.as_deref().unwrap_or("[]"))?;
+    let restored = restored_default(&before, input.configs.get(DEFAULT))?
+        .and_then(|config| string(config.get("provider")));
+    Ok(named.is_some_and(|named| named != ROUTE && Some(&named) != restored.as_ref()))
+}
+/// Whether a profile's default is the user's own as its files stand: the
+/// sessions of an attached one start elsewhere than with the route, and one
+/// that is not attached was given back without its default, or had it chosen
+/// since.
+fn left(home: &Path, profile: &ProfileSnapshot) -> bool {
+    if profile.active {
+        // One that cannot be read is taken to stand as it was left.
+        routed(home, &profile.options.profile).map_or(!profile.options.make_default, |r| !r)
+    } else {
+        !profile.options.make_default || chosen(home, profile).unwrap_or(false)
+    }
+}
+/// Follows what the user chose in DSH of each profile's default, attached
+/// (`settle_away`) or not (`settle_chosen`). Returns whether any profile was
+/// marked.
+fn settle_choices(home: &Path, store: &mut super::model::Store) -> bool {
+    settle_away(home, store) | settle_chosen(home, store)
 }
 /// Takes back the web tools' settings in a profile's patch that still hold
 /// what was written, and changes nothing else of it. Returns how the tools
@@ -1922,10 +2014,13 @@ impl Gateway {
         }
         let token = self.0.registry.unique_local_token(self.0.client, &token);
         let previous = old.as_ref().and_then(|s| s.for_profile(&options.profile));
-        let (mut route_settings, tools) = {
-            let s = self.0.inner.lock();
-            (s.store.settings.clone(), web::wanted(&s.store))
-        };
+        // A provider imported now is among those that may take the web
+        // tools, in the patch this attach writes.
+        let mut imported = self.0.inner.lock().store.clone();
+        let mut route_settings = imported.settings.clone();
+        if import {
+            import_selection(home, &options, &mut imported, listener.port)?;
+        }
         route_settings.port = listener.port;
         let snapshot = prepare_shared(
             &mut input,
@@ -1933,14 +2028,10 @@ impl Gateway {
             &token,
             &route_settings,
             &models,
-            tools,
+            web::wanted(&imported),
             previous.as_ref(),
             old.as_ref(),
         )?;
-        let mut imported = self.0.inner.lock().store.clone();
-        if import {
-            import_selection(home, &options, &mut imported, listener.port)?;
-        }
         let mut s = self.0.inner.lock();
         if self.view_revision_with_listener(&s, &listener.revision) != expected {
             return Err(conflict());
@@ -2145,6 +2236,10 @@ impl Gateway {
             return;
         };
         let settled = self.settle_dsh_defaults(&home);
+        // Where each profile's sessions start is on DSH's page, which is
+        // told again whatever was settled: a default picked a second time
+        // while away settles nothing and still names another provider.
+        self.changed();
         // What was seen before anything was done is what has been followed,
         // whether or not all of it could be written. A file changed while this
         // round was at work, by DSH or by the round itself, is read again by
@@ -2285,11 +2380,14 @@ fn import_selection(
             id
         } else {
             store.settings.port = port;
+            // No form says what a provider found in a profile takes over.
+            let taken = super::model::DelegateEdit::default()
+                .or_everything(ClientId::Dsh, super::deepseek::official(&base));
             store.edit(
                 super::model::Edit::SaveDshProvider {
                     buffer_complete_response: None,
-                    take_web_search: None,
-                    take_web_fetch: None,
+                    take_web_search: taken.take_web_search,
+                    take_web_fetch: taken.take_web_fetch,
                     endless_mode: None,
                     upstream_retry_seconds: None,
                     normal_retry_seconds: None,

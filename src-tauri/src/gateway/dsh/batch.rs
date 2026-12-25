@@ -15,14 +15,17 @@ mod tests {
     #[tokio::test]
     async fn a_conflict_after_preflight_keeps_success_and_marks_remaining_profiles() {
         let (home, _parent, gateway) = super::super::shared_profile_tests::fixture();
-        let profiles: Vec<String> = ["desktop", "headless", "web"]
+        let profiles: Vec<Options> = ["desktop", "headless", "web"]
             .into_iter()
-            .map(str::to_owned)
+            .map(|profile| Options {
+                profile: profile.into(),
+                ..super::super::shared_profile_tests::options()
+            })
             .collect();
         let inputs = profiles
             .iter()
             .map(|p| {
-                let input = Input::read(home.path(), p).unwrap();
+                let input = Input::read(home.path(), &p.profile).unwrap();
                 (input.dir.join(PATCH), input.patch.before, input.layers)
             })
             .collect();
@@ -34,7 +37,6 @@ mod tests {
         let result = gateway
             .apply_dsh_profiles(
                 home.path(),
-                super::super::shared_profile_tests::options(),
                 &gateway.try_view().unwrap().revision,
                 None,
                 profiles,
@@ -82,9 +84,10 @@ impl Gateway {
             }
             let mut next = s.store.clone();
             let detached = settle_detached(home, &mut next)?;
-            // A profile that left by the user's choice comes back attached
-            // as it stands: its default is not set again.
-            if settle_away(home, &mut next) || detached {
+            // A profile that left by the user's choice, or was pointed
+            // elsewhere in DSH while it was not attached, comes back
+            // attached as it stands: its default is not set again.
+            if settle_choices(home, &mut next) || detached {
                 s.revision = next.persist(&self.0.data.join("gateway.json"), &s.revision)?;
                 self.replace_store(&mut s, next);
                 revision = self.view_revision(&s);
@@ -114,6 +117,10 @@ impl Gateway {
         }
         self.try_view()
     }
+    /// Attaches `options.profile`, and with `all` every other profile, as
+    /// `options` says. With `keep_chosen` a profile whose default is the
+    /// user's own as its files stand is attached without it: the route is
+    /// brought up to date and the default left where they pointed it.
     pub async fn attach_dsh_profiles(
         &self,
         home: &Path,
@@ -121,6 +128,7 @@ impl Gateway {
         all: bool,
         expected: &str,
         preview: Option<&str>,
+        keep_chosen: bool,
     ) -> Result<Batch> {
         let _listener = self.0.registry.lifecycle.lock().await;
         let _lifecycle = self.0.lifecycle.lock().await;
@@ -141,8 +149,27 @@ impl Gateway {
         import_selection(home, &options, &mut store, port)?;
         store.settings.port = port;
         let models = models::for_store(&store);
+        let own: Vec<String> = store
+            .dsh
+            .as_ref()
+            .filter(|_| keep_chosen)
+            .map(Snapshot::entries)
+            .unwrap_or_default()
+            .into_values()
+            .filter(|profile| left(home, profile))
+            .map(|profile| profile.options.profile)
+            .collect();
+        let profiles: Vec<Options> = profiles
+            .into_iter()
+            .map(|profile| Options {
+                make_default: options.make_default && !own.contains(&profile),
+                profile,
+                ..options.clone()
+            })
+            .collect();
         let mut inputs = Vec::new();
-        for (index, profile) in profiles.iter().enumerate() {
+        for (index, target) in profiles.iter().enumerate() {
+            let profile = &target.profile;
             let mut input = Input::read(home, profile)?;
             if index == 0 && preview.is_some_and(|v| v != input.revision()) {
                 return Err(conflict());
@@ -162,10 +189,7 @@ impl Gateway {
             let previous = store.dsh.as_ref().and_then(|s| s.for_profile(profile));
             prepare_shared(
                 &mut input,
-                Options {
-                    profile: profile.clone(),
-                    ..options.clone()
-                },
+                target.clone(),
                 &store.local_token,
                 &store.settings,
                 &models,
@@ -175,23 +199,23 @@ impl Gateway {
             )?;
             inputs.push((input.dir.join(PATCH), input.patch.before, input.layers));
         }
-        self.apply_dsh_profiles(home, options, expected, preview, profiles, inputs)
+        self.apply_dsh_profiles(home, expected, preview, profiles, inputs)
             .await
     }
-    #[allow(clippy::too_many_arguments)]
+    /// Attaches each of `profiles` as its own options say.
     async fn apply_dsh_profiles(
         &self,
         home: &Path,
-        options: Options,
         expected: &str,
         preview: Option<&str>,
-        profiles: Vec<String>,
+        profiles: Vec<Options>,
         inputs: Vec<ProfileInput>,
     ) -> Result<Batch> {
         let mut results = vec![];
         let mut failed = false;
         let mut revision = expected.to_owned();
-        for (index, profile) in profiles.into_iter().enumerate() {
+        for (index, current) in profiles.into_iter().enumerate() {
+            let profile = current.profile.clone();
             if failed {
                 results.push(ProfileResult {
                     profile,
@@ -200,10 +224,6 @@ impl Gateway {
                 });
                 continue;
             }
-            let current = Options {
-                profile: profile.clone(),
-                ..options.clone()
-            };
             let unchanged = || -> Result<()> {
                 let input = &inputs[index];
                 if text(&input.0)? != input.1 {

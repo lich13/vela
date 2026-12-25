@@ -613,7 +613,7 @@ impl Gateway {
         } else {
             next.edit(
                 Edit::SaveProvider {
-                    delegate: Default::default(),
+                    delegate: self.new_provider_delegate(&base),
                     end_on_message_stop: None,
                     filter_count_tokens: None,
                     buffer_complete_response: None,
