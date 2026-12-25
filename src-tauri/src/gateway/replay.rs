@@ -80,6 +80,76 @@ fn set_within(held: Option<serde_json::Value>, member: &str, text: String) -> se
         _ => serde_json::json!({ member: text }),
     }
 }
+/// One change `Replay::rewritten` makes to a request beside its model. Each
+/// is to one member of the request itself; every other member is sent as it
+/// came.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Patch {
+    /// `member` of the request's object `holder` set to `text`, as a
+    /// reasoning effort is set in the object that holds it: the rest of that
+    /// object is kept.
+    Within {
+        holder: &'static str,
+        member: &'static str,
+        text: String,
+    },
+    /// The request's own `member` set to `text`.
+    Top { member: &'static str, text: String },
+    /// The request's own `member` made `value`, whatever it held. A request
+    /// without that member is given it only where `added`.
+    Replace {
+        member: &'static str,
+        value: serde_json::Value,
+        added: bool,
+    },
+    /// `member` taken out of the request's object `holder`, and the object
+    /// with it where it held nothing else.
+    Remove {
+        holder: &'static str,
+        member: &'static str,
+    },
+}
+/// What a patch makes of the member it is to.
+enum Patched {
+    Set(serde_json::Value),
+    Gone,
+    Kept,
+}
+impl Patch {
+    /// The member of the request itself the change is to.
+    fn member(&self) -> &'static str {
+        match self {
+            Self::Within { holder, .. } | Self::Remove { holder, .. } => holder,
+            Self::Top { member, .. } | Self::Replace { member, .. } => member,
+        }
+    }
+    /// Whether what that member holds decides what becomes of it.
+    fn reads(&self) -> bool {
+        matches!(self, Self::Within { .. } | Self::Remove { .. })
+    }
+    /// What becomes of that member: `present` is whether the request has
+    /// it, `held` what it holds where the patch `reads` it.
+    fn applied(self, present: bool, held: Option<serde_json::Value>) -> Patched {
+        match self {
+            Self::Within { member, text, .. } => Patched::Set(set_within(held, member, text)),
+            Self::Top { text, .. } => Patched::Set(text.into()),
+            Self::Replace { value, added, .. } if present || added => Patched::Set(value),
+            Self::Replace { .. } => Patched::Kept,
+            Self::Remove { member, .. } => {
+                let Some(serde_json::Value::Object(mut object)) = held else {
+                    return Patched::Kept;
+                };
+                if object.remove(member).is_none() {
+                    Patched::Kept
+                } else if object.is_empty() {
+                    Patched::Gone
+                } else {
+                    Patched::Set(serde_json::Value::Object(object))
+                }
+            }
+        }
+    }
+}
 pub fn empty() -> WireBody {
     Full::new(Bytes::new())
         .map_err(|e| match e {})
@@ -680,26 +750,21 @@ impl Replay {
         .await
         .map_err(|_| io::Error::other("request inspection interrupted"))?
     }
-    /// The request sent as another model, with other settings, or both.
-    /// Each of `within` names an object of the request, a member of it and
-    /// the text to set it to, as a reasoning effort is set in the object
-    /// that holds it; the rest of that object is kept. For Claude on Vertex
-    /// AI, `vertex` is the provider's address and the request's path: the
-    /// body is made Vertex AI's, and where it goes comes back with it.
+    /// The request sent as another model, with other settings, or both:
+    /// each of `patches` is made in its turn. For Claude on Vertex AI,
+    /// `vertex` is the provider's address and the request's path: the body
+    /// is made Vertex AI's, and where it goes comes back with it.
     pub async fn rewritten(
         &self,
         encoding: &str,
         model: Option<&str>,
-        within: &[(&'static str, &'static str, &str)],
+        patches: &[Patch],
         vertex: Option<(&str, &str)>,
     ) -> Result<(Bytes, Option<String>), BoxError> {
         let bytes = self.prefix(MAX_BODY as usize).await?;
         let encoding = encoding.to_owned();
         let model = model.map(str::to_owned);
-        let within: Vec<_> = within
-            .iter()
-            .map(|&(holder, member, text)| (holder, member, text.to_owned()))
-            .collect();
+        let patches = patches.to_vec();
         let vertex = vertex.map(|(base, path)| (base.to_owned(), path.to_owned()));
         tokio::task::spawn_blocking(move || {
             let decoded = decode(bytes, &encoding, MAX_BODY as usize + 1)?;
@@ -714,9 +779,18 @@ impl Replay {
                 if let Some(model) = model {
                     object.insert("model".into(), model.into());
                 }
-                for (holder, member, text) in within {
-                    let held = object.get_mut(holder).map(serde_json::Value::take);
-                    object.insert(holder.into(), set_within(held, member, text));
+                for patch in patches {
+                    let member = patch.member();
+                    let held = object.get(member).filter(|_| patch.reads()).cloned();
+                    match patch.applied(object.contains_key(member), held) {
+                        Patched::Set(value) => {
+                            object.insert(member.into(), value);
+                        }
+                        Patched::Gone => {
+                            object.remove(member);
+                        }
+                        Patched::Kept => {}
+                    }
                 }
                 let address = super::vertex::request(&base, &path, object)
                     .ok_or_else(|| io::Error::other("no vertex address"))?;
@@ -738,15 +812,24 @@ impl Replay {
                     std::borrow::Cow::Owned(serde_json::value::to_raw_value(&model)?),
                 );
             }
-            for (holder, member, text) in within {
-                let held = map
-                    .get(holder)
+            for patch in patches {
+                let member = patch.member();
+                let raw = map.get(member);
+                let held = raw
+                    .filter(|_| patch.reads())
                     .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok());
-                let updated = set_within(held, member, text);
-                map.insert(
-                    holder.into(),
-                    std::borrow::Cow::Owned(serde_json::value::to_raw_value(&updated)?),
-                );
+                match patch.applied(raw.is_some(), held) {
+                    Patched::Set(value) => {
+                        map.insert(
+                            member.into(),
+                            std::borrow::Cow::Owned(serde_json::value::to_raw_value(&value)?),
+                        );
+                    }
+                    Patched::Gone => {
+                        map.remove(member);
+                    }
+                    Patched::Kept => {}
+                }
             }
             Ok((Bytes::from(serde_json::to_vec(&map)?), None))
         })
@@ -1094,5 +1177,198 @@ mod capacity_tests {
             assert_eq!(hints.tools.choice, ToolChoice::Named("x_search".into()));
             assert!(hints.tools.forces(HostedTool::XSearch));
         }
+    }
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    const VERTEX: &str =
+        "https://example.invalid/v1/projects/fixture/locations/global/publishers/anthropic";
+
+    /// `body` as it is sent on once `patches` are made, as the request came
+    /// and as Vertex AI's, less what Vertex AI's address takes of it.
+    async fn patched(body: &Value, patches: &[Patch]) -> [Value; 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let replay =
+            Replay::capture_progress(Full::new(Bytes::from(body.to_string())), dir.path(), None)
+                .await
+                .unwrap();
+        let (plain, address) = replay
+            .rewritten("identity", None, patches, None)
+            .await
+            .unwrap();
+        assert_eq!(address, None);
+        let (vertex, address) = replay
+            .rewritten("identity", None, patches, Some((VERTEX, "/v1/messages")))
+            .await
+            .unwrap();
+        assert_eq!(
+            address.unwrap(),
+            format!("{VERTEX}/models/claude-fixture:rawPredict")
+        );
+        let mut vertex: Value = serde_json::from_slice(&vertex).unwrap();
+        assert!(vertex.as_object_mut().unwrap().remove("model").is_none());
+        vertex.as_object_mut().unwrap().remove("anthropic_version");
+        let mut plain: Value = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(
+            plain.as_object_mut().unwrap().remove("model"),
+            Some(json!("claude-fixture"))
+        );
+        [plain, vertex]
+    }
+    /// A request that holds `members`, and what else every request does.
+    fn request(members: Value) -> Value {
+        let mut body = json!({"model": "claude-fixture", "max_tokens": 32,
+            "unknown": 9007199254740993u64,
+            "messages": [{"role": "user", "content": "fixture"}]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(members.as_object().unwrap().clone());
+        body
+    }
+
+    #[tokio::test]
+    async fn each_patch_changes_its_own_member_and_nothing_beside_it() {
+        let within = Patch::Within {
+            holder: "holder",
+            member: "kept",
+            text: "set".into(),
+        };
+        let top = Patch::Top {
+            member: "holder",
+            text: "set".into(),
+        };
+        let replace = |added| Patch::Replace {
+            member: "holder",
+            value: json!({"type": "disabled"}),
+            added,
+        };
+        let remove = Patch::Remove {
+            holder: "holder",
+            member: "kept",
+        };
+        let none = json!({});
+        for (held, patch, left) in [
+            // A member of an object is set, and the rest of it kept.
+            (
+                json!({"holder": {"kept": "old", "beside": 1}}),
+                within.clone(),
+                json!({"holder": {"kept": "set", "beside": 1}}),
+            ),
+            (
+                json!({"holder": null}),
+                within.clone(),
+                json!({"holder": {"kept": "set"}}),
+            ),
+            (none.clone(), within, json!({"holder": {"kept": "set"}})),
+            // A member of the request itself.
+            (
+                json!({"holder": {"kept": "old"}}),
+                top.clone(),
+                json!({"holder": "set"}),
+            ),
+            (none.clone(), top, json!({"holder": "set"})),
+            // A member made another whole, and given only where asked.
+            (
+                json!({"holder": {"type": "enabled", "budget_tokens": 1024}}),
+                replace(false),
+                json!({"holder": {"type": "disabled"}}),
+            ),
+            (none.clone(), replace(false), none.clone()),
+            (
+                json!({"holder": "adaptive"}),
+                replace(true),
+                json!({"holder": {"type": "disabled"}}),
+            ),
+            (
+                none.clone(),
+                replace(true),
+                json!({"holder": {"type": "disabled"}}),
+            ),
+            // A member taken out, and its object with it once that is empty.
+            (
+                json!({"holder": {"kept": "old", "beside": 1}}),
+                remove.clone(),
+                json!({"holder": {"beside": 1}}),
+            ),
+            (
+                json!({"holder": {"kept": "old"}}),
+                remove.clone(),
+                none.clone(),
+            ),
+            (
+                json!({"holder": {"beside": 1}}),
+                remove.clone(),
+                json!({"holder": {"beside": 1}}),
+            ),
+            (
+                json!({"holder": "text"}),
+                remove.clone(),
+                json!({"holder": "text"}),
+            ),
+            (none.clone(), remove, none.clone()),
+        ] {
+            let mut expected = request(left);
+            expected.as_object_mut().unwrap().remove("model");
+            for sent in patched(&request(held.clone()), std::slice::from_ref(&patch)).await {
+                assert_eq!(sent, expected, "{held} {patch:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn patches_are_made_in_their_turn_with_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = request(json!({"thinking": {"type": "adaptive"},
+            "output_config": {"effort": "xhigh", "format": {"type": "json_schema"}}}));
+        let replay =
+            Replay::capture_progress(Full::new(Bytes::from(body.to_string())), dir.path(), None)
+                .await
+                .unwrap();
+        let patches = [
+            Patch::Replace {
+                member: "thinking",
+                value: json!({"type": "disabled"}),
+                added: true,
+            },
+            Patch::Remove {
+                holder: "output_config",
+                member: "effort",
+            },
+            Patch::Within {
+                holder: "client_metadata",
+                member: "id",
+                text: "fixture".into(),
+            },
+        ];
+        let (sent, _) = replay
+            .rewritten("identity", Some("other-model"), &patches, None)
+            .await
+            .unwrap();
+        let mut expected = request(json!({"model": "other-model",
+            "thinking": {"type": "disabled"},
+            "output_config": {"format": {"type": "json_schema"}},
+            "client_metadata": {"id": "fixture"}}));
+        assert_eq!(serde_json::from_slice::<Value>(&sent).unwrap(), expected);
+        let (sent, address) = replay
+            .rewritten(
+                "identity",
+                Some("other-model"),
+                &patches,
+                Some((VERTEX, "/v1/messages")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            address.unwrap(),
+            format!("{VERTEX}/models/other-model:rawPredict")
+        );
+        let mut sent: Value = serde_json::from_slice(&sent).unwrap();
+        sent.as_object_mut().unwrap().remove("anthropic_version");
+        expected.as_object_mut().unwrap().remove("model");
+        assert_eq!(sent, expected);
     }
 }

@@ -310,6 +310,9 @@ pub(crate) enum Delegated {
     /// provider can.
     WebFetch,
 }
+/// The effort that runs a request a provider takes over without thinking:
+/// thinking is turned off where the request's protocol sets it.
+pub(super) const EFFORT_NONE: &str = "none";
 /// What one provider takes from the others, and the model and reasoning
 /// effort it runs it on. Either one set here replaces whatever the client
 /// asked for.
