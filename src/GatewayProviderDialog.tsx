@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { subscriptions } from "./subscriptions";
 import { command } from "./bridge";
@@ -176,7 +183,10 @@ function ProviderApiForm({
   onBusyChange: (busy: boolean) => void;
 }) {
   const baseline = useRef<EditRevision>(revision);
-  const { remote } = useInstance();
+  const { remote, supports } = useInstance();
+  // What v0.65.0 added to a provider is offered where the instance has a
+  // command of that version: an older one would drop the fields unsaid.
+  const current = supports("add_deepseek_key");
   const [busy, setBusy] = useState(false),
     [error, setError] = useTransientError();
   useBusyReport(busy, onBusyChange);
@@ -283,6 +293,13 @@ function ProviderApiForm({
   );
   const [takeAuxiliary, setTakeAuxiliary] = useState(
     dialog.item ? Boolean(dialog.item.takeAuxiliary) : true,
+  );
+  // Codex's auxiliary requests include the review of a command about to run,
+  // which a provider can leave to the others. What is saved stays while the
+  // auxiliary takeover is off.
+  const reviewOffered = clientId === "codex" && current;
+  const [skipsReview, setSkipsReview] = useState(
+    Boolean(dialog.item?.auxiliarySkipsReview),
   );
   // Codex, Claude, Antigravity, Grok and DSH providers can serve the web
   // searches their client sends. Grok's is a Responses request, which a
@@ -534,6 +551,7 @@ function ProviderApiForm({
     takeAuxiliary,
     auxiliaryModel,
     auxiliaryEffort,
+    skipsReview,
     takeWebSearch,
     webSearchModel,
     webSearchEffort,
@@ -545,7 +563,8 @@ function ProviderApiForm({
   const initialDraft = useRef(snapshot);
   useDirtyReport(snapshot !== initialDraft.current, onDirtyChange);
   // The model and effort a takeover sends its requests with. A search has no
-  // thread whose effort it would otherwise keep.
+  // thread whose effort it would otherwise keep. `more` is what else the
+  // takeover's block holds.
   const takeoverModel = (
     name: string,
     requests: string,
@@ -553,6 +572,7 @@ function ProviderApiForm({
     [effort, setEffort]: [string, (value: string) => void],
     savedEffort: string,
     threaded = true,
+    more?: ReactNode,
   ) => (
     <div className="provider-retry-settings">
       <label
@@ -590,6 +610,7 @@ function ProviderApiForm({
           ))}
         </select>
       </label>
+      {more}
     </div>
   );
   // One of the endless mode's whole-number settings.
@@ -684,6 +705,11 @@ function ProviderApiForm({
           auxiliaryEffort: assisting
             ? auxiliaryEffort
             : savedTakeover.auxiliaryEffort,
+          ...(reviewOffered &&
+          assisting &&
+          skipsReview !== Boolean(item?.auxiliarySkipsReview)
+            ? { auxiliarySkipsReview: skipsReview }
+            : {}),
         };
         const searching = searchOffered && takeWebSearch;
         const search = {
@@ -1162,6 +1188,21 @@ function ProviderApiForm({
                 [auxiliaryModel, setAuxiliaryModel],
                 [auxiliaryEffort, setAuxiliaryEffort],
                 savedTakeover.auxiliaryEffort,
+                true,
+                reviewOffered && (
+                  <label
+                    className="provider-search-setting provider-takeover-model"
+                    title="勾选后，命令自动审批不交给本供应商，仍由队列里的其他供应商处理"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={skipsReview}
+                      disabled={busy}
+                      onChange={(e) => setSkipsReview(e.target.checked)}
+                    />
+                    <span>不含命令审批</span>
+                  </label>
+                ),
               )}
           </>
         )}

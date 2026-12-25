@@ -807,6 +807,61 @@ describe("request takeover", () => {
     );
   });
 
+  it("lets a Codex provider leave the command reviews out of its auxiliary takeover, and sends that only when changed", async () => {
+    const user = userEvent.setup();
+    const save = open("codex", {
+      takeAuxiliary: true,
+      auxiliarySkipsReview: true,
+    });
+    const review = () => screen.getByRole("checkbox", { name: "不含命令审批" });
+    expect(review()).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save.mock.calls[0][0]).not.toHaveProperty("auxiliarySkipsReview");
+
+    await user.click(review());
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        takeAuxiliary: true,
+        auxiliarySkipsReview: false,
+      }),
+      "fixture-revision",
+    );
+
+    // It goes with the takeover, and what is saved stays while that is off.
+    await user.click(screen.getByRole("checkbox", { name: "接管辅助请求" }));
+    expect(screen.queryByRole("checkbox", { name: "不含命令审批" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ takeAuxiliary: false }),
+      "fixture-revision",
+    );
+    expect(save.mock.calls[2][0]).not.toHaveProperty("auxiliarySkipsReview");
+  });
+
+  it("has a new Codex provider take the command reviews with the rest, and offers Claude no such choice", async () => {
+    const { unmount } = render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="codex"
+        connectionMode="bearer"
+        dialog={{ kind: "provider" }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "不含命令审批" }),
+    ).not.toBeChecked();
+    unmount();
+    // Claude Code's auxiliary requests do not tell a review from the rest.
+    open("claude");
+    expect(screen.getByRole("checkbox", { name: "接管辅助请求" })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "不含命令审批" })).toBeNull();
+  });
+
   it("offers a new Grok provider the web searches alone", async () => {
     const user = userEvent.setup();
     const save = open("grok");
