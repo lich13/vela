@@ -183,7 +183,10 @@ function ProviderApiForm({
   // The name the gateway holds, which a retry must not rename to again.
   const savedName = useRef(dialog.item?.name);
   const [name, setName] = useState(dialog.item ? dialog.item.name : ""),
-    [baseUrl, setBaseUrl] = useState(dialog.item?.baseUrl ?? ""),
+    // A Claude provider's address is shown as Claude Code itself is given it.
+    [baseUrl, setBaseUrl] = useState(
+      dialog.item?.directBaseUrl ?? dialog.item?.baseUrl ?? "",
+    ),
     [token, setToken] = useState("");
   // An account sends a login kept elsewhere in place of an address and a
   // key; what a provider is stays as it was made.

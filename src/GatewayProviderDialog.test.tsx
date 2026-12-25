@@ -919,6 +919,47 @@ describe("risk codes met on the same host", () => {
   });
 });
 
+describe("Claude provider address", () => {
+  it("shows a saved address as Claude Code is given it and sends it back so", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    const dirty = vi.fn();
+    render(
+      <GatewayProviderDialog
+        update={() => {}}
+        notify={() => {}}
+        clientId="claude"
+        connectionMode="bearer"
+        dialog={{
+          kind: "provider",
+          item: {
+            ...claudeGatewayDemo.providers[0],
+            baseUrl: "https://fixture.example.invalid/v1",
+            directBaseUrl: "https://fixture.example.invalid",
+          },
+        }}
+        revision="fixture-revision"
+        close={() => {}}
+        save={save}
+        onDirtyChange={dirty}
+      />,
+    );
+    expect(screen.getByLabelText("ANTHROPIC_BASE_URL")).toHaveValue(
+      "https://fixture.example.invalid",
+    );
+    // Showing it the other way is not an edit.
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "saveProvider",
+        baseUrl: "https://fixture.example.invalid",
+      }),
+      "fixture-revision",
+    );
+  });
+});
+
 describe("Vertex AI access", () => {
   const open = (clientId: "claude" | "agy", item?: Provider) => {
     const save = vi.fn().mockResolvedValue(undefined);
