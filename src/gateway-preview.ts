@@ -24,6 +24,7 @@ import {
   DEFAULT_RISK_CODES,
   DEFAULT_UPSTREAM_RETRY_SECONDS,
 } from "./types";
+import { isDeepSeekOfficial } from "./deepseek-host";
 import { piImportItems } from "./pi-preview";
 import { densePreview, previewKeys } from "./preview-fixtures";
 import {
@@ -152,8 +153,6 @@ const gateways = [
   dshGatewayDemo,
   piGatewayDemo,
 ];
-const deepseekHost = (baseUrl: string) =>
-  /^https:\/\/api\.deepseek\.com(\/|$)/.test(baseUrl);
 /**
  * A provider of DeepSeek's own key, kept for what it takes over, as the key's
  * entry adds one to `clientId`'s gateway.
@@ -749,7 +748,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
           message: "该平台不能添加 DeepSeek Key",
         };
       // The preview keeps no key to compare: one such provider is the key's.
-      if (gw.providers.some((p) => p.specialOnly && deepseekHost(p.baseUrl)))
+      if (gw.providers.some((p) => p.specialOnly && isDeepSeekOfficial(p.baseUrl)))
         return { clientId, status: "exists" };
       gw.providers.push(deepseekProvider(clientId, label));
       gw.revision = crypto.randomUUID();
@@ -758,7 +757,7 @@ export function gatewayPreview(name: string, args: Record<string, unknown>) {
   }
   if (name === "query_provider_quota") {
     const provider = s.providers.find((p) => p.id === args.providerId)!;
-    if (deepseekHost(provider.baseUrl)) {
+    if (isDeepSeekOfficial(provider.baseUrl)) {
       // DeepSeek's own balance, a plan to a currency.
       const now = Math.floor(Date.now() / 1000);
       return (provider.quota = {
