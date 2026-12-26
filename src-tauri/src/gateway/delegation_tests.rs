@@ -1915,8 +1915,14 @@ async fn a_request_its_taker_fails_in_passing_is_not_kept_there_for_the_time_the
     // Codex goes back to the provider a conversation is at once that fails
     // in passing, after the time the provider names. A taker is none: with
     // the request's whole budget shorter than that time, the ordinary queue
-    // still has the request at once.
-    for failure in [Some(503), Some(429), None] {
+    // still has the request at once. Windows takes about two seconds to
+    // refuse a connection to a closed loopback port, most of that budget:
+    // a taker with no service at all is left to the others there.
+    let failures = [Some(503), Some(429), None];
+    for failure in failures
+        .into_iter()
+        .filter(|failure| failure.is_some() || !cfg!(windows))
+    {
         let (main, main_seen) =
             upstream(|n| answered(200, completed_response(&format!("resp_main_{n}")))).await;
         let (side, side_seen) = upstream(move |_| {
