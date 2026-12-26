@@ -1070,3 +1070,51 @@ fn repeated_import_normalizes_endpoint_and_refreshes_provider_version_for_connec
     assert_eq!(changed_id, first_id);
     assert_ne!(changed_version, second_version);
 }
+
+#[test]
+fn an_import_leaves_a_provider_kept_to_what_it_takes_over_and_makes_one_of_its_own() {
+    // Grok's own config reaches DeepSeek's API with the key that was added
+    // here as DeepSeek's, for a provider that takes no ordinary request.
+    let own = format!("https://{}/v1", "api.deepseek.com");
+    let environment = IMPORT_ENV.replace("https://api.example.invalid/v1", &own);
+    let fixture = Fixture::new(IMPORT_CONFIG, Some(&environment));
+    let key = "fixture-import-api-key";
+    let add = || fixture.gateway.add_deepseek(key, "DeepSeek", &fixture.home);
+    assert!(add().unwrap());
+    // All that provider is: itself, how it is reached and what it takes over.
+    let kept = || {
+        let state = fixture.gateway.0.inner.lock();
+        let provider = &state.store.providers[0];
+        serde_json::json!([
+            provider,
+            state.store.grok_connections[&provider.id],
+            state.store.delegates[&provider.id],
+        ])
+    };
+    let before = kept();
+    assert_eq!(before[0]["specialOnly"], true);
+
+    let view = fixture.commit(&fixture.valid_preview(None, true)).unwrap();
+    assert_eq!(kept(), before);
+    let [special, made] = view.providers.as_slice() else {
+        panic!("{} providers", view.providers.len());
+    };
+    assert!(special.special_only && !made.special_only);
+    assert_eq!(made.base_url, own);
+    // The one chosen is the one the import made, which ordinary requests go to.
+    assert_eq!(view.selected.as_deref(), Some(made.id.as_str()));
+    {
+        let state = fixture.gateway.0.inner.lock();
+        let chosen = &state.store.providers[1];
+        assert!(chosen.token == key && state.store.routes_to(chosen));
+    }
+    // The key added again is found here already, and an import made again
+    // finds the provider the first one made.
+    assert!(!add().unwrap());
+    let again = fixture
+        .commit(&fixture.valid_preview(Some(grok_config::MANAGED), false))
+        .unwrap();
+    assert_eq!(again.providers.len(), 2);
+    assert_eq!(again.selected, view.selected);
+    assert_eq!(kept(), before);
+}
