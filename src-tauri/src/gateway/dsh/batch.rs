@@ -157,12 +157,12 @@ impl Gateway {
             .dsh
             .as_ref()
             .filter(|_| keep_chosen)
-            .map(Snapshot::entries)
-            .unwrap_or_default()
-            .into_values()
-            .filter(|profile| left(home, profile))
-            .map(|profile| profile.options.profile)
-            .collect();
+            .map(|shared| {
+                let profiles = shared.entries().into_values();
+                let own = profiles.filter(|profile| left(home, shared, profile));
+                own.map(|profile| profile.options.profile).collect()
+            })
+            .unwrap_or_default();
         // Where the profiles kept start their sessions is named above them
         // wherever a file there names a default: it is not pointed back at
         // the route for a profile attached beside them.

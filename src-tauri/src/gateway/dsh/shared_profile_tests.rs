@@ -1772,3 +1772,61 @@ async fn a_sync_that_keeps_what_was_picked_leaves_the_default_named_above_the_pr
         }
     }
 }
+
+#[tokio::test]
+async fn a_default_picked_above_the_profiles_while_none_was_attached_is_not_taken_back() {
+    for settings in [true, false] {
+        for mode in ["start", "resume", "sync"] {
+            let (home, parent, gateway) = fixture();
+            let named = || pointed_above(home.path(), settings);
+            name_relay_above(home.path(), settings);
+            attach_all(home.path(), &gateway).await;
+            take_tools(home.path(), &gateway);
+            assert_eq!(named().as_deref(), Some(ROUTE));
+            let (_parent, gateway) = if mode == "resume" {
+                gateway.stop_for_exit().await.unwrap();
+                reopen(home.path(), parent, gateway).await
+            } else {
+                gateway.stop_dsh(false).await.unwrap();
+                (parent, gateway)
+            };
+            // The stop put back what the file named before, and the user
+            // points it at DeepSeek's own key with every profile given back.
+            assert!(active(&gateway).is_empty(), "{mode}");
+            assert_eq!(named().as_deref(), Some("relay"));
+            point_above(home.path(), settings, "deepseek-official");
+            match mode {
+                "start" => {
+                    let revision = gateway.view().revision;
+                    gateway.start(&revision, home.path()).await.unwrap();
+                }
+                "resume" => {
+                    gateway.resume(home.path()).await.unwrap();
+                }
+                // A sync that keeps what was picked finds it with nothing
+                // running.
+                _ => {
+                    let revision = gateway.try_view().unwrap().revision;
+                    let result = gateway
+                        .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                        .await
+                        .unwrap();
+                    assert!(result.results.iter().all(|r| r.status == "success"));
+                }
+            }
+            // Every profile comes back attached, and none with its default:
+            // their sessions start where the user pointed them all.
+            assert_eq!(active(&gateway), ALL, "{mode}");
+            assert_eq!(named().as_deref(), Some("deepseek-official"), "{mode}");
+            assert_eq!(gateway.try_view().unwrap().current.state, Kind::Official);
+            for profile in ALL {
+                assert!(routed(home.path(), profile), "{mode}: {profile}");
+                assert!(!kept(&gateway, profile), "{mode}: {profile}");
+                assert!(!sent(home.path(), profile), "{mode}: {profile}");
+            }
+            gateway.stop_dsh(false).await.unwrap();
+            assert_eq!(named().as_deref(), Some("deepseek-official"), "{mode}");
+            assert!(ALL.iter().all(|profile| !routed(home.path(), profile)));
+        }
+    }
+}

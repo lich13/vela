@@ -1499,7 +1499,8 @@ fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
 /// attached. One given back with its default, to be attached with it again,
 /// whose row now names a provider that is neither the route nor the one the
 /// stop put back there, was pointed there by the user since: its default is
-/// theirs from here, and the profile comes back attached without it. A row
+/// theirs from here, and the profile comes back attached without it. So was
+/// every profile where a file above them names such a provider. A row
 /// taken out, as DSH does for the provider it ships with, is what a stop
 /// leaves of a row the gateway made, and is not told from it. Returns whether
 /// any profile was marked.
@@ -1511,7 +1512,7 @@ fn settle_chosen(home: &Path, store: &mut super::model::Store) -> bool {
     let mut changed = false;
     let kept = |p: &&mut ProfileSnapshot| !p.active && p.options.make_default;
     for profile in profiles.values_mut().filter(kept) {
-        if !chosen(home, profile).unwrap_or(false) {
+        if !chosen(home, dsh, profile).unwrap_or(false) {
             continue;
         }
         profile.options.make_default = false;
@@ -1525,9 +1526,16 @@ fn settle_chosen(home: &Path, store: &mut super::model::Store) -> bool {
     }
     changed
 }
-/// Whether the default's row of a profile that is not attached names a
-/// provider the user chose since the profile was given back.
-fn chosen(home: &Path, profile: &ProfileSnapshot) -> Result<bool> {
+/// Whether the default of a profile that is not attached names a provider
+/// the user chose since the profile was given back: in the profile's own
+/// row, or in the file above the profiles that names the default of them
+/// all, which `shared` kept as it was before the gateway.
+fn chosen(home: &Path, shared: &Snapshot, profile: &ProfileSnapshot) -> Result<bool> {
+    if let Some((Some(named), before)) = overlays::default_above(home, Some(shared))? {
+        if named != ROUTE && Some(&named) != before.as_ref() {
+            return Ok(true);
+        }
+    }
     let input = Input::read(home, &profile.options.profile)?;
     let named = find_row(
         &sequence(input.patch.before.as_deref().unwrap_or("[]"))?,
@@ -1544,12 +1552,12 @@ fn chosen(home: &Path, profile: &ProfileSnapshot) -> Result<bool> {
 /// sessions of an attached one start elsewhere than with the route, and one
 /// that is not attached was given back without its default, or had it chosen
 /// since.
-fn left(home: &Path, profile: &ProfileSnapshot) -> bool {
+fn left(home: &Path, shared: &Snapshot, profile: &ProfileSnapshot) -> bool {
     if profile.active {
         // One that cannot be read is taken to stand as it was left.
         routed(home, &profile.options.profile).map_or(!profile.options.make_default, |r| !r)
     } else {
-        !profile.options.make_default || chosen(home, profile).unwrap_or(false)
+        !profile.options.make_default || chosen(home, shared, profile).unwrap_or(false)
     }
 }
 /// Follows what the user chose in DSH of each profile's default, attached
