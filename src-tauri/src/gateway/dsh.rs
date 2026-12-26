@@ -906,13 +906,16 @@ fn prepare_shared(
     tools: web::Wanted,
     previous: Option<&Snapshot>,
     shared: Option<&Snapshot>,
+    keep_above: bool,
 ) -> Result<Snapshot> {
     let port = settings.port;
     let set_model = options.model.is_some() || previous.is_none_or(|s| !s.active);
     // The web tools go where the profile's sessions start once this is
     // written: with the route where it is made the default, elsewhere where
     // the default is handed back, and otherwise where the user has them start.
-    let follows = options.make_default
+    // A default kept above the profile (`keep_above`) is where they start
+    // whatever is made the default in its own patch.
+    let follows = (options.make_default && !keep_above)
         || (previous.is_none_or(|s| !(s.active && s.options.make_default))
             && routed(input.home()?, &options.profile)?);
     let tools = tools.of_profile(follows);
@@ -1070,7 +1073,7 @@ fn prepare_shared(
     if set_model {
         options.model = model.map(str::to_owned);
     }
-    overlays::prepare(input, &options, &route, shared)?;
+    overlays::prepare(input, &options, &route, shared, keep_above)?;
     check_written(input)?;
     options.model = model.map(str::to_owned);
     let mut result = Snapshot {
@@ -1832,6 +1835,7 @@ pub(super) fn commit_mapping(
             tools,
             Some(&profile),
             Some(&snapshot),
+            false,
         )?;
         input.unchanged_layers()?;
         if let Some(profile) = prepared.profiles.get(&prepared.options.profile) {
@@ -1923,6 +1927,9 @@ impl Gateway {
             },
         })
     }
+    /// Attaches `options.profile` as `options` says. With `keep_above` a
+    /// default the files above the profiles name is left as it stands
+    /// (`overlays::prepare`).
     async fn attach_dsh_locked(
         &self,
         home: &Path,
@@ -1930,6 +1937,7 @@ impl Gateway {
         expected: &str,
         preview: Option<&str>,
         import: bool,
+        keep_above: bool,
     ) -> Result<View> {
         models::require_chat(options.protocol)?;
         let (old, token) = {
@@ -2031,6 +2039,7 @@ impl Gateway {
             web::wanted(&imported),
             previous.as_ref(),
             old.as_ref(),
+            keep_above,
         )?;
         let mut s = self.0.inner.lock();
         if self.view_revision_with_listener(&s, &listener.revision) != expected {
@@ -2478,6 +2487,7 @@ mod tests {
             web::Wanted::default(),
             previous,
             previous,
+            false,
         )
     }
     pub(super) fn current(
@@ -2501,7 +2511,7 @@ mod tests {
             }
             let _listener = self.0.registry.lifecycle.lock().await;
             let _lifecycle = self.0.lifecycle.lock().await;
-            self.attach_dsh_locked(home, options, expected, preview, true)
+            self.attach_dsh_locked(home, options, expected, preview, true, false)
                 .await
         }
     }

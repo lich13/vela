@@ -41,6 +41,7 @@ mod tests {
                 None,
                 profiles,
                 inputs,
+                false,
             )
             .await
             .unwrap();
@@ -111,7 +112,7 @@ impl Gateway {
                 options.model = None;
             }
             revision = self
-                .attach_dsh_locked(home, options, &revision, None, index == 0)
+                .attach_dsh_locked(home, options, &revision, None, index == 0, false)
                 .await?
                 .revision;
         }
@@ -120,7 +121,10 @@ impl Gateway {
     /// Attaches `options.profile`, and with `all` every other profile, as
     /// `options` says. With `keep_chosen` a profile whose default is the
     /// user's own as its files stand is attached without it: the route is
-    /// brought up to date and the default left where they pointed it.
+    /// brought up to date and the default left where they pointed it. A
+    /// default they pointed elsewhere in a file above the profiles is all
+    /// the profiles': one attached beside those kept is made the default in
+    /// its own patch alone.
     pub async fn attach_dsh_profiles(
         &self,
         home: &Path,
@@ -159,6 +163,12 @@ impl Gateway {
             .filter(|profile| left(home, profile))
             .map(|profile| profile.options.profile)
             .collect();
+        // Where the profiles kept start their sessions is named above them
+        // wherever a file there names a default: it is not pointed back at
+        // the route for a profile attached beside them.
+        let keep_above = !own.is_empty()
+            && overlays::default_above(home, None)?
+                .is_some_and(|(named, _)| named.as_deref() != Some(ROUTE));
         let profiles: Vec<Options> = profiles
             .into_iter()
             .map(|profile| Options {
@@ -196,13 +206,15 @@ impl Gateway {
                 web::wanted(&store),
                 previous.as_ref(),
                 store.dsh.as_ref(),
+                keep_above,
             )?;
             inputs.push((input.dir.join(PATCH), input.patch.before, input.layers));
         }
-        self.apply_dsh_profiles(home, expected, preview, profiles, inputs)
+        self.apply_dsh_profiles(home, expected, preview, profiles, inputs, keep_above)
             .await
     }
-    /// Attaches each of `profiles` as its own options say.
+    /// Attaches each of `profiles` as its own options say, with `keep_above`
+    /// as `attach_dsh_locked` has it.
     async fn apply_dsh_profiles(
         &self,
         home: &Path,
@@ -210,6 +222,7 @@ impl Gateway {
         preview: Option<&str>,
         profiles: Vec<Options>,
         inputs: Vec<ProfileInput>,
+        keep_above: bool,
     ) -> Result<Batch> {
         let mut results = vec![];
         let mut failed = false;
@@ -248,6 +261,7 @@ impl Gateway {
                         &revision,
                         if index == 0 { preview } else { None },
                         index == 0,
+                        keep_above,
                     )
                     .await
                 }
