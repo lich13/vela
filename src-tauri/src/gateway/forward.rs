@@ -2028,30 +2028,47 @@ impl Exchange<'_> {
             .filter(|id| !self.asked.contains(*id))
             .cloned()
             .collect();
+        // Codex reads back what a compaction wrote, so the thread's own
+        // provider has it before any other. Another client's conversation
+        // comes first only among the providers of the ordinary queue: those
+        // that take nothing else are asked ahead of it, as for any kind.
+        let ahead = if owner.is_none() || self.gateway.client_id() == super::ClientId::Codex {
+            0
+        } else {
+            let ordinary = self.gateway.routing_ids(None);
+            unasked
+                .iter()
+                .take_while(|id| !ordinary.contains(id))
+                .count()
+        };
         let busy: Vec<_> = self
             .busy
             .iter()
             .filter(|id| eligible.contains(*id))
             .cloned()
             .collect();
-        super::delegation::taker(
-            &unasked,
-            &eligible,
-            routes,
-            kind,
-            model,
-            owner.as_deref(),
-            unnamed,
-        )
-        .map(|taker| (taker, Turn::Offered))
-        .or_else(|| {
-            super::delegation::taker(&busy, &eligible, routes, kind, model, None, unnamed)
-                .map(|taker| (taker, Turn::Busy))
-        })
-        .or_else(|| {
-            super::delegation::recovering(&unasked, &eligible, routes, kind, model, unnamed)
-                .map(|taker| (taker, Turn::Cooling))
-        })
+        let (first, rest) = unasked.split_at(ahead);
+        super::delegation::taker(first, &eligible, routes, kind, model, None, unnamed)
+            .or_else(|| {
+                super::delegation::taker(
+                    rest,
+                    &eligible,
+                    routes,
+                    kind,
+                    model,
+                    owner.as_deref(),
+                    unnamed,
+                )
+            })
+            .map(|taker| (taker, Turn::Offered))
+            .or_else(|| {
+                super::delegation::taker(&busy, &eligible, routes, kind, model, None, unnamed)
+                    .map(|taker| (taker, Turn::Busy))
+            })
+            .or_else(|| {
+                super::delegation::recovering(&unasked, &eligible, routes, kind, model, unnamed)
+                    .map(|taker| (taker, Turn::Cooling))
+            })
     }
     /// Hands the request to the next provider in the queue that takes its
     /// kind. The request is then that provider's alone, on the model and at

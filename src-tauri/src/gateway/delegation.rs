@@ -260,8 +260,9 @@ fn fit(
 /// the providers the request may still be handed to in list order. A taker
 /// must be in `eligible` and able to serve now: on the model the request is
 /// routed as there, its whitelist allows it and it is not cooling. The
-/// conversation's own provider comes first when it is one, so that a
-/// compaction is read back where it was written.
+/// conversation's own provider comes first of `order` when it is one of it,
+/// so that a compaction is read back where it was written; which providers
+/// are asked ahead of it is the caller's to say, by what it leaves out.
 pub(super) fn taker(
     order: &[String],
     eligible: &[String],

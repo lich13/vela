@@ -2062,3 +2062,122 @@ async fn a_request_the_ordinary_queue_would_not_take_waits_for_its_busy_taker() 
     assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (0, 1));
     f.stop().await;
 }
+
+#[tokio::test]
+async fn a_claude_compaction_is_asked_of_the_takers_of_nothing_else_before_the_conversations_own() {
+    const SESSION: (&str, &str) = ("x-claude-code-session-id", "fixture-session");
+    const COMPACTION: (&str, &str) = ("x-claude-code-compaction", "manual");
+    let failing = || answered(500, FAILURE.into());
+    let (other, other_seen) = upstream(|n| answered(200, message(&format!("msg_other_{n}")))).await;
+    // The conversation's provider fails the third request it is sent, and the
+    // one that takes nothing else every request after its first.
+    let (owner, owner_seen) = upstream(move |n| match n {
+        3 => failing(),
+        _ => answered(200, message(&format!("msg_owner_{n}"))),
+    })
+    .await;
+    let (only, only_seen) = upstream(move |n| match n {
+        1 => answered(200, message("msg_only_1")),
+        _ => failing(),
+    })
+    .await;
+    let (f, ids) = listed(ClientId::Claude, &[&other, &owner, &only]).await;
+    for index in 0..3 {
+        takes(&f, index, Some(""), None);
+    }
+    special(&f, 2);
+    // New conversations are the second provider's, and stay with it.
+    f.edit(Edit::TakeoverProvider {
+        id: ids[1].clone(),
+        handoff_after_compaction: None,
+        take_new_threads: Some(true),
+    });
+    f.start().await;
+    let seen = || {
+        (
+            other_seen.lock().len(),
+            owner_seen.lock().len(),
+            only_seen.lock().len(),
+        )
+    };
+    let (status, _) = send(&f.gateway, "/v1/messages", &[SESSION], ASKED).await;
+    assert_eq!(status, 200);
+    let key = super::super::test_support::digest("fixture-session");
+    let ledger = f.gateway.0.compaction.clone();
+    settled(|| ledger.owner(&key).as_deref() == Some(ids[1].as_str())).await;
+    assert_eq!(seen(), (0, 1, 0));
+
+    // The provider that takes nothing else has the compaction first; the
+    // conversation's own comes before the rest of the ordinary queue only.
+    let compaction = [SESSION, COMPACTION];
+    for asked in [(0, 1, 1), (0, 2, 2), (1, 3, 3)] {
+        let (status, _) = send(&f.gateway, "/v1/messages", &compaction, ASKED).await;
+        assert_eq!(status, 200, "{asked:?}");
+        assert_eq!(seen(), asked);
+    }
+    let rows = recorded_once(&f.usage, |rows| {
+        rows.len() == 4 && rows.iter().map(|row| row.attempts.len()).sum::<usize>() == 7
+    })
+    .await;
+    let taken = Some(RoutingDecision::CompactionTakeover);
+    let longest = rows.iter().max_by_key(|row| row.attempts.len()).unwrap();
+    assert_eq!(
+        chain(longest),
+        [
+            (ids[2].clone(), taken),
+            (ids[1].clone(), taken),
+            (ids[0].clone(), taken)
+        ]
+    );
+    assert_eq!(ledger.owner(&key).as_deref(), Some(ids[1].as_str()));
+
+    // With no provider that takes nothing else the conversation's own is
+    // first, ahead of the one before it in the list, as it was.
+    f.edit(Edit::QueueProvider {
+        id: ids[2].clone(),
+        queued: false,
+    });
+    let (status, _) = send(&f.gateway, "/v1/messages", &compaction, ASKED).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (1, 4, 3));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_codex_compaction_is_asked_of_the_threads_own_provider_before_any_other() {
+    const COMPACT: &[u8] = br#"{"model":"gpt-request-fixture","input":[{"role":"user","content":"fixture"},{"type":"compaction_trigger"}]}"#;
+    let (owner, owner_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_owner_{n}")))).await;
+    let (only, only_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_only_{n}")))).await;
+    let (f, ids) = pair(ClientId::Codex, &owner, &only).await;
+    for index in 0..2 {
+        takes(&f, index, Some(""), None);
+    }
+    special(&f, 1);
+    f.start().await;
+    let seen = || (owner_seen.lock().len(), only_seen.lock().len());
+
+    let thread = [("session_id", "fixture-thread")];
+    let (status, _) = send(&f.gateway, "/v1/responses", &thread, TURN).await;
+    assert_eq!(status, 200);
+    let key = super::super::test_support::digest("fixture-thread");
+    let ledger = f.gateway.0.compaction.clone();
+    settled(|| ledger.owner(&key).as_deref() == Some(ids[0].as_str())).await;
+    // What a compaction writes is read back where the thread is: its own
+    // provider has it ahead of the one that takes nothing else.
+    let (status, _) = send(&f.gateway, "/v1/responses", &thread, COMPACT).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (2, 0));
+    // The compaction of a thread that is nobody's goes by the list.
+    let (status, _) = send(
+        &f.gateway,
+        "/v1/responses",
+        &[("session_id", "fixture-other-thread")],
+        COMPACT,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (2, 1));
+    f.stop().await;
+}
