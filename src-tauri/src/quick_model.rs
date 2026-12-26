@@ -979,6 +979,7 @@ pub(crate) fn derive_quota_card(quota: Option<&QuotaView>, now_secs: u64) -> Quo
     let source_label = match quota.and_then(|q| q.source.as_deref()) {
         Some("sub2api") => Some("Sub2API".into()),
         Some("newapi") => Some("New API".into()),
+        Some("deepseek") => Some("DeepSeek".into()),
         _ => None,
     };
     let cur_dt = Local.timestamp_opt(now_secs as i64, 0).single();
@@ -1070,7 +1071,7 @@ pub(crate) fn derive_gateway_card(
         .iter()
         .enumerate()
         .map(|(idx, p)| {
-            let special_only = p.queued && p.special_only;
+            let special_only = p.special_only;
             let priority = if p.queued && !p.special_only {
                 priority_index += 1;
                 Some(format!("P{priority_index}"))

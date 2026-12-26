@@ -386,7 +386,8 @@ function GatewayContent({
         return;
       }
       const { connectDsh } = await import("./DshProfile");
-      setState(await connectDsh(state, preview, false, true));
+      // The choices kept are asked for only of an instance that knows how.
+      setState(await connectDsh(state, preview, false, !!state.dshRoutes));
       notify(state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用");
     });
   const importGrok = () =>
@@ -509,19 +510,28 @@ function GatewayContent({
   const toggleOfficial = () =>
     run(async () => {
       const enabled = !state.officialLogin;
+      // The provider a gateway that is off writes to the file: the one
+      // chosen, or in auto mode one of the ordinary queue. An account's has
+      // no address to write, and there may be none at all.
+      const direct =
+        state.mode === "manual"
+          ? state.providers.some((p) => p.id === state.selected && !p.kind)
+          : state.providers.some(
+              (p) => p.queued && !p.specialOnly && !p.kind,
+            );
       await edit({ op: "officialLogin", enabled });
       notify(
         // While taken over the file is left alone: only where stopping
         // leaves Claude Code changes.
-        state.running
-          ? enabled
+        enabled
+          ? state.running
             ? "官方登录已开启，停用网关后生效"
-            : "官方登录已关闭，停用网关后直连所选供应商"
-          : enabled
-            ? `已改用官方登录，请重新打开 ${clientName(clientId)}`
-            : state.providers.length
-              ? `已改为直连所选供应商，请重新打开 ${clientName(clientId)}`
-              : "官方登录已关闭",
+            : `已改用官方登录，请重新打开 ${clientName(clientId)}`
+          : !direct
+            ? "官方登录已关闭"
+            : state.running
+              ? "官方登录已关闭，停用网关后直连所选供应商"
+              : `已改为直连所选供应商，请重新打开 ${clientName(clientId)}`,
       );
     });
   const choose = (p: Provider) =>

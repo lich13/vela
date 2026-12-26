@@ -245,6 +245,18 @@ impl Service {
                         .acquire()
                         .await
                         .expect("quota semaphore open");
+                    // Its provider changed, went or stopped being asked for
+                    // its quota while this waited its turn: nothing is sent,
+                    // and whoever waits on it hears it was called off.
+                    if !service
+                        .0
+                        .entries
+                        .lock()
+                        .get(&input.id)
+                        .is_some_and(|e| e.view.version == input.version)
+                    {
+                        return;
+                    }
                     let result = if let Some(at) = service.query_retry_at(&input) {
                         Err(Failure {
                             message: "额度查询被限流".into(),

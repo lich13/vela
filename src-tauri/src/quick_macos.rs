@@ -3289,6 +3289,14 @@ mod tests {
         );
         assert_eq!(card.detail.usage_rows.len(), 1);
         assert_eq!(card.detail.usage_rows[0].tokens, "87.5K");
+        // Each interface a quota is read from is named as the window names it.
+        assert_eq!(card.detail.source_label.as_deref(), Some("Sub2API"));
+        for (source, label) in [("newapi", "New API"), ("deepseek", "DeepSeek")] {
+            let mut read = q.clone();
+            read.source = Some(source.into());
+            let card = derive_quota_card(Some(&read), 1020);
+            assert_eq!(card.detail.source_label.as_deref(), Some(label));
+        }
 
         // Cycle reset and updated timestamps include seconds (with cross-year prefix when needed),
         // while subscription and key expiries stay date-only.
@@ -4130,8 +4138,9 @@ mod tests {
                 // Queued for what it takes over alone, it has no place among
                 // the priorities, which go on past it.
                 ("taker", None, true, false),
-                // Out of the queue it takes nothing, and is marked as nothing.
-                ("idle", None, false, false),
+                // Out of the queue it takes nothing, and still cannot be the
+                // provider chosen: it is marked all the same.
+                ("idle", None, true, false),
                 ("second", Some("P2"), false, true),
             ]
         );

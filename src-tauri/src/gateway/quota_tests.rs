@@ -233,3 +233,70 @@ async fn a_provider_whose_quota_is_off_is_asked_nothing_until_it_is_on_again() {
     assert_eq!(hits.load(Ordering::SeqCst), 2);
     assert_eq!(g.query_input(&id).unwrap().version, on.quota_version);
 }
+
+/// Waits until `done`, and not for long.
+async fn settled(done: impl Fn() -> bool) {
+    let wait = async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_quota_waiting_its_turn_as_its_provider_stops_being_asked_is_never_sent() {
+    // Every answer is held until told, and each site asked is noted.
+    let asked = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let noted = asked.clone();
+    let port = server(move |request| {
+        noted.lock().push(request.uri().path().to_owned());
+        let mut gate = gate.clone();
+        async move {
+            let _ = gate.wait_for(|open| *open).await;
+            Response::new(full(quota_body()))
+        }
+    })
+    .await;
+    let urls: Vec<_> = (0..4)
+        .map(|n| format!("http://127.0.0.1:{port}/site{n}/v1"))
+        .collect();
+    let (t, g) = fixture(urls.clone()).await;
+    let ids: Vec<_> = g.view().providers.iter().map(|p| p.id.clone()).collect();
+    assert_eq!(ids.len(), 4);
+    let query = |id: &str| {
+        let (g, id) = (g.clone(), id.to_owned());
+        tokio::spawn(async move { g.query_quota(&id, true).await })
+    };
+
+    // Three are asked at once and hold every turn there is; the fourth waits
+    // for one.
+    let held: Vec<_> = ids[..3].iter().map(|id| query(id)).collect();
+    settled(|| asked.lock().len() == 3).await;
+    let last = query(&ids[3]);
+    let waiting = || {
+        g.view().providers[3]
+            .quota
+            .as_ref()
+            .is_some_and(|quota| quota.state == "loading")
+    };
+    settled(waiting).await;
+    // Its quota is turned off while it waits.
+    update(
+        &g,
+        &t,
+        form(serde_json::json!({
+            "id": ids[3], "baseUrl": urls[3], "token": "", "quotaOff": true,
+        })),
+    );
+    open.send(true).unwrap();
+    for task in held {
+        assert_eq!(task.await.unwrap().unwrap().state, "ok");
+    }
+    assert_eq!(last.await.unwrap().err().unwrap().code, "QUOTA");
+    assert_eq!(asked.lock().len(), 3);
+    assert!(asked.lock().iter().all(|path| !path.starts_with("/site3/")));
+}

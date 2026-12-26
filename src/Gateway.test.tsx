@@ -1740,6 +1740,8 @@ describe("DSH profiles on the gateway page", () => {
     await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // It is sent nothing it does not know.
+    expect(calls("attach_dsh_profiles")[0][1]).not.toHaveProperty("keepChosen");
     first.unmount();
 
     // Nothing is attached yet, so no profile is a choice to take back.
@@ -1752,6 +1754,7 @@ describe("DSH profiles on the gateway page", () => {
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(calls("attach_dsh_profiles")).toHaveLength(2);
+    expect(calls("attach_dsh_profiles")[1][1]).not.toHaveProperty("keepChosen");
   });
 });
 
@@ -1837,6 +1840,32 @@ describe("Claude Code's own login", () => {
     expect(notify).toHaveBeenLastCalledWith(
       "官方登录已关闭，停用网关后直连所选供应商",
     );
+  });
+
+  it("says only that it is off where no provider is written back", async () => {
+    // Every provider is kept to what it takes over, in manual mode with none
+    // chosen and in auto mode alike; held or not, the file names none.
+    claudeState.officialLogin = true;
+    claudeState.selected = null;
+    claudeState.providers = claudeState.providers.map((p) => ({
+      ...p,
+      specialOnly: true,
+    }));
+    for (const [mode, running] of [
+      ["manual", false],
+      ["auto", false],
+      ["auto", true],
+    ] as const) {
+      claudeState = { ...claudeState, mode, running, officialLogin: true };
+      const notify = vi.fn();
+      const user = userEvent.setup();
+      const view = render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+      await user.click(await official());
+      await waitFor(() =>
+        expect(notify).toHaveBeenLastCalledWith("官方登录已关闭"),
+      );
+      view.unmount();
+    }
   });
 
   it("says the login is not in effect while settings.json still names an address", async () => {
