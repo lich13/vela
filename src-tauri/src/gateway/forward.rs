@@ -2028,30 +2028,47 @@ impl Exchange<'_> {
             .filter(|id| !self.asked.contains(*id))
             .cloned()
             .collect();
+        // Codex reads back what a compaction wrote, so the thread's own
+        // provider has it before any other. Another client's conversation
+        // comes first only among the providers of the ordinary queue: those
+        // that take nothing else are asked ahead of it, as for any kind.
+        let ahead = if owner.is_none() || self.gateway.client_id() == super::ClientId::Codex {
+            0
+        } else {
+            let ordinary = self.gateway.routing_ids(None);
+            unasked
+                .iter()
+                .take_while(|id| !ordinary.contains(id))
+                .count()
+        };
         let busy: Vec<_> = self
             .busy
             .iter()
             .filter(|id| eligible.contains(*id))
             .cloned()
             .collect();
-        super::delegation::taker(
-            &unasked,
-            &eligible,
-            routes,
-            kind,
-            model,
-            owner.as_deref(),
-            unnamed,
-        )
-        .map(|taker| (taker, Turn::Offered))
-        .or_else(|| {
-            super::delegation::taker(&busy, &eligible, routes, kind, model, None, unnamed)
-                .map(|taker| (taker, Turn::Busy))
-        })
-        .or_else(|| {
-            super::delegation::recovering(&unasked, &eligible, routes, kind, model, unnamed)
-                .map(|taker| (taker, Turn::Cooling))
-        })
+        let (first, rest) = unasked.split_at(ahead);
+        super::delegation::taker(first, &eligible, routes, kind, model, None, unnamed)
+            .or_else(|| {
+                super::delegation::taker(
+                    rest,
+                    &eligible,
+                    routes,
+                    kind,
+                    model,
+                    owner.as_deref(),
+                    unnamed,
+                )
+            })
+            .map(|taker| (taker, Turn::Offered))
+            .or_else(|| {
+                super::delegation::taker(&busy, &eligible, routes, kind, model, None, unnamed)
+                    .map(|taker| (taker, Turn::Busy))
+            })
+            .or_else(|| {
+                super::delegation::recovering(&unasked, &eligible, routes, kind, model, unnamed)
+                    .map(|taker| (taker, Turn::Cooling))
+            })
     }
     /// Hands the request to the next provider in the queue that takes its
     /// kind. The request is then that provider's alone, on the model and at
@@ -2195,11 +2212,20 @@ impl Exchange<'_> {
     }
     /// Whether the ordinary queue could have the request now, as the client
     /// sent it: one of the providers planned for it that ordinary requests
-    /// still go to serves its model and what it needs, and has room.
+    /// still go to serves its model and what it needs, is one the thread
+    /// policy lets the request go to, and has room. The policy is read as
+    /// `candidates` applies it to a request that has just arrived, without
+    /// binding the conversation to anything.
     fn ordinary_serves(&self) -> bool {
-        let (ids, routes, requirement) = match &self.ordinary {
-            Some(o) => (&o.ids, &o.routes, &o.requirement),
-            None => (&self.ids, &self.routes, &self.plan.requirement),
+        let (ids, routes, requirement, pinned, ownership) = match &self.ordinary {
+            Some(o) => (&o.ids, &o.routes, &o.requirement, &o.pinned, &o.ownership),
+            None => (
+                &self.ids,
+                &self.routes,
+                &self.plan.requirement,
+                &self.plan.pinned,
+                &self.plan.ownership,
+            ),
         };
         let candidates: Vec<_> = ids
             .iter()
@@ -2210,12 +2236,38 @@ impl Exchange<'_> {
                     && requirement.allows(route.provider.allowed_models.as_deref())
                     && self.gateway.admits(route, self.plan.needs)
             })
+            .cloned()
             .collect();
+        let candidates = match ownership.as_ref().filter(|_| pinned.is_none()) {
+            // A conversation handed on after its compaction has its owner to
+            // go back to, whichever provider is to receive it.
+            Some(lease) if lease.handoff => candidates
+                .into_iter()
+                .filter(|route| lease.owner.as_deref() == Some(&route.provider.id))
+                .collect(),
+            Some(lease) => lease.preview_after_failure(candidates, requirement),
+            None if self.unidentified(pinned) => {
+                super::compaction::unidentified_candidates(candidates)
+            }
+            None => candidates,
+        };
         self.gateway
             .0
             .admission
-            .peek(&candidates, requirement)
+            .peek(&candidates.iter().collect::<Vec<_>>(), requirement)
             .contains(&super::admission::Gate::Ready)
+    }
+    /// Whether a request planned with `pinned`, which follows no
+    /// conversation, is kept from the providers that ask for new or
+    /// compacted conversations alone: so it is where the client's
+    /// conversations each stay with a provider and the queue chooses, an
+    /// errand and a search that names its conversation aside.
+    fn unidentified(&self, pinned: &Option<String>) -> bool {
+        self.plan.threads
+            && self.mode == "auto"
+            && pinned.is_none()
+            && !self.plan.auxiliary
+            && (!self.plan.owned_search || self.plan.thread.is_none())
     }
     /// Whether a request a provider took over has somewhere to go once that
     /// provider has not served it: the next provider of the kind's queue, or
@@ -2240,6 +2292,16 @@ impl Exchange<'_> {
         self.capacity_wait_owner = None;
         self.capacity_retry_after = None;
         self.capacity_sources.clear();
+    }
+    /// A provider that took the request over has it. The request is that
+    /// provider's while it is sent anything at all, where any other request
+    /// is a provider's only while ordinary requests go to it. Where the
+    /// provider fails it in passing, the request is not sent there again
+    /// after a while, as it is to the provider a conversation is at: the
+    /// next of the kind's queue has it, or the ordinary queue, without the
+    /// wait. Endless mode keeps it there all the same (`retry_here`).
+    fn taken(&self) -> bool {
+        self.ordinary.is_some()
     }
     /// The model the client asked for, whatever the request is routed as.
     fn client_model(&self) -> Option<&str> {
@@ -2695,6 +2757,7 @@ impl Exchange<'_> {
                 self.request_budget,
                 self.plan.model.as_deref(),
                 true,
+                self.taken(),
             )
             .await
         } else {
@@ -2909,12 +2972,7 @@ impl Exchange<'_> {
                     &mut self.wait_budget,
                 )
             };
-        } else if self.plan.threads
-            && self.mode == "auto"
-            && self.plan.pinned.is_none()
-            && !self.plan.auxiliary
-            && (!self.plan.owned_search || self.plan.thread.is_none())
-        {
+        } else if self.unidentified(&self.plan.pinned) {
             candidates = super::compaction::unidentified_candidates(candidates);
         }
         let unbounded = self.claude_owner.is_some()
@@ -3040,13 +3098,14 @@ impl Exchange<'_> {
     }
     /// Takes a slot at one of the candidates.
     async fn admit(&mut self, candidates: &[Route]) -> Result<Admission, End> {
-        let taken = self.ordinary.is_some();
+        let taken = self.taken();
         // A provider that takes the request over is first only offered it:
         // with no room there, the next of its queue is asked before the
         // request waits for any of them.
         // A provider endless mode has fixed the request to is waited for.
         let offered =
             self.ordinary.as_ref().is_some_and(|o| !o.waits) && self.claude_owner.is_none();
+        self.wait_budget.set_taken(taken);
         let admission = self
             .gateway
             .0
@@ -3465,6 +3524,7 @@ impl Exchange<'_> {
         // Header timeouts still use the separate no-replay boundary.
         let retry_same = connection
             && replayable
+            && !self.taken()
             && !self.plan.unknown_affinity
             && self.ordinary_attempts <= self.settings.max_retries
             && ((route.client_id == super::ClientId::Codex
@@ -3539,6 +3599,7 @@ impl Exchange<'_> {
                 self.request_budget,
                 self.plan.model.as_deref(),
                 stranded,
+                self.taken(),
             )
             .await
             {
@@ -4136,6 +4197,7 @@ impl Exchange<'_> {
             && !model_error
             && !capacity
             && !hard_rejection
+            && !self.taken()
             && !self.plan.unknown_affinity
             && self.ordinary_attempts <= self.settings.max_retries
             && ((route.client_id == super::ClientId::Codex
@@ -4938,6 +5000,7 @@ impl Exchange<'_> {
             }
             protocol.finish(Some(status.as_u16()), code::HTTP);
             let retry_same = initial_service_error
+                && !self.taken()
                 && !self.plan.unknown_affinity
                 && self.ordinary_attempts <= self.settings.max_retries
                 && (self.plan.pinned.as_deref() == Some(&route.provider.id)

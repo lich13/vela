@@ -172,7 +172,9 @@ async fn a_dead_network_holds_the_request_and_its_return_sends_it_again() {
 
 #[tokio::test]
 async fn a_provider_taken_out_of_the_queue_gives_up_the_request_held_for_it() {
-    for endless in [true, false] {
+    // Taken out of the queue, or left in it to take nothing but what it
+    // takes over from the others.
+    for (endless, special) in [(true, false), (false, false), (false, true)] {
         let port = free_port();
         let (f, _dir, _changes) = fixture(port, endless, true).await;
         f.edit(Edit::Mode {
@@ -199,9 +201,22 @@ async fn a_provider_taken_out_of_the_queue_gives_up_the_request_held_for_it() {
             "baseUrl": other.url("/v1"),
             "token": FIXTURE_KEY,
         })));
-        dequeue(&f);
-        assert!(pending.await.unwrap().contains("complete"), "{endless}");
-        assert_eq!(hits.load(Ordering::SeqCst), 1, "{endless}");
+        if special {
+            let provider = &f.gateway.view().providers[0];
+            f.edit(form(serde_json::json!({
+                "id": provider.id,
+                "baseUrl": provider.base_url,
+                "token": "",
+                "specialOnly": true,
+            })));
+        } else {
+            dequeue(&f);
+        }
+        assert!(
+            pending.await.unwrap().contains("complete"),
+            "{endless} {special}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "{endless} {special}");
         released(&f).await;
         f.stop().await;
     }

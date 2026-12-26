@@ -206,16 +206,16 @@ async fn listed(client: ClientId, upstreams: &[&LoopbackServer]) -> (Fixture, Ve
         .collect();
     (f, ids)
 }
-/// Takes the only slot of the provider `id`, for as long as the result lives.
+/// Takes the only slot of the provider `id`, for as long as the result lives:
+/// as a request it took over does, so that one that takes nothing else may
+/// be filled as well.
 async fn occupy(f: &Fixture, id: &str) -> super::super::admission::Admission {
+    let mut budget = super::super::admission::Budget::new(1);
+    budget.set_taken(true);
     f.gateway
         .0
         .admission
-        .acquire(
-            &[f.gateway.route(id).unwrap()],
-            100,
-            &mut super::super::admission::Budget::new(1),
-        )
+        .acquire(&[f.gateway.route(id).unwrap()], 100, &mut budget)
         .await
         .unwrap()
 }
@@ -1907,5 +1907,352 @@ async fn a_request_whose_taker_is_cooling_is_the_ordinary_queues_at_once() {
     })
     .await;
     assert!(rows.iter().any(|row| row.attempts.len() == 1));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_its_taker_fails_in_passing_is_not_kept_there_for_the_time_the_taker_names() {
+    // Codex goes back to the provider a conversation is at once that fails
+    // in passing, after the time the provider names. A taker is none: with
+    // the request's whole budget shorter than that time, the ordinary queue
+    // still has the request at once.
+    for failure in [Some(503), Some(429), None] {
+        let (main, main_seen) =
+            upstream(|n| answered(200, completed_response(&format!("resp_main_{n}")))).await;
+        let (side, side_seen) = upstream(move |_| {
+            Response::builder()
+                .status(failure.unwrap_or(503))
+                .header("content-type", "application/json")
+                .header("retry-after", "30")
+                .body(full(
+                    r#"{"error":{"type":"server_error","message":"fixture failure"}}"#,
+                ))
+                .unwrap()
+        })
+        .await;
+        let (f, ids) = pair(ClientId::Codex, &main, &side).await;
+        if failure.is_none() {
+            let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            f.edit(form(serde_json::json!({
+                "id": ids[1],
+                "baseUrl": format!("http://127.0.0.1:{}/v1", closed.local_addr().unwrap().port()),
+                "token": FIXTURE_KEY,
+            })));
+        }
+        takes(&f, 1, None, Some("aux-model"));
+        special(&f, 1);
+        let mut settings = f.gateway.view().settings.clone();
+        settings.retry_budget_seconds = 3;
+        f.edit(Edit::Settings { settings });
+        f.start().await;
+
+        let started = std::time::Instant::now();
+        let (status, body) = send(
+            &f.gateway,
+            "/v1/responses",
+            &[("x-openai-subagent", "guardian")],
+            TURN,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_ref()),
+            (200, completed_response("resp_main_1").as_bytes()),
+            "{failure:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(900),
+            "{failure:?}"
+        );
+        assert_eq!(
+            (main_seen.lock().len(), side_seen.lock().len()),
+            (1, usize::from(failure.is_some())),
+            "{failure:?}"
+        );
+        assert_eq!(main_seen.lock()[0].as_ref(), TURN, "{failure:?}");
+        let rows = recorded_once(&f.usage, |rows| ended_at(rows, 1, &ids[0])).await;
+        assert_eq!(rows[0].attempts.len(), 2, "{failure:?}");
+        f.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_stream_its_taker_opens_with_a_failure_is_not_kept_there_either() {
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    // The service fails once the stream has opened, and names a time long
+    // after the request's whole budget.
+    let (side, side_seen) = upstream(|_| {
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .header("retry-after", "30")
+            .body(full(concat!(
+                "event: error\n",
+                r#"data: {"type":"error","error":{"type":"api_error","message":"fixture stream failure"}}"#,
+                "\n\n"
+            )))
+            .unwrap()
+    })
+    .await;
+    let (f, ids) = pair(ClientId::Claude, &main, &side).await;
+    takes(&f, 1, None, Some("aux-model"));
+    special(&f, 1);
+    let mut settings = f.gateway.view().settings.clone();
+    settings.retry_budget_seconds = 3;
+    f.edit(Edit::Settings { settings });
+    f.start().await;
+
+    let started = std::time::Instant::now();
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_main_1").as_bytes())
+    );
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (1, 1));
+    let rows = recorded_once(&f.usage, |rows| ended_at(rows, 1, &ids[0])).await;
+    assert_eq!(rows[0].attempts.len(), 2);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_the_ordinary_queue_would_not_take_waits_for_its_busy_taker() {
+    const SEARCH: &[u8] = br#"{"model":"gpt-request-fixture","query":"fixture"}"#;
+    let found = |_| {
+        answered(
+            200,
+            r#"{"model":"gpt-request-fixture","results":[]}"#.into(),
+        )
+    };
+    let (main, main_seen) = upstream(found).await;
+    let (side, side_seen) = upstream(found).await;
+    let (f, ids) = pair(ClientId::Codex, &main, &side).await;
+    searches(&f, 1, Some(("", "")));
+    special(&f, 1);
+    // The ordinary queue's only provider has room, and takes none but new
+    // threads: a search that names no thread is none of its requests.
+    f.edit(Edit::TakeoverProvider {
+        id: ids[0].clone(),
+        handoff_after_compaction: None,
+        take_new_threads: Some(true),
+    });
+    f.edit(Edit::ConcurrencyProvider {
+        id: ids[1].clone(),
+        max_concurrency: 1,
+    });
+    f.start().await;
+
+    // Room in the ordinary queue is none for this search: it waits in line
+    // for its taker.
+    let held = occupy(&f, &ids[1]).await;
+    let gateway = f.gateway.clone();
+    let waiting =
+        tokio::spawn(async move { send(&gateway, "/v1/alpha/search", &[], SEARCH).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    drop(held);
+    let (status, _) = waiting.await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (0, 1));
+    // Without the taker it has no provider.
+    f.edit(Edit::QueueProvider {
+        id: ids[1].clone(),
+        queued: false,
+    });
+    let (status, _) = send(&f.gateway, "/v1/alpha/search", &[], SEARCH).await;
+    assert_eq!(status, 503);
+    assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (0, 1));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_claude_compaction_is_asked_of_the_takers_of_nothing_else_before_the_conversations_own() {
+    const SESSION: (&str, &str) = ("x-claude-code-session-id", "fixture-session");
+    const COMPACTION: (&str, &str) = ("x-claude-code-compaction", "manual");
+    let failing = || answered(500, FAILURE.into());
+    let (other, other_seen) = upstream(|n| answered(200, message(&format!("msg_other_{n}")))).await;
+    // The conversation's provider fails the third request it is sent, and the
+    // one that takes nothing else every request after its first.
+    let (owner, owner_seen) = upstream(move |n| match n {
+        3 => failing(),
+        _ => answered(200, message(&format!("msg_owner_{n}"))),
+    })
+    .await;
+    let (only, only_seen) = upstream(move |n| match n {
+        1 => answered(200, message("msg_only_1")),
+        _ => failing(),
+    })
+    .await;
+    let (f, ids) = listed(ClientId::Claude, &[&other, &owner, &only]).await;
+    for index in 0..3 {
+        takes(&f, index, Some(""), None);
+    }
+    special(&f, 2);
+    // New conversations are the second provider's, and stay with it.
+    f.edit(Edit::TakeoverProvider {
+        id: ids[1].clone(),
+        handoff_after_compaction: None,
+        take_new_threads: Some(true),
+    });
+    f.start().await;
+    let seen = || {
+        (
+            other_seen.lock().len(),
+            owner_seen.lock().len(),
+            only_seen.lock().len(),
+        )
+    };
+    let (status, _) = send(&f.gateway, "/v1/messages", &[SESSION], ASKED).await;
+    assert_eq!(status, 200);
+    let key = super::super::test_support::digest("fixture-session");
+    let ledger = f.gateway.0.compaction.clone();
+    settled(|| ledger.owner(&key).as_deref() == Some(ids[1].as_str())).await;
+    assert_eq!(seen(), (0, 1, 0));
+
+    // The provider that takes nothing else has the compaction first; the
+    // conversation's own comes before the rest of the ordinary queue only.
+    let compaction = [SESSION, COMPACTION];
+    for asked in [(0, 1, 1), (0, 2, 2), (1, 3, 3)] {
+        let (status, _) = send(&f.gateway, "/v1/messages", &compaction, ASKED).await;
+        assert_eq!(status, 200, "{asked:?}");
+        assert_eq!(seen(), asked);
+    }
+    let rows = recorded_once(&f.usage, |rows| {
+        rows.len() == 4 && rows.iter().map(|row| row.attempts.len()).sum::<usize>() == 7
+    })
+    .await;
+    let taken = Some(RoutingDecision::CompactionTakeover);
+    let longest = rows.iter().max_by_key(|row| row.attempts.len()).unwrap();
+    assert_eq!(
+        chain(longest),
+        [
+            (ids[2].clone(), taken),
+            (ids[1].clone(), taken),
+            (ids[0].clone(), taken)
+        ]
+    );
+    assert_eq!(ledger.owner(&key).as_deref(), Some(ids[1].as_str()));
+
+    // With no provider that takes nothing else the conversation's own is
+    // first, ahead of the one before it in the list, as it was.
+    f.edit(Edit::QueueProvider {
+        id: ids[2].clone(),
+        queued: false,
+    });
+    let (status, _) = send(&f.gateway, "/v1/messages", &compaction, ASKED).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (1, 4, 3));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_codex_compaction_is_asked_of_the_threads_own_provider_before_any_other() {
+    const COMPACT: &[u8] = br#"{"model":"gpt-request-fixture","input":[{"role":"user","content":"fixture"},{"type":"compaction_trigger"}]}"#;
+    let (owner, owner_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_owner_{n}")))).await;
+    let (only, only_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_only_{n}")))).await;
+    let (f, ids) = pair(ClientId::Codex, &owner, &only).await;
+    for index in 0..2 {
+        takes(&f, index, Some(""), None);
+    }
+    special(&f, 1);
+    f.start().await;
+    let seen = || (owner_seen.lock().len(), only_seen.lock().len());
+
+    let thread = [("session_id", "fixture-thread")];
+    let (status, _) = send(&f.gateway, "/v1/responses", &thread, TURN).await;
+    assert_eq!(status, 200);
+    let key = super::super::test_support::digest("fixture-thread");
+    let ledger = f.gateway.0.compaction.clone();
+    settled(|| ledger.owner(&key).as_deref() == Some(ids[0].as_str())).await;
+    // What a compaction writes is read back where the thread is: its own
+    // provider has it ahead of the one that takes nothing else.
+    let (status, _) = send(&f.gateway, "/v1/responses", &thread, COMPACT).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (2, 0));
+    // The compaction of a thread that is nobody's goes by the list.
+    let (status, _) = send(
+        &f.gateway,
+        "/v1/responses",
+        &[("session_id", "fixture-other-thread")],
+        COMPACT,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(seen(), (2, 1));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_in_line_for_a_provider_since_set_to_take_nothing_else_leaves_the_line_at_once() {
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    let (other, other_seen) = upstream(|n| answered(200, message(&format!("msg_other_{n}")))).await;
+    let (f, ids) = pair(ClientId::Claude, &main, &other).await;
+    f.edit(Edit::Mode {
+        mode: "manual".into(),
+    });
+    f.edit(Edit::Select { id: ids[0].clone() });
+    f.edit(Edit::ConcurrencyProvider {
+        id: ids[0].clone(),
+        max_concurrency: 1,
+    });
+    f.start().await;
+
+    // The chosen provider is full, and the request waits in line for it.
+    let held = occupy(&f, &ids[0]).await;
+    let gateway = f.gateway.clone();
+    let waiting = tokio::spawn(async move { send(&gateway, "/v1/messages", &[], ASKED).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    // Set to take nothing else, it is chosen no more: the request is the
+    // other's without waiting for the room it was in line for.
+    special(&f, 0);
+    assert_eq!(f.gateway.view().selected.as_deref(), Some(ids[1].as_str()));
+    let (status, body) = tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("the request stayed in line")
+        .unwrap();
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_other_1").as_bytes())
+    );
+    assert_eq!((main_seen.lock().len(), other_seen.lock().len()), (0, 1));
+    drop(held);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_turn_in_line_for_the_provider_its_response_is_at_is_refused_once_that_takes_nothing_else(
+) {
+    const NEXT: &[u8] = br#"{"model":"gpt-request-fixture","stream":false,
+      "previous_response_id":"resp_main_1","input":[{"role":"user","content":"fixture"}]}"#;
+    let (main, main_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_main_{n}")))).await;
+    let (other, other_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_other_{n}")))).await;
+    let (f, ids) = pair(ClientId::Codex, &main, &other).await;
+    f.edit(Edit::ConcurrencyProvider {
+        id: ids[0].clone(),
+        max_concurrency: 1,
+    });
+    f.start().await;
+    let (status, _) = send(&f.gateway, "/v1/responses", &[], TURN).await;
+    assert_eq!(status, 200);
+
+    // The turn that follows the response waits for the provider it is at.
+    let held = occupy(&f, &ids[0]).await;
+    let gateway = f.gateway.clone();
+    let waiting = tokio::spawn(async move { send(&gateway, "/v1/responses", &[], NEXT).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    // It goes nowhere else: with that provider out of the ordinary queue the
+    // client is told so at once.
+    special(&f, 0);
+    let (status, body) = tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("the turn stayed in line")
+        .unwrap();
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
+    assert_eq!((main_seen.lock().len(), other_seen.lock().len()), (1, 0));
+    drop(held);
     f.stop().await;
 }

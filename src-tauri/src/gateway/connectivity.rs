@@ -117,7 +117,9 @@ pub(super) fn connection_failure(local_code: Option<&str>) -> bool {
 /// Probes the endpoint `route` just failed to reach. With `hold`, a request
 /// whose network is down waits here, outside its retry budget, until the
 /// endpoint answers; dropping the future ends the wait. A provider that loses
-/// live mode eligibility is never held or probed further.
+/// live mode eligibility is never held or probed further: for a request it
+/// had `taken` over, once it is sent nothing at all; for any other, once
+/// ordinary requests go to it no more.
 pub(super) async fn settle(
     gateway: &Gateway,
     route: &Route,
@@ -125,11 +127,19 @@ pub(super) async fn settle(
     budget: &WaitBudget,
     model: Option<&str>,
     hold: bool,
+    taken: bool,
 ) -> Verdict {
     if !settings.network_probe {
         return Verdict::Reachable;
     }
-    if !gateway.serves(&route.provider.id) {
+    let eligible = || {
+        if taken {
+            gateway.serves(&route.provider.id)
+        } else {
+            gateway.is_mode_eligible(&route.provider.id)
+        }
+    };
+    if !eligible() {
         return Verdict::Unreachable;
     }
     // The verdict may take as long as a freeze lasts. Until it comes the
@@ -162,7 +172,7 @@ pub(super) async fn settle(
         tokio::pin!(edited);
         edited.as_mut().enable();
         let state = *link.borrow_and_update();
-        if state != Link::Up && !gateway.serves(&route.provider.id) {
+        if state != Link::Up && !eligible() {
             return Verdict::Unreachable;
         }
         match state {
@@ -187,7 +197,7 @@ pub(super) async fn settle(
         tokio::select! {
             changed = link.changed() => {
                 if changed.is_err() {
-                    return if gateway.serves(&route.provider.id) {
+                    return if eligible() {
                         Verdict::Reachable
                     } else {
                         Verdict::Unreachable

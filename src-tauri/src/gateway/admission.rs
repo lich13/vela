@@ -90,15 +90,23 @@ impl State {
             .find(|entry| entry.providers.iter().any(|p| p == provider_id))
             .map(|entry| entry.wake.clone())
     }
+    /// Whether ordinary requests go to the provider `id` as the mode stands
+    /// (`Store::routes_to`).
+    fn routes_to(&self, id: &str) -> bool {
+        !self.special.contains(id)
+            && if self.manual {
+                self.selected.as_deref() == Some(id)
+            } else {
+                self.queued.contains(id)
+            }
+    }
     /// Whether the provider `id` is sent anything as the mode stands
     /// (`Store::serves`): one that only takes requests over is in either
-    /// mode. Whether a request is one it may have is its caller's to tell.
+    /// mode. A wait outside the queue ends on it, whichever request waits:
+    /// a provider turned to or from taking requests over is reset, which
+    /// ends the wait first.
     fn mode_eligible(&self, id: &str) -> bool {
-        if self.manual {
-            self.selected.as_deref() == Some(id) || self.special.contains(id)
-        } else {
-            self.queued.contains(id)
-        }
+        self.special.contains(id) || self.routes_to(id)
     }
 }
 /// A request waiting out a delay outside the admission queue.
@@ -272,6 +280,8 @@ pub struct Budget {
     intake: Option<(super::compaction::Intake, Option<String>)>,
     /// The abilities the request needs of its provider.
     needs: Needs,
+    /// A provider took the request over from the ordinary queue.
+    taken: bool,
 }
 impl Admission {
     /// Marks the request as sent; an unsent admission returns its RPM budget on drop.
@@ -318,6 +328,13 @@ impl Budget {
     pub(super) fn set_needs(&mut self, needs: Needs) {
         self.needs = needs;
     }
+    /// Whether a provider took the request over. One it took over waits for
+    /// any provider that is sent anything; any other only for the providers
+    /// ordinary requests go to, and leaves the line of one that is set to
+    /// take nothing else while it waits.
+    pub(super) fn set_taken(&mut self, taken: bool) {
+        self.taken = taken;
+    }
     /// Starts the queue wait over; what the request is bound to stays.
     pub(super) fn restart(&mut self, seconds: u64) {
         self.remaining = Duration::from_secs(seconds);
@@ -340,6 +357,7 @@ impl Budget {
             fixed_provider: false,
             intake: None,
             needs: Needs::NONE,
+            taken: false,
         }
     }
 }
@@ -1092,7 +1110,11 @@ impl Scheduler {
                     .filter(|r| {
                         s.limits.contains_key(&r.provider.id)
                             && s.versions.get(&r.provider.id) == Some(&r.provider.version)
-                            && s.mode_eligible(&r.provider.id)
+                            && if budget.taken {
+                                s.mode_eligible(&r.provider.id)
+                            } else {
+                                s.routes_to(&r.provider.id)
+                            }
                     })
                     .collect();
                 if matching.is_empty() {
