@@ -43,11 +43,53 @@ fn configs(raw: &str, settings: bool) -> Result<(YamlFile, BTreeMap<String, Mapp
     Ok((file, configs))
 }
 
+/// The default a file above the profiles names, which every profile starts
+/// its sessions with whatever its own patch says: `settings.yaml`'s where it
+/// names one, and otherwise the home patch's. With the provider it names now
+/// comes the one the same file named before the gateway wrote to it, as
+/// `snapshot` kept it. `None` where neither file names a default.
+pub(super) fn default_above(
+    home: &Path,
+    snapshot: Option<&Snapshot>,
+) -> Result<Option<(Option<String>, Option<String>)>> {
+    for (file, settings) in [("settings.yaml", true), (PATCH, false)] {
+        let provider = |raw: &str| -> Result<Option<Option<String>>> {
+            let (_, configs) = configs(raw, settings)?;
+            let default = configs.get(DEFAULT);
+            Ok(default.map(|config| string(config.get("provider"))))
+        };
+        let Some(raw) = text(&home.join(file))? else {
+            continue;
+        };
+        let Some(named) = provider(&raw)? else {
+            continue;
+        };
+        let kept = snapshot.and_then(|kept| {
+            if settings {
+                kept.settings.as_ref()
+            } else {
+                kept.home_patch.as_ref()
+            }
+        });
+        let before = match kept.and_then(|change| change.before.as_deref()) {
+            Some(raw) => provider(raw)?.flatten(),
+            None => None,
+        };
+        return Ok(Some((named, before)));
+    }
+    Ok(None)
+}
+
+/// Writes the route, and for a profile made the default the default, into
+/// the files above the profiles that name them. With `keep_above` the
+/// default there is left as it stands: the user pointed it elsewhere, and
+/// the profile is made the default in its own patch alone.
 pub(super) fn prepare(
     input: &mut Input,
     options: &Options,
     route: &Mapping,
     previous: Option<&Snapshot>,
+    keep_above: bool,
 ) -> Result<()> {
     if let Some(previous) = previous.filter(|p| p.active) {
         check(previous, input)?;
@@ -62,7 +104,8 @@ pub(super) fn prepare(
             }
             providers.set(ROUTE, route.clone());
         }
-        if let Some(default) = configs.get(DEFAULT).filter(|_| options.make_default) {
+        let set = options.make_default && !keep_above;
+        if let Some(default) = configs.get(DEFAULT).filter(|_| set) {
             default.set("provider", ROUTE);
             if previous.is_none_or(|p| !p.active) || options.model.is_some() {
                 default.set(

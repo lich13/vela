@@ -604,16 +604,24 @@ impl Gateway {
             .ok_or_else(|| error("API 凭据缺失"))?;
         let mut next = s.store.clone();
         next.settings.port = self.listener_view().port;
-        let id = if let Some(existing) = next
-            .providers
-            .iter()
-            .find(|provider| provider.base_url == base && provider.token == token)
-        {
+        // The provider the import makes is the one chosen, which ordinary
+        // requests go to: one kept to what it takes over is none of those,
+        // and stays as it is beside a provider made of the same key.
+        let id = if let Some(existing) = next.providers.iter().find(|provider| {
+            provider.base_url == base && provider.token == token && !provider.special_only
+        }) {
             existing.id.clone()
         } else {
+            // Grok's searches are Responses requests, which a provider on
+            // another protocol is never sent: as in its form, it takes none.
+            let delegate = if p.profile.connection.protocol == Protocol::Responses {
+                self.new_provider_delegate(&base)
+            } else {
+                Default::default()
+            };
             next.edit(
                 Edit::SaveProvider {
-                    delegate: self.new_provider_delegate(&base),
+                    delegate,
                     end_on_message_stop: None,
                     filter_count_tokens: None,
                     buffer_complete_response: None,

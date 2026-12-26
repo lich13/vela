@@ -1661,3 +1661,172 @@ async fn a_provider_imported_on_attach_takes_the_tools_only_deepseek_s_own_api_h
         DESKTOP.replace("https://relay.example.invalid/v1", &own)
     );
 }
+
+/// A profile made since the others were attached, with nothing in its patch.
+fn add_profile(home: &Path, name: &str) {
+    let path = home.join("profiles").join(name);
+    fs::create_dir_all(&path).unwrap();
+    fs::copy(
+        home.join("profiles/web/package.json"),
+        path.join("package.json"),
+    )
+    .unwrap();
+    fs::write(path.join(PATCH), EMPTY).unwrap();
+}
+
+/// The file above the profiles a default is named in for all of them:
+/// `settings.yaml`, or the home patch.
+fn above(home: &Path, settings: bool) -> PathBuf {
+    home.join(if settings { "settings.yaml" } else { PATCH })
+}
+/// The config of the default that file names.
+fn config_above(file: &YamlFile, settings: bool) -> Option<Mapping> {
+    let doc = file.document()?;
+    if settings {
+        doc.as_mapping()?.get_mapping(DEFAULT)
+    } else {
+        let (_, row) = find_row(&doc.as_sequence()?, DEFAULT).unwrap()?;
+        row.get_mapping("config")
+    }
+}
+/// Names `relay` there before anything is attached, as a profile's own
+/// default would.
+fn name_relay_above(home: &Path, settings: bool) {
+    let row = "- id: agent-default-model\n  config: {provider: relay, model: fixture-model}\n";
+    fs::write(above(home, settings), if settings { ABOVE } else { row }).unwrap();
+}
+fn pointed_above(home: &Path, settings: bool) -> Option<String> {
+    let raw = fs::read_to_string(above(home, settings)).unwrap();
+    let file = YamlFile::from_str(&raw).unwrap();
+    string(config_above(&file, settings)?.get("provider"))
+}
+/// Points the default there at `provider` by hand.
+fn point_above(home: &Path, settings: bool, provider: &str) {
+    let path = above(home, settings);
+    let file = YamlFile::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let config = config_above(&file, settings).unwrap();
+    config.set("provider", provider);
+    fs::write(&path, file.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_sync_that_keeps_what_was_picked_leaves_the_default_named_above_the_profiles() {
+    const FOUR: [&str; 4] = ["acp", "desktop", "headless", "web"];
+    for settings in [true, false] {
+        // Asked for before the gateway has looked, and after it has let go.
+        for seen in [false, true] {
+            let (home, _parent, gateway) = fixture();
+            let named = || pointed_above(home.path(), settings);
+            name_relay_above(home.path(), settings);
+            attach_all(home.path(), &gateway).await;
+            take_tools(home.path(), &gateway);
+            assert_eq!(named().as_deref(), Some(ROUTE));
+            // Every profile is pointed at DeepSeek's own key in the file
+            // above them, and then a profile is added.
+            point_above(home.path(), settings, "deepseek-official");
+            let mut watch = Watch::default();
+            if seen {
+                gateway.follow_dsh(&mut watch);
+                assert!(ALL.iter().all(|profile| !kept(&gateway, profile)));
+            }
+            add_profile(home.path(), "acp");
+            let revision = gateway.try_view().unwrap().revision;
+            let result = gateway
+                .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                .await
+                .unwrap();
+            assert!(result.results.iter().all(|r| r.status == "success"));
+            assert_eq!(active(&gateway), FOUR);
+            // The default stays where the user pointed it, for the profile
+            // added as for the others: each has the route, and none starts
+            // its sessions with it or sends it a tool.
+            let stands = |gateway: &Gateway| {
+                assert_eq!(named().as_deref(), Some("deepseek-official"));
+                assert_eq!(gateway.try_view().unwrap().current.state, Kind::Official);
+                for profile in FOUR {
+                    assert!(routed(home.path(), profile), "{profile} has no route");
+                    assert!(!sent(home.path(), profile), "{profile} sends a tool");
+                }
+                // The one added names the route in its own patch, for when
+                // the file above names nothing.
+                assert_eq!(default_provider(home.path(), "acp").as_deref(), Some(ROUTE));
+            };
+            stands(&gateway);
+            // The gateway finds the one added started elsewhere like the
+            // rest, and writes nothing more.
+            gateway.follow_dsh(&mut watch);
+            assert!(FOUR.iter().all(|profile| !kept(&gateway, profile)));
+            stands(&gateway);
+
+            // A sync that keeps nothing takes every default back, the one
+            // above the profiles with them.
+            attach_all(home.path(), &gateway).await;
+            assert_eq!(named().as_deref(), Some(ROUTE));
+            assert_attached(home.path(), &gateway, &FOUR);
+            gateway.stop_dsh(false).await.unwrap();
+            assert_eq!(named().as_deref(), Some("relay"));
+            for profile in FOUR {
+                assert!(!routed(home.path(), profile), "{profile} kept its route");
+            }
+            assert_eq!(default_provider(home.path(), "acp"), None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_default_picked_above_the_profiles_while_none_was_attached_is_not_taken_back() {
+    for settings in [true, false] {
+        for mode in ["start", "resume", "sync"] {
+            let (home, parent, gateway) = fixture();
+            let named = || pointed_above(home.path(), settings);
+            name_relay_above(home.path(), settings);
+            attach_all(home.path(), &gateway).await;
+            take_tools(home.path(), &gateway);
+            assert_eq!(named().as_deref(), Some(ROUTE));
+            let (_parent, gateway) = if mode == "resume" {
+                gateway.stop_for_exit().await.unwrap();
+                reopen(home.path(), parent, gateway).await
+            } else {
+                gateway.stop_dsh(false).await.unwrap();
+                (parent, gateway)
+            };
+            // The stop put back what the file named before, and the user
+            // points it at DeepSeek's own key with every profile given back.
+            assert!(active(&gateway).is_empty(), "{mode}");
+            assert_eq!(named().as_deref(), Some("relay"));
+            point_above(home.path(), settings, "deepseek-official");
+            match mode {
+                "start" => {
+                    let revision = gateway.view().revision;
+                    gateway.start(&revision, home.path()).await.unwrap();
+                }
+                "resume" => {
+                    gateway.resume(home.path()).await.unwrap();
+                }
+                // A sync that keeps what was picked finds it with nothing
+                // running.
+                _ => {
+                    let revision = gateway.try_view().unwrap().revision;
+                    let result = gateway
+                        .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                        .await
+                        .unwrap();
+                    assert!(result.results.iter().all(|r| r.status == "success"));
+                }
+            }
+            // Every profile comes back attached, and none with its default:
+            // their sessions start where the user pointed them all.
+            assert_eq!(active(&gateway), ALL, "{mode}");
+            assert_eq!(named().as_deref(), Some("deepseek-official"), "{mode}");
+            assert_eq!(gateway.try_view().unwrap().current.state, Kind::Official);
+            for profile in ALL {
+                assert!(routed(home.path(), profile), "{mode}: {profile}");
+                assert!(!kept(&gateway, profile), "{mode}: {profile}");
+                assert!(!sent(home.path(), profile), "{mode}: {profile}");
+            }
+            gateway.stop_dsh(false).await.unwrap();
+            assert_eq!(named().as_deref(), Some("deepseek-official"), "{mode}");
+            assert!(ALL.iter().all(|profile| !routed(home.path(), profile)));
+        }
+    }
+}

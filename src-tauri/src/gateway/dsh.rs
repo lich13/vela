@@ -906,13 +906,16 @@ fn prepare_shared(
     tools: web::Wanted,
     previous: Option<&Snapshot>,
     shared: Option<&Snapshot>,
+    keep_above: bool,
 ) -> Result<Snapshot> {
     let port = settings.port;
     let set_model = options.model.is_some() || previous.is_none_or(|s| !s.active);
     // The web tools go where the profile's sessions start once this is
     // written: with the route where it is made the default, elsewhere where
     // the default is handed back, and otherwise where the user has them start.
-    let follows = options.make_default
+    // A default kept above the profile (`keep_above`) is where they start
+    // whatever is made the default in its own patch.
+    let follows = (options.make_default && !keep_above)
         || (previous.is_none_or(|s| !(s.active && s.options.make_default))
             && routed(input.home()?, &options.profile)?);
     let tools = tools.of_profile(follows);
@@ -1070,7 +1073,7 @@ fn prepare_shared(
     if set_model {
         options.model = model.map(str::to_owned);
     }
-    overlays::prepare(input, &options, &route, shared)?;
+    overlays::prepare(input, &options, &route, shared, keep_above)?;
     check_written(input)?;
     options.model = model.map(str::to_owned);
     let mut result = Snapshot {
@@ -1496,7 +1499,8 @@ fn settle_away(home: &Path, store: &mut super::model::Store) -> bool {
 /// attached. One given back with its default, to be attached with it again,
 /// whose row now names a provider that is neither the route nor the one the
 /// stop put back there, was pointed there by the user since: its default is
-/// theirs from here, and the profile comes back attached without it. A row
+/// theirs from here, and the profile comes back attached without it. So was
+/// every profile where a file above them names such a provider. A row
 /// taken out, as DSH does for the provider it ships with, is what a stop
 /// leaves of a row the gateway made, and is not told from it. Returns whether
 /// any profile was marked.
@@ -1508,7 +1512,7 @@ fn settle_chosen(home: &Path, store: &mut super::model::Store) -> bool {
     let mut changed = false;
     let kept = |p: &&mut ProfileSnapshot| !p.active && p.options.make_default;
     for profile in profiles.values_mut().filter(kept) {
-        if !chosen(home, profile).unwrap_or(false) {
+        if !chosen(home, dsh, profile).unwrap_or(false) {
             continue;
         }
         profile.options.make_default = false;
@@ -1522,9 +1526,16 @@ fn settle_chosen(home: &Path, store: &mut super::model::Store) -> bool {
     }
     changed
 }
-/// Whether the default's row of a profile that is not attached names a
-/// provider the user chose since the profile was given back.
-fn chosen(home: &Path, profile: &ProfileSnapshot) -> Result<bool> {
+/// Whether the default of a profile that is not attached names a provider
+/// the user chose since the profile was given back: in the profile's own
+/// row, or in the file above the profiles that names the default of them
+/// all, which `shared` kept as it was before the gateway.
+fn chosen(home: &Path, shared: &Snapshot, profile: &ProfileSnapshot) -> Result<bool> {
+    if let Some((Some(named), before)) = overlays::default_above(home, Some(shared))? {
+        if named != ROUTE && Some(&named) != before.as_ref() {
+            return Ok(true);
+        }
+    }
     let input = Input::read(home, &profile.options.profile)?;
     let named = find_row(
         &sequence(input.patch.before.as_deref().unwrap_or("[]"))?,
@@ -1541,12 +1552,12 @@ fn chosen(home: &Path, profile: &ProfileSnapshot) -> Result<bool> {
 /// sessions of an attached one start elsewhere than with the route, and one
 /// that is not attached was given back without its default, or had it chosen
 /// since.
-fn left(home: &Path, profile: &ProfileSnapshot) -> bool {
+fn left(home: &Path, shared: &Snapshot, profile: &ProfileSnapshot) -> bool {
     if profile.active {
         // One that cannot be read is taken to stand as it was left.
         routed(home, &profile.options.profile).map_or(!profile.options.make_default, |r| !r)
     } else {
-        !profile.options.make_default || chosen(home, profile).unwrap_or(false)
+        !profile.options.make_default || chosen(home, shared, profile).unwrap_or(false)
     }
 }
 /// Follows what the user chose in DSH of each profile's default, attached
@@ -1832,6 +1843,7 @@ pub(super) fn commit_mapping(
             tools,
             Some(&profile),
             Some(&snapshot),
+            false,
         )?;
         input.unchanged_layers()?;
         if let Some(profile) = prepared.profiles.get(&prepared.options.profile) {
@@ -1923,6 +1935,9 @@ impl Gateway {
             },
         })
     }
+    /// Attaches `options.profile` as `options` says. With `keep_above` a
+    /// default the files above the profiles name is left as it stands
+    /// (`overlays::prepare`).
     async fn attach_dsh_locked(
         &self,
         home: &Path,
@@ -1930,6 +1945,7 @@ impl Gateway {
         expected: &str,
         preview: Option<&str>,
         import: bool,
+        keep_above: bool,
     ) -> Result<View> {
         models::require_chat(options.protocol)?;
         let (old, token) = {
@@ -2031,6 +2047,7 @@ impl Gateway {
             web::wanted(&imported),
             previous.as_ref(),
             old.as_ref(),
+            keep_above,
         )?;
         let mut s = self.0.inner.lock();
         if self.view_revision_with_listener(&s, &listener.revision) != expected {
@@ -2478,6 +2495,7 @@ mod tests {
             web::Wanted::default(),
             previous,
             previous,
+            false,
         )
     }
     pub(super) fn current(
@@ -2501,7 +2519,7 @@ mod tests {
             }
             let _listener = self.0.registry.lifecycle.lock().await;
             let _lifecycle = self.0.lifecycle.lock().await;
-            self.attach_dsh_locked(home, options, expected, preview, true)
+            self.attach_dsh_locked(home, options, expected, preview, true, false)
                 .await
         }
     }

@@ -127,6 +127,7 @@ impl Profile {
             Wanted { search, fetch },
             self.snapshot.as_ref(),
             self.snapshot.as_ref(),
+            false,
         )
         .unwrap();
         self.save(&input);
