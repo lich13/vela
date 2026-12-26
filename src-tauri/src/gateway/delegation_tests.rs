@@ -206,16 +206,16 @@ async fn listed(client: ClientId, upstreams: &[&LoopbackServer]) -> (Fixture, Ve
         .collect();
     (f, ids)
 }
-/// Takes the only slot of the provider `id`, for as long as the result lives.
+/// Takes the only slot of the provider `id`, for as long as the result lives:
+/// as a request it took over does, so that one that takes nothing else may
+/// be filled as well.
 async fn occupy(f: &Fixture, id: &str) -> super::super::admission::Admission {
+    let mut budget = super::super::admission::Budget::new(1);
+    budget.set_taken(true);
     f.gateway
         .0
         .admission
-        .acquire(
-            &[f.gateway.route(id).unwrap()],
-            100,
-            &mut super::super::admission::Budget::new(1),
-        )
+        .acquire(&[f.gateway.route(id).unwrap()], 100, &mut budget)
         .await
         .unwrap()
 }
@@ -2179,5 +2179,80 @@ async fn a_codex_compaction_is_asked_of_the_threads_own_provider_before_any_othe
     .await;
     assert_eq!(status, 200);
     assert_eq!(seen(), (2, 1));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_in_line_for_a_provider_since_set_to_take_nothing_else_leaves_the_line_at_once() {
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    let (other, other_seen) = upstream(|n| answered(200, message(&format!("msg_other_{n}")))).await;
+    let (f, ids) = pair(ClientId::Claude, &main, &other).await;
+    f.edit(Edit::Mode {
+        mode: "manual".into(),
+    });
+    f.edit(Edit::Select { id: ids[0].clone() });
+    f.edit(Edit::ConcurrencyProvider {
+        id: ids[0].clone(),
+        max_concurrency: 1,
+    });
+    f.start().await;
+
+    // The chosen provider is full, and the request waits in line for it.
+    let held = occupy(&f, &ids[0]).await;
+    let gateway = f.gateway.clone();
+    let waiting = tokio::spawn(async move { send(&gateway, "/v1/messages", &[], ASKED).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    // Set to take nothing else, it is chosen no more: the request is the
+    // other's without waiting for the room it was in line for.
+    special(&f, 0);
+    assert_eq!(f.gateway.view().selected.as_deref(), Some(ids[1].as_str()));
+    let (status, body) = tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("the request stayed in line")
+        .unwrap();
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_other_1").as_bytes())
+    );
+    assert_eq!((main_seen.lock().len(), other_seen.lock().len()), (0, 1));
+    drop(held);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_turn_in_line_for_the_provider_its_response_is_at_is_refused_once_that_takes_nothing_else(
+) {
+    const NEXT: &[u8] = br#"{"model":"gpt-request-fixture","stream":false,
+      "previous_response_id":"resp_main_1","input":[{"role":"user","content":"fixture"}]}"#;
+    let (main, main_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_main_{n}")))).await;
+    let (other, other_seen) =
+        upstream(|n| answered(200, completed_response(&format!("resp_other_{n}")))).await;
+    let (f, ids) = pair(ClientId::Codex, &main, &other).await;
+    f.edit(Edit::ConcurrencyProvider {
+        id: ids[0].clone(),
+        max_concurrency: 1,
+    });
+    f.start().await;
+    let (status, _) = send(&f.gateway, "/v1/responses", &[], TURN).await;
+    assert_eq!(status, 200);
+
+    // The turn that follows the response waits for the provider it is at.
+    let held = occupy(&f, &ids[0]).await;
+    let gateway = f.gateway.clone();
+    let waiting = tokio::spawn(async move { send(&gateway, "/v1/responses", &[], NEXT).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    // It goes nowhere else: with that provider out of the ordinary queue the
+    // client is told so at once.
+    special(&f, 0);
+    let (status, body) = tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("the turn stayed in line")
+        .unwrap();
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
+    assert_eq!((main_seen.lock().len(), other_seen.lock().len()), (1, 0));
+    drop(held);
     f.stop().await;
 }

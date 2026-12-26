@@ -2293,11 +2293,13 @@ impl Exchange<'_> {
         self.capacity_retry_after = None;
         self.capacity_sources.clear();
     }
-    /// A provider that took the request over has it. Where that provider
-    /// fails it in passing the request is not sent there again after a
-    /// while, as it is to the provider a conversation is at: the next of
-    /// the kind's queue has it, or the ordinary queue, without the wait.
-    /// Endless mode keeps it there all the same (`retry_here`).
+    /// A provider that took the request over has it. The request is that
+    /// provider's while it is sent anything at all, where any other request
+    /// is a provider's only while ordinary requests go to it. Where the
+    /// provider fails it in passing, the request is not sent there again
+    /// after a while, as it is to the provider a conversation is at: the
+    /// next of the kind's queue has it, or the ordinary queue, without the
+    /// wait. Endless mode keeps it there all the same (`retry_here`).
     fn taken(&self) -> bool {
         self.ordinary.is_some()
     }
@@ -2755,6 +2757,7 @@ impl Exchange<'_> {
                 self.request_budget,
                 self.plan.model.as_deref(),
                 true,
+                self.taken(),
             )
             .await
         } else {
@@ -3095,13 +3098,14 @@ impl Exchange<'_> {
     }
     /// Takes a slot at one of the candidates.
     async fn admit(&mut self, candidates: &[Route]) -> Result<Admission, End> {
-        let taken = self.ordinary.is_some();
+        let taken = self.taken();
         // A provider that takes the request over is first only offered it:
         // with no room there, the next of its queue is asked before the
         // request waits for any of them.
         // A provider endless mode has fixed the request to is waited for.
         let offered =
             self.ordinary.as_ref().is_some_and(|o| !o.waits) && self.claude_owner.is_none();
+        self.wait_budget.set_taken(taken);
         let admission = self
             .gateway
             .0
@@ -3595,6 +3599,7 @@ impl Exchange<'_> {
                 self.request_budget,
                 self.plan.model.as_deref(),
                 stranded,
+                self.taken(),
             )
             .await
             {

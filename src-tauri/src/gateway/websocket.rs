@@ -1891,6 +1891,7 @@ async fn connect(
                             request_budget,
                             current_model.as_deref(),
                             !fallback,
+                            false,
                         ),
                     )
                     .await?
