@@ -2481,7 +2481,16 @@ impl Gateway {
                 protocol,
                 delegate,
             } => {
-                let delegate = delegate.or_everything(self.0.client, deepseek::official(&base_url));
+                // Grok's searches are Responses requests, which a provider
+                // on another protocol is never sent: as in its form, it
+                // takes none.
+                let unsearched = self.0.client == ClientId::Grok
+                    && protocol != provider_protocol::Protocol::Responses;
+                let delegate = if unsearched {
+                    delegate
+                } else {
+                    delegate.or_everything(self.0.client, deepseek::official(&base_url))
+                };
                 let link = Edit::ImportLink {
                     base_url,
                     token,

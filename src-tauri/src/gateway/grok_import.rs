@@ -612,9 +612,16 @@ impl Gateway {
         }) {
             existing.id.clone()
         } else {
+            // Grok's searches are Responses requests, which a provider on
+            // another protocol is never sent: as in its form, it takes none.
+            let delegate = if p.profile.connection.protocol == Protocol::Responses {
+                self.new_provider_delegate(&base)
+            } else {
+                Default::default()
+            };
             next.edit(
                 Edit::SaveProvider {
-                    delegate: self.new_provider_delegate(&base),
+                    delegate,
                     end_on_message_stop: None,
                     filter_count_tokens: None,
                     buffer_complete_response: None,

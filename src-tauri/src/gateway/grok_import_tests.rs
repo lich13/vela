@@ -1118,3 +1118,44 @@ fn an_import_leaves_a_provider_kept_to_what_it_takes_over_and_makes_one_of_its_o
     assert_eq!(again.selected, view.selected);
     assert_eq!(kept(), before);
 }
+
+#[test]
+fn a_provider_made_by_an_import_or_a_link_takes_searches_on_responses_alone() {
+    // Grok's searches are Responses requests: a provider on another protocol
+    // is never sent one, and its form offers no switch for them.
+    for protocol in [
+        Protocol::Responses,
+        Protocol::ChatCompletions,
+        Protocol::Messages,
+    ] {
+        let searched = protocol == Protocol::Responses;
+        let backend = format!("api_backend = \"{}\"", protocol.name());
+        let config = IMPORT_CONFIG.replacen("api_backend = \"responses\"", &backend, 1);
+        let fixture = Fixture::new(&config, Some(IMPORT_ENV));
+        let view = fixture.commit(&fixture.valid_preview(None, true)).unwrap();
+        let [imported] = view.providers.as_slice() else {
+            panic!("{} providers", view.providers.len());
+        };
+        assert_eq!(imported.protocol, Some(protocol));
+        assert_eq!(imported.take_web_search, searched, "{protocol:?}");
+
+        let fixture = Fixture::new(IMPORT_CONFIG, Some(IMPORT_ENV));
+        let link = super::Edit::ImportLink {
+            base_url: "https://link.example.invalid/v1".into(),
+            token: "fixture-link-key".into(),
+            display_name: "Fixture".into(),
+            protocol,
+            delegate: Default::default(),
+        };
+        let revision = fixture.gateway.view().revision;
+        let view = fixture
+            .gateway
+            .edit(link, &revision, &fixture.home)
+            .unwrap();
+        let [linked] = view.providers.as_slice() else {
+            panic!("{} providers", view.providers.len());
+        };
+        assert_eq!(linked.protocol, Some(protocol));
+        assert_eq!(linked.take_web_search, searched, "{protocol:?}");
+    }
+}
