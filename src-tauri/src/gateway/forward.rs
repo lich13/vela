@@ -2195,11 +2195,20 @@ impl Exchange<'_> {
     }
     /// Whether the ordinary queue could have the request now, as the client
     /// sent it: one of the providers planned for it that ordinary requests
-    /// still go to serves its model and what it needs, and has room.
+    /// still go to serves its model and what it needs, is one the thread
+    /// policy lets the request go to, and has room. The policy is read as
+    /// `candidates` applies it to a request that has just arrived, without
+    /// binding the conversation to anything.
     fn ordinary_serves(&self) -> bool {
-        let (ids, routes, requirement) = match &self.ordinary {
-            Some(o) => (&o.ids, &o.routes, &o.requirement),
-            None => (&self.ids, &self.routes, &self.plan.requirement),
+        let (ids, routes, requirement, pinned, ownership) = match &self.ordinary {
+            Some(o) => (&o.ids, &o.routes, &o.requirement, &o.pinned, &o.ownership),
+            None => (
+                &self.ids,
+                &self.routes,
+                &self.plan.requirement,
+                &self.plan.pinned,
+                &self.plan.ownership,
+            ),
         };
         let candidates: Vec<_> = ids
             .iter()
@@ -2210,12 +2219,38 @@ impl Exchange<'_> {
                     && requirement.allows(route.provider.allowed_models.as_deref())
                     && self.gateway.admits(route, self.plan.needs)
             })
+            .cloned()
             .collect();
+        let candidates = match ownership.as_ref().filter(|_| pinned.is_none()) {
+            // A conversation handed on after its compaction has its owner to
+            // go back to, whichever provider is to receive it.
+            Some(lease) if lease.handoff => candidates
+                .into_iter()
+                .filter(|route| lease.owner.as_deref() == Some(&route.provider.id))
+                .collect(),
+            Some(lease) => lease.preview_after_failure(candidates, requirement),
+            None if self.unidentified(pinned) => {
+                super::compaction::unidentified_candidates(candidates)
+            }
+            None => candidates,
+        };
         self.gateway
             .0
             .admission
-            .peek(&candidates, requirement)
+            .peek(&candidates.iter().collect::<Vec<_>>(), requirement)
             .contains(&super::admission::Gate::Ready)
+    }
+    /// Whether a request planned with `pinned`, which follows no
+    /// conversation, is kept from the providers that ask for new or
+    /// compacted conversations alone: so it is where the client's
+    /// conversations each stay with a provider and the queue chooses, an
+    /// errand and a search that names its conversation aside.
+    fn unidentified(&self, pinned: &Option<String>) -> bool {
+        self.plan.threads
+            && self.mode == "auto"
+            && pinned.is_none()
+            && !self.plan.auxiliary
+            && (!self.plan.owned_search || self.plan.thread.is_none())
     }
     /// Whether a request a provider took over has somewhere to go once that
     /// provider has not served it: the next provider of the kind's queue, or
@@ -2917,12 +2952,7 @@ impl Exchange<'_> {
                     &mut self.wait_budget,
                 )
             };
-        } else if self.plan.threads
-            && self.mode == "auto"
-            && self.plan.pinned.is_none()
-            && !self.plan.auxiliary
-            && (!self.plan.owned_search || self.plan.thread.is_none())
-        {
+        } else if self.unidentified(&self.plan.pinned) {
             candidates = super::compaction::unidentified_candidates(candidates);
         }
         let unbounded = self.claude_owner.is_some()

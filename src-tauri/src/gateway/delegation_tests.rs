@@ -2012,3 +2012,53 @@ async fn a_stream_its_taker_opens_with_a_failure_is_not_kept_there_either() {
     assert_eq!(rows[0].attempts.len(), 2);
     f.stop().await;
 }
+
+#[tokio::test]
+async fn a_request_the_ordinary_queue_would_not_take_waits_for_its_busy_taker() {
+    const SEARCH: &[u8] = br#"{"model":"gpt-request-fixture","query":"fixture"}"#;
+    let found = |_| {
+        answered(
+            200,
+            r#"{"model":"gpt-request-fixture","results":[]}"#.into(),
+        )
+    };
+    let (main, main_seen) = upstream(found).await;
+    let (side, side_seen) = upstream(found).await;
+    let (f, ids) = pair(ClientId::Codex, &main, &side).await;
+    searches(&f, 1, Some(("", "")));
+    special(&f, 1);
+    // The ordinary queue's only provider has room, and takes none but new
+    // threads: a search that names no thread is none of its requests.
+    f.edit(Edit::TakeoverProvider {
+        id: ids[0].clone(),
+        handoff_after_compaction: None,
+        take_new_threads: Some(true),
+    });
+    f.edit(Edit::ConcurrencyProvider {
+        id: ids[1].clone(),
+        max_concurrency: 1,
+    });
+    f.start().await;
+
+    // Room in the ordinary queue is none for this search: it waits in line
+    // for its taker.
+    let held = occupy(&f, &ids[1]).await;
+    let gateway = f.gateway.clone();
+    let waiting =
+        tokio::spawn(async move { send(&gateway, "/v1/alpha/search", &[], SEARCH).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    drop(held);
+    let (status, _) = waiting.await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (0, 1));
+    // Without the taker it has no provider.
+    f.edit(Edit::QueueProvider {
+        id: ids[1].clone(),
+        queued: false,
+    });
+    let (status, _) = send(&f.gateway, "/v1/alpha/search", &[], SEARCH).await;
+    assert_eq!(status, 503);
+    assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (0, 1));
+    f.stop().await;
+}
