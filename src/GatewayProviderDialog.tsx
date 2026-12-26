@@ -1258,7 +1258,7 @@ function ProviderApiForm({
                 reviewOffered && (
                   <label
                     className="provider-search-setting provider-takeover-model"
-                    title="勾选后，命令自动审批不交给本供应商，仍由队列里的其他供应商处理"
+                    title="勾选后，命令自动审批不按接管交给本供应商：由其他承接方处理，没有时按普通请求选路"
                   >
                     <input
                       type="checkbox"
