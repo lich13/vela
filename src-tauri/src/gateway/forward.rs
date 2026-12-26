@@ -2241,6 +2241,14 @@ impl Exchange<'_> {
         self.capacity_retry_after = None;
         self.capacity_sources.clear();
     }
+    /// A provider that took the request over has it. Where that provider
+    /// fails it in passing the request is not sent there again after a
+    /// while, as it is to the provider a conversation is at: the next of
+    /// the kind's queue has it, or the ordinary queue, without the wait.
+    /// Endless mode keeps it there all the same (`retry_here`).
+    fn taken(&self) -> bool {
+        self.ordinary.is_some()
+    }
     /// The model the client asked for, whatever the request is routed as.
     fn client_model(&self) -> Option<&str> {
         self.ordinary
@@ -3465,6 +3473,7 @@ impl Exchange<'_> {
         // Header timeouts still use the separate no-replay boundary.
         let retry_same = connection
             && replayable
+            && !self.taken()
             && !self.plan.unknown_affinity
             && self.ordinary_attempts <= self.settings.max_retries
             && ((route.client_id == super::ClientId::Codex
@@ -4136,6 +4145,7 @@ impl Exchange<'_> {
             && !model_error
             && !capacity
             && !hard_rejection
+            && !self.taken()
             && !self.plan.unknown_affinity
             && self.ordinary_attempts <= self.settings.max_retries
             && ((route.client_id == super::ClientId::Codex
@@ -4938,6 +4948,7 @@ impl Exchange<'_> {
             }
             protocol.finish(Some(status.as_u16()), code::HTTP);
             let retry_same = initial_service_error
+                && !self.taken()
                 && !self.plan.unknown_affinity
                 && self.ordinary_attempts <= self.settings.max_retries
                 && (self.plan.pinned.as_deref() == Some(&route.provider.id)

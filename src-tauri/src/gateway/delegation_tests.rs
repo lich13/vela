@@ -1909,3 +1909,106 @@ async fn a_request_whose_taker_is_cooling_is_the_ordinary_queues_at_once() {
     assert!(rows.iter().any(|row| row.attempts.len() == 1));
     f.stop().await;
 }
+
+#[tokio::test]
+async fn a_request_its_taker_fails_in_passing_is_not_kept_there_for_the_time_the_taker_names() {
+    // Codex goes back to the provider a conversation is at once that fails
+    // in passing, after the time the provider names. A taker is none: with
+    // the request's whole budget shorter than that time, the ordinary queue
+    // still has the request at once.
+    for failure in [Some(503), Some(429), None] {
+        let (main, main_seen) =
+            upstream(|n| answered(200, completed_response(&format!("resp_main_{n}")))).await;
+        let (side, side_seen) = upstream(move |_| {
+            Response::builder()
+                .status(failure.unwrap_or(503))
+                .header("content-type", "application/json")
+                .header("retry-after", "30")
+                .body(full(
+                    r#"{"error":{"type":"server_error","message":"fixture failure"}}"#,
+                ))
+                .unwrap()
+        })
+        .await;
+        let (f, ids) = pair(ClientId::Codex, &main, &side).await;
+        if failure.is_none() {
+            let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            f.edit(form(serde_json::json!({
+                "id": ids[1],
+                "baseUrl": format!("http://127.0.0.1:{}/v1", closed.local_addr().unwrap().port()),
+                "token": FIXTURE_KEY,
+            })));
+        }
+        takes(&f, 1, None, Some("aux-model"));
+        special(&f, 1);
+        let mut settings = f.gateway.view().settings.clone();
+        settings.retry_budget_seconds = 3;
+        f.edit(Edit::Settings { settings });
+        f.start().await;
+
+        let started = std::time::Instant::now();
+        let (status, body) = send(
+            &f.gateway,
+            "/v1/responses",
+            &[("x-openai-subagent", "guardian")],
+            TURN,
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_ref()),
+            (200, completed_response("resp_main_1").as_bytes()),
+            "{failure:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(900),
+            "{failure:?}"
+        );
+        assert_eq!(
+            (main_seen.lock().len(), side_seen.lock().len()),
+            (1, usize::from(failure.is_some())),
+            "{failure:?}"
+        );
+        assert_eq!(main_seen.lock()[0].as_ref(), TURN, "{failure:?}");
+        let rows = recorded_once(&f.usage, |rows| ended_at(rows, 1, &ids[0])).await;
+        assert_eq!(rows[0].attempts.len(), 2, "{failure:?}");
+        f.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_stream_its_taker_opens_with_a_failure_is_not_kept_there_either() {
+    let (main, main_seen) = upstream(|n| answered(200, message(&format!("msg_main_{n}")))).await;
+    // The service fails once the stream has opened, and names a time long
+    // after the request's whole budget.
+    let (side, side_seen) = upstream(|_| {
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .header("retry-after", "30")
+            .body(full(concat!(
+                "event: error\n",
+                r#"data: {"type":"error","error":{"type":"api_error","message":"fixture stream failure"}}"#,
+                "\n\n"
+            )))
+            .unwrap()
+    })
+    .await;
+    let (f, ids) = pair(ClientId::Claude, &main, &side).await;
+    takes(&f, 1, None, Some("aux-model"));
+    special(&f, 1);
+    let mut settings = f.gateway.view().settings.clone();
+    settings.retry_budget_seconds = 3;
+    f.edit(Edit::Settings { settings });
+    f.start().await;
+
+    let started = std::time::Instant::now();
+    let (status, body) = send(&f.gateway, "/v1/messages", &[AUXILIARY], ASKED).await;
+    assert_eq!(
+        (status, body.as_ref()),
+        (200, message("msg_main_1").as_bytes())
+    );
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert_eq!((main_seen.lock().len(), side_seen.lock().len()), (1, 1));
+    let rows = recorded_once(&f.usage, |rows| ended_at(rows, 1, &ids[0])).await;
+    assert_eq!(rows[0].attempts.len(), 2);
+    f.stop().await;
+}
