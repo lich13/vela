@@ -1337,13 +1337,9 @@ impl Core {
         });
         self.revision = self.revision.wrapping_add(1);
     }
-    pub fn switch_account(&mut self, id: &str, expected: &str) -> Result<ViewState> {
-        if crate::gateway::manages_auth(&self.data_dir, &self.home()) {
-            return Err(AppError::new(
-                code::GATEWAY_ACTIVE,
-                "请先关闭普通 API 网关并处理恢复事务，再切换账号",
-            ));
-        }
+    /// The login of the saved account `id`, to be written over an auth.json
+    /// at the revision `expected`.
+    fn login_to_switch(&mut self, id: &str, expected: &str) -> Result<String> {
         let state = self.state()?;
         if state.auth_revision != expected {
             return Err(AppError::new(
@@ -1358,7 +1354,21 @@ impl Core {
             .find(|p| p.id == id)
             .ok_or_else(|| AppError::new(code::ACCOUNT, "账号不存在"))?;
         auth_info(&profile.auth)?;
-        let raw = profile.auth.clone();
+        Ok(profile.auth.clone())
+    }
+    /// Whether `switch_account` could switch now, were no gateway managing
+    /// auth.json.
+    pub fn check_switch(&mut self, id: &str, expected: &str) -> Result<()> {
+        self.login_to_switch(id, expected).map(|_| ())
+    }
+    pub fn switch_account(&mut self, id: &str, expected: &str) -> Result<ViewState> {
+        if crate::gateway::manages_auth(&self.data_dir, &self.home()) {
+            return Err(AppError::new(
+                code::GATEWAY_ACTIVE,
+                "请先关闭普通 API 网关并处理恢复事务，再切换账号",
+            ));
+        }
+        let raw = self.login_to_switch(id, expected)?;
         let path = self.home().join("auth.json");
         let previous = storage::read_user_optional(&path)?;
         if storage::revision(previous.as_deref()) != expected {

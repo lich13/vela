@@ -491,13 +491,10 @@ pub fn blocks_gateway(data: &Path) -> bool {
     !matches!(load(data), Ok(None))
 }
 
-pub fn enable_with_switch<F: FnOnce() -> Result<()>>(
-    data: &Path,
-    home: &Path,
-    account_id: &str,
-    expected: &str,
-    switch_account: F,
-) -> Result<OfficialModeView> {
+/// Settles everything about turning the mode on that can be told without
+/// writing Codex's file: the file as it is to be, and the record that takes
+/// it back. `expected` is the revision the file has to be at.
+fn prepare(data: &Path, home: &Path, account_id: &str, expected: &str) -> Result<(String, Record)> {
     if let Some(record) = load(data)? {
         if !cleanup_settled_stage(data, &record) {
             return Err(AppError::new(
@@ -544,14 +541,33 @@ pub fn enable_with_switch<F: FnOnce() -> Result<()>>(
         });
     }
     let output = replace_lines(&text, &scan, &replacements);
-    let mut record = Record {
+    let record = Record {
         version: 1,
         enabled: false,
-        path: path.clone(),
+        path,
         fields,
         account_id: account_id.into(),
         stage: "enabling".into(),
     };
+    Ok((output, record))
+}
+
+/// Whether the mode could be turned on with Codex's file as it is now. A
+/// gateway that has the file taken over changes values in it and no more, so
+/// what is wrong with it is told before the gateway is stopped for the mode.
+pub fn check(data: &Path, home: &Path, expected: &str) -> Result<()> {
+    prepare(data, home, "", expected).map(|_| ())
+}
+
+pub fn enable_with_switch<F: FnOnce() -> Result<()>>(
+    data: &Path,
+    home: &Path,
+    account_id: &str,
+    expected: &str,
+    switch_account: F,
+) -> Result<OfficialModeView> {
+    let (output, mut record) = prepare(data, home, account_id, expected)?;
+    let path = record.path.clone();
     save(data, &record)?;
     if let Err(error) = storage::atomic_write_user(&path, output.as_bytes(), Some(expected)) {
         let _ = fs::remove_file(record_path(data));

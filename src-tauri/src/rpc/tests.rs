@@ -1,4 +1,5 @@
 use super::*;
+use crate::official;
 use std::collections::BTreeSet;
 
 /// The names in the array `export const <array> = ...[...]` of the frontend's
@@ -516,4 +517,185 @@ async fn deepseek_s_key_is_added_to_each_client_once_whatever_becomes_of_the_oth
         .unwrap();
     assert_eq!(answer, json!([{"clientId": "codex", "status": "added"}]));
     assert_eq!(providers(ClientId::Codex).as_array().unwrap().len(), 2);
+}
+
+/// A runtime with one saved ChatGPT account whose Codex signs in with an
+/// ordinary API key, with the gateway taking it over: both of Codex's files
+/// hold what the gateway wrote. `config` follows the provider's table.
+async fn codex_run_by_key(
+    root: &std::path::Path,
+    config: &str,
+) -> (Arc<crate::runtime::Runtime>, String, String) {
+    use crate::gateway::{free_port, Edit, Settings};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use serde_json::json;
+    let home = root.join(".codex");
+    std::fs::create_dir_all(root.join(".vela")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let client = |name: &str| root.join(name).to_string_lossy().into_owned();
+    std::fs::write(
+        root.join(".vela/accounts.json"),
+        json!({
+            "schema": 1,
+            "profiles": [],
+            "preferences": {
+                "codexHome": client(".codex"),
+                "claudeHome": client(".claude"),
+                "grokHome": client(".grok"),
+                "dshHome": client(".dsh"),
+                "piHome": client(".pi/agent"),
+                "cliPath": "",
+                "theme": "system",
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!("model_provider = 'custom'\n\n[model_providers.custom]\nbase_url = 'https://api.example.invalid/v1'\nrequires_openai_auth = true\n{config}"),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("auth.json"),
+        json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-test", "kept": true}).to_string(),
+    )
+    .unwrap();
+    let rt = crate::runtime::Runtime::at(
+        Arc::new(crate::runtime::Silent),
+        root.to_path_buf(),
+        home.clone(),
+    )
+    .unwrap();
+    let token = format!(
+        "e30.{}.fixture",
+        URL_SAFE_NO_PAD.encode(json!({"sub": "fixture", "email": "a@example.invalid"}).to_string())
+    );
+    let login = json!({
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "account_id": "fixture-workspace",
+            "access_token": token,
+            "id_token": token,
+            "refresh_token": "fixture-refresh",
+        },
+    })
+    .to_string();
+    let account = rt.core.lock().import_raw(&login, None).unwrap();
+    let codex = &rt.gateway;
+    let settings = Settings {
+        port: free_port(),
+        network_probe: false,
+        ..Default::default()
+    };
+    codex
+        .edit(Edit::Settings { settings }, &codex.view().revision, &home)
+        .unwrap();
+    codex.start(&codex.view().revision, &home).await.unwrap();
+    assert!(crate::gateway::manages_auth(&rt.data, &home));
+    (rt, account, login)
+}
+
+/// What a window sends to use the ChatGPT account `account`.
+fn official_request(rt: &crate::runtime::Runtime, account: &str) -> Value {
+    let state = rt.state().unwrap();
+    serde_json::json!({
+        "accountId": account,
+        "expectedAuthRevision": state.auth_revision,
+        "expectedConfigRevision": state.config_revision,
+    })
+}
+
+#[tokio::test]
+async fn the_official_account_takes_over_from_a_gateway_that_kept_its_key_in_auth_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, account, login) = codex_run_by_key(dir.path(), "").await;
+    let home = dir.path().join(".codex");
+    let answer = call(&rt, "use_official_account", official_request(&rt, &account))
+        .await
+        .unwrap();
+    assert_eq!(answer["officialMode"]["state"], "enabled");
+    assert!(!rt.gateway.view().running);
+    assert_eq!(
+        std::fs::read_to_string(home.join("auth.json")).unwrap(),
+        login
+    );
+    assert!(std::fs::read_to_string(home.join("config.toml"))
+        .unwrap()
+        .contains("# vela:official base_url = \"https://api.example.invalid/v1\""));
+}
+
+#[tokio::test]
+async fn what_keeps_the_official_account_from_use_is_told_before_the_gateway_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    // A line only the official mode writes, which it cannot tell from its own.
+    let (rt, account, _) =
+        codex_run_by_key(dir.path(), "# vela:official supports_websockets = true\n").await;
+    let home = dir.path().join(".codex");
+    let files = || {
+        ["config.toml", "auth.json"].map(|name| std::fs::read_to_string(home.join(name)).unwrap())
+    };
+    let taken = files();
+    let asked = official_request(&rt, &account);
+    let with = |key: &str, value: &str| {
+        let mut asked = asked.clone();
+        asked[key] = value.into();
+        asked
+    };
+    for (request, refused) in [
+        (asked.clone(), code::OFFICIAL_MODE),
+        (with("expectedAuthRevision", "stale"), code::CONFLICT),
+        (with("expectedConfigRevision", "stale"), code::CONFLICT),
+        (with("accountId", "nobody"), code::ACCOUNT),
+    ] {
+        let error = call(&rt, "use_official_account", request)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, refused, "{}", error.message);
+        assert!(rt.gateway.view().running, "{}", error.message);
+        assert_eq!(files(), taken, "{}", error.message);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_switch_to_the_official_account_is_followed_by_the_gateway_where_it_left_nothing()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, account, login) = codex_run_by_key(dir.path(), "").await;
+    let home = dir.path().join(".codex");
+    let files = || {
+        ["config.toml", "auth.json"].map(|name| std::fs::read_to_string(home.join(name)).unwrap())
+    };
+    let taken = files();
+    for (half_done, message) in [
+        (false, "写入失败；网关已恢复运行"),
+        (
+            true,
+            "写入失败；登录或配置未能完全还原，网关保持停用，请检查后再启用",
+        ),
+    ] {
+        let state = rt.state().unwrap();
+        let error = handlers::use_official_account_by(
+            &rt,
+            &account,
+            &state.auth_revision,
+            &state.config_revision,
+            |_| {
+                if half_done {
+                    std::fs::write(home.join("auth.json"), &login).unwrap();
+                }
+                Err(AppError::new(code::IO, "写入失败"))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            (code::IO, message)
+        );
+        assert_eq!(rt.gateway.view().running, !half_done);
+        assert!(!official::blocks_gateway(&rt.data));
+        assert_eq!(files() == taken, !half_done);
+    }
+    assert_eq!(files()[1], login);
 }
