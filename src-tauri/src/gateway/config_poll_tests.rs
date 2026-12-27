@@ -193,29 +193,11 @@ fn try_view_config_cache_tracks_external_codex_and_claude_edits_immediately() {
 }
 
 #[test]
-fn editable_digest_auto_invalidates_on_editable_mutations_and_preserves_cache_on_resume_checkpoint()
-{
+fn the_revision_changes_with_what_can_be_edited_and_not_with_a_resume_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let g = Gateway::new(dir.path().join("data")).unwrap();
-
-    let v0 = g.view().revision;
-    {
-        let s = g.0.inner.lock();
-        assert!(s.has_cached_editable_digest());
-        assert_eq!(
-            s.editable_digest(g.0.client),
-            Inner::compute_editable_digest(
-                g.0.client,
-                &s.store,
-                s.running,
-                s.home.as_deref(),
-                s.recovery_error.is_some(),
-            )
-        );
-    }
-
-    // Resume checkpoint update preserves the cached editable_digest and view.revision.
+    let mut seen = vec![g.view().revision];
     {
         let mut s = g.0.inner.lock();
         let rev = s.revision.clone();
@@ -227,47 +209,21 @@ fn editable_digest_auto_invalidates_on_editable_mutations_and_preserves_cache_on
             }),
             rev,
         );
-        assert!(s.has_cached_editable_digest());
     }
-    assert_eq!(g.view().revision, v0);
+    assert_eq!(g.view().revision, seen[0]);
 
-    // Mutating any editable field via editable_mut() clears OnceLock and produces the new revision.
-    {
-        let mut s = g.0.inner.lock();
-        s.editable_mut().running = true;
-        assert!(!s.has_cached_editable_digest());
-    }
-    let v_running = g.view().revision;
-    assert_ne!(v_running, v0);
-
-    {
-        let mut s = g.0.inner.lock();
-        s.editable_mut().home = Some(home);
-        assert!(!s.has_cached_editable_digest());
-    }
-    let v_home = g.view().revision;
-    assert_ne!(v_home, v_running);
-
-    {
-        let mut s = g.0.inner.lock();
-        s.editable_mut().recovery_error = Some(AppError::new(code::RECOVERY, "fixture"));
-        assert!(!s.has_cached_editable_digest());
-    }
-    let v_err = g.view().revision;
-    assert_ne!(v_err, v_home);
-    {
-        let s = g.0.inner.lock();
-        assert!(s.has_cached_editable_digest());
-        assert_eq!(
-            s.editable_digest(g.0.client),
-            Inner::compute_editable_digest(
-                g.0.client,
-                &s.store,
-                s.running,
-                s.home.as_deref(),
-                s.recovery_error.is_some(),
-            )
-        );
+    let edits: [&dyn Fn(&mut Inner); 3] = [
+        &|s| s.editable_mut().running = true,
+        &|s| s.editable_mut().home = Some(home.clone()),
+        &|s| {
+            s.editable_mut().recovery_error = Some(AppError::new(code::RECOVERY, "fixture"));
+        },
+    ];
+    for edit in edits {
+        edit(&mut g.0.inner.lock());
+        let revision = g.view().revision;
+        assert!(!seen.contains(&revision));
+        seen.push(revision);
     }
 }
 

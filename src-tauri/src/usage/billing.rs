@@ -455,12 +455,9 @@ impl Service {
             links: super::pi_links::Links::load(Some(&self.0.data_dir)),
             ..request.clone()
         };
-        let mut syncing = self.0.syncing.lock();
-        if *syncing {
+        let Some(syncing) = self.0.begin_sync() else {
             return Err(failure("用量正在同步，请完成后导出"));
-        }
-        *syncing = true;
-        drop(syncing);
+        };
         let result = (|| {
             let pricing = self.prices()?.frozen();
             let settings = self.settings();
@@ -475,7 +472,7 @@ impl Service {
             }
             Ok(result)
         })();
-        *self.0.syncing.lock() = false;
+        drop(syncing);
         let _ = self.0.events.send(());
         result
     }

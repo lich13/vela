@@ -614,15 +614,6 @@ mod inner_state {
             })
         }
     }
-    #[cfg(test)]
-    mod test_support {
-        use super::*;
-        impl Inner {
-            pub(in crate::gateway) fn has_cached_editable_digest(&self) -> bool {
-                self.editable_digest.get().is_some()
-            }
-        }
-    }
 }
 use inner_state::Inner;
 

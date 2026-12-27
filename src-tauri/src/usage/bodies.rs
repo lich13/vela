@@ -1,9 +1,10 @@
 //! Compact immutable metadata without changing records, SQL filters or IPC shapes.
-use super::model::failure;
+use super::model::{database, failure};
 use crate::storage::{self, Result};
 use rusqlite::{params, Connection};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
 // SQL needs only these small projections; pages/details restore the lossless
 // payload. Keep JSON expressions indexable without decompressing every record.
@@ -153,7 +154,7 @@ pub(super) fn detach_price_basis(connection: &Connection, price: &mut Value) -> 
     connection
         .prepare_cached("INSERT OR IGNORE INTO price_bases(hash,body) VALUES(?1,?2)")
         .and_then(|mut stmt| stmt.execute(params![hash, body]))
-        .map_err(|_| failure("价格快照保存失败"))?;
+        .map_err(|error| database(error, "价格快照保存失败"))?;
     let object = price
         .as_object_mut()
         .ok_or_else(|| failure("价格快照无效"))?;
@@ -173,7 +174,7 @@ pub(super) fn attach_price_basis(connection: &Connection, price: &mut Value) -> 
     let basis: String = connection
         .prepare_cached("SELECT body FROM price_bases WHERE hash=?1")
         .and_then(|mut statement| statement.query_row([reference], |row| row.get(0)))
-        .map_err(|_| failure("价格快照缺失，记录已保留"))?;
+        .map_err(|error| database(error, "价格快照缺失，记录已保留"))?;
     let basis = serde_json::from_str(&basis).map_err(|_| failure("价格快照无效"))?;
     let object = price
         .as_object_mut()
@@ -189,16 +190,17 @@ pub(super) fn detach_bases(connection: &Connection, value: &mut Value) -> Result
     prices(value, &mut |price| detach_price_basis(connection, price))
 }
 
-/// Deletes the archived payload of a stored daily body that is going away.
+/// Deletes the archived payload of a stored daily body that is going away,
+/// and notes that what it referred to may go as well.
 pub(super) fn retire(connection: &Connection, body: &str) -> Result<()> {
     let value: Value = serde_json::from_str(body).map_err(|_| failure("用量元数据无效"))?;
     if let Some(id) = value.get("_usageArchive").and_then(Value::as_i64) {
         connection
             .prepare_cached("DELETE FROM v12_archives WHERE rid=?1")
             .and_then(|mut statement| statement.execute([id]))
-            .map_err(|_| failure("用量归档清理失败"))?;
+            .map_err(|error| database(error, "用量归档清理失败"))?;
     }
-    Ok(())
+    super::storage_v12::mark_orphans(connection)
 }
 
 pub(super) fn decode<T: DeserializeOwned>(connection: &Connection, body: &str) -> Result<T> {
@@ -209,6 +211,9 @@ pub(super) fn decode<T: DeserializeOwned>(connection: &Connection, body: &str) -
     serde_json::from_value(value).map_err(|_| failure("用量记录无效"))
 }
 
+/// Deletes the price bases nothing refers to any more. Where something stored
+/// cannot be read, what it refers to is not known: every basis stays, and the
+/// mark `price_bases_kept` has the maintenance status say so.
 pub(super) fn prune_orphan_price_bases(connection: &Connection) -> Result<()> {
     let any: bool = connection
         .query_row("SELECT EXISTS(SELECT 1 FROM price_bases)", [], |row| {
@@ -218,6 +223,21 @@ pub(super) fn prune_orphan_price_bases(connection: &Connection) -> Result<()> {
     if !any {
         return Ok(());
     }
+    let mark = match referenced_bases(connection)? {
+        Some(referenced) => {
+            delete_bases_except(connection, &referenced)?;
+            "DELETE FROM metadata WHERE key='price_bases_kept'"
+        }
+        None => "INSERT OR IGNORE INTO metadata VALUES('price_bases_kept','1')",
+    };
+    connection
+        .execute(mark, [])
+        .map_err(|_| failure("价格快照清理失败"))?;
+    Ok(())
+}
+/// The bases that rollups and records refer to, or none where one of those
+/// cannot be read.
+fn referenced_bases(connection: &Connection) -> Result<Option<HashSet<String>>> {
     let mut rollups = {
         let mut stmt = connection
             .prepare("SELECT body FROM daily")
@@ -233,10 +253,10 @@ pub(super) fn prune_orphan_price_bases(connection: &Connection) -> Result<()> {
             .ok()
             .and_then(|stored| stored["_usageArchive"].as_i64())
     });
-    let mut referenced = std::collections::HashSet::new();
+    let mut referenced = HashSet::new();
     for body in rollups {
         let Ok(mut payload) = unpack(connection, &body) else {
-            return Ok(());
+            return Ok(None);
         };
         let _ = prices(&mut payload, &mut |price| {
             if let Some(hash) = price.get("basisRef").and_then(Value::as_str) {
@@ -258,10 +278,10 @@ pub(super) fn prune_orphan_price_bases(connection: &Connection) -> Result<()> {
         let mut rows = stmt.query([]).map_err(|_| failure("价格快照读取失败"))?;
         while let Some(row) = rows.next().map_err(|_| failure("价格快照读取失败"))? {
             let Ok(Ok(bytes)) = row.get_ref(0).map(|v| v.as_blob()) else {
-                return Ok(());
+                return Ok(None);
             };
             let Some(mut shape) = super::storage_v12::shared_value(bytes) else {
-                return Ok(());
+                return Ok(None);
             };
             if let Some(hash) = shape.pointer("/price/basisRef").and_then(Value::as_str) {
                 referenced.insert(hash.to_owned());
@@ -274,6 +294,9 @@ pub(super) fn prune_orphan_price_bases(connection: &Connection) -> Result<()> {
             });
         }
     }
+    Ok(Some(referenced))
+}
+fn delete_bases_except(connection: &Connection, referenced: &HashSet<String>) -> Result<()> {
     let hashes = {
         let mut stmt = connection
             .prepare("SELECT hash FROM price_bases")

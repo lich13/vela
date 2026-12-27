@@ -65,6 +65,7 @@ mod tool_use;
 mod usage_recovery_tests;
 #[cfg(test)]
 mod web_fetch_tests;
+use crate::errors::code;
 use crate::storage::{self, Result};
 use model::*;
 use parking_lot::{Mutex, RwLock};
@@ -114,6 +115,8 @@ struct Inner {
     /// When the reading of each client's sessions that last came to an end
     /// began: all that had ended by then has been read.
     sessions_read: Mutex<std::collections::BTreeMap<String, i64>>,
+    /// What the last reading of each client's sessions knew of their files.
+    known_files: Mutex<std::collections::BTreeMap<String, sessions::Memory>>,
     events: broadcast::Sender<()>,
     antigravity_quota: OneAtATime<Result<QuotaRound>>,
     /// Told whenever an Antigravity account's quota is saved or refreshed (`true` when periods changed).
@@ -178,8 +181,31 @@ pub struct State {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maintenance: Option<String>,
 }
+/// Held while sessions are read or a bill is exported, one at a time. However
+/// that comes to an end, the next can begin.
+struct Syncing<'a>(&'a Mutex<bool>);
+impl Drop for Syncing<'_> {
+    fn drop(&mut self) {
+        *self.0.lock() = false;
+    }
+}
 impl Inner {
-    fn persist_pending(&self, record: &Record) -> Result<()> {
+    fn begin_sync(&self) -> Option<Syncing<'_>> {
+        let was = std::mem::replace(&mut *self.syncing.lock(), true);
+        (!was).then(|| Syncing(&self.syncing))
+    }
+    /// Leaves a record on the disk for the writer to try again. One that can
+    /// be left nowhere is lost, and counted.
+    fn persist_or_count(&self, record: &Record, extension: &str) {
+        if let Err(error) = self.spool(record, extension) {
+            *self.pending_error.lock() = Some(error.message);
+            self.dropped_records
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    /// Files a record as `json`, to be written later, or as `bad`: one that
+    /// cannot be written, kept for a look at it and never tried again.
+    fn spool(&self, record: &Record, extension: &str) -> Result<()> {
         let _guard = self.spool_lock.lock();
         if record.id.is_empty()
             || record.id.len() > 64
@@ -209,7 +235,7 @@ impl Inner {
             );
             count += 1;
         }
-        let path = dir.join(format!("{}.json", record.id));
+        let path = dir.join(format!("{}.{extension}", record.id));
         if !path.exists()
             && (count >= 4096 || size.saturating_add(bytes.len() as u64) > 32 * 1024 * 1024)
         {
@@ -238,6 +264,7 @@ impl Inner {
             }
         };
         let mut records = Vec::new();
+        let mut aside = false;
         for entry in entries {
             if records.len() >= limit {
                 break;
@@ -245,7 +272,9 @@ impl Inner {
             let loaded = (|| -> Result<Option<(PathBuf, Record)>> {
                 let entry = entry.map_err(|_| failure("用量待写目录无法完整读取"))?;
                 let path = entry.path();
-                if path.extension().and_then(|v| v.to_str()) != Some("json") {
+                let extension = path.extension().and_then(|v| v.to_str());
+                if extension != Some("json") {
+                    aside |= extension == Some("bad");
                     return Ok(None);
                 }
                 if !entry
@@ -257,8 +286,11 @@ impl Inner {
                 }
                 let bytes = storage::read_bounded(&path, 2 * 1024 * 1024)?
                     .ok_or_else(|| failure("用量待写记录已被外部移除"))?;
-                let record = serde_json::from_slice(&bytes)
-                    .map_err(|_| failure("用量待写记录损坏，已保留现场"))?;
+                let Ok(record) = serde_json::from_slice(&bytes) else {
+                    set_aside(&path)?;
+                    aside = true;
+                    return Ok(None);
+                };
                 Ok(Some((path, record)))
             })();
             match loaded {
@@ -274,8 +306,19 @@ impl Inner {
                 .store(false, std::sync::atomic::Ordering::Release);
             let _ = std::fs::remove_dir(self.directory.join("pending"));
         }
+        if aside {
+            self.pending_error.lock().get_or_insert_with(|| {
+                "有用量记录无法写入，已保留在 usage/pending 的 .bad 文件中，其余记录不受影响".into()
+            });
+        }
         records
     }
+}
+/// Leaves a pending file that cannot be written where it is, under a name the
+/// writer does not try.
+fn set_aside(path: &Path) -> Result<()> {
+    std::fs::rename(path, path.with_extension("bad"))
+        .map_err(|_| failure("用量待写记录无法移开，已保留现场"))
 }
 fn load_settings(path: &Path) -> (Settings, Option<String>) {
     let bytes = match storage::read_optional(path) {
@@ -352,6 +395,7 @@ impl Service {
             syncing: Mutex::new(false),
             report: Mutex::new(Default::default()),
             sessions_read: Mutex::new(Default::default()),
+            known_files: Mutex::new(Default::default()),
             events,
             antigravity_quota: Default::default(),
             antigravity_quota_events,
@@ -386,6 +430,7 @@ impl Service {
                 // Reserve half a batch for persisted retries so a continuous
                 // stream of new requests cannot starve the disk spool.
                 batch.extend(receiver.try_iter().take(63).flatten());
+                let fresh = batch.len();
                 let pending = if inner.has_pending.load(Ordering::Acquire) {
                     let old_pending_error = inner.pending_error.lock().clone();
                     let loaded = inner.pending_records(128usize.saturating_sub(batch.len()));
@@ -429,43 +474,35 @@ impl Service {
                         ));
                         inner.repairs_active.store(true, Ordering::Release);
                     }
-                    store
+                    let refused = store
                         .as_mut()
                         .ok_or_else(|| failure("用量数据库不可用"))?
-                        .write_batch(&batch, None)?;
+                        .write_each(&batch)?;
                     *inner.write_error.lock() = None;
                     let _ = inner.events.send(());
-                    Ok::<_, storage::AppError>(())
+                    Ok::<_, storage::AppError>(refused)
                 })();
                 match result {
-                    Ok(()) => {
-                        if !pending.is_empty() {
-                            let _guard = inner.spool_lock.lock();
-                            for (path, _) in pending {
+                    Ok(refused) => {
+                        for place in refused.iter().filter(|place| **place < fresh) {
+                            inner.persist_or_count(&batch[*place], "bad");
+                        }
+                        // The next look at the directory finds what is left,
+                        // or that nothing is.
+                        let _guard = inner.spool_lock.lock();
+                        for (place, (path, _)) in pending.iter().enumerate() {
+                            if refused.contains(&(fresh + place)) {
+                                let _ = set_aside(path);
+                            } else {
                                 let _ = std::fs::remove_file(path);
-                            }
-                            let any_left = std::fs::read_dir(inner.directory.join("pending"))
-                                .ok()
-                                .is_some_and(|mut it| {
-                                    it.any(|e| {
-                                        e.ok().is_some_and(|e| {
-                                            e.path().extension().and_then(|v| v.to_str())
-                                                == Some("json")
-                                        })
-                                    })
-                                });
-                            if !any_left && inner.pending_error.lock().is_none() {
-                                inner.has_pending.store(false, Ordering::Release);
-                                let _ = std::fs::remove_dir(inner.directory.join("pending"));
                             }
                         }
                     }
                     Err(e) => {
                         *inner.write_error.lock() = Some(e.message);
-                        for record in &batch {
-                            if let Err(e) = inner.persist_pending(record) {
-                                *inner.write_error.lock() = Some(e.message);
-                            }
+                        // The rest are on the disk already.
+                        for record in &batch[..fresh] {
+                            inner.persist_or_count(record, "json");
                         }
                         let _ = inner.events.send(());
                         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -591,7 +628,10 @@ impl Service {
     }
     pub fn query<T>(&self, f: impl FnOnce(&mut store::Store) -> Result<T>) -> Result<T> {
         let mut guard = self.0.store.lock();
-        f(guard.as_mut().ok_or_else(|| failure("用量数据库不可用"))?)
+        let store = guard
+            .as_mut()
+            .ok_or_else(|| storage::AppError::new(code::STORE, "用量数据库不可用"))?;
+        f(store)
     }
     /// Queries never hold the writer mutex. WAL provides a consistent snapshot
     /// while session parsing and short write batches continue independently.
@@ -687,32 +727,21 @@ impl Service {
         let at = now();
         let cutoff = query::bucket(at - 30 * 86_400_000, 86_400_000);
         let result = (|| -> Result<()> {
-            let mut progressed = false;
-            let mut archived = false;
-            loop {
-                let step = self.query(|store| store.archive_details_step(at))?;
-                // A record looked at and left as it is frees nothing.
-                progressed |= step.updated || step.packed;
-                archived |= step.updated;
-                if !step.more {
-                    break;
-                }
+            while self.query(|store| store.archive_details_step(at))? {
                 std::thread::yield_now();
             }
             while self.query(|store| store.archive_daily_step(cutoff))? {
-                progressed = true;
-                archived = true;
                 std::thread::yield_now();
             }
-            let needs_reclaim = progressed || self.query(|store| store.needs_reclaim())?;
-            if !needs_reclaim {
-                return self.query(|store| store.finish_compact(cutoff, archived));
+            let reclaim = self.query(|store| {
+                store.finish_compact(cutoff)?;
+                store.needs_reclaim()
+            })?;
+            if reclaim {
+                self.0.readers.lock().clear();
+                self.query(|store| store.reclaim_space())?;
             }
-            self.0.readers.lock().clear();
-            self.query(|store| {
-                store.finish_compact(cutoff, archived)?;
-                store.reclaim_space()
-            })
+            Ok(())
         })();
         if let Err(error) = &result {
             *self.0.error.lock() = Some(error.message.clone());
@@ -725,14 +754,9 @@ impl Service {
         roots: Vec<(String, Result<PathBuf>)>,
         rebuild: Option<&str>,
     ) -> Result<State> {
-        {
-            let mut busy = self.0.syncing.lock();
-            if *busy {
-                drop(busy);
-                return Ok(self.state());
-            }
-            *busy = true;
-        }
+        let Some(syncing) = self.0.begin_sync() else {
+            return Ok(self.state());
+        };
         {
             let mut reports = self.0.report.lock();
             for (client, _) in &roots {
@@ -815,7 +839,7 @@ impl Service {
                 }
             }
         }
-        *self.0.syncing.lock() = false;
+        drop(syncing);
         *self.0.error.lock() = result
             .as_ref()
             .err()
@@ -839,12 +863,8 @@ impl Service {
         let _ = self.0.events.send(());
         Ok(true)
     }
-    pub async fn update_prices(&self, force: bool) -> Result<pricing::View> {
-        let before = self.prices()?.content_version();
-        let view = self.prices()?.update(force).await?;
-        if !force && before == self.prices()?.content_version() {
-            return Ok(view);
-        }
+    pub async fn update_prices(&self) -> Result<pricing::View> {
+        let view = self.prices()?.update().await?;
         let s = self.clone();
         tokio::task::spawn_blocking(move || s.backfill_prices())
             .await
@@ -924,8 +944,13 @@ impl sessions::Repository for SessionStore {
     fn cursor(&self, id: &str) -> Result<Option<String>> {
         self.reader.cursor(id)
     }
-    fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
-        self.reader.cursors(ids)
+    fn take_memory(&mut self) -> sessions::Memory {
+        let mut known = self.service.0.known_files.lock();
+        known.remove(&self.client).unwrap_or_default()
+    }
+    fn keep_memory(&mut self, memory: sessions::Memory) {
+        let mut known = self.service.0.known_files.lock();
+        known.insert(self.client.clone(), memory);
     }
     fn generation(&self, source: &str) -> Result<u64> {
         self.reader.source_generation(source)
@@ -1023,13 +1048,7 @@ impl Drop for TraceInner {
             };
             // The writer is inside a long transaction: spool the record to disk,
             // where the same writer picks it up afterwards.
-            if let Err(error) = self.service.0.persist_pending(&record) {
-                *self.service.0.pending_error.lock() = Some(error.message);
-                self.service
-                    .0
-                    .dropped_records
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
+            self.service.0.persist_or_count(&record, "json");
             let _ = self.service.0.events.send(());
         }
     }

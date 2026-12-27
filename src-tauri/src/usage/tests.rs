@@ -333,6 +333,83 @@ fn codex_fork_skips_copied_prefix_and_finds_archived_parent() {
     assert_eq!(import(&mut store, &prices, "codex", &root).imported, 0);
 }
 
+/// A session file last written long enough ago to be done with.
+fn settle(path: &Path) {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+}
+
+#[test]
+fn a_file_left_as_it_was_keeps_its_cursor_unread_and_a_fork_still_finds_its_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path());
+    let root = dir.path().join("home");
+    let read = || {
+        let state = service
+            .sync_roots(vec![("codex".into(), Ok(root.clone()))], None)
+            .unwrap();
+        let report = &state.reports["codex"];
+        (report.files, report.imported, report.errors)
+    };
+    let parent = root.join("sessions/parent.jsonl");
+    let first = codex_count(
+        BASE + 100,
+        Some(counters(1000, 600, 40)),
+        Some(counters(1000, 600, 40)),
+    );
+    let more = codex_count(
+        BASE + 400,
+        Some(counters(1800, 1100, 85)),
+        Some(counters(800, 500, 45)),
+    );
+    write_jsonl(
+        &parent,
+        &[codex_meta("fixture-parent", None, BASE), first.clone()],
+    );
+    settle(&parent);
+    assert_eq!(read(), (1, 1, 0));
+    // A cursor nobody can read shows whether one is read.
+    let key = safe_id(&format!("codex:{}", parent.to_string_lossy()));
+    let cursor = |sql: &str| {
+        service
+            .query(|store| Ok(store.connection.execute(sql, [&key]).unwrap()))
+            .unwrap()
+    };
+    assert_eq!(cursor("UPDATE cursors SET body=x'00' WHERE id=?1"), 1);
+    write_jsonl(
+        &root.join("sessions/fork.jsonl"),
+        &[
+            codex_meta("fixture-fork", Some("fixture-parent"), BASE + 300),
+            first,
+            more.clone(),
+        ],
+    );
+    assert_eq!(read(), (2, 1, 0));
+    assert_eq!(
+        cursor("UPDATE cursors SET body=x'00' WHERE id=?1 AND body=x'00'"),
+        1
+    );
+    // Once the file goes on, so does its reading.
+    let mut file = fs::OpenOptions::new().append(true).open(&parent).unwrap();
+    writeln!(file, "{more}").unwrap();
+    drop(file);
+    let (files, _, errors) = read();
+    assert_eq!((files, errors), (2, 0));
+    assert_eq!(
+        cursor("UPDATE cursors SET body=x'00' WHERE id=?1 AND body=x'00'"),
+        0
+    );
+    let totals = service
+        .query(|store| store.dashboard(&all_time()))
+        .unwrap()
+        .totals;
+    assert_eq!((totals.requests, totals.tokens.output), (3, Some(130)));
+}
+
 #[test]
 fn claude_message_id_updates_replace_partial_usage_without_fabricating_http_status() {
     let (dir, mut store, prices) = fixture();
@@ -847,6 +924,184 @@ fn failed_session_rebuild_preserves_previous_records_and_cursor() {
     assert_eq!(page.rows[0].id, old_id);
 }
 
+/// A Codex request as `codex_count` tells it, answered with the id `response`.
+fn codex_answer(at: i64, total: Value, last: Value, response: &str) -> Value {
+    let mut line = codex_count(at, Some(total), Some(last));
+    line["payload"]["response_id"] = response.into();
+    line
+}
+
+/// What the gateway kept of a request it was told no usage of.
+fn unreported(id: &str, response: &str, at: i64) -> Record {
+    let mut r = record(id, "codex", "proxy", at);
+    r.attempts[0].response_id = Some(safe_id(response));
+    r.attempts[0].tokens = Tokens::default();
+    r
+}
+
+#[test]
+fn a_rebuild_replaces_the_sessions_it_read_and_keeps_those_whose_files_are_gone() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    let left = root.join("sessions/a-left.jsonl");
+    let gone = root.join("sessions/b-gone.jsonl");
+    let rate = |cost: &str| json!({"input_cost_per_token": cost, "output_cost_per_token": cost, "cache_read_input_token_cost": cost});
+    install_fixed(&prices, &[("gpt-fixture", rate("0.01"))]);
+    let first = codex_answer(
+        BASE + 100,
+        counters(100, 40, 1),
+        counters(100, 40, 1),
+        "fixture-first",
+    );
+    write_jsonl(
+        &left,
+        &[
+            codex_meta("fixture-left", None, BASE),
+            first.clone(),
+            codex_answer(
+                BASE + 200,
+                counters(300, 100, 3),
+                counters(200, 60, 2),
+                "fixture-second",
+            ),
+        ],
+    );
+    write_jsonl(
+        &gone,
+        &[
+            codex_meta("fixture-gone", None, BASE),
+            codex_answer(
+                BASE + 300,
+                counters(500, 200, 5),
+                counters(500, 200, 5),
+                "fixture-third",
+            ),
+        ],
+    );
+    store
+        .write_batch(
+            &[
+                unreported("fixture-gateway-second", "fixture-second", BASE + 200),
+                unreported("fixture-gateway-third", "fixture-third", BASE + 300),
+            ],
+            None,
+        )
+        .unwrap();
+    assert_eq!(import(&mut store, &prices, "codex", &root).imported, 3);
+    let lines: Vec<_> = ["fixture-left", "fixture-gone"]
+        .into_iter()
+        .flat_map(|session| {
+            let mut kept = store
+                .logs(&Filter {
+                    source: Some("sessions".into()),
+                    ..all_time()
+                })
+                .unwrap()
+                .rows;
+            kept.retain(|r| r.session_id == Some(safe_id(session)));
+            kept.sort_by_key(|r| r.finished_at);
+            kept
+        })
+        .collect();
+    assert_eq!(lines.len(), 3);
+    let detail = |store: &Store, id: &str| serde_json::to_value(store.detail(id).unwrap()).unwrap();
+    let kept = ["fixture-gateway-third", &lines[2].id].map(|id| detail(&store, id));
+    assert_eq!(kept[0]["attempts"][0]["tokens"]["input"], 300);
+    assert_eq!(kept[1]["duplicateOf"], "fixture-gateway-third");
+    assert_eq!(
+        store
+            .detail("fixture-gateway-second")
+            .unwrap()
+            .tokens()
+            .input,
+        Some(140)
+    );
+
+    // One file is gone, and the other no longer tells of its second request.
+    fs::remove_file(&gone).unwrap();
+    write_jsonl(&left, &[codex_meta("fixture-left", None, BASE), first]);
+    install_fixed(&prices, &[("gpt-fixture", rate("0.05"))]);
+    for _ in 0..2 {
+        sessions::sync(
+            &mut store,
+            &prices,
+            &Settings::default(),
+            "codex",
+            &root,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&store.detail(&lines[0].id).unwrap().attempts[0].price).unwrap(),
+            serde_json::to_value(&lines[0].attempts[0].price).unwrap()
+        );
+        assert!(store.detail(&lines[1].id).is_err());
+        let alone = store.detail("fixture-gateway-second").unwrap();
+        assert_eq!(alone.tokens().total(), None);
+        assert!(alone.gateway_reported.is_none() && alone.merged_sources.is_empty());
+        assert_eq!(
+            ["fixture-gateway-third", &lines[2].id].map(|id| detail(&store, id)),
+            kept
+        );
+    }
+    // The file back where it was is read from its start, and counted once.
+    write_jsonl(
+        &gone,
+        &[
+            codex_meta("fixture-gone", None, BASE),
+            codex_answer(
+                BASE + 300,
+                counters(500, 200, 5),
+                counters(500, 200, 5),
+                "fixture-third",
+            ),
+        ],
+    );
+    assert_eq!(import(&mut store, &prices, "codex", &root).imported, 1);
+    assert_eq!(store.dashboard(&all_time()).unwrap().totals.requests, 3);
+}
+
+#[test]
+fn a_rebuild_is_not_stopped_by_a_damaged_cursor_of_another_source() {
+    let (dir, mut store, prices) = fixture();
+    let root = dir.path().join("home");
+    let path = root.join("sessions/a.jsonl");
+    write_jsonl(
+        &path,
+        &[
+            codex_meta("fixture-session", None, BASE),
+            codex_count(BASE + 100, Some(counters(100, 40, 1)), None),
+        ],
+    );
+    assert_eq!(import(&mut store, &prices, "codex", &root).imported, 1);
+    store
+        .connection
+        .execute(
+            "INSERT INTO cursors(id,body) VALUES('fixture-damaged',x'28b52ffd00')",
+            [],
+        )
+        .unwrap();
+    let report = sessions::sync(
+        &mut store,
+        &prices,
+        &Settings::default(),
+        "codex",
+        &root,
+        true,
+    )
+    .unwrap();
+    assert_eq!((report.imported, report.errors), (1, 0));
+    let damaged: Vec<u8> = store
+        .connection
+        .query_row(
+            "SELECT body FROM cursors WHERE id='fixture-damaged'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(damaged, [0x28, 0xb5, 0x2f, 0xfd, 0]);
+}
+
 #[test]
 fn exact_response_id_deduplicates_across_sources_in_either_arrival_order() {
     for proxy_first in [false, true] {
@@ -907,6 +1162,7 @@ fn late_session_usage_completes_gateway_details_and_rebuild_restores_gateway_sna
     assert_eq!(original.final_attempt().unwrap().duration_ms, 425);
 
     let mut session = record("fixture-session-late-usage", "codex", "codex", BASE + 110);
+    session.session_id = Some("fixture-session".into());
     session.attempts[0].response_id = Some(response_id);
     session.attempts[0].tokens = Tokens {
         input: Some(100),
@@ -936,7 +1192,7 @@ fn late_session_usage_completes_gateway_details_and_rebuild_restores_gateway_sna
     assert_eq!(attempt.tokens.cache_read, Some(20));
     assert_eq!(attempt.price.as_ref().unwrap().cost, "0.1234");
 
-    store.rebuild("codex", &[], &[]).unwrap();
+    store.rebuild_empty("codex", "fixture-session").unwrap();
     assert!(store.detail(&session.id).is_err());
     let restored = store.detail(&gateway.id).unwrap();
     assert_eq!(store.logs(&Filter::default()).unwrap().total, 1);
@@ -1164,10 +1420,12 @@ fn store_rebuild_rolls_back_after_insert_failure_and_does_not_cross_sources() {
 #[test]
 fn successful_rebuild_replaces_only_its_source_and_is_idempotent() {
     let (_dir, mut store, _prices) = fixture();
+    let mut old = record("fixture-old", "codex", "codex", BASE + 100);
+    old.session_id = Some("fixture-session".into());
     store
         .write_batch(
             &[
-                record("fixture-old", "codex", "codex", BASE + 100),
+                old,
                 record("fixture-claude", "claude", "claude", BASE + 200),
                 record(
                     "fixture-proxy",
@@ -1179,13 +1437,14 @@ fn successful_rebuild_replaces_only_its_source_and_is_idempotent() {
             None,
         )
         .unwrap();
+    let fresh = r#"{"session":"fixture-session"}"#;
     let replacement = record("fixture-new", "codex", "codex", BASE + 20_000);
     for _ in 0..2 {
         store
             .rebuild(
                 "codex",
                 std::slice::from_ref(&replacement),
-                &[("fixture-cursor".into(), "fresh".into())],
+                &[("fixture-cursor".into(), fresh.into())],
             )
             .unwrap();
         assert_eq!(store.logs(&Filter::default()).unwrap().total, 3);
@@ -1195,7 +1454,7 @@ fn successful_rebuild_replaces_only_its_source_and_is_idempotent() {
         }
         assert_eq!(
             store.cursor("fixture-cursor").unwrap().as_deref(),
-            Some("fresh")
+            Some(fresh)
         );
     }
     assert!(store.rebuild("proxy", &[], &[]).is_err());
@@ -2220,8 +2479,7 @@ fn an_old_record_is_looked_at_once_and_again_when_it_gets_its_price() {
     store.compact(at).unwrap();
     assert!(!store.detail(&kept.id).unwrap().detail_archived);
     // A later round has nothing to look at: none has grown old enough since.
-    let step = store.archive_details_step(at + 60_000).unwrap();
-    assert!(!step.more && !step.updated);
+    assert!(!store.archive_details_step(at + 60_000).unwrap());
 
     install_fixed(
         &prices,
@@ -2253,13 +2511,13 @@ fn detail_since_is_written_only_when_it_moves_on() {
             .query_row("SELECT total_changes()", [], |row| row.get(0))
             .unwrap()
     };
-    store.finish_compact(1_000, false).unwrap();
+    store.finish_compact(1_000).unwrap();
     let before = written(&store);
-    store.finish_compact(1_000, false).unwrap();
-    store.finish_compact(500, false).unwrap();
+    store.finish_compact(1_000).unwrap();
+    store.finish_compact(500).unwrap();
     assert_eq!(written(&store), before);
     assert_eq!(store.detail_since().unwrap(), 1_000);
-    store.finish_compact(2_000, false).unwrap();
+    store.finish_compact(2_000).unwrap();
     assert_eq!(written(&store), before + 1);
     assert_eq!(store.detail_since().unwrap(), 2_000);
 }

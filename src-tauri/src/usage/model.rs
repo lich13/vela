@@ -15,6 +15,21 @@ pub use crate::storage::now_ms as now;
 pub fn failure(message: &str) -> AppError {
     AppError::new(code::USAGE, message)
 }
+/// What a statement that failed comes to. A fault of the database as a whole,
+/// busy or out of space, carries a code of its own: another try may do. What
+/// is wrong with the values written, or with the row they met, is wrong every
+/// time; a function of ours that fails on them is told as a plain SQL error.
+pub(super) fn database(error: rusqlite::Error, message: &str) -> AppError {
+    use rusqlite::ErrorCode::{ConstraintViolation, TooBig, TypeMismatch, Unknown};
+    match error.sqlite_error_code() {
+        None | Some(ConstraintViolation | TooBig | TypeMismatch | Unknown) => failure(message),
+        Some(_) => AppError::new(code::STORE, message),
+    }
+}
+/// Whether the database as a whole failed, not what was written alone.
+pub(super) fn database_failed(error: &AppError) -> bool {
+    error.code == code::STORE
+}
 /// How long a service is left alone where it did not say for how long.
 const WAIT: i64 = 60_000;
 /// The longest a service is left alone, whatever it said.
