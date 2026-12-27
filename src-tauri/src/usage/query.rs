@@ -373,8 +373,8 @@ pub fn conditions(f: &Filter, alias: &str, status: bool) -> (String, Vec<Value>)
     }
     (terms.join(" AND "), args)
 }
-pub(super) const SUM:&str="coalesce(sum(requests),0),coalesce(sum(attempts),0),coalesce(sum(success),0),coalesce(sum(status_known),0),coalesce(sum(sessions),0),sum(input),sum(output),sum(cache_read),sum(cache_write),sum(cache_write_5m),sum(cache_write_1h),sum(image_input),sum(image_output),sum(audio_input),sum(audio_output),decimal_sum(cost),coalesce(sum(unpriced),0),coalesce(sum(duration_ms),0),coalesce(sum(measured_outputs),0),coalesce(sum(generation_ms),0),coalesce(sum(first_token_sum_ms),0),coalesce(sum(first_token_samples),0),coalesce(sum(cache_read_eligible),0),coalesce(sum(cache_input_eligible),0)";
-pub(super) fn totals(row: &Row<'_>, i: usize) -> rusqlite::Result<Totals> {
+const SUM:&str="coalesce(sum(requests),0),coalesce(sum(attempts),0),coalesce(sum(success),0),coalesce(sum(status_known),0),coalesce(sum(sessions),0),sum(input),sum(output),sum(cache_read),sum(cache_write),sum(cache_write_5m),sum(cache_write_1h),sum(image_input),sum(image_output),sum(audio_input),sum(audio_output),decimal_sum(cost),coalesce(sum(unpriced),0),coalesce(sum(duration_ms),0),coalesce(sum(measured_outputs),0),coalesce(sum(generation_ms),0),coalesce(sum(first_token_sum_ms),0),coalesce(sum(first_token_samples),0),coalesce(sum(cache_read_eligible),0),coalesce(sum(cache_input_eligible),0)";
+fn totals(row: &Row<'_>, i: usize) -> rusqlite::Result<Totals> {
     Ok(Totals {
         requests: row.get(i)?,
         attempts: row.get(i + 1)?,
@@ -494,7 +494,7 @@ pub(super) fn selection(f: &Filter, extra: &str) -> (String, Vec<Value>) {
 }
 /// Whether any attempt of a row's request has no price, for each row of `m`:
 /// all of its attempts are there, as `selection` reads every one of an owner.
-pub(super) const UNPRICED_REQUESTS: &str = ",CASE WHEN x.requests>0 AND (x.unpriced>0 OR max(x.unpriced>0) OVER (PARTITION BY x.kind,x.owner)) THEN x.requests ELSE 0 END unpriced_requests";
+const UNPRICED_REQUESTS: &str = ",CASE WHEN x.requests>0 AND (x.unpriced>0 OR max(x.unpriced>0) OVER (PARTITION BY x.kind,x.owner)) THEN x.requests ELSE 0 END unpriced_requests";
 fn grok_model_filter(f: &Filter) -> Option<&str> {
     (f.source.as_deref() == Some("grok_sessions"))
         .then(|| f.model.as_deref().filter(|model| !model.is_empty()))

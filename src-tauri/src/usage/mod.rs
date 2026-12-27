@@ -863,12 +863,8 @@ impl Service {
         let _ = self.0.events.send(());
         Ok(true)
     }
-    pub async fn update_prices(&self, force: bool) -> Result<pricing::View> {
-        let before = self.prices()?.content_version();
-        let view = self.prices()?.update(force).await?;
-        if !force && before == self.prices()?.content_version() {
-            return Ok(view);
-        }
+    pub async fn update_prices(&self) -> Result<pricing::View> {
+        let view = self.prices()?.update().await?;
         let s = self.clone();
         tokio::task::spawn_blocking(move || s.backfill_prices())
             .await

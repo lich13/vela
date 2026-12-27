@@ -2,7 +2,7 @@
 //! The trace records only SQL text needed for EXPLAIN; output is restricted to
 //! plan nodes, index names, row counts, and synthetic storage size.
 
-use super::super::model::{Attempt, Filter, Operation, Record, Tokens, Totals, OWN_ENTRY_KEY};
+use super::super::model::{Attempt, Filter, Operation, Record, Tokens, OWN_ENTRY_KEY};
 use super::*;
 use rusqlite::{ffi, Connection};
 use std::{
@@ -955,152 +955,37 @@ fn backfill_handles_nul_digest_deepseek_models_and_incremental_pack_skips_repack
     );
 }
 
-/// What each row of `m` carried before it was read by part: whether any
-/// attempt of its request had no price, looked up in the whole view.
-const UNPRICED_IN_VIEW: &str = ",CASE WHEN x.requests>0 AND (x.unpriced>0 OR EXISTS(SELECT 1 FROM usage_metrics a WHERE a.kind=x.kind AND a.owner=x.owner AND a.unpriced>0)) THEN x.requests ELSE 0 END unpriced_requests";
-
-fn grok_model(f: &Filter) -> bool {
-    f.source.as_deref() == Some("grok_sessions")
-        && f.model.as_deref().is_some_and(|model| !model.is_empty())
-}
-
-/// `m` as `query::selection` words it now, and as it was worded before: the
-/// owners selected joined to the whole view, and a grok model's rounds
-/// looked up in it.
-fn selections(f: &Filter, unpriced: bool) -> ([String; 2], Vec<rusqlite::types::Value>) {
-    let extra = if unpriced {
-        query::UNPRICED_REQUESTS
-    } else {
-        ""
-    };
-    let (now, args) = query::selection(f, extra);
-    let selected = &now[..now.find(", joined AS (").expect("selection reads by part")];
-    let (rounds, subset) = if grok_model(f) {
-        (",(SELECT max(turn.requests) FROM usage_metrics turn WHERE turn.kind=x.kind AND turn.owner=x.owner) matched_rounds", " WHERE x.model=?")
-    } else {
-        ("", "")
-    };
-    let extra = if unpriced { UNPRICED_IN_VIEW } else { "" };
-    let before = format!("{selected}, m AS (SELECT s.time,s.source,s.entry_key,x.*{rounds}{extra} FROM selected s JOIN usage_metrics x ON x.kind=s.kind AND x.owner=s.owner{subset}) ");
-    ([now, before], args)
-}
-
-/// The overview as it was read before: `m` from the whole view, and each
-/// panel from the whole of `m`.
-fn dashboard_before(c: &Connection, f: &Filter) -> String {
-    let grok = grok_model(f);
-    let all = Filter {
-        entry_key: None,
-        ..f.clone()
-    };
-    let ([_, cte], mut args) = selections(&all, !grok);
-    let chosen = match f.entry_key.as_deref() {
-        Some(OWN_ENTRY_KEY) => " WHERE entry_key IS NULL".to_owned(),
-        Some(id) => {
-            args.push(rusqlite::types::Value::Text(id.into()));
-            format!(" WHERE entry_key=?{}", args.len())
-        }
-        None => String::new(),
-    };
-    let cte = cte.replace("m AS (", "m AS MATERIALIZED (");
-    let sum = if grok {
-        query::SUM
-            .replace("sum(requests)", "sum(matched_rounds)")
-            .replace("sum(sessions)", "sum(matched_rounds)")
-    } else {
-        query::SUM.to_owned()
-    };
-    let sum = sum.replace("sum(measured_outputs)", "sum(CASE WHEN kind=1 THEN measured_outputs WHEN requests>0 AND output>0 AND generation_ms>0 THEN output ELSE 0 END)");
-    let total_sum = if grok {
-        sum.clone()
-    } else {
-        sum.replace(
-            "coalesce(sum(unpriced),0)",
-            "coalesce(sum(unpriced_requests),0)",
-        )
-    };
-    let count = if grok { "matched_rounds" } else { "requests" };
-    let source_sum=format!("coalesce(sum({count}),0),0,0,0,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'0',0,0,0,0,0,0,0,0");
-    let own = OWN_ENTRY_KEY;
-    let sql = format!("{cte}
-      SELECT 'totals','',{total_sum} FROM m{chosen}
-      UNION ALL SELECT 'provider',coalesce(provider,'session'),{sum} FROM m{chosen} GROUP BY coalesce(provider,'session')
-      UNION ALL SELECT 'model',coalesce(model,'unknown'),{sum} FROM m{chosen} GROUP BY coalesce(model,'unknown')
-      UNION ALL SELECT 'source',source,{source_sum} FROM m{chosen} GROUP BY source
-      UNION ALL SELECT 'key',coalesce(entry_key,'{own}'),{total_sum} FROM m GROUP BY coalesce(entry_key,'{own}')");
-    let mut statement = c.prepare(&sql).unwrap();
-    let rows = statement
-        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                query::totals(r, 2)?,
-            ))
-        })
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    let mut dashboard = Dashboard {
-        totals: Totals::default(),
-        providers: Vec::new(),
-        models: Vec::new(),
-        entry_keys: Vec::new(),
-        detail_since: 0,
-        sources: BTreeMap::new(),
-    };
-    for (panel, id, totals) in rows {
-        match panel.as_str() {
-            "totals" => dashboard.totals = totals,
-            "provider" => dashboard.providers.push(Group { id, totals }),
-            "model" => dashboard.models.push(Group { id, totals }),
-            "key" => dashboard.entry_keys.push(Group { id, totals }),
-            _ => {
-                dashboard.sources.insert(id, totals.requests);
-            }
-        }
-    }
-    for groups in [
-        &mut dashboard.providers,
-        &mut dashboard.models,
-        &mut dashboard.entry_keys,
-    ] {
-        groups.sort_by(|a, b| {
-            b.totals
-                .requests
-                .cmp(&a.totals.requests)
-                .then_with(|| a.id.cmp(&b.id))
+/// An overview in short: its totals, then the requests of each provider,
+/// model, key and source, those without a price after them.
+fn told(dashboard: &Dashboard) -> String {
+    let total = &dashboard.totals;
+    let count = |n: Option<u64>| n.map_or("-".into(), |n| n.to_string());
+    let groups = |groups: &[Group]| {
+        let groups = groups.iter().map(|group| {
+            let id = group.id.trim_start_matches("fixture-");
+            format!("{id}={}/{}", group.totals.requests, group.totals.unpriced)
         });
-    }
-    serde_json::to_string(&dashboard).unwrap()
-}
-
-/// The rows of `m`, as `query::selection` reads them now and as it read them
-/// before.
-fn metric_rows(c: &Connection, f: &Filter, unpriced: bool) -> [Vec<String>; 2] {
-    let (ctes, args) = selections(f, unpriced);
-    ctes.map(|cte| {
-        let mut statement = c.prepare(&format!("{cte} SELECT * FROM m")).unwrap();
-        let width = statement.column_count();
-        let mut rows = statement
-            .query_map(rusqlite::params_from_iter(args.iter()), |row| {
-                (0..width)
-                    .map(|i| {
-                        row.get::<_, rusqlite::types::Value>(i)
-                            .map(|value| format!("{value:?}"))
-                    })
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map(|values| values.join("|"))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        rows.sort();
-        rows
-    })
+        groups.collect::<Vec<_>>().join(" ")
+    };
+    format!(
+        "{} requests in {}, {} well, {} in {} out {} read, {} and {} unpriced; {}; {}; {}; {:?}",
+        total.requests,
+        total.attempts,
+        total.success,
+        count(total.tokens.input),
+        count(total.tokens.output),
+        count(total.tokens.cache_read),
+        total.cost,
+        total.unpriced,
+        groups(&dashboard.providers),
+        groups(&dashboard.models),
+        groups(&dashboard.entry_keys),
+        dashboard.sources,
+    )
 }
 
 #[test]
-fn metrics_read_by_part_are_the_metrics_read_from_the_whole_view() {
+fn an_overview_counts_each_request_once_by_every_filter() {
     use super::super::model::PriceSnapshot;
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
@@ -1142,6 +1027,9 @@ fn metrics_read_by_part_are_the_metrics_read_from_the_whole_view() {
                 retry.price = None;
                 record.attempts.insert(0, retry);
             }
+            if source == "proxy" && index % 2 == 0 {
+                record.entry_key = Some("fixture-key".into());
+            }
             if source == "proxy" && index % 3 == 0 {
                 // The session's own line of the request, which tells what the
                 // gateway did not: what the gateway said is kept as it was.
@@ -1168,70 +1056,104 @@ fn metrics_read_by_part_are_the_metrics_read_from_the_whole_view() {
         )
         .unwrap();
     assert!(changed > 0, "{originals} gateway originals, none changed");
+    let daily: u64 = store
+        .connection
+        .query_row("SELECT count(*) FROM daily", [], |row| row.get(0))
+        .unwrap();
+    assert!(daily > 0);
 
-    let filters = [
-        Filter::default(),
-        Filter {
-            source: Some("proxy".into()),
-            ..Filter::default()
-        },
-        Filter {
-            source: Some("sessions".into()),
-            ..Filter::default()
-        },
-        Filter {
-            source: Some("grok_sessions".into()),
-            ..Filter::default()
-        },
-        Filter {
-            source: Some("grok_sessions".into()),
-            model: Some("fixture-model-retry".into()),
-            ..Filter::default()
-        },
-        Filter {
-            source: Some("proxy".into()),
-            model: Some("fixture-model-0".into()),
-            ..Filter::default()
-        },
-        Filter {
-            source: Some("proxy".into()),
-            provider: Some("fixture-provider-0".into()),
-            ..Filter::default()
-        },
-        Filter {
-            client: Some("fixture-client-3".into()),
-            ..Filter::default()
-        },
-        Filter {
-            operation: Some("web_search".into()),
-            start: Some(recent),
-            ..Filter::default()
-        },
+    // Gateway requests with a retry that has no price, session lines one with
+    // them or alone, grok's own rounds, and the daily totals of the old ones.
+    let expected = [
+        (
+            Filter::default(),
+            r#"32 requests in 40, 8 well, 4348 in 190 out 18 read, 0.16 and 20 unpriced; session=16/8 provider-0=4/4 provider-1=2/4 provider-2=2/0 provider-3=2/2 provider-5=2/4 provider-6=2/0 provider-7=2/2; web_search=12/10 model-0=4/0 model-3=4/4 model-6=4/0 model-1=2/2 model-2=2/0 model-5=2/2 model-7=2/2 model-retry=0/4; default=24/16 key=8/4; {"codex": 16, "proxy": 16}"#,
+        ),
+        (
+            Filter {
+                source: Some("proxy".into()),
+                ..Filter::default()
+            },
+            r#"16 requests in 24, 8 well, 2572 in 108 out - read, 0.08 and 12 unpriced; provider-0=4/4 provider-1=2/4 provider-2=2/0 provider-3=2/2 provider-5=2/4 provider-6=2/0 provider-7=2/2; web_search=6/6 model-0=2/0 model-3=2/2 model-5=2/2 model-6=2/0 model-7=2/2 model-retry=0/4; default=8/8 key=8/4; {"proxy": 16}"#,
+        ),
+        (
+            Filter {
+                source: Some("sessions".into()),
+                ..Filter::default()
+            },
+            r#"22 requests in 22, 0 well, 2418 in 108 out 18 read, 0.08 and 14 unpriced; session=22/14; web_search=6/4 model-0=4/2 model-6=4/2 model-1=2/2 model-2=2/0 model-3=2/2 model-7=2/2; default=22/14; {"codex": 22}"#,
+        ),
+        (
+            Filter {
+                source: Some("grok_sessions".into()),
+                ..Filter::default()
+            },
+            r#"8 requests in 12, 0 well, 1334 in 60 out - read, 0.04 and 6 unpriced; session=8/8; model-1=2/2 model-2=2/0 model-4=2/0 web_search=2/2 model-retry=0/4; default=8/6; {"grok": 8}"#,
+        ),
+        (
+            Filter {
+                source: Some("grok_sessions".into()),
+                model: Some("fixture-model-retry".into()),
+                ..Filter::default()
+            },
+            r#"4 requests in 4, 0 well, 458 in 24 out - read, 0 and 4 unpriced; session=4/4; model-retry=4/4; default=4/4; {"grok": 4}"#,
+        ),
+        (
+            Filter {
+                source: Some("proxy".into()),
+                model: Some("fixture-model-0".into()),
+                ..Filter::default()
+            },
+            r#"2 requests in 4, 2 well, 400 in 8 out - read, 0.02 and 2 unpriced; provider-0=2/2; model-0=2/0 model-retry=0/2; key=2/2; {"proxy": 2}"#,
+        ),
+        (
+            Filter {
+                source: Some("proxy".into()),
+                provider: Some("fixture-provider-0".into()),
+                ..Filter::default()
+            },
+            r#"4 requests in 8, 4 well, 864 in 24 out - read, 0.04 and 4 unpriced; provider-0=4/4; model-0=2/0 web_search=2/2 model-retry=0/2; key=4/4; {"proxy": 4}"#,
+        ),
+        (
+            Filter {
+                client: Some("fixture-client-3".into()),
+                ..Filter::default()
+            },
+            r#"6 requests in 6, 0 well, 666 in 36 out - read, 0 and 6 unpriced; session=4/4 provider-3=2/2; model-3=4/4 web_search=2/2; default=6/6; {"codex": 4, "proxy": 2}"#,
+        ),
+        (
+            Filter {
+                operation: Some("web_search".into()),
+                start: Some(recent),
+                ..Filter::default()
+            },
+            r#"6 requests in 8, 2 well, 880 in 40 out - read, 0.03 and 4 unpriced; session=3/2 provider-0=1/1 provider-1=1/2 provider-2=1/0; web_search=6/5; default=4/3 key=2/1; {"codex": 3, "proxy": 3}"#,
+        ),
+        (
+            Filter {
+                entry_key: Some(OWN_ENTRY_KEY.into()),
+                ..Filter::default()
+            },
+            r#"24 requests in 28, 4 well, 3052 in 140 out 6 read, 0.08 and 16 unpriced; session=16/8 provider-1=2/4 provider-3=2/2 provider-5=2/4 provider-7=2/2; web_search=8/8 model-3=4/4 model-0=2/0 model-1=2/2 model-2=2/0 model-5=2/2 model-6=2/0 model-7=2/2 model-retry=0/2; default=24/16 key=8/4; {"codex": 16, "proxy": 8}"#,
+        ),
+        (
+            Filter {
+                entry_key: Some("fixture-key".into()),
+                ..Filter::default()
+            },
+            r#"8 requests in 12, 4 well, 1296 in 50 out 12 read, 0.08 and 4 unpriced; provider-0=4/4 provider-2=2/0 provider-6=2/0; web_search=4/2 model-0=2/0 model-6=2/0 model-retry=0/2; default=24/16 key=8/4; {"proxy": 8}"#,
+        ),
+        (
+            Filter {
+                entry_key: Some("fixture-unknown-key".into()),
+                ..Filter::default()
+            },
+            "0 requests in 0, 0 well, - in - out - read, 0 and 0 unpriced; ; ; default=24/16 key=8/4; {}",
+        ),
     ];
-    let mut kinds = BTreeSet::new();
-    for filter in &filters {
-        let label = serde_json::to_string(filter).unwrap();
-        for unpriced in [false, true] {
-            let [now, before] = metric_rows(&store.connection, filter, unpriced);
-            assert!(!before.is_empty(), "{label} selects some metrics");
-            assert_eq!(now, before, "{label}, unpriced {unpriced}");
-            kinds.extend(
-                before
-                    .iter()
-                    .map(|row| row.split('|').nth(3).unwrap().to_owned()),
-            );
-        }
-        // And the overview made of them, to the last digit.
-        for entry_key in [None, Some(OWN_ENTRY_KEY), Some("fixture-unknown-key")] {
-            let filter = Filter {
-                entry_key: entry_key.map(str::to_owned),
-                ..filter.clone()
-            };
-            let now = query::dashboard(&store.connection, &filter, 0).unwrap();
-            let before = dashboard_before(&store.connection, &filter);
-            assert_eq!(serde_json::to_string(&now).unwrap(), before, "{label}");
-        }
+    for (filter, expected) in expected {
+        let label = serde_json::to_string(&filter).unwrap();
+        let dashboard = query::dashboard(&store.connection, &filter, 0).unwrap();
+        assert_eq!(told(&dashboard), expected, "{label}");
     }
-    // Requests, gateway reports and daily totals are all compared.
-    assert_eq!(kinds.len(), 3, "{kinds:?}");
 }

@@ -808,8 +808,8 @@ impl Pricing {
         };
         (model.map(str::to_owned), basis.into(), None)
     }
-    pub async fn update(&self, force: bool) -> Result<View> {
-        self.update_from(force, SOURCE, HASH).await
+    pub async fn update(&self) -> Result<View> {
+        self.update_from(true, SOURCE, HASH).await
     }
     pub(super) async fn sync_only(&self, force: bool, source: &str, hash_url: &str) -> Result<()> {
         let generation = self.state.read().generation;
