@@ -247,7 +247,7 @@ commands! {
     blocking read_previous_dsh_file(profile, key);
     async save_dsh_file(profile, key, text, expected_revision);
     async restore_dsh_file(profile, key, expected_revision);
-    async attach_dsh_profiles(options, all, expected_revision, preview_revision, keep_chosen);
+    async attach_dsh_profiles(options, all, expected_revision, preview_revision, keep_chosen, add_official_key);
     blocking preview_dsh_profile(profile);
     blocking preview_grok_import(selected);
     async commit_grok_import(token, expected_revision);
@@ -261,7 +261,7 @@ commands! {
     async set_gateway_pi_only(client_id, enabled, expected_revision);
     blocking export_provider_copy(client_id, provider_id);
     async import_provider_copy(client_id, copy);
-    async add_deepseek_key(clients, key, name);
+    async add_deepseek_key(clients, key, name, follow_dsh, ordinary);
     blocking export_gateway_key(client_id, key_id);
     async start_gateway(client_id, expected_revision, expected_config_revision);
     async stop_gateway(client_id, expected_config_revision);

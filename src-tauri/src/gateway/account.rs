@@ -7,6 +7,7 @@
 //! Every request reads the login as it stands on disk then, and Vela never
 //! renews or makes one: a login that ended leaves its provider to no request
 //! until the user signs in again where the login is kept.
+use super::dsh::official::{self, ApiKey};
 use super::model::{Provider, ProviderKind};
 use crate::core::SavedLogin;
 use hyper::header::{self, HeaderMap, HeaderValue};
@@ -18,6 +19,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
+type PathState = crate::auth_cache::PathState;
 
 /// Where ChatGPT's Codex backend answers what Codex sends with a ChatGPT login.
 pub(super) const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/codex";
@@ -29,6 +31,10 @@ pub(super) const CHATGPT_EXPIRED: &str =
     "ChatGPT 登录已过期，请在 Codex 官方模式下使用一次或重新登录该账号";
 pub(super) const CHATGPT_MISSING: &str = "绑定的 ChatGPT 账号已不在账号列表中，请重新选择";
 pub(super) const DEEPSEEK_SIGNED_OUT: &str = "请在 DeepSeek Harness 中重新登录";
+/// Why a provider that follows DSH's key is sent none where its address is not
+/// DeepSeek's own.
+pub(super) const FOLLOWED_AWAY: &str =
+    "使用 DeepSeek Harness 的 Key 的供应商只能连接 https://api.deepseek.com";
 /// How long the DSH version found installed is taken to stand.
 const VERSION_FOR: Duration = Duration::from_secs(10 * 60);
 
@@ -147,12 +153,22 @@ pub(super) struct Logins {
     /// Digests of the DeepSeek tokens answered as no longer valid.
     rejected: Mutex<HashSet<String>>,
     version: Mutex<Option<(PathBuf, Instant, Option<String>)>>,
+    key: Mutex<Option<HeldKey>>,
+    /// Held while a gateway's providers are brought to the key DSH holds.
+    pub(super) look: Mutex<()>,
     /// Where tests have both vendors answer, in place of their own addresses.
     #[cfg(test)]
     pub(super) base: Mutex<Option<String>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp(u64, Option<SystemTime>);
+/// DeepSeek's own key as DSH at `home` last held it, with how the files that
+/// say so stood then. A file that could not be looked at is read every time.
+struct HeldKey {
+    home: PathBuf,
+    stood: Option<Vec<PathState>>,
+    key: Result<ApiKey, &'static str>,
+}
 /// The account list as last read: where, as it stood then, and its logins.
 type Vault = (PathBuf, Stamp, Arc<Vec<SavedLogin>>);
 impl Logins {
@@ -211,6 +227,41 @@ impl Logins {
             return Err(DEEPSEEK_SIGNED_OUT);
         }
         Ok(token)
+    }
+    /// DeepSeek's own key as DSH at `home` holds it now, or why there is none
+    /// to send (`official::api_key`).
+    pub(super) fn api_key(&self, home: &Path) -> Result<ApiKey, &'static str> {
+        let stand = || -> Option<Vec<PathState>> {
+            let files = official::key_files(home);
+            files
+                .iter()
+                .map(|path| crate::auth_cache::user_path_state(path))
+                .collect()
+        };
+        let stood = stand();
+        if let Some(held) = &*self.key.lock() {
+            if stood.is_some() && held.home == home && held.stood == stood {
+                return held.key.clone();
+            }
+        }
+        let key = official::api_key(home);
+        // Files written while they were read are read again next time.
+        let stood = stood.filter(|stood| stand().as_ref() == Some(stood));
+        *self.key.lock() = Some(HeldKey {
+            home: home.to_owned(),
+            stood,
+            key: key.clone(),
+        });
+        key
+    }
+    /// The key `api_key` last answered with. Nothing is read.
+    pub(super) fn held_key(&self) -> Option<String> {
+        let held = self.key.lock();
+        held.as_ref()?
+            .key
+            .as_ref()
+            .ok()
+            .map(|held| held.key.clone())
     }
     /// The version of DSH installed for `home`, looked for at most every
     /// few minutes: finding it reads files all over.
@@ -452,6 +503,21 @@ fn deepseek_status(logins: &Logins, home: Option<&Path>) -> AccountStatus {
             expires_at: None,
         },
         Err(message) => AccountStatus::unavailable(None, message),
+    }
+}
+/// How the key of DSH's that `provider` follows stands, `key` being the one
+/// DSH holds now.
+pub(super) fn followed(provider: &Provider, key: Result<ApiKey, &'static str>) -> AccountStatus {
+    if provider.token.is_empty() {
+        return AccountStatus::unavailable(None, key.err().unwrap_or(FOLLOWED_AWAY));
+    }
+    AccountStatus {
+        id: None,
+        label: format!("…{}", official::tail(&provider.token).unwrap_or_default()),
+        email: None,
+        available: true,
+        message: None,
+        expires_at: None,
     }
 }
 /// How `provider`'s login stands, where it is an account.

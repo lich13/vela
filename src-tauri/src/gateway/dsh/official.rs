@@ -34,6 +34,118 @@ pub(in crate::gateway) fn account_token_in(raw: Option<&str>) -> Result<String> 
         .ok_or_else(|| error("请先在 DSH 登录官方账号，再刷新模型"))
 }
 
+/// The plugin DSH sends DeepSeek its own key with, by the id its settings go
+/// by, and the variable it looks that key up by where they name none.
+const OWN: &str = "llm-deepseek";
+const OWN_KEY: &str = "DEEPSEEK_API_KEY";
+/// The variable that sends the plugin elsewhere where its settings do not.
+const OWN_BASE: &str = "DEEPSEEK_BASE_URL";
+const NO_DSH: &str = "未找到 DeepSeek Harness，请先安装并打开一次";
+pub(in crate::gateway) const NO_KEY: &str =
+    "DeepSeek Harness 还没有 DeepSeek 官方 Key，请先在其中填写";
+const ELSEWHERE: &str =
+    "DeepSeek Harness 的 DeepSeek 官方线路已改到其他地址，请先在其中改回官方地址";
+const UNREADABLE: &str = "DeepSeek Harness 的设置或凭据无法读取，请先在其中修复";
+const ACCOUNT_ONLY: &str =
+    "DeepSeek Harness 现在登录的是 DeepSeek 账号，没有官方 Key，请先在其中填写";
+
+/// DeepSeek's own key as DSH holds it, and where.
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::gateway) struct ApiKey {
+    pub(in crate::gateway) key: String,
+    source: KeyFile,
+}
+/// The files of DSH's home that say what `api_key` reads.
+pub(in crate::gateway) fn key_files(home: &Path) -> [PathBuf; 4] {
+    [
+        credentials_path(home),
+        home.join(".env"),
+        home.join(PATCH),
+        home.join("settings.yaml"),
+    ]
+}
+/// The key of DeepSeek's own API DSH at `home` is set up with, or why there
+/// is none to send. It is looked up as DSH does, as far as its files tell:
+/// by the name its settings give it, among the credentials it keeps and then
+/// in the `.env` of its home. What DSH was started with, and a `.env` of the
+/// directory it was started in, cannot be seen from here. A key DSH sends
+/// anywhere but to DeepSeek itself is none of DeepSeek's.
+pub(in crate::gateway) fn api_key(home: &Path) -> std::result::Result<ApiKey, &'static str> {
+    api_key_with(home, std::env::var(OWN_BASE).ok())
+}
+fn api_key_with(home: &Path, base: Option<String>) -> std::result::Result<ApiKey, &'static str> {
+    if !home.is_dir() {
+        return Err(NO_DSH);
+    }
+    let read = |path: PathBuf| text(&path).map_err(|_| UNREADABLE);
+    let configs = own_configs(home).map_err(|_| UNREADABLE)?;
+    let said = |key: &str| {
+        let value = configs.iter().find_map(|config| string(config.get(key)));
+        value.filter(|value| !value.trim().is_empty())
+    };
+    let environment = read(home.join(".env"))?;
+    let variable = |name: &str| variable(environment.as_deref().unwrap_or_default(), name);
+    let base = said("baseURL").or(base).or_else(|| variable(OWN_BASE));
+    if base.is_some_and(|base| !crate::gateway::deepseek::own_origin(&base)) {
+        return Err(ELSEWHERE);
+    }
+    let name = said("apiKeyEnv").unwrap_or_else(|| OWN_KEY.into());
+    let kept = read(credentials_path(home))?;
+    let kept = credentials(kept.as_deref()).map_err(|_| UNREADABLE)?;
+    let kept = kept
+        .get_mapping("refs")
+        .and_then(|refs| string(refs.get(&name)));
+    let sent = |key: Option<String>, source| {
+        let key = key?.trim().to_owned();
+        let whole = !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_graphic());
+        whole.then_some(ApiKey { key, source })
+    };
+    sent(kept, KeyFile::Credentials)
+        .or_else(|| sent(variable(&name), KeyFile::Env))
+        .ok_or(NO_KEY)
+}
+/// What the files above the profiles set the plugin of DeepSeek's own key to,
+/// the one that is read last first.
+fn own_configs(home: &Path) -> Result<Vec<Mapping>> {
+    let mut configs = vec![];
+    for (file, settings) in [("settings.yaml", true), (PATCH, false)] {
+        let Some(raw) = text(&home.join(file))? else {
+            continue;
+        };
+        let says = |line: &str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+        if !raw.lines().any(says) {
+            continue;
+        }
+        configs.extend(if settings {
+            yaml(&raw)?
+                .as_mapping()
+                .ok_or_else(|| error("DSH settings 必须是映射"))?
+                .get_mapping(OWN)
+        } else {
+            find_row(&sequence(&raw)?, OWN)?.and_then(|(_, row)| row.get_mapping("config"))
+        });
+    }
+    Ok(configs)
+}
+/// The last value `raw`, the text of an environment file, gives `name`. The
+/// other lines may be of any kind: they are not read.
+fn variable(raw: &str, name: &str) -> Option<String> {
+    raw.lines().rev().find_map(|line| {
+        let named = line.trim_start().trim_start_matches("export ").trim_start();
+        named
+            .strip_prefix(name)?
+            .trim_start()
+            .starts_with('=')
+            .then_some(())?;
+        let mut values = crate::gateway::grok_import::environment(line).ok()?;
+        values.remove(name)
+    })
+}
+/// The last characters of `key`, which tell it from another without telling it.
+pub(in crate::gateway) fn tail(key: &str) -> Option<&str> {
+    (key.len() > 8).then(|| key.get(key.len() - 4..)).flatten()
+}
+
 /// DeepSeek's own key as DSH holds it, for the forms that offer to follow it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,7 +164,6 @@ pub struct KeyView {
 /// The file of DSH's home the key is read from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[expect(dead_code)]
 pub enum KeyFile {
     /// `.credentials.yaml`.
     Credentials,
@@ -62,7 +173,6 @@ pub enum KeyFile {
 /// How many of DSH's profiles start their conversations on the key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[expect(dead_code)]
 pub enum KeyUse {
     All,
     Some,
@@ -70,14 +180,51 @@ pub enum KeyUse {
     /// The profiles do not tell.
     Unknown,
 }
-pub fn key_view(_home: &Path) -> KeyView {
+pub fn key_view(home: &Path) -> KeyView {
+    let found = api_key(home);
+    let account = account_token(home).is_ok();
     KeyView {
-        available: false,
-        masked: None,
-        source: None,
-        in_use: KeyUse::Unknown,
-        account: false,
-        message: Some("DSH 尚未设置 DeepSeek 官方 Key".into()),
+        available: found.is_ok(),
+        masked: (found.as_ref().ok())
+            .and_then(|found| tail(&found.key))
+            .map(str::to_owned),
+        source: found.as_ref().ok().map(|found| found.source),
+        in_use: key_use(home, found.as_ref().ok()),
+        account,
+        message: found.err().map(|message| {
+            let message = if message == NO_KEY && account {
+                ACCOUNT_ONLY
+            } else {
+                message
+            };
+            message.into()
+        }),
+    }
+}
+/// How many of DSH's profiles start their conversations on `key`. One that
+/// starts them with DeepSeek itself is on it unless its route brings a key of
+/// its own.
+fn key_use(home: &Path, key: Option<&ApiKey>) -> KeyUse {
+    use crate::gateway::current::Kind;
+    let store = super::super::model::Store::default();
+    let environment = |name: &str| std::env::var(name).ok();
+    let profiles = selection::profiles(home).unwrap_or_default();
+    let (mut on, mut unknown) = (0, 0);
+    for profile in &profiles {
+        match selection::read_current(home, profile, &store, &[], &environment) {
+            Ok(selected) if selected.current.state == Kind::Official => {
+                let token = selected.pair.token.as_deref();
+                on += usize::from(token.is_none() || token == key.map(|key| key.key.as_str()));
+            }
+            Ok(selected) if !matches!(selected.current.state, Kind::Unknown { .. }) => {}
+            _ => unknown += 1,
+        }
+    }
+    match on {
+        0 if unknown > 0 || profiles.is_empty() => KeyUse::Unknown,
+        0 => KeyUse::None,
+        on if on == profiles.len() => KeyUse::All,
+        _ => KeyUse::Some,
     }
 }
 
@@ -85,12 +232,15 @@ fn official_token(home: &Path, store: &super::super::model::Store) -> Result<Str
     if let Ok(token) = account_token(home) {
         return Ok(token);
     }
+    if let Ok(found) = api_key(home) {
+        return Ok(found.key);
+    }
     store
         .providers
         .iter()
         .find(|p| !p.token.trim().is_empty() && crate::gateway::deepseek::official(&p.base_url))
         .map(|p| p.token.clone())
-        .ok_or_else(|| error("请先在 DSH 登录官方账号，再刷新模型"))
+        .ok_or_else(|| error("请先在 DSH 登录官方账号或填写 DeepSeek 官方 Key，再刷新模型"))
 }
 
 pub(in crate::gateway) fn installed_version(home: &Path) -> Option<semver::Version> {
@@ -350,6 +500,167 @@ mod tests {
     use super::*;
     fn entry(id: &str) -> Value {
         json!({"id":id,"name":id,"context_window":1048576,"max_output_tokens":131072,"input_modalities":["text","image"],"api_capabilities":{"anthropic_messages":{}}})
+    }
+    const HELD: &str = "sk-test-credentials-a1b2";
+    const BESIDE: &str = "sk-test-environment-c3d4";
+    #[test]
+    fn the_key_is_looked_up_as_dsh_does_and_only_while_it_goes_to_deepseek() {
+        let own = format!("https://{}", "api.deepseek.com");
+        let refs = |refs: &str| format!("version: 1\nrefs: {refs}\nrecords: {{}}\n");
+        let held = refs(&format!("{{DEEPSEEK_API_KEY: {HELD}}}"));
+        let named = refs(&format!("{{MINE: {HELD}}}"));
+        let env =
+            format!("# fixture\nDEEPSEEK_API_KEY=old\nexport DEEPSEEK_API_KEY=\"{BESIDE}\"\n");
+        let patch = |config: &str| format!("- id: llm-deepseek\n  config: {config}\n");
+        let sent = |env: &str, base: &str| format!("{env}DEEPSEEK_BASE_URL={base}\n");
+        let in_credentials = Ok((HELD, KeyFile::Credentials));
+        let in_env = Ok((BESIDE, KeyFile::Env));
+        const CREDENTIALS: &str = ".credentials.yaml";
+        const SETTINGS: &str = "settings.yaml";
+        type Expected<'a> = std::result::Result<(&'a str, KeyFile), &'a str>;
+        let cases: Vec<(Vec<(&str, String)>, Expected)> = vec![
+            (vec![], Err(NO_KEY)),
+            (vec![(CREDENTIALS, held.clone())], in_credentials),
+            (vec![(".env", env.clone())], in_env),
+            // What it keeps comes before its environment file.
+            (
+                vec![(CREDENTIALS, held.clone()), (".env", env.clone())],
+                in_credentials,
+            ),
+            (
+                vec![
+                    (CREDENTIALS, refs("{DEEPSEEK_API_KEY: ''}")),
+                    (".env", env.clone()),
+                ],
+                in_env,
+            ),
+            // Under the name its settings give it.
+            (
+                vec![
+                    (CREDENTIALS, named.clone()),
+                    (PATCH, patch("{apiKeyEnv: MINE}")),
+                ],
+                in_credentials,
+            ),
+            (
+                vec![
+                    (CREDENTIALS, held.clone()),
+                    (PATCH, patch("{apiKeyEnv: MINE}")),
+                ],
+                Err(NO_KEY),
+            ),
+            (
+                vec![
+                    (CREDENTIALS, named.clone()),
+                    (SETTINGS, "llm-deepseek: {apiKeyEnv: MINE}\n".into()),
+                ],
+                in_credentials,
+            ),
+            // Sent to DeepSeek by name, and sent elsewhere, by its settings
+            // before its environment file.
+            (
+                vec![
+                    (CREDENTIALS, held.clone()),
+                    (PATCH, patch(&format!("{{baseURL: '{own}/beta'}}"))),
+                ],
+                in_credentials,
+            ),
+            (
+                vec![
+                    (CREDENTIALS, held.clone()),
+                    (PATCH, patch("{baseURL: 'https://relay.example.invalid'}")),
+                ],
+                Err(ELSEWHERE),
+            ),
+            (
+                vec![
+                    (CREDENTIALS, held.clone()),
+                    (".env", sent("", "http://api.deepseek.com")),
+                ],
+                Err(ELSEWHERE),
+            ),
+            (
+                vec![
+                    (CREDENTIALS, held.clone()),
+                    (PATCH, patch(&format!("{{baseURL: '{own}'}}"))),
+                    (".env", sent("", "https://relay.example.invalid")),
+                ],
+                in_credentials,
+            ),
+            (vec![(".env", sent(&env, &own))], in_env),
+            // Not read is not taken for none, nor another line for its fault.
+            (vec![(CREDENTIALS, "refs: [".into())], Err(UNREADABLE)),
+            (
+                vec![(CREDENTIALS, held.clone()), (PATCH, "- id: [".into())],
+                Err(UNREADABLE),
+            ),
+            (vec![(".env", format!("{env}not a line of one\n"))], in_env),
+        ];
+        for (files, expected) in cases {
+            let home = tempfile::tempdir().unwrap();
+            for (name, text) in &files {
+                std::fs::write(home.path().join(name), text).unwrap();
+            }
+            let found = api_key_with(home.path(), None);
+            let found = found
+                .as_ref()
+                .map(|found| (found.key.as_str(), found.source));
+            assert_eq!(found.map_err(|message| *message), expected, "{files:?}");
+        }
+        // Where Vela itself is told of another address.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(CREDENTIALS), &held).unwrap();
+        let elsewhere = api_key_with(home.path(), Some("https://relay.example.invalid".into()));
+        assert_eq!(elsewhere.err(), Some(ELSEWHERE));
+        assert_eq!(api_key(&home.path().join("gone")).err(), Some(NO_DSH));
+        // DSH's model list is asked for with it too.
+        let store = super::super::super::model::Store::default();
+        assert_eq!(official_token(home.path(), &store).unwrap(), HELD);
+    }
+    #[test]
+    fn the_key_is_told_by_its_end_and_by_the_profiles_that_start_on_it() {
+        let (home, _parent, _gateway) = shared_profile_tests::fixture();
+        let credentials = home.path().join(".credentials.yaml");
+        let hold = |refs: &str, records: &str| {
+            let text = format!("version: 1\nrefs: {refs}\nrecords: {records}\n");
+            std::fs::write(&credentials, text).unwrap();
+        };
+        let desktop = home.path().join("profiles/desktop").join(PATCH);
+        let choose = |provider: &str| {
+            let row = format!(
+                "- id: agent-default-model\n  config: {{provider: {provider}, model: fixture}}\n"
+            );
+            std::fs::write(&desktop, row).unwrap();
+        };
+        // Signed in with an account, which is no key of the API's.
+        let account = "{deepseek-account-platform/default: {kind: grant, payload: {version: 1, issuer: 'https://platform.deepseek.com', token: fixture-account-token}}}";
+        hold("{}", account);
+        let view = key_view(home.path());
+        assert_eq!((view.available, view.account), (false, true));
+        assert_eq!(view.message.as_deref(), Some(ACCOUNT_ONLY));
+        assert_eq!((view.masked, view.source), (None, None));
+
+        hold(&format!("{{DEEPSEEK_API_KEY: {HELD}}}"), "{}");
+        choose("deepseek-official");
+        let view = key_view(home.path());
+        assert_eq!((view.available, view.account), (true, false));
+        assert_eq!(view.masked.as_deref(), Some("a1b2"));
+        assert_eq!(
+            (view.source, view.message),
+            (Some(KeyFile::Credentials), None)
+        );
+        assert_eq!(view.in_use, KeyUse::All);
+        choose("deepseek-account");
+        assert_eq!(key_view(home.path()).in_use, KeyUse::Some);
+        std::fs::write(
+            home.path().join("settings.yaml"),
+            "agent-default-model: {provider: deepseek-account}\n",
+        )
+        .unwrap();
+        assert_eq!(key_view(home.path()).in_use, KeyUse::None);
+        // Nothing of a key too short to be told by its end is told.
+        hold("{DEEPSEEK_API_KEY: sk-test}", "{}");
+        assert_eq!(key_view(home.path()).masked, None);
     }
     #[test]
     fn invalid_optional_capacity_keeps_model_and_valid_capacity() {

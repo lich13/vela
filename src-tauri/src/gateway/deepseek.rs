@@ -14,7 +14,7 @@
 //! what it takes over there already set (`defaults`).
 use super::{
     dsh,
-    model::{Ability, Delegate, Edit, ProviderCopy, EFFORT_NONE},
+    model::{Ability, Delegate, Edit, KeySource, ProviderCopy, EFFORT_NONE},
     provider_protocol::{Connection, MessagesAuth, Protocol},
     ClientId,
 };
@@ -34,6 +34,28 @@ pub(super) const HOST: &str = "api.deepseek.com";
 pub(super) fn official(base: &str) -> bool {
     url::Url::parse(base).is_ok_and(|u| u.host_str() == Some(HOST))
 }
+/// Whether what is sent to `base` reaches DeepSeek's own API and nothing else,
+/// and only over TLS: the one place a key followed from DSH is sent to.
+pub(super) fn own_origin(base: &str) -> bool {
+    #[cfg(test)]
+    if STAND_INS
+        .lock()
+        .iter()
+        .any(|stand_in| base.starts_with(stand_in.as_str()))
+    {
+        return true;
+    }
+    url::Url::parse(base).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some(HOST)
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
+}
+/// Loopback servers that stand in for DeepSeek's own API in tests.
+#[cfg(test)]
+pub(super) static STAND_INS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(vec![]);
 /// Where DeepSeek's own API is asked for what is of the key and not of a
 /// protocol, its models and its balance, by a provider reached at `base`
 /// in any of its protocols: `path` at the host itself. `None` where `base`
@@ -75,7 +97,7 @@ pub(super) struct Defaults {
     pub(super) delegate: Delegate,
 }
 /// The name such a provider is given where none is asked for.
-const NAME: &str = "DeepSeek";
+pub(super) const NAME: &str = "DeepSeek";
 /// What a provider made of DeepSeek's key is for `client`, every setting of
 /// it in this one place; `None` for a client DeepSeek's API speaks no
 /// protocol of.
@@ -160,40 +182,95 @@ pub(super) fn defaults(client: ClientId) -> Option<Defaults> {
         delegate,
     })
 }
+/// The key a provider is made of DeepSeek's key with.
+#[derive(Clone)]
+pub enum Key {
+    /// One of the user's, kept with the provider.
+    Typed(String),
+    /// The one DeepSeek Harness holds at the time, kept nowhere.
+    Dsh,
+}
+/// The provider that DeepSeek's `key` makes for `client` beside those of
+/// `store`, set as `defaults` has it and named `name`; with `ordinary` it
+/// takes the client's ordinary requests too. `None` where the store has one of
+/// that key at DeepSeek's own API already. One kept to what it takes over is
+/// none that takes ordinary requests.
+pub(super) fn addition(
+    store: &super::model::Store,
+    client: ClientId,
+    key: &Key,
+    name: &str,
+    ordinary: bool,
+) -> storage::Result<Option<ProviderCopy>> {
+    let copy = ProviderCopy::deepseek(client, name.to_owned(), key, ordinary)?;
+    let same = |p: &&super::model::Provider| match key {
+        Key::Typed(key) => p.token == *key && official(&p.base_url),
+        Key::Dsh => p.key_from == Some(KeySource::Dsh),
+    };
+    let held = store
+        .providers
+        .iter()
+        .filter(same)
+        .any(|p| !(ordinary && p.special_only));
+    Ok((!held).then_some(copy))
+}
 impl super::Gateway {
     /// The key and the name a provider is made of DeepSeek's key with, as
-    /// they were typed: the key itself, and the name asked for or `NAME`.
-    pub fn deepseek_entry(key: &str, name: Option<&str>) -> storage::Result<(String, String)> {
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(AppError::new(code::TOKEN, "请输入 DeepSeek API Key"));
-        }
-        if key.chars().any(char::is_control) {
-            return Err(AppError::new(code::TOKEN, "Key 不得包含换行"));
-        }
+    /// they were asked for: the key as it was typed, or with `follow` DSH's,
+    /// and the name or `NAME`.
+    pub fn deepseek_entry(
+        key: Option<&str>,
+        follow: bool,
+        name: Option<&str>,
+    ) -> storage::Result<(Key, String)> {
+        let key = match key {
+            Some(_) if follow => {
+                return Err(AppError::new(
+                    code::TOKEN,
+                    "使用 DeepSeek Harness 的 Key 时不能再填写 Key",
+                ));
+            }
+            None if follow => Key::Dsh,
+            key => {
+                let key = key.unwrap_or_default().trim();
+                if key.is_empty() {
+                    return Err(AppError::new(code::TOKEN, "请输入 DeepSeek API Key"));
+                }
+                if key.chars().any(char::is_control) {
+                    return Err(AppError::new(code::TOKEN, "Key 不得包含换行"));
+                }
+                Key::Typed(key.to_owned())
+            }
+        };
         let name = match name.filter(|name| !name.trim().is_empty()) {
             Some(name) => super::model::name(name)?,
             None => NAME.to_owned(),
         };
-        Ok((key.to_owned(), name))
+        Ok((key, name))
     }
-    /// Adds DeepSeek's `key` as a provider of this client's, set as
-    /// `defaults` has it and named `name`. `false` where the client has a
-    /// provider of that key at DeepSeek's own API already: it is left as it
-    /// is.
-    pub fn add_deepseek(&self, key: &str, name: &str, home: &Path) -> storage::Result<bool> {
-        let copy = ProviderCopy::deepseek(self.0.client, name.to_owned(), key.to_owned())?;
-        if self
-            .request_state()
-            .store
-            .providers
-            .iter()
-            .any(|p| p.token == key && official(&p.base_url))
-        {
+    /// Adds DeepSeek's `key` as a provider of this client's (`addition`).
+    /// `false` where the client has one already: it is left as it is.
+    pub fn add_deepseek(
+        &self,
+        key: &Key,
+        name: &str,
+        ordinary: bool,
+        home: &Path,
+    ) -> storage::Result<bool> {
+        // As a provider added by hand, the first that takes ordinary requests
+        // is chosen where none was.
+        let copy = addition(
+            &self.request_state().store,
+            self.0.client,
+            key,
+            name,
+            ordinary,
+        )?;
+        let Some(copy) = copy else {
             return Ok(false);
-        }
-        let copy = Box::new(copy);
-        self.edit_checked(Edit::ImportCopy { copy }, &self.revision(), home, None)?;
+        };
+        let copies = vec![copy];
+        self.edit_checked(Edit::ImportCopies { copies }, &self.revision(), home, None)?;
         Ok(true)
     }
 }
@@ -494,7 +571,8 @@ mod tests {
     /// The store of `client`'s gateway once DeepSeek's key is added to it.
     fn added(client: ClientId) -> Store {
         let mut store = Store::default();
-        let copy = ProviderCopy::deepseek(client, "DeepSeek".into(), "sk-test".into()).unwrap();
+        let key = Key::Typed("sk-test".into());
+        let copy = ProviderCopy::deepseek(client, "DeepSeek".into(), &key, false).unwrap();
         let copy = Box::new(copy);
         store.edit(Edit::ImportCopy { copy }, false).unwrap();
         store
@@ -604,26 +682,32 @@ mod tests {
         }
         for client in [ClientId::Agy, ClientId::Pi] {
             assert!(defaults(client).is_none());
-            assert!(ProviderCopy::deepseek(client, "DeepSeek".into(), "sk-test".into()).is_err());
+            let key = Key::Typed("sk-test".into());
+            assert!(ProviderCopy::deepseek(client, "DeepSeek".into(), &key, false).is_err());
         }
     }
 
     #[test]
     fn the_key_and_the_name_are_kept_as_typed_or_refused() {
-        let entry = super::super::Gateway::deepseek_entry;
-        assert_eq!(
-            entry(" sk-test\n", None).unwrap(),
-            ("sk-test".to_owned(), "DeepSeek".to_owned())
-        );
+        let typed = super::super::Gateway::deepseek_entry;
+        let entry = |key, name| typed(Some(key), false, name);
+        let (key, name) = entry(" sk-test\n", None).unwrap();
+        assert!(matches!(key, Key::Typed(key) if key == "sk-test"));
+        assert_eq!(name, "DeepSeek");
         assert_eq!(entry("sk-test", Some("  ")).unwrap().1, "DeepSeek");
         assert_eq!(entry("sk-test", Some(" Mine ")).unwrap().1, "Mine");
         for key in ["", "  ", "sk-\ntest", "sk-\ttest"] {
-            assert_eq!(entry(key, None).unwrap_err().code, code::TOKEN, "{key:?}");
+            assert_eq!(entry(key, None).err().unwrap().code, code::TOKEN, "{key:?}");
+        }
+        // It is either typed or DSH's, never both and never neither.
+        assert!(matches!(typed(None, true, None).unwrap().0, Key::Dsh));
+        for (key, follow) in [(None, false), (Some("sk-test"), true)] {
+            assert_eq!(typed(key, follow, None).err().unwrap().code, code::TOKEN);
         }
         let long = "x".repeat(121);
         for name in [long.as_str(), "line\nbreak"] {
             assert_eq!(
-                entry("sk-test", Some(name)).unwrap_err().code,
+                entry("sk-test", Some(name)).err().unwrap().code,
                 code::NAME,
                 "{name:?}"
             );

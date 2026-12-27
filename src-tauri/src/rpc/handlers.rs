@@ -429,6 +429,7 @@ pub(crate) async fn attach_dsh_profiles(
     expected_revision: String,
     preview_revision: String,
     keep_chosen: Option<bool>,
+    add_official_key: Option<bool>,
 ) -> Result<gateway::dsh::Batch> {
     r.dsh
         .attach_dsh_profiles(
@@ -438,6 +439,7 @@ pub(crate) async fn attach_dsh_profiles(
             &expected_revision,
             Some(&preview_revision),
             keep_chosen.unwrap_or(false),
+            add_official_key.unwrap_or(false),
         )
         .await
         .map_err(|e| r.config_failure(ClientId::Dsh, e))
@@ -676,24 +678,40 @@ pub(crate) struct DeepSeekKeyResult {
     message: Option<String>,
 }
 /// Adds DeepSeek's own key to the gateway of each of `clients`, as a provider
-/// that takes over what DeepSeek serves of that client's special requests.
-/// Answers how it went for each: `added`, `exists` or `failed`. A key or a
-/// name that cannot be kept fails the call; one client's failure leaves the
-/// others' providers as they were added.
+/// that takes over what DeepSeek serves of that client's special requests, and
+/// with `ordinary` its ordinary requests too. The key is `key`, or with
+/// `follow_dsh` the one DSH holds at the time. Answers how it went for each:
+/// `added`, `exists` or `failed`. A key or a name that cannot be kept fails
+/// the call; one client's failure leaves the others' providers as they were
+/// added.
 pub(crate) async fn add_deepseek_key(
     r: &Runtime,
     clients: Vec<ClientId>,
-    key: String,
+    key: Option<String>,
     name: Option<String>,
+    follow_dsh: Option<bool>,
+    ordinary: Option<bool>,
 ) -> Result<Vec<DeepSeekKeyResult>> {
-    let (key, name) = gateway::Gateway::deepseek_entry(&key, name.as_deref())?;
+    let follow = follow_dsh.unwrap_or(false);
+    let (key, name) = gateway::Gateway::deepseek_entry(key.as_deref(), follow, name.as_deref())?;
+    if follow {
+        let view = get_dsh_deepseek_key(r)?;
+        if let Some(message) = view.message {
+            return Err(AppError::new(code::TOKEN, &message));
+        }
+        r.dsh.observe_home(&r.home(ClientId::Dsh)?);
+    }
+    let ordinary = ordinary.unwrap_or(false);
     let _official_guard = r.official_tx.lock().await;
     let results = clients
         .into_iter()
         .map(|client_id| {
             let added = r
                 .home(client_id)
-                .and_then(|home| r.gateway(client_id).add_deepseek(&key, &name, &home))
+                .and_then(|home| {
+                    r.gateway(client_id)
+                        .add_deepseek(&key, &name, ordinary, &home)
+                })
                 .map_err(|e| r.config_failure(client_id, e));
             let (status, message) = match added {
                 Ok(true) => ("added", None),

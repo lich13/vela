@@ -606,9 +606,13 @@ impl Gateway {
         next.settings.port = self.listener_view().port;
         // The provider the import makes is the one chosen, which ordinary
         // requests go to: one kept to what it takes over is none of those,
-        // and stays as it is beside a provider made of the same key.
+        // and stays as it is beside a provider made of the same key. So does
+        // one that follows a key: Grok's is Grok's own, whatever DSH's is.
         let id = if let Some(existing) = next.providers.iter().find(|provider| {
-            provider.base_url == base && provider.token == token && !provider.special_only
+            provider.stored()
+                && provider.base_url == base
+                && provider.token == token
+                && !provider.special_only
         }) {
             existing.id.clone()
         } else {

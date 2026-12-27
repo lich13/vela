@@ -405,18 +405,18 @@ fn a_deepseek_account_sends_dshs_own_login_never_a_key_and_stops_once_turned_awa
 /// What a vendor or a relay was sent: its path and query, and the headers
 /// that tell whose it was.
 #[derive(Clone, Debug, Default)]
-struct Sent {
+pub(in crate::gateway) struct Sent {
     path: String,
-    authorization: Option<String>,
+    pub(in crate::gateway) authorization: Option<String>,
     account_id: Option<String>,
     originator: Option<String>,
     metadata: Option<String>,
-    websocket: bool,
+    pub(in crate::gateway) websocket: bool,
 }
-type Log = Arc<parking_lot::Mutex<Vec<Sent>>>;
+pub(in crate::gateway) type Log = Arc<parking_lot::Mutex<Vec<Sent>>>;
 /// An upstream that answers Responses over HTTP and over WebSocket, and
 /// keeps what it was sent.
-async fn upstream() -> (LoopbackServer, Log) {
+pub(in crate::gateway) async fn upstream() -> (LoopbackServer, Log) {
     let log = Log::default();
     let seen = log.clone();
     let server = server_in_scope(move |mut request, tasks| {
@@ -475,7 +475,11 @@ async fn upstream() -> (LoopbackServer, Log) {
 fn local_token(gateway: &Gateway) -> String {
     gateway.0.inner.lock().store.local_token.clone()
 }
-async fn post(gateway: &Gateway, path: &str, extra: &[(&str, &str)]) -> reqwest::Response {
+pub(in crate::gateway) async fn post(
+    gateway: &Gateway,
+    path: &str,
+    extra: &[(&str, &str)],
+) -> reqwest::Response {
     let mut request = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(15))
@@ -501,7 +505,7 @@ async fn next_event(socket: &mut yawc::TcpWebSocket) -> yawc::Frame {
         }
     }
 }
-async fn turn(socket: &mut yawc::TcpWebSocket) {
+pub(in crate::gateway) async fn turn(socket: &mut yawc::TcpWebSocket) {
     socket.send(yawc::Frame::text(CREATE)).await.unwrap();
     for event in [CREATED, COMPLETED] {
         assert_eq!(
@@ -510,7 +514,7 @@ async fn turn(socket: &mut yawc::TcpWebSocket) {
         );
     }
 }
-async fn refused_for_its_account(socket: &mut yawc::TcpWebSocket) {
+pub(in crate::gateway) async fn refused_for_its_account(socket: &mut yawc::TcpWebSocket) {
     socket.send(yawc::Frame::text(CREATE)).await.unwrap();
     let closed = next_event(socket).await;
     assert_eq!(closed.opcode(), yawc::OpCode::Close);

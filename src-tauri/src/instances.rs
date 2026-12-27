@@ -1363,6 +1363,10 @@ pub(crate) async fn copy_provider(
 /// it.
 const OUTDATED: &str =
     "目标实例的 Vela 版本过旧，无法保留该供应商的“仅特殊请求”“不查询额度”或“不含命令审批”设置，请先升级目标实例";
+/// What ends the copy of a provider that follows DSH's key to a version that
+/// follows none.
+const UNFOLLOWED: &str =
+    "目标实例的 Vela 版本过旧，不支持使用 DeepSeek Harness 的 Key，请先升级目标实例";
 
 /// A provider that takes no ordinary request, whose quota is not asked for,
 /// or that leaves Codex's review of a command to the others, goes only to a
@@ -1389,6 +1393,12 @@ pub(crate) async fn copy_provider_between(
     let set = provider["specialOnly"] == true
         || provider["quotaOff"] == true
         || copy["delegate"]["auxiliarySkipsReview"] == true;
+    // One that follows DSH's key comes without it, and follows the key of the
+    // DSH beside the instance it is copied to.
+    let follows = !provider["keyFrom"].is_null();
+    if follows && !to.lists("get_dsh_deepseek_key") {
+        return Err(AppError::new(code::UNSUPPORTED, UNFOLLOWED));
+    }
     if set && !to.lists("add_deepseek_key") {
         return Err(AppError::new(code::UNSUPPORTED, OUTDATED));
     }

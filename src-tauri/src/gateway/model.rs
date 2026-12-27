@@ -94,7 +94,8 @@ pub struct Provider {
 }
 impl Serialize for Provider {
     /// A key followed elsewhere is never written: not to `gateway.json`, nor
-    /// into a copy for another instance.
+    /// into a copy for another instance. Nor is what its version says of it:
+    /// with another key the provider is saved as it was.
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
@@ -104,6 +105,7 @@ impl Serialize for Provider {
         }
         let kept = Self {
             token: String::new(),
+            version: self.own_version().to_owned(),
             ..self.clone()
         };
         Self::serialize(&kept, serializer)
@@ -267,6 +269,18 @@ impl Provider {
     /// and a key followed elsewhere is not Vela's to write down.
     pub(super) fn stored(&self) -> bool {
         self.kind.is_none() && self.key_from.is_none()
+    }
+    /// The version its edits gave the provider. One that follows a key goes by
+    /// another with each: its own, then what the key makes of it.
+    fn own_version(&self) -> &str {
+        match self.key_from {
+            Some(_) => self.version.split('+').next().unwrap_or_default(),
+            None => &self.version,
+        }
+    }
+    /// It follows a key of another program's, which holds none it can send.
+    pub(super) fn keyless(&self) -> bool {
+        self.key_from.is_some() && self.token.is_empty()
     }
     /// One of the ordinary queue: it takes part, and not only in what it
     /// takes over from the others.
@@ -1291,12 +1305,14 @@ impl ProviderCopy {
         if self.provider.kind.is_some() {
             self.provider.base_url.clear();
             self.provider.token.clear();
+            self.provider.key_from = None;
             self.quota_access_token = None;
             self.endpoints = None;
             return Ok(());
         }
         self.provider.base_url = base_url(&self.provider.base_url, port)?.into();
-        Ok(())
+        let endpoints = self.endpoints.iter().flatten().map(String::as_str);
+        held_to_deepseek(&self.provider, endpoints)
     }
     /// A provider found outside Vela, in pi's own `models.json` or in CC
     /// Switch, as pi's gateway takes it in.
@@ -1345,13 +1361,23 @@ impl ProviderCopy {
             delegate: None,
         }
     }
-    /// A provider made of DeepSeek's own key for `client`, set as
-    /// `deepseek::defaults` has it. One of DeepSeek Harness serves each of
+    /// A provider made of DeepSeek's own `key` for `client`, set as
+    /// `deepseek::defaults` has it, but that with `ordinary` it takes the
+    /// client's ordinary requests too. One of DeepSeek Harness serves each of
     /// its models as the model of that name.
-    pub(super) fn deepseek(client: super::ClientId, name: String, token: String) -> Result<Self> {
+    pub(super) fn deepseek(
+        client: super::ClientId,
+        name: String,
+        key: &super::deepseek::Key,
+        ordinary: bool,
+    ) -> Result<Self> {
         let defaults = super::deepseek::defaults(client)
             .ok_or_else(|| AppError::new(code::PROVIDER, "该客户端不支持添加 DeepSeek 官方 Key"))?;
         let models = defaults.models.iter().map(|model| (*model).to_owned());
+        let (token, key_from) = match key {
+            super::deepseek::Key::Typed(key) => (key.clone(), None),
+            super::deepseek::Key::Dsh => (String::new(), Some(KeySource::Dsh)),
+        };
         let mut copy = Self::external(
             name,
             defaults.base_url.to_owned(),
@@ -1359,14 +1385,27 @@ impl ProviderCopy {
             defaults.connection,
             Some(models.collect()),
         );
+        copy.provider.key_from = key_from;
         copy.provider.queued = defaults.queued;
-        copy.provider.special_only = defaults.special_only;
+        copy.provider.special_only = defaults.special_only && !ordinary;
         copy.provider.max_concurrency = defaults.max_concurrency;
         copy.provider.max_rpm = defaults.max_rpm;
         copy.delegate = Some(defaults.delegate);
         copy.dsh_models = (client == super::ClientId::Dsh).then(super::deepseek::own_models);
         Ok(copy)
     }
+}
+/// Refuses `provider`, where it follows DSH's key, any of `endpoints` that is
+/// not DeepSeek's own API: the key goes nowhere else.
+fn held_to_deepseek<'a>(
+    provider: &'a Provider,
+    endpoints: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let mut all = std::iter::once(provider.base_url.as_str()).chain(endpoints);
+    if provider.key_from.is_some() && !all.all(super::deepseek::own_origin) {
+        return Err(AppError::new(code::ENDPOINT, super::account::FOLLOWED_AWAY));
+    }
+    Ok(())
 }
 /// Whether a provider on `connection` is sent its key as a bearer token
 /// where its protocol, Messages, would send `x-api-key`. Every other
@@ -1423,6 +1462,47 @@ impl Store {
             .filter(|p| self.routes_to(p))
             .collect()
     }
+    /// Whether any provider follows DSH's key.
+    pub(super) fn follows(&self) -> bool {
+        self.providers.iter().any(|p| p.key_from.is_some())
+    }
+    /// The key a provider that follows DSH's sends while DSH holds `key`, and
+    /// the version it goes by then: nowhere but here is a followed key given
+    /// to a provider, and to none that would send it anywhere but to DeepSeek
+    /// itself. The version is another for another key and the same for the
+    /// same one, also once Vela starts again: whatever is known of the
+    /// provider is known of it with that key.
+    fn keyed<'a>(&self, provider: &Provider, key: Option<&'a str>) -> (&'a str, String) {
+        let endpoints = self.provider_endpoints.get(&provider.id);
+        let endpoints = endpoints.into_iter().flatten().map(String::as_str);
+        let version = provider.own_version();
+        match key.filter(|_| held_to_deepseek(provider, endpoints).is_ok()) {
+            Some(key) => {
+                let digest = storage::digest(format!("{}\n{key}", provider.id).as_bytes());
+                (key, format!("{version}+{}", &digest[..16]))
+            }
+            None => ("", version.to_owned()),
+        }
+    }
+    /// Whether a provider that follows DSH's key goes by another than `key`.
+    pub(super) fn behind(&self, key: Option<&str>) -> bool {
+        let mut following = self.providers.iter().filter(|p| p.key_from.is_some());
+        following.any(|p| {
+            let (key, version) = self.keyed(p, key);
+            p.token != key || p.version != version
+        })
+    }
+    /// Has each provider that follows DSH's key go by `key`, the one DSH holds.
+    pub(super) fn follow(&mut self, key: Option<&str>) {
+        for index in 0..self.providers.len() {
+            if self.providers[index].key_from.is_some() {
+                let (key, version) = self.keyed(&self.providers[index], key);
+                let provider = &mut self.providers[index];
+                provider.token = key.to_owned();
+                provider.version = version;
+            }
+        }
+    }
     /// The provider `id` as it is copied, and where it stands in the list.
     pub(super) fn provider_copy(&self, id: &str) -> Result<(usize, ProviderCopy)> {
         let index = self
@@ -1443,7 +1523,8 @@ impl Store {
     }
 
     /// Whether a provider here already reaches `base` with `token` over
-    /// `protocol`; one that keeps no protocol of its own matches any. Given
+    /// `protocol`; one that keeps no protocol of its own matches any, and one
+    /// whose key is another program's is reached with nothing of Vela's. Given
     /// `connection`, only one that sends just its headers, and its key the
     /// way it does, counts.
     pub(super) fn holds(
@@ -1458,7 +1539,8 @@ impl Store {
         };
         self.providers.iter().any(|p| {
             let held = self.grok_connections.get(&p.id);
-            p.token == token
+            p.stored()
+                && p.token == token
                 && held.is_none_or(|c| c.protocol == protocol)
                 && connection.is_none_or(|wanted| {
                     held.map_or(wanted.headers.is_empty(), |c| c.headers == wanted.headers)
@@ -2071,7 +2153,15 @@ impl Store {
                 }
                 let existing_id = id.clone();
                 if let (Some(id), Some(u)) = (&id, &u) {
-                    let old = self.provider_mut(id)?.base_url.clone();
+                    let mut provider = self.provider_mut(id)?.clone();
+                    if provider.key_from.is_some() && !token.is_empty() {
+                        return Err(AppError::new(
+                            code::TOKEN,
+                            "该供应商使用 DeepSeek Harness 的 Key，不能填写 Token；要用自己的 Key，请另外添加供应商",
+                        ));
+                    }
+                    let old = std::mem::replace(&mut provider.base_url, u.as_str().into());
+                    held_to_deepseek(&provider, std::iter::empty())?;
                     if quota_site(&old) != quota_site(u.as_str()) {
                         self.quota_access_tokens.remove(id);
                     }
@@ -2217,8 +2307,10 @@ impl Store {
                 self.provider_mut(&id)?.name = name(&value)?
             }
             Edit::EndpointsProvider { id, base_urls } => {
-                let primary = self.addressed(&id)?.base_url.clone();
-                let values = endpoint_urls(&primary, &base_urls, self.settings.port)?;
+                let port = self.settings.port;
+                let provider = self.addressed(&id)?;
+                let values = endpoint_urls(&provider.base_url, &base_urls, port)?;
+                held_to_deepseek(provider, values.iter().map(String::as_str))?;
                 if values.is_empty() {
                     self.provider_endpoints.remove(&id);
                 } else {

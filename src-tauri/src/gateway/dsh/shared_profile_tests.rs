@@ -73,6 +73,7 @@ async fn desktop_without_bundle_is_recognized_imported_and_shared_with_empty_pro
             &gateway.try_view().unwrap().revision,
             Some(&preview.revision),
             false,
+            false,
         )
         .await
         .unwrap();
@@ -108,6 +109,7 @@ async fn shared_overrides_restore_only_owned_fields_and_refuse_external_changes(
             true,
             &gateway.try_view().unwrap().revision,
             None,
+            false,
             false,
         )
         .await
@@ -168,6 +170,7 @@ async fn attach_all(home: &Path, gateway: &Gateway) {
             true,
             &gateway.try_view().unwrap().revision,
             None,
+            false,
             false,
         )
         .await
@@ -1404,7 +1407,7 @@ async fn a_provider_picked_in_dsh_while_no_profile_was_attached_is_not_taken_bac
             _ => {
                 let revision = gateway.try_view().unwrap().revision;
                 let result = gateway
-                    .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                    .attach_dsh_profiles(home.path(), options(), true, &revision, None, true, false)
                     .await
                     .unwrap();
                 assert!(result.results.iter().all(|r| r.status == "success"));
@@ -1455,6 +1458,7 @@ async fn a_sync_that_keeps_what_was_picked_in_dsh_attaches_it_without_its_defaul
                     &gateway.try_view().unwrap().revision,
                     Some(&preview.revision),
                     true,
+                    false,
                 )
                 .await
                 .unwrap();
@@ -1732,7 +1736,7 @@ async fn a_sync_that_keeps_what_was_picked_leaves_the_default_named_above_the_pr
             add_profile(home.path(), "acp");
             let revision = gateway.try_view().unwrap().revision;
             let result = gateway
-                .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                .attach_dsh_profiles(home.path(), options(), true, &revision, None, true, false)
                 .await
                 .unwrap();
             assert!(result.results.iter().all(|r| r.status == "success"));
@@ -1808,7 +1812,15 @@ async fn a_default_picked_above_the_profiles_while_none_was_attached_is_not_take
                 _ => {
                     let revision = gateway.try_view().unwrap().revision;
                     let result = gateway
-                        .attach_dsh_profiles(home.path(), options(), true, &revision, None, true)
+                        .attach_dsh_profiles(
+                            home.path(),
+                            options(),
+                            true,
+                            &revision,
+                            None,
+                            true,
+                            false,
+                        )
                         .await
                         .unwrap();
                     assert!(result.results.iter().all(|r| r.status == "success"));
@@ -1839,7 +1851,7 @@ async fn attach_one(home: &Path, gateway: &Gateway, profile: &str) -> Batch {
     };
     let revision = gateway.try_view().unwrap().revision;
     gateway
-        .attach_dsh_profiles(home, options, false, &revision, None, false)
+        .attach_dsh_profiles(home, options, false, &revision, None, false, false)
         .await
         .unwrap()
 }
@@ -2020,7 +2032,7 @@ async fn a_profile_that_cannot_be_read_is_told_of_beside_those_that_can() {
         let (home, gateway) = (home.path(), &gateway);
         async move {
             gateway
-                .attach_dsh_profiles(home, options, all, &revision, None, false)
+                .attach_dsh_profiles(home, options, all, &revision, None, false, false)
                 .await
         }
     };

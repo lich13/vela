@@ -27,6 +27,7 @@ async fn sync_restart_and_stop_preserve_each_profiles_model_and_reasoning() {
             &gateway.view().revision,
             None,
             false,
+            false,
         )
         .await
         .unwrap();
@@ -53,6 +54,7 @@ async fn sync_restart_and_stop_preserve_each_profiles_model_and_reasoning() {
             true,
             &gateway.view().revision,
             None,
+            false,
             false,
         )
         .await
@@ -116,6 +118,7 @@ async fn mapping_save_updates_every_active_catalog_and_retains_model_choices() {
             true,
             &gateway.view().revision,
             None,
+            false,
             false,
         )
         .await
@@ -204,6 +207,7 @@ async fn global_default_edits_preserve_reasoning_and_do_not_overwrite_profile_ch
             &gateway.view().revision,
             None,
             false,
+            false,
         )
         .await
         .unwrap();
@@ -234,6 +238,7 @@ async fn global_default_edits_preserve_reasoning_and_do_not_overwrite_profile_ch
             true,
             &gateway.view().revision,
             None,
+            false,
             false,
         )
         .await
@@ -275,6 +280,7 @@ async fn actual_route_conflict_keeps_files_and_mapping_untouched() {
             true,
             &gateway.view().revision,
             None,
+            false,
             false,
         )
         .await

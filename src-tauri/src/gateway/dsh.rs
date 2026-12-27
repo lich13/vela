@@ -22,6 +22,8 @@ mod batch;
 pub mod editor;
 #[cfg(test)]
 mod model_choice_tests;
+#[cfg(test)]
+mod official_key_tests;
 mod overlays;
 #[cfg(test)]
 mod saved_route_tests;
@@ -2034,7 +2036,7 @@ impl Gateway {
         mut options: Options,
         expected: &str,
         preview: Option<&str>,
-        import: bool,
+        import: Import,
         keep_above: bool,
     ) -> Result<View> {
         models::require_chat(options.protocol)?;
@@ -2124,9 +2126,7 @@ impl Gateway {
         // tools, in the patch this attach writes.
         let mut imported = self.0.inner.lock().store.clone();
         let mut route_settings = imported.settings.clone();
-        if import {
-            import_selection(home, &options, &mut imported, listener.port)?;
-        }
+        self.take_in(home, &options, &mut imported, listener.port, import)?;
         route_settings.port = listener.port;
         let snapshot = prepare_shared(
             &mut input,
@@ -2148,7 +2148,7 @@ impl Gateway {
         next.dsh = Some(snapshot);
         // Attaching a profile takes DSH over: a run for pi alone ends so.
         next.pi_only = false;
-        if import && !next.initialized {
+        if import != Import::Nothing && !next.initialized {
             next.mode = "auto".into();
         }
         next.initialized = true;
@@ -2182,6 +2182,47 @@ impl Gateway {
         drop(s);
         self.0.registry.changed();
         self.try_view()
+    }
+    /// Adds what an attach brings into `store`: with the first profile the
+    /// providers DSH has, and where it was asked for DSH's own key of
+    /// DeepSeek's as one that follows it, unless one is there that takes
+    /// ordinary requests. Once a provider follows the key, a route DSH reaches
+    /// DeepSeek by with it is one that follows it too, and no copy is made.
+    fn take_in(
+        &self,
+        home: &Path,
+        options: &Options,
+        store: &mut super::model::Store,
+        port: u16,
+        import: Import,
+    ) -> Result<()> {
+        if import == Import::Nothing {
+            return Ok(());
+        }
+        let asked = import == Import::FoundAndKey;
+        let mut key = None;
+        if asked || store.follows() {
+            match self.0.accounts.api_key(home) {
+                Ok(found) => key = Some(found.key),
+                Err(message) if asked => return Err(error(message)),
+                Err(_) => {}
+            }
+        }
+        if asked {
+            // Its requests go on to where the profile starts its sessions now
+            // before they go to any other provider it has.
+            let resolve = |name: &str| std::env::var(name).ok();
+            let now = selection::read_current(home, &options.profile, store, &[port], &resolve);
+            if now.is_ok_and(|now| now.current.state == super::current::Kind::Official) {
+                add_followed(store)?;
+            }
+        }
+        store.follow(key.as_deref());
+        import_selection(home, options, store, port, key.as_deref())?;
+        if asked {
+            add_followed(store)?;
+        }
+        Ok(())
     }
     pub(super) async fn stop_dsh(&self, preserve: bool) -> Result<View> {
         let _listener = self.0.registry.lifecycle.lock().await;
@@ -2389,6 +2430,15 @@ impl Gateway {
         refused
     }
 }
+/// What an attach takes into the gateway beside the profile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Import {
+    Nothing,
+    /// The providers DSH's profiles have.
+    Found,
+    /// Those, and DSH's own key of DeepSeek's.
+    FoundAndKey,
+}
 /// What the poll last saw of the files that say where the sessions of the
 /// attached profiles start.
 #[derive(Default)]
@@ -2488,11 +2538,22 @@ fn discover(
     }
     Ok(found)
 }
+/// Adds DSH's own key of DeepSeek's as a provider that follows it and takes
+/// ordinary requests, unless `store` has one.
+fn add_followed(store: &mut super::model::Store) -> Result<()> {
+    use super::deepseek::{addition, Key, NAME};
+    let copy = addition(store, ClientId::Dsh, &Key::Dsh, NAME, true)?;
+    let copies = copy.into_iter().collect();
+    store.edit(super::model::Edit::ImportCopies { copies }, false)
+}
+/// Adds the providers DSH's profiles have to `store`; one that reaches
+/// DeepSeek with `followed` is made to follow that key.
 fn import_selection(
     home: &Path,
     options: &Options,
     store: &mut super::model::Store,
     port: u16,
+    followed: Option<&str>,
 ) -> Result<()> {
     models::require_chat(options.protocol)?;
     let mut discovered_models: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2527,6 +2588,11 @@ fn import_selection(
                 return Err(error("已有 DSH 供应商协议不同，请编辑为 Chat Completions"));
             }
             id
+        } else if followed == Some(&*token) && super::deepseek::own_origin(&base) {
+            add_followed(store)?;
+            store.follow(followed);
+            let added = store.providers.last();
+            added.ok_or_else(|| error("未生成供应商"))?.id.clone()
         } else {
             store.settings.port = port;
             // No form says what a provider found in a profile takes over.
@@ -2651,7 +2717,7 @@ mod tests {
             }
             let _listener = self.0.registry.lifecycle.lock().await;
             let _lifecycle = self.0.lifecycle.lock().await;
-            self.attach_dsh_locked(home, options, expected, preview, true, false)
+            self.attach_dsh_locked(home, options, expected, preview, Import::Found, false)
                 .await
         }
     }

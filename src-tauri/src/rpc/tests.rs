@@ -373,40 +373,36 @@ async fn nothing_takes_a_client_over_once_the_app_leaves() {
     assert!(back.err().is_none_or(|e| e.code != code::BUSY));
 }
 
+/// The app over `root` as the user's home, with every client's own under it.
+fn runtime_in(root: &std::path::Path) -> Arc<crate::runtime::Runtime> {
+    let client = |name: &str| root.join(name).to_string_lossy().into_owned();
+    std::fs::create_dir_all(root.join(".vela")).unwrap();
+    let saved = serde_json::json!({
+        "schema": 1,
+        "profiles": [],
+        "preferences": {
+            "codexHome": client(".codex"),
+            "claudeHome": client(".claude"),
+            "grokHome": client(".grok"),
+            "dshHome": client(".dsh"),
+            "piHome": client(".pi/agent"),
+            "cliPath": "",
+            "theme": "system",
+        },
+    });
+    std::fs::write(root.join(".vela/accounts.json"), saved.to_string()).unwrap();
+    let silent = Arc::new(crate::runtime::Silent);
+    let runtime = crate::runtime::Runtime::at(silent, root.to_path_buf(), root.join(".codex"));
+    runtime.unwrap()
+}
+
 #[tokio::test]
 async fn deepseek_s_key_is_added_to_each_client_once_whatever_becomes_of_the_others() {
     use crate::gateway::ClientId;
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let client = |name: &str| root.join(name).to_string_lossy().into_owned();
-    std::fs::create_dir_all(root.join(".vela")).unwrap();
-    std::fs::write(
-        root.join(".vela/accounts.json"),
-        json!({
-            "schema": 1,
-            "profiles": [],
-            "preferences": {
-                "codexHome": client(".codex"),
-                "claudeHome": client(".claude"),
-                "grokHome": client(".grok"),
-                "dshHome": client(".dsh"),
-                "piHome": client(".pi/agent"),
-                "cliPath": "",
-                "theme": "system",
-            },
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let rt = Arc::new(
-        crate::runtime::Runtime::at(
-            Arc::new(crate::runtime::Silent),
-            root.to_path_buf(),
-            root.join(".codex"),
-        )
-        .unwrap(),
-    );
+    let rt = runtime_in(root);
     let add = |clients: Value, key: &str, name: Value| {
         let rt = rt.clone();
         let args = json!({"clients": clients, "key": key, "name": name});
@@ -516,4 +512,205 @@ async fn deepseek_s_key_is_added_to_each_client_once_whatever_becomes_of_the_oth
         .unwrap();
     assert_eq!(answer, json!([{"clientId": "codex", "status": "added"}]));
     assert_eq!(providers(ClientId::Codex).as_array().unwrap().len(), 2);
+}
+
+/// The files under `root` that have any of `keys`, by their path from there.
+fn files_with(root: &std::path::Path, keys: &[&str]) -> Vec<String> {
+    let mut left = vec![root.to_owned()];
+    let mut found = vec![];
+    while let Some(dir) = left.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path);
+            } else if path.is_file() {
+                let text = std::fs::read(&path).unwrap();
+                let text = String::from_utf8_lossy(&text);
+                if keys.iter().any(|key| text.contains(key)) {
+                    let name = path.strip_prefix(root).unwrap();
+                    found.push(name.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[tokio::test]
+async fn the_key_dsh_holds_is_in_no_file_but_its_own_whatever_is_done_with_its_provider() {
+    use crate::gateway::ClientId;
+    use serde_json::json;
+    const KEYS: [&str; 2] = ["sk-test-the-first-a1b2", "sk-test-the-next-one-c3d4"];
+    let dir = tempfile::tempdir().unwrap();
+    // DSH's files are reached through no link, as macOS's own directory for
+    // temporary ones is.
+    let root = &match cfg!(target_os = "macos") {
+        true => dir.path().canonicalize().unwrap(),
+        false => dir.path().to_owned(),
+    };
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let first = format!(
+        "version: 1\nrefs: {{DEEPSEEK_API_KEY: {}}}\nrecords: {{}}\n",
+        KEYS[0]
+    );
+    write(".dsh/.credentials.yaml", &first);
+    // Has DSH hold the other key, with whatever else it has kept by then.
+    let change = || {
+        let path = root.join(".dsh/.credentials.yaml");
+        let held = std::fs::read_to_string(&path).unwrap();
+        let now = usize::from(!held.contains(KEYS[1]));
+        std::fs::write(&path, held.replace(KEYS[1 - now], KEYS[now])).unwrap();
+        ["…a1b2", "…c3d4"][now]
+    };
+    for profile in ["desktop", "web"] {
+        let at = format!(".dsh/profiles/{profile}");
+        write(
+            &format!("{at}/package.json"),
+            r#"{"dsh":{"profile":{"bundles":[]}}}"#,
+        );
+        // A route of its own that sends the key, as the one DSH ships does.
+        write(
+            &format!("{at}/cordis.patch.yml"),
+            "- id: llm-pi-ai\n  config:\n    providers:\n      deepseek: {apiKeyEnv: DEEPSEEK_API_KEY, models: [{id: deepseek-v4-flash}]}\n- id: agent-default-model\n  config: {provider: deepseek, model: deepseek-v4-flash}\n",
+        );
+    }
+    write(
+        ".codex/config.toml",
+        "model_provider='custom'\n[model_providers.custom]\nbase_url='https://one.example.invalid/v1'\nexperimental_bearer_token='fixture-token'\nwire_api='responses'\n",
+    );
+    write(".codex/auth.json", "{}");
+    write(".claude/settings.json", "{}");
+    let rt = runtime_in(root);
+    let port = crate::gateway::free_port();
+    let revision = rt.gateway.listener_view().revision;
+    rt.gateway.set_listener_port(port, &revision).unwrap();
+    // Whatever is answered tells no more of the key than its end.
+    let ask = |name: &'static str, args: Value| {
+        let rt = rt.clone();
+        async move {
+            let answer = call(&rt, name, args).await;
+            let answer = answer.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert!(
+                KEYS.iter().all(|key| !answer.to_string().contains(key)),
+                "{name}"
+            );
+            answer
+        }
+    };
+    let gateway = |client: ClientId| ask("get_gateway", json!({"clientId": client}));
+    let edit = |client: ClientId, edit: Value| {
+        let revision = gateway(client);
+        async move {
+            let revision = revision.await["revision"].clone();
+            let args = json!({"clientId": client, "edit": edit, "expectedRevision": revision});
+            ask("update_gateway", args).await
+        }
+    };
+    let clean = |when: &str| {
+        let found = files_with(root, &KEYS);
+        assert_eq!(found, [".dsh/.credentials.yaml"], "{when}");
+    };
+
+    let view = ask("get_dsh_deepseek_key", json!({})).await;
+    assert_eq!(
+        (&view["available"], &view["masked"]),
+        (&json!(true), &json!("a1b2"))
+    );
+    // Added to each client it can be, for its ordinary requests.
+    let clients = [
+        ClientId::Codex,
+        ClientId::Claude,
+        ClientId::Grok,
+        ClientId::Dsh,
+    ];
+    let add = json!({"clients": clients, "followDsh": true, "ordinary": true});
+    let answer = ask("add_deepseek_key", add).await;
+    for (row, client) in answer.as_array().unwrap().iter().zip(clients) {
+        assert_eq!(row, &json!({"clientId": client, "status": "added"}));
+        let view = gateway(client).await;
+        let provider = &view["providers"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(provider["keyFrom"], "dsh");
+        assert_eq!(provider["account"]["label"], "…a1b2");
+    }
+    clean("added");
+
+    // The gateway on and off, with the provider chosen each way, and the key
+    // changed under it.
+    for client in [ClientId::Codex, ClientId::Claude] {
+        let view = gateway(client).await;
+        let rows = view["providers"].as_array().unwrap();
+        let id = rows.last().unwrap()["id"].clone();
+        let select = json!({"op": "select", "id": id});
+        edit(client, select.clone()).await;
+        clean("chosen while off");
+        let revision = gateway(client).await["revision"].clone();
+        let start = json!({"clientId": client, "expectedRevision": revision});
+        ask("start_gateway", start).await;
+        clean("on");
+        let label = change();
+        let last = gateway(client).await["providers"][rows.len() - 1].clone();
+        assert_eq!(last["account"]["label"], label);
+        edit(client, json!({"op": "mode", "mode": "manual"})).await;
+        edit(client, select).await;
+        edit(
+            client,
+            json!({"op": "renameProvider", "id": id, "name": "Mine"}),
+        )
+        .await;
+        clean("changed while on");
+        // A copy, here and as another instance is handed it.
+        edit(client, json!({"op": "duplicateProvider", "id": id})).await;
+        let args = json!({"clientId": client, "providerId": id});
+        let copy = ask("export_provider_copy", args).await;
+        assert_eq!(copy["provider"]["keyFrom"], "dsh");
+        ask(
+            "import_provider_copy",
+            json!({"clientId": client, "copy": copy}),
+        )
+        .await;
+        ask("stop_gateway", json!({"clientId": client})).await;
+        clean("off");
+        // The client is left to what it was reached by before, not to Vela.
+        let file = match client {
+            ClientId::Codex => ".codex/config.toml",
+            _ => ".claude/settings.json",
+        };
+        let left = std::fs::read_to_string(root.join(file)).unwrap();
+        assert!(!left.contains(&port.to_string()), "{left}");
+    }
+
+    // DSH taken over, brought up to date and given back.
+    for keep in [false, true] {
+        let preview = ask("preview_dsh_profile", json!({"profile": null})).await;
+        let attach = json!({
+            "options": {
+                "profile": "desktop", "protocol": "chat_completions",
+                "model": "deepseek-v4-flash", "makeDefault": true
+            },
+            "all": true,
+            "expectedRevision": gateway(ClientId::Dsh).await["revision"],
+            "previewRevision": preview["revision"],
+            "keepChosen": keep,
+            "addOfficialKey": true,
+        });
+        let batch = ask("attach_dsh_profiles", attach).await;
+        for row in batch["results"].as_array().unwrap() {
+            assert_eq!(row["status"], "success", "{keep} {row}");
+        }
+        assert_eq!(batch["state"]["providers"].as_array().unwrap().len(), 1);
+        clean("attached");
+        change();
+    }
+    ask("stop_gateway", json!({"clientId": "dsh"})).await;
+    clean("given back");
 }
