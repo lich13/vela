@@ -1589,6 +1589,27 @@ impl Gateway {
         Some(out)
     }
     fn read_view_config(&self, view: &mut View, home: Option<&Path>, store: &Store) {
+        let current = self.read_current(view, home, store);
+        view.config_provider = match &current.state {
+            current::Kind::Provider { id, .. } => Some(id.clone()),
+            _ => None,
+        };
+        view.config_error = match &current.state {
+            current::Kind::Unknown { reason } => Some(reason.clone()),
+            _ => None,
+        };
+        view.config_warning = current.warning.clone();
+        view.current = current;
+        view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
+    }
+    /// Where the client's own files send it. What else they tell goes into
+    /// `view` on the way.
+    fn read_current(
+        &self,
+        view: &mut View,
+        home: Option<&Path>,
+        store: &Store,
+    ) -> current::Current {
         let resolve = |name: &str| std::env::var(name).ok();
         let ports = [view.listener.port, store.settings.port];
         if let (ClientId::Grok, Some(home)) = (self.0.client, home) {
@@ -1616,20 +1637,7 @@ impl Gateway {
                             .all(|(k, v)| resolve(k).as_ref() == v.as_ref())
                 }) {
                     view.config_revision = hit.config_revision.clone();
-                    let current = hit.current.clone();
-                    drop(cache_guard);
-                    view.config_provider = match &current.state {
-                        current::Kind::Provider { id, .. } => Some(id.clone()),
-                        _ => None,
-                    };
-                    view.config_error = match &current.state {
-                        current::Kind::Unknown { reason } => Some(reason.clone()),
-                        _ => None,
-                    };
-                    view.config_warning = current.warning.clone();
-                    view.current = current;
-                    view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
-                    return;
+                    return hit.current.clone();
                 }
             }
             let tracked_envs = std::cell::RefCell::new(Vec::<(String, Option<String>)>::new());
@@ -1678,18 +1686,7 @@ impl Gateway {
                     });
                 }
             }
-            view.config_provider = match &current.state {
-                current::Kind::Provider { id, .. } => Some(id.clone()),
-                _ => None,
-            };
-            view.config_error = match &current.state {
-                current::Kind::Unknown { reason } => Some(reason.clone()),
-                _ => None,
-            };
-            view.config_warning = current.warning.clone();
-            view.current = current;
-            view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
-            return;
+            return current;
         }
         if let (ClientId::Dsh, Some(home)) = (self.0.client, home) {
             let names = dsh::profile_names(home);
@@ -1707,21 +1704,8 @@ impl Gateway {
                             .iter()
                             .all(|(k, v)| resolve(k).as_ref() == v.as_ref())
                 }) {
-                    let current = hit.current.clone();
                     view.dsh_routes = Some(hit.states.clone());
-                    drop(cache_guard);
-                    view.config_provider = match &current.state {
-                        current::Kind::Provider { id, .. } => Some(id.clone()),
-                        _ => None,
-                    };
-                    view.config_error = match &current.state {
-                        current::Kind::Unknown { reason } => Some(reason.clone()),
-                        _ => None,
-                    };
-                    view.config_warning = current.warning.clone();
-                    view.current = current;
-                    view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
-                    return;
+                    return hit.current.clone();
                 }
             }
             let watched = dsh::watched_status(home, store, &ports, &resolve);
@@ -1740,19 +1724,7 @@ impl Gateway {
                 }
             }
             view.dsh_routes = Some(watched.states);
-            let current = watched.current;
-            view.config_provider = match &current.state {
-                current::Kind::Provider { id, .. } => Some(id.clone()),
-                _ => None,
-            };
-            view.config_error = match &current.state {
-                current::Kind::Unknown { reason } => Some(reason.clone()),
-                _ => None,
-            };
-            view.config_warning = current.warning.clone();
-            view.current = current;
-            view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
-            return;
+            return watched.current;
         }
         let mut lacks_custom = false;
         let (config, claude_warning) = {
@@ -1855,17 +1827,7 @@ impl Gateway {
         if self.0.client == ClientId::Pi {
             current.warning = pi_warning;
         }
-        view.config_provider = match &current.state {
-            current::Kind::Provider { id, .. } => Some(id.clone()),
-            _ => None,
-        };
-        view.config_error = match &current.state {
-            current::Kind::Unknown { reason } => Some(reason.clone()),
-            _ => None,
-        };
-        view.config_warning = current.warning.clone();
-        view.current = current;
-        view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
+        current
     }
     pub fn try_view(&self) -> Result<View> {
         self.try_view_read(Self::read_view_config)
