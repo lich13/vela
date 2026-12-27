@@ -25,6 +25,7 @@ use uuid::Uuid;
 #[cfg(feature = "desktop")]
 type R<'a> = tauri::State<'a, Arc<Runtime>>;
 const CREDENTIAL_LIMIT: u64 = 256 * 1024;
+const VAULT_FILE: &str = "antigravity-accounts.json";
 /// The only account kind. Earlier versions also stored `adc` and `vertex_key`
 /// entries and still require the field, so it stays in the vault file.
 const OAUTH_KIND: &str = "oauth";
@@ -148,7 +149,7 @@ impl Paths {
         }
     }
     pub fn vault_file(&self) -> PathBuf {
-        self.data_dir.join("antigravity-accounts.json")
+        self.data_dir.join(VAULT_FILE)
     }
     /// Antigravity keeps the OAuth login in the macOS keychain or the Windows
     /// credential manager. Only the real home directory maps to them, so
@@ -750,16 +751,18 @@ fn decode_vault_bytes(bytes: Option<&[u8]>) -> Result<(Vault, String)> {
 }
 fn load_vault(paths: &Paths) -> Result<(Vault, String)> {
     storage::private_dir(&paths.data_dir)?;
-    let vault_path = paths.vault_file();
-    let before = vault_fingerprint(&vault_path);
+    read_vault(&paths.vault_file())
+}
+fn read_vault(file: &Path) -> Result<(Vault, String)> {
+    let before = vault_fingerprint(file);
     if let Some((cached_fp, cached_vault, cached_rev)) = VAULT_CACHE.lock().as_ref() {
         if *cached_fp == before {
             return Ok((cached_vault.clone(), cached_rev.clone()));
         }
     }
-    let loaded = storage::read_optional(&vault_path)?;
+    let loaded = storage::read_optional(file)?;
     let (vault, rev) = decode_vault_bytes(loaded.as_deref())?;
-    let after = vault_fingerprint(&vault_path);
+    let after = vault_fingerprint(file);
     if after == before {
         *VAULT_CACHE.lock() = Some((after, vault.clone(), rev.clone()));
     }
@@ -1348,31 +1351,13 @@ fn push_span(spans: &mut Vec<ActivationSpan>, id: &str, fb_ms: i64) -> bool {
     true
 }
 pub fn provider_timeline(data_dir: &Path, gemini_home: Option<&Path>) -> ProviderTimeline {
-    let v_file = data_dir.join("antigravity-accounts.json");
-    let before = vault_fingerprint(&v_file);
-    let cached = {
-        let guard = VAULT_CACHE.lock();
-        guard
-            .as_ref()
-            .filter(|(cached_fp, _, _)| *cached_fp == before)
-            .map(|(_, cached_vault, _)| cached_vault.clone())
+    let Ok((vault, _)) = read_vault(&data_dir.join(VAULT_FILE)) else {
+        return ProviderTimeline::default();
     };
-    let vault = match cached {
-        Some(v) => v,
-        None => {
-            let Ok(Some(b)) = storage::read_optional(&v_file) else {
-                return ProviderTimeline::default();
-            };
-            let Ok((vault, rev)) = decode_vault_bytes(Some(&b)) else {
-                return ProviderTimeline::default();
-            };
-            let after = vault_fingerprint(&v_file);
-            if after == before {
-                *VAULT_CACHE.lock() = Some((after, vault.clone(), rev));
-            }
-            vault
-        }
-    };
+    // Where no account was ever saved, the login is not looked at for one.
+    if vault.entries.is_empty() && vault.activations.is_empty() {
+        return ProviderTimeline::default();
+    }
     let mut spans = vault.activations;
     let paths = match gemini_home {
         Some(g) => Some(Paths {

@@ -212,12 +212,10 @@ impl Runtime {
             migrations::antigravity_accounts(&antigravity_paths).err();
         let _ = antigravity::auth::poll_state(&antigravity_paths, &mut None);
         let usage = usage::Service::new(&data);
-        gateway.set_usage(usage.clone());
-        claude.set_usage(usage.clone());
-        agy.set_usage(usage.clone());
-        grok.set_usage(usage.clone());
-        dsh.set_usage(usage.clone());
-        pi.set_usage(usage.clone());
+        let all = [&gateway, &claude, &agy, &grok, &dsh, &pi].map(Clone::clone);
+        for each in &all {
+            each.set_usage(usage.clone());
+        }
         let codex_import_error = gateway.import_initial(&core.home()).err();
         let claude_import_error = claude
             .import_initial(&PathBuf::from(core.preferences().claude_home))
@@ -225,30 +223,12 @@ impl Runtime {
         let grok_import_error = grok
             .import_initial(&PathBuf::from(core.preferences().grok_home))
             .err();
-        gateway.set_quota_interval(core.preferences().quota_refresh_seconds);
-        agy.set_quota_interval(core.preferences().quota_refresh_seconds);
-        grok.set_quota_interval(core.preferences().quota_refresh_seconds);
-        dsh.set_quota_interval(core.preferences().quota_refresh_seconds);
-        pi.set_quota_interval(core.preferences().quota_refresh_seconds);
-        claude.set_quota_interval(core.preferences().quota_refresh_seconds);
         let diagnostics = events::Service::new(&data);
-        gateway.set_diagnostics(diagnostics.clone());
-        claude.set_diagnostics(diagnostics.clone());
-        agy.set_diagnostics(diagnostics.clone());
-        grok.set_diagnostics(diagnostics.clone());
-        dsh.set_diagnostics(diagnostics.clone());
-        pi.set_diagnostics(diagnostics.clone());
-        let provider_tests = provider_testing::Service::new(
-            &data,
-            [
-                gateway.clone(),
-                claude.clone(),
-                agy.clone(),
-                grok.clone(),
-                dsh.clone(),
-                pi.clone(),
-            ],
-        )?;
+        for each in &all {
+            each.set_quota_interval(core.preferences().quota_refresh_seconds);
+            each.set_diagnostics(diagnostics.clone());
+        }
+        let provider_tests = provider_testing::Service::new(&data, all)?;
         let runtime = Arc::new(Self {
             usage,
             diagnostics,
@@ -322,12 +302,9 @@ impl Runtime {
                 }
             });
         }
-        self.gateway.report_diagnostics();
-        self.agy.report_diagnostics();
-        self.grok.report_diagnostics();
-        self.dsh.report_diagnostics();
-        self.pi.report_diagnostics();
-        self.claude.report_diagnostics();
+        for gateway in self.gateways() {
+            gateway.report_diagnostics();
+        }
         {
             let freeze = self.gateway.freeze_gate();
             let mut freeze_events = freeze.subscribe();
@@ -961,14 +938,7 @@ impl Runtime {
         ));
     }
     pub(crate) fn set_quota_interval(&self, seconds: u64) {
-        for gateway in [
-            &self.gateway,
-            &self.claude,
-            &self.agy,
-            &self.grok,
-            &self.dsh,
-            &self.pi,
-        ] {
+        for gateway in self.gateways() {
             gateway.set_quota_interval(seconds);
         }
     }
@@ -987,15 +957,15 @@ impl Runtime {
         }
         Ok(())
     }
+    /// Stops every gateway, one that fails keeping none of the others from
+    /// it, and answers the first failure.
     pub(crate) async fn stop_gateways(&self) -> Result<()> {
         let _official_guard = self.official_tx.lock().await;
-        let a = self.gateway.stop_for_exit().await;
-        let b = self.claude.stop_for_exit().await;
-        let c = self.agy.stop_for_exit().await;
-        let d = self.grok.stop_for_exit().await;
-        let e = self.dsh.stop_for_exit().await;
-        let f = self.pi.stop_for_exit().await;
-        a.and(b).and(c).and(d).and(e).and(f).map(|_| ())
+        let mut stopped = Ok(());
+        for gateway in self.gateways() {
+            stopped = stopped.and(gateway.stop_for_exit().await.map(|_| ()));
+        }
+        stopped
     }
 
     pub(crate) fn state(&self) -> Result<ViewState> {
