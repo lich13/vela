@@ -23,6 +23,8 @@ impl AuthInfo {
 
 /// Missing legacy user claims can match a subject, but must never bridge two
 /// different stable users. More than one candidate is deliberately ambiguous.
+/// A saved login that makes no sense is nobody's: it says so when it is
+/// chosen, and keeps no other from being told.
 fn matching(profiles: &[Profile], info: &AuthInfo) -> Result<Option<usize>> {
     let mut found = None;
     for (index, profile) in profiles.iter().enumerate() {
@@ -30,8 +32,7 @@ fn matching(profiles: &[Profile], info: &AuthInfo) -> Result<Option<usize>> {
             .cached()
             .info
             .as_ref()
-            .map_err(Clone::clone)?
-            .matches(info)
+            .is_ok_and(|saved| saved.matches(info))
         {
             if found.is_some() {
                 return Err(conflict());

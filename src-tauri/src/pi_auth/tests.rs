@@ -185,6 +185,20 @@ fn text(value: &Value) -> String {
     value.to_string()
 }
 
+/// Other versions read the same file, so what is written of it does not move
+/// with how the code is arranged.
+#[test]
+fn the_vault_is_written_byte_for_byte_as_it_was_read() {
+    let f = fixture();
+    let text = r#"{"schema":1,"entries":[{"id":"fixture-id","provider":"anthropic","name":"Work","named":true,"identity":"fixture-key","email":"a@example.invalid","plan":null,"credential":"{}","earlier":{"credential":"{}","identity":null,"email":null,"plan":null,"sinceMs":3},"updatedAt":7,"signedInAt":5}],"providers":{"anthropic":{"active":"fixture-id","activations":[{"account":"fixture-id","sinceMs":1000}],"observedRevisions":["fixture-digest"]}}}"#;
+    storage::private_dir(&f.paths.data_dir).unwrap();
+    fs::write(f.paths.vault_file(), text).unwrap();
+    let vault = load_vault(&f.paths.vault_file()).unwrap();
+    fs::remove_file(f.paths.vault_file()).unwrap();
+    save_vault(&f.paths, &vault).unwrap();
+    assert_eq!(fs::read_to_string(f.paths.vault_file()).unwrap(), text);
+}
+
 #[test]
 fn every_login_is_kept_under_its_provider_and_the_gateways_own_is_not() {
     let f = fixture();

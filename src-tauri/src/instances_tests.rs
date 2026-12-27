@@ -1972,10 +1972,6 @@ async fn a_call_reconnects_an_offline_server_and_learns_its_commands_again() {
     // Back, and upgraded meanwhile.
     *bench.fleet.down.lock() = Vec::new();
     *bench.fleet.commands.lock() = vec!["refuse", "start_gateway"];
-    // Known as unsupported from the last connection, so not even tried.
-    let error = bench.service.call(&id, "start_gateway", json!({})).await;
-    assert_eq!(error.unwrap_err().code, code::UNSUPPORTED);
-    assert_eq!(bench.fleet.dialed().len(), dialed + 1);
     // Unsupported since this connection, so connected but not sent.
     let error = bench.service.call(&id, "get_state", json!({})).await;
     assert_eq!(error.unwrap_err().code, code::UNSUPPORTED);
@@ -2333,59 +2329,31 @@ async fn a_damaged_file_is_an_error_until_it_is_repaired() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn call_fresh_recomputes_capabilities_on_reconnect_and_distinguishes_protocol_mismatch() {
+async fn a_reconnected_server_is_asked_again_what_it_answers_and_a_newer_protocol_is_told_apart() {
     let bench = Bench::new();
     let id = bench.add("Tokyo", HOST).await;
+    let start = || bench.service.call(&id, "start_gateway", json!({}));
     bench.select(&id).await.unwrap();
     // Connected old server lacks `start_gateway`.
-    assert!(bench
-        .service
-        .is_command_unsupported_live(&id, "start_gateway"));
-    assert_eq!(
-        bench
-            .service
-            .call_fresh(&id, "start_gateway", json!({}))
-            .await
-            .unwrap_err()
-            .code,
-        code::UNSUPPORTED
-    );
+    assert_eq!(start().await.unwrap_err().code, code::UNSUPPORTED);
     assert_eq!(bench.fleet.dialed().len(), 1);
 
     // Server disconnects and is upgraded to support `start_gateway`.
     bench.fleet.hang_up();
     settle().await;
     *bench.fleet.commands.lock() = vec!["get_state", "refuse", "start_gateway"];
-    assert!(!bench
-        .service
-        .is_command_unsupported_live(&id, "start_gateway"));
-    // `call_fresh` dials and recomputes capabilities instead of blocking on stale list.
-    let answer = bench
-        .service
-        .call_fresh(&id, "start_gateway", json!({}))
-        .await
-        .unwrap();
+    // It is dialed, and refused nothing for the list of before.
+    let answer = start().await.unwrap();
     assert_eq!(answer["host"], json!(HOST));
     assert_eq!(bench.fleet.dialed().len(), 2);
-    assert!(!bench
-        .service
-        .is_command_unsupported_live(&id, "start_gateway"));
 
     // Disconnect again; remote protocol becomes newer than local.
     bench.fleet.hang_up();
     settle().await;
     *bench.fleet.protocol.lock() = wire::PROTOCOL + 1;
-    let err = bench
-        .service
-        .call_fresh(&id, "start_gateway", json!({}))
-        .await
-        .unwrap_err();
+    let err = start().await.unwrap_err();
     assert_eq!(err.code, code::UNSUPPORTED);
     assert!(err.message.contains("请升级本机的 Vela"), "{err}");
-    // Must NOT report as live missing-command unsupported.
-    assert!(!bench
-        .service
-        .is_command_unsupported_live(&id, "start_gateway"));
 }
 
 #[tokio::test]
@@ -2403,7 +2371,7 @@ async fn call_on_channel_rejects_stale_channel_after_same_id_host_change() {
     let connected = bench.service.select(&added.revision, &id).await.unwrap();
     let (ch1, first) = bench
         .service
-        .call_on_channel(&id, None, "get_state", json!({}), false)
+        .call_on_channel(&id, None, "get_state", json!({}))
         .await
         .unwrap();
     assert_eq!(first["host"], json!(HOST));
@@ -2422,7 +2390,7 @@ async fn call_on_channel_rejects_stale_channel_after_same_id_host_change() {
     let dialed_before = bench.fleet.dialed().len();
     let err = bench
         .service
-        .call_on_channel(&id, Some(ch1), "get_state", json!({}), true)
+        .call_on_channel(&id, Some(ch1), "get_state", json!({}))
         .await
         .unwrap_err();
     assert_eq!(err.code, code::STALE);

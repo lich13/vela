@@ -5,9 +5,10 @@
 //! what is saved of it is a copy taken again before every switch and every
 //! export.
 use crate::{
+    account_store::{self, clean_label, push_span, remember_observed, ActivationSpan},
     errors::code,
     locks::{self, DirLock, Terms},
-    runtime::Event,
+    runtime::{Event, PollFailure},
     storage::{self, now_ms, now_secs, AppError, Result},
     Runtime,
 };
@@ -106,15 +107,6 @@ pub struct ClaudeImport {
     pub skipped: usize,
 }
 
-/// From when an account was the one signed in.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct ActivationSpan {
-    /// The account by its `live::account_key`, which outlives the saved
-    /// entry: what was used under an account deleted since stays its own.
-    account: String,
-    since_ms: i64,
-}
 // Neither it nor the vault can be printed: they hold the logins.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,6 +136,9 @@ struct Vault {
     /// The entry whose account is signed in.
     #[serde(default)]
     active_id: Option<String>,
+    /// Which account was signed in when, by its `live::account_key`, which
+    /// outlives the saved entry: what was used under an account deleted since
+    /// stays its own.
     #[serde(default)]
     activations: Vec<ActivationSpan>,
     /// The entry a switch gave the login to while `.claude.json` may still
@@ -255,14 +250,6 @@ impl Vault {
         }
         true
     }
-    fn remember_observed(&mut self, digest: String) {
-        self.observed_revisions.retain(|seen| *seen != digest);
-        if self.observed_revisions.len() >= 64 {
-            let dropped = self.observed_revisions.len() - 63;
-            self.observed_revisions.drain(..dropped);
-        }
-        self.observed_revisions.push(digest);
-    }
 }
 fn text(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.is_empty())
@@ -284,13 +271,6 @@ fn default_name(email: Option<&str>) -> String {
     email
         .and_then(|email| clean_label(email).ok())
         .unwrap_or_else(|| UNNAMED.to_owned())
-}
-fn clean_label(raw: &str) -> Result<String> {
-    let name = raw.trim();
-    if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
-        return Err(err(code::NAME, "名称需为 1–100 个字符，不能包含控制字符"));
-    }
-    Ok(name.to_owned())
 }
 /// The account keys of the credential document `document`, as the one text
 /// every document with the same login gives: a JSON object is written with
@@ -328,49 +308,18 @@ fn names(profile: &Value, identity: &Identity) -> bool {
         }
 }
 
-fn unreadable_vault() -> AppError {
-    err(code::STORE, "Claude 账号库无法读取，原文件已保留")
-}
 fn load_vault(file: &Path) -> Result<Vault> {
-    let Some(bytes) = storage::read_optional(file)? else {
-        return Ok(Vault {
-            schema: VAULT_SCHEMA,
-            ..Vault::default()
-        });
-    };
-    // A later version may keep what this one cannot read at all, so the
-    // version is looked at on its own.
-    let schema = serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .and_then(|vault| vault["schema"].as_u64());
-    if schema.is_some_and(|schema| schema > u64::from(VAULT_SCHEMA)) {
-        return Err(err(
-            code::STORE_VERSION,
-            "Claude 账号库版本较新，请更新 Vela",
-        ));
-    }
-    let vault: Vault = serde_json::from_slice(&bytes).map_err(|_| unreadable_vault())?;
-    if vault.schema != VAULT_SCHEMA {
-        return Err(unreadable_vault());
-    }
-    Ok(vault)
+    let vault = account_store::load(file, "Claude", VAULT_SCHEMA)?;
+    Ok(vault.unwrap_or_else(|| Vault {
+        schema: VAULT_SCHEMA,
+        ..Vault::default()
+    }))
 }
 fn save_vault(paths: &Paths, vault: &Vault) -> Result<()> {
     storage::private_dir(&paths.data_dir)?;
     let bytes =
         serde_json::to_vec(vault).map_err(|_| err(code::STORE, "无法保存 Claude 账号库"))?;
     storage::atomic_write(&paths.vault_file(), &bytes, None)
-}
-fn push_span(spans: &mut Vec<ActivationSpan>, account: &str, at: i64) -> bool {
-    if spans.last().map(|span| span.account.as_str()) == Some(account) {
-        return false;
-    }
-    let since_ms = at.max(spans.last().map_or(0, |span| span.since_ms));
-    spans.push(ActivationSpan {
-        account: account.to_owned(),
-        since_ms,
-    });
-    true
 }
 
 /// Claude Code's login as it was just read, with what its global file tells
@@ -989,7 +938,10 @@ fn delete_account_at(
             ));
         }
         let removed = vault.entries.remove(index);
-        vault.remember_observed(payload_digest(&removed.payload));
+        remember_observed(
+            &mut vault.observed_revisions,
+            payload_digest(&removed.payload),
+        );
         for named in [&mut vault.active_id, &mut vault.pending_profile] {
             if named.as_deref() == Some(id) {
                 *named = None;
@@ -1402,45 +1354,7 @@ pub(crate) struct Watch {
     memo: PollMemo,
     /// The state whoever watches was last told, as it was told.
     told: Option<String>,
-    /// The failure the journal was last told of.
-    failure: Option<String>,
-}
-/// What a round of the poll has to tell, and whom.
-#[derive(Debug, Default)]
-struct News {
-    /// For whoever watches the accounts: they differ from those told last.
-    state: Option<ClaudeAuthState>,
-    /// A login nobody had saved joined them.
-    joined: bool,
-    /// For the journal: the round failed otherwise than the one before it.
-    failure: Option<AppError>,
-}
-impl Watch {
-    /// What is new in `polled`, the outcome of a round.
-    fn news(&mut self, polled: Result<Option<ClaudeAuthState>>) -> News {
-        let mut news = News::default();
-        match polled {
-            // Nothing was looked at: what was told still stands.
-            Ok(None) => {}
-            Ok(Some(state)) => {
-                self.failure = None;
-                news.joined = state.added;
-                let told = serde_json::to_string(&state).ok();
-                if self.told != told {
-                    self.told = told;
-                    news.state = Some(state);
-                }
-            }
-            Err(error) => {
-                let failure = format!("{}:{}", error.code, error.message);
-                if self.failure.as_ref() != Some(&failure) {
-                    self.failure = Some(failure);
-                    news.failure = Some(error);
-                }
-            }
-        }
-        news
-    }
+    failure: PollFailure,
 }
 /// One round of the runtime's poll. A login nobody had saved joins the
 /// accounts whether or not anyone is watching; whoever watches is told the
@@ -1462,26 +1376,26 @@ pub(crate) async fn poll(r: &Arc<Runtime>, watch: &mut Watch, attentive: bool) {
         }
         Err(_) => Err(err(code::PROCESS, "读取 Claude 账号任务异常中断")),
     };
-    let news = watch.news(polled);
-    if let Some(state) = &news.state {
-        r.emit(Event::ClaudeAuth(state));
-    }
-    if news.joined {
-        r.notice(ADDED_NOTICE);
-    }
-    if let Some(error) = news.failure {
-        let mut record = crate::events::Record::new(
-            Some(crate::gateway::ClientId::Claude),
-            None,
-            None,
+    match polled {
+        // Nothing was looked at: what was told still stands.
+        Ok(None) => {}
+        Ok(Some(state)) => {
+            watch.failure.over();
+            let told = serde_json::to_string(&state).ok();
+            if watch.told != told {
+                watch.told = told;
+                r.emit(Event::ClaudeAuth(&state));
+            }
+            if state.added {
+                r.notice(ADDED_NOTICE);
+            }
+        }
+        Err(error) => watch.failure.tell(
+            &r.diagnostics,
+            Some(crate::gateway::ClientId::Claude.into()),
             crate::events::Reason::AccountSync,
-            crate::events::Action::Stopped,
-            None,
-            None,
-        );
-        record.details.local_code = Some(error.code);
-        record.details.message = Some(error.message);
-        r.diagnostics.emit(record);
+            error,
+        ),
     }
 }
 

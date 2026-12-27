@@ -112,7 +112,11 @@ fn run(
     });
     if let Some(input) = input {
         let mut stdin = child.stdin.take().ok_or(SecurityFailure::Unavailable)?;
-        stdin.write_all(input.as_bytes()).map_err(fail)?;
+        if stdin.write_all(input.as_bytes()).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SecurityFailure::Unavailable);
+        }
     }
     let deadline = Instant::now() + timeout;
     let mut wait_ms = 1u64;
@@ -152,5 +156,28 @@ mod tests {
         // Input is given as before.
         let echoed = run("/bin/cat", &[], Some("fixture"), Duration::from_secs(10)).unwrap();
         assert_eq!(echoed.stdout, b"fixture");
+    }
+    #[test]
+    fn a_program_that_will_not_be_told_is_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let told = dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec 0<&-; exec sleep 30", told.display());
+        // More than a pipe holds: what is left cannot be written once the
+        // reader has closed its end.
+        let input = "x".repeat(1_000_000);
+        let failed = run(
+            "/bin/sh",
+            &["-c", &script],
+            Some(&input),
+            Duration::from_secs(10),
+        );
+        assert_eq!(failed.unwrap_err(), SecurityFailure::Unavailable);
+        let pid: libc::pid_t = std::fs::read_to_string(&told)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Neither running nor left behind for its parent to collect.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
     }
 }

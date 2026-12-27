@@ -212,12 +212,10 @@ impl Runtime {
             migrations::antigravity_accounts(&antigravity_paths).err();
         let _ = antigravity::auth::poll_state(&antigravity_paths, &mut None);
         let usage = usage::Service::new(&data);
-        gateway.set_usage(usage.clone());
-        claude.set_usage(usage.clone());
-        agy.set_usage(usage.clone());
-        grok.set_usage(usage.clone());
-        dsh.set_usage(usage.clone());
-        pi.set_usage(usage.clone());
+        let all = [&gateway, &claude, &agy, &grok, &dsh, &pi].map(Clone::clone);
+        for each in &all {
+            each.set_usage(usage.clone());
+        }
         let codex_import_error = gateway.import_initial(&core.home()).err();
         let claude_import_error = claude
             .import_initial(&PathBuf::from(core.preferences().claude_home))
@@ -225,30 +223,12 @@ impl Runtime {
         let grok_import_error = grok
             .import_initial(&PathBuf::from(core.preferences().grok_home))
             .err();
-        gateway.set_quota_interval(core.preferences().quota_refresh_seconds);
-        agy.set_quota_interval(core.preferences().quota_refresh_seconds);
-        grok.set_quota_interval(core.preferences().quota_refresh_seconds);
-        dsh.set_quota_interval(core.preferences().quota_refresh_seconds);
-        pi.set_quota_interval(core.preferences().quota_refresh_seconds);
-        claude.set_quota_interval(core.preferences().quota_refresh_seconds);
         let diagnostics = events::Service::new(&data);
-        gateway.set_diagnostics(diagnostics.clone());
-        claude.set_diagnostics(diagnostics.clone());
-        agy.set_diagnostics(diagnostics.clone());
-        grok.set_diagnostics(diagnostics.clone());
-        dsh.set_diagnostics(diagnostics.clone());
-        pi.set_diagnostics(diagnostics.clone());
-        let provider_tests = provider_testing::Service::new(
-            &data,
-            [
-                gateway.clone(),
-                claude.clone(),
-                agy.clone(),
-                grok.clone(),
-                dsh.clone(),
-                pi.clone(),
-            ],
-        )?;
+        for each in &all {
+            each.set_quota_interval(core.preferences().quota_refresh_seconds);
+            each.set_diagnostics(diagnostics.clone());
+        }
+        let provider_tests = provider_testing::Service::new(&data, all)?;
         let runtime = Arc::new(Self {
             usage,
             diagnostics,
@@ -322,12 +302,9 @@ impl Runtime {
                 }
             });
         }
-        self.gateway.report_diagnostics();
-        self.agy.report_diagnostics();
-        self.grok.report_diagnostics();
-        self.dsh.report_diagnostics();
-        self.pi.report_diagnostics();
-        self.claude.report_diagnostics();
+        for gateway in self.gateways() {
+            gateway.report_diagnostics();
+        }
         {
             let freeze = self.gateway.freeze_gate();
             let mut freeze_events = freeze.subscribe();
@@ -429,7 +406,9 @@ impl Runtime {
             let mut agy_config_cache = auth_cache::Cache::default();
             let mut agy_auth_stamp: Option<String> = None;
             let mut agy_auth_revision: Option<String> = None;
-            let mut agy_auth_error: Option<String> = None;
+            let mut agy_auth_failure = PollFailure::default();
+            let mut account_failure = PollFailure::default();
+            let mut config_failure = PollFailure::default();
             let mut claude_auth_watch = claude_auth::Watch::default();
             let mut pi_auth_watch = crate::pi_auth::Watch::default();
             let mut dsh_watch = gateway::dsh::Watch::default();
@@ -449,7 +428,7 @@ impl Runtime {
                     .resume_due(usage::model::now());
                 let poll_runtime = Arc::clone(&runtime);
                 let prev_last = last.take();
-                if let Ok((next_last, update)) = tokio::task::spawn_blocking(move || {
+                let polled = tokio::task::spawn_blocking(move || {
                     let mut state = prev_last;
                     let update = poll_account_state_step(
                         &poll_runtime.core,
@@ -458,19 +437,28 @@ impl Runtime {
                     );
                     (state, update)
                 })
-                .await
-                {
-                    last = next_last;
-                    match update {
-                        PollStateUpdate::StateChanged(s) => {
-                            runtime.publish_gateway(&runtime.gateway);
-                            runtime.publish(s);
+                .await;
+                match polled {
+                    Ok((next_last, update)) => {
+                        account_failure.over();
+                        last = next_last;
+                        match update {
+                            PollStateUpdate::StateChanged(s) => {
+                                runtime.publish_gateway(&runtime.gateway);
+                                runtime.publish(s);
+                            }
+                            PollStateUpdate::ErrorChanged(s) => {
+                                runtime.publish(s);
+                            }
+                            PollStateUpdate::Unchanged => {}
                         }
-                        PollStateUpdate::ErrorChanged(s) => {
-                            runtime.publish(s);
-                        }
-                        PollStateUpdate::Unchanged => {}
                     }
+                    Err(_) => account_failure.tell(
+                        &runtime.diagnostics,
+                        Some(events::JournalClient::Active(gateway::ClientId::Codex)),
+                        events::Reason::AccountSync,
+                        AppError::new(code::PROCESS, "读取 Codex 账号任务异常中断"),
+                    ),
                 }
                 let sign_ins = runtime.sink.sign_ins();
                 if should_poll_editor_configs(attentive, sign_ins.codex) {
@@ -479,14 +467,7 @@ impl Runtime {
                     let mut moved_versions = std::mem::take(&mut config_versions);
                     let mut moved_agy_cache = std::mem::take(&mut agy_config_cache);
                     let mut moved_agy_version = agy_config_version.take();
-                    if let Ok((
-                        next_cache,
-                        next_versions,
-                        next_agy_cache,
-                        next_agy_version,
-                        changed_clients,
-                        changed_agy,
-                    )) = tokio::task::spawn_blocking(move || {
+                    let polled = tokio::task::spawn_blocking(move || {
                         let mut changed_clients = Vec::new();
                         // DSH has no one file to stamp: its profiles are
                         // read where they are shown.
@@ -530,8 +511,17 @@ impl Runtime {
                             changed_agy,
                         )
                     })
-                    .await
+                    .await;
+                    if let Ok((
+                        next_cache,
+                        next_versions,
+                        next_agy_cache,
+                        next_agy_version,
+                        changed_clients,
+                        changed_agy,
+                    )) = polled
                     {
+                        config_failure.over();
                         config_cache = next_cache;
                         config_versions = next_versions;
                         agy_config_cache = next_agy_cache;
@@ -545,6 +535,13 @@ impl Runtime {
                         if let Some(rev) = changed_agy {
                             runtime.sink.emit(Event::Config(&serde_json::json!({"clientId":"antigravity","revision":rev,"guarded":false})));
                         }
+                    } else {
+                        config_failure.tell(
+                            &runtime.diagnostics,
+                            None,
+                            events::Reason::ConfigConflict,
+                            AppError::new(code::PROCESS, "读取客户端配置任务异常中断"),
+                        );
                     }
                 }
                 // Like the Codex account, a new Antigravity login is picked
@@ -569,7 +566,7 @@ impl Runtime {
                 };
                 match result {
                     Ok(state) => {
-                        agy_auth_error = None;
+                        agy_auth_failure.over();
                         if let Some(auth_state) = state {
                             if agy_auth_revision.as_ref() != Some(&auth_state.revision) {
                                 agy_auth_revision = Some(auth_state.revision.clone());
@@ -577,27 +574,14 @@ impl Runtime {
                             }
                         }
                     }
-                    Err(error) => {
-                        let signature = format!("{}:{}", error.code, error.message);
-                        if agy_auth_error.as_ref() != Some(&signature) {
-                            agy_auth_error = Some(signature);
-                            let mut record = events::Record::new(
-                                None,
-                                None,
-                                None,
-                                events::Reason::AccountSync,
-                                events::Action::Stopped,
-                                None,
-                                None,
-                            );
-                            record.client_id = Some(events::JournalClient::External(
-                                events::ExternalClient::Antigravity,
-                            ));
-                            record.details.local_code = Some(error.code);
-                            record.details.message = Some(error.message);
-                            runtime.diagnostics.emit(record);
-                        }
-                    }
+                    Err(error) => agy_auth_failure.tell(
+                        &runtime.diagnostics,
+                        Some(events::JournalClient::External(
+                            events::ExternalClient::Antigravity,
+                        )),
+                        events::Reason::AccountSync,
+                        error,
+                    ),
                 }
                 // So is a new Claude Code login.
                 claude_auth::poll(&runtime, &mut claude_auth_watch, attentive).await;
@@ -954,14 +938,7 @@ impl Runtime {
         ));
     }
     pub(crate) fn set_quota_interval(&self, seconds: u64) {
-        for gateway in [
-            &self.gateway,
-            &self.claude,
-            &self.agy,
-            &self.grok,
-            &self.dsh,
-            &self.pi,
-        ] {
+        for gateway in self.gateways() {
             gateway.set_quota_interval(seconds);
         }
     }
@@ -980,15 +957,15 @@ impl Runtime {
         }
         Ok(())
     }
+    /// Stops every gateway, one that fails keeping none of the others from
+    /// it, and answers the first failure.
     pub(crate) async fn stop_gateways(&self) -> Result<()> {
         let _official_guard = self.official_tx.lock().await;
-        let a = self.gateway.stop_for_exit().await;
-        let b = self.claude.stop_for_exit().await;
-        let c = self.agy.stop_for_exit().await;
-        let d = self.grok.stop_for_exit().await;
-        let e = self.dsh.stop_for_exit().await;
-        let f = self.pi.stop_for_exit().await;
-        a.and(b).and(c).and(d).and(e).and(f).map(|_| ())
+        let mut stopped = Ok(());
+        for gateway in self.gateways() {
+            stopped = stopped.and(gateway.stop_for_exit().await.map(|_| ()));
+        }
+        stopped
     }
 
     pub(crate) fn state(&self) -> Result<ViewState> {
@@ -1179,6 +1156,35 @@ fn emit_account_sync_diagnostic(diagnostics: &events::Service, state: &ViewState
     should_emit
 }
 
+/// The failure of a poll the journal was last told of. One that lasts is
+/// told once, not with every round, and again after a round that went well.
+#[derive(Default)]
+pub(crate) struct PollFailure(Option<String>);
+impl PollFailure {
+    pub(crate) fn over(&mut self) {
+        self.0 = None;
+    }
+    pub(crate) fn tell(
+        &mut self,
+        diagnostics: &events::Service,
+        client: Option<events::JournalClient>,
+        reason: events::Reason,
+        error: AppError,
+    ) {
+        let failure = format!("{}:{}", error.code, error.message);
+        if self.0.as_ref() == Some(&failure) {
+            return;
+        }
+        self.0 = Some(failure);
+        let action = events::Action::Stopped;
+        let mut record = events::Record::new(None, None, None, reason, action, None, None);
+        record.client_id = client;
+        record.details.local_code = Some(error.code);
+        record.details.message = Some(error.message);
+        diagnostics.emit(record);
+    }
+}
+
 enum PollStateUpdate {
     Unchanged,
     StateChanged(ViewState),
@@ -1234,14 +1240,11 @@ mod gateway_broadcast_tests {
     #[tokio::test]
     async fn coalesced_burst_publishes_latest_and_leaves_future_notification_live() {
         let (tx, mut rx) = tokio::sync::broadcast::channel(8);
-        let mut final_state = 0;
-        for n in 1..=32 {
-            final_state = n;
+        for _ in 1..=32 {
             tx.send(()).unwrap();
         }
         let _ = rx.recv().await;
         super::coalesce_gateway_events(&mut rx);
-        assert_eq!(final_state, 32);
         assert!(matches!(
             rx.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)
@@ -1473,6 +1476,41 @@ mod poll_tests {
         assert!(!should_poll_editor_configs(false, false));
         assert!(should_poll_editor_configs(true, false));
         assert!(should_poll_editor_configs(false, true));
+    }
+
+    #[test]
+    fn a_poll_that_keeps_failing_is_told_of_once_and_again_after_it_went_well() {
+        let dir = tempfile::tempdir().unwrap();
+        let diagnostics = events::Service::new(dir.path());
+        let mut changes = diagnostics.subscribe();
+        let mut failure = PollFailure::default();
+        let mut round = |failed: Option<&str>| {
+            match failed {
+                Some(message) => failure.tell(
+                    &diagnostics,
+                    None,
+                    events::Reason::ConfigConflict,
+                    AppError::new(code::PROCESS, message),
+                ),
+                None => failure.over(),
+            }
+            // Whatever the round told is in line before this is.
+            let mark = AppError::new(code::PROCESS, "mark");
+            PollFailure::default().tell(&diagnostics, None, events::Reason::AccountSync, mark);
+            let mut told = Vec::new();
+            loop {
+                let record = changes.blocking_recv().unwrap().record.unwrap();
+                if record.reason == events::Reason::AccountSync {
+                    break told;
+                }
+                told.push(record.details.message.unwrap());
+            }
+        };
+        assert_eq!(round(Some("a")), ["a"]);
+        assert!(round(Some("a")).is_empty());
+        assert_eq!(round(Some("b")), ["b"]);
+        assert!(round(None).is_empty());
+        assert_eq!(round(Some("b")), ["b"]);
     }
 
     #[test]

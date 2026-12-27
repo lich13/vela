@@ -21,9 +21,6 @@ use std::{
 
 /// The instance that is this machine; every other one is a machine id.
 pub(crate) const LOCAL: &str = "local";
-/// A command of the pi client's: a server that does not answer it is from
-/// before pi, and shows none of it.
-pub(crate) const PI_COMMAND: &str = "get_pi_auth_state";
 const FILE: &str = "instances.json";
 const NAME_LIMIT: usize = 64;
 /// How long the channel of a server switched away from stays open, so that
@@ -76,7 +73,9 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    fn target(&self) -> Target {
+    /// The machine reached under the instance's id, its name being no part of
+    /// it: what was read before this was edited is another machine's.
+    pub(crate) fn target(&self) -> Target {
         Target {
             host: self.ssh_host.clone(),
             fallback: self.fallback_host.clone(),
@@ -602,22 +601,7 @@ impl Service {
         if crate::rpc::internal(name) {
             return Err(crate::rpc::unsupported());
         }
-        self.selected(instance, None, name, args, false, false)
-            .await
-            .map(|(_, value)| value)
-    }
-
-    /// Runs a shared command on the selected server, recomputing capabilities
-    /// on reconnect when the channel is offline instead of failing early on
-    /// stale pre-disconnect unsupported command records.
-    #[cfg(test)]
-    pub(crate) async fn call_fresh(
-        &self,
-        instance: &str,
-        name: &str,
-        args: Value,
-    ) -> Result<Value> {
-        self.call_on_channel(instance, None, name, args, true)
+        self.selected(instance, None, name, args, false)
             .await
             .map(|(_, value)| value)
     }
@@ -631,37 +615,12 @@ impl Service {
         expected_channel: Option<u64>,
         name: &str,
         args: Value,
-        fresh_on_offline: bool,
     ) -> Result<(u64, Value)> {
         if crate::rpc::internal(name) {
             return Err(crate::rpc::unsupported());
         }
-        self.selected(
-            instance,
-            expected_channel,
-            name,
-            args,
-            false,
-            fresh_on_offline,
-        )
-        .await
-    }
-
-    /// Whether a live, protocol-compatible handshake on `instance` currently
-    /// confirms that `name` is missing from the server's command table.
-    pub(crate) fn is_command_unsupported_live(&self, instance: &str, name: &str) -> bool {
-        let inner = self.inner.lock();
-        inner.stored.active == instance
-            && inner.connection.status == Status::Connected
-            && inner
-                .channel
-                .as_ref()
-                .is_some_and(|(_, channel)| channel.is_open())
-            && inner
-                .connection
-                .unsupported
-                .iter()
-                .any(|known| known == name)
+        self.selected(instance, expected_channel, name, args, false)
+            .await
     }
 
     /// Runs a command on the selected server. What only reads
@@ -677,18 +636,10 @@ impl Service {
         name: &str,
         args: Value,
         internal: bool,
-        fresh_on_offline: bool,
     ) -> Result<(u64, Value)> {
         let again = !internal && crate::rpc::replayable(name);
         let kept = again.then(|| args.clone());
-        let sent = self.once(
-            instance,
-            expected_channel,
-            name,
-            args,
-            internal,
-            fresh_on_offline,
-        );
+        let sent = self.once(instance, expected_channel, name, args, internal);
         match (sent.await, kept) {
             (
                 Err(Missed {
@@ -700,9 +651,7 @@ impl Service {
                 if !self.back(number).await {
                     return Err(error);
                 }
-                // What the windows knew the server not to answer is from the
-                // connection that ended: the new handshake says.
-                let sent = self.once(instance, Some(number), name, args, false, true);
+                let sent = self.once(instance, Some(number), name, args, false);
                 sent.await.map_err(|missed| missed.error)
             }
             (sent, _) => sent.map_err(|missed| missed.error),
@@ -718,7 +667,6 @@ impl Service {
         name: &str,
         args: Value,
         internal: bool,
-        fresh_on_offline: bool,
     ) -> std::result::Result<(u64, Value), Missed> {
         let switched = || AppError::new(code::STALE, "实例已切换，请重试");
         let (number, channel) = {
@@ -730,7 +678,9 @@ impl Service {
             if expected_channel.is_some_and(|expected| expected != number) {
                 return Err(switched().into());
             }
-            if (!fresh_on_offline || channel.is_open())
+            // What the windows know the server not to answer is from the last
+            // connection: once that has ended, the next handshake says.
+            if channel.is_open()
                 && inner
                     .connection
                     .unsupported
@@ -787,7 +737,7 @@ impl Service {
         };
         let Some(target) = target else {
             return self
-                .selected(machine, None, name, args, true, false)
+                .selected(machine, None, name, args, true)
                 .await
                 .map(|(_, value)| value);
         };

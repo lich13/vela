@@ -1,6 +1,7 @@
 #[cfg(all(feature = "desktop", not(any(target_os = "macos", windows))))]
 compile_error!("The Vela desktop app supports only macOS and Windows");
 
+mod account_store;
 mod agent_update;
 mod antigravity;
 #[cfg(feature = "desktop")]

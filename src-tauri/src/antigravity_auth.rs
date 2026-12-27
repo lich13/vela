@@ -3,6 +3,7 @@ use crate::keychain::cached_keychain_read_with_ttl;
 #[cfg(target_os = "macos")]
 use crate::keychain::{keychain_fingerprint, KeychainCache};
 use crate::{
+    account_store::{self, clean_label, remember_observed},
     claude_auth::Exchange,
     errors::code,
     storage::{self, AppError, Result},
@@ -24,6 +25,7 @@ use uuid::Uuid;
 #[cfg(feature = "desktop")]
 type R<'a> = tauri::State<'a, Arc<Runtime>>;
 const CREDENTIAL_LIMIT: u64 = 256 * 1024;
+const VAULT_FILE: &str = "antigravity-accounts.json";
 /// The only account kind. Earlier versions also stored `adc` and `vertex_key`
 /// entries and still require the field, so it stays in the vault file.
 const OAUTH_KIND: &str = "oauth";
@@ -147,7 +149,7 @@ impl Paths {
         }
     }
     pub fn vault_file(&self) -> PathBuf {
-        self.data_dir.join("antigravity-accounts.json")
+        self.data_dir.join(VAULT_FILE)
     }
     /// Antigravity keeps the OAuth login in the macOS keychain or the Windows
     /// credential manager. Only the real home directory maps to them, so
@@ -356,16 +358,6 @@ fn oauth_refresh_token(raw: &str) -> Option<String> {
     let map = v.as_object()?;
     map_str(map, &["refresh_token"])
         .or_else(|| map_str(map.get("token")?.as_object()?, &["refresh_token"]))
-}
-fn clean_label(raw: Option<&str>, fallback: &str) -> Result<String> {
-    let t = raw
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback);
-    if t.is_empty() || t.chars().count() > 100 || t.chars().any(char::is_control) {
-        return Err(err(code::NAME, "名称需为 1–100 个字符，不能包含控制字符"));
-    }
-    Ok(t.to_owned())
 }
 pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     storage::atomic_write_user(path, bytes, None)
@@ -739,33 +731,38 @@ fn parse_vault(bytes: &[u8]) -> Option<Vault> {
 }
 fn decode_vault_bytes(bytes: Option<&[u8]>) -> Result<(Vault, String)> {
     let rev = storage::revision(bytes);
-    let mut vault = match bytes {
-        Some(b) => parse_vault(b)
-            .ok_or_else(|| err(code::STORE, "Antigravity 凭据库无法读取，原文件已保留"))?,
-        None => Vault::default(),
-    };
-    if vault.schema == 0 {
-        vault.schema = 1;
-    } else if vault.schema != 1 {
+    if bytes
+        .and_then(account_store::schema)
+        .is_some_and(|found| found > 1)
+    {
         return Err(err(
             code::STORE_VERSION,
             "Antigravity 凭据库版本较新，请更新 Vela",
         ));
     }
+    let mut vault = match bytes {
+        Some(b) => parse_vault(b)
+            .ok_or_else(|| err(code::STORE, "Antigravity 凭据库无法读取，原文件已保留"))?,
+        None => Vault::default(),
+    };
+    // A new one is of this version, and so is one that says 0.
+    vault.schema = 1;
     Ok((vault, rev))
 }
 fn load_vault(paths: &Paths) -> Result<(Vault, String)> {
     storage::private_dir(&paths.data_dir)?;
-    let vault_path = paths.vault_file();
-    let before = vault_fingerprint(&vault_path);
+    read_vault(&paths.vault_file())
+}
+fn read_vault(file: &Path) -> Result<(Vault, String)> {
+    let before = vault_fingerprint(file);
     if let Some((cached_fp, cached_vault, cached_rev)) = VAULT_CACHE.lock().as_ref() {
         if *cached_fp == before {
             return Ok((cached_vault.clone(), cached_rev.clone()));
         }
     }
-    let loaded = storage::read_optional(&vault_path)?;
+    let loaded = storage::read_optional(file)?;
     let (vault, rev) = decode_vault_bytes(loaded.as_deref())?;
-    let after = vault_fingerprint(&vault_path);
+    let after = vault_fingerprint(file);
     if after == before {
         *VAULT_CACHE.lock() = Some((after, vault.clone(), rev.clone()));
     }
@@ -827,14 +824,6 @@ pub fn parse_oauth_metadata(raw: &str) -> Result<(String, Option<String>)> {
         .or_else(|| nested.and_then(|t| map_str(t, &["token_type"])))
         .unwrap_or_else(|| "oauth".to_owned());
     Ok((method, email))
-}
-fn remember_observed(vault: &mut Vault, digest: &str) {
-    vault.observed_revisions.retain(|r| r != digest);
-    if vault.observed_revisions.len() >= 64 {
-        let drop_n = vault.observed_revisions.len() - 63;
-        vault.observed_revisions.drain(..drop_n);
-    }
-    vault.observed_revisions.push(digest.to_owned());
 }
 impl Vault {
     fn index_of(&self, id: &str) -> Result<usize> {
@@ -972,7 +961,7 @@ fn state_with_oauth(
                         // account it was; one that gains it takes its name.
                         if let Some(address) = &email {
                             if e.email.is_none() && e.name == UNNAMED {
-                                e.name = clean_label(None, address).unwrap_or(e.name.clone());
+                                e.name = clean_label(address).unwrap_or(e.name.clone());
                             }
                             e.email = email.clone();
                         }
@@ -985,7 +974,7 @@ fn state_with_oauth(
                         dirty = true;
                     }
                 } else if !vault.observed_revisions.iter().any(|r| r == &digest) {
-                    let name = clean_label(None, email.as_deref().unwrap_or(UNNAMED))?;
+                    let name = clean_label(email.as_deref().unwrap_or(UNNAMED))?;
                     let id = vault.push_new(name, &auth_method, email.clone(), raw);
                     vault.active_oauth_id = Some(id);
                     oauth_added = true;
@@ -1173,7 +1162,7 @@ pub fn rename_account_at(
 ) -> Result<AntigravityAuthState> {
     with_lock(|| {
         verify_revision(paths, rev)?;
-        let (cleaned, (mut vault, _)) = (clean_label(Some(name), "")?, load_vault(paths)?);
+        let (cleaned, (mut vault, _)) = (clean_label(name)?, load_vault(paths)?);
         let idx = vault.index_of(id)?;
         vault.entries[idx].name = cleaned;
         vault.entries[idx].updated_at = now_secs();
@@ -1221,7 +1210,10 @@ pub fn delete_account_at(paths: &Paths, id: &str, rev: &str) -> Result<Antigravi
             }
         }
         let removed = vault.entries.remove(idx);
-        remember_observed(&mut vault, &payload_digest(&removed.payload));
+        remember_observed(
+            &mut vault.observed_revisions,
+            payload_digest(&removed.payload),
+        );
         if vault.active_oauth_id.as_deref() == Some(id) {
             vault.active_oauth_id = None;
         }
@@ -1359,31 +1351,13 @@ fn push_span(spans: &mut Vec<ActivationSpan>, id: &str, fb_ms: i64) -> bool {
     true
 }
 pub fn provider_timeline(data_dir: &Path, gemini_home: Option<&Path>) -> ProviderTimeline {
-    let v_file = data_dir.join("antigravity-accounts.json");
-    let before = vault_fingerprint(&v_file);
-    let cached = {
-        let guard = VAULT_CACHE.lock();
-        guard
-            .as_ref()
-            .filter(|(cached_fp, _, _)| *cached_fp == before)
-            .map(|(_, cached_vault, _)| cached_vault.clone())
+    let Ok((vault, _)) = read_vault(&data_dir.join(VAULT_FILE)) else {
+        return ProviderTimeline::default();
     };
-    let vault = match cached {
-        Some(v) => v,
-        None => {
-            let Ok(Some(b)) = storage::read_optional(&v_file) else {
-                return ProviderTimeline::default();
-            };
-            let Ok((vault, rev)) = decode_vault_bytes(Some(&b)) else {
-                return ProviderTimeline::default();
-            };
-            let after = vault_fingerprint(&v_file);
-            if after == before {
-                *VAULT_CACHE.lock() = Some((after, vault.clone(), rev));
-            }
-            vault
-        }
-    };
+    // Where no account was ever saved, the login is not looked at for one.
+    if vault.entries.is_empty() && vault.activations.is_empty() {
+        return ProviderTimeline::default();
+    }
     let mut spans = vault.activations;
     let paths = match gemini_home {
         Some(g) => Some(Paths {
@@ -1666,7 +1640,10 @@ pub fn import_accounts_document(
             }
             let (method, email) =
                 parse_oauth_metadata(&account.payload).map_err(|_| not_exported())?;
-            let name = clean_label(Some(&account.name), email.as_deref().unwrap_or(UNNAMED))?;
+            let name = clean_label(match account.name.trim() {
+                "" => email.as_deref().unwrap_or(UNNAMED),
+                name => name,
+            })?;
             Ok((name, method, email, account.payload))
         })
         .collect::<Result<Vec<_>>>()?;

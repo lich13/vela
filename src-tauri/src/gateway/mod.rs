@@ -3366,7 +3366,7 @@ impl Gateway {
                     None if force => self
                         .official_catalog()
                         .await
-                        .map(|bytes| catalog::codex_models(&bytes).unwrap_or_default()),
+                        .map(|bytes| catalog::codex_models(&bytes).unwrap_or_default().into()),
                     None => return Ok(view),
                 };
                 match models {

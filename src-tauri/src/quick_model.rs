@@ -1124,12 +1124,7 @@ pub(crate) fn derive_gateway_card(
                 rpm_label: format!("RPM {}/{rpm_cap}", p.rpm_used),
                 max_rpm: p.max_rpm,
                 queued: p.queued,
-                queue_label: if p.queued {
-                    "已入队"
-                } else {
-                    "加入队列"
-                }
-                .into(),
+                queue_label: if p.queued { "已入队" } else { "未入队" }.into(),
                 can_move_up: idx > 0,
                 can_move_down: idx + 1 < total_providers,
                 quota_off: p.quota_off,
@@ -1180,7 +1175,6 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// What stopped the client coming back as it was left when the instance
     /// started: shown for a moment in the client's tab, and no lasting error.
-    /// An older instance says nothing of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_error: Option<String>,
     /// What turning the gateway on or off is checked against.

@@ -293,7 +293,7 @@ fn no_email_oauth_refresh_updates_in_place_without_overwriting_other_no_email_ac
     // Cap observed_revisions at 64 when deleting entries
     let mut v = vault;
     for i in 0..70 {
-        remember_observed(&mut v, &format!("rev-{i}"));
+        remember_observed(&mut v.observed_revisions, format!("rev-{i}"));
     }
     assert_eq!(v.observed_revisions.len(), 64);
     assert_eq!(v.observed_revisions[0], "rev-6");
@@ -1545,6 +1545,19 @@ fn quota_logins_name_the_signed_in_account_and_carry_its_login_as_it_is_now() {
     assert!(logins.iter().all(|l| !l.current));
     assert_eq!(logins[1].access_token.as_deref(), Some("tok-2"));
     assert_eq!(fs::read(paths.vault_file()).unwrap(), vault);
+}
+
+/// Other versions read the same file, so what is written of it does not move
+/// with how the code is arranged.
+#[test]
+fn the_vault_is_written_byte_for_byte_as_it_was_read() {
+    let (_tmp, paths) = setup_paths();
+    let text = r#"{"schema":1,"entries":[{"id":"fixture-id","name":"Work","kind":"oauth","sourceType":"consumer","email":"a@example.invalid","payload":"{}","updatedAt":7}],"observedRevisions":["fixture-digest"],"activeOauthId":"fixture-id","activations":[{"accountId":"fixture-id","sinceMs":1000}]}"#;
+    fs::write(paths.vault_file(), text).unwrap();
+    let (vault, _) = load_vault(&paths).unwrap();
+    fs::remove_file(paths.vault_file()).unwrap();
+    save_vault(&paths, &vault).unwrap();
+    assert_eq!(fs::read_to_string(paths.vault_file()).unwrap(), text);
 }
 
 #[test]
