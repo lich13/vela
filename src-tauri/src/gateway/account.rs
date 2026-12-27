@@ -212,15 +212,6 @@ impl Logins {
         }
         Ok(token)
     }
-    /// DeepSeek answered that `login` is no longer valid: it is not sent
-    /// again, until DSH holds another.
-    pub(super) fn reject(&self, login: &Login) {
-        if let Secret::Deepseek { token, .. } = &login.secret {
-            self.rejected
-                .lock()
-                .insert(crate::storage::digest(token.as_bytes()));
-        }
-    }
     /// The version of DSH installed for `home`, looked for at most every
     /// few minutes: finding it reads files all over.
     fn dsh_version(&self, home: &Path) -> Option<String> {
@@ -310,6 +301,8 @@ pub(super) struct Source {
     profile: Option<String>,
     /// The account list, or DSH's home; `None` where DSH's is not known.
     place: Option<PathBuf>,
+    /// Whose login the request of this route went out as, once one did.
+    sent: Option<String>,
     logins: Arc<Logins>,
 }
 impl Source {
@@ -329,6 +322,7 @@ impl Source {
                 ProviderKind::ChatgptAccount => Some(crate::core::vault_path(data)),
                 ProviderKind::DeepseekAccount => home.map(Path::to_owned),
             },
+            sent: None,
             logins: logins.clone(),
         })
     }
@@ -398,15 +392,20 @@ impl Source {
             }
         }
     }
+    /// The request of this route goes out as `login`.
+    pub(super) fn sent(&mut self, login: &Login) {
+        self.sent = Some(login.identity.clone());
+    }
     /// The vendor answered a request sent as the login with `status` and, in
     /// its body, `code`. DeepSeek's 401 and its code 40003 say the login is
-    /// no longer valid, and it is not sent again; ChatGPT's login ends only
-    /// with its time. The login turned away is the one DSH holds as the
-    /// answer comes.
+    /// no longer valid, and it is not sent again until DSH holds another;
+    /// ChatGPT's login ends only with its time. The login turned away is the
+    /// one the request went out as: DSH may hold another by then.
     pub(super) fn answered(&self, status: u16, code: Option<&str>) {
         if self.kind == ProviderKind::DeepseekAccount && (status == 401 || code == Some("40003")) {
-            if let Ok(login) = self.login() {
-                self.logins.reject(&login);
+            // Of a DeepSeek login, the identity is the digest of its token.
+            if let Some(login) = &self.sent {
+                self.logins.rejected.lock().insert(login.clone());
             }
         }
     }

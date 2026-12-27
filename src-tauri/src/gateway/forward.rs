@@ -1044,7 +1044,7 @@ pub(super) fn effort_patches(path: &str, level: &str) -> Vec<replay::Patch> {
 /// client's identity pi's request through a link goes with.
 #[allow(clippy::too_many_arguments)]
 async fn upstream_request(
-    route: &Route,
+    route: &mut Route,
     parts: &hyper::http::request::Parts,
     replay: &Replay,
     model: Option<&str>,
@@ -1185,6 +1185,9 @@ async fn upstream_request(
         login
             .authenticate(upstream.headers_mut())
             .map_err(|()| refused("账号凭据格式无效"))?;
+        if let Some(account) = &mut route.account {
+            account.sent(&login);
+        }
         return Ok((
             finish_length(upstream, mapped_length, replay),
             upstream_model,
@@ -5154,7 +5157,7 @@ impl Exchange<'_> {
             }
         }
         let mut admission = self.admit(&candidates).await?;
-        let route = self.endpoint(&mut admission).await?;
+        let mut route = self.endpoint(&mut admission).await?;
         if route.provider.filter_count_tokens
             && self.parts.method == hyper::Method::POST
             && is_count_tokens_path(self.parts.uri.path())
@@ -5176,7 +5179,7 @@ impl Exchange<'_> {
             self.wait_budget.pin_provider();
         }
         let (upstream, upstream_model) = match upstream_request(
-            &route,
+            &mut route,
             self.parts,
             self.replay,
             self.plan.model.as_deref(),
