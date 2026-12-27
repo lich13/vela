@@ -10,7 +10,7 @@ export default function LoadFailure({
 }) {
   return (
     <div className="empty" role="alert">
-      <strong>{message}</strong>
+      <p>{message}</p>
       <button type="button" className="secondary" onClick={retry}>
         <RotateCw size={14} />
         重试

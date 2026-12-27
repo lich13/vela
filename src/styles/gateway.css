@@ -1022,7 +1022,7 @@
     gap: 10px;
   }
 
-  .provider-binding:not(.provider-handoff) {
+  .provider-binding:not(.provider-handoff, .provider-special) {
     display: none;
   }
 }

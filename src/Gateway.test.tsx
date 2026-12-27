@@ -1581,6 +1581,29 @@ describe("page errors", () => {
       vi.useRealTimers();
     }
   });
+
+  it("reads the gateway again where the first read failed and it is asked to", async () => {
+    const user = userEvent.setup();
+    let failing = true;
+    mock.command.mockImplementation(async (name: string) => {
+      if (name !== "get_gateway") return undefined;
+      if (failing) throw { code: "IO", message: "读取网关失败" };
+      return structuredClone(state);
+    });
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("读取网关失败");
+    const retry = within(failure).getByRole("button", { name: "重试" });
+    await user.click(retry);
+    expect(await screen.findByRole("alert")).toHaveTextContent("读取网关失败");
+    failing = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(
+      await screen.findByRole("button", { name: "添加" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("读取网关失败")).not.toBeInTheDocument();
+    expect(calls("get_gateway")).toHaveLength(3);
+  });
 });
 
 describe("DSH profiles on the gateway page", () => {

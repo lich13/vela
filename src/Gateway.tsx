@@ -21,6 +21,7 @@ import { saveGatewayEdit, type EditRevision } from "./gateway-edit";
 import { confirmAction } from "./confirmation";
 import ProviderControls from "./ProviderControls";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
+import LoadFailure from "./LoadFailure";
 import Modal from "./Modal";
 import {
   providerRuntimeStatus,
@@ -360,9 +361,17 @@ function GatewayContent({
     [action, edit],
   );
   if (!state)
-    return (
+    return readError ? (
+      <LoadFailure
+        message={readError}
+        retry={() => {
+          setReadError("");
+          reread.current();
+        }}
+      />
+    ) : (
       <div className="empty" role="status">
-        {error || readError || "正在读取网关…"}
+        {error || "正在读取网关…"}
       </div>
     );
   const importDsh = () =>
@@ -836,7 +845,9 @@ function GatewayContent({
                       </span>
                     )}
                     {p.specialOnly && (
-                      <span className="provider-binding">仅特殊请求</span>
+                      <span className="provider-binding provider-special">
+                        仅特殊请求
+                      </span>
                     )}
                     {p.quotaOff ? (
                       // Its quota is switched off: no capsule and nothing to
