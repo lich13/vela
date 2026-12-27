@@ -269,7 +269,7 @@ describe("gateway advanced settings", () => {
     localStorage.setItem("vela.main.client", "codex");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByRole("button", { name: "添加" });
+    await screen.findByText("添加");
     await user.click(screen.getByText("故障策略"));
 
     expect(
@@ -321,7 +321,7 @@ describe("gateway advanced settings", () => {
     localStorage.setItem("vela.main.client", "claude");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByRole("button", { name: "添加" });
+    await screen.findByText("添加");
     await user.click(screen.getByText("故障策略"));
 
     expect(
@@ -362,7 +362,7 @@ describe("gateway advanced settings", () => {
     localStorage.setItem("vela.main.client", "claude");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByRole("button", { name: "添加" });
+    await screen.findByText("添加");
     await user.click(screen.getByText("故障策略"));
 
     const probe = screen.getByRole("checkbox", { name: "断网探测与暂存" });
@@ -409,7 +409,7 @@ describe("gateway advanced settings", () => {
       localStorage.setItem("vela.main.client", clientId);
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
-      await screen.findByRole("button", { name: "添加" });
+      await screen.findByText("添加");
       await user.click(screen.getByText("故障策略"));
       expect(
         screen.getByRole("spinbutton", { name: "流静默 / 秒" }),

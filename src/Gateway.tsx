@@ -1,9 +1,8 @@
 import Advanced from "./GatewayAdvanced";
-import { preferredDshProfile } from "./dsh-profile";
-import { piReloadHint, piToggleNotice, piWebNotice } from "./pi-gateway";
-import PiGatewayControls from "./PiGatewayControls";
-import PiLinks, { type PiWebModels } from "./PiLinks";
-import { dshWebNotes } from "./dsh-web-tools";
+import GatewayControls, { DEEPSEEK_CLIENTS } from "./GatewayControls";
+import GatewayNotes from "./GatewayNotes";
+import { piDefaultNotice, piReloadHint, piWebNotice } from "./pi-gateway";
+import PiLinks, { type PiDefault, type PiWebModels } from "./PiLinks";
 import DshRoutes from "./DshRoutes";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
@@ -38,20 +37,7 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  Plus,
-  Power,
-  Trash2,
-  Network,
-  Check,
-  RotateCcw,
-  SquarePen,
-  Copy,
-  Import,
-  Pi,
-  BadgeCheck,
-  KeyRound,
-} from "lucide-react";
+import { Network } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
@@ -63,12 +49,6 @@ const GrokImport = lazy(() => import("./GrokImport"));
 const DeepSeekKey = lazy(() => import("./DeepSeekKey"));
 const PiImport = lazy(() => import("./PiImport"));
 const GatewayModels = lazy(() => import("./GatewayModels"));
-
-/**
- * The platforms DeepSeek's own key can be added to: agy speaks Gemini alone,
- * and pi has no special request for a provider to take over.
- */
-const DEEPSEEK_CLIENTS: readonly ClientId[] = ["codex", "claude", "grok", "dsh"];
 
 type Edit = GatewayEdit;
 type Dialog =
@@ -170,7 +150,7 @@ function GatewayContent({
     action?: ProviderAction;
   } | null;
 }) {
-  const { remote, takeover, supports, state: instance } = useInstance();
+  const { takeover, state: instance } = useInstance();
   // Where else a copy of a provider can go. A server never takes over agy,
   // so its providers stay on the machine they are on.
   const elsewhere =
@@ -351,6 +331,18 @@ function GatewayContent({
       await edit({ op: "setPiWeb", enabled, models });
       notify(piWebNotice(enabled, running, model));
     });
+  const setPiDefault = (choice: PiDefault | null, name: string | null) =>
+    run(async () => {
+      await edit({
+        op: "setPiDefault",
+        model: choice?.model ?? null,
+        // Left out for pi's own node, as an instance from before links takes it.
+        ...(choice && choice.provider !== "vela"
+          ? { provider: choice.provider }
+          : {}),
+      });
+      notify(piDefaultNotice(name));
+    });
   const providerEdit: ProviderCommit = useCallback(
     (payload, expected) =>
       action(() => edit(payload, expected), false),
@@ -370,175 +362,6 @@ function GatewayContent({
         {error || "正在读取网关…"}
       </div>
     );
-  const importDsh = () =>
-    run(async () => {
-      const preview = await command("preview_dsh_profile", {
-        profile: preferredDshProfile(),
-      });
-      if (!preview.profile || preview.providers?.some((p) => p.error)) {
-        setDialog({ kind: "dsh" });
-        return;
-      }
-      // An instance before v0.65.0 tells no routes and does not know
-      // `keepChosen`: its sync would take back a profile the user sent
-      // elsewhere in DSH, so the dialog asks first.
-      if (
-        state.running &&
-        !state.dshRoutes &&
-        preview.states.some(({ current }) => current.kind !== "gateway")
-      ) {
-        setDialog({ kind: "dsh" });
-        return;
-      }
-      const { connectDsh } = await import("./DshProfile");
-      // The choices kept are asked for only of an instance that knows how.
-      setState(await connectDsh(state, preview, false, !!state.dshRoutes));
-      notify(state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用");
-    });
-  const importGrok = () =>
-    run(async () => {
-      if (state.running) return;
-      if (state.grokManaged) {
-        setState(
-          await command("start_gateway", {
-            clientId: "grok",
-            expectedRevision: state.revision,
-            expectedConfigRevision: state.configRevision,
-          }),
-        );
-      } else {
-        const preview = await command("preview_grok_import", {});
-        if (!preview.token || preview.error) {
-          setDialog({ kind: "grokImport" });
-          return;
-        }
-        setState(
-          await command("commit_grok_import", {
-            token: preview.token,
-            expectedRevision: preview.revision,
-          }),
-        );
-      }
-      notify("Grok 已接入");
-    });
-  // Windows without a PowerShell profile: no agy function was written and
-  // there is no command to run by hand, so agy still bypasses the gateway.
-  const agyUnwired = (shell: GatewayState["agyShell"]) =>
-    !!shell && !shell.profiles.length && !shell.command;
-  const agyUnwiredText =
-    "未找到 PowerShell 配置文件，agy 仍直连；创建 Microsoft.PowerShell_profile.ps1 后重新启用";
-  const toggle = () => {
-    if (
-      clientId === "grok" &&
-      !state.running &&
-      !state.grokManaged &&
-      !state.recoveryPending
-    ) {
-      importGrok();
-      return;
-    }
-    if (
-      clientId === "dsh" &&
-      !state.running &&
-      !state.recoveryPending &&
-      !state.dshProfile
-    ) {
-      importDsh();
-      return;
-    }
-    run(async () => {
-      const next =
-        state.running || state.recoveryPending
-          ? await command("stop_gateway", {
-              clientId,
-              expectedConfigRevision: state.configRevision,
-            })
-          : await command("start_gateway", {
-              clientId,
-              expectedRevision: state.revision,
-              expectedConfigRevision: state.configRevision,
-            });
-      setState(next);
-      notify(
-        clientId === "pi"
-          ? piToggleNotice(next.running)
-          : clientId !== "agy"
-            ? `配置已切换，请重新打开 ${clientName(clientId)}`
-            : !next.running
-              ? "已停用，新运行的 agy 恢复直连"
-              : agyUnwired(next.agyShell)
-                ? agyUnwiredText
-                : "已接入，请打开新的终端运行 agy",
-      );
-    });
-  };
-  // A platform's gateway can run for pi's links alone, taking nothing of
-  // its client over; pi has no such run of its own.
-  const piOnlyOffered =
-    clientId !== "pi" &&
-    visibleClients.includes("pi") &&
-    takeover(clientId) &&
-    supports("set_gateway_pi_only");
-  const piRunning = state.listener.runningClients.includes("pi");
-  const togglePiOnly = () =>
-    run(async () => {
-      const enabled = !state.piOnly;
-      const next = await command("set_gateway_pi_only", {
-        clientId,
-        enabled,
-        expectedRevision: state.revision,
-      });
-      setState(next);
-      notify(
-        !enabled
-          ? "已停用，pi 接入保留"
-          : state.running
-            ? `${clientName(clientId)} 配置已还原，网关仅为 pi 运行`
-            : piRunning
-              ? `已仅为 pi 开启，在 pi 的 /model 选择 vela-${clientId} 模型`
-              : "已仅为 pi 开启，pi 网关启用后写入接入节点",
-      );
-    });
-  // Claude Code left to its own login: where the gateway does not hold it,
-  // settings.json names no provider. An instance before v0.65.0 has no such
-  // switch and says nothing of it.
-  const officialOffered =
-    clientId === "claude" && state.officialLogin !== undefined;
-  // The switch is on, yet the file still names an address to connect to.
-  const officialIdle =
-    officialOffered &&
-    !!state.officialLogin &&
-    !state.running &&
-    (state.current.kind === "provider" ||
-      state.current.kind === "unmatched" ||
-      state.current.kind === "gateway");
-  const toggleOfficial = () =>
-    run(async () => {
-      const enabled = !state.officialLogin;
-      // The provider a gateway that is off writes to the file: the one
-      // chosen, or in auto mode one of the ordinary queue. An account's has
-      // no address to write, and there may be none at all.
-      const direct =
-        state.mode === "manual"
-          ? state.providers.some((p) => p.id === state.selected && !p.kind)
-          : state.providers.some(
-              (p) => p.queued && !p.specialOnly && !p.kind,
-            );
-      await edit({ op: "officialLogin", enabled });
-      notify(
-        // While taken over the file is left alone: only where stopping
-        // leaves Claude Code changes.
-        enabled
-          ? state.running
-            ? "官方登录已开启，停用网关后生效"
-            : `已改用官方登录，请重新打开 ${clientName(clientId)}`
-          : !direct
-            ? "官方登录已关闭"
-            : state.running
-              ? "官方登录已关闭，停用网关后直连所选供应商"
-              : `已改为直连所选供应商，请重新打开 ${clientName(clientId)}`,
-      );
-    });
   const choose = (p: Provider) =>
     run(async () => {
       await edit({ op: "select", id: p.id });
@@ -626,165 +449,25 @@ function GatewayContent({
           disabled={busy}
           visibleClients={visibleClients}
         />
-        <div className="gateway-client-actions">
-          {clientId === "agy" && remote && (
-            <span className="muted">服务器版暂不支持接管 agy</span>
-          )}
-          {clientId === "agy" && !remote && (
-            <span
-              className="muted"
-              title={
-                state.agyShell?.command
-                  ? `其他 shell 可手动运行：${state.agyShell.command}`
-                  : "启用后在 shell 启动文件写入 agy 函数；Antigravity app 不经过网关"
-              }
-            >
-              {!state.agyShell
-                ? "仅终端里的 agy 经过网关"
-                : state.agyShell.profiles.length
-                  ? `agy 函数已写入 ${state.agyShell.profiles.join("、")}`
-                  : agyUnwired(state.agyShell)
-                    ? agyUnwiredText
-                    : "未能写入 shell 启动文件，可手动运行"}
-            </span>
-          )}
-          {clientId === "agy" &&
-            !remote &&
-            state.agyShell?.unlistedModel &&
-            state.agyShell.fallbackModel && (
-              <span className="muted">
-                {`agy 已保存的模型“${state.agyShell.unlistedModel}”可能不在网关模型列表中，agy 会改用“${state.agyShell.fallbackModel}”`}
-              </span>
-            )}
-          {clientId === "pi" && (
-            <PiGatewayControls
-              pi={state.pi}
-              running={state.running}
-              busy={busy}
-              syncError={state.modelCatalogError}
-              run={run}
-              edit={edit}
-              notify={notify}
-            />
-          )}
-          {clientId === "grok" && !state.running && (
-            <button className="secondary" disabled={busy} onClick={importGrok}>
-              {state.grokManaged ? "接入当前配置" : "导入并接入"}
-            </button>
-          )}
-          {clientId === "dsh" && (
-            <>
-              <button className="secondary" disabled={busy} onClick={importDsh}>
-                {state.running ? "同步 DSH" : "导入并接入"}
-              </button>
-              {dshWebNotes(state.dshWebTools).map((note) => (
-                <span key={note} className="muted">
-                  {note}
-                </span>
-              ))}
-            </>
-          )}
-        </div>
       </div>
-      <div className="gateway-heading gateway-action-row">
-        <div className="gateway-route-actions">
-          <div className="segmented" aria-label="路由模式">
-            <button
-              disabled={busy}
-              aria-pressed={state.mode === "manual"}
-              onClick={() => run(() => edit({ op: "mode", mode: "manual" }))}
-            >
-              手动
-            </button>
-            <button
-              disabled={busy}
-              aria-pressed={state.mode === "auto"}
-              onClick={() => run(() => edit({ op: "mode", mode: "auto" }))}
-            >
-              自动
-            </button>
-          </div>
-          <button
-            className={state.running ? "secondary" : "primary"}
-            disabled={busy || !takeover(clientId)}
-            onClick={toggle}
-          >
-            <Power size={15} />
-            {state.running
-              ? "停用"
-              : state.recoveryPending
-                ? "处理事务"
-                : "启用"}
-          </button>
-          {piOnlyOffered && (
-            <button
-              className="secondary"
-              aria-pressed={!!state.piOnly}
-              disabled={busy}
-              title="只为 pi 的接入运行网关，不改动客户端配置"
-              onClick={togglePiOnly}
-            >
-              <Pi size={15} />
-              仅为 pi 开启
-            </button>
-          )}
-          {officialOffered && (
-            <button
-              className="secondary"
-              aria-pressed={!!state.officialLogin}
-              disabled={busy}
-              title="网关未接管时不写入供应商地址和 Token，Claude Code 使用自己的官方登录"
-              onClick={toggleOfficial}
-            >
-              <BadgeCheck size={15} />
-              官方登录
-            </button>
-          )}
+      <GatewayControls
+        clientId={clientId}
+        state={state}
+        visibleClients={visibleClients}
+        busy={busy}
+        run={run}
+        edit={edit}
+        update={setState}
+        open={setDialog}
+        notify={notify}
+      />
+      <GatewayNotes clientId={clientId} state={state} />
+      {clientId === "dsh" && <DshRoutes routes={state.dshRoutes} folded />}
+      {clientId === "pi" && state.running && state.modelCatalogError && (
+        <div className="inline-error" role="alert">
+          {state.modelCatalogError}
         </div>
-        {piOnlyOffered && state.piOnly && !piRunning && (
-          <span className="muted gateway-route-note">
-            pi 网关未启用，接入节点将在其启用后写入
-          </span>
-        )}
-        {officialIdle && (
-          <span className="muted gateway-route-note">
-            settings.json 仍有连接地址，官方登录未生效
-          </span>
-        )}
-        <div className="gateway-provider-actions">
-          <button
-            className="secondary"
-            disabled={busy}
-            onClick={() => setDialog({ kind: "provider" })}
-          >
-            <Plus size={15} />
-            添加
-          </button>
-          {DEEPSEEK_CLIENTS.includes(clientId) &&
-            supports("add_deepseek_key") && (
-              <button
-                className="secondary"
-                disabled={busy}
-                title="填一次 DeepSeek 官方 Key，添加到所选平台承接特殊请求"
-                onClick={() => setDialog({ kind: "deepseek" })}
-              >
-                <KeyRound size={15} />
-                DeepSeek Key
-              </button>
-            )}
-          {clientId === "pi" && supports("preview_pi_import") && (
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={() => setDialog({ kind: "piImport" })}
-            >
-              <Import size={15} />
-              导入
-            </button>
-          )}
-        </div>
-      </div>
-      {clientId === "dsh" && <DshRoutes routes={state.dshRoutes} />}
+      )}
       {state.configWarning && (
         <div className="inline-error" role="status">
           {state.configWarning}
@@ -848,12 +531,13 @@ function GatewayContent({
             )}
           </SortableProviders>
         </div>
-        {clientId === "pi" && supports("set_pi_link") && state.pi?.links && (
+        {clientId === "pi" && state.pi?.links && (
           <PiLinks
+            pi={state.pi}
             links={state.pi.links.filter((l) => takeover(l.clientId))}
             busy={busy}
             link={link}
-            web={state.pi.web}
+            setDefault={setPiDefault}
             running={state.running}
             search={search}
           />

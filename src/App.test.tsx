@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, it, expect, vi } from "vitest";
 import type { ViewState, ConfigDocument } from "./types";
 import { answer, calls, deferred, mock as mocks } from "./test-bridge";
+import { pick } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./CodeMirrorSurface", () => ({
   default: ({
@@ -1186,7 +1187,7 @@ describe("user workflows", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "网关" }));
-    await u.click(await screen.findByRole("button", { name: "添加" }));
+    await pick(u, "添加", "手动填写");
     await u.type(
       screen.getByLabelText("base_url"),
       "https://draft.example.invalid/v1",
@@ -1232,7 +1233,7 @@ describe("user workflows", () => {
       screen.queryByLabelText("experimental_bearer_token"),
     ).not.toBeInTheDocument();
     await u.click(screen.getByRole("button", { name: "网关" }));
-    await u.click(await screen.findByRole("button", { name: "添加" }));
+    await pick(u, "添加", "手动填写");
     expect(screen.getByLabelText("experimental_bearer_token")).toHaveValue("");
   });
   it("saves the global prompt before accepting another quick-panel testing target", async () => {
@@ -1278,7 +1279,7 @@ describe("user workflows", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "账号", level: 1 });
     await u.click(screen.getByRole("button", { name: "网关" }));
-    await u.click(await screen.findByRole("button", { name: "添加" }));
+    await pick(u, "添加", "手动填写");
     await u.type(
       screen.getByLabelText("base_url"),
       "https://draft.example.invalid/v1",

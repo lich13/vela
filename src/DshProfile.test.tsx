@@ -1,8 +1,9 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
-import type { DshPreview } from "./bridge-contracts";
-import { grokGatewayDemo } from "./test-fixtures";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { DshDeepSeekKey, DshPreview } from "./bridge-contracts";
+import { setInstanceState } from "./instance";
+import { grokGatewayDemo, instanceState, tokyo } from "./test-fixtures";
 import type { CurrentConnection, GatewayState } from "./types";
 
 import { calls, mock } from "./test-bridge";
@@ -15,8 +16,17 @@ const state: GatewayState = {
   running: false,
   dshProfile: null,
 };
+let key: DshDeepSeekKey;
 beforeEach(() => {
   localStorage.clear();
+  key = {
+    available: true,
+    masked: "a1b2",
+    source: "credentials",
+    inUse: "all",
+    account: false,
+    message: null,
+  };
   mock.command.mockReset().mockImplementation(async (name) => {
     if (name === "dsh_official_models")
       return {
@@ -54,6 +64,7 @@ beforeEach(() => {
           },
         ],
       } satisfies DshPreview;
+    if (name === "get_dsh_deepseek_key") return key;
     if (name === "attach_dsh_profiles")
       return {
         state: { ...state, running: true, mode: "auto" },
@@ -88,7 +99,11 @@ it("defaults to desktop, fixes the protocol and imports all profiles in one acti
   );
   expect(
     mock.command.mock.calls.every(([name]) =>
-      ["preview_dsh_profile", "dsh_official_models"].includes(name),
+      [
+        "preview_dsh_profile",
+        "dsh_official_models",
+        "get_dsh_deepseek_key",
+      ].includes(name),
     ),
   ).toBe(true);
   await user.click(screen.getByRole("button", { name: "导入并接入" }));
@@ -219,7 +234,7 @@ it("sends no model on ordinary sync and sends an explicitly changed model", asyn
   await connectDsh(
     { ...state, running: true },
     { ...preview, model: "deepseek-future" },
-    true,
+    { changeModel: true },
   );
   expect(mock.command).toHaveBeenLastCalledWith(
     "attach_dsh_profiles",
@@ -239,9 +254,101 @@ it("asks to keep a profile sent elsewhere only where the caller says so", async 
   expect(calls("attach_dsh_profiles").at(-1)![1]).not.toHaveProperty(
     "keepChosen",
   );
-  await connectDsh({ ...state, running: true }, preview, false, true);
+  await connectDsh({ ...state, running: true }, preview, { keepChosen: true });
   expect(calls("attach_dsh_profiles").at(-1)![1]).toMatchObject({
     keepChosen: true,
     options: { model: null, makeDefault: true },
+  });
+});
+
+describe("DSH's own key", () => {
+  const box = () =>
+    screen.findByRole("checkbox", { name: "加入 DSH 的官方 Key（…a1b2）" });
+  const show = (shown: GatewayState) =>
+    render(
+      <DshProfile
+        state={shown}
+        update={() => {}}
+        close={() => {}}
+        notify={() => {}}
+      />,
+    );
+  /** DSH is set up with nothing that could be imported. */
+  const bare = () => {
+    const served = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(async (name: string, args?: object) => {
+      const answer = await served(name, args);
+      return name === "preview_dsh_profile"
+        ? { ...answer, providers: [] }
+        : answer;
+    });
+  };
+  const idle: GatewayState = { ...state, providers: [] };
+  const attached = () => calls("attach_dsh_profiles").at(-1)![1];
+
+  it("is offered beside what is imported, and ticked only where nothing else would answer", async () => {
+    const user = userEvent.setup();
+    const first = show(idle);
+    // The providers of its configuration are imported: the key is a choice.
+    expect(await box()).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "导入并接入" }));
+    await waitFor(() => expect(attached()).toBeTruthy());
+    expect(attached()).not.toHaveProperty("addOfficialKey");
+    first.unmount();
+
+    bare();
+    const second = show(idle);
+    await waitFor(async () => expect(await box()).toBeChecked());
+    await user.click(screen.getByRole("button", { name: "导入并接入" }));
+    await waitFor(() =>
+      expect(attached()).toMatchObject({ addOfficialKey: true }),
+    );
+    second.unmount();
+
+    // One in the queue already answers.
+    show({
+      ...idle,
+      providers: [
+        { ...grokGatewayDemo.providers[0], queued: true, specialOnly: false },
+      ],
+    });
+    await screen.findByRole("option", { name: "fixture" });
+    expect(await box()).not.toBeChecked();
+  });
+
+  it("can be left out, and says why where there is none", async () => {
+    bare();
+    const user = userEvent.setup();
+    const first = show(idle);
+    await waitFor(async () => expect(await box()).toBeChecked());
+    await user.click(await box());
+    await user.click(screen.getByRole("button", { name: "导入并接入" }));
+    await waitFor(() => expect(attached()).toBeTruthy());
+    expect(attached()).not.toHaveProperty("addOfficialKey");
+    first.unmount();
+
+    key = { ...key, available: false, masked: null, message: "DSH 未设置 Key" };
+    show(idle);
+    expect(await screen.findByText(/^DSH 未设置 Key。/)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("is no part of a sync, and is not asked of an instance that follows none", async () => {
+    const synced = show({ ...idle, running: true });
+    await screen.findByRole("option", { name: "fixture" });
+    expect(calls("get_dsh_deepseek_key")).toHaveLength(0);
+    synced.unmount();
+    setInstanceState({
+      ...instanceState("m1", ["get_dsh_deepseek_key"]),
+      machines: [tokyo],
+    });
+    try {
+      show(idle);
+      await screen.findByRole("option", { name: "fixture" });
+      expect(calls("get_dsh_deepseek_key")).toHaveLength(0);
+      expect(screen.queryByRole("checkbox")).toBeNull();
+    } finally {
+      setInstanceState(instanceState());
+    }
   });
 });
