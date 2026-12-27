@@ -908,6 +908,7 @@ async fn panel_cancel_capacity_backoff_keeps_the_cooldown_and_sends_when_it_ends
     .await
     .unwrap();
     let before = gateway.view();
+    assert!(gateway.has_health_wait());
     let id = before.pending_requests[0].request_id.clone();
     assert!(gateway.cancel_wait(&id));
     // The client is not answered: the request waits out the same cooldown
@@ -975,6 +976,8 @@ async fn panel_cancel_resends_while_the_only_provider_cools_without_end() {
             &view.settings,
         );
     assert!(!gateway.view().providers[0].health.available);
+    // Nothing of it moves by the second: there is no end to count down to.
+    assert!(!gateway.has_health_wait());
     assert!(gateway.cancel_wait(&view.pending_requests[0].request_id));
     // The resend has no end of a cooldown to wait for: it takes its turn in
     // the queue and is answered by the gateway.

@@ -452,18 +452,108 @@ fn incomplete_terminal(value: &Value) -> Terminal {
         _ => Terminal::Unknown,
     }
 }
+/// What a line of an event stream holds, by the name of its field.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Field {
+    /// Its name has not been read to the end.
+    #[default]
+    Unnamed,
+    Data,
+    Event,
+    Other,
+}
+enum Piece<'a> {
+    /// Some of what the line holds as data.
+    Data(&'a [u8]),
+    /// The line is over, and `Lines` still tells what it was.
+    End,
+}
+/// Reads an event stream by the line, however its bytes come cut up. A line
+/// ends at `\n`, at `\r`, or at the two together.
+#[derive(Default)]
+struct Lines {
+    field: Field,
+    /// The field's name as far as it was read, and then the event's.
+    text: Vec<u8>,
+    skip_space: bool,
+    after_cr: bool,
+}
+impl Lines {
+    /// The first piece in `bytes` and how many of them were read for it: all
+    /// of them where there is none.
+    fn next<'a>(&mut self, bytes: &'a [u8]) -> (usize, Option<Piece<'a>>) {
+        let mut offset = 0;
+        while let Some(&b) = bytes.get(offset) {
+            if self.after_cr {
+                self.after_cr = false;
+                return (offset + usize::from(b == b'\n'), Some(Piece::End));
+            }
+            if b == b'\r' {
+                self.after_cr = true;
+                offset += 1;
+                continue;
+            }
+            if b == b'\n' {
+                return (offset + 1, Some(Piece::End));
+            }
+            match self.field {
+                Field::Unnamed => {
+                    if b == b':' {
+                        self.field = match self.text.as_slice() {
+                            b"data" => Field::Data,
+                            b"event" => Field::Event,
+                            _ => Field::Other,
+                        };
+                        self.text.clear();
+                        self.skip_space = true;
+                    } else if b == b'{' && self.text.is_empty() {
+                        // A relay that fails after it began the stream writes
+                        // its JSON error into it unframed: read that as data.
+                        self.field = Field::Data;
+                        continue;
+                    } else if self.text.len() < 32 {
+                        self.text.push(b);
+                    } else {
+                        self.field = Field::Other;
+                    }
+                }
+                Field::Data => {
+                    let skip = self.skip_space && b == b' ';
+                    self.skip_space = false;
+                    if !skip {
+                        let end = memchr::memchr2(b'\r', b'\n', &bytes[offset..])
+                            .map_or(bytes.len(), |n| offset + n);
+                        return (end, Some(Piece::Data(&bytes[offset..end])));
+                    }
+                }
+                Field::Event if self.text.len() < 256 => self.text.push(b),
+                _ => {}
+            }
+            offset += 1;
+        }
+        (offset, None)
+    }
+    /// Whether a line was begun that no end has come of.
+    fn unended(&self) -> bool {
+        self.after_cr || self.field != Field::Unnamed || !self.text.is_empty()
+    }
+    /// The next line begins.
+    fn clear(&mut self) {
+        self.field = Field::Unnamed;
+        self.text.clear();
+        self.skip_space = false;
+        self.after_cr = false;
+    }
+}
 struct Sink {
     observation: Observation,
     json: Projector,
     stream: bool,
-    field: Vec<u8>,
-    line_kind: u8,
+    lines: Lines,
     event: String,
     data_prefix: Vec<u8>,
     data_len: usize,
     event_count: u64,
-    skip_space: bool,
-    after_cr: bool,
     raw: crate::event_raw::Capture,
     raw_wire: crate::event_raw::Capture,
 }
@@ -473,14 +563,11 @@ impl Sink {
             observation: Observation::default(),
             json: Projector::default(),
             stream,
-            field: vec![],
-            line_kind: 0,
+            lines: Lines::default(),
             event: String::new(),
             data_prefix: vec![],
             data_len: 0,
             event_count: 0,
-            skip_space: false,
-            after_cr: false,
             raw: crate::event_raw::Capture::default(),
             raw_wire: crate::event_raw::Capture::default(),
         }
@@ -583,28 +670,22 @@ impl Sink {
         self.event.clear();
     }
     fn line_end(&mut self) {
-        match self.line_kind {
-            0 if self.field.is_empty() => self.event(),
-            2 => {
-                if let Ok(v) = std::str::from_utf8(&self.field) {
+        match self.lines.field {
+            Field::Unnamed if self.lines.text.is_empty() => self.event(),
+            Field::Event => {
+                if let Ok(v) = std::str::from_utf8(&self.lines.text) {
                     self.event = v.trim().to_owned();
                 }
             }
-            1 => self.data(b"\n"),
+            Field::Data => self.data(b"\n"),
             _ => {}
         }
-        self.field.clear();
-        self.line_kind = 0;
-        self.skip_space = false;
+        self.lines.clear();
     }
     fn finish(&mut self) {
         if self.stream {
             let sequence = self.observation.fault_sequence;
-            if self.after_cr {
-                self.after_cr = false;
-                self.line_end();
-            }
-            if self.line_kind != 0 || !self.field.is_empty() {
+            if self.lines.unended() {
                 self.line_end();
             }
             self.event();
@@ -672,69 +753,17 @@ impl Write for Sink {
         let mut offset = 0;
         let mut wire_start = 0;
         while offset < bytes.len() {
-            let b = bytes[offset];
-            if self.after_cr {
-                self.after_cr = false;
-                if b == b'\n' {
-                    offset += 1;
+            let (read, piece) = self.lines.next(&bytes[offset..]);
+            offset += read;
+            match piece {
+                Some(Piece::Data(data)) => self.data(data),
+                Some(Piece::End) => {
                     self.raw_wire.feed(&bytes[wire_start..offset]);
                     wire_start = offset;
                     self.line_end();
-                    continue;
                 }
-                self.raw_wire.feed(&bytes[wire_start..offset]);
-                wire_start = offset;
-                self.line_end();
+                None => {}
             }
-            if b == b'\r' {
-                self.after_cr = true;
-                offset += 1;
-                continue;
-            }
-            if b == b'\n' {
-                offset += 1;
-                self.raw_wire.feed(&bytes[wire_start..offset]);
-                wire_start = offset;
-                self.line_end();
-                continue;
-            }
-            match self.line_kind {
-                0 => {
-                    if b == b':' {
-                        self.line_kind = match self.field.as_slice() {
-                            b"data" => 1,
-                            b"event" => 2,
-                            _ => 3,
-                        };
-                        self.field.clear();
-                        self.skip_space = true;
-                    } else if b == b'{' && self.field.is_empty() {
-                        // A relay that fails after it began the stream writes
-                        // its JSON error into it unframed: read that as data.
-                        self.line_kind = 1;
-                        self.skip_space = false;
-                        continue;
-                    } else if self.field.len() < 32 {
-                        self.field.push(b);
-                    } else {
-                        self.line_kind = 3;
-                    }
-                }
-                1 => {
-                    let skip = self.skip_space && b == b' ';
-                    self.skip_space = false;
-                    if !skip {
-                        let end = memchr::memchr2(b'\r', b'\n', &bytes[offset..])
-                            .map_or(bytes.len(), |n| offset + n);
-                        self.data(&bytes[offset..end]);
-                        offset = end;
-                        continue;
-                    }
-                }
-                2 if self.field.len() < 256 => self.field.push(b),
-                _ => {}
-            }
-            offset += 1;
         }
         self.raw_wire.feed(&bytes[wire_start..]);
         Ok(bytes.len())
@@ -743,136 +772,54 @@ impl Write for Sink {
         Ok(())
     }
 }
+/// The data of an event as its lines hold it, a line's end for each.
 struct SseDataReader<R> {
     inner: R,
-    field: Vec<u8>,
-    line_kind: u8,
-    skip_space: bool,
-    after_cr: bool,
-    pending_nl: bool,
-    eof: bool,
+    lines: Lines,
 }
-
 impl<R: std::io::BufRead> SseDataReader<R> {
     fn new(inner: R) -> Self {
         Self {
             inner,
-            field: Vec::new(),
-            line_kind: 0,
-            skip_space: false,
-            after_cr: false,
-            pending_nl: false,
-            eof: false,
+            lines: Lines::default(),
         }
     }
 }
-
 impl<R: std::io::BufRead> std::io::Read for SseDataReader<R> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         if out.is_empty() {
             return Ok(0);
         }
-        let mut written = 0;
         loop {
-            if self.pending_nl {
-                out[written] = b'\n';
-                written += 1;
-                self.pending_nl = false;
-                if written == out.len() {
-                    return Ok(written);
-                }
-            }
-            if self.eof {
-                return Ok(written);
-            }
             let buf = self.inner.fill_buf()?;
             if buf.is_empty() {
-                self.eof = true;
-                if self.line_kind == 1 {
-                    self.line_kind = 0;
-                    self.after_cr = false;
-                    self.pending_nl = true;
-                    continue;
+                let unended = self.lines.field == Field::Data;
+                self.lines.clear();
+                if unended {
+                    out[0] = b'\n';
                 }
-                return Ok(written);
+                return Ok(unended.into());
             }
-            let mut offset = 0;
+            let (mut offset, mut written) = (0, 0);
             while offset < buf.len() && written < out.len() {
-                let b = buf[offset];
-                if self.after_cr {
-                    self.after_cr = false;
-                    let emit_nl = self.line_kind == 1;
-                    self.field.clear();
-                    self.line_kind = 0;
-                    self.skip_space = false;
-                    if b == b'\n' {
-                        offset += 1;
+                // No piece is longer than the bytes it was read from.
+                let end = buf.len().min(offset + out.len() - written);
+                let (read, piece) = self.lines.next(&buf[offset..end]);
+                offset += read;
+                match piece {
+                    Some(Piece::Data(data)) => {
+                        out[written..written + data.len()].copy_from_slice(data);
+                        written += data.len();
                     }
-                    if emit_nl {
-                        out[written] = b'\n';
-                        written += 1;
-                        if written == out.len() {
-                            break;
+                    Some(Piece::End) => {
+                        if self.lines.field == Field::Data {
+                            out[written] = b'\n';
+                            written += 1;
                         }
+                        self.lines.clear();
                     }
-                    if b == b'\n' {
-                        continue;
-                    }
+                    None => {}
                 }
-                if b == b'\r' {
-                    self.after_cr = true;
-                    offset += 1;
-                    continue;
-                }
-                if b == b'\n' {
-                    offset += 1;
-                    let emit_nl = self.line_kind == 1;
-                    self.field.clear();
-                    self.line_kind = 0;
-                    self.skip_space = false;
-                    if emit_nl {
-                        out[written] = b'\n';
-                        written += 1;
-                    }
-                    continue;
-                }
-                match self.line_kind {
-                    0 => {
-                        if b == b':' {
-                            self.line_kind = match self.field.as_slice() {
-                                b"data" => 1,
-                                b"event" => 2,
-                                _ => 3,
-                            };
-                            self.field.clear();
-                            self.skip_space = true;
-                        } else if b == b'{' && self.field.is_empty() {
-                            self.line_kind = 1;
-                            self.skip_space = false;
-                            continue;
-                        } else if self.field.len() < 32 {
-                            self.field.push(b);
-                        } else {
-                            self.line_kind = 3;
-                        }
-                    }
-                    1 => {
-                        let skip = self.skip_space && b == b' ';
-                        self.skip_space = false;
-                        if !skip {
-                            let end = memchr::memchr2(b'\r', b'\n', &buf[offset..])
-                                .map_or(buf.len(), |n| offset + n);
-                            let take = (end - offset).min(out.len() - written);
-                            out[written..written + take]
-                                .copy_from_slice(&buf[offset..offset + take]);
-                            written += take;
-                            offset += take;
-                            continue;
-                        }
-                    }
-                    _ => {}
-                }
-                offset += 1;
             }
             self.inner.consume(offset);
             if written > 0 {
@@ -1553,10 +1500,7 @@ impl Protocol {
         }
     }
     fn observe_routing_fault(&self) {
-        let mut error = self.observation.error.clone();
-        // Progress is not another cause. All retained fields here describe the
-        // bounded protocol error, never the forwarded body or an old attempt.
-        error.last_progress_ms = None;
+        let error = &self.observation.error;
         let has_error = error.upstream_code.is_some()
             || error.upstream_reason.is_some()
             || error.upstream_type.is_some()
@@ -1588,18 +1532,19 @@ impl Protocol {
             || unspecified
             || self.routing_tail_failure
         {
-            {
-                let mut reports = self.fault_reports.lock();
-                reports.observe(RoutingFault {
-                    protocol_sequence: self.observation.fault_sequence,
-                    error,
-                    status,
-                    incomplete: self.observation.incomplete,
-                    transport: self.transport_failure,
-                    unspecified,
-                    tail_failure: self.routing_tail_failure,
-                });
-            }
+            // Progress is not another cause. All retained fields here describe the
+            // bounded protocol error, never the forwarded body or an old attempt.
+            let mut error = error.clone();
+            error.last_progress_ms = None;
+            self.fault_reports.lock().observe(RoutingFault {
+                protocol_sequence: self.observation.fault_sequence,
+                error,
+                status,
+                incomplete: self.observation.incomplete,
+                transport: self.transport_failure,
+                unspecified,
+                tail_failure: self.routing_tail_failure,
+            });
         }
     }
     pub(super) fn associate_failure(&self, generation: u64) {
@@ -2059,32 +2004,20 @@ impl Protocol {
         let (local, message, status_only) = match self.end_reason.as_deref() {
             Some(code::GATEWAY_STOPPED) => (code::GATEWAY_STOPPED, "网关停止，已结束转发", true),
             Some(code::CANCELLED) => (code::CANCELLED, "收到明确取消指令，已结束本次尝试", true),
-            _ => match self.transfer.downstream_error.as_deref() {
-                Some("DOWNSTREAM_PROTOCOL_ERROR") => {
-                    ("DOWNSTREAM_PROTOCOL_ERROR", "下游协议处理失败", false)
-                }
-                Some("DOWNSTREAM_WRITE_TIMEOUT") => (
-                    "DOWNSTREAM_WRITE_TIMEOUT",
-                    "下游持续未接收数据，写入超时",
-                    false,
-                ),
-                Some("DOWNSTREAM_CONNECTION_ERROR") => (
-                    "DOWNSTREAM_CONNECTION_ERROR",
-                    "下游连接异常，关闭原因未确认",
-                    false,
-                ),
-                Some("RESPONSE_BODY_DROPPED") => (
-                    "RESPONSE_BODY_DROPPED",
-                    "响应体被释放，关闭原因未确认",
-                    false,
-                ),
-                Some(code::CLIENT_DISCONNECTED) => (
-                    code::CLIENT_DISCONNECTED,
-                    "下游响应消费者结束，关闭原因未确认",
-                    false,
-                ),
-                _ => return false,
-            },
+            _ => {
+                let Some(label) = self.transfer.downstream_error.as_deref() else {
+                    return false;
+                };
+                let message = match label {
+                    "DOWNSTREAM_PROTOCOL_ERROR" => "下游协议处理失败",
+                    "DOWNSTREAM_WRITE_TIMEOUT" => "下游持续未接收数据，写入超时",
+                    "DOWNSTREAM_CONNECTION_ERROR" => "下游连接异常，关闭原因未确认",
+                    "RESPONSE_BODY_DROPPED" => "响应体被释放，关闭原因未确认",
+                    code::CLIENT_DISCONNECTED => "下游响应消费者结束，关闭原因未确认",
+                    _ => return false,
+                };
+                (label, message, false)
+            }
         };
         // Closing an idle, successfully delivered WebSocket turn is expected.
         if self.status == Some(101)

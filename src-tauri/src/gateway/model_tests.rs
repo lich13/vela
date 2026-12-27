@@ -1674,7 +1674,8 @@ fn a_provider_that_takes_no_ordinary_request_is_a_taker_and_never_the_chosen_one
     let save = |name: &str, special: bool| {
         form(json!({
             "name": name, "baseUrl": format!("https://{name}.example.invalid"),
-            "token": "fixture", "specialOnly": special
+            "token": "fixture", "specialOnly": special,
+            "takeAuxiliary": special
         }))
     };
     let names = |providers: Vec<&Provider>| -> Vec<String> {
@@ -1727,7 +1728,7 @@ fn a_provider_that_takes_no_ordinary_request_is_a_taker_and_never_the_chosen_one
         .edit(
             form(json!({
                 "id": ids[2], "baseUrl": "https://second.example.invalid",
-                "token": "", "specialOnly": true
+                "token": "", "specialOnly": true, "takeAuxiliary": true
             })),
             false,
         )
@@ -1806,7 +1807,8 @@ fn stopping_writes_back_no_provider_that_takes_no_ordinary_request() {
     for (name, special) in [("only", true), ("first", false), ("second", false)] {
         let edit = form(json!({
             "name": name, "baseUrl": format!("https://{name}.example.invalid"),
-            "token": "fixture", "specialOnly": special
+            "token": "fixture", "specialOnly": special,
+            "takeAuxiliary": special
         }));
         store.edit(edit, false).unwrap();
     }
@@ -1836,4 +1838,90 @@ fn stopping_writes_back_no_provider_that_takes_no_ordinary_request() {
         store.edit(edit, false).unwrap();
     }
     assert_eq!(exit(&store, None), None);
+}
+
+#[test]
+fn a_provider_kept_to_what_it_takes_over_takes_something_over() {
+    const REFUSED: &str = "不处理普通请求时，请至少勾选一项接管请求";
+    let mut store = Store::default();
+    let save = |fields: serde_json::Value| {
+        let mut edit = json!({"baseUrl": "https://one.example.invalid", "token": "fixture"});
+        let fields = fields.as_object().unwrap().clone();
+        edit.as_object_mut().unwrap().extend(fields);
+        serde_json::from_value::<Edit>(edit).unwrap()
+    };
+    let refused = |store: &mut Store, edit| {
+        let error = store.edit(edit, false).unwrap_err();
+        assert_eq!(error.message, REFUSED);
+    };
+    // Each form that can say so, for a new provider and for a saved one.
+    for (op, protocol, take) in [
+        ("saveProvider", None, "takeCompaction"),
+        ("saveProvider", None, "takeAuxiliary"),
+        ("saveGrokProvider", Some("responses"), "takeWebSearch"),
+        ("saveDshProvider", Some("chat_completions"), "takeWebSearch"),
+        ("saveDshProvider", Some("chat_completions"), "takeWebFetch"),
+    ] {
+        let fields = |id: Option<&String>, fields: serde_json::Value| {
+            let mut edit = json!({"op": op, "id": id});
+            if let Some(protocol) = protocol {
+                edit["protocol"] = json!(protocol);
+            }
+            let fields = fields.as_object().unwrap().clone();
+            edit.as_object_mut().unwrap().extend(fields);
+            save(edit)
+        };
+        refused(
+            &mut store.clone(),
+            fields(None, json!({"specialOnly": true})),
+        );
+        let taking = json!({"specialOnly": true, take: true});
+        store.edit(fields(None, taking), false).unwrap();
+        let id = store.providers.last().unwrap().id.clone();
+        // What it takes over cannot all be put away again, unless ordinary
+        // requests are taken in its place.
+        refused(&mut store.clone(), fields(Some(&id), json!({take: false})));
+        let ordinary = json!({"specialOnly": false, take: false});
+        store.edit(fields(Some(&id), ordinary), false).unwrap();
+        refused(
+            &mut store.clone(),
+            fields(Some(&id), json!({"specialOnly": true})),
+        );
+    }
+
+    // Nor is one taken in from another instance that would be sent nothing.
+    let mut copy = store.provider_copy(&store.providers[0].id).unwrap().1;
+    copy.provider.special_only = true;
+    let one = Edit::ImportCopy {
+        copy: Box::new(copy.clone()),
+    };
+    refused(&mut Store::default(), one);
+    let several = Edit::ImportCopies {
+        copies: vec![copy.clone()],
+    };
+    refused(&mut Store::default(), several);
+    copy.delegate = Some(model::Delegate {
+        web_search: true,
+        ..Default::default()
+    });
+    let taking = Edit::ImportCopy {
+        copy: Box::new(copy),
+    };
+    Store::default().edit(taking, false).unwrap();
+
+    // One a store was already left with is read, and can be edited.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.json");
+    let mut value = serde_json::to_value(Store::default()).unwrap();
+    value["providers"] = json!([
+        {"id":"idle","name":"Idle","baseUrl":"https://one.example.invalid","token":"fixture","queued":true,"version":"one","specialOnly":true}
+    ]);
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let (mut store, _) = Store::load(&path).unwrap();
+    assert!(store.providers[0].special_only);
+    let renamed = Edit::RenameProvider {
+        id: "idle".into(),
+        name: "Renamed".into(),
+    };
+    store.edit(renamed, false).unwrap();
 }

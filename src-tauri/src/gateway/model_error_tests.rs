@@ -1,15 +1,12 @@
 use super::*;
-use crate::gateway::{failure_policy, protocol::Terminal};
+use crate::gateway::{failure_policy, protocol::Terminal, test_support::encoded};
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use hyper::Response;
 use parking_lot::Mutex;
-use std::{
-    io::Write,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
 };
 
 fn auto(g: &Gateway, t: &tempfile::TempDir, max_retries: usize) {
@@ -45,26 +42,6 @@ fn sse(value: &str) -> Response<WireBody> {
         .header("content-type", "text/event-stream")
         .body(full(format!("data: {value}\n\n")))
         .unwrap()
-}
-
-fn encoded(encoding: &str, raw: &[u8]) -> Vec<u8> {
-    match encoding {
-        "identity" => raw.to_vec(),
-        "gzip" => {
-            let mut encoder =
-                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-            encoder.write_all(raw).unwrap();
-            encoder.finish().unwrap()
-        }
-        "deflate" => {
-            let mut encoder =
-                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-            encoder.write_all(raw).unwrap();
-            encoder.finish().unwrap()
-        }
-        "zstd" => zstd::stream::encode_all(raw, 1).unwrap(),
-        _ => panic!("unknown fixture encoding"),
-    }
 }
 
 #[tokio::test]

@@ -35,6 +35,7 @@ mod client;
 mod client_cancel_tests;
 mod connectivity;
 pub mod freeze;
+mod lifecycle;
 mod listener;
 pub(crate) mod registry;
 pub use client::{
@@ -124,6 +125,7 @@ mod routing;
 mod routing_log;
 mod rpm;
 mod special;
+mod spool;
 pub(crate) mod testing;
 #[cfg(test)]
 mod token_reveal_tests;
@@ -170,7 +172,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast, watch};
+use tokio::sync::broadcast;
 type HttpClient = Client<Connector, WireBody>;
 /// How long a recovery checkpoint that could not be written waits before an
 /// answer of its provider tries it again, unless something changes first.
@@ -671,27 +673,6 @@ struct ViewConfigCache {
     /// pi-web-access reads.
     pi_shell: BTreeMap<PathBuf, crate::auth_cache::Cache<std::collections::BTreeSet<String>>>,
 }
-struct LazySpool {
-    data: PathBuf,
-    dir: std::sync::OnceLock<storage::PrivateTempDir>,
-}
-impl LazySpool {
-    fn new(data: PathBuf) -> Self {
-        Self {
-            data,
-            dir: std::sync::OnceLock::new(),
-        }
-    }
-    pub(in crate::gateway) fn path(&self) -> &Path {
-        self.dir
-            .get_or_init(|| {
-                storage::private_tempdir(&self.data, "gateway-spool-")
-                    .expect("gateway spool tempdir")
-            })
-            .path()
-    }
-}
-
 struct Shared {
     // Scripted routing fixtures have no discovery endpoint. Catalog tests opt in
     // explicitly so automatic metadata requests cannot consume business scripts.
@@ -716,7 +697,7 @@ struct Shared {
     official_source: Mutex<Option<String>>,
     clients: Mutex<HashMap<String, HttpClient>>,
     data: PathBuf,
-    spool: LazySpool,
+    spool: spool::Spool,
     pending_requests: wait_budget::Registry,
     active: AtomicUsize,
     events: broadcast::Sender<()>,
@@ -1088,7 +1069,6 @@ impl Gateway {
                 (revision != "missing").then_some(store.settings.port),
             )?),
         };
-        let spool = LazySpool::new(data.clone());
         let (events, _) = broadcast::channel(32);
         let admission = admission::Scheduler::new(events.clone());
         admission.configure_store(&store, false);
@@ -1122,8 +1102,8 @@ impl Gateway {
             resources: resources::Registry::new(data.join("resources.json")),
             catalog: catalog::Service::new(data.join("provider-models.json")),
             model_list: model_list::Service::new(data.join("model-list.json")),
+            spool: spool::Spool::new(data.clone()),
             data,
-            spool,
             pending_requests: wait_budget::Registry::new(events.clone()),
             active: AtomicUsize::new(0),
             events,
@@ -1358,13 +1338,16 @@ impl Gateway {
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.0.events.subscribe()
     }
+    /// Whether a circuit counts down to when it may recover. One that only a
+    /// reset opens has no end to count down to.
     pub fn has_health_wait(&self) -> bool {
         let state = self.0.inner.lock();
-        state.circuits.values().any(|c| c.health().retry_in > 0)
+        let counts = |c: &Circuit| c.health().retry_seconds().is_some_and(|left| left > 0);
+        state.circuits.values().any(counts)
             || state
                 .model_circuits
                 .values()
-                .any(|models| models.circuits().iter().any(|c| c.health().retry_in > 0))
+                .any(|models| models.circuits().iter().any(counts))
     }
     fn changed(&self) {
         let _ = self.0.events.send(());
@@ -1626,6 +1609,27 @@ impl Gateway {
         Some(out)
     }
     fn read_view_config(&self, view: &mut View, home: Option<&Path>, store: &Store) {
+        let current = self.read_current(view, home, store);
+        view.config_provider = match &current.state {
+            current::Kind::Provider { id, .. } => Some(id.clone()),
+            _ => None,
+        };
+        view.config_error = match &current.state {
+            current::Kind::Unknown { reason } => Some(reason.clone()),
+            _ => None,
+        };
+        view.config_warning = current.warning.clone();
+        view.current = current;
+        view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
+    }
+    /// Where the client's own files send it. What else they tell goes into
+    /// `view` on the way.
+    fn read_current(
+        &self,
+        view: &mut View,
+        home: Option<&Path>,
+        store: &Store,
+    ) -> current::Current {
         let resolve = |name: &str| std::env::var(name).ok();
         let ports = [view.listener.port, store.settings.port];
         if let (ClientId::Grok, Some(home)) = (self.0.client, home) {
@@ -1653,20 +1657,7 @@ impl Gateway {
                             .all(|(k, v)| resolve(k).as_ref() == v.as_ref())
                 }) {
                     view.config_revision = hit.config_revision.clone();
-                    let current = hit.current.clone();
-                    drop(cache_guard);
-                    view.config_provider = match &current.state {
-                        current::Kind::Provider { id, .. } => Some(id.clone()),
-                        _ => None,
-                    };
-                    view.config_error = match &current.state {
-                        current::Kind::Unknown { reason } => Some(reason.clone()),
-                        _ => None,
-                    };
-                    view.config_warning = current.warning.clone();
-                    view.current = current;
-                    view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
-                    return;
+                    return hit.current.clone();
                 }
             }
             let tracked_envs = std::cell::RefCell::new(Vec::<(String, Option<String>)>::new());
@@ -1715,18 +1706,7 @@ impl Gateway {
                     });
                 }
             }
-            view.config_provider = match &current.state {
-                current::Kind::Provider { id, .. } => Some(id.clone()),
-                _ => None,
-            };
-            view.config_error = match &current.state {
-                current::Kind::Unknown { reason } => Some(reason.clone()),
-                _ => None,
-            };
-            view.config_warning = current.warning.clone();
-            view.current = current;
-            view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
-            return;
+            return current;
         }
         if let (ClientId::Dsh, Some(home)) = (self.0.client, home) {
             let names = dsh::profile_names(home);
@@ -1744,21 +1724,8 @@ impl Gateway {
                             .iter()
                             .all(|(k, v)| resolve(k).as_ref() == v.as_ref())
                 }) {
-                    let current = hit.current.clone();
                     view.dsh_routes = Some(hit.states.clone());
-                    drop(cache_guard);
-                    view.config_provider = match &current.state {
-                        current::Kind::Provider { id, .. } => Some(id.clone()),
-                        _ => None,
-                    };
-                    view.config_error = match &current.state {
-                        current::Kind::Unknown { reason } => Some(reason.clone()),
-                        _ => None,
-                    };
-                    view.config_warning = current.warning.clone();
-                    view.current = current;
-                    view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
-                    return;
+                    return hit.current.clone();
                 }
             }
             let watched = dsh::watched_status(home, store, &ports, &resolve);
@@ -1777,19 +1744,7 @@ impl Gateway {
                 }
             }
             view.dsh_routes = Some(watched.states);
-            let current = watched.current;
-            view.config_provider = match &current.state {
-                current::Kind::Provider { id, .. } => Some(id.clone()),
-                _ => None,
-            };
-            view.config_error = match &current.state {
-                current::Kind::Unknown { reason } => Some(reason.clone()),
-                _ => None,
-            };
-            view.config_warning = current.warning.clone();
-            view.current = current;
-            view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
-            return;
+            return watched.current;
         }
         let mut lacks_custom = false;
         let (config, claude_warning) = {
@@ -1892,17 +1847,7 @@ impl Gateway {
         if self.0.client == ClientId::Pi {
             current.warning = pi_warning;
         }
-        view.config_provider = match &current.state {
-            current::Kind::Provider { id, .. } => Some(id.clone()),
-            _ => None,
-        };
-        view.config_error = match &current.state {
-            current::Kind::Unknown { reason } => Some(reason.clone()),
-            _ => None,
-        };
-        view.config_warning = current.warning.clone();
-        view.current = current;
-        view.recovery_pending |= self.0.data.join("gateway-recovery.json").exists();
+        current
     }
     pub fn try_view(&self) -> Result<View> {
         self.try_view_read(Self::read_view_config)
@@ -2197,13 +2142,51 @@ impl Gateway {
                 None
             };
         let _network_guard = self.0.registry.mutation.lock();
-        let mut s = self.0.inner.lock();
+        let s = self.0.inner.lock();
         if expected != self.view_revision(&s) {
             return Err(AppError::new(
                 code::CONFLICT,
                 "网关设置已变化，请使用最新状态重试",
             ));
         }
+        self.edit_held(s, edit, port_change, home, config_revision)
+    }
+    /// Takes `provider` out of the queue where a test found its model to be
+    /// another one, unless it has been changed since that `version` of it was
+    /// tested. All else is as when it is taken out by hand: what stopping
+    /// hands back to the client is settled anew.
+    pub(crate) fn dequeue_degraded(&self, provider: &str, version: &str) -> Result<()> {
+        let _network_guard = self.0.registry.mutation.lock();
+        let s = self.0.inner.lock();
+        let tested = |p: &Provider| p.id == provider && p.version == version;
+        if !s.store.providers.iter().any(tested) {
+            return Err(AppError::new(
+                code::CONFLICT,
+                "供应商已修改，降智标记已保留，请手动检查队列",
+            ));
+        }
+        let home = s
+            .home
+            .clone()
+            .ok_or_else(|| AppError::new(code::STATE, "缺少运行目录"))?;
+        let edit = Edit::QueueProvider {
+            id: provider.into(),
+            queued: false,
+        };
+        self.edit_held(s, edit, None, &home, None)?;
+        Ok(())
+    }
+    /// Makes `edit` on the state as it is locked, for a caller that has
+    /// checked that it is the one the edit was meant for and holds the
+    /// registry's `mutation`.
+    fn edit_held(
+        &self,
+        mut s: parking_lot::MutexGuard<'_, Inner>,
+        edit: Edit,
+        port_change: Option<u16>,
+        home: &Path,
+        config_revision: Option<&str>,
+    ) -> Result<View> {
         let threads = matches!(self.0.client, ClientId::Codex | ClientId::Claude);
         if self.0.client == ClientId::Pi {
             // pi's providers take new conversations but no compacted ones:
@@ -2800,7 +2783,6 @@ impl Gateway {
         self.0.registry.update_ports();
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(self.0.client, &token);
-        let (tx, _rx) = watch::channel(false);
         {
             let mut s = self.0.inner.lock();
             if self.view_revision_with_listener(&s, &listener.revision) != expected {
@@ -2878,24 +2860,9 @@ impl Gateway {
                         config_revision.unwrap_or(&current),
                         Some((before_text, after.clone())),
                     )?;
-                    let was_running = s.running;
                     self.replace_store(&mut s, next);
                     s.revision = storage::digest(after.as_bytes());
-                    {
-                        let editable = s.editable_mut();
-                        editable.home = Some(home.to_owned());
-                        editable.running = true;
-                    }
-                    s.last_successful = None;
-                    // A run for pi alone keeps its stop signal: pi's requests
-                    // in flight go on.
-                    if !was_running {
-                        s.shutdown = Some(tx);
-                    }
-                    s.error = None;
-                    self.0.admission.configure_store(&s.store, true);
-                    self.0.compaction.provider_names(&s.store.providers);
-                    self.wake_endpoint_prober();
+                    self.began(&mut s, home);
                     Ok(())
                 },
             )?;
@@ -3043,18 +3010,9 @@ impl Gateway {
                 self.changed();
                 return Err(e);
             }
-            if let Some(tx) = s.shutdown.take() {
-                let _ = tx.send(true);
-            }
-            {
-                let editable = s.editable_mut();
-                editable.running = false;
-                editable.recovery_error = None;
-            }
-            self.0.admission.configure_store(&s.store, false);
+            self.ended(&mut s);
+            s.editable_mut().recovery_error = None;
             self.0.compaction.provider_names(&s.store.providers);
-            self.wake_endpoint_prober();
-            s.error = None;
         };
         let stopped = self.0.registry.listener.deactivate(self.0.client).await;
         self.0.clients.lock().clear();
@@ -3171,33 +3129,35 @@ impl Gateway {
         }
         Ok(())
     }
+    /// The provider that answered as it is saved now, while the gateway runs
+    /// and ordinary requests still go to it.
+    fn answered<'a>(s: &'a Inner, provider: &Provider) -> Option<&'a Provider> {
+        s.store
+            .providers
+            .iter()
+            .find(|p| p.id == provider.id && p.version == provider.version)
+            .filter(|p| s.running && s.store.routes_to(p))
+    }
+    /// Whether stopping gives the client back the provider that answered
+    /// last. A gateway run for pi alone has no client file to follow the
+    /// answer, nor is there an address and key to write there of a provider
+    /// that is not `stored`, nor is any written for a Claude Code left signed
+    /// in to Anthropic.
+    fn checkpoints(&self, s: &Inner, provider: &Provider) -> bool {
+        s.store.mode == "auto"
+            && !s.store.pi_only
+            && !s.store.official_login
+            && provider.stored()
+            && matches!(self.0.client, ClientId::Codex | ClientId::Claude)
+    }
     async fn persist_success(&self, provider: &Provider) {
         {
             let mut s = self.request_state();
-            let Some(canonical) = s
-                .store
-                .providers
-                .iter()
-                .find(|p| p.id == provider.id && p.version == provider.version)
-            else {
+            let Some(canonical) = Self::answered(&s, provider) else {
                 return;
             };
-            if !s.running || !s.store.routes_to(canonical) {
-                return;
-            }
-            // A gateway run for pi alone has no client file to follow the
-            // answer, nor is there an address and key to write there of a
-            // provider that is not `stored`, nor is any written for a Claude
-            // Code left signed in to Anthropic.
             let needs_disk =
-                s.store.mode == "auto"
-                    && !s.store.pi_only
-                    && !s.store.official_login
-                    && canonical.stored()
-                    && !matches!(
-                        self.0.client,
-                        ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
-                    )
+                self.checkpoints(&s, canonical)
                     && !s.store.resume.as_ref().is_some_and(|r| {
                         r.pair_hash == s.cached_pair_hash(self.0.client, canonical)
                     });
@@ -3227,28 +3187,11 @@ impl Gateway {
     }
     fn successful_response(&self, provider: &Provider) {
         let mut s = self.request_state();
-        let Some(canonical) = s
-            .store
-            .providers
-            .iter()
-            .find(|p| p.id == provider.id && p.version == provider.version)
-            .cloned()
-        else {
+        let Some(canonical) = Self::answered(&s, provider).cloned() else {
             return;
         };
-        if !s.running || !s.store.routes_to(&canonical) {
-            return;
-        }
         let mut changed = false;
-        if s.store.mode == "auto"
-            && !s.store.pi_only
-            && !s.store.official_login
-            && canonical.stored()
-            && !matches!(
-                self.0.client,
-                ClientId::Agy | ClientId::Grok | ClientId::Dsh | ClientId::Pi
-            )
-        {
+        if self.checkpoints(&s, &canonical) {
             // Routes may use an auxiliary URL. Client configuration and recovery
             // always restore the canonical primary URL saved by the user.
             let target = takeover::Pair::direct(self.0.client, &canonical);
@@ -3893,31 +3836,43 @@ impl Gateway {
             .map(|p| p.id.clone())
             .collect()
     }
-    fn remember_business_identity(&self, identity: testing::BusinessIdentity) {
+    /// Whether `identity` tells more than is known of the client's last
+    /// request, and so is to be saved.
+    fn identity_unsaved(s: &mut Inner, identity: &testing::BusinessIdentity) -> bool {
         let raw = identity.user_agent.as_slice();
         if raw.is_empty() || raw.len() > 8192 {
-            return;
+            return false;
         }
+        if s.effective_user_agent() != Some(raw) {
+            return true;
+        }
+        let codex = identity
+            .codex
+            .as_ref()
+            .filter(|id| id.matches_home(s.home.as_deref()));
+        let known = s.effective_codex_identity();
+        if codex.is_none_or(|id| known == Some(id)) {
+            return false;
+        }
+        // The file is written for another program or directory, not for
+        // another conversation of the same one. With nothing waiting to be
+        // saved, its session and thread are kept beside the saved identity
+        // for the tests of this run and reach the file with whatever is saved
+        // next: a restart before that tests as the conversation saved last,
+        // which is one request's whole identity.
+        if s.pending_business_identity.is_none()
+            && known.is_some_and(|known| codex.is_some_and(|id| id.same_client(known)))
+        {
+            *s.business_identity_mut().1 = codex.cloned();
+            return false;
+        }
+        true
+    }
+    fn remember_business_identity(&self, identity: testing::BusinessIdentity) {
         {
             let mut s = self.request_state();
-            let codex = identity
-                .codex
-                .as_ref()
-                .filter(|id| id.matches_home(s.home.as_deref()));
-            if s.effective_user_agent() == Some(raw) {
-                let known = s.effective_codex_identity();
-                if codex.is_none_or(|id| known == Some(id)) {
-                    return;
-                }
-                // With nothing waiting to be saved, the identity known is the
-                // saved one, and another conversation of the same program is
-                // kept beside it without a write: see where it is saved.
-                if s.pending_business_identity.is_none()
-                    && known.is_some_and(|known| codex.is_some_and(|id| id.same_client(known)))
-                {
-                    *s.business_identity_mut().1 = codex.cloned();
-                    return;
-                }
+            if !Self::identity_unsaved(&mut s, &identity) {
+                return;
             }
             s.pending_business_identity = Some(identity);
         }
@@ -3941,32 +3896,17 @@ impl Gateway {
         s.pending_business_identity = None;
         self.persist_business_identity_locked(&mut s, identity);
     }
+    /// Called with nothing else waiting to be saved.
     fn persist_business_identity_locked(&self, s: &mut Inner, identity: testing::BusinessIdentity) {
-        let raw = identity.user_agent.as_slice();
-        if raw.is_empty() || raw.len() > 8192 {
+        if !Self::identity_unsaved(s, &identity) {
             return;
         }
-        let codex = identity
-            .codex
-            .filter(|identity| identity.matches_home(s.home.as_deref()));
-        if s.store.successful_user_agent.as_deref() == Some(raw) {
-            let known = s.store.successful_codex_identity.as_ref();
-            if codex.as_ref().is_none_or(|id| known == Some(id)) {
-                return;
-            }
-            // The file is written for another program or directory, not for
-            // another conversation of the same one. Its session and thread
-            // are kept for the tests of this run and reach the file with
-            // whatever is saved next: a restart before that tests as the
-            // conversation saved last, which is one request's whole identity.
-            if known.is_some_and(|known| codex.as_ref().is_some_and(|id| id.same_client(known))) {
-                *s.business_identity_mut().1 = codex;
-                return;
-            }
-        }
         let mut next = s.store.clone();
-        next.successful_user_agent = Some(raw.to_vec());
-        if let Some(codex) = codex {
+        next.successful_user_agent = Some(identity.user_agent);
+        if let Some(codex) = identity
+            .codex
+            .filter(|identity| identity.matches_home(s.home.as_deref()))
+        {
             next.successful_codex_identity = Some(codex);
         }
         match next.persist(&self.0.data.join("gateway.json"), &s.revision) {

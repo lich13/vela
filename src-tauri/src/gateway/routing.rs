@@ -31,6 +31,19 @@ pub(super) fn capacity_cooling(health: &super::circuit::Health) -> bool {
             )
         })
 }
+/// The seconds a conversation established at `owner` waits for `provider`, its
+/// owner, to be done with the capacity limit `health` tells of. Of a limit
+/// only a reset ends there are none, and no wait covers it: the request takes
+/// its turn like any other, and is told so if none comes.
+pub(super) fn owner_wait(
+    owner: Option<&str>,
+    provider: &str,
+    health: &super::circuit::Health,
+) -> Option<u64> {
+    health
+        .retry_seconds()
+        .filter(|_| owner == Some(provider) && capacity_cooling(health))
+}
 /// Give an established conversation two short, cancellable retries on its
 /// owner before ordinary failover. These still consume the normal retry budget.
 pub fn transient_delay(

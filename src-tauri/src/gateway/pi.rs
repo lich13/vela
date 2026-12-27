@@ -193,17 +193,8 @@ impl Gateway {
                         }
                         return Err(error);
                     }
-                    {
-                        let editable = s.editable_mut();
-                        editable.home = Some(home.to_owned());
-                        editable.running = true;
-                    }
-                    s.last_successful = None;
-                    s.shutdown = Some(watch::channel(false).0);
+                    self.began(&mut s, home);
                     s.error = reconciled.err().map(|error| error.message);
-                    self.0.admission.configure_store(&s.store, true);
-                    self.0.compaction.provider_names(&s.store.providers);
-                    self.wake_endpoint_prober();
                     Ok(())
                 },
             )?;
@@ -228,10 +219,7 @@ impl Gateway {
                     self.replace_store(&mut s, next);
                 }
             }
-            if let Some(shutdown) = s.shutdown.take() {
-                let _ = shutdown.send(true);
-            }
-            s.editable_mut().running = false;
+            self.ended(&mut s);
             // The node and the default model go back out of pi's files; what
             // keeps them there is told, and the gateway stops all the same.
             let released = match &settings {
@@ -239,8 +227,6 @@ impl Gateway {
                 Err(error) => Err(error.clone()),
             };
             s.error = released.err().map(|error| error.message);
-            self.0.admission.configure_store(&s.store, false);
-            self.wake_endpoint_prober();
         }
         drop(settings);
         if let Err(error) = self.reconcile_links() {

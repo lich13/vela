@@ -62,7 +62,7 @@ impl Held {
     async fn push(
         &mut self,
         frame: Frame,
-        spool: &std::path::Path,
+        spool: &super::spool::Spool,
         whole: bool,
     ) -> Result<(), Failure> {
         use tokio::io::AsyncWriteExt;
@@ -72,15 +72,8 @@ impl Held {
             if !whole {
                 return Err(TOO_LARGE);
             }
-            let spool_owned = spool.to_path_buf();
-            let (file, writer) = tokio::task::spawn_blocking(move || {
-                let file = crate::storage::private_tempfile(&spool_owned).map_err(|_| TOO_LARGE)?;
-                let writer = file.reopen().map_err(|_| TOO_LARGE)?;
-                Ok::<_, Failure>((file, writer))
-            })
-            .await
-            .map_err(|_| TOO_LARGE)??;
-            self.spill = Some((file, tokio::fs::File::from_std(writer), 0));
+            let (file, writer) = spool.file().await.map_err(|_| TOO_LARGE)?;
+            self.spill = Some((file, writer, 0));
         }
         let Some((_, writer, written)) = &mut self.spill else {
             self.frames.push(frame);
@@ -611,39 +604,25 @@ pub(super) fn accept(
     });
     response.map(|_| replay::empty())
 }
-#[allow(clippy::too_many_arguments)]
 async fn take_slot(
     g: &Gateway,
     client: &mut Peer,
     routes: &[Route],
-    manual: bool,
     settings: &Settings,
     budget: &mut Budget,
     requirement: &Requirement,
-    immediate: bool,
     failover: &mut super::failover::Tracker,
 ) -> Result<Admission, Failure> {
-    await_slot(
-        g,
-        client,
-        routes,
-        manual,
-        settings,
-        budget,
-        requirement,
-        immediate,
-    )
-    .await?
-    .map_err(|reason| refused(g, requirement, failover, reason))
+    await_slot(g, client, routes, settings, budget, requirement, false)
+        .await?
+        .map_err(|reason| refused(g, requirement, failover, reason))
 }
 /// Waits for a slot at one of `routes` while the client is listened to. The
 /// refusal is the caller's to settle, with `refused` or otherwise.
-#[allow(clippy::too_many_arguments)]
 async fn await_slot(
     g: &Gateway,
     client: &mut Peer,
     routes: &[Route],
-    manual: bool,
     settings: &Settings,
     budget: &mut Budget,
     requirement: &Requirement,
@@ -652,7 +631,6 @@ async fn await_slot(
     if *client.closed.borrow() {
         return Err((1000, "client closed"));
     }
-    let _ = manual;
     while_connecting(
         client,
         g.0.admission
@@ -1471,20 +1449,19 @@ async fn connect(
             let owner = &candidates[0];
             let source = g.0.admission.capacity_source(&owner.provider.id);
             let health = owner.health_for(requirement);
-            if established_capacity_owner.as_deref() == Some(&owner.provider.id)
-                && super::routing::capacity_cooling(&health)
-            {
+            if let Some(seconds) = super::routing::owner_wait(
+                established_capacity_owner.as_deref(),
+                &owner.provider.id,
+                &health,
+            ) {
                 budget.protect_capacity();
-                failover.wait(
-                    super::failover::WaitKind::CapacityRetry,
-                    health.retry_seconds(),
-                );
+                failover.wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
                 let cause = g.capacity_cause(&owner.provider.id, current_model.as_deref(), &health);
                 let exhausted = while_connecting(
                     client,
                     g.wait_capacity_checked(
                         &[source],
-                        Duration::from_secs(health.retry_in),
+                        Duration::from_secs(seconds),
                         cfg.max_waiting,
                         true,
                         Some(owner),
@@ -1555,7 +1532,6 @@ async fn connect(
             g,
             client,
             &candidates,
-            manual,
             cfg,
             budget,
             requirement,
@@ -1813,21 +1789,22 @@ async fn connect(
                     failure.model_unavailable || failure.capacity || failure.retryable();
                 let wait_same = failure.capacity
                     && established_capacity_owner.as_deref() == Some(&admission.route.provider.id);
-                let retry_delay = if admission.route.client_id == super::ClientId::Codex
-                    && (failure.status.is_some_and(circuit::is_server_error)
-                        || super::connectivity::connection_failure(
-                            failure.details.local_code.as_deref(),
-                        ))
+                let retry_delay = if (failure.status.is_some_and(circuit::is_server_error)
+                    || super::connectivity::connection_failure(
+                        failure.details.local_code.as_deref(),
+                    ))
                     && !failure.model_unavailable
                     && !failure.capacity
                     && !failure.hard_rejection()
                     && !unknown_affinity
-                    && *ordinary_attempts <= cfg.max_retries
-                    && (pinned.as_deref() == Some(&admission.route.provider.id)
-                        || ownership
-                            .as_ref()
-                            .is_some_and(|lease| lease.owns(&admission.route.provider.id)))
-                {
+                    && super::attempt::stays(
+                        &admission.route,
+                        pinned.as_deref(),
+                        ownership.as_deref(),
+                        None,
+                        *ordinary_attempts,
+                        cfg,
+                    ) {
                     super::routing::transient_delay(&mut transient_retries, failure.retry)
                 } else {
                     None
@@ -2703,7 +2680,6 @@ impl<'a> Session<'a> {
             self.g,
             client,
             &retry_routes,
-            self.manual,
             self.cfg,
             &mut budget,
             &admitted,
@@ -3186,11 +3162,13 @@ impl<'a> Session<'a> {
         loop {
             let source = self.g.0.admission.capacity_source(&self.route.provider.id);
             let health = self.route.health_for(&requirement);
-            if self.established_capacity_owner.as_deref() != Some(&self.route.provider.id)
-                || !super::routing::capacity_cooling(&health)
-            {
+            let Some(seconds) = super::routing::owner_wait(
+                self.established_capacity_owner.as_deref(),
+                &self.route.provider.id,
+                &health,
+            ) else {
                 break;
-            }
+            };
             let cause = self
                 .g
                 .capacity_cause(&self.route.provider.id, model.as_deref(), &health);
@@ -3198,7 +3176,7 @@ impl<'a> Session<'a> {
                 client,
                 self.g.wait_capacity_checked(
                     &[source],
-                    Duration::from_secs(health.retry_in.max(1)),
+                    Duration::from_secs(seconds.max(1)),
                     self.cfg.max_waiting,
                     true,
                     Some(&self.route),
@@ -3346,11 +3324,9 @@ impl<'a> Session<'a> {
             self.g,
             client,
             &admission_routes,
-            self.manual,
             self.cfg,
             &mut budget,
             &requirement,
-            false,
             &mut self.failover,
         )
         .await;
@@ -3932,7 +3908,7 @@ impl<'a> Session<'a> {
                 self.request_budget.buffering();
             }
             let whole = self.whole();
-            self.held.push(frame, self.g.0.spool.path(), whole).await?;
+            self.held.push(frame, &self.g.0.spool, whole).await?;
             return Ok(Flow::Again);
         }
         if business {

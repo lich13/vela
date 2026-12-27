@@ -849,7 +849,7 @@ async fn capacity_errors_preserve_compressed_spooled_multipart_and_stream_payloa
         );
         assert_eq!(provider.health.cooldown_reason, None);
         until(|| g.view().active_connections == 0).await;
-        assert_eq!(std::fs::read_dir(g.0.spool.path()).unwrap().count(), 0);
+        assert!(g.0.spool.files().is_empty());
         g.stop().await.unwrap();
     }
 }

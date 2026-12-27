@@ -1504,10 +1504,7 @@ async fn a_long_turn_held_whole_keeps_the_client_waiting_and_arrives_in_order() 
     // Nothing of the turn before its end; an event Codex passes over instead.
     let (client, first) = next(client).await;
     assert_eq!(first, r#"{"type":"response.in_progress"}"#);
-    assert!(std::fs::read_dir(g.0.spool.path())
-        .unwrap()
-        .next()
-        .is_some());
+    assert!(!g.0.spool.files().is_empty());
     let (mut client, mut text) = next(client).await;
     while text == r#"{"type":"response.in_progress"}"# {
         (client, text) = next(client).await;
@@ -1523,10 +1520,7 @@ async fn a_long_turn_held_whole_keeps_the_client_waiting_and_arrives_in_order() 
     }
     (client, text) = next(client).await;
     assert!(text.contains("response.completed"));
-    assert!(std::fs::read_dir(g.0.spool.path())
-        .unwrap()
-        .next()
-        .is_none());
+    assert!(g.0.spool.files().is_empty());
     drop(client);
     g.stop().await.unwrap();
 }

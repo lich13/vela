@@ -2306,6 +2306,20 @@ impl Exchange<'_> {
     fn taken(&self) -> bool {
         self.ordinary.is_some()
     }
+    /// Whether the request, failed at `route`, is asked there again before it
+    /// goes anywhere else (`attempt::stays`). One taken over never is.
+    fn stays(&self, route: &Route) -> bool {
+        !self.taken()
+            && !self.plan.unknown_affinity
+            && super::attempt::stays(
+                route,
+                self.plan.pinned.as_deref(),
+                self.plan.ownership.as_deref(),
+                self.plan.fixed_dsh.as_deref(),
+                self.ordinary_attempts,
+                self.settings,
+            )
+    }
     /// The model the client asked for, whatever the request is routed as.
     fn client_model(&self) -> Option<&str> {
         self.ordinary
@@ -2345,17 +2359,12 @@ impl Exchange<'_> {
             ),
         )
     }
-    /// Endless mode applies to this request at `route`, whichever queue the
-    /// request is in.
-    fn endless(&self, route: &Route) -> bool {
-        route.endless()
-    }
     /// A request already sent may be sent again on `route`'s own account:
     /// endless mode and whole responses ask again for what can be asked
     /// twice. What may have made something at the provider already ends as
     /// it does without them.
     fn asks_again(&self, route: &Route) -> bool {
-        (route.provider.buffer_complete_response || self.endless(route)) && self.repeatable()
+        (route.provider.buffer_complete_response || route.endless()) && self.repeatable()
     }
     /// Whether the request may be sent again when nothing says whether it
     /// arrived (`routing::repeatable`).
@@ -2383,7 +2392,7 @@ impl Exchange<'_> {
             && !self.websocket
             && Call::of(&self.parts.uri).is_some_and(|call| {
                 route.provider.buffer_complete_response
-                    || (self.endless(route)
+                    || (route.endless()
                         && (call == Call::Messages
                             || caller(self.gateway, &self.parts.extensions) == super::ClientId::Pi))
             })
@@ -2508,7 +2517,7 @@ impl Exchange<'_> {
     fn refresh_endless(&mut self) {
         self.gateway.refresh_endless(&mut self.routes);
         if let Some(owner) = &self.claude_owner {
-            if !self.routes.get(owner).is_some_and(|r| self.endless(r)) {
+            if !self.routes.get(owner).is_some_and(|r| r.endless()) {
                 // Endless mode was switched off: the ordinary limits apply again.
                 self.claude_owner = None;
                 self.set_unbounded(false);
@@ -2631,7 +2640,7 @@ impl Exchange<'_> {
         probe: bool,
     ) -> End {
         let route = attempt.route.clone();
-        let infinite = self.endless(&route);
+        let infinite = route.endless();
         let can_retry = infinite || self.ordinary_attempts <= self.settings.max_retries;
         let source = CapacitySource {
             provider_id: route.provider.id.clone(),
@@ -2979,7 +2988,7 @@ impl Exchange<'_> {
             candidates = super::compaction::unidentified_candidates(candidates);
         }
         let unbounded = self.claude_owner.is_some()
-            || (!candidates.is_empty() && candidates.iter().all(|r| self.endless(r)));
+            || (!candidates.is_empty() && candidates.iter().all(|r| r.endless()));
         self.set_unbounded(unbounded);
         // A second request entering during its owner's capacity cooldown must
         // wait as well. Read the reset generation before the health snapshot.
@@ -2987,14 +2996,14 @@ impl Exchange<'_> {
             let owner = &candidates[0];
             let source = self.gateway.0.admission.capacity_source(&owner.provider.id);
             let health = owner.health_for(&self.plan.requirement);
-            if self.plan.established_capacity_owner.as_deref() == Some(&owner.provider.id)
-                && routing::capacity_cooling(&health)
-            {
+            if let Some(seconds) = routing::owner_wait(
+                self.plan.established_capacity_owner.as_deref(),
+                &owner.provider.id,
+                &health,
+            ) {
                 self.wait_budget.protect_capacity();
-                self.failover.wait(
-                    super::failover::WaitKind::CapacityRetry,
-                    health.retry_seconds(),
-                );
+                self.failover
+                    .wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
                 let cause = self.gateway.capacity_cause(
                     &owner.provider.id,
                     self.plan.model.as_deref(),
@@ -3004,7 +3013,7 @@ impl Exchange<'_> {
                     .gateway
                     .wait_capacity_checked(
                         &[source],
-                        Duration::from_secs(health.retry_in),
+                        Duration::from_secs(seconds),
                         self.max_waiting(),
                         true,
                         Some(owner),
@@ -3260,7 +3269,7 @@ impl Exchange<'_> {
                 continue;
             };
             if new.provider.version != old.provider.version
-                && self.endless(&new)
+                && new.endless()
                 && new.accepts_protocol(self.parts.uri.path())
             {
                 self.routes.insert(new.provider.id.clone(), new);
@@ -3440,7 +3449,7 @@ impl Exchange<'_> {
                 self.plan.stream_hint,
                 if self.websocket { "websocket" } else { "http" },
             );
-            if self.endless(&route) {
+            if route.endless() {
                 attempt.omit_unbilled_rejections();
             }
             attempt.subscription(route.subscription());
@@ -3506,7 +3515,7 @@ impl Exchange<'_> {
         // request that never left is, its connection having failed or the
         // request given back unsent.
         let replayable = self.repeatable() || connector::unsent(e);
-        if self.endless(&attempt.route) && connection && replayable {
+        if attempt.route.endless() && connection && replayable {
             attempt.protocol.finish(None, finished);
             let details = attempt.protocol.observation.error.clone();
             return self
@@ -3525,23 +3534,11 @@ impl Exchange<'_> {
         // Use the same owner and budget as 5xx for connection failures,
         // including a peer closing before response headers arrive.
         // Header timeouts still use the separate no-replay boundary.
-        let retry_same = connection
-            && replayable
-            && !self.taken()
-            && !self.plan.unknown_affinity
-            && self.ordinary_attempts <= self.settings.max_retries
-            && ((route.client_id == super::ClientId::Codex
-                && (self.plan.pinned.as_deref() == Some(&route.provider.id)
-                    || self
-                        .plan
-                        .ownership
-                        .as_ref()
-                        .is_some_and(|lease| lease.owns(&route.provider.id))))
-                || self.plan.fixed_dsh.as_deref() == Some(&route.provider.id));
+        let retry_same = connection && replayable && self.stays(&route);
         protocol.finish(None, finished);
         // Endless mode counts no failure against its provider, also for a
         // request it does not ask for again.
-        let counted = replayable || !self.endless(&route);
+        let counted = replayable || !route.endless();
         let mut event = admission.permits.prepare_report(
             self.gateway,
             &route,
@@ -3678,7 +3675,7 @@ impl Exchange<'_> {
     }
     /// No response head arrived in time.
     async fn headers_timeout(&mut self, mut attempt: Attempt) -> End {
-        if self.endless(&attempt.route) && self.asks_again(&attempt.route) {
+        if attempt.route.endless() && self.asks_again(&attempt.route) {
             attempt
                 .protocol
                 .timeout("response_headers", self.first_byte_seconds());
@@ -3711,7 +3708,7 @@ impl Exchange<'_> {
         protocol.finish(None, code::FIRST_BYTE_TIMEOUT);
         // Endless mode counts no failure against its provider, also for a
         // request it does not ask for again.
-        let counted = !self.endless(&route);
+        let counted = !route.endless();
         self.last_error = Some(self.failover.report_failure(Some(&protocol), || {
             admission.permits.report(
                 self.gateway,
@@ -4025,7 +4022,7 @@ impl Exchange<'_> {
         clean_headers(&mut response_parts.headers, false);
         let captured = Replay::capture_observed(
             body,
-            self.gateway.0.spool.path(),
+            &self.gateway.0.spool,
             Some(Duration::from_secs(self.settings.idle_seconds)),
             |bytes| protocol.feed(bytes),
         )
@@ -4127,7 +4124,7 @@ impl Exchange<'_> {
         // A model this provider does not have is not waited out, whatever the
         // status: the request goes on to the next provider at once.
         let moved = model_error && self.unpin(true);
-        if !moved && !request_fault && self.endless(&route) {
+        if !moved && !request_fault && route.endless() {
             let reply = match captured {
                 Ok(body) => Response::from_parts(response_parts, body.body()),
                 Err(_) => error(status, code::UPSTREAM_BODY, "上游错误响应未完整接收"),
@@ -4200,17 +4197,7 @@ impl Exchange<'_> {
             && !model_error
             && !capacity
             && !hard_rejection
-            && !self.taken()
-            && !self.plan.unknown_affinity
-            && self.ordinary_attempts <= self.settings.max_retries
-            && ((route.client_id == super::ClientId::Codex
-                && (self.plan.pinned.as_deref() == Some(&route.provider.id)
-                    || self
-                        .plan
-                        .ownership
-                        .as_ref()
-                        .is_some_and(|lease| lease.owns(&route.provider.id))))
-                || self.plan.fixed_dsh.as_deref() == Some(&route.provider.id));
+            && self.stays(&route);
         self.failover.failure(if hard_rejection {
             super::failover::Failure::AccountRejected
         } else if model_error {
@@ -4447,7 +4434,7 @@ impl Exchange<'_> {
                                 StreamBody::new(remainder).map_err(|error: std::io::Error| error);
                             Replay::capture_until(
                                 &mut remainder,
-                                self.gateway.0.spool.path(),
+                                &self.gateway.0.spool,
                                 Some(Duration::from_secs(self.settings.idle_seconds)),
                                 |bytes| {
                                     if observed > 0 {
@@ -4654,7 +4641,7 @@ impl Exchange<'_> {
             ));
             let mut body = StreamBody::new(frames).map_err(|error: std::io::Error| error);
             let mut streaming = false;
-            Replay::capture_until(&mut body, self.gateway.0.spool.path(), None, |data| {
+            Replay::capture_until(&mut body, &self.gateway.0.spool, None, |data| {
                 protocol.feed(data);
                 if protocol.output_started() {
                     flowing.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4741,7 +4728,7 @@ impl Exchange<'_> {
             ..
         } = attempt;
         self.failover.failure(super::failover::Failure::Transport);
-        let counted = !self.endless(&route);
+        let counted = !route.endless();
         // A page DSH asked to be read, or a document to be parsed, may be
         // under way at the provider still: it is charged there, and is not
         // asked for twice.
@@ -4826,7 +4813,7 @@ impl Exchange<'_> {
             && !attempt.protocol.observation.opaque_output
             && self.unpin(true);
         if !moved
-            && (self.endless(&attempt.route) || attempt.route.provider.buffer_complete_response)
+            && (attempt.route.endless() || attempt.route.provider.buffer_complete_response)
             && attempt.protocol.explicit_failure()
         {
             let mut attempt = attempt;
@@ -4836,7 +4823,7 @@ impl Exchange<'_> {
             let policy = super::failure_policy::decision(Some(opening.status.as_u16()), &details);
             // A listed code carried inside the response is retried whatever
             // else the rejection says, like a listed status.
-            let endless = self.endless(&attempt.route);
+            let endless = attempt.route.endless();
             let listed = endless
                 && super::model::retry_class(
                     attempt.route.risk_codes(),
@@ -5002,17 +4989,7 @@ impl Exchange<'_> {
                 self.capacity_retry_after = self.capacity_retry_after.max(cooldown);
             }
             protocol.finish(Some(status.as_u16()), code::HTTP);
-            let retry_same = initial_service_error
-                && !self.taken()
-                && !self.plan.unknown_affinity
-                && self.ordinary_attempts <= self.settings.max_retries
-                && (self.plan.pinned.as_deref() == Some(&route.provider.id)
-                    || self
-                        .plan
-                        .ownership
-                        .as_ref()
-                        .is_some_and(|lease| lease.owns(&route.provider.id))
-                    || self.plan.fixed_dsh.as_deref() == Some(&route.provider.id));
+            let retry_same = initial_service_error && self.stays(&route);
             let will_retry =
                 policy.retryable && self.fallback(&route.provider.id, true) == Action::TryingNext;
             let mut details = protocol.observation.error.clone();
@@ -5169,7 +5146,7 @@ impl Exchange<'_> {
                 let _ = started.send(());
             }
         }
-        if self.endless(&route) {
+        if route.endless() {
             let rest = std::mem::take(&mut self.ids);
             if self.claude_owner.as_deref() != Some(&route.provider.id) {
                 self.unpinned = Some((rest, self.ordinary_attempts));
@@ -5237,7 +5214,7 @@ impl Exchange<'_> {
             return Err(self.rejected(attempt, response).await);
         }
         let mut opening = self.opening(&mut attempt, response, stream).await;
-        if self.endless(&attempt.route)
+        if attempt.route.endless()
             && !attempt.route.provider.buffer_complete_response
             && opening.ended
             && !opening.failed
@@ -5641,13 +5618,22 @@ async fn forward_inner(
     }
     let replay = match Replay::capture_progress(
         body,
-        gateway.0.spool.path(),
+        &gateway.0.spool,
         Some(Duration::from_secs(settings.idle_seconds)),
     )
     .await
     {
         Ok(body) => body,
-        _ => {
+        // This machine's fault and none of the request's, which the client
+        // may well send again: a full disk, or no leave to write to it.
+        Err(e) if e.is::<super::spool::Unkept>() => {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                code::STORE,
+                "本机无法暂存请求内容，请检查磁盘空间和 Vela 数据目录的权限",
+            );
+        }
+        Err(_) => {
             return error(
                 StatusCode::BAD_REQUEST,
                 code::BODY,

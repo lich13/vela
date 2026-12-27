@@ -237,9 +237,6 @@ impl Registry {
     /// again, `Some(false)` when its response was already with the client
     /// and is ended instead, `None` when there was nothing left to cancel.
     pub fn interrupt(&self, id: &str) -> Option<bool> {
-        self.cancel_shared(id).map(|delivering| !delivering)
-    }
-    fn cancel_shared(&self, id: &str) -> Option<bool> {
         let shared = self.0.requests.lock().get(id).and_then(Weak::upgrade)?;
         let mut state = shared.state.lock();
         if !state.active.as_ref().is_some_and(|p| {
@@ -259,7 +256,7 @@ impl Registry {
         drop(state);
         self.remove(id);
         shared.changes.send_replace(());
-        Some(delivering)
+        Some(!delivering)
     }
 }
 impl Drop for Shared {
@@ -622,16 +619,20 @@ impl WaitBudget {
             }
         }
     }
+    /// Takes the request `deadline` identifies off the list. Asked again at
+    /// every event after the first output, when it is off already and there
+    /// is nothing to wake anyone for.
     pub fn complete(&self, deadline: Option<Instant>) {
         let mut state = self.shared.state.lock();
-        if state
+        if !state
             .active
             .as_ref()
             .is_some_and(|p| Some(p.deadline) == deadline)
         {
-            if let (Some(registry), Some(active)) = (&self.shared.registry, state.active.take()) {
-                registry.remove(&active.view.request_id);
-            }
+            return;
+        }
+        if let (Some(registry), Some(active)) = (&self.shared.registry, state.active.take()) {
+            registry.remove(&active.view.request_id);
         }
         drop(state);
         self.shared.changes.send_replace(());

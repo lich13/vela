@@ -221,6 +221,11 @@ pub(crate) fn encoded(encoding: &str, raw: &[u8]) -> Vec<u8> {
             encoder.write_all(raw).unwrap();
             encoder.finish().unwrap()
         }
+        "br" => {
+            let mut encoder = brotli::CompressorWriter::new(vec![], 4096, 3, 20);
+            encoder.write_all(raw).unwrap();
+            encoder.into_inner()
+        }
         "zstd" => zstd::encode_all(raw, 1).unwrap(),
         _ => panic!("unsupported fixture encoding"),
     }

@@ -442,6 +442,19 @@ impl Delegate {
         };
         taken.then_some((model.as_deref(), effort.as_deref()))
     }
+    /// Refuses to leave a provider that takes no ordinary request with
+    /// nothing to take over either: it would be sent nothing at all. A store
+    /// already left so is read as it is.
+    fn of_use(&self, special_only: bool) -> Result<()> {
+        if special_only && !(self.compaction || self.auxiliary || self.web_search || self.web_fetch)
+        {
+            return Err(AppError::new(
+                code::SETTINGS,
+                "不处理普通请求时，请至少勾选一项接管请求",
+            ));
+        }
+        Ok(())
+    }
 }
 /// The delegation fields of a provider form, and its abilities. An absent
 /// field stays as it is; an empty model or effort clears the one that was set.
@@ -1314,6 +1327,11 @@ impl ProviderCopy {
         let endpoints = self.endpoints.iter().flatten().map(String::as_str);
         held_to_deepseek(&self.provider, endpoints)
     }
+    /// As `Delegate::of_use`, for one that comes from elsewhere.
+    fn of_use(&self) -> Result<()> {
+        let delegate = self.delegate.clone().unwrap_or_default();
+        delegate.of_use(self.provider.special_only)
+    }
     /// A provider found outside Vela, in pi's own `models.json` or in CC
     /// Switch, as pi's gateway takes it in.
     pub(super) fn external(
@@ -2046,12 +2064,14 @@ impl Store {
                 // On another instance the copy keeps the name it had.
                 // The other instance held it to its own port.
                 copy.held_to(self.settings.port)?;
+                copy.of_use()?;
                 self.add_copy(*copy, self.providers.len());
             }
             Edit::ImportCopies { copies } => {
                 let first = self.providers.len();
                 for mut copy in copies {
                     copy.held_to(self.settings.port)?;
+                    copy.of_use()?;
                     self.add_copy(copy, self.providers.len());
                 }
                 // As a provider added by hand, the first one is chosen when
@@ -2144,6 +2164,11 @@ impl Store {
                         .and_then(|id| self.delegates.get(id).cloned())
                         .unwrap_or_default(),
                 )?;
+                delegate.of_use(match (special_only, &id) {
+                    (Some(value), _) => value,
+                    (None, Some(id)) => self.provider_mut(id)?.special_only,
+                    (None, None) => false,
+                })?;
                 if quota_access_token.as_ref().is_some_and(|value| {
                     value.len() > 16384
                         || value.chars().any(char::is_control)
