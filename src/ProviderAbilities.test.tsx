@@ -54,6 +54,7 @@ const open = (
       connectionMode="bearer"
       dialog={{
         kind: "provider",
+        tab: "uses",
         item: item
           ? { ...claudeGatewayDemo.providers[0], protocol, ...item }
           : undefined,
@@ -107,11 +108,6 @@ describe("special endpoints of a provider", () => {
       }
     },
   );
-
-  it("is not shown where the instance tells nothing of abilities", () => {
-    open("codex", {});
-    expect(section()).toBeNull();
-  });
 
   it("is not shown for a new provider", () => {
     open("codex", null);

@@ -19,7 +19,7 @@ const writes = () => calls("update_gateway").map(([, args]) => args);
 /** The page with the block opened: it starts out closed. */
 const open = async (user: UserEvent) => {
   render(<Gateway notify={notify} />);
-  await screen.findByRole("button", { name: "添加" });
+  await screen.findByText("添加");
   const block = screen.getByText("访问 Key").closest("details")!;
   expect(block).not.toHaveAttribute("open");
   await user.click(screen.getByText("访问 Key"));

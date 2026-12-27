@@ -1,10 +1,8 @@
-import ConnectionTestIcon from "./ConnectionTestIcon";
 import Advanced from "./GatewayAdvanced";
-import { preferredDshProfile } from "./dsh-profile";
-import { piReloadHint, piToggleNotice, piWebNotice } from "./pi-gateway";
-import PiGatewayControls from "./PiGatewayControls";
-import PiLinks, { type PiWebModels } from "./PiLinks";
-import { dshWebNotes } from "./dsh-web-tools";
+import GatewayControls, { DEEPSEEK_CLIENTS } from "./GatewayControls";
+import GatewayNotes from "./GatewayNotes";
+import { piDefaultNotice, piReloadHint, piWebNotice } from "./pi-gateway";
+import PiLinks, { type PiDefault, type PiWebModels } from "./PiLinks";
 import DshRoutes from "./DshRoutes";
 import GatewayKeys from "./GatewayKeys";
 import GatewayDialog, { type ProviderTab } from "./GatewayProviderDialog";
@@ -19,8 +17,10 @@ import ClientSelection, {
 import { GATEWAY_CLIENTS, type ClientId } from "./types";
 import { saveGatewayEdit, type EditRevision } from "./gateway-edit";
 import { confirmAction } from "./confirmation";
-import ProviderControls from "./ProviderControls";
+import ProviderRow, { type RowAction } from "./GatewayProviderRow";
 import SortableProviders, { type ProviderCommit } from "./SortableProviders";
+import LoadFailure from "./LoadFailure";
+import Switch from "./Switch";
 import Modal from "./Modal";
 import {
   providerRuntimeStatus,
@@ -31,31 +31,17 @@ import { QuotaInfo, useProviderQuota } from "./Quota";
 import {
   Suspense,
   lazy,
-  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import {
-  Plus,
-  Power,
-  Trash2,
-  Network,
-  Check,
-  RotateCcw,
-  SquarePen,
-  Copy,
-  Import,
-  Pi,
-  BadgeCheck,
-  KeyRound,
-} from "lucide-react";
+import { Network } from "lucide-react";
 import { command } from "./bridge";
 import { errorOf, type GatewayState, type Provider } from "./types";
 import { useTransientError } from "./transient-error";
-import { ACCOUNT_KIND_NAMES, accountSummary } from "./AccountProviderFields";
+import { useWindowDialog } from "./window-dialogs";
 import "./styles/gateway.css";
 
 const ProviderTesting = lazy(() => import("./ProviderTesting"));
@@ -64,22 +50,6 @@ const GrokImport = lazy(() => import("./GrokImport"));
 const DeepSeekKey = lazy(() => import("./DeepSeekKey"));
 const PiImport = lazy(() => import("./PiImport"));
 const GatewayModels = lazy(() => import("./GatewayModels"));
-
-function safeUrlHost(raw: string): string {
-  try {
-    return new URL(raw).host || raw;
-  } catch {
-    return raw;
-  }
-}
-
-/**
- * The platforms DeepSeek's own key can be added to: agy speaks Gemini alone,
- * and pi has no special request for a provider to take over.
- */
-const DEEPSEEK_CLIENTS: readonly ClientId[] = ["codex", "claude", "grok", "dsh"];
-/** Why a provider kept for what it takes over cannot be chosen. */
-const SPECIAL_ONLY_HINT = "仅承接特殊请求，不处理普通对话";
 
 type Edit = GatewayEdit;
 type Dialog =
@@ -181,7 +151,7 @@ function GatewayContent({
     action?: ProviderAction;
   } | null;
 }) {
-  const { remote, takeover, supports, state: instance } = useInstance();
+  const { takeover, state: instance } = useInstance();
   // Where else a copy of a provider can go. A server never takes over agy,
   // so its providers stay on the machine they are on.
   const elsewhere =
@@ -206,6 +176,12 @@ function GatewayContent({
   const [readError, setReadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
+  // The dialogs that are components of their own see to this themselves.
+  useWindowDialog(() =>
+    setDialog((shown) =>
+      shown?.kind === "copy" || shown?.kind === "quota" ? null : shown,
+    ),
+  );
   const quota = useProviderQuota(
     state?.providers ?? [],
     true,
@@ -280,7 +256,7 @@ function GatewayContent({
                 item: p,
                 tab:
                   focusProvider.action === "edit"
-                    ? "api"
+                    ? "connection"
                     : clientId === "dsh"
                       ? "modelMap"
                       : "whitelist",
@@ -294,8 +270,15 @@ function GatewayContent({
   }, [focusProvider, onFocusHandled, state]);
   const stateRef = useRef(state);
   stateRef.current = state;
+  // What the rows ask for, by a name that stays: a row is drawn again only
+  // where what it shows has changed.
+  const rowAction = useRef<(action: RowAction, id: string) => void>(() => {});
+  const act = useCallback(
+    (action: RowAction, id: string) => rowAction.current(action, id),
+    [],
+  );
   const action = useCallback(
-    async (fn: () => Promise<void>, surfaceError = true) => {
+    async (fn: () => Promise<unknown>, surfaceError = true) => {
       setBusy(true);
       setError("");
       try {
@@ -313,11 +296,11 @@ function GatewayContent({
     async (payload: Edit, expected?: EditRevision) => {
       const current = stateRef.current;
       if (!current) return;
-      await saveGatewayEdit(clientId, current, payload, expected, setState);
+      return saveGatewayEdit(clientId, current, payload, expected, setState);
     },
     [clientId],
   );
-  const run = (fn: () => Promise<void>) => {
+  const run = (fn: () => Promise<unknown>) => {
     void action(fn).catch(() => {});
   };
   // pi's link to another platform's gateway, made or taken back.
@@ -355,185 +338,34 @@ function GatewayContent({
       await edit({ op: "setPiWeb", enabled, models });
       notify(piWebNotice(enabled, running, model));
     });
+  const setPiDefault = (choice: PiDefault | null, name: string | null) =>
+    run(async () => {
+      await edit({
+        op: "setPiDefault",
+        model: choice?.model ?? null,
+        provider: choice?.provider ?? null,
+      });
+      notify(piDefaultNotice(name));
+    });
   const providerEdit: ProviderCommit = useCallback(
-    (payload, expected) => action(() => edit(payload, expected), false),
+    (payload, expected) =>
+      action(() => edit(payload, expected), false),
     [action, edit],
   );
   if (!state)
-    return (
+    return readError ? (
+      <LoadFailure
+        message={readError}
+        retry={() => {
+          setReadError("");
+          reread.current();
+        }}
+      />
+    ) : (
       <div className="empty" role="status">
-        {error || readError || "正在读取网关…"}
+        {error || "正在读取网关…"}
       </div>
     );
-  const importDsh = () =>
-    run(async () => {
-      const preview = await command("preview_dsh_profile", {
-        profile: preferredDshProfile(),
-      });
-      if (!preview.profile || preview.providers?.some((p) => p.error)) {
-        setDialog({ kind: "dsh" });
-        return;
-      }
-      // An instance before v0.65.0 tells no routes and does not know
-      // `keepChosen`: its sync would take back a profile the user sent
-      // elsewhere in DSH, so the dialog asks first.
-      if (
-        state.running &&
-        !state.dshRoutes &&
-        preview.states.some(({ current }) => current.kind !== "gateway")
-      ) {
-        setDialog({ kind: "dsh" });
-        return;
-      }
-      const { connectDsh } = await import("./DshProfile");
-      // The choices kept are asked for only of an instance that knows how.
-      setState(await connectDsh(state, preview, false, !!state.dshRoutes));
-      notify(state.running ? "DSH 已同步" : "DSH 已接入，自动切换已启用");
-    });
-  const importGrok = () =>
-    run(async () => {
-      if (state.running) return;
-      if (state.grokManaged) {
-        setState(
-          await command("start_gateway", {
-            clientId: "grok",
-            expectedRevision: state.revision,
-            expectedConfigRevision: state.configRevision,
-          }),
-        );
-      } else {
-        const preview = await command("preview_grok_import", {});
-        if (!preview.token || preview.error) {
-          setDialog({ kind: "grokImport" });
-          return;
-        }
-        setState(
-          await command("commit_grok_import", {
-            token: preview.token,
-            expectedRevision: preview.revision,
-          }),
-        );
-      }
-      notify("Grok 已接入");
-    });
-  // Windows without a PowerShell profile: no agy function was written and
-  // there is no command to run by hand, so agy still bypasses the gateway.
-  const agyUnwired = (shell: GatewayState["agyShell"]) =>
-    !!shell && !shell.profiles.length && !shell.command;
-  const agyUnwiredText =
-    "未找到 PowerShell 配置文件，agy 仍直连；创建 Microsoft.PowerShell_profile.ps1 后重新启用";
-  const toggle = () => {
-    if (
-      clientId === "grok" &&
-      !state.running &&
-      !state.grokManaged &&
-      !state.recoveryPending
-    ) {
-      importGrok();
-      return;
-    }
-    if (
-      clientId === "dsh" &&
-      !state.running &&
-      !state.recoveryPending &&
-      !state.dshProfile
-    ) {
-      importDsh();
-      return;
-    }
-    run(async () => {
-      const next =
-        state.running || state.recoveryPending
-          ? await command("stop_gateway", {
-              clientId,
-              expectedConfigRevision: state.configRevision,
-            })
-          : await command("start_gateway", {
-              clientId,
-              expectedRevision: state.revision,
-              expectedConfigRevision: state.configRevision,
-            });
-      setState(next);
-      notify(
-        clientId === "pi"
-          ? piToggleNotice(next.running)
-          : clientId !== "agy"
-            ? `配置已切换，请重新打开 ${clientName(clientId)}`
-            : !next.running
-              ? "已停用，新运行的 agy 恢复直连"
-              : agyUnwired(next.agyShell)
-                ? agyUnwiredText
-                : "已接入，请打开新的终端运行 agy",
-      );
-    });
-  };
-  // A platform's gateway can run for pi's links alone, taking nothing of
-  // its client over; pi has no such run of its own.
-  const piOnlyOffered =
-    clientId !== "pi" &&
-    visibleClients.includes("pi") &&
-    takeover(clientId) &&
-    supports("set_gateway_pi_only");
-  const piRunning = state.listener.runningClients.includes("pi");
-  const togglePiOnly = () =>
-    run(async () => {
-      const enabled = !state.piOnly;
-      const next = await command("set_gateway_pi_only", {
-        clientId,
-        enabled,
-        expectedRevision: state.revision,
-      });
-      setState(next);
-      notify(
-        !enabled
-          ? "已停用，pi 接入保留"
-          : state.running
-            ? `${clientName(clientId)} 配置已还原，网关仅为 pi 运行`
-            : piRunning
-              ? `已仅为 pi 开启，在 pi 的 /model 选择 vela-${clientId} 模型`
-              : "已仅为 pi 开启，pi 网关启用后写入接入节点",
-      );
-    });
-  // Claude Code left to its own login: where the gateway does not hold it,
-  // settings.json names no provider. An instance before v0.65.0 has no such
-  // switch and says nothing of it.
-  const officialOffered =
-    clientId === "claude" && state.officialLogin !== undefined;
-  // The switch is on, yet the file still names an address to connect to.
-  const officialIdle =
-    officialOffered &&
-    !!state.officialLogin &&
-    !state.running &&
-    (state.current.kind === "provider" ||
-      state.current.kind === "unmatched" ||
-      state.current.kind === "gateway");
-  const toggleOfficial = () =>
-    run(async () => {
-      const enabled = !state.officialLogin;
-      // The provider a gateway that is off writes to the file: the one
-      // chosen, or in auto mode one of the ordinary queue. An account's has
-      // no address to write, and there may be none at all.
-      const direct =
-        state.mode === "manual"
-          ? state.providers.some((p) => p.id === state.selected && !p.kind)
-          : state.providers.some(
-              (p) => p.queued && !p.specialOnly && !p.kind,
-            );
-      await edit({ op: "officialLogin", enabled });
-      notify(
-        // While taken over the file is left alone: only where stopping
-        // leaves Claude Code changes.
-        enabled
-          ? state.running
-            ? "官方登录已开启，停用网关后生效"
-            : `已改用官方登录，请重新打开 ${clientName(clientId)}`
-          : !direct
-            ? "官方登录已关闭"
-            : state.running
-              ? "官方登录已关闭，停用网关后直连所选供应商"
-              : `已改为直连所选供应商，请重新打开 ${clientName(clientId)}`,
-      );
-    });
   const choose = (p: Provider) =>
     run(async () => {
       await edit({ op: "select", id: p.id });
@@ -573,6 +405,45 @@ function GatewayContent({
     if (await confirmAction(`删除供应商“${p.name}”？`, "删除"))
       run(() => edit({ op: "deleteProvider", id: p.id }));
   };
+  rowAction.current = (action, id) => {
+    const p = state.providers.find((p) => p.id === id);
+    if (!p) return;
+    switch (action) {
+      case "choose":
+        return choose(p);
+      case "queue":
+        return run(() =>
+          edit({ op: "queueProvider", id, queued: !p.queued }),
+        );
+      case "reset":
+        return resetProvider(p);
+      case "testing":
+        return setDialog({ kind: "testing", item: p });
+      case "edit":
+        return setDialog({ kind: "provider", item: p });
+      case "uses":
+        return setDialog({ kind: "provider", item: p, tab: "uses" });
+      case "duplicate":
+        return elsewhere.length
+          ? setDialog({ kind: "copy", item: p })
+          : duplicateProvider(p);
+      case "delete":
+        return void deleteProvider(p);
+      case "quota":
+        return setDialog({ kind: "quota", item: p });
+      case "refreshQuota":
+        return void quota.refresh(id);
+      case "log": {
+        const fault = providerFault(p);
+        void command("open_main", {
+          page: "logs",
+          eventId: fault?.eventId ?? null,
+          providerId: fault ? id : null,
+          clientId,
+        }).catch((e) => setError(errorOf(e).message));
+      }
+    }
+  };
   return (
     <section className="gateway-page">
       <div className="gateway-navigation">
@@ -582,165 +453,25 @@ function GatewayContent({
           disabled={busy}
           visibleClients={visibleClients}
         />
-        <div className="gateway-client-actions">
-          {clientId === "agy" && remote && (
-            <span className="muted">服务器版暂不支持接管 agy</span>
-          )}
-          {clientId === "agy" && !remote && (
-            <span
-              className="muted"
-              title={
-                state.agyShell?.command
-                  ? `其他 shell 可手动运行：${state.agyShell.command}`
-                  : "启用后在 shell 启动文件写入 agy 函数；Antigravity app 不经过网关"
-              }
-            >
-              {!state.agyShell
-                ? "仅终端里的 agy 经过网关"
-                : state.agyShell.profiles.length
-                  ? `agy 函数已写入 ${state.agyShell.profiles.join("、")}`
-                  : agyUnwired(state.agyShell)
-                    ? agyUnwiredText
-                    : "未能写入 shell 启动文件，可手动运行"}
-            </span>
-          )}
-          {clientId === "agy" &&
-            !remote &&
-            state.agyShell?.unlistedModel &&
-            state.agyShell.fallbackModel && (
-              <span className="muted">
-                {`agy 已保存的模型“${state.agyShell.unlistedModel}”可能不在网关模型列表中，agy 会改用“${state.agyShell.fallbackModel}”`}
-              </span>
-            )}
-          {clientId === "pi" && (
-            <PiGatewayControls
-              pi={state.pi}
-              running={state.running}
-              busy={busy}
-              syncError={state.modelCatalogError}
-              run={run}
-              edit={edit}
-              notify={notify}
-            />
-          )}
-          {clientId === "grok" && !state.running && (
-            <button className="secondary" disabled={busy} onClick={importGrok}>
-              {state.grokManaged ? "接入当前配置" : "导入并接入"}
-            </button>
-          )}
-          {clientId === "dsh" && (
-            <>
-              <button className="secondary" disabled={busy} onClick={importDsh}>
-                {state.running ? "同步 DSH" : "导入并接入"}
-              </button>
-              {dshWebNotes(state.dshWebTools).map((note) => (
-                <span key={note} className="muted">
-                  {note}
-                </span>
-              ))}
-            </>
-          )}
-        </div>
       </div>
-      <div className="gateway-heading gateway-action-row">
-        <div className="gateway-route-actions">
-          <div className="segmented" aria-label="路由模式">
-            <button
-              disabled={busy}
-              aria-pressed={state.mode === "manual"}
-              onClick={() => run(() => edit({ op: "mode", mode: "manual" }))}
-            >
-              手动
-            </button>
-            <button
-              disabled={busy}
-              aria-pressed={state.mode === "auto"}
-              onClick={() => run(() => edit({ op: "mode", mode: "auto" }))}
-            >
-              自动
-            </button>
-          </div>
-          <button
-            className={state.running ? "secondary" : "primary"}
-            disabled={busy || !takeover(clientId)}
-            onClick={toggle}
-          >
-            <Power size={15} />
-            {state.running
-              ? "停用"
-              : state.recoveryPending
-                ? "处理事务"
-                : "启用"}
-          </button>
-          {piOnlyOffered && (
-            <button
-              className="secondary"
-              aria-pressed={!!state.piOnly}
-              disabled={busy}
-              title="只为 pi 的接入运行网关，不改动客户端配置"
-              onClick={togglePiOnly}
-            >
-              <Pi size={15} />
-              仅为 pi 开启
-            </button>
-          )}
-          {officialOffered && (
-            <button
-              className="secondary"
-              aria-pressed={!!state.officialLogin}
-              disabled={busy}
-              title="网关未接管时不写入供应商地址和 Token，Claude Code 使用自己的官方登录"
-              onClick={toggleOfficial}
-            >
-              <BadgeCheck size={15} />
-              官方登录
-            </button>
-          )}
+      <GatewayControls
+        clientId={clientId}
+        state={state}
+        visibleClients={visibleClients}
+        busy={busy}
+        run={run}
+        edit={edit}
+        update={setState}
+        open={setDialog}
+        notify={notify}
+      />
+      <GatewayNotes clientId={clientId} state={state} />
+      {clientId === "dsh" && <DshRoutes routes={state.dshRoutes} folded />}
+      {clientId === "pi" && state.running && state.modelCatalogError && (
+        <div className="inline-error" role="alert">
+          {state.modelCatalogError}
         </div>
-        {piOnlyOffered && state.piOnly && !piRunning && (
-          <span className="muted gateway-route-note">
-            pi 网关未启用，接入节点将在其启用后写入
-          </span>
-        )}
-        {officialIdle && (
-          <span className="muted gateway-route-note">
-            settings.json 仍有连接地址，官方登录未生效
-          </span>
-        )}
-        <div className="gateway-provider-actions">
-          <button
-            className="secondary"
-            disabled={busy}
-            onClick={() => setDialog({ kind: "provider" })}
-          >
-            <Plus size={15} />
-            添加
-          </button>
-          {DEEPSEEK_CLIENTS.includes(clientId) &&
-            supports("add_deepseek_key") && (
-              <button
-                className="secondary"
-                disabled={busy}
-                title="填一次 DeepSeek 官方 Key，添加到所选平台承接特殊请求"
-                onClick={() => setDialog({ kind: "deepseek" })}
-              >
-                <KeyRound size={15} />
-                DeepSeek Key
-              </button>
-            )}
-          {clientId === "pi" && supports("preview_pi_import") && (
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={() => setDialog({ kind: "piImport" })}
-            >
-              <Import size={15} />
-              导入
-            </button>
-          )}
-        </div>
-      </div>
-      {clientId === "dsh" && <DshRoutes routes={state.dshRoutes} />}
+      )}
       {state.configWarning && (
         <div className="inline-error" role="status">
           {state.configWarning}
@@ -779,177 +510,45 @@ function GatewayContent({
               `provider-row ${state.mode === "manual" && state.selected === p.id ? "selected" : ""}`
             }
           >
-            {(p, priority, handle, rowBusy) => {
-              const selected =
-                state.mode === "manual" && state.selected === p.id;
-              const status = providerRuntimeStatus(p, state);
-              // Left to right in the row's second line.
-              const actions: {
-                name: string;
-                icon: ReactNode;
-                run: () => void;
-                className?: string;
-              }[] = [
-                {
-                  name: "重置熔断",
-                  icon: <RotateCcw size={14} />,
-                  run: () => resetProvider(p),
-                  className: "provider-reset",
-                },
-                {
-                  name: "连接测试",
-                  icon: <ConnectionTestIcon />,
-                  run: () => setDialog({ kind: "testing", item: p }),
-                },
-                // Name, whitelist, model mapping and endpoints are its tabs.
-                {
-                  name: "编辑 API",
-                  icon: <SquarePen size={14} />,
-                  run: () => setDialog({ kind: "provider", item: p }),
-                },
-                {
-                  name: "创建副本",
-                  icon: <Copy size={14} />,
-                  run: () =>
-                    elsewhere.length
-                      ? setDialog({ kind: "copy", item: p })
-                      : duplicateProvider(p),
-                },
-                {
-                  name: "删除",
-                  icon: <Trash2 size={14} />,
-                  run: () => void deleteProvider(p),
-                  className: "provider-delete",
-                },
-              ];
-              return (
-                <>
-                  <div className="provider-main">
-                    {handle}
-                    {priority && <span className="priority">P{priority}</span>}
-                    <span className="provider-title" title={p.name}>
-                      {p.name}
-                    </span>
-                    {p.kind && (
-                      <span className="provider-binding">
-                        {ACCOUNT_KIND_NAMES[p.kind]}
-                      </span>
-                    )}
-                    {p.specialOnly && (
-                      <span className="provider-binding">仅特殊请求</span>
-                    )}
-                    {p.quotaOff ? (
-                      // Its quota is switched off: no capsule and nothing to
-                      // refresh, and what follows stays on the right.
-                      <span className="provider-spacer" />
-                    ) : (
-                      <QuotaInfo
-                        compact
-                        clientId={clientId}
-                        provider={p}
-                        quota={quota.quotaFor(p)}
-                        refresh={() => void quota.refresh(p.id)}
-                        details={() => setDialog({ kind: "quota", item: p })}
-                      />
-                    )}
-                    {status && (
-                      <button
-                        className="provider-alert"
-                        onClick={() =>
-                          void command("open_main", {
-                            page: "logs",
-                            eventId: providerFault(p)?.eventId ?? null,
-                            providerId: providerFault(p) ? p.id : null,
-                            clientId,
-                          }).catch((e) => setError(errorOf(e).message))
-                        }
-                      >
-                        {status}
-                      </button>
-                    )}
-                    {state.configProvider === p.id && !selected && (
-                      <span className="provider-binding">配置使用</span>
-                    )}
-                    {state.mode === "auto" && state.lastSuccessful === p.id && (
-                      <span className="provider-binding">最近使用</span>
-                    )}
-
-                    <button
-                      className="secondary compact"
-                      // Ordinary requests are what a choice sends: a provider
-                      // kept for what it takes over cannot be the one chosen.
-                      disabled={rowBusy || !!p.specialOnly}
-                      title={p.specialOnly ? SPECIAL_ONLY_HINT : undefined}
-                      onClick={() => choose(p)}
-                    >
-                      {selected ? (
-                        <>
-                          <Check size={14} />
-                          已选择
-                        </>
-                      ) : (
-                        "选择"
-                      )}
-                    </button>
-                  </div>
-                  {providerHandoffStatus(p, state) && (
-                    <span className="provider-binding provider-handoff">
-                      {providerHandoffStatus(p, state)}
-                    </span>
-                  )}
-                  <div className="provider-secondary">
-                    <span
-                      className="provider-domain"
-                      title={p.kind ? accountSummary(p) : p.baseUrl}
-                    >
-                      {p.kind ? accountSummary(p) : safeUrlHost(p.baseUrl)}
-                    </span>
-                    <ProviderControls
-                      clientId={clientId}
-                      provider={p}
-                      revision={state.revision}
-                      disabled={rowBusy}
-                      commit={providerEdit}
-                      report={setError}
-                    />
-                    <div
-                      className="provider-actions"
-                      role="group"
-                      aria-label={`${p.name} 操作`}
-                    >
-                      {actions.map((a) => (
-                        <button
-                          key={a.name}
-                          type="button"
-                          className={`icon-button ${a.className ?? ""}`}
-                          aria-label={`${p.name} ${a.name}`}
-                          title={a.name}
-                          disabled={rowBusy}
-                          onClick={a.run}
-                        >
-                          {a.icon}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              );
-            }}
+            {(p, priority, handle, rowBusy) => (
+              <>
+                {handle}
+                <ProviderRow
+                  shown={{
+                    clientId,
+                    provider: p,
+                    // The queue is what the order counts for.
+                    priority: state.mode === "auto" ? priority : null,
+                    mode: state.mode,
+                    selected: state.selected,
+                    configured: state.configProvider === p.id,
+                    lastUsed:
+                      state.mode === "auto" && state.lastSuccessful === p.id,
+                    status: providerRuntimeStatus(p, state),
+                    handoff: providerHandoffStatus(p, state),
+                    quota: quota.quotaFor(p),
+                    disabled: rowBusy,
+                  }}
+                  act={act}
+                />
+              </>
+            )}
           </SortableProviders>
         </div>
-        {clientId === "pi" && supports("set_pi_link") && state.pi?.links && (
+        {clientId === "pi" && state.pi && (
           <PiLinks
+            pi={state.pi}
             links={state.pi.links.filter((l) => takeover(l.clientId))}
             busy={busy}
             link={link}
-            web={state.pi.web}
+            setDefault={setPiDefault}
             running={state.running}
             search={search}
           />
         )}
         <GatewayKeys
           clientId={clientId}
-          keys={state.entryKeys ?? []}
+          keys={state.entryKeys}
           revision={state.revision}
           busy={busy}
           save={edit}
@@ -981,28 +580,24 @@ function GatewayContent({
           </div>
           {(clientId === "codex" || clientId === "grok") && (
             <div className="model-catalog-setting">
-              <label className="check-label">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={state.modelCatalog}
-                  disabled={busy}
-                  onChange={(e) => {
-                    const enabled = e.target.checked;
-                    run(async () => {
-                      await edit({ op: "modelCatalog", enabled });
-                      notify(
-                        !enabled
-                          ? "已停止接管模型列表"
-                          : clientId === "codex"
-                            ? "已接管模型列表，重启 Codex 后生效"
-                            : "已接管模型列表",
-                      );
-                    });
-                  }}
-                />
+              <Switch
+                checked={state.modelCatalog}
+                disabled={busy}
+                onChange={(enabled) =>
+                  run(async () => {
+                    await edit({ op: "modelCatalog", enabled });
+                    notify(
+                      !enabled
+                        ? "已停止接管模型列表"
+                        : clientId === "codex"
+                          ? "已接管模型列表，重启 Codex 后生效"
+                          : "已接管模型列表",
+                    );
+                  })
+                }
+              >
                 接管模型列表
-              </label>
+              </Switch>
               {clientId === "codex" && state.modelCatalog && (
                 <label className="model-catalog-source">
                   <span>列表来源</span>

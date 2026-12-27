@@ -3,6 +3,7 @@ import { command } from "./bridge";
 import type { GrokImportPreview } from "./bridge-contracts";
 import { errorOf, type GatewayState } from "./types";
 import { useTransientError } from "./transient-error";
+import { useWindowDialog } from "./window-dialogs";
 import Modal from "./Modal";
 
 export default function GrokImport({
@@ -17,6 +18,7 @@ export default function GrokImport({
   const [preview, setPreview] = useState<GrokImportPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useTransientError();
+  useWindowDialog(close, busy);
   // Without a preview there is nothing to import, so its failure stays until
   // the next read.
   const [previewError, setPreviewError] = useState("");

@@ -206,7 +206,7 @@ it("uses current revisions for quick actions without initializing the main windo
   );
   expect(screen.getByText("等待 2")).toBeInTheDocument();
   await user.click(
-    screen.getByRole("button", { name: "选择 api.example.com" }),
+    screen.getByRole("button", { name: "api.example.com 已选择" }),
   );
   expect(mock.command).toHaveBeenCalledWith("update_gateway", {
     clientId: "codex",
@@ -378,7 +378,7 @@ it("switches and remembers the quick client independently and routes actions usi
   expect(screen.getByText("等待 2")).toBeInTheDocument();
   await user.click(
     screen.getByRole("button", {
-      name: `选择 ${claudeGatewayDemo.providers[0].name}`,
+      name: `${claudeGatewayDemo.providers[0].name} 已选择`,
     }),
   );
   expect(mock.command).toHaveBeenCalledWith("update_gateway", {
@@ -984,9 +984,8 @@ it("keeps the live rate above the platforms, and the same one through a change o
   expect(screen.getByRole("region", { name: "实时速率" })).toBe(card);
 });
 
-it("shows long waits immediately on reopen when background elapsed time crosses 60s and falls back on plain-object unsupported errors", async () => {
+it("shows long waits immediately on reopen when background elapsed time crosses 60s", async () => {
   const QuickWaits = (await import("./QuickWaits")).default;
-  const { readGatewayDirectory } = await import("./gateway-directory");
 
   vi.useFakeTimers();
   try {
@@ -1033,16 +1032,6 @@ it("shows long waits immediately on reopen when background elapsed time crosses 
   } finally {
     vi.useRealTimers();
   }
-
-  const original = mock.command.getMockImplementation()!;
-  mock.command.mockImplementation((name, args) =>
-    name === "get_gateway_directory"
-      ? Promise.reject({ code: "UNSUPPORTED", message: "此实例不支持该操作" })
-      : original(name, args),
-  );
-  const directory = await readGatewayDirectory();
-  expect(directory).toHaveLength(6);
-  expect(directory[0].clientId).toBe("codex");
 });
 
 it("says a Claude provider chosen with the official login on waits for the gateway", async () => {
@@ -1058,7 +1047,7 @@ it("says a Claude provider chosen with the official login on waits for the gatew
   );
   render(<QuickPanel />);
   const choose = await screen.findByRole("button", {
-    name: `选择 ${gateway.providers[1].name}`,
+    name: `${gateway.providers[1].name} 选择`,
   });
   // settings.json is left as it is: there is nothing to reopen Claude Code for.
   await user.click(choose);
@@ -1075,7 +1064,42 @@ it("says a Claude provider chosen with the official login on waits for the gatew
   ).toBeInTheDocument();
 });
 
-it("marks a provider kept for what it takes over, numbers it among none and never chooses it", async () => {
+it("puts a provider to use by the queue in automatic mode, turning it into manual by none", async () => {
+  const gateway = { ...structuredClone(gatewayDemo), mode: "auto" as const };
+  gateway.providers[1].queued = false;
+  const original = mock.command.getMockImplementation()!;
+  let refused = false;
+  mock.command.mockImplementation(
+    async (name: string, args: Record<string, unknown>) => {
+      if (name === "update_gateway" && refused) throw new Error("写入失败");
+      return name === "get_gateway" || name === "update_gateway"
+        ? structuredClone(gateway)
+        : original(name, args);
+    },
+  );
+  const user = userEvent.setup();
+  render(<QuickPanel />);
+  const [first, second] = gateway.providers;
+  const queued = await screen.findByRole("button", {
+    name: `${first.name} 已入队`,
+  });
+  expect(queued).toHaveAttribute("aria-pressed", "true");
+  expect(screen.queryByRole("button", { name: / (选择|已选择)$/ })).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: `${second.name} 未入队` }),
+  );
+  expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
+    { op: "queueProvider", id: second.id, queued: true },
+  ]);
+  // One that is not written says so, and the row stays as the instance has it.
+  refused = true;
+  await user.click(queued);
+  expect(await screen.findByText("写入失败")).toBeInTheDocument();
+  expect(queued).toHaveAttribute("aria-pressed", "true");
+  expect(queued).toBeEnabled();
+});
+
+it("marks a provider kept for what it takes over, numbers it among none and queues it where the others are chosen", async () => {
   const gateway = structuredClone(gatewayDemo);
   gateway.providers.unshift({
     ...structuredClone(gateway.providers[1]),
@@ -1102,10 +1126,11 @@ it("marks a provider kept for what it takes over, numbers it among none and neve
       (item) => item.querySelector(".quick-priority")?.textContent ?? null,
     ),
   ).toEqual([null, "P1", "P2"]);
-  const choose = special.getByRole("button", { name: "选择 DeepSeek" });
-  expect(choose).toBeDisabled();
-  await user.click(choose);
-  expect(calls("update_gateway")).toHaveLength(0);
+  expect(special.queryByRole("button", { name: /选择/ })).toBeNull();
+  await user.click(special.getByRole("button", { name: "DeepSeek 已入队" }));
+  expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
+    { op: "queueProvider", id: "deepseek", queued: false },
+  ]);
   expect(
     special.queryByRole("button", { name: "DeepSeek 压缩后接管" }),
   ).toBeNull();
@@ -1113,7 +1138,7 @@ it("marks a provider kept for what it takes over, numbers it among none and neve
     special.queryByRole("button", { name: "DeepSeek 新线程接管" }),
   ).toBeNull();
   expect(
-    screen.getByRole("button", { name: `选择 ${gateway.providers[1].name}` }),
+    screen.getByRole("button", { name: `${gateway.providers[1].name} 已选择` }),
   ).toBeEnabled();
 });
 

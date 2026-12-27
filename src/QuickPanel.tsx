@@ -16,6 +16,7 @@ import {
   ArrowUpRight,
   Check,
   Pin,
+  Plus,
   Power,
   X,
   SquarePen,
@@ -583,7 +584,7 @@ function QuickContent({
                     providers={gateway.providers}
                     revision={gateway.revision}
                     disabled={busy}
-                      visible={visible}
+                    visible={visible}
                     commit={providerEdit}
                     report={setError}
                     rowClass={(p) =>
@@ -619,31 +620,46 @@ function QuickContent({
                             />
                           )}
 
-                          <button
-                            className="quick-select"
-                            // Ordinary requests are what a choice sends: a
-                            // provider kept for what it takes over cannot be
-                            // the one chosen.
-                            disabled={rowBusy || !!p.specialOnly}
-                            title={
-                              p.specialOnly
-                                ? "仅承接特殊请求，不处理普通对话"
-                                : undefined
-                            }
-                            onClick={() =>
-                              run(() => edit({ op: "select", id: p.id }))
-                            }
-                            aria-label={`选择 ${p.name}`}
-                          >
-                            {gateway.mode === "manual" &&
-                              gateway.selected === p.id && <Check size={15} />}
-                            <span>
-                              {gateway.mode === "manual" &&
-                              gateway.selected === p.id
-                                ? "已选择"
-                                : "选择"}
-                            </span>
-                          </button>
+                          {/* In automatic mode a provider is put to use by
+                              being queued, and one kept for what it takes over
+                              is in either mode; in manual mode one of the
+                              others is chosen. */}
+                          {gateway.mode === "auto" || p.specialOnly ? (
+                            <button
+                              type="button"
+                              className="quick-select"
+                              disabled={rowBusy}
+                              aria-label={`${p.name} ${p.queued ? "已入队" : "未入队"}`}
+                              aria-pressed={p.queued}
+                              title={p.queued ? "移出队列" : "加入队列"}
+                              onClick={() =>
+                                run(() =>
+                                  edit({
+                                    op: "queueProvider",
+                                    id: p.id,
+                                    queued: !p.queued,
+                                  }),
+                                )
+                              }
+                            >
+                              {p.queued ? <Check size={13} /> : <Plus size={13} />}
+                              {p.queued ? "已入队" : "未入队"}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="quick-select"
+                              disabled={rowBusy}
+                              aria-label={`${p.name} ${gateway.selected === p.id ? "已选择" : "选择"}`}
+                              aria-pressed={gateway.selected === p.id}
+                              onClick={() =>
+                                run(() => edit({ op: "select", id: p.id }))
+                              }
+                            >
+                              {gateway.selected === p.id && <Check size={13} />}
+                              {gateway.selected === p.id ? "已选择" : "选择"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="icon-button compact quick-provider-reset"
@@ -717,7 +733,7 @@ function QuickContent({
                             provider={p}
                             revision={gateway.revision}
                             disabled={rowBusy}
-                              visible={visible}
+                            visible={visible}
                             commit={providerEdit}
                             report={setError}
                           />

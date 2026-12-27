@@ -1336,7 +1336,7 @@ export type SharedCommands = {
   /** Model IDs Claude clients asked the gateway for over the last 7 days. */
   get_claude_requested_models: Call<
     None,
-    { model: string; count: number; family?: string | null }[]
+    { model: string; count: number; family: string | null }[]
   >;
   get_usage_calculator_totals: Call<{ filter: UsageFilter }, Totals>;
   search_pricing: Call<

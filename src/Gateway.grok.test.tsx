@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientId, GatewayState } from "./types";
 
 import { mock } from "./test-bridge";
+import { pick } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
@@ -40,7 +41,7 @@ it("switches to Grok and saves a provider with the selected upstream protocol", 
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} />);
 
-  await screen.findByRole("button", { name: "添加" });
+  await screen.findByText("添加");
   expect(
     within(screen.getByRole("navigation", { name: "客户端" })).getByRole(
       "button",
@@ -68,7 +69,7 @@ it("switches to Grok and saves a provider with the selected upstream protocol", 
   );
   expect(localStorage.getItem("vela.main.client")).toBe("grok");
 
-  await user.click(await screen.findByRole("button", { name: "添加" }));
+  await pick(user, "添加", "手动填写");
   const dialog = await screen.findByRole("dialog", { name: "添加供应商" });
   const protocol = within(dialog).getByLabelText("API 协议");
   expect(protocol).toHaveValue("responses");
@@ -110,7 +111,7 @@ it("offers the model list switch to Codex and Grok and saves it as an edit", asy
   grok.modelCatalogError = "fixture catalog error";
   render(<Gateway notify={() => {}} />);
 
-  await screen.findByRole("button", { name: "添加" });
+  await screen.findByText("添加");
   await user.click(screen.getByText("高级设置", { selector: "summary" }));
   const toggle = screen.getByRole("switch", { name: "接管模型列表" });
   expect(toggle).not.toBeChecked();

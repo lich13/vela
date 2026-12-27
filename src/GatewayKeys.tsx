@@ -8,8 +8,12 @@ import { currentInstance, useInstance } from "./instance";
 import Modal from "./Modal";
 import { errorOf, type ClientId, type EntryKey } from "./types";
 import { useTransientError } from "./transient-error";
+import { useWindowDialog } from "./window-dialogs";
 
-type Save = (edit: GatewayEdit, revision?: EditRevision) => Promise<void>;
+type Save = (
+  edit: GatewayEdit,
+  revision?: EditRevision,
+) => Promise<unknown>;
 
 export default function GatewayKeys({
   clientId,
@@ -26,14 +30,13 @@ export default function GatewayKeys({
   busy: boolean;
   save: Save;
   /** Runs a page action: busy while it lasts, its failure on the page. */
-  run: (fn: () => Promise<void>) => void;
+  run: (fn: () => Promise<unknown>) => void;
   notify: (text: string) => void;
 }) {
-  const { supports, takeover } = useInstance();
+  const { takeover } = useInstance();
   const [editing, setEditing] = useState<Partial<EntryKey> | null>(null);
-  // An instance from before there were keys has none to copy, and a client it
-  // cannot take over has no gateway to hand them out for.
-  if (!supports("export_gateway_key") || !takeover(clientId)) return null;
+  // A client the instance cannot take over has no gateway to hand them out for.
+  if (!takeover(clientId)) return null;
   const copy = (key: EntryKey) =>
     run(async () => {
       await command("copy_gateway_key", {
@@ -148,6 +151,7 @@ function KeyDialog({
   const [expected, setExpected] = useState<EditRevision>(revision);
   const [busy, setBusy] = useState(false),
     [error, setError] = useTransientError();
+  useWindowDialog(close, busy, () => name !== (initial.name ?? ""));
   return (
     <Modal
       compact

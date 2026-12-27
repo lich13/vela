@@ -10,6 +10,7 @@ import type {
 } from "./types";
 import type { DshPreview } from "./bridge-contracts";
 import { answer, calls, mock } from "./test-bridge";
+import { menuItems, menuOf, pick } from "./test-menu";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 import Gateway from "./Gateway";
 import {
@@ -40,6 +41,16 @@ beforeEach(() => {
   );
 });
 afterEach(() => localStorage.clear());
+/** An item of a provider's “⋯”. */
+const more = (
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+  item: string,
+) => pick(user, `${name} 更多操作`, item);
+/** One of the three the gateway is run for, and whether it is the one now. */
+const running = (name: string) =>
+  screen.getByRole("button", { name }).getAttribute("aria-pressed") === "true";
+
 describe("gateway controls", () => {
   it.each(["codex", "claude"] as const)(
     "%s preserves a conflicting provider draft and retries only with a fresh version",
@@ -62,8 +73,8 @@ describe("gateway controls", () => {
       });
       render(<Gateway notify={() => {}} />);
       // Explicit UI selection also covers independent client preferences.
-      await screen.findByRole("button", { name: "添加" });
-      await user.click(screen.getByRole("button", { name: "添加" }));
+      await screen.findByText("添加");
+      await pick(user, "添加", "手动填写");
       const address = screen.getByLabelText(
         client === "codex" ? "base_url" : "ANTHROPIC_BASE_URL",
       );
@@ -136,7 +147,7 @@ describe("gateway controls", () => {
       }
     });
     render(<Gateway notify={() => {}} />);
-    await screen.findByRole("button", { name: "添加" });
+    await screen.findByText("添加");
     await user.click(screen.getByText("故障策略"));
     const input = screen.getByLabelText("容量错误等待 / 秒");
     await user.clear(input);
@@ -176,7 +187,7 @@ describe("gateway controls", () => {
     expect(
       screen.queryByRole("textbox", { name: `${name} 名称` }),
     ).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: `${name} 编辑 API` }));
+    await user.click(screen.getByRole("button", { name: `${name} 编辑` }));
     const dialog = within(
       await screen.findByRole("dialog", { name: `编辑供应商 · ${name}` }),
     );
@@ -191,19 +202,13 @@ describe("gateway controls", () => {
       ).not.toBeInTheDocument(),
     );
     const edits = calls("update_gateway").map(([, args]) => args);
-    expect(edits).toHaveLength(2);
-    expect(edits[0]).toEqual({
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({
       clientId: "codex",
-      edit: { op: "renameProvider", id, name: "新的供应商" },
+      edit: { op: "saveProvider", id, name: "新的供应商" },
       expectedRevision: state.revision,
     });
-    expect(edits[1].edit).toMatchObject({ op: "saveProvider", id });
-    expect(edits[1].edit).not.toHaveProperty("name");
-    await user.click(
-      screen.getByRole("button", {
-        name: `${state.providers[0].name} 重置熔断`,
-      }),
-    );
+    await more(user, state.providers[0].name, "重置熔断");
     expect(mock.command).toHaveBeenCalledWith("update_gateway", {
       clientId: "codex",
       edit: { op: "reset", id: state.providers[0].id },
@@ -279,11 +284,11 @@ describe("gateway controls", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      within(screen.getByRole("navigation", { name: "供应商设置" })).getByRole(
-        "button",
+      within(screen.getByRole("tablist", { name: "供应商设置" })).getByRole(
+        "tab",
         { name: "白名单" },
       ),
-    ).toHaveAttribute("aria-pressed", "true");
+    ).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("group", { name: "模型规则" })).toBeInTheDocument();
     expect(handled).toHaveBeenCalledTimes(1);
     rerender(
@@ -367,7 +372,7 @@ describe("gateway controls", () => {
   it("accepts an optional display name without adding model settings", async () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await user.click(await screen.findByRole("button", { name: "添加" }));
+    await pick(user, "添加", "手动填写");
     await user.type(screen.getByLabelText("名称"), "主力供应商");
     await user.type(
       screen.getByLabelText("base_url"),
@@ -417,7 +422,7 @@ describe("gateway controls", () => {
   it("keeps a failed provider draft open with its error", async () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await user.click(await screen.findByRole("button", { name: "添加" }));
+    await pick(user, "添加", "手动填写");
     await user.type(
       screen.getByLabelText("base_url"),
       "http://127.0.0.1:15722/v1",
@@ -442,7 +447,11 @@ describe("gateway controls", () => {
     const notify = vi.fn();
     const user = userEvent.setup();
     render(<Gateway notify={notify} />);
-    await user.click(await screen.findByRole("button", { name: "选择" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: `${state.providers[1].name} 选择`,
+      }),
+    );
     expect(mock.command).toHaveBeenCalledWith("update_gateway", {
       clientId: "codex",
       edit: { op: "select", id: "backup" },
@@ -470,12 +479,12 @@ it("keeps model choices and manual entries when discovery fails and events refre
   await user.click(
     within(await screen.findByLabelText("api.example.com 操作")).getByRole(
       "button",
-      { name: "api.example.com 编辑 API" },
+      { name: "api.example.com 编辑" },
     ),
   );
   await user.click(
-    within(screen.getByRole("navigation", { name: "供应商设置" })).getByRole(
-      "button",
+    within(screen.getByRole("tablist", { name: "供应商设置" })).getByRole(
+      "tab",
       { name: "白名单" },
     ),
   );
@@ -524,7 +533,10 @@ it("refreshes authoritative configuration after a cap conflict, preserves input 
   mock.command.mockImplementation(
     async (
       name: string,
-      args?: { edit: { maxConcurrency: number }; expectedRevision: string },
+      args?: {
+        edit: { op: string; maxConcurrency: number };
+        expectedRevision: string;
+      },
     ) => {
       if (name === "get_gateway") return structuredClone(state);
       if (name === "update_gateway") {
@@ -533,36 +545,42 @@ it("refreshes authoritative configuration after a cap conflict, preserves input 
           state.providers[0].queued = false;
           throw { code: "CONFLICT", message: "网关设置已变化" };
         }
-        expect(args!.expectedRevision).toBe("other-window");
-        state.providers[0].maxConcurrency = args!.edit.maxConcurrency;
-        state.revision = "saved";
+        expect(args!.expectedRevision).toBe(state.revision);
+        if (args!.edit.op === "concurrencyProvider")
+          state.providers[0].maxConcurrency = args!.edit.maxConcurrency;
+        state.revision += "+";
         return structuredClone(state);
       }
     },
   );
+  state.mode = "auto";
   render(<Gateway notify={() => {}} />);
   await user.click(
-    await screen.findByRole("button", { name: "api.example.com 并发上限" }),
+    await screen.findByRole("button", { name: "api.example.com 编辑" }),
   );
-  const input = screen.getByRole("spinbutton", { name: "上限（0 不限）" });
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "编辑供应商 · api.example.com" }),
+  );
+  await user.click(dialog.getByRole("tab", { name: "可靠性" }));
+  const input = dialog.getByRole("spinbutton", { name: /^并发上限/ });
   await user.clear(input);
   await user.type(input, "12");
-  await user.click(screen.getByRole("button", { name: "保存" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("网关设置已变化");
+  await user.click(dialog.getByRole("button", { name: "保存" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("网关设置已变化");
   expect(input).toHaveValue(12);
   expect(
-    screen.getByRole("button", { name: "api.example.com 加入队列" }),
+    screen.getByRole("button", { name: "api.example.com 未入队", hidden: true }),
   ).toHaveAttribute("aria-pressed", "false");
-  await user.click(screen.getByRole("button", { name: "保存" }));
+  await user.click(dialog.getByRole("button", { name: "重试" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
   expect(
-    screen.getByRole("button", { name: "api.example.com 并发上限" }),
-  ).toHaveTextContent("并发 0/12");
-  expect(
     calls("update_gateway").map(([, args]) => args.edit.op),
-  ).toEqual(["concurrencyProvider", "concurrencyProvider"]);
+  ).toEqual(["saveProvider", "saveProvider", "concurrencyProvider"]);
+  expect(
+    screen.getByText("并发 0/12", { exact: false, selector: ".provider-limits" }),
+  ).toBeInTheDocument();
   expect(state.providers[0].queued).toBe(false);
 });
 
@@ -739,13 +757,8 @@ describe("client isolation", () => {
     });
     // The page no longer switches Claude Code between official and API settings.
     expect(screen.queryByLabelText("Claude 配置来源")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "添加" }));
+    await pick(user, "添加", "手动填写");
     const dialog = screen.getByRole("dialog", { name: "添加供应商" });
-    expect(
-      within(dialog).getByRole("checkbox", {
-        name: "收到 message_stop 后立即结束响应",
-      }),
-    ).not.toBeChecked();
     const base = within(dialog).getByLabelText("ANTHROPIC_BASE_URL");
     const token = within(dialog).getByLabelText("ANTHROPIC_AUTH_TOKEN");
     expect(token).toHaveAttribute("type", "password");
@@ -801,7 +814,7 @@ describe("client isolation", () => {
 
 it("keeps one icon-bearing testing entry per provider and removes global testing", async () => {
   render(<Gateway notify={() => {}} />);
-  await screen.findByRole("button", { name: "添加" });
+  await screen.findByText("添加");
   const name = state.providers[0].name;
   const actions = within(screen.getByLabelText(`${name} 操作`));
   const entry = actions.getByRole("button", { name: `${name} 连接测试` });
@@ -819,12 +832,18 @@ it.each([
   ],
   [
     { profiles: [], command: "source ~/.vela/antigravity/agy.env" },
-    "未能写入 shell 启动文件，可手动运行",
+    // The command is there to be read and copied, not in a hint alone.
+    "未能写入 shell 启动文件，可手动运行：source ~/.vela/antigravity/agy.env",
     "已接入，请打开新的终端运行 agy",
   ],
   [
     { profiles: ["~/.zshrc"], command: null },
     "agy 函数已写入 ~/.zshrc",
+    "已接入，请打开新的终端运行 agy",
+  ],
+  [
+    { profiles: ["~/.zshrc"], command: "source ~/.vela/antigravity/agy.env" },
+    "其他 shell 可手动运行：source ~/.vela/antigravity/agy.env",
     "已接入，请打开新的终端运行 agy",
   ],
 ])(
@@ -843,7 +862,9 @@ it.each([
     const user = userEvent.setup();
     render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
     expect(
-      await screen.findByText("仅终端里的 agy 经过网关"),
+      await screen.findByText(
+        "仅终端里的 agy 经过网关：启用后在 shell 启动文件写入 agy 函数，Antigravity app 不经过网关",
+      ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "启用" }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith(notice));
@@ -879,14 +900,14 @@ it("agy names the saved model its list lacks and the one run instead", async () 
 });
 
 it.each([
-  ["codex", ["API", "白名单", "端点"]],
-  ["claude", ["API", "白名单", "模型映射", "端点"]],
-  ["grok", ["API", "白名单", "端点"]],
-  ["dsh", ["API", "模型映射", "端点"]],
-  ["agy", ["API", "白名单", "端点"]],
-  ["pi", ["API", "白名单", "端点"]],
+  ["codex", ["连接", "用途", "白名单", "可靠性", "端点"]],
+  ["claude", ["连接", "用途", "白名单", "模型映射", "可靠性", "端点"]],
+  ["grok", ["连接", "用途", "白名单", "可靠性", "端点"]],
+  ["dsh", ["连接", "用途", "模型映射", "可靠性", "端点"]],
+  ["agy", ["连接", "用途", "白名单", "可靠性", "端点"]],
+  ["pi", ["连接", "用途", "白名单", "可靠性", "端点"]],
 ] as const)(
-  "%s keeps five operations on the row and the rest in the edit dialog's tabs",
+  "%s keeps the test, the editor and a menu on the row and the rest in the edit dialog's tabs",
   async (clientId, tabs) => {
     localStorage.setItem("vela.main.client", clientId);
     state.clientId = clientId;
@@ -903,41 +924,43 @@ it.each([
     render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
     const name = state.providers[0].name;
     const group = await screen.findByRole("group", { name: `${name} 操作` });
-    const buttons = within(group).getAllByRole("button");
-    expect(buttons.map((button) => button.getAttribute("title"))).toEqual([
-      "重置熔断",
+    const buttons = [...group.querySelectorAll<HTMLElement>(":scope > button")];
+    expect(buttons.map((button) => button.title)).toEqual([
       "连接测试",
-      "编辑 API",
-      "创建副本",
-      "删除",
+      "编辑",
     ]);
     for (const button of buttons) {
       expect(button).toHaveAccessibleName(`${name} ${button.title}`);
       expect(button.querySelector("svg")).not.toBeNull();
     }
-    expect(document.querySelector(".row-menu")).toBeNull();
+    await user.click(within(group).getByLabelText(`${name} 更多操作`));
+    expect(
+      [...group.querySelectorAll(".menu-popover button")].map(
+        (item) => item.textContent,
+      ),
+    ).toEqual(["移出自动队列", "重置熔断", "创建副本", "删除"]);
 
     await user.click(
-      within(group).getByRole("button", { name: `${name} 编辑 API` }),
+      within(group).getByRole("button", { name: `${name} 编辑` }),
     );
     const dialog = await screen.findByRole("dialog", {
       name: `编辑供应商 · ${name}`,
     });
     const nav = within(
-      within(dialog).getByRole("navigation", { name: "供应商设置" }),
+      within(dialog).getByRole("tablist", { name: "供应商设置" }),
     );
     expect(
-      nav.getAllByRole("button").map((button) => button.textContent),
+      nav.getAllByRole("tab").map((tab) => tab.textContent),
     ).toEqual(tabs);
-    expect(nav.getByRole("button", { name: "API" })).toHaveAttribute(
-      "aria-pressed",
+    expect(nav.getByRole("tab", { name: "连接" })).toHaveAttribute(
+      "aria-selected",
       "true",
     );
     // Every tab opens inside the same dialog.
     for (const tab of tabs) {
-      await user.click(nav.getByRole("button", { name: tab }));
-      expect(nav.getByRole("button", { name: tab })).toHaveAttribute(
-        "aria-pressed",
+      await user.click(nav.getByRole("tab", { name: tab }));
+      expect(nav.getByRole("tab", { name: tab })).toHaveAttribute(
+        "aria-selected",
         "true",
       );
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
@@ -948,12 +971,16 @@ it.each([
   },
 );
 
-it("offers a provider that is not saved yet the API form alone", async () => {
+it("asks of a provider that is not saved yet what it is reached by and used for alone", async () => {
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} />);
-  await user.click(await screen.findByRole("button", { name: "添加" }));
+  await pick(user, "添加", "手动填写");
   const dialog = await screen.findByRole("dialog", { name: "添加供应商" });
-  expect(within(dialog).queryByRole("navigation")).not.toBeInTheDocument();
+  expect(
+    within(within(dialog).getByRole("tablist"))
+      .getAllByRole("tab")
+      .map((tab) => tab.textContent),
+  ).toEqual(["连接", "用途"]);
   expect(within(dialog).getByLabelText("base_url")).toBeInTheDocument();
 });
 
@@ -962,14 +989,14 @@ it("asks before a tab switch drops an unsaved draft", async () => {
   render(<Gateway notify={() => {}} />);
   const name = state.providers[0].name;
   await user.click(
-    await screen.findByRole("button", { name: `${name} 编辑 API` }),
+    await screen.findByRole("button", { name: `${name} 编辑` }),
   );
   const dialog = within(
     await screen.findByRole("dialog", { name: `编辑供应商 · ${name}` }),
   );
   const tab = (label: string) =>
-    within(dialog.getByRole("navigation", { name: "供应商设置" })).getByRole(
-      "button",
+    within(dialog.getByRole("tablist", { name: "供应商设置" })).getByRole(
+      "tab",
       { name: label },
     );
   await user.type(dialog.getByRole("textbox", { name: "名称" }), "草稿");
@@ -985,7 +1012,7 @@ it("asks before a tab switch drops an unsaved draft", async () => {
       screen.queryByRole("dialog", { name: "确认操作" }),
     ).not.toBeInTheDocument(),
   );
-  expect(tab("API")).toHaveAttribute("aria-pressed", "true");
+  expect(tab("连接")).toHaveAttribute("aria-selected", "true");
   expect(dialog.getByRole("textbox", { name: "名称" })).toHaveValue(
     `${name}草稿`,
   );
@@ -997,7 +1024,7 @@ it("asks before a tab switch drops an unsaved draft", async () => {
     ),
   );
   await waitFor(() =>
-    expect(tab("端点")).toHaveAttribute("aria-pressed", "true"),
+    expect(tab("端点")).toHaveAttribute("aria-selected", "true"),
   );
   expect(calls("update_gateway")).toHaveLength(0);
 });
@@ -1024,14 +1051,14 @@ describe("saving a draft from the tab bar", () => {
     render(<Gateway notify={() => {}} />);
     const name = state.providers[0].name;
     await user.click(
-      await screen.findByRole("button", { name: `${name} 编辑 API` }),
+      await screen.findByRole("button", { name: `${name} 编辑` }),
     );
     const dialog = within(
       await screen.findByRole("dialog", { name: `编辑供应商 · ${name}` }),
     );
     const tab = (label: string) =>
-      within(dialog.getByRole("navigation", { name: "供应商设置" })).getByRole(
-        "button",
+      within(dialog.getByRole("tablist", { name: "供应商设置" })).getByRole(
+        "tab",
         { name: label },
       );
     return { user, dialog, tab, name };
@@ -1056,7 +1083,7 @@ describe("saving a draft from the tab bar", () => {
     ).toEqual(["", "取消", "放弃修改", "保存"]);
     await choose("保存");
     await waitFor(() =>
-      expect(tab("端点")).toHaveAttribute("aria-pressed", "true"),
+      expect(tab("端点")).toHaveAttribute("aria-selected", "true"),
     );
     expect(edits()).toEqual([
       { op: "policyProvider", id: "primary", allowedModels: ["gpt-A"] },
@@ -1068,7 +1095,7 @@ describe("saving a draft from the tab bar", () => {
 
   it("opens the next tab on the provider as the save left it", async () => {
     const { user, dialog, tab, name } = await open((edit) => {
-      if (edit.op === "renameProvider")
+      if (edit.op === "saveProvider")
         state.providers[0].name = (edit as { name?: string }).name!;
     });
     await user.type(dialog.getByRole("textbox", { name: "名称" }), "草稿");
@@ -1078,12 +1105,9 @@ describe("saving a draft from the tab bar", () => {
       name: `编辑供应商 · ${name}草稿`,
     });
     expect(
-      within(renamed).getByRole("button", { name: "端点" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(edits().map((edit) => edit.op)).toEqual([
-      "renameProvider",
-      "saveProvider",
-    ]);
+      within(renamed).getByRole("tab", { name: "端点" }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(edits().map((edit) => edit.op)).toEqual(["saveProvider"]);
   });
 
   it("stays on the tab when its form rejects the draft, and a later save still closes", async () => {
@@ -1101,7 +1125,7 @@ describe("saving a draft from the tab bar", () => {
     expect(await dialog.findByRole("alert")).toHaveTextContent(
       "白名单至少选择一个模型",
     );
-    expect(tab("白名单")).toHaveAttribute("aria-pressed", "true");
+    expect(tab("白名单")).toHaveAttribute("aria-selected", "true");
     expect(edits()).toEqual([]);
     await user.click(dialog.getByRole("checkbox", { name: "gpt-A" }));
     await user.click(dialog.getByRole("button", { name: "保存" }));
@@ -1119,7 +1143,7 @@ describe("saving a draft from the tab bar", () => {
     await user.click(tab("端点"));
     await choose("保存");
     expect(await dialog.findByText("设置已变化")).toBeInTheDocument();
-    expect(tab("白名单")).toHaveAttribute("aria-pressed", "true");
+    expect(tab("白名单")).toHaveAttribute("aria-selected", "true");
     failing = false;
     await user.click(dialog.getByRole("button", { name: "重试" }));
     await closed(name);
@@ -1147,8 +1171,8 @@ it("opens the model mapping tab for DSH model rules on request", async () => {
     name: `编辑供应商 · ${name}`,
   });
   expect(
-    within(dialog).getByRole("button", { name: "模型映射" }),
-  ).toHaveAttribute("aria-pressed", "true");
+    within(dialog).getByRole("tab", { name: "模型映射" }),
+  ).toHaveAttribute("aria-selected", "true");
 });
 
 it("asks where a copy goes once there is another instance, and names only the provider", async () => {
@@ -1160,11 +1184,8 @@ it("asks where a copy goes once there is another instance, and names only the pr
     const notify = vi.fn();
     render(<Gateway notify={notify} />);
     const { id, name } = state.providers[0];
-    const actions = within(await screen.findByLabelText(`${name} 操作`));
     const open = async () => {
-      await user.click(
-        actions.getByRole("button", { name: `${name} 创建副本` }),
-      );
+      await more(user, name, "创建副本");
       return within(await screen.findByRole("dialog", { name: "创建副本" }));
     };
     await user.click((await open()).getByRole("button", { name: "东京" }));
@@ -1196,8 +1217,7 @@ it("copies a provider from its row and asks before deleting one", async () => {
   const notify = vi.fn();
   render(<Gateway notify={notify} />);
   const { id, name } = state.providers[0];
-  const actions = within(await screen.findByLabelText(`${name} 操作`));
-  await user.click(actions.getByRole("button", { name: `${name} 创建副本` }));
+  await more(user, name, "创建副本");
   await waitFor(() => expect(notify).toHaveBeenCalledWith("已创建副本"));
   expect(mock.command).toHaveBeenCalledWith("update_gateway", {
     clientId: "codex",
@@ -1210,7 +1230,7 @@ it("copies a provider from its row and asks before deleting one", async () => {
       ([command, args]) =>
         command === "update_gateway" && args.edit.op === "deleteProvider",
     );
-  await user.click(actions.getByRole("button", { name: `${name} 删除` }));
+  await more(user, name, "删除");
   const confirmation = await screen.findByRole("dialog", { name: "确认操作" });
   expect(confirmation).toHaveTextContent(`删除供应商“${name}”？`);
   await user.click(within(confirmation).getByRole("button", { name: "取消" }));
@@ -1221,7 +1241,7 @@ it("copies a provider from its row and asks before deleting one", async () => {
   );
   expect(sent()).toHaveLength(0);
 
-  await user.click(actions.getByRole("button", { name: `${name} 删除` }));
+  await more(user, name, "删除");
   await user.click(
     within(await screen.findByRole("dialog", { name: "确认操作" })).getByRole(
       "button",
@@ -1249,13 +1269,13 @@ it("maps a Claude provider's models in the edit dialog", async () => {
   render(<Gateway notify={notify} />);
   await user.click(
     within(await screen.findByLabelText(`${name} 操作`)).getByRole("button", {
-      name: `${name} 编辑 API`,
+      name: `${name} 编辑`,
     }),
   );
   const dialog = within(
     await screen.findByRole("dialog", { name: `编辑供应商 · ${name}` }),
   );
-  await user.click(dialog.getByRole("button", { name: "模型映射" }));
+  await user.click(dialog.getByRole("tab", { name: "模型映射" }));
   await user.click(dialog.getByRole("button", { name: "添加映射" }));
   await user.type(
     dialog.getByRole("combobox", { name: "映射 1 请求模型" }),
@@ -1303,11 +1323,11 @@ it("opens the API editor on request and starts it afresh for each request", asyn
     );
   await screen.findByRole("dialog", { name: /^编辑供应商/ });
   expect(
-    within(screen.getByRole("navigation", { name: "供应商设置" })).getByRole(
-      "button",
-      { name: "API" },
+    within(screen.getByRole("tablist", { name: "供应商设置" })).getByRole(
+      "tab",
+      { name: "连接" },
     ),
-  ).toHaveAttribute("aria-pressed", "true");
+  ).toHaveAttribute("aria-selected", "true");
   expect(address()).toHaveValue(baseUrl);
   expect(handled).toHaveBeenCalledTimes(1);
   await user.clear(address());
@@ -1339,7 +1359,7 @@ it.each(["codex", "claude", "grok", "dsh"] as const)(
     const { container } = render(
       <Gateway notify={() => {}} quotaRefreshSeconds={0} />,
     );
-    await screen.findByRole("button", { name: "添加" });
+    await screen.findByText("添加");
     expect(container.querySelector(".gateway-current")).toBeNull();
     expect(screen.queryByLabelText("当前客户端配置")).not.toBeInTheDocument();
     expect(screen.queryByText("fixture-current-model")).not.toBeInTheDocument();
@@ -1349,17 +1369,18 @@ it.each(["codex", "claude", "grok", "dsh"] as const)(
     ).not.toBeInTheDocument();
     expect(screen.queryByText("各 profile 当前配置")).not.toBeInTheDocument();
     expect(screen.queryByText("fixture-profile-model")).not.toBeInTheDocument();
-    if (clientId === "grok" || clientId === "dsh")
-      expect(
-        screen.getByRole("button", { name: "导入并接入" }),
-      ).toBeInTheDocument();
+    expect(menuItems("添加")).toEqual([
+      "手动填写",
+      "DeepSeek 官方 Key",
+      ...(clientId === "grok" || clientId === "dsh" ? ["导入并接入"] : []),
+    ]);
     expect(
       screen.queryByRole("group", { name: "供应商导入导出" }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /^(导入|导出)$/ }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
+    expect(screen.getByText("添加")).toBeInTheDocument();
   },
 );
 
@@ -1381,10 +1402,8 @@ it("keeps a gateway event that arrives before the initial read", async () => {
   await act(async () => {
     resolve({ ...state, running: false });
   });
-  expect(screen.getByRole("button", { name: "停用" })).toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "启用" }),
-  ).not.toBeInTheDocument();
+  expect(running("启用")).toBe(true);
+  expect(running("停用")).toBe(false);
 });
 
 it("refreshes on show and keeps a newer gateway event over the resumed read", async () => {
@@ -1404,7 +1423,7 @@ it("refreshes on show and keeps a newer gateway event over the resumed read", as
     mock.listeners.get("gateway-state")!({ ...state, running: true }),
   );
   await act(async () => resolve({ ...state, running: false }));
-  expect(screen.getByRole("button", { name: "停用" })).toBeInTheDocument();
+  expect(running("启用")).toBe(true);
 });
 
 it("shows the API tab the address an endpoint swap made primary", async () => {
@@ -1424,17 +1443,17 @@ it("shows the API tab the address an endpoint swap made primary", async () => {
   });
   render(<Gateway notify={() => {}} />);
   await user.click(
-    await screen.findByRole("button", { name: `${name} 编辑 API` }),
+    await screen.findByRole("button", { name: `${name} 编辑` }),
   );
   const dialog = within(
     await screen.findByRole("dialog", { name: `编辑供应商 · ${name}` }),
   );
-  await user.click(dialog.getByRole("button", { name: "端点" }));
+  await user.click(dialog.getByRole("tab", { name: "端点" }));
   await user.click(
     dialog.getByRole("button", { name: "辅助端点 1 设为主端点" }),
   );
   expect(await dialog.findByText("主副端点已互换")).toBeInTheDocument();
-  await user.click(dialog.getByRole("button", { name: "API" }));
+  await user.click(dialog.getByRole("tab", { name: "连接" }));
   expect(dialog.getByRole("textbox", { name: "base_url" })).toHaveValue(backup);
 });
 
@@ -1586,6 +1605,29 @@ describe("page errors", () => {
       vi.useRealTimers();
     }
   });
+
+  it("reads the gateway again where the first read failed and it is asked to", async () => {
+    const user = userEvent.setup();
+    let failing = true;
+    mock.command.mockImplementation(async (name: string) => {
+      if (name !== "get_gateway") return undefined;
+      if (failing) throw { code: "IO", message: "读取网关失败" };
+      return structuredClone(state);
+    });
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("读取网关失败");
+    const retry = within(failure).getByRole("button", { name: "重试" });
+    await user.click(retry);
+    expect(await screen.findByRole("alert")).toHaveTextContent("读取网关失败");
+    failing = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(
+      await screen.findByText("添加"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("读取网关失败")).not.toBeInTheDocument();
+    expect(calls("get_gateway")).toHaveLength(3);
+  });
 });
 
 describe("DSH profiles on the gateway page", () => {
@@ -1647,9 +1689,16 @@ describe("DSH profiles on the gateway page", () => {
     serve(elsewhere);
   });
 
-  it("names where each profile's sessions start under the actions, and no profile beside the button", async () => {
+  it("counts where the profiles' sessions start on one line, which opens to a row for each", async () => {
+    const user = userEvent.setup();
     render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
-    const list = await screen.findByRole("list", {
+    const line = await screen.findByText("各 profile 新会话线路");
+    expect(line).toHaveTextContent("各 profile 新会话线路官方 Key 1 · 网关 1");
+    const fold = line.closest("details")!;
+    expect(fold.open).toBe(false);
+    await user.click(line);
+    expect(fold.open).toBe(true);
+    const list = within(fold).getByRole("list", {
       name: "各 profile 新会话线路",
     });
     expect(
@@ -1660,27 +1709,32 @@ describe("DSH profiles on the gateway page", () => {
     // The profile that left is the one that stands out.
     expect(within(list).getByText("官方 Key")).not.toHaveClass("muted");
     expect(within(list).getByText("网关")).toHaveClass("muted");
-    expect(
-      document.querySelector(".gateway-action-row")!.nextElementSibling,
-    ).toBe(list.parentElement);
-    // The attached profile's name no longer stands beside the button.
-    const actions = screen.getByRole("button", { name: "同步 DSH" })
-      .parentElement!;
-    expect(within(actions).queryByText("desktop")).not.toBeInTheDocument();
+    // The attached profile's name stands nowhere beside the actions.
+    expect(menuItems("DSH 更多操作")).toEqual(["同步 DSH", "接入面板"]);
 
-    // No profile to name, or an instance that tells none: no list.
+    // One that cannot be told says so in the count, and why in its row.
+    const reason = "profile 配置无法读取";
+    act(() =>
+      mock.listeners.get("gateway-state")!({
+        ...state,
+        dshRoutes: [
+          { profile: "desktop", current: current("unknown", { reason }) },
+        ],
+      }),
+    );
+    expect(line).toHaveTextContent("无法判断 1");
+    expect(within(fold).getByText(reason)).toHaveClass("form-error");
+
+    // No profile to name: no line.
     act(() => mock.listeners.get("gateway-state")!({ ...state, dshRoutes: [] }));
-    expect(screen.queryByRole("list", { name: "各 profile 新会话线路" })).toBeNull();
-    const { dshRoutes: _, ...old } = state;
-    act(() => mock.listeners.get("gateway-state")!(old));
-    expect(screen.queryByRole("list", { name: "各 profile 新会话线路" })).toBeNull();
+    expect(screen.queryByText("各 profile 新会话线路")).toBeNull();
   });
 
   it("syncs in one click and leaves a profile sent elsewhere where it is", async () => {
     const notify = vi.fn();
     const user = userEvent.setup();
     render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-    await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
+    await pick(user, "DSH 更多操作", "同步 DSH");
     await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
     expect(calls("attach_dsh_profiles")).toEqual([
       [
@@ -1702,64 +1756,105 @@ describe("DSH profiles on the gateway page", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("asks before an instance that keeps no choice takes a profile back, and takes it back as confirmed", async () => {
-    // An instance before v0.65.0 tells no routes and ignores `keepChosen`.
-    const { dshRoutes: _, ...old } = state;
-    state = old;
+  it("takes a profile back from the panel, and only as confirmed there", async () => {
     const notify = vi.fn();
     const user = userEvent.setup();
     render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-    await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
+    await pick(user, "DSH 更多操作", "接入面板");
     const dialog = within(
       await screen.findByRole("dialog", { name: "同步 DSH" }),
     );
-    expect(calls("attach_dsh_profiles")).toHaveLength(0);
-    expect(notify).not.toHaveBeenCalled();
     // The dialog names the profile that would be taken back.
     expect(
       within(
         await dialog.findByRole("list", { name: "各 profile 新会话线路" }),
       ).getByText("官方 Key"),
     ).toBeInTheDocument();
+    expect(calls("attach_dsh_profiles")).toHaveLength(0);
     await user.click(dialog.getByRole("button", { name: "同步" }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
     expect(calls("attach_dsh_profiles")).toHaveLength(1);
     expect(calls("attach_dsh_profiles")[0][1]).not.toHaveProperty("keepChosen");
   });
 
-  it("syncs such an instance at once while every profile is the gateway's, and attaches one for the first time at once", async () => {
-    const { dshRoutes: _, ...old } = state;
-    state = old;
-    serve([
-      { profile: "desktop", current: current("gateway") },
-      { profile: "acp", current: current("gateway") },
-    ]);
+  it.each(["启用", "导入并接入"])(
+    "attaches it for the first time at once from %s where a provider is there to answer",
+    async (entry) => {
+      state = { ...state, running: false, dshProfile: null };
+      serve(elsewhere);
+      const notify = vi.fn();
+      const user = userEvent.setup();
+      render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+      if (entry === "启用")
+        await user.click(await screen.findByRole("button", { name: entry }));
+      else await pick(user, "添加", entry);
+      await waitFor(() =>
+        expect(notify).toHaveBeenCalledWith("DSH 已接入，自动切换已启用"),
+      );
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(calls("attach_dsh_profiles")).toHaveLength(1);
+      expect(calls("start_gateway")).toHaveLength(0);
+      expect(calls("attach_dsh_profiles")[0][1]).not.toHaveProperty(
+        "addOfficialKey",
+      );
+    },
+  );
+
+  it("asks to add DSH's own key where taking DSH over would leave nothing to answer it", async () => {
+    // One kept for what it takes over answers no conversation.
+    state = {
+      ...state,
+      running: false,
+      dshProfile: null,
+      providers: [{ ...state.providers[0], queued: true, specialOnly: true }],
+    };
+    serve(elsewhere);
+    const served = mock.command.getMockImplementation()!;
+    mock.command.mockImplementation(async (name: string, args?: object) =>
+      name === "get_dsh_deepseek_key"
+        ? {
+            available: true,
+            masked: "a1b2",
+            source: "credentials",
+            inUse: "all",
+            account: false,
+            message: null,
+          }
+        : served(name, args),
+    );
     const notify = vi.fn();
     const user = userEvent.setup();
-    const first = render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-    await user.click(await screen.findByRole("button", { name: "同步 DSH" }));
-    await waitFor(() => expect(notify).toHaveBeenCalledWith("DSH 已同步"));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    // It is sent nothing it does not know.
-    expect(calls("attach_dsh_profiles")[0][1]).not.toHaveProperty("keepChosen");
-    first.unmount();
-
-    // Nothing is attached yet, so no profile is a choice to take back.
-    state = { ...state, running: false, dshProfile: null };
-    serve(elsewhere);
     render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-    await user.click(await screen.findByRole("button", { name: "导入并接入" }));
+    await user.click(await screen.findByRole("button", { name: "启用" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "导入并接入 DSH" }),
+    );
+    expect(calls("attach_dsh_profiles")).toHaveLength(0);
+    const box = await dialog.findByRole("checkbox", {
+      name: "加入 DSH 的官方 Key（…a1b2）",
+    });
+    await waitFor(() => expect(box).toBeChecked());
+    await user.click(dialog.getByRole("button", { name: "导入并接入" }));
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith("DSH 已接入，自动切换已启用"),
     );
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(calls("attach_dsh_profiles")).toHaveLength(2);
-    expect(calls("attach_dsh_profiles")[1][1]).not.toHaveProperty("keepChosen");
+    // One write: the key goes in with DSH itself.
+    expect(calls("attach_dsh_profiles")[0][1]).toMatchObject({
+      addOfficialKey: true,
+    });
+    expect(calls("add_deepseek_key")).toHaveLength(0);
   });
 });
 
 describe("Claude Code's own login", () => {
-  const official = () => screen.findByRole("button", { name: "官方登录" });
+  const menu = "Claude Code 更多操作";
+  /** Turns it on or off as the menu says what is used once stopped. */
+  const official = (user: ReturnType<typeof userEvent.setup>, on = true) =>
+    pick(user, menu, on ? "官方登录" : "直连供应商");
+  const chosen = () =>
+    [...menuOf(menu)!.querySelectorAll("button[aria-pressed='true']")].map(
+      (item) => item.textContent,
+    );
   const idleNote = "settings.json 仍有连接地址，官方登录未生效";
   beforeEach(() => {
     localStorage.setItem("vela.main.client", "claude");
@@ -1781,18 +1876,18 @@ describe("Claude Code's own login", () => {
     );
   });
 
-  it("is switched from beside 启用, with the file's revision while the gateway does not hold it", async () => {
+  it("is one of the two used once stopped, with the file's revision while the gateway does not hold it", async () => {
     const notify = vi.fn();
     const user = userEvent.setup();
     render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-    const button = await official();
-    expect(button.parentElement).toBe(
-      screen.getByRole("button", { name: "启用" }).parentElement,
-    );
-    expect(button).toHaveClass("secondary");
-    expect(button).toHaveAttribute("aria-pressed", "false");
+    await screen.findByLabelText(menu);
+    expect(
+      within(menuOf(menu)!).getByRole("group", { name: "停用后使用" }),
+    ).toBeInTheDocument();
+    expect(menuItems(menu)).toEqual(["直连供应商", "官方登录"]);
+    expect(chosen()).toEqual(["直连供应商"]);
 
-    await user.click(button);
+    await official(user);
     expect(calls("update_gateway")).toEqual([
       [
         "update_gateway",
@@ -1804,17 +1899,20 @@ describe("Claude Code's own login", () => {
         },
       ],
     ]);
-    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() => expect(chosen()).toEqual(["官方登录"]));
     expect(notify).toHaveBeenLastCalledWith(
       "已改用官方登录，请重新打开 Claude Code",
     );
+    // The one in effect already is asked for again of nobody.
+    await official(user);
+    expect(calls("update_gateway")).toHaveLength(1);
 
-    await user.click(button);
+    await official(user, false);
     expect(calls("update_gateway")[1][1]).toMatchObject({
       edit: { op: "officialLogin", enabled: false },
       expectedConfigRevision: claudeGatewayDemo.configRevision,
     });
-    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
+    await waitFor(() => expect(chosen()).toEqual(["直连供应商"]));
     expect(notify).toHaveBeenLastCalledWith(
       "已改为直连所选供应商，请重新打开 Claude Code",
     );
@@ -1825,32 +1923,31 @@ describe("Claude Code's own login", () => {
     const notify = vi.fn();
     const user = userEvent.setup();
     render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-    const button = await official();
-    await user.click(button);
+    await official(user);
     // No file is written, so none is held to.
     expect(calls("update_gateway")[0][1]).toEqual({
       clientId: "claude",
       edit: { op: "officialLogin", enabled: true },
       expectedRevision: claudeGatewayDemo.revision,
     });
-    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() => expect(chosen()).toEqual(["官方登录"]));
     expect(notify).toHaveBeenLastCalledWith("官方登录已开启，停用网关后生效");
-    await user.click(button);
-    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
+    await official(user, false);
+    await waitFor(() => expect(chosen()).toEqual(["直连供应商"]));
     expect(notify).toHaveBeenLastCalledWith(
       "官方登录已关闭，停用网关后直连所选供应商",
     );
   });
 
   it("says only that it is off where no provider is written back", async () => {
-    // Every provider is kept to what it takes over, in manual mode with none
-    // chosen and in auto mode alike; held or not, the file names none.
+    // Every provider is kept to what it takes over or sends DSH's key, which
+    // is written to no file, in manual mode with none chosen and in auto mode
+    // alike; held or not, the file names none.
     claudeState.officialLogin = true;
     claudeState.selected = null;
-    claudeState.providers = claudeState.providers.map((p) => ({
-      ...p,
-      specialOnly: true,
-    }));
+    claudeState.providers = claudeState.providers.map((p, i) =>
+      i ? { ...p, specialOnly: true } : { ...p, keyFrom: "dsh" },
+    );
     for (const [mode, running] of [
       ["manual", false],
       ["auto", false],
@@ -1860,7 +1957,7 @@ describe("Claude Code's own login", () => {
       const notify = vi.fn();
       const user = userEvent.setup();
       const view = render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-      await user.click(await official());
+      await official(user, false);
       await waitFor(() =>
         expect(notify).toHaveBeenLastCalledWith("官方登录已关闭"),
       );
@@ -1871,12 +1968,9 @@ describe("Claude Code's own login", () => {
   it("says the login is not in effect while settings.json still names an address", async () => {
     claudeState.officialLogin = true;
     render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
-    const button = await official();
-    const note = screen.getByText(idleNote);
-    expect(note).toHaveClass("muted");
-    // Outside the group the switch is in.
-    expect(button.parentElement).not.toContainElement(note);
-    expect(button.parentElement!.parentElement).toContainElement(note);
+    // Said on the page, not in the menu the switch is in.
+    const note = await screen.findByText(idleNote);
+    expect(note.closest("details")).toBeNull();
     const tell = (next: Partial<GatewayState>) =>
       act(() =>
         mock.listeners.get("gateway-state")!({ ...claudeState, ...next }),
@@ -1904,33 +1998,24 @@ describe("Claude Code's own login", () => {
     const notify = vi.fn();
     const user = userEvent.setup();
     render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-    await user.click(await screen.findByRole("button", { name: "选择" }));
+    await user.click(await screen.findByRole("button", { name: / 选择$/ }));
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith("已选择供应商，启用网关后生效"),
     );
   });
 
-  it("is offered on Claude Code's page alone, and by an instance that has it", async () => {
-    // An instance before v0.65.0 tells no such switch.
-    const { officialLogin: _, ...old } = claudeState;
-    claudeState = old;
+  it("is offered on Claude Code's page alone", async () => {
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
-    await screen.findByLabelText(`${claudeState.providers[0].name} 操作`);
-    expect(screen.queryByRole("button", { name: "官方登录" })).toBeNull();
-    act(() =>
-      mock.listeners.get("gateway-state")!({
-        ...claudeState,
-        officialLogin: false,
-      }),
-    );
-    expect(screen.getByRole("button", { name: "官方登录" })).toBeInTheDocument();
+    await screen.findByLabelText(menu);
     mock.command.mockImplementation(async (name: string) =>
       name === "get_gateway" ? structuredClone(state) : undefined,
     );
     await user.click(screen.getByRole("button", { name: "Codex" }));
     await screen.findByLabelText(`${state.providers[0].name} 操作`);
-    expect(screen.queryByRole("button", { name: "官方登录" })).toBeNull();
+    expect(screen.queryByText("官方登录")).toBeNull();
+    // Codex has nothing rarely needed: no menu to find it empty.
+    expect(menuItems("Codex 更多操作")).toBeNull();
   });
 });
 
@@ -1953,57 +2038,203 @@ describe("a provider kept for what it takes over", () => {
     for (const p of state.providers.slice(1)) p.specialOnly = false;
   });
 
-  it("is marked, numbered among none, never the one chosen, and owns no thread", async () => {
+  it("is marked, numbered among none, never the one chosen, and goes by the queue in either mode", async () => {
     state.mode = "manual";
     state.selected = "primary";
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
     await screen.findByText("DeepSeek", { selector: ".provider-title" });
-    const special = row("DeepSeek");
-    expect(special.getByText("仅特殊请求")).toHaveClass("provider-binding");
-    expect(document.querySelector(".provider-main .priority")).not.toBeNull();
-    expect(
+    const numbers = () =>
       [...document.querySelectorAll("[data-provider-id]")].map(
         (item) => item.querySelector(".priority")?.textContent ?? null,
-      ),
-    ).toEqual([null, "P1", "P2"]);
-    const choose = special.getByRole("button", { name: "选择" });
-    expect(choose).toBeDisabled();
-    expect(choose).toHaveAttribute("title", "仅承接特殊请求，不处理普通对话");
-    await user.click(choose);
-    expect(calls("update_gateway")).toHaveLength(0);
-    expect(
-      special.queryByRole("button", { name: "DeepSeek 压缩后接管" }),
-    ).toBeNull();
-    expect(
-      special.queryByRole("button", { name: "DeepSeek 新线程接管" }),
-    ).toBeNull();
-    // It is in the queue all the same, and can be taken out of it.
-    expect(
-      special.getByRole("button", { name: "DeepSeek 移出队列" }),
-    ).toBeEnabled();
-    // In manual mode it is no provider left unchosen: its row is as any other.
-    expect(
-      screen
-        .getByText("DeepSeek", { selector: ".provider-title" })
-        .closest("[data-provider-id]")!.className.trim(),
-    ).toBe("provider-row");
-
-    // The ordinary ones are as they were.
-    const ordinary = row(state.providers[2].name);
-    expect(ordinary.queryByText("仅特殊请求")).toBeNull();
-    expect(ordinary.getByRole("button", { name: "选择" })).toBeEnabled();
-    expect(
-      ordinary.getByRole("button", {
-        name: `${state.providers[2].name} 压缩后接管`,
-      }),
-    ).toBeInTheDocument();
+      );
+    const special = row("DeepSeek");
+    expect(special.getByText("仅特殊请求")).toHaveClass("provider-binding");
+    // The queue is not what decides in manual mode: none is numbered.
+    expect(numbers()).toEqual([null, null, null]);
+    for (const mode of ["manual", "auto"] as const) {
+      act(() => mock.listeners.get("gateway-state")!({ ...state, mode }));
+      expect(special.queryByRole("button", { name: / 选择$/ })).toBeNull();
+      // It is in the queue all the same, and can be taken out of it.
+      expect(
+        special.getByRole("button", { name: "DeepSeek 已入队" }),
+      ).toBeEnabled();
+      await user.click(special.getByLabelText("DeepSeek 更多操作"));
+      expect(
+        special.queryByRole("button", { name: "只用这家（切到手动）" }),
+      ).toBeNull();
+      await user.click(special.getByLabelText("DeepSeek 更多操作"));
+      // It is no provider left unchosen: its row is as any other.
+      expect(
+        screen
+          .getByText("DeepSeek", { selector: ".provider-title" })
+          .closest("[data-provider-id]")!.className.trim(),
+      ).toBe("provider-row");
+    }
+    expect(numbers()).toEqual([null, "P1", "P2"]);
+    await user.click(special.getByRole("button", { name: "DeepSeek 已入队" }));
+    expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
+      { op: "queueProvider", id: "deepseek", queued: false },
+    ]);
   });
+});
+
+describe("the one thing a row does", () => {
+  const name = () => state.providers[1].name;
+  const menuItem = (item: string) =>
+    within(screen.getByRole("group", { name: `${name()} 操作` })).queryByRole(
+      "button",
+      { name: item },
+    );
+
+  it("is joining the queue in auto mode, where being the only one used is said in the menu", async () => {
+    state.mode = "auto";
+    state.providers[1].queued = false;
+    const notify = vi.fn();
+    const user = userEvent.setup();
+    render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
+    const join = await screen.findByRole("button", {
+      name: `${name()} 未入队`,
+    });
+    expect(join).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("button", { name: / 选择$/ })).toBeNull();
+    await user.click(join);
+    expect(calls("update_gateway")[0][1]).toEqual({
+      clientId: "codex",
+      edit: { op: "queueProvider", id: "backup", queued: true },
+      expectedRevision: state.revision,
+    });
+    await user.click(screen.getByLabelText(`${name()} 更多操作`));
+    expect(menuItem("加入自动队列")).toBeNull();
+    await user.click(menuItem("只用这家（切到手动）")!);
+    expect(calls("update_gateway")[1][1]).toEqual({
+      clientId: "codex",
+      edit: { op: "select", id: "backup" },
+      expectedRevision: state.revision,
+      expectedConfigRevision: state.configRevision,
+    });
+    expect(notify).toHaveBeenCalledWith("文件已切换，请重新打开 Codex");
+  });
+
+  it("is being the one chosen in manual mode, where the queue is in the menu", async () => {
+    state.mode = "manual";
+    state.selected = "primary";
+    state.providers[1].queued = false;
+    const user = userEvent.setup();
+    render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+    expect(
+      await screen.findByRole("button", {
+        name: `${state.providers[0].name} 已选择`,
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("button", { name: `${name()} 选择` }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("button", { name: /入队$/ })).toBeNull();
+    await user.click(screen.getByLabelText(`${name()} 更多操作`));
+    expect(menuItem("只用这家（切到手动）")).toBeNull();
+    await user.click(menuItem("加入自动队列")!);
+    expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
+      { op: "queueProvider", id: "backup", queued: true },
+    ]);
+  });
+});
+
+it("offers a reset beside what a tripped circuit says, and beside nothing else", async () => {
+  state.mode = "auto";
+  const [tripped, full] = state.providers;
+  tripped.health = {
+    ...tripped.health,
+    state: "open",
+    available: false,
+    retryIn: 28,
+  };
+  // A cap the user set is no fault to clear.
+  full.maxConcurrency = 1;
+  full.activeRequests = 1;
+  const user = userEvent.setup();
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  expect(await screen.findByText("熔断 · 等待28秒")).toBeInTheDocument();
+  expect(screen.getByText("并发已满 · 1/1")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: `${full.name} 重置` }),
+  ).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: `${tripped.name} 重置` }),
+  );
+  expect(calls("update_gateway").map(([, args]) => args.edit)).toEqual([
+    { op: "reset", id: tripped.id },
+  ]);
+});
+
+it("says what a provider is used for and why what it takes over is not sent to it, and leads to where that is set", async () => {
+  state.mode = "auto";
+  const [first] = state.providers;
+  first.queued = false;
+  first.takeCompaction = true;
+  first.takeWebSearch = true;
+  const user = userEvent.setup();
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  const uses = await screen.findByRole("button", {
+    name: `${first.name} 用途：对话 · 压缩 · 搜索`,
+  });
+  expect(screen.getByText("未入队，接管未生效")).toBeInTheDocument();
+  await user.click(uses);
+  const nav = within(
+    await screen.findByRole("tablist", { name: "供应商设置" }),
+  );
+  expect(nav.getByRole("tab", { name: "用途" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+it("says whose key a provider follows, or why there is none to send", async () => {
+  const [first, second] = state.providers;
+  const status = { id: null, email: null, expiresAt: null };
+  Object.assign(first, {
+    keyFrom: "dsh",
+    account: { ...status, label: "a1b2", available: true, message: null },
+  });
+  Object.assign(second, {
+    keyFrom: "dsh",
+    account: {
+      ...status,
+      label: "",
+      available: false,
+      message: "DSH 未设置官方 Key",
+    },
+  });
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  expect(await screen.findByText("跟随 DSH · …a1b2")).not.toHaveClass("warning");
+  expect(screen.getByText("跟随 DSH · DSH 未设置官方 Key")).toHaveClass(
+    "warning",
+  );
+});
+
+it("tells the requests in flight and in the minute only where there is a cap or one of them", async () => {
+  state.mode = "auto";
+  const [idle, busy] = state.providers;
+  Object.assign(idle, {
+    maxConcurrency: 0,
+    activeRequests: 0,
+    maxRpm: 0,
+    rpmUsed: 0,
+  });
+  Object.assign(busy, {
+    maxConcurrency: 4,
+    activeRequests: 0,
+    maxRpm: 0,
+    rpmUsed: 3,
+  });
+  render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
+  expect(await screen.findByText("并发 0/4 · RPM 3")).toBeInTheDocument();
+  expect(screen.queryByText(/并发 0(\/∞)?$/)).toBeNull();
+  expect(screen.queryByText(/∞/)).toBeNull();
 });
 
 it("shows no quota and no refresh for a provider whose quota is switched off, and asks nothing of it", async () => {
   const [off, asked] = state.providers;
-  // The other says nothing of the switch, as an instance before it: asked.
   off.quotaOff = true;
   render(<Gateway notify={() => {}} />);
   const row = (await screen.findByText(off.name, { selector: ".provider-title" }))
@@ -2030,7 +2261,7 @@ it("shows no quota and no refresh for a provider whose quota is switched off, an
 });
 
 describe("DeepSeek's own key", () => {
-  const entry = () => screen.queryByRole("button", { name: "DeepSeek Key" });
+  const entry = "DeepSeek 官方 Key";
   /** Shows `clientId`'s page, on Codex's providers. */
   const page = (clientId: ClientId, more: Partial<GatewayState> = {}) => {
     localStorage.setItem("vela.main.client", clientId);
@@ -2042,13 +2273,12 @@ describe("DeepSeek's own key", () => {
   };
 
   it.each(["codex", "claude", "grok", "dsh"] as const)(
-    "is entered from beside 添加 on %s's page",
+    "is one of the ways to add a provider on %s's page",
     async (clientId) => {
       page(clientId);
       render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
-      const add = await screen.findByRole("button", { name: "添加" });
-      expect(add.nextElementSibling).toBe(entry());
-      expect(entry()).toHaveClass("secondary");
+      await screen.findByText("添加");
+      expect(menuItems("添加")).toContain(entry);
     },
   );
 
@@ -2057,26 +2287,14 @@ describe("DeepSeek's own key", () => {
     async (clientId) => {
       page(clientId, clientId === "pi" ? { pi: piGatewayDemo.pi } : {});
       render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
-      await screen.findByRole("button", { name: "添加" });
-      expect(entry()).toBeNull();
+      await screen.findByText("添加");
+      expect(screen.queryByText(entry)).toBeNull();
+      // agy's one way to add a provider is a button of its own.
+      expect(menuItems("添加")).toEqual(
+        clientId === "pi" ? ["手动填写", "导入"] : null,
+      );
     },
   );
-
-  it("is not offered by an instance from before the command", async () => {
-    const { setInstanceState } = await import("./instance");
-    setInstanceState({
-      ...instanceState("m1", ["add_deepseek_key"]),
-      machines: [tokyo],
-    });
-    try {
-      page("codex");
-      render(<Gateway notify={() => {}} quotaRefreshSeconds={0} />);
-      await screen.findByRole("button", { name: "添加" });
-      expect(entry()).toBeNull();
-    } finally {
-      setInstanceState(instanceState());
-    }
-  });
 
   it("offers the platforms the instance shows, and reads the page's gateway again once the key is added", async () => {
     page("claude");
@@ -2093,7 +2311,7 @@ describe("DeepSeek's own key", () => {
         enabledClients={["codex", "claude", "agy", "pi"]}
       />,
     );
-    await user.click(await screen.findByRole("button", { name: "DeepSeek Key" }));
+    await pick(user, "添加", entry);
     const dialog = within(
       await screen.findByRole("dialog", { name: "添加 DeepSeek Key" }),
     );

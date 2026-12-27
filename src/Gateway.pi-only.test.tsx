@@ -1,9 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientId, GatewayState } from "./types";
 
-import { mock } from "./test-bridge";
+import { calls, mock } from "./test-bridge";
 vi.mock("./bridge", async () => (await import("./test-bridge")).unfrozenBridge);
 vi.mock("./confirmation", () => ({ confirmAction: mock.confirm }));
 
@@ -60,50 +60,58 @@ afterEach(() => {
   setInstanceState(instanceState());
 });
 
-const piOnlyButton = () => screen.findByRole("button", { name: "仅为 pi 开启" });
+const runs = async () => {
+  await screen.findByRole("button", { name: "启用" });
+  return within(screen.getByRole("group", { name: "运行状态" }));
+};
+/** Which of the three is in effect. */
+const current = (group: Awaited<ReturnType<typeof runs>>) =>
+  group
+    .getAllByRole("button")
+    .filter((button) => button.getAttribute("aria-pressed") === "true")
+    .map((button) => button.textContent);
 
-it("runs a platform's gateway for pi alone from beside 启用, pressed while it does", async () => {
+it("runs a platform's gateway for pi alone, one of the three it is run for", async () => {
   const notify = vi.fn();
   const user = userEvent.setup();
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-  const button = await piOnlyButton();
-  // Right after 启用, in the same group, with nothing taken over yet.
-  const enable = screen.getByRole("button", { name: "启用" });
-  expect(enable.nextElementSibling).toBe(button);
-  expect(button).toHaveClass("secondary");
-  expect(button).toHaveAttribute("aria-pressed", "false");
-  expect(button.querySelector("svg")).toHaveAttribute("width", "15");
+  const group = await runs();
+  expect(group.getAllByRole("button").map((b) => b.textContent)).toEqual([
+    "停用",
+    "启用",
+    "仅 pi",
+  ]);
+  expect(current(group)).toEqual(["停用"]);
 
-  await user.click(button);
+  await user.click(group.getByRole("button", { name: "仅 pi" }));
   expect(mock.command).toHaveBeenCalledWith("set_gateway_pi_only", {
     clientId: "codex",
     enabled: true,
     expectedRevision: gatewayDemo.revision,
   });
-  await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+  await waitFor(() => expect(current(group)).toEqual(["仅 pi"]));
   expect(notify).toHaveBeenCalledWith(
     "已仅为 pi 开启，在 pi 的 /model 选择 vela-codex 模型",
   );
-  // The client is not taken over: 启用 still offers to take it over, and the
-  // status says whom the gateway runs for.
-  expect(screen.getByRole("button", { name: "启用" })).toHaveClass("primary");
+  // The client is not taken over, and the status says whom the gateway runs for.
   expect(screen.getByText("仅为 pi 运行")).toBeInTheDocument();
   expect(screen.queryByText("运行中")).toBeNull();
   expect(screen.queryByText(/pi 网关未启用/)).toBeNull();
+  // The one in effect asks for nothing when picked again.
+  await user.click(group.getByRole("button", { name: "仅 pi" }));
+  expect(calls("set_gateway_pi_only")).toHaveLength(1);
 
-  // Pressed again, the gateway stops; pi's link is not asked to go.
-  await user.click(button);
+  // Stopped, it is no client that is given back; pi's link is not asked to go.
+  await user.click(group.getByRole("button", { name: "停用" }));
   expect(mock.command).toHaveBeenLastCalledWith("set_gateway_pi_only", {
     clientId: "codex",
     enabled: false,
     expectedRevision: `${gatewayDemo.revision}+`,
   });
-  await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
+  await waitFor(() => expect(current(group)).toEqual(["停用"]));
   expect(notify).toHaveBeenLastCalledWith("已停用，pi 接入保留");
-  expect(mock.command).not.toHaveBeenCalledWith(
-    "set_pi_link",
-    expect.anything(),
-  );
+  expect(calls("stop_gateway")).toHaveLength(0);
+  expect(calls("set_pi_link")).toHaveLength(0);
 });
 
 it("says the node waits for pi's gateway, and gives a taken-over client back", async () => {
@@ -112,30 +120,45 @@ it("says the node waits for pi's gateway, and gives a taken-over client back", a
   const notify = vi.fn();
   const user = userEvent.setup();
   render(<Gateway notify={notify} quotaRefreshSeconds={0} />);
-  const button = await piOnlyButton();
-  expect(screen.getByRole("button", { name: "停用" })).toBeInTheDocument();
+  const group = await runs();
+  expect(current(group)).toEqual(["启用"]);
   expect(screen.queryByText(/pi 网关未启用/)).toBeNull();
-  await user.click(button);
-  await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+  await user.click(group.getByRole("button", { name: "仅 pi" }));
+  await waitFor(() => expect(current(group)).toEqual(["仅 pi"]));
   expect(notify).toHaveBeenCalledWith("Codex 配置已还原，网关仅为 pi 运行");
-  expect(screen.getByRole("button", { name: "启用" })).toBeInTheDocument();
   expect(
     screen.getByText("pi 网关未启用，接入节点将在其启用后写入"),
   ).toHaveClass("muted");
 
   // 启用 takes the client over where the gateway runs.
-  await user.click(screen.getByRole("button", { name: "启用" }));
-  await screen.findByRole("button", { name: "停用" });
-  expect(button).toHaveAttribute("aria-pressed", "false");
+  await user.click(group.getByRole("button", { name: "启用" }));
+  await waitFor(() => expect(current(group)).toEqual(["启用"]));
+  expect(calls("start_gateway")).toHaveLength(1);
   expect(screen.queryByText(/pi 网关未启用/)).toBeNull();
 });
 
-it("offers no such run on pi's own page, with pi off, or to an instance that cannot", async () => {
-  const remote = (unsupported: string[]) =>
-    setInstanceState({
-      ...instanceState("m1", unsupported),
-      machines: [tokyo],
-    });
+it("offers the settling of a change left half done in place of the three, and only while nothing runs", async () => {
+  codex = { ...codex, recoveryPending: true };
+  const user = userEvent.setup();
+  render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
+  const settle = await screen.findByRole("button", { name: "处理事务" });
+  expect(screen.queryByRole("group", { name: "运行状态" })).toBeNull();
+  await user.click(settle);
+  expect(calls("stop_gateway")).toEqual([
+    [
+      "stop_gateway",
+      { clientId: "codex", expectedConfigRevision: codex.configRevision },
+    ],
+  ]);
+  // A gateway that runs can always be stopped as such.
+  act(() =>
+    mock.listeners.get("gateway-state")!({ ...codex, running: true }),
+  );
+  expect(current(await runs())).toEqual(["启用"]);
+  expect(screen.queryByRole("button", { name: "处理事务" })).toBeNull();
+});
+
+it("offers no such run on pi's own page, with pi off, or on a server for Antigravity", async () => {
   // pi is not among the platforms the instance has on.
   const { unmount } = render(
     <Gateway
@@ -144,30 +167,23 @@ it("offers no such run on pi's own page, with pi off, or to an instance that can
       enabledClients={["codex", "claude"]}
     />,
   );
-  await screen.findByRole("button", { name: "添加" });
-  expect(screen.queryByRole("button", { name: "仅为 pi 开启" })).toBeNull();
+  await screen.findByText("添加");
+  expect(screen.queryByRole("button", { name: "仅 pi" })).toBeNull();
   unmount();
-
-  // An instance from before the command.
-  remote(["set_gateway_pi_only"]);
-  const old = render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
-  await screen.findByRole("button", { name: "添加" });
-  expect(screen.queryByRole("button", { name: "仅为 pi 开启" })).toBeNull();
-  old.unmount();
 
   // A server that has it offers it, but not for Antigravity, which it
   // never takes over.
-  remote([]);
+  setInstanceState({ ...instanceState("m1"), machines: [tokyo] });
   localStorage.setItem("vela.main.client", "agy");
   codex = { ...codex, clientId: "agy" };
   const agy = render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
-  await screen.findByRole("button", { name: "添加" });
-  expect(screen.queryByRole("button", { name: "仅为 pi 开启" })).toBeNull();
+  await screen.findByText("添加");
+  expect(screen.queryByRole("button", { name: "仅 pi" })).toBeNull();
   agy.unmount();
 
   localStorage.setItem("vela.main.client", "pi");
   codex = { ...structuredClone(gatewayDemo), clientId: "pi" };
   render(<Gateway notify={vi.fn()} quotaRefreshSeconds={0} />);
-  await screen.findByRole("button", { name: "添加" });
-  expect(screen.queryByRole("button", { name: "仅为 pi 开启" })).toBeNull();
+  await screen.findByText("添加");
+  expect(screen.queryByRole("button", { name: "仅 pi" })).toBeNull();
 });

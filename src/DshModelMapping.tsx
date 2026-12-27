@@ -125,7 +125,7 @@ export default function DshModelMapping({
           {catalog.loading ? "正在读取模型…" : "没有可用模型"}
         </p>
       )}
-      <div className="dsh-model-actions">
+      <div className="model-mapping-actions">
         <button
           type="button"
           className="secondary"

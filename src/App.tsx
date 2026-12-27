@@ -52,7 +52,11 @@ import AuthSyncNotice from "./AuthSyncNotice";
 import AccountPlan from "./AccountPlan";
 import LoadFailure from "./LoadFailure";
 import ProviderImports from "./ProviderImports";
-import { closeWindowDialogs, useWindowDialog } from "./window-dialogs";
+import {
+  closeWindowDialogs,
+  useWindowDialog,
+  windowDialogsUnsaved,
+} from "./window-dialogs";
 import iconSvg from "../assets/icon.svg";
 import { version } from "../package.json";
 import type { ProviderAction } from "./bridge-contracts";
@@ -271,9 +275,11 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
     async (question: string, stays = false) => {
       const turn = ++asked.current;
       if (!stays && !(await flushTestPrompt())) return false;
-      const dropped = stays
-        ? OVER_PAGES.some((name) => drafts.current.has(name))
-        : unsaved();
+      const dropped =
+        windowDialogsUnsaved() ||
+        (stays
+          ? OVER_PAGES.some((name) => drafts.current.has(name))
+          : unsaved());
       if (dropped && !(await confirmAction(question))) return false;
       if (gone.current || turn < went.current) return false;
       went.current = turn;

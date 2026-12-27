@@ -10,16 +10,13 @@ import { protocolNames } from "./client-protocols";
 import Modal from "./Modal";
 import { useTransientError } from "./transient-error";
 import { errorOf, type GatewayState } from "./types";
+import { useWindowDialog } from "./window-dialogs";
 import "./styles/pi-import.css";
 
 const sources: [PiImportSource, string][] = [
   ["pi", "pi 配置"],
   ["ccswitch", "CC Switch"],
 ];
-// An instance before v0.60.0 lists the other platforms' providers too; they
-// are neither shown, chosen nor imported.
-const supported = (item: PiImportItem) =>
-  sources.some(([source]) => source === item.source);
 const badges: Partial<Record<PiImportItem["status"], string>> = {
   imported: "已导入",
   needsKey: "需填写 Key",
@@ -53,6 +50,7 @@ export default function PiImport({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useTransientError();
+  useWindowDialog(close, busy, () => Object.values(keys).some(Boolean));
   // Without a preview there is nothing to import, so its failure stays until
   // the next read.
   const [previewError, setPreviewError] = useState("");
@@ -96,7 +94,7 @@ export default function PiImport({
       forget();
     };
   }, []);
-  const items = (preview?.items ?? []).filter(supported);
+  const items = preview?.items ?? [];
   const groups = sources
     .map(([source, label]) => ({
       source,

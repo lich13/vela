@@ -145,31 +145,16 @@ it("says so where CC Switch is not found", async () => {
   expect(dialog.queryByRole("checkbox")).toBeNull();
 });
 
-it("leaves out what an older instance offers from the other platforms", async () => {
-  // Before v0.60.0 the other platforms' gateways were sources too.
+it("offers to choose all of nothing where nothing is ready, and imports what a key was typed for", async () => {
   answer({
     ...preview,
-    items: [
-      ...preview.items.filter((item) => item.source === "pi"),
-      {
-        id: "codex:primary",
-        source: "codex",
-        name: "Codex Relay",
-        baseUrl: "https://codex.example.invalid/v1",
-        protocol: "responses",
-        models: [],
-        status: "ready",
-        reason: null,
-      },
-    ],
+    items: preview.items.filter((item) => item.source === "pi"),
   });
   const user = userEvent.setup();
   const { dialog } = await open();
   expect(
     dialog.getAllByRole("region").map((region) => region.getAttribute("aria-label")),
   ).toEqual(["pi 配置"]);
-  expect(dialog.queryByText("Codex Relay")).toBeNull();
-  // Nothing of pi's is ready, so there is nothing to choose all of.
   expect(dialog.getByRole("checkbox", { name: /^全选可导入/ })).toBeDisabled();
   await user.type(dialog.getByLabelText("team 的 API Key"), "fixture-typed-key");
   await user.click(dialog.getByRole("button", { name: "导入所选" }));

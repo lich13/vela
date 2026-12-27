@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewaySettings, GatewayState, ViewState } from "./types";
@@ -107,7 +107,7 @@ describe("gateway advanced settings", () => {
     );
   });
 
-  it("offers retry with null revision when saving an unedited form hits a conflict", async () => {
+  it("offers to save only while something is changed, and still to retry once a save failed", async () => {
     const user = userEvent.setup();
     const dirty = vi.fn();
     const save = vi
@@ -125,26 +125,108 @@ describe("gateway advanced settings", () => {
         save={save}
       />,
     );
+    const offered = (name = "保存参数") =>
+      screen.queryByRole("button", { name });
     await user.click(screen.getByText("故障策略"));
     const cooldown = screen.getByRole("spinbutton", {
       name: "额度／认证冷却 / 秒",
     });
+    expect(offered()).toBeNull();
     await user.clear(cooldown);
     await user.type(cooldown, "420");
     expect(dirty).toHaveBeenLastCalledWith(true);
+    expect(offered()).toBeInTheDocument();
     await user.clear(cooldown);
     await user.type(cooldown, "300");
     expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(offered()).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "保存参数" }));
+    await user.clear(cooldown);
+    await user.type(cooldown, "420");
+    await user.click(offered()!);
     expect(await screen.findByRole("alert")).toHaveTextContent("版本冲突");
+    expect(save).toHaveBeenLastCalledWith(
+      { ...codexState.settings, hardFailureCooldownSeconds: 420 },
+      "clean-rev",
+    );
+    // Put back as it was, the failed save is not forgotten.
+    await user.clear(cooldown);
+    await user.type(cooldown, "300");
     expect(dirty).toHaveBeenLastCalledWith(true);
-    expect(save).toHaveBeenLastCalledWith(codexState.settings, "clean-rev");
-    await user.click(screen.getByRole("button", { name: "重试" }));
+    await user.click(offered("重试")!);
     await waitFor(() =>
       expect(save).toHaveBeenLastCalledWith(codexState.settings, null),
     );
     expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(offered("重试")).toBeNull();
+  });
+
+  it("offers the save in the section it was edited in, for the one draft of both", async () => {
+    const user = userEvent.setup();
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(
+      <Advanced
+        clientId="codex"
+        settings={codexState.settings}
+        listener={{ ...codexState.listener, runningClients: [] }}
+        revision="clean-rev"
+        busy={false}
+        save={save}
+      />,
+    );
+    const policy = within(screen.getByText("故障策略").closest("details")!),
+      basic = within(screen.getByText("高级设置").closest("details")!);
+    const type = async (name: string, value: string) => {
+      const field = screen.getByRole("spinbutton", { name });
+      await user.clear(field);
+      await user.type(field, value);
+    };
+    await type("共享本地端口", "15723");
+    expect(basic.getByRole("button", { name: "保存参数" })).toBeInTheDocument();
+    expect(policy.queryByRole("button", { name: "保存参数" })).toBeNull();
+    await type("首字节 / 秒", "45");
+    await user.click(policy.getByRole("button", { name: "保存参数" }));
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        { ...codexState.settings, port: 15723, firstByteSeconds: 45 },
+        "clean-rev",
+      ),
+    );
+  });
+
+  it("shows how long a client is kept waiting at once, and the rest folded", () => {
+    render(
+      <Advanced
+        clientId="codex"
+        settings={codexState.settings}
+        listener={codexState.listener}
+        revision="clean-rev"
+        busy={false}
+        save={async () => {}}
+      />,
+    );
+    const all = screen.getByText("全部参数").closest("details")!;
+    const open = screen
+      .getByText("故障策略")
+      .closest("details")!
+      .querySelectorAll<HTMLInputElement>("input");
+    expect(
+      [...open]
+        .filter((input) => !all.contains(input))
+        .map((input) => input.getAttribute("aria-label")),
+    ).toEqual([
+      "首字节 / 秒",
+      "排队与重试等待 / 秒",
+      "最大重试次数",
+      "熔断等待 / 秒",
+      "断网探测与暂存",
+      "探测次数",
+      "断网时静默 / 秒",
+    ]);
+    expect(within(all).getByText("自定义规则")).toBeInTheDocument();
+    expect(
+      within(all).getByRole("spinbutton", { name: "流静默 / 秒" }),
+    ).toBeInTheDocument();
   });
 
   it("saves parameters edited before its own rule changes without a conflict", async () => {
@@ -269,7 +351,7 @@ describe("gateway advanced settings", () => {
     localStorage.setItem("vela.main.client", "codex");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByRole("button", { name: "添加" });
+    await screen.findByText("添加");
     await user.click(screen.getByText("故障策略"));
 
     expect(
@@ -321,7 +403,7 @@ describe("gateway advanced settings", () => {
     localStorage.setItem("vela.main.client", "claude");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByRole("button", { name: "添加" });
+    await screen.findByText("添加");
     await user.click(screen.getByText("故障策略"));
 
     expect(
@@ -362,7 +444,7 @@ describe("gateway advanced settings", () => {
     localStorage.setItem("vela.main.client", "claude");
     const user = userEvent.setup();
     render(<Gateway notify={() => {}} />);
-    await screen.findByRole("button", { name: "添加" });
+    await screen.findByText("添加");
     await user.click(screen.getByText("故障策略"));
 
     const probe = screen.getByRole("checkbox", { name: "断网探测与暂存" });
@@ -409,7 +491,7 @@ describe("gateway advanced settings", () => {
       localStorage.setItem("vela.main.client", clientId);
       const user = userEvent.setup();
       render(<Gateway notify={() => {}} />);
-      await screen.findByRole("button", { name: "添加" });
+      await screen.findByText("添加");
       await user.click(screen.getByText("故障策略"));
       expect(
         screen.getByRole("spinbutton", { name: "流静默 / 秒" }),

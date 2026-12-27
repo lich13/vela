@@ -95,6 +95,8 @@ async fn http_200_capacity_and_unknown_rejection_use_the_safe_backup_before_deli
                 crate::events::Reason::UpstreamService
             }
         );
+        // A row is told of before the batch that keeps its answer is over.
+        until(|| diagnostics.raw(&error.id).is_ok()).await;
         let raw = diagnostics.raw(&error.id).unwrap().unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&raw.body).unwrap()["message"],

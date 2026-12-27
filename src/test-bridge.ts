@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { GATEWAY_CLIENTS } from "./types";
+import { GATEWAY_CLIENTS, type ClientId } from "./types";
 
 const command = vi.fn();
 
@@ -20,28 +20,36 @@ export const mock = {
 export const calls = (name: string) =>
   command.mock.calls.filter(([called]) => called === name);
 
-/**
- * Stands in for `./bridge`:
- * `vi.mock("./bridge", async () => (await import("./test-bridge")).bridge)`.
- */
-const wrapCommandImpl = (impl?: (...args: any[]) => any) =>
+type Answer = (...args: any[]) => any;
+/** The directory of the gateways a test answers `get_gateway` with, where it answers none itself. */
+const directoryOf = async () => {
+  // Of all its answers, laid over one another: not told of as a call.
+  const answers = command.getMockImplementation();
+  const gateway = async (clientId: ClientId) => {
+    const state = await answers?.("get_gateway", { clientId });
+    return { providers: state?.providers ?? [], entryKeys: state?.entryKeys ?? [] };
+  };
+  return Object.fromEntries(
+    await Promise.all(
+      GATEWAY_CLIENTS.map(async (clientId) => [
+        clientId,
+        await gateway(clientId).catch(() => undefined),
+      ]),
+    ),
+  );
+};
+const wrapCommandImpl =
+  (impl?: Answer) =>
   async (name: string, ...rest: unknown[]) => {
+    if (name !== "get_gateway_directory") return impl?.(name, ...rest);
     try {
-      const result = await impl?.(name, ...rest);
-      if (result === undefined && name === "get_gateway_directory") {
-        throw { code: "UNSUPPORTED", message: "此实例不支持该操作" };
-      }
-      return result;
+      return (await impl?.(name, ...rest)) ?? (await directoryOf());
     } catch (err) {
       if (
-        name === "get_gateway_directory" &&
         err instanceof Error &&
-        /^Unexpected (?:fixture )?command: get_gateway_directory$/.test(
-          err.message,
-        )
-      ) {
-        throw { code: "UNSUPPORTED", message: "此实例不支持该操作" };
-      }
+        /^Unexpected (?:fixture )?command: /.test(err.message)
+      )
+        return directoryOf();
       throw err;
     }
   };
@@ -50,7 +58,7 @@ const rawMockImpl = mock.command.mockImplementation.bind(mock.command);
 const rawMockReset = mock.command.mockReset.bind(mock.command);
 const defaultCommandImpl = wrapCommandImpl();
 rawMockImpl(defaultCommandImpl);
-mock.command.mockImplementation = ((fn?: (...args: any[]) => any) =>
+mock.command.mockImplementation = ((fn?: Answer) =>
   rawMockImpl(fn ? wrapCommandImpl(fn) : defaultCommandImpl)) as typeof mock.command.mockImplementation;
 mock.command.mockReset = (() => {
   rawMockReset();
@@ -94,6 +102,10 @@ function tellAll(): Told {
   );
 }
 
+/**
+ * Stands in for `./bridge`:
+ * `vi.mock("./bridge", async () => (await import("./test-bridge")).bridge)`.
+ */
 export const bridge = {
   preview: false,
   command: mock.command,

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { command } from "./bridge";
 import Modal from "./Modal";
 import { errorOf, type ClientId, type GatewayState } from "./types";
 import { useTransientError } from "./transient-error";
+import { useWindowDialog } from "./window-dialogs";
 import { failureCategories, type FailureRule } from "./failure-policy-types";
 
 export default function FailureRuleDialog({
@@ -24,12 +25,14 @@ export default function FailureRuleDialog({
     category: "",
     ...initial,
   }));
+  const opened = useRef(rule);
   const [revision, setRevision] = useState<string | null>(null);
   const [ready, setReady] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useTransientError(),
     // The form cannot save without the revision, so this one stays.
     [readError, setReadError] = useState("");
+  useWindowDialog(close, busy, () => rule !== opened.current);
   useEffect(() => {
     let active = true;
     void command("get_gateway", { clientId })

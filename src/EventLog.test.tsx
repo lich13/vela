@@ -387,8 +387,8 @@ it("queries providers only on mount and keeps event names through filtering and 
   const user = userEvent.setup();
   render(<EventLog />);
   await screen.findByRole("button", { name: /模型不支持/ });
-  const gateways = () => calls("get_gateway");
-  expect(gateways()).toHaveLength(6);
+  const gateways = () => calls("get_gateway_directory");
+  expect(gateways()).toHaveLength(1);
   const initial = eventCalls().length;
   await user.selectOptions(
     screen.getByRole("combobox", { name: "客户端" }),
@@ -397,7 +397,7 @@ it("queries providers only on mount and keeps event names through filtering and 
   await waitFor(() => expect(eventCalls()).toHaveLength(initial + 1));
   await user.click(screen.getByRole("button", { name: "下一页" }));
   await waitFor(() => expect(eventCalls()).toHaveLength(initial + 2));
-  expect(gateways()).toHaveLength(6);
+  expect(gateways()).toHaveLength(1);
   act(() =>
     mock.listeners.get("gateway-state")?.({
       clientId: "codex",
@@ -632,11 +632,11 @@ it("refreshes within 250ms even while events keep arriving", async () => {
   }
 });
 
-it("keeps each client's latest gateway event when initial snapshots arrive late", async () => {
+it("keeps each client's latest gateway event when the names first read arrive late", async () => {
   let resolveInitial!: (value: unknown) => void;
   const original = mock.command.getMockImplementation()!;
   mock.command.mockImplementation((name, args) =>
-    name === "get_gateway" && args.clientId === "codex"
+    name === "get_gateway_directory"
       ? new Promise((resolve) => {
           resolveInitial = resolve;
         })
@@ -652,17 +652,17 @@ it("keeps each client's latest gateway event when initial snapshots arrive late"
   );
   await act(async () =>
     resolveInitial({
-      clientId: "codex",
-      providers: [{ id: "provider-1", name: "Old Provider" }],
+      codex: { providers: [{ id: "provider-1", name: "Old Provider" }] },
+      claude: { providers: [{ id: "provider-2", name: "Fixture Provider" }] },
     }),
   );
+  expect(
+    await screen.findByRole("option", { name: "Fixture Provider" }),
+  ).toBeInTheDocument();
   expect(
     screen.getByRole("cell", { name: /Fresh Provider/ }),
   ).toBeInTheDocument();
   expect(screen.queryByText("Old Provider")).not.toBeInTheDocument();
-  expect(
-    screen.getAllByRole("option", { name: "Fixture Provider" }).length,
-  ).toBeGreaterThan(0);
 });
 
 it("polls only the visible Antigravity tab and preserves the page and open detail", async () => {
@@ -890,20 +890,4 @@ it("offers Antigravity in the client filter and preserves live gateway-state upd
     within(providerSelect).queryByRole("option", { name: "Stale Agy Provider" }),
   ).not.toBeInTheDocument();
   expect(calls("get_gateway")).toHaveLength(0);
-});
-
-it("falls back to per-client get_gateway when a cold remote server rejects get_gateway_directory with UNSUPPORTED", async () => {
-  answer("get_gateway_directory", () =>
-    Promise.reject({
-      code: "UNSUPPORTED",
-      message: "服务器版本不支持此操作，请升级服务器上的 Vela",
-    }),
-  );
-  render(<EventLog />);
-  await screen.findByRole("button", { name: /模型不支持/ });
-  await waitFor(() => expect(calls("get_gateway")).toHaveLength(6));
-  const providerSelect = screen.getByRole("combobox", { name: "供应商" });
-  expect(
-    within(providerSelect).getByRole("option", { name: "Fixture Provider" }),
-  ).toBeInTheDocument();
 });
