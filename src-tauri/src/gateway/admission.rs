@@ -44,6 +44,16 @@ struct Shared {
     /// where both are.
     learned: Learned,
 }
+/// The heads of the lines a waiter has left, told so as this is dropped.
+#[derive(Default)]
+struct Released(Vec<Arc<Notify>>);
+impl Drop for Released {
+    fn drop(&mut self) {
+        for head in &self.0 {
+            head.notify_one();
+        }
+    }
+}
 struct WaitingEntry {
     ticket: u64,
     /// The providers it queues for: the ones that may take it now.
@@ -1103,6 +1113,8 @@ impl Scheduler {
                 continue;
             }
             {
+                // Declared before the lock is taken, it is dropped after it.
+                let mut released = Released::default();
                 let mut s = self.0.state.lock();
                 if !s.running || s.epoch != epoch {
                     break Err(Rejected::Stopped);
@@ -1250,7 +1262,6 @@ impl Scheduler {
                 let mut retry_in: Option<u64> = None;
                 rate_retry = None;
                 let ticket = waiting.as_ref().map(|w| w.ticket);
-                let mut released_wakes: Vec<Arc<Notify>> = Vec::new();
                 if let Some(ticket) = ticket {
                     if let Some(pos) = s.waiting.iter().position(|e| e.ticket == ticket) {
                         let unchanged = {
@@ -1266,7 +1277,7 @@ impl Scheduler {
                             for dropped in prev {
                                 if !s.waiting[pos].providers.contains(&dropped) {
                                     if let Some(wake) = s.head_waiter(&dropped) {
-                                        released_wakes.push(wake);
+                                        released.0.push(wake);
                                     }
                                 }
                             }
@@ -1338,19 +1349,10 @@ impl Scheduler {
                     {
                         // Re-enter connection selection before reserving a
                         // slot or RPM; the next admission rechecks all gates.
-                        drop(s);
-                        for wake in released_wakes {
-                            wake.notify_one();
-                        }
                         break 'admission Err(Rejected::Reconnect);
                     }
                     if let Some(mut permits) = Permits::acquire_for(route, requirement) {
                         if budget.traffic.as_ref().is_some_and(|t| !t.dispatch()) {
-                            drop(permits);
-                            drop(s);
-                            for wake in released_wakes {
-                                wake.notify_one();
-                            }
                             continue 'admission;
                         }
                         // Only from here on: the permits dropped above went
@@ -1386,26 +1388,14 @@ impl Scheduler {
                 // the rejection has no way to say otherwise.
                 cooling = (!any_ready).then_some(retry_in.unwrap_or(1));
                 if let Some(admission) = accepted {
-                    drop(s);
-                    for wake in released_wakes {
-                        wake.notify_one();
-                    }
                     break Ok(admission);
                 }
                 if let Some(retry) = rate_retry {
                     if immediate {
-                        drop(s);
-                        for wake in released_wakes {
-                            wake.notify_one();
-                        }
                         break Err(Rejected::RateLimited(retry));
                     }
                 }
                 if immediate {
-                    drop(s);
-                    for wake in released_wakes {
-                        wake.notify_one();
-                    }
                     break Err(cooling.map_or(Rejected::Timeout, Rejected::Cooling));
                 }
                 if waiting.is_none() {
@@ -1425,10 +1415,6 @@ impl Scheduler {
                         ticket,
                     });
                     let _ = self.0.events.send(());
-                }
-                drop(s);
-                for wake in released_wakes {
-                    wake.notify_one();
                 }
             }
             tokio::select! {
