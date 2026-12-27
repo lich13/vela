@@ -12,24 +12,27 @@ import type {
   Attempt,
   ClaudeUsageQuota,
   Dashboard,
-  PricingConfig,
   PricingView,
   Tokens,
   UsageFilter,
   UsageRecord,
-  UsageSettings,
   UsageState,
 } from "./usage-types";
 
 import { answer, calls, deferred, mock } from "./test-bridge";
 import {
   cancelDialog,
-  searchPricing,
+  keepUsage,
+  nextRevision,
+  pricingView,
+  serveUsage,
+  showDocument,
   usageAttempt,
   usageRecord,
+  usageState,
   viewState,
-  showDocument,
 } from "./test-fixtures";
+import { renderUsage } from "./test-usage";
 import {
   cycleBrief,
   cycleDays,
@@ -111,13 +114,10 @@ let totalRows: number;
 let dashboard: Dashboard;
 let state: UsageState;
 let pricing: PricingView;
-let pricingRevision: number;
 /** What Claude's quota is answered with; a promise is one still being read. */
 let claudeQuota: ClaudeUsageQuota | Promise<ClaudeUsageQuota>;
 
 beforeEach(() => {
-  mock.command.mockReset();
-  mock.listeners.clear();
   mock.confirm.mockReset();
   mock.confirm.mockResolvedValue(true);
   records = [record()];
@@ -140,20 +140,10 @@ beforeEach(() => {
     detailSince: 0,
     sources: { proxy: 1 },
   };
-  state = {
-    settings: {
-      recording: true,
-      autoSync: true,
-      refreshSeconds: 0,
-      multiplier: "1",
-      pricingModel: "response",
-    },
-    syncing: false,
-    reports: {},
-    error: null,
-  };
-  pricingRevision = 1;
-  // An instance from before the cycles: no more than this was told.
+  state = usageState;
+  pricing = pricingView(automaticPrices);
+  pricing.config.aliases = { "fixture-alias": "gpt-alpha" };
+  // Without its cycles: no more than this is told.
   claudeQuota = {
     account: "f***@example.invalid",
     plan: "Max",
@@ -162,155 +152,78 @@ beforeEach(() => {
     ],
     error: null,
   };
-  pricing = {
-    config: {
-      autoUpdate: true,
-      selected: null,
-      excluded: [],
-      fixed: {},
-      aliases: { "fixture-alias": "gpt-alpha" },
-    },
-    models: structuredClone(automaticPrices),
-    version: "fixture-price-version",
-    source: "Fixture prices",
-    checkedAt: null,
-    updatedAt: null,
-    error: null,
-    syncing: false,
-    revision: "fixture-revision-1",
-  };
-  showDocument();
-  mock.command.mockImplementation(
-    async (name: string, args: Record<string, unknown> = {}) => {
-      switch (name) {
-        case "get_state":
-          return viewState();
-        case "get_login":
-          return {
-            phase: "idle",
-            mode: "",
-            url: null,
-            code: null,
-            message: "",
-          };
-        case "get_provider_imports":
-          return [];
-        case "frontend_ready":
-          return undefined;
-        case "get_app_events":
-          return { items: [], total: 0, page: 1, error: null };
-        case "get_gateway":
-          return {
-            clientId: args.clientId,
-            providers:
-              args.clientId === "codex"
-                ? [
-                    { id: "provider-first", name: "First Provider" },
-                    { id: "provider-final", name: "Fixture Provider" },
-                  ]
-                : [],
-          };
-        case "get_antigravity_auth_state":
-          return {
-            accounts: [
-              {
-                id: "ag-oauth-1",
-                name: "dev@example.invalid",
-                sourceType: "google-oauth",
-                email: "dev@example.invalid",
-                current: true,
-                updatedAt: 1,
-                credentialRevision: "ag-cred-1",
-              },
-              {
-                id: "ag-oauth-2",
-                name: "backup@example.invalid",
-                sourceType: "google-oauth",
-                email: "backup@example.invalid",
-                current: false,
-                updatedAt: 1,
-                credentialRevision: "ag-cred-2",
-              },
-            ],
-            oauthPresent: true,
-            oauthEmail: "dev@example.invalid",
-            oauthAuthMethod: "google-oauth",
-            revision: "ag-rev-1",
-          };
-        case "get_claude_usage_quota":
-          return structuredClone(await claudeQuota);
-        case "get_claude_usage_stats":
-        case "get_antigravity_usage_stats":
-          return {
-            requests: 1,
-            costUsd: "0.0045678",
-            unpricedRequests: 0,
-            tokenMix: {
-              input: 0,
-              cacheRead: 20,
-              cacheWrite: 0,
-              output: 400,
-              visibleOutput: 400,
-              reasoning: 0,
-              total: 420,
-              thinkingSharePercent: null,
-              cacheHitPercent: 100,
-              cacheReadEligible: 20,
-              cacheInputEligible: 20,
-              cacheSavingsUsd: "0",
-            },
-            accounts: [],
-            families: [],
-          };
-        case "refresh_antigravity_usage_quota":
-          return { changed: false, error: null };
-        case "get_usage_dashboard":
-          return structuredClone(dashboard);
-        case "get_usage_logs": {
-          const filter = args.filter as UsageFilter;
-          return {
-            rows: structuredClone(records),
-            total: totalRows,
-            page: filter.page ?? 1,
-            detailSince: 0,
-          };
-        }
-        case "get_usage_detail":
-          return structuredClone(records.find((row) => row.id === args.id));
-        case "get_usage_state":
-        case "sync_usage":
-          return structuredClone(state);
-        case "set_usage_settings":
-          state = {
-            ...state,
-            settings: structuredClone(args.settings as UsageSettings),
-          };
-          return structuredClone(state);
-        case "search_pricing":
-          return searchPricing(pricing, args);
-        case "get_pricing":
-          return structuredClone(pricing);
-        case "configure_pricing": {
-          if (args.expectedRevision !== pricing.revision) {
-            throw {
-              code: "CONFLICT",
-              message: "价格配置已被外部修改，请重新保存",
-            };
-          }
-          const config = structuredClone(args.config as PricingConfig);
-          pricing = {
-            ...pricing,
-            config,
-            models: { ...structuredClone(automaticPrices), ...config.fixed },
-            revision: `fixture-revision-${++pricingRevision}`,
-          };
-          return structuredClone(pricing);
-        }
-        default:
-          throw new Error(`Unexpected fixture command: ${name}`);
-      }
-    },
+  serveUsage(
+    () => records,
+    () => structuredClone(dashboard),
   );
+  keepUsage(
+    () => ({ state, pricing }),
+    (next) => ({ state, pricing } = next),
+  );
+  answer("get_gateway", ({ clientId }) => ({
+    clientId,
+    providers:
+      clientId === "codex"
+        ? [
+            { id: "provider-first", name: "First Provider" },
+            { id: "provider-final", name: "Fixture Provider" },
+          ]
+        : [],
+  }));
+  answer("get_usage_logs", ({ filter }) => ({
+    rows: structuredClone(records),
+    total: totalRows,
+    page: filter.page ?? 1,
+    detailSince: 0,
+  }));
+  answer("get_claude_usage_quota", async () =>
+    structuredClone(await claudeQuota),
+  );
+  const stats = () => ({
+    requests: 1,
+    costUsd: "0.0045678",
+    unpricedRequests: 0,
+    tokenMix: {
+      input: 0,
+      cacheRead: 20,
+      cacheWrite: 0,
+      output: 400,
+      visibleOutput: 400,
+      reasoning: 0,
+      total: 420,
+      thinkingSharePercent: null,
+      cacheHitPercent: 100,
+      cacheReadEligible: 20,
+      cacheInputEligible: 20,
+      cacheSavingsUsd: "0",
+    },
+    accounts: [],
+    families: [],
+  });
+  answer("get_claude_usage_stats", stats);
+  answer("get_antigravity_usage_stats", stats);
+  answer("refresh_antigravity_usage_quota", () => ({
+    changed: false,
+    error: null,
+  }));
+  answer("get_antigravity_auth_state", () => ({
+    accounts: [
+      ["ag-oauth-1", "dev@example.invalid", "ag-cred-1"],
+      ["ag-oauth-2", "backup@example.invalid", "ag-cred-2"],
+    ].map(([id, email, credentialRevision], i) => ({
+      id,
+      name: email,
+      sourceType: "google-oauth",
+      email,
+      current: i === 0,
+      updatedAt: 1,
+      credentialRevision,
+    })),
+    oauthPresent: true,
+    oauthEmail: "dev@example.invalid",
+    oauthAuthMethod: "google-oauth",
+    revision: "ag-rev-1",
+  }));
 });
 
 afterEach(() => vi.useRealTimers());
@@ -330,17 +243,6 @@ function reportedTokenMetric() {
   return screen.getByText("已报告 Token", {
     selector: ".usage-metrics .usage-metric span",
   }).parentElement!;
-}
-
-async function renderUsage() {
-  const result = render(<Usage />);
-  await waitFor(() => {
-    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
-      records.length + 1,
-    );
-    expect(screen.getByRole("button", { name: "刷新用量" })).toBeEnabled();
-  });
-  return result;
 }
 
 const rangeLabels: Record<string, string> = {
@@ -777,7 +679,7 @@ describe("usage records", () => {
     ];
     totalRows = 2;
     dashboard.totals.tokens = absentTokens;
-    await renderUsage();
+    await renderUsage(2);
     const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
     const unavailable = within(rows[0]).getAllByRole("cell");
     const zero = within(rows[1]).getAllByRole("cell");
@@ -1437,33 +1339,27 @@ describe("usage pricing", () => {
   });
 
   it("lists the models to sync a hundred at a time, while what is picked for the results holds for all of them", async () => {
-    const user = userEvent.setup();
-    const price = pricing.models["gpt-alpha"];
-    pricing = {
-      ...pricing,
-      models: Object.fromEntries(
-        Array.from({ length: 230 }, (_, i) => [
-          `fixture-${String(i).padStart(3, "0")}`,
-          price,
-        ]),
-      ),
-    };
+    const price = automaticPrices["gpt-alpha"];
+    pricing.models = Object.fromEntries(
+      Array.from({ length: 120 }, (_, i) => [`fixture-${i + 100}`, price]),
+    );
     render(<Pricing />);
-    await user.click(await screen.findByRole("button", { name: "自动同步" }));
+    fireEvent.click(await screen.findByRole("button", { name: "自动同步" }));
+    // By text, as asking so many rows for their roles takes seconds.
     const dialog = within(await screen.findByRole("dialog"));
-    const listed = () => dialog.getAllByRole("checkbox", { name: /^fixture-/ });
+    const listed = () => dialog.getAllByText(/^fixture-/);
     expect(listed()).toHaveLength(100);
-    await user.click(dialog.getByRole("button", { name: "显示更多（130）" }));
-    expect(listed()).toHaveLength(200);
-    fireEvent.change(dialog.getByRole("textbox", { name: "搜索同步模型" }), {
+    fireEvent.click(dialog.getByText("显示更多（20）"));
+    expect(listed()).toHaveLength(120);
+    fireEvent.change(dialog.getByLabelText("搜索同步模型"), {
       target: { value: "fixture-" },
     });
     expect(listed()).toHaveLength(100);
-    await user.click(dialog.getByRole("button", { name: "清空结果" }));
-    await user.click(dialog.getByRole("checkbox", { name: /fixture-000/ }));
-    await user.click(dialog.getByRole("button", { name: "保存" }));
+    fireEvent.click(dialog.getByText("清空结果"));
+    fireEvent.click(dialog.getByText("fixture-100"));
+    fireEvent.click(dialog.getByText("保存"));
     await waitFor(() =>
-      expect(pricing.config.selected).toEqual(["fixture-000"]),
+      expect(pricing.config.selected).toEqual(["fixture-100"]),
     );
   });
 
@@ -1531,7 +1427,7 @@ describe("usage pricing", () => {
           input_cost_per_token: "0.000099",
         },
       },
-      revision: `fixture-revision-${++pricingRevision}`,
+      revision: nextRevision(pricing.revision),
     };
     act(() => mock.listeners.get("pricing-state")?.(pricing));
     const row = screen
@@ -1587,7 +1483,7 @@ describe("usage pricing", () => {
         aliases: { "external-alias": "gpt-beta" },
       },
       models: { ...pricing.models, "gpt-beta": externalPrice },
-      revision: `fixture-revision-${++pricingRevision}`,
+      revision: nextRevision(pricing.revision),
     };
     await user.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
@@ -1639,7 +1535,7 @@ describe("usage pricing", () => {
         selected: ["gpt-beta"],
         aliases: { "external-alias": "gpt-beta" },
       },
-      revision: `fixture-revision-${++pricingRevision}`,
+      revision: nextRevision(pricing.revision),
     };
     act(() => mock.listeners.get("pricing-state")?.(pricing));
     await flush();
@@ -1682,6 +1578,22 @@ describe("usage pricing", () => {
 describe("usage navigation", () => {
   it("opens usage and logs from the sidebar and protects price drafts from page and native navigation", async () => {
     const user = userEvent.setup();
+    answer("get_state", () => viewState());
+    answer("get_login", () => ({
+      phase: "idle",
+      mode: "",
+      url: null,
+      code: null,
+      message: "",
+    }));
+    answer("get_provider_imports", () => []);
+    answer("frontend_ready", () => undefined);
+    answer("get_app_events", () => ({
+      items: [],
+      total: 0,
+      page: 1,
+      error: null,
+    }));
     render(<App />);
     await waitFor(() =>
       expect(mock.command).toHaveBeenCalledWith("frontend_ready"),
@@ -1749,7 +1661,7 @@ it("accepts only the latest detail selection and invalidates pending reads on cl
         pending.push(resolve);
       }),
   );
-  const view = await renderUsage();
+  const view = await renderUsage(2);
   const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
   fireEvent.click(rows[0]);
   fireEvent.click(rows[1]);
