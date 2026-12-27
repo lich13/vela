@@ -719,9 +719,12 @@ p {
 
 .instance-menu .menu-popover {
   left: 0;
-  top: 40px;
   max-height: 60vh;
   overflow-y: auto;
+}
+
+.instance-menu .menu-popover:not(.up) {
+  top: 40px;
 }
 
 .instance-menu .menu-popover button[aria-pressed="true"] {
@@ -729,7 +732,7 @@ p {
   font-weight: 600;
 }
 
-.instance-menu .instance-manage {
+.instance-menu .menu-popover button:not([aria-pressed]) {
   color: var(--muted);
 }
 

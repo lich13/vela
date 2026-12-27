@@ -654,17 +654,17 @@ it("the quick panel offers instances only once a server exists", async () => {
 it("the instance menu closes on Escape, which it keeps from the panel, and on a press outside", async () => {
   serve({ machines: [tokyo] });
   const user = userEvent.setup();
-  const escaped = vi.fn((event: KeyboardEvent) => event.defaultPrevented);
+  const escaped = vi.fn();
   document.addEventListener("keydown", escaped);
   render(<QuickInstances />);
   const menu = screen.getByLabelText(/^当前实例/).closest("details")!;
   await openMenu(user);
   await user.keyboard("{Escape}");
   expect(menu).not.toHaveAttribute("open");
-  expect(escaped).toHaveLastReturnedWith(true);
+  expect(escaped).not.toHaveBeenCalled();
   // Closed, Escape is the panel's again.
   await user.keyboard("{Escape}");
-  expect(escaped).toHaveLastReturnedWith(false);
+  expect(escaped).toHaveBeenCalledTimes(1);
   await openMenu(user);
   await user.click(document.body);
   expect(menu).not.toHaveAttribute("open");

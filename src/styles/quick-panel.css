@@ -79,7 +79,7 @@ body:has(.quick-panel),
   height: 30px;
 }
 
-.quick-instances .instance-menu .menu-popover {
+.quick-instances .instance-menu .menu-popover:not(.up) {
   top: 34px;
 }
 
