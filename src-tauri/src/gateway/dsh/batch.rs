@@ -84,6 +84,11 @@ impl Gateway {
                 return Err(conflict());
             }
             let mut next = s.store.clone();
+            if let Some(saved) = settle_gone(&self.0.data, home, &mut next, &s.revision)? {
+                s.revision = saved;
+                self.replace_store(&mut s, next.clone());
+                revision = self.view_revision(&s);
+            }
             let detached = settle_detached(home, &mut next)?;
             // A profile that left by the user's choice, or was pointed
             // elsewhere in DSH while it was not attached, comes back

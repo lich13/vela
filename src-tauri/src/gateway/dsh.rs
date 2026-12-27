@@ -499,6 +499,12 @@ fn profile_dir(home: &Path, profile: &str) -> Result<PathBuf> {
     editor::no_symlinks(home, &path)?;
     Ok(path)
 }
+/// Whether the directory of a profile is no longer there at all. One that is
+/// there and cannot be read, or has lost its manifest, is not gone.
+fn gone(home: &Path, profile: &str) -> bool {
+    std::fs::symlink_metadata(home.join("profiles").join(profile))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
@@ -1375,23 +1381,53 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
         input.patch.before.as_deref().unwrap_or("[]"),
         patch_text(&patch_file, &current)?,
     );
-    input.environment.after = env_set(
-        input.environment.before.as_deref().unwrap_or(""),
+    restore_environment(snapshot, &mut input.environment)?;
+    restore_reference(snapshot, &mut input.credentials)?;
+    overlays::restore(snapshot, input)?;
+    check_written(input)
+}
+fn restore_environment(snapshot: &Snapshot, file: &mut Change) -> Result<()> {
+    file.after = env_set(
+        file.before.as_deref().unwrap_or(""),
         env_value(snapshot.environment.before.as_deref().unwrap_or(""))?.as_deref(),
     )?;
-    let (credential_file, doc) = credential_file(input.credentials.before.as_deref())?;
+    Ok(())
+}
+fn restore_reference(snapshot: &Snapshot, file: &mut Change) -> Result<()> {
+    let (credential_file, doc) = credential_file(file.before.as_deref())?;
     let refs = mapping(&doc.as_mapping().unwrap(), "refs")?;
     restore_field(
         &refs,
         KEY,
         reference(snapshot.credentials.before.as_deref())?,
     );
-    input.credentials.after = refold(
-        input.credentials.before.as_deref().unwrap_or_default(),
+    file.after = refold(
+        file.before.as_deref().unwrap_or_default(),
         credential_file.to_string(),
     );
-    overlays::restore(snapshot, input)?;
-    check_written(input)
+    Ok(())
+}
+/// The files the profiles share with what the gateway wrote into them taken
+/// back, where no profile is left to do it with. What no longer stands as
+/// written is the user's, and is left as it is.
+fn restored_shared(home: &Path, snapshot: &Snapshot) -> Result<Vec<(PathBuf, Change)>> {
+    let mut files = vec![];
+    let path = home.join(".env");
+    let mut environment = Change::read(&path)?;
+    let held = env_value(environment.before.as_deref().unwrap_or(""))?;
+    if held.is_some() && held == env_value(&snapshot.environment.after)? {
+        restore_environment(snapshot, &mut environment)?;
+        files.push((path, environment));
+    }
+    let path = home.join(".credentials.yaml");
+    let mut credentials = Change::read(&path)?;
+    let held = reference(credentials.before.as_deref())?;
+    if held.is_some() && equal(held, reference(Some(&snapshot.credentials.after))?) {
+        restore_reference(snapshot, &mut credentials)?;
+        files.push((path, credentials));
+    }
+    files.extend(overlays::restored(home, snapshot)?);
+    Ok(files)
 }
 /// The text of an edited patch. One left with no rows is written `[]`.
 fn patch_text(file: &YamlFile, seq: &Sequence) -> Result<String> {
@@ -1404,6 +1440,49 @@ fn patch_text(file: &YamlFile, seq: &Sequence) -> Result<String> {
     }
     sequence(&raw)?;
     Ok(raw)
+}
+/// Gives up the profiles whose directories are gone: nothing is left of one to
+/// put back, or to attach again. With the last that was attached goes what
+/// the gateway wrote into the files the profiles share. Returns the revision
+/// the store was saved at, where any profile was given up.
+fn settle_gone(
+    data: &Path,
+    home: &Path,
+    store: &mut super::model::Store,
+    expected: &str,
+) -> Result<Option<String>> {
+    let Some(before) = store.dsh.take() else {
+        return Ok(None);
+    };
+    let mut profiles = before.entries();
+    let count = profiles.len();
+    profiles.retain(|name, _| !gone(home, name));
+    if profiles.len() == count {
+        store.dsh = Some(before);
+        return Ok(None);
+    }
+    let active = profiles.values().any(|p| p.active);
+    let shared = if before.active && !active {
+        restored_shared(home, &before)?
+    } else {
+        vec![]
+    };
+    let first = profiles.values().find(|p| p.active);
+    if let Some(first) = first.or_else(|| profiles.values().next()).cloned() {
+        let mut dsh = before;
+        if !profiles.contains_key(&dsh.options.profile) {
+            dsh.options = first.options;
+            dsh.patch = first.patch;
+            dsh.web = first.web;
+        }
+        dsh.active = active;
+        dsh.profiles = profiles;
+        store.dsh = Some(dsh);
+    } else if let Some(resume) = store.resume.as_mut() {
+        // Nothing is left to come back attached.
+        resume.desired = false;
+    }
+    transact(data, home, BTreeMap::new(), shared, store, expected).map(Some)
 }
 /// A change that was cut off after it rewrote a profile's patch and before it
 /// saved the store leaves that profile recorded as attached. A profile whose
@@ -1661,35 +1740,22 @@ fn settle_tools(home: &Path, store: &mut super::model::Store) -> (bool, Result<(
 /// transaction itself: a failed write puts the already written files back.
 struct Transaction {
     home: PathBuf,
-    profile: String,
-    patch: Change,
-    environment: Change,
-    credentials: Change,
-    home_patch: Option<Change>,
-    settings: Option<Change>,
-    store: Change,
     patches: BTreeMap<String, Change>,
+    /// The files the profiles share.
+    shared: Vec<(PathBuf, Change)>,
+    store: Change,
 }
 impl Transaction {
     fn files(&self, data: &Path) -> Result<Vec<(PathBuf, &Change)>> {
-        let dir = profile_dir(&self.home, &self.profile)?;
-        let mut files = vec![
-            (dir.join(PATCH), &self.patch),
-            (self.home.join(".env"), &self.environment),
-            (self.home.join(".credentials.yaml"), &self.credentials),
-        ];
-        if let Some(change) = &self.home_patch {
-            files.push((self.home.join(PATCH), change));
-        }
-        if let Some(change) = &self.settings {
-            files.push((self.home.join("settings.yaml"), change));
-        }
+        let mut files = vec![];
         for (profile, change) in &self.patches {
-            if profile == &self.profile {
-                return Err(error("DSH 恢复事务包含重复 profile"));
-            }
             files.push((profile_dir(&self.home, profile)?.join(PATCH), change));
         }
+        files.extend(
+            self.shared
+                .iter()
+                .map(|(path, change)| (path.clone(), change)),
+        );
         files.push((data.join("gateway.json"), &self.store));
         for (path, _) in &files {
             editor::no_symlinks(&self.home, path)?;
@@ -1773,23 +1839,42 @@ fn commit_patches(
     input: &Input,
     store: &super::model::Store,
     expected: &str,
-    patches: BTreeMap<String, Change>,
+    mut patches: BTreeMap<String, Change>,
 ) -> Result<String> {
     input.unchanged_layers()?;
+    let profile = input.dir.file_name().unwrap().to_string_lossy();
+    patches.insert(profile.into_owned(), input.patch.clone());
+    let mut shared = vec![
+        (home.join(".env"), input.environment.clone()),
+        (home.join(".credentials.yaml"), input.credentials.clone()),
+    ];
+    for (file, change) in [
+        (PATCH, &input.home_patch),
+        ("settings.yaml", &input.settings),
+    ] {
+        shared.extend(change.clone().map(|change| (home.join(file), change)));
+    }
+    transact(data, home, patches, shared, store, expected)
+}
+/// Writes the profiles' patches, the files they share and the store together,
+/// or none of them. Returns the store's revision.
+fn transact(
+    data: &Path,
+    home: &Path,
+    patches: BTreeMap<String, Change>,
+    shared: Vec<(PathBuf, Change)>,
+    store: &super::model::Store,
+    expected: &str,
+) -> Result<String> {
     let before = data_text(&data.join("gateway.json"))?;
     if storage::revision(before.as_deref().map(str::as_bytes)) != expected {
         return Err(conflict());
     }
     let after = serde_json::to_string_pretty(store).map_err(|_| error("无法生成 DSH 接入事务"))?;
     let tx = Transaction {
-        patches,
         home: home.to_owned(),
-        profile: input.dir.file_name().unwrap().to_string_lossy().into(),
-        patch: input.patch.clone(),
-        environment: input.environment.clone(),
-        credentials: input.credentials.clone(),
-        home_patch: input.home_patch.clone(),
-        settings: input.settings.clone(),
+        patches,
+        shared,
         store: Change {
             before,
             after: after.clone(),
@@ -1831,6 +1916,9 @@ pub(super) fn commit_mapping(
     let mut inputs = vec![];
     let mut merged = snapshot.clone();
     for profile in snapshot.active_profiles() {
+        if gone(home, &profile.options.profile) {
+            continue;
+        }
         let mut input = Input::read(home, &profile.options.profile)?;
         let mut options = profile.options.clone();
         options.model = None;
@@ -2121,7 +2209,7 @@ impl Gateway {
         let preserve = pi_only.is_none();
         let wished = |next: &mut super::model::Store| {
             if let Some(resume) = next.resume.as_mut() {
-                resume.desired = preserve;
+                resume.desired = preserve && next.dsh.is_some();
             }
             if let Some(pi_only) = pi_only {
                 next.pi_only = pi_only;
@@ -2134,9 +2222,14 @@ impl Gateway {
         let mut settled = false;
         if let Some(home) = &home {
             let mut next = s.store.clone();
+            if let Some(revision) = settle_gone(&self.0.data, home, &mut next, &s.revision)? {
+                s.revision = revision;
+                self.replace_store(s, next.clone());
+                settled = true;
+            }
             // The loop below records the intent with the last profile it
             // restores; it may have none left to restore.
-            settled = settle_detached(home, &mut next)?;
+            settled |= settle_detached(home, &mut next)?;
             // A profile that left by the user's choice is given back without
             // its default, which is theirs.
             if settle_away(home, &mut next) || settled {

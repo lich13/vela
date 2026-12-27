@@ -1830,3 +1830,157 @@ async fn a_default_picked_above_the_profiles_while_none_was_attached_is_not_take
         }
     }
 }
+
+/// Attaches `profile` alone.
+async fn attach_one(home: &Path, gateway: &Gateway, profile: &str) -> Batch {
+    let options = Options {
+        profile: profile.into(),
+        ..options()
+    };
+    let revision = gateway.try_view().unwrap().revision;
+    gateway
+        .attach_dsh_profiles(home, options, false, &revision, None, false)
+        .await
+        .unwrap()
+}
+/// The files the profiles share, as they stand.
+fn shared_files(home: &Path) -> [Option<String>; 4] {
+    [".env", ".credentials.yaml", PATCH, "settings.yaml"]
+        .map(|file| fs::read_to_string(home.join(file)).ok())
+}
+fn remove_profile(home: &Path, profile: &str) {
+    fs::remove_dir_all(home.join("profiles").join(profile)).unwrap();
+}
+
+#[tokio::test]
+async fn a_profile_deleted_while_attached_holds_up_neither_the_stop_nor_the_others() {
+    let (home, parent, gateway) = fixture();
+    attach_all(home.path(), &gateway).await;
+    remove_profile(home.path(), "desktop");
+    // What is saved meanwhile is still written to the profiles there are.
+    let id = gateway.view().providers[0].id.clone();
+    let mapping = ModelMapping(BTreeMap::from([(
+        models::FLASH.into(),
+        Some("fixture-model".into()),
+    )]));
+    gateway
+        .edit(
+            crate::gateway::Edit::DshModelsProvider { id, mapping },
+            &gateway.view().revision,
+            home.path(),
+        )
+        .unwrap();
+    // A profile that is there and cannot be read is not taken for gone.
+    let manifest = home.path().join("profiles/web/package.json");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::remove_file(&manifest).unwrap();
+    assert!(gateway.stop_dsh(false).await.is_err());
+    assert!(active(&gateway).contains(&"web".to_owned()));
+    fs::write(&manifest, text).unwrap();
+
+    // Vela starts again after a crash: the others come back attached.
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    gateway.resume(home.path()).await.unwrap();
+    assert_eq!(active(&gateway), ["headless", "web"]);
+    remove_profile(home.path(), "headless");
+    let view = gateway
+        .set_pi_only(true, &gateway.view().revision, home.path())
+        .await
+        .unwrap();
+    assert!(view.pi_only && active(&gateway).is_empty());
+    assert!(!routed(home.path(), "web"));
+    for text in shared_files(home.path()).into_iter().flatten() {
+        assert!(!text.contains(KEY) && !text.contains(ROUTE), "{text}");
+    }
+    gateway
+        .set_pi_only(false, &view.revision, home.path())
+        .await
+        .unwrap();
+    // One deleted while the gateway was off is not attached again.
+    let mut batch = attach_one(home.path(), &gateway, "web").await;
+    fs::create_dir_all(home.path().join("profiles/extra")).unwrap();
+    fs::write(
+        home.path().join("profiles/extra/package.json"),
+        r#"{"dsh":{"profile":{"bundles":["fixture-missing-bundle"]}}}"#,
+    )
+    .unwrap();
+    assert_eq!(batch.results[0].status, "success");
+    batch = attach_one(home.path(), &gateway, "extra").await;
+    assert_eq!(batch.results[0].status, "success");
+    gateway.stop_dsh(false).await.unwrap();
+    remove_profile(home.path(), "extra");
+    gateway
+        .start(&gateway.view().revision, home.path())
+        .await
+        .unwrap();
+    assert_eq!(active(&gateway), ["web"]);
+    gateway.stop_dsh(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn deleting_the_only_attached_profile_still_gives_the_shared_files_back() {
+    for quit in [false, true] {
+        let (home, parent, gateway) = fixture();
+        fs::write(home.path().join(".env"), "FIXTURE_OTHER=kept\n").unwrap();
+        fs::write(home.path().join(PATCH), DESKTOP).unwrap();
+        fs::write(
+            home.path().join("settings.yaml"),
+            "agent-default-model: {provider: relay, model: fixture-model}\nunrelated: keep\n",
+        )
+        .unwrap();
+        assert_eq!(
+            attach_one(home.path(), &gateway, "desktop").await.results[0].status,
+            "success"
+        );
+        for text in shared_files(home.path()) {
+            let text = text.unwrap();
+            assert!(text.contains(KEY) || text.contains(ROUTE), "{text}");
+        }
+        remove_profile(home.path(), "desktop");
+        assert!(!gateway.stop_dsh(quit).await.unwrap().running);
+        let given_back = |home: &Path| {
+            let [env, credentials, patch, settings] = shared_files(home).map(Option::unwrap);
+            assert_eq!(env, "FIXTURE_OTHER=kept\n");
+            assert!(credentials.contains("fixture-provider-secret") && !credentials.contains(KEY));
+            assert!(
+                patch.contains("another:") && !patch.contains(ROUTE),
+                "{patch}"
+            );
+            assert!(settings.contains("unrelated: keep") && !settings.contains(ROUTE));
+        };
+        given_back(home.path());
+        // Nothing is left to come back to.
+        assert!(!desired(&gateway));
+        let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+        gateway.resume(home.path()).await.unwrap();
+        assert!(!gateway.view().running);
+        given_back(home.path());
+        // The rest can be attached as ever.
+        assert_eq!(
+            attach_one(home.path(), &gateway, "web").await.results[0].status,
+            "success"
+        );
+        gateway.stop_dsh(false).await.unwrap();
+        given_back(home.path());
+    }
+
+    // What the user changed of the shared files since is theirs.
+    let (home, parent, gateway) = fixture();
+    attach_one(home.path(), &gateway, "desktop").await;
+    let token = gateway.0.inner.lock().store.local_token.clone();
+    let environment = home.path().join(".env");
+    let changed = fs::read_to_string(&environment)
+        .unwrap()
+        .replace(&token, "fixture-external-key");
+    fs::write(&environment, &changed).unwrap();
+    remove_profile(home.path(), "desktop");
+    // Vela starts again after a crash, and says why DSH is not taken over.
+    let (_parent, gateway) = reopen(home.path(), parent, gateway).await;
+    let error = gateway.resume(home.path()).await.err().unwrap();
+    assert!(error.message.contains("profile"), "{}", error.message);
+    assert!(!gateway.view().running && !desired(&gateway));
+    let [env, credentials, ..] = shared_files(home.path()).map(Option::unwrap_or_default);
+    assert_eq!(env, changed);
+    assert!(!credentials.contains(KEY));
+    gateway.resume(home.path()).await.unwrap();
+}
