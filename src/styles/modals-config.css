@@ -181,12 +181,6 @@
   overflow-wrap: anywhere;
 }
 
-.settings-content .setting-row input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
-}
-
 .setting-value {
   display: flex;
   gap: 6px;
@@ -201,31 +195,9 @@
   width: 100%;
 }
 
-.settings-content input:not([type="checkbox"]),
+.settings-content input,
 .settings-content select {
-  height: 36px;
-  padding: 7px 11px;
-  background: var(--surface-subtle);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  font: inherit;
   font-size: 13px;
-  min-width: 0;
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.settings-content input:not([type="checkbox"]):hover:not(:disabled),
-.settings-content select:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-
-.settings-content input:not([type="checkbox"]):focus,
-.settings-content select:focus {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
 }
 
 .settings-content input:disabled {
@@ -494,14 +466,14 @@
   border-top: 1px solid var(--line);
 }
 
-.settings-content .pi-model-table input:not([type="checkbox"]),
-.settings-content .pi-model-table select {
+.pi-model-table input:not([type="checkbox"]),
+.pi-model-table select {
   width: 9em;
-  height: 30px;
-  padding: 4px 8px;
+  height: 32px;
+  padding: 0 8px;
 }
 
-.settings-content .pi-model-table input[type="number"] {
+.pi-model-table input[type="number"] {
   width: 7em;
 }
 
@@ -532,12 +504,10 @@
   font-size: 12px;
 }
 
-.dsh-file-selectors select {
-  padding: 6px 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  background: var(--surface);
-  color: var(--ink);
+.dsh-file-selectors select,
+.config-file select {
+  height: 32px;
+  font-size: 12px;
 }
 
 .dsh-source-editor {
@@ -570,7 +540,6 @@
 
 .dsh-mapping-row select,
 .dsh-mapping-row input {
-  min-width: 0;
   width: 100%;
 }
 

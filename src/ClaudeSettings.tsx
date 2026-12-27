@@ -83,7 +83,7 @@ function Switch({
 }) {
   return (
     <span
-      className="config-switch"
+      className="switch config-switch"
       data-state={!unset ? undefined : on === undefined ? "unknown" : "default"}
     >
       <input

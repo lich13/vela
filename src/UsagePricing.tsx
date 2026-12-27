@@ -256,7 +256,7 @@ export default function Pricing({
   return (
     <section className="usage-pricing">
       <div className="usage-pricing-toolbar">
-        <label className="usage-search">
+        <label className="search">
           <Search size={15} />
           <input
             aria-label="搜索价格模型"

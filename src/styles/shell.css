@@ -257,39 +257,16 @@
   font-variant-numeric: tabular-nums;
 }
 
-label.search {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--muted);
-  background: var(--surface);
-  border: 1px solid var(--line);
+.list-tools .search {
+  height: 32px;
+  padding: 0 12px;
   border-radius: var(--radius-pill);
-  padding: 6px 12px;
-  max-width: 220px;
   box-shadow: var(--shadow-sm);
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
 }
 
-label.search:focus-within {
-  border-color: var(--accent);
-  box-shadow:
-    var(--focus-ring),
-    var(--shadow-sm);
-}
-
-label.search input {
-  background: none;
-  border: 0;
-  min-width: 0;
+.list-tools .search input {
   width: 136px;
   font-size: 12px;
-}
-
-label.search input:focus-visible {
-  outline: 0;
 }
 
 .account-list {
@@ -648,8 +625,6 @@ button.exchange-button[aria-pressed="true"] {
 
 .import-preview dd select {
   width: 100%;
-  min-width: 0;
-  height: 36px;
   font-weight: 400;
 }
 
@@ -777,28 +752,6 @@ button.exchange-button[aria-pressed="true"] {
 .preference-rows .setting-row input[type="number"] {
   width: 116px;
   height: 32px;
-  padding: 0 9px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.preference-rows .setting-row input[type="number"]:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-
-.preference-rows .setting-row input[type="number"]:focus {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
-}
-
-.preference-rows .setting-row input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
 }
 
 .permission-value {
@@ -1119,13 +1072,6 @@ button.exchange-button[aria-pressed="true"] {
 .failure-rule-dialog input,
 .failure-rule-dialog select {
   width: 100%;
-  min-height: 36px;
-  font: inherit;
-  color: var(--ink);
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 6px 10px;
 }
 
 .failure-rule-dialog input {
@@ -1319,8 +1265,6 @@ button.exchange-button[aria-pressed="true"] {
 }
 
 .instance-form select {
-  background: var(--canvas);
-  padding: 10px 12px;
   font-size: 13px;
 }
 
@@ -1338,10 +1282,7 @@ button.exchange-button[aria-pressed="true"] {
 }
 
 .gateway-form .instance-sudo input {
-  width: 15px;
-  height: 15px;
-  padding: 0;
-  accent-color: var(--accent);
+  width: 16px;
 }
 
 .instance-form [role="status"],

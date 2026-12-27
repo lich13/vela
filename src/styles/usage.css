@@ -26,7 +26,8 @@
   margin-bottom: 10px;
   gap: 12px;
 }
-.usage-heading h1 {
+.usage-heading h1,
+.usage-drawer h2 {
   font-size: 18px;
   font-weight: 600;
   line-height: 24px;
@@ -71,33 +72,10 @@
   box-sizing: border-box;
   font: inherit;
 }
-.usage-filters input,
 .usage-filters select,
 .usage-time-button {
   height: 32px;
-  min-height: 32px;
   padding: 0 10px;
-  box-sizing: border-box;
-  line-height: 18px;
-}
-.usage-filters select,
-.usage-filters input {
-  background: var(--surface-subtle);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-.usage-filters input:hover:not(:disabled),
-.usage-filters select:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-.usage-filters input:focus,
-.usage-filters select:focus {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
 }
 .usage-time-button {
   display: flex;
@@ -218,14 +196,6 @@
   font-size: 13px;
 }
 .usage-navigation > .usage-log-controls { flex: 0 0 auto; }
-.usage-log-controls select,
-.usage-heading select {
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
-  background: var(--surface-subtle);
-  color: var(--ink);
-}
 .usage-table-scroll {
   min-width: 0;
   max-width: 100%;
@@ -312,7 +282,8 @@
 }
 .usage-pagination input {
   width: 54px;
-  padding: 5px 7px;
+  height: 32px;
+  padding: 0 7px;
 }
 .usage-empty {
   padding: 40px 16px;
@@ -324,20 +295,12 @@
   gap: 8px;
   align-items: center;
 }
-.usage-log-controls .usage-more > div {
-  width: 300px;
-  max-height: min(420px, 55dvh);
-  overflow-y: auto;
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-}
 
 .usage-log-controls .usage-list-setting {
   display: grid;
   grid-template-columns: 40px minmax(0, 1fr);
 }
-.usage-list-setting select { min-width: 0; width: 100%; }
+.usage-list-setting select { width: 100%; }
 .usage-column-options {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -747,24 +710,14 @@
 .usage-pricing-toolbar {
   margin: 14px 0;
 }
-.usage-search {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+.usage-pricing-toolbar .search {
   flex: 1 1 180px;
-  min-width: 0;
-}
-.usage-search input {
-  width: 100%;
-  min-width: 0;
 }
 .usage-more {
   position: relative;
 }
 .usage-more summary {
   cursor: pointer;
-  padding: 8px;
-  border-radius: var(--radius-xs);
 }
 .usage-more summary:hover {
   background: var(--hover);
@@ -774,14 +727,17 @@
   right: 0;
   top: calc(100% + 4px);
   z-index: 3;
-  background: var(--surface);
+  display: grid;
+  gap: 8px;
+  width: 300px;
+  max-width: calc(100vw - 48px);
+  max-height: min(420px, 55dvh);
+  overflow-y: auto;
+  padding: 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
+  background: var(--surface);
   box-shadow: var(--shadow-md);
-  padding: 6px;
-  width: 156px;
-  max-width: calc(100vw - 48px);
-  box-sizing: border-box;
 }
 .usage-more button {
   width: 100%;
@@ -843,10 +799,6 @@
   padding: 9px 0;
   font-size: 13px;
 }
-.usage-price-picker input {
-  width: 15px;
-  height: 15px;
-}
 .usage-price-picker span {
   flex: 1;
   min-width: 0;
@@ -879,12 +831,6 @@
   font-size: 13px;
   font-weight: 600;
 }
-.price-mapping-heading input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  accent-color: var(--accent);
-}
 .usage-price-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -908,17 +854,6 @@
   font-size: 13px;
   gap: 6px;
   margin-bottom: 14px;
-}
-.usage-calculator input,
-.usage-calculator select {
-  height: 36px;
-  font: inherit;
-  padding: 7px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink);
-  box-sizing: border-box;
 }
 .usage-calculator-section {
   padding-top: 16px;
@@ -966,14 +901,8 @@
 .usage-json {
   width: 100%;
   height: 250px;
-  font: 13px/1.7 var(--font-mono);
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink);
-  box-sizing: border-box;
   margin-top: 12px;
+  font: 13px/1.7 var(--font-mono);
   resize: vertical;
 }
 .usage-field {
@@ -984,29 +913,6 @@
   font-size: 12px;
   color: var(--muted);
   min-width: 0;
-}
-.usage-field input:not([type="checkbox"]),
-.usage-field select {
-  min-width: 0;
-  height: 36px;
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink);
-  box-sizing: border-box;
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-.usage-field input:not([type="checkbox"]):hover:not(:disabled),
-.usage-field select:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-.usage-field input:not([type="checkbox"]):focus,
-.usage-field select:focus {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
 }
 .usage-form-actions {
   justify-content: flex-end;
@@ -1024,11 +930,6 @@
 .usage-setting input:not([type="checkbox"]),
 .usage-setting select {
   width: 160px;
-  min-width: 0;
-}
-.usage-setting input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
 }
 .usage-source-list > div {
   display: flex;
@@ -1108,12 +1009,6 @@
       var(--surface) 100%
     );
   z-index: 2;
-}
-.usage-drawer h2 {
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 24px;
-  margin: 0;
 }
 .usage-drawer-body {
   padding: 22px;
@@ -1283,17 +1178,12 @@
 }
 .usage-range-fields input {
   width: 100%;
-  box-sizing: border-box;
 }
 .usage-range-live {
   display: flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
-}
-.usage-range-live input {
-  width: 15px;
-  height: 15px;
 }
 @container (max-width: 660px) {
   .usage-filters,
@@ -1390,26 +1280,12 @@
 .usage-bill-form select,
 .usage-bill-form input:not([type="checkbox"]) {
   width: 100%;
-  min-width: 0;
-  height: 36px;
-  padding: 0 10px;
-  color: var(--ink);
-  background: var(--canvas);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  font: inherit;
 }
 .usage-bill-form label.usage-bill-clean {
   display: flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
-}
-.usage-bill-form input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  flex: none;
 }
 .usage-bill-times {
   display: grid;
@@ -1627,15 +1503,8 @@
   white-space: nowrap;
 }
 .usage-ag-account-picker select {
-  height: 36px;
   width: min(100%, 380px);
-  min-width: 0;
-  padding: 0 12px;
-  font: inherit;
   font-weight: 500;
-  background: var(--surface-subtle);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
   text-overflow: ellipsis;
 }
 .usage-ag-account-picker select:disabled {
@@ -2057,10 +1926,7 @@
 }
 .usage-claude-head-meta select {
   height: 32px;
-  min-width: 0;
   max-width: min(100%, 280px);
-  padding: 0 10px;
-  background: var(--surface-subtle);
   text-overflow: ellipsis;
 }
 .usage-claude-locked {

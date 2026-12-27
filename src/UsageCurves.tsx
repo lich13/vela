@@ -1121,7 +1121,7 @@ export default function UsageCurvesPanel({
   return (
     <section className="usage-curves" aria-busy={stale}>
       <aside className="curve-rail" aria-label="供应商">
-        <label className="curve-find">
+        <label className="search">
           <Search size={14} aria-hidden="true" />
           <input
             type="search"
