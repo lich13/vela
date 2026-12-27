@@ -35,6 +35,7 @@ mod client;
 mod client_cancel_tests;
 mod connectivity;
 pub mod freeze;
+mod lifecycle;
 mod listener;
 pub(crate) mod registry;
 pub use client::{
@@ -2754,7 +2755,6 @@ impl Gateway {
         self.0.registry.update_ports();
         self.0.registry.listener.check_revision()?;
         let token = self.0.registry.unique_local_token(self.0.client, &token);
-        let (tx, _rx) = watch::channel(false);
         {
             let mut s = self.0.inner.lock();
             if self.view_revision_with_listener(&s, &listener.revision) != expected {
@@ -2832,24 +2832,9 @@ impl Gateway {
                         config_revision.unwrap_or(&current),
                         Some((before_text, after.clone())),
                     )?;
-                    let was_running = s.running;
                     self.replace_store(&mut s, next);
                     s.revision = storage::digest(after.as_bytes());
-                    {
-                        let editable = s.editable_mut();
-                        editable.home = Some(home.to_owned());
-                        editable.running = true;
-                    }
-                    s.last_successful = None;
-                    // A run for pi alone keeps its stop signal: pi's requests
-                    // in flight go on.
-                    if !was_running {
-                        s.shutdown = Some(tx);
-                    }
-                    s.error = None;
-                    self.0.admission.configure_store(&s.store, true);
-                    self.0.compaction.provider_names(&s.store.providers);
-                    self.wake_endpoint_prober();
+                    self.began(&mut s, home);
                     Ok(())
                 },
             )?;
@@ -2997,18 +2982,9 @@ impl Gateway {
                 self.changed();
                 return Err(e);
             }
-            if let Some(tx) = s.shutdown.take() {
-                let _ = tx.send(true);
-            }
-            {
-                let editable = s.editable_mut();
-                editable.running = false;
-                editable.recovery_error = None;
-            }
-            self.0.admission.configure_store(&s.store, false);
+            self.ended(&mut s);
+            s.editable_mut().recovery_error = None;
             self.0.compaction.provider_names(&s.store.providers);
-            self.wake_endpoint_prober();
-            s.error = None;
         };
         let stopped = self.0.registry.listener.deactivate(self.0.client).await;
         self.0.clients.lock().clear();
