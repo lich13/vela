@@ -2998,14 +2998,14 @@ impl Exchange<'_> {
             let owner = &candidates[0];
             let source = self.gateway.0.admission.capacity_source(&owner.provider.id);
             let health = owner.health_for(&self.plan.requirement);
-            if self.plan.established_capacity_owner.as_deref() == Some(&owner.provider.id)
-                && routing::capacity_cooling(&health)
-            {
+            if let Some(seconds) = routing::owner_wait(
+                self.plan.established_capacity_owner.as_deref(),
+                &owner.provider.id,
+                &health,
+            ) {
                 self.wait_budget.protect_capacity();
-                self.failover.wait(
-                    super::failover::WaitKind::CapacityRetry,
-                    health.retry_seconds(),
-                );
+                self.failover
+                    .wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
                 let cause = self.gateway.capacity_cause(
                     &owner.provider.id,
                     self.plan.model.as_deref(),
@@ -3015,7 +3015,7 @@ impl Exchange<'_> {
                     .gateway
                     .wait_capacity_checked(
                         &[source],
-                        Duration::from_secs(health.retry_in),
+                        Duration::from_secs(seconds),
                         self.max_waiting(),
                         true,
                         Some(owner),

@@ -1464,20 +1464,19 @@ async fn connect(
             let owner = &candidates[0];
             let source = g.0.admission.capacity_source(&owner.provider.id);
             let health = owner.health_for(requirement);
-            if established_capacity_owner.as_deref() == Some(&owner.provider.id)
-                && super::routing::capacity_cooling(&health)
-            {
+            if let Some(seconds) = super::routing::owner_wait(
+                established_capacity_owner.as_deref(),
+                &owner.provider.id,
+                &health,
+            ) {
                 budget.protect_capacity();
-                failover.wait(
-                    super::failover::WaitKind::CapacityRetry,
-                    health.retry_seconds(),
-                );
+                failover.wait(super::failover::WaitKind::CapacityRetry, Some(seconds));
                 let cause = g.capacity_cause(&owner.provider.id, current_model.as_deref(), &health);
                 let exhausted = while_connecting(
                     client,
                     g.wait_capacity_checked(
                         &[source],
-                        Duration::from_secs(health.retry_in),
+                        Duration::from_secs(seconds),
                         cfg.max_waiting,
                         true,
                         Some(owner),
@@ -3163,11 +3162,13 @@ impl<'a> Session<'a> {
         loop {
             let source = self.g.0.admission.capacity_source(&self.route.provider.id);
             let health = self.route.health_for(&requirement);
-            if self.established_capacity_owner.as_deref() != Some(&self.route.provider.id)
-                || !super::routing::capacity_cooling(&health)
-            {
+            let Some(seconds) = super::routing::owner_wait(
+                self.established_capacity_owner.as_deref(),
+                &self.route.provider.id,
+                &health,
+            ) else {
                 break;
-            }
+            };
             let cause = self
                 .g
                 .capacity_cause(&self.route.provider.id, model.as_deref(), &health);
@@ -3175,7 +3176,7 @@ impl<'a> Session<'a> {
                 client,
                 self.g.wait_capacity_checked(
                     &[source],
-                    Duration::from_secs(health.retry_in.max(1)),
+                    Duration::from_secs(seconds.max(1)),
                     self.cfg.max_waiting,
                     true,
                     Some(&self.route),

@@ -884,8 +884,10 @@ impl Scheduler {
         max_waiting: usize,
         kind: WaitKind,
     ) -> Result<(), Rejected> {
+        // A cooldown without end is over when it is reset by hand, and no
+        // wait covers it: as in an admission, the caller is asked back soon.
         let Some(until) = Instant::now().checked_add(delay) else {
-            return Err(Rejected::Unavailable);
+            return Err(Rejected::Cooling(1));
         };
         let (ticket, epoch, initial_mode) = {
             let mut s = self.0.state.lock();
