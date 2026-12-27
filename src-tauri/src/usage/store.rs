@@ -19,7 +19,7 @@ pub(super) struct BackfillCursor {
 }
 
 pub(super) fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
-    r.map_err(|_| failure("用量数据库操作失败"))
+    r.map_err(|error| database(error, "用量数据库操作失败"))
 }
 pub struct Store {
     pub(super) connection: Connection,
@@ -439,17 +439,28 @@ impl Store {
         if self.maintenance_deferred.get().is_some() {
             return Ok(true);
         }
-        let marked: bool = db(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key IN ('storage_repack','storage_dirty','price_bases_dirty'))",
-            [],
+        Ok(self.marked("storage_repack")?
+            || self.prune_due()?
+            || storage_v12::dead_diagnostics_pending(&self.connection)?
+            || super::maintenance::needs_checkpoint_or_vacuum(&self.connection))
+    }
+    fn marked(&self, key: &str) -> Result<bool> {
+        db(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?1)",
+            [key],
             |row| row.get(0),
-        ))?;
-        if marked || storage_v12::dead_diagnostics_pending(&self.connection)? {
-            return Ok(true);
-        }
-        Ok(super::maintenance::needs_checkpoint_or_vacuum(
-            &self.connection,
         ))
+    }
+    /// Whether what nothing refers to any more is looked for this time. That
+    /// goes through every table, so it is done once a day at most, or at once
+    /// where the disk is short of room. An earlier version marked the price
+    /// bases apart.
+    fn prune_due(&self) -> Result<bool> {
+        Ok(
+            (self.marked("storage_dirty")? || self.marked("price_bases_dirty")?)
+                && (storage_v12::rested(&self.connection, "storage_pruned", DAY)?
+                    || !storage_v12::has_room(&self.connection)?),
+        )
     }
     pub fn reclaim_space(&self) -> Result<()> {
         // Pruning and VACUUM wait for every conversion: what they free only
@@ -457,19 +468,11 @@ impl Store {
         let pending: bool = storage_v12::packing_pending(&self.connection)?
             || storage_v12::reshape_pending(&self.connection)?
             || self.merging_pending()?;
-        let repack: bool = db(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='storage_repack')",
-            [],
-            |row| row.get(0),
-        ))?;
-        let dirty: bool = db(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='storage_dirty')",
-            [],
-            |row| row.get(0),
-        ))?;
+        let repack = self.marked("storage_repack")?;
+        let prune = repack || self.prune_due()?;
         let dead_diag = storage_v12::dead_diagnostics_pending(&self.connection)?;
         let result =
-            super::maintenance::reclaim(&self.connection, !pending, repack, dirty, dead_diag)?;
+            super::maintenance::reclaim(&self.connection, !pending, repack, prune, dead_diag)?;
         self.maintenance_deferred.set(match result {
             super::maintenance::Reclaim::Deferred(reason) => Some(reason),
             super::maintenance::Reclaim::CheckpointPending => {
@@ -487,10 +490,15 @@ impl Store {
                     .connection
                     .execute("DELETE FROM metadata WHERE key='storage_repack'", []))?;
             }
-            if dirty {
-                db(self
-                    .connection
-                    .execute("DELETE FROM metadata WHERE key='storage_dirty'", []))?;
+            if prune {
+                db(self.connection.execute(
+                    "DELETE FROM metadata WHERE key IN ('storage_dirty','price_bases_dirty')",
+                    [],
+                ))?;
+                db(self.connection.execute(
+                    "INSERT OR REPLACE INTO metadata VALUES('storage_pruned',?1)",
+                    [now().to_string()],
+                ))?;
             }
         }
         Ok(())
@@ -499,16 +507,11 @@ impl Store {
         if let Some(reason) = self.maintenance_deferred.get() {
             return Some(reason.into());
         }
-        if self
-            .connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='storage_repack')",
-                [],
-                |r| r.get::<_, bool>(0),
-            )
-            .unwrap_or(false)
-        {
+        let marked = |key| self.marked(key).unwrap_or(false);
+        if marked("storage_repack") {
             Some("用量存储正在回收空间".into())
+        } else if marked("price_bases_kept") {
+            Some("部分用量汇总或记录无法读取，价格快照暂不清理".into())
         } else {
             None
         }
@@ -632,17 +635,16 @@ impl Store {
         if !buckets.0.is_empty() {
             // What the merged rollups leave unused is freed with the next
             // reclaim, which waits for the last batch.
-            db(tx.execute_batch(
-                "INSERT OR REPLACE INTO metadata VALUES('storage_repack','1');
-                 INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
+            db(tx.execute(
+                "INSERT OR REPLACE INTO metadata VALUES('storage_repack','1')",
+                [],
             ))?;
         }
         buckets.save(&tx)?;
         if finished {
             db(tx.execute_batch(
                 "DELETE FROM metadata WHERE key='storage_daily_after';
-                 INSERT OR REPLACE INTO metadata VALUES('storage_daily','ready');
-                 INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
+                 INSERT OR REPLACE INTO metadata VALUES('storage_daily','ready');",
             ))?;
         } else {
             db(tx.execute(
@@ -718,40 +720,20 @@ impl Store {
             Some(dir)
         }
     }
+    /// The cursor `id`. One too damaged to be read is none: its file is read
+    /// from the start, and leaves it whole again.
     pub fn cursor(&self, id: &str) -> Result<Option<String>> {
-        db(self
+        let mut statement = db(self
             .connection
-            .query_row(
-                "SELECT usage_expand(body) FROM cursors WHERE id=?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional())
-    }
-    pub fn cursors(&self, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
-        if ids.is_empty() {
-            return Ok(std::collections::HashMap::new());
-        }
-        let _snapshot = self.read_snapshot()?;
-        let mut out = std::collections::HashMap::with_capacity(ids.len());
-        for chunk in ids.chunks(500) {
-            let placeholders = std::iter::repeat_n("?", chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut stmt = db(self.connection.prepare(&format!(
-                "SELECT id,body FROM cursors WHERE id IN ({placeholders})"
-            )))?;
-            let mut rows = db(stmt.query(rusqlite::params_from_iter(chunk.iter())))?;
-            while let Some(row) = db(rows.next())? {
-                let id: String = db(row.get(0))?;
-                let raw = db(row.get_ref(1))?
-                    .as_blob()
-                    .map_err(|_| failure("用量查询失败"))?;
-                let text = storage_v12::expand(raw).ok_or_else(|| failure("用量查询失败"))?;
-                out.insert(id, text);
-            }
-        }
-        Ok(out)
+            .prepare_cached("SELECT body FROM cursors WHERE id=?1"))?;
+        let mut rows = db(statement.query([id]))?;
+        let Some(row) = db(rows.next())? else {
+            return Ok(None);
+        };
+        Ok(db(row.get_ref(0))?
+            .as_blob()
+            .ok()
+            .and_then(storage_v12::expand))
     }
     /// Drops the cursors of `source`'s files that are gone: its own that are
     /// not among `found`, the files of this round. Antigravity's say of no
@@ -759,11 +741,6 @@ impl Store {
     /// files are listed in `metadata`, and the cursors are gone through only
     /// when the files are not those of the last time.
     pub fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()> {
-        #[derive(Deserialize)]
-        struct Owner {
-            #[serde(default)]
-            source: String,
-        }
         let mark = format!("cursor_files_{source}");
         let files = storage::digest(found.concat().as_bytes());
         let tx = db(self.connection.transaction())?;
@@ -775,27 +752,7 @@ impl Store {
             return Ok(());
         }
         let found = serde_json::to_string(found).map_err(|_| failure("同步游标保存失败"))?;
-        let gone = {
-            let mut s = db(tx.prepare(
-                "SELECT id,body FROM cursors WHERE id NOT IN (SELECT value FROM json_each(?1))",
-            ))?;
-            let mut rows = db(s.query([&found]))?;
-            let mut gone = Vec::new();
-            while let Some(row) = db(rows.next())? {
-                let body = db(row.get_ref(1))?
-                    .as_blob()
-                    .map_err(|_| failure("用量查询失败"))?;
-                // One that cannot be read is not known to be the source's.
-                if storage_v12::expand(body)
-                    .and_then(|text| serde_json::from_str::<Owner>(&text).ok())
-                    .is_some_and(|owner| owner.source == source)
-                {
-                    gone.push(db(row.get::<_, String>(0))?);
-                }
-            }
-            gone
-        };
-        for id in &gone {
+        for id in cursors_of(&tx, source, &found)? {
             db(tx.execute("DELETE FROM cursors WHERE id=?1", [id]))?;
         }
         db(tx.execute(
@@ -813,6 +770,25 @@ impl Store {
     }
     pub fn write_batch(&mut self, records: &[Record], cursor: Option<(&str, &str)>) -> Result<()> {
         self.write_batch_with_superseded(records, &[], cursor)
+    }
+    /// Writes the records, and tells the places of those that cannot be: one
+    /// with something wrong of its own holds up none of the others. A fault
+    /// of the database as a whole is an error and says nothing of any of them.
+    pub fn write_each(&mut self, records: &[Record]) -> Result<Vec<usize>> {
+        match self.write_batch(records, None) {
+            Ok(()) => return Ok(Vec::new()),
+            Err(error) if database_failed(&error) => return Err(error),
+            Err(_) => {}
+        }
+        let mut refused = Vec::new();
+        for (place, record) in records.iter().enumerate() {
+            match self.write_batch(std::slice::from_ref(record), None) {
+                Ok(()) => {}
+                Err(error) if database_failed(&error) => return Err(error),
+                Err(_) => refused.push(place),
+            }
+        }
+        Ok(refused)
     }
     pub fn write_batch_with_superseded(
         &mut self,
@@ -1190,10 +1166,6 @@ impl Store {
         }
         db(tx.execute("DELETE FROM metadata WHERE key='claude_error_repair'", []))?;
         if changed {
-            db(tx.execute_batch(
-                "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
-                 INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
-            ))?;
             query::changed(&tx)?;
         }
         db(tx.commit())?;
@@ -1355,11 +1327,23 @@ impl Store {
             .optional())?;
         Ok(value.and_then(|s| s.parse().ok()).unwrap_or(0))
     }
-    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<storage_v12::ColdStep> {
+    pub(super) fn archive_details_step(&mut self, at: i64) -> Result<bool> {
         let links = self.links().json();
         storage_v12::cold_batch(&mut self.connection, at, &links)
     }
+    /// Sums up some of the records from before `cutoff`, a day's beginning, and
+    /// tells whether there were any. Once none is left, `daily_through` keeps
+    /// that day and nothing is looked for again until the next, or until a
+    /// record from before it is saved.
     pub(super) fn archive_daily_step(&mut self, cutoff: i64) -> Result<bool> {
+        let done: bool = db(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='daily_through' AND cast(value AS INTEGER)>=?1)",
+            [cutoff],
+            |r| r.get(0),
+        ))?;
+        if done {
+            return Ok(false);
+        }
         let links = self.links().json();
         let tx = db(self.connection.transaction())?;
         let ids = {
@@ -1372,6 +1356,11 @@ impl Store {
             db(rows.collect::<rusqlite::Result<Vec<_>>>())?
         };
         if ids.is_empty() {
+            db(tx.execute(
+                "INSERT OR REPLACE INTO metadata VALUES('daily_through',?1)",
+                [cutoff.to_string()],
+            ))?;
+            db(tx.commit())?;
             return Ok(false);
         }
         let mut buckets = Buckets::default();
@@ -1380,41 +1369,17 @@ impl Store {
         db(tx.commit())?;
         Ok(true)
     }
-    pub(super) fn finish_compact(&mut self, cutoff: i64, archived: bool) -> Result<()> {
-        let conversions_pending = self.merging_pending()?
-            || storage_v12::packing_pending(&self.connection)?
-            || storage_v12::reshape_pending(&self.connection)?;
-        let tx = db(self.connection.transaction())?;
+    pub(super) fn finish_compact(&mut self, cutoff: i64) -> Result<()> {
         // It only moves on, and one that stays where it is is not written.
-        db(tx.execute("INSERT INTO metadata(key,value) VALUES('detail_since',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE cast(excluded.value AS INTEGER)>cast(metadata.value AS INTEGER)",[cutoff.to_string()]))?;
-        let dirty: bool = db(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='price_bases_dirty')",
-            [],
-            |r| r.get(0),
-        ))?;
-        if !conversions_pending && (archived || dirty) {
-            bodies::prune_orphan_price_bases(&tx)?;
-            if dirty {
-                db(tx.execute("DELETE FROM metadata WHERE key='price_bases_dirty'", []))?;
-            }
-        }
-        db(tx.commit())
+        db(self.connection.execute("INSERT INTO metadata(key,value) VALUES('detail_since',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE cast(excluded.value AS INTEGER)>cast(metadata.value AS INTEGER)",[cutoff.to_string()]))
+        .map(|_| ())
     }
     #[cfg(test)]
     pub fn compact(&mut self, at: i64) -> Result<()> {
-        let mut archived = false;
-        loop {
-            let step = self.archive_details_step(at)?;
-            archived |= step.updated;
-            if !step.more {
-                break;
-            }
-        }
+        while self.archive_details_step(at)? {}
         let cutoff = query::bucket(at - 30 * DAY, DAY);
-        while self.archive_daily_step(cutoff)? {
-            archived = true;
-        }
-        self.finish_compact(cutoff, archived)
+        while self.archive_daily_step(cutoff)? {}
+        self.finish_compact(cutoff)
     }
     fn stage_archive_ids(tx: &Connection, ids: &[String]) -> Result<()> {
         db(tx.execute_batch(
@@ -1631,10 +1596,6 @@ impl Store {
             }
         }
         if daily_deleted > 0 {
-            db(tx.execute_batch(
-                "INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');
-                 INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');",
-            ))?;
             query::changed(&tx)?;
         }
         db(tx.commit())?;
@@ -1748,16 +1709,7 @@ impl Store {
             }
         }
         if changed {
-            if cursor.daily {
-                db(tx.execute(
-                    "INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1')",
-                    [],
-                ))?;
-            } else {
-                db(tx.execute_batch(
-                    "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1');
-                     INSERT OR REPLACE INTO metadata VALUES('price_bases_dirty','1');",
-                ))?;
+            if !cursor.daily {
                 // An old record kept its details for want of a price.
                 storage_v12::cold_restart(&tx)?;
             }
@@ -1887,8 +1839,15 @@ impl Store {
             |r| r.get(0),
         ))?;
         let cutoff:i64=db(tx.query_row("SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='detail_since'),0)",[],|r|r.get(0)))?;
-        dedup::reset_source_supplements(&tx, &links, source)?;
-        storage_v12::remove_source(&tx, source)?;
+        for rid in untold(&tx, source)? {
+            // One too damaged to be read goes without a look at what it was
+            // one with.
+            let gone = storage_v12::load_record(&tx, rid).ok();
+            storage_v12::remove_row(&tx, rid)?;
+            if let Some(gone) = gone {
+                dedup::reconcile(&tx, &links, &gone)?;
+            }
+        }
         // What stood for a request of the source's does so again, and what
         // is read again is old from the start.
         storage_v12::cold_restart(&tx)?;
@@ -1921,10 +1880,9 @@ impl Store {
         insert_claude_failures(&tx, &links, failures.iter().collect())?;
         // Older cursors have no source tag. The generation invalidates those
         // safely if a missing file returns, without touching another source.
-        db(tx.execute(
-            "DELETE FROM cursors WHERE CASE WHEN json_valid(usage_expand(body)) THEN json_extract(usage_expand(body),'$.source') END=?1",
-            [source],
-        ))?;
+        for id in cursors_of(&tx, source, "[]")? {
+            db(tx.execute("DELETE FROM cursors WHERE id=?1", [id]))?;
+        }
         db(tx.execute("INSERT INTO cursors SELECT id,usage_compress(body) FROM source_stage_cursors WHERE source=?1 ON CONFLICT(id) DO UPDATE SET body=excluded.body",[source]))?;
         db(tx.execute("INSERT INTO metadata VALUES(?1,'1') ON CONFLICT(key) DO UPDATE SET value=cast(value AS INTEGER)+1",[format!("source_generation_{source}")]))?;
         db(tx.execute("DELETE FROM source_stage WHERE source=?1", [source]))?;
@@ -1939,6 +1897,63 @@ impl Store {
         query::changed(&tx)?;
         db(tx.commit())
     }
+}
+/// What a cursor says of itself: its source, and the session of its file.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Owner {
+    source: String,
+    session: Option<String>,
+    pi: PiOwner,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PiOwner {
+    session: Option<String>,
+}
+/// The cursors of `source`'s that are not among `found`, a list of ids as
+/// JSON. Whose a cursor is is told only by opening it, and one that cannot
+/// be read is not known to be the source's.
+fn cursors_of(c: &Connection, source: &str, found: &str) -> Result<Vec<String>> {
+    let mut statement = db(
+        c.prepare("SELECT id,body FROM cursors WHERE id NOT IN (SELECT value FROM json_each(?1))")
+    )?;
+    let mut rows = db(statement.query([found]))?;
+    let mut ids = Vec::new();
+    while let Some(row) = db(rows.next())? {
+        let owner = db(row.get_ref(1))?
+            .as_blob()
+            .ok()
+            .and_then(storage_v12::expand)
+            .and_then(|text| serde_json::from_str::<Owner>(&text).ok());
+        if owner.is_some_and(|owner| owner.source == source) {
+            ids.push(db(row.get(0))?);
+        }
+    }
+    Ok(ids)
+}
+/// The rows of `source` that its files no longer tell of: those of a session
+/// whose file a rebuild has read, that the reading did not give again. A
+/// session is known to have been read by the cursor its file was left with.
+/// Its rows alone may name another: what a fork of a pi session copied stays
+/// with the session that made the request, whose file may be gone.
+fn untold(c: &Connection, source: &str) -> Result<Vec<i64>> {
+    let mut read = std::collections::BTreeSet::new();
+    {
+        let mut statement = db(c.prepare("SELECT body FROM source_stage_cursors WHERE source=?1"))?;
+        let mut rows = db(statement.query([source]))?;
+        while let Some(row) = db(rows.next())? {
+            let body: String = db(row.get(0))?;
+            let owner = serde_json::from_str::<Owner>(&body).unwrap_or_default();
+            read.extend(owner.session.or(owner.pi.session));
+        }
+    }
+    let read = serde_json::to_string(&read).map_err(|_| failure("会话重建失败"))?;
+    let mut statement = db(c.prepare(
+        "SELECT rid FROM v12_rows WHERE source=usage_label(?1) AND session IN (SELECT usage_key(value) FROM json_each(?2)) AND usage_text(key) NOT IN (SELECT id FROM source_stage WHERE source=?1)",
+    ))?;
+    let rows = db(statement.query_map(params![source, read], |row| row.get(0)))?;
+    db(rows.collect())
 }
 /// A record the gateway kept of a request that tells nothing of what it asked
 /// for: one attempt over HTTP, answered whole and well, that named no model
@@ -2205,6 +2220,12 @@ mod test_support {
                 self.stage_rebuild(source, &[], Some((id, body)))?;
             }
             self.finish_rebuild(source)
+        }
+        /// Rebuilds `source` from the file of `session` alone, which tells of
+        /// no request.
+        pub fn rebuild_empty(&mut self, source: &str, session: &str) -> Result<()> {
+            let cursor = serde_json::json!({"session": session}).to_string();
+            self.rebuild(source, &[], &[("fixture-cursor-empty".into(), cursor)])
         }
     }
 }

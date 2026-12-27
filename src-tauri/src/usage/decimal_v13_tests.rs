@@ -382,7 +382,7 @@ fn mixed_legacy_inline_and_detached_price_bases_survive_backfill_archive_and_cor
         2,
         "before reclaim, both superseded models.dev basis and new builtin basis exist"
     );
-    while store.archive_details_step(1_700_900_000_000).unwrap().more {}
+    while store.archive_details_step(1_700_900_000_000).unwrap() {}
     while store.compact_storage_batch().unwrap() {}
     store.reclaim_space().unwrap();
     assert_eq!(
@@ -450,6 +450,7 @@ fn mixed_legacy_inline_and_detached_price_bases_survive_backfill_archive_and_cor
         2,
         "corrupt live shape blob must prevent deleting any price_bases rows"
     );
+    assert!(store.maintenance_status().unwrap().contains("价格快照"));
     store
         .connection
         .execute(
@@ -459,4 +460,5 @@ fn mixed_legacy_inline_and_detached_price_bases_survive_backfill_archive_and_cor
         .unwrap();
     super::bodies::prune_orphan_price_bases(&store.connection).unwrap();
     assert_eq!(count_bases(&store), 1);
+    assert_eq!(store.maintenance_status(), None);
 }

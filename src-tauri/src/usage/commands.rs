@@ -305,7 +305,7 @@ pub async fn configure_pricing(
     Ok(result)
 }
 pub async fn update_pricing(r: &Runtime) -> Result<pricing::View> {
-    let result = r.usage.update_prices(true).await;
+    let result = r.usage.update_prices().await;
     r.emit(Event::Pricing);
     result
 }

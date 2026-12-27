@@ -141,26 +141,6 @@ fn dashboard_value(store: &Store, filter: &Filter) -> Value {
     })
 }
 
-fn views(store: &Store) -> Value {
-    let filter = all_time();
-    let proxy = Filter {
-        source: Some("proxy".into()),
-        ..filter.clone()
-    };
-    let sessions = Filter {
-        source: Some("sessions".into()),
-        ..filter.clone()
-    };
-    json!({
-        "all": page_value(store, &filter),
-        "proxy": page_value(store, &proxy),
-        "sessions": page_value(store, &sessions),
-        "dashboard": dashboard_value(store, &filter),
-        "mergeProxy": store.detail("fixture-v12-merge-proxy").unwrap(),
-        "mergeSession": store.detail("fixture-v12-merge-session").unwrap(),
-    })
-}
-
 fn empty_store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -177,7 +157,7 @@ fn compact_diagnostics_until_done(store: &mut Store) {
 }
 
 #[test]
-fn existing_metrics_view_upgrades_and_skips_generation_for_zero_output() {
+fn the_generation_of_each_answer_is_worked_out_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let rows: Vec<_> = [Some(0), None, Some(20)]
@@ -199,29 +179,6 @@ fn existing_metrics_view_upgrades_and_skips_generation_for_zero_output() {
         })
         .collect();
     store.write_batch(&rows, None).unwrap();
-    let sql: String = store
-        .connection
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE name='usage_metrics'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    // The previous view evaluated generation even when measured output was zero.
-    let old = sql.replace(
-        "0 measured_outputs,",
-        "coalesce(output,0) measured_outputs,",
-    );
-    store
-        .connection
-        .execute_batch(&format!("DROP VIEW usage_metrics;{old};"))
-        .unwrap();
-    drop(store);
-    let store = Store::open(dir.path()).unwrap();
-    let totals = store.dashboard(&all_time()).unwrap().totals;
-    assert_eq!(totals.tokens.output, Some(20));
-    assert_eq!(totals.measured_outputs, 20);
-    assert_eq!(totals.generation_ms, 2700);
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let capture = calls.clone();
     store
@@ -282,58 +239,58 @@ fn diagnostic_templates_are_inserted_only_when_used_and_reused_losslessly() {
 }
 
 #[test]
-fn v12_migration_preserves_raw_and_merged_views_across_restarts() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut old = Store::open(dir.path()).unwrap();
-    let proxy = record(
-        "fixture-v12-merge-proxy",
-        "proxy",
-        BASE,
-        Some("fixture-v12-shared-response"),
-        100,
-        20,
-    );
-    let session = record(
-        "fixture-v12-merge-session",
-        "codex",
-        BASE + 1,
-        Some("fixture-v12-shared-response"),
-        100,
-        20,
-    );
-    old.write_batch(
-        &[session, proxy],
-        Some(("fixture-v12-cursor", "cursor-before")),
-    )
-    .unwrap();
-    let before = views(&old);
-    drop(old);
-
-    let mut resumed = Store::open(dir.path()).unwrap();
-    while resumed.compact_storage_batch().unwrap() {}
-    resumed.reclaim_space().unwrap();
-    assert_eq!(views(&resumed), before);
-    assert_eq!(
-        resumed.cursor("fixture-v12-cursor").unwrap().as_deref(),
-        Some("cursor-before")
-    );
-}
-
-#[test]
-fn v12_migration_preserves_zero_tokens_and_price_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut old = Store::open(dir.path()).unwrap();
-    let priced = priced_record("fixture-v12-priced-zero", BASE, 0, 0, "0.1234");
-    old.write_batch(std::slice::from_ref(&priced), None)
+fn a_store_reads_the_same_once_opened_again_and_packed() {
+    let (dir, mut store) = empty_store();
+    let pair = |name: &str| {
+        let response = format!("{name}-response");
+        [("proxy", "proxy", 0), ("session", "codex", 1)].map(|(kind, source, later)| {
+            let id = format!("{name}-{kind}");
+            record(&id, source, BASE + later, Some(&response), 100, 20)
+        })
+    };
+    // A request two sources tell of, one whose gateway record is archived by
+    // now, and one that cost something for no tokens.
+    let merged = pair("fixture-merged");
+    let archived = pair("fixture-archived");
+    let priced = priced_record("fixture-priced-zero", BASE, 0, 0, "0.1234");
+    store
+        .write_batch(
+            &[&merged[..], &archived[..], std::slice::from_ref(&priced)].concat(),
+            Some(("fixture-cursor", "cursor-before")),
+        )
         .unwrap();
-    let before = serde_json::to_value(old.detail(&priced.id).unwrap()).unwrap();
-    drop(old);
+    store
+        .archive_batch(std::slice::from_ref(&archived[0].id))
+        .unwrap();
+    let views = |store: &Store| {
+        let scope = |source: Option<&str>| Filter {
+            source: source.map(str::to_owned),
+            ..all_time()
+        };
+        let pages =
+            [None, Some("proxy"), Some("sessions")].map(|source| page_value(store, &scope(source)));
+        let details = [&merged[0], &merged[1], &archived[1], &priced]
+            .map(|row| store.detail(&row.id).unwrap());
+        json!({
+            "pages": pages,
+            "dashboard": dashboard_value(store, &all_time()),
+            "details": details,
+            "cursor": store.cursor("fixture-cursor").unwrap(),
+        })
+    };
+    let before = views(&store);
+    assert_eq!(before["cursor"], "cursor-before");
+    assert_eq!(
+        store.detail(&archived[1].id).unwrap().duplicate_of,
+        Some(archived[0].id.clone())
+    );
+    drop(store);
 
-    let mut migrated = Store::open(dir.path()).unwrap();
-    while migrated.compact_storage_batch().unwrap() {}
-    migrated.reclaim_space().unwrap();
-    let after = serde_json::to_value(migrated.detail(&priced.id).unwrap()).unwrap();
-    assert_eq!(after, before);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(views(&store), before);
+    compact_diagnostics_until_done(&mut store);
+    store.reclaim_space().unwrap();
+    assert_eq!(views(&store), before);
 }
 
 #[test]
@@ -384,7 +341,7 @@ fn v12_zero_and_ambiguous_merges_are_reversible_by_source_rebuild() {
         0,
         0,
     );
-    let zero_session = record(
+    let mut zero_session = record(
         "fixture-v12-zero-session",
         "codex",
         BASE + 1,
@@ -394,7 +351,7 @@ fn v12_zero_and_ambiguous_merges_are_reversible_by_source_rebuild() {
     );
     let ambiguous_a = record("fixture-v12-ambiguous-a", "proxy", BASE + 2, None, 20, 3);
     let ambiguous_b = record("fixture-v12-ambiguous-b", "proxy", BASE + 3, None, 20, 3);
-    let ambiguous_session = record(
+    let mut ambiguous_session = record(
         "fixture-v12-ambiguous-session",
         "codex",
         BASE + 4,
@@ -402,6 +359,9 @@ fn v12_zero_and_ambiguous_merges_are_reversible_by_source_rebuild() {
         20,
         3,
     );
+    for session in [&mut zero_session, &mut ambiguous_session] {
+        session.session_id = Some("fixture-v12-emptied".into());
+    }
     store
         .write_batch(
             &[
@@ -433,7 +393,7 @@ fn v12_zero_and_ambiguous_merges_are_reversible_by_source_rebuild() {
         "ambiguous"
     );
 
-    store.rebuild("codex", &[], &[]).unwrap();
+    store.rebuild_empty("codex", "fixture-v12-emptied").unwrap();
     assert!(store.detail("fixture-v12-zero-session").is_err());
     assert!(store.detail("fixture-v12-ambiguous-session").is_err());
     assert_eq!(
@@ -958,7 +918,8 @@ fn v12_source_rebuild_invalidates_missing_file_cursor_without_touching_other_sou
         true,
     )
     .unwrap();
-    assert!(store.detail(&codex_id).is_err());
+    // What the file told stays, and its cursor does not.
+    assert!(store.detail(&codex_id).is_ok());
     assert!(store.cursor(&codex_cursor).unwrap().is_none());
     assert_eq!(
         store.cursor(&claude_cursor).unwrap().as_deref(),
@@ -1105,7 +1066,7 @@ fn v12_reclaim_with_a_busy_writer_is_nonfatal() {
 #[test]
 fn v12_interrupted_rebuild_keeps_old_source_until_finish() {
     let (dir, mut store) = empty_store();
-    let old = record(
+    let mut old = record(
         "fixture-v12-interrupted-old",
         "codex",
         BASE,
@@ -1113,6 +1074,7 @@ fn v12_interrupted_rebuild_keeps_old_source_until_finish() {
         10,
         2,
     );
+    old.session_id = Some("fixture-v12-interrupted-session".into());
     let other = record(
         "fixture-v12-interrupted-other",
         "claude",
@@ -1140,12 +1102,13 @@ fn v12_interrupted_rebuild_keeps_old_source_until_finish() {
         20,
         3,
     );
+    let cursor = r#"{"session":"fixture-v12-interrupted-session"}"#;
     store.begin_rebuild("codex").unwrap();
     store
         .stage_rebuild(
             "codex",
             std::slice::from_ref(&replacement),
-            Some(("fixture-v12-interrupted-cursor", "new")),
+            Some(("fixture-v12-interrupted-cursor", cursor)),
         )
         .unwrap();
     drop(store);
@@ -1177,7 +1140,7 @@ fn v12_interrupted_rebuild_keeps_old_source_until_finish() {
             .cursor("fixture-v12-interrupted-cursor")
             .unwrap()
             .as_deref(),
-        Some("new")
+        Some(cursor)
     );
 }
 
@@ -1338,6 +1301,7 @@ fn v12_diagnostic_slots_survive_update_delete_cold_and_prune() {
     let mut deleted = priced_record("fixture-v12-diagnostic-delete", old_at, 10, 2, "0.1");
     deleted.client = "codex".into();
     deleted.source = "codex".into();
+    deleted.session_id = Some("fixture-v12-emptied".into());
     let survivor = priced_record("fixture-v12-diagnostic-survivor", old_at, 20, 3, "0.2");
     store
         .write_batch(&[deleted.clone(), survivor.clone()], None)
@@ -1361,7 +1325,7 @@ fn v12_diagnostic_slots_survive_update_delete_cold_and_prune() {
         serde_json::to_value(&survivor_before).unwrap()
     );
 
-    store.rebuild("codex", &[], &[]).unwrap();
+    store.rebuild_empty("codex", "fixture-v12-emptied").unwrap();
     assert!(store.detail(&deleted.id).is_err());
     assert_eq!(
         serde_json::to_value(store.detail(&survivor.id).unwrap()).unwrap(),
@@ -1474,7 +1438,7 @@ fn v12_corrupt_diagnostic_block_fails_read_and_maintenance_without_delete() {
         .unwrap();
     drop(database);
 
-    let reopened = Store::open(dir.path()).unwrap();
+    let mut reopened = Store::open(dir.path()).unwrap();
     assert!(reopened.detail(&survivor.id).is_err());
     let database = Connection::open(&database_path).unwrap();
     database
@@ -1484,6 +1448,7 @@ fn v12_corrupt_diagnostic_block_fails_read_and_maintenance_without_delete() {
         )
         .unwrap();
     drop(database);
+    compact_diagnostics_until_done(&mut reopened);
     assert!(reopened.reclaim_space().is_err());
     drop(reopened);
 
@@ -1666,45 +1631,6 @@ fn native_archive_preserves_all_scopes_operations_and_receipts() {
     }
     drop(store);
     assert_eq!(totals(&Store::open(&root).unwrap()), before);
-}
-
-#[test]
-fn migration_preserves_links_to_already_archived_records() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut old = Store::open(dir.path()).unwrap();
-    let proxy = record(
-        "fixture-archived-proxy",
-        "proxy",
-        BASE,
-        Some("fixture-archived-response"),
-        100,
-        20,
-    );
-    let session = record(
-        "fixture-archived-session",
-        "codex",
-        BASE + 1,
-        Some("fixture-archived-response"),
-        100,
-        20,
-    );
-    old.write_batch(&[proxy.clone(), session.clone()], None)
-        .unwrap();
-    old.archive_batch(std::slice::from_ref(&proxy.id)).unwrap();
-    assert_eq!(
-        old.detail(&session.id).unwrap().duplicate_of.as_deref(),
-        Some(proxy.id.as_str())
-    );
-    let snapshot = |store: &Store| json!({"page":page_value(store,&all_time()),"dashboard":dashboard_value(store,&all_time()),"detail":store.detail(&session.id).unwrap()});
-    let before = snapshot(&old);
-    drop(old);
-    let mut resumed = Store::open(dir.path()).unwrap();
-    while resumed.compact_storage_batch().unwrap() {}
-    assert_eq!(
-        resumed.detail(&session.id).unwrap().duplicate_of.as_deref(),
-        Some(proxy.id.as_str())
-    );
-    assert_eq!(snapshot(&resumed), before);
 }
 
 #[test]
@@ -2113,4 +2039,200 @@ fn shapes_saved_with_the_raw_input_counter_are_converted_in_resumable_batches() 
     assert!(!store.compact_storage_batch().unwrap());
     drop(store);
     assert_eq!(snapshot(&Store::open(dir.path()).unwrap()), before);
+}
+
+fn stored_count(store: &Store, sql: &str) -> i64 {
+    store
+        .connection
+        .query_row(sql, [], |row| row.get(0))
+        .unwrap()
+}
+fn set_ago(store: &Store, key: &str, ago: i64) {
+    store
+        .connection
+        .execute(
+            "INSERT OR REPLACE INTO metadata VALUES(?1,?2)",
+            rusqlite::params![key, (super::model::now() - ago).to_string()],
+        )
+        .unwrap();
+}
+const HOUR: i64 = 3_600_000;
+const UNPACKED: &str =
+    "SELECT count(*) FROM v12_attempt_rows WHERE typeof(body)='blob' AND body<>x'00'";
+const DIRTY: &str = "SELECT count(*) FROM metadata WHERE key='storage_dirty'";
+const ORPHANS: &str = "SELECT count(*) FROM price_bases WHERE hash LIKE 'fixture-orphan%'";
+
+#[test]
+fn diagnostics_are_packed_once_they_fill_a_block_or_an_hour_after_the_last() {
+    let (dir, mut store) = empty_store();
+    let rows: Vec<_> = (0..310)
+        .map(|n| {
+            let mut row = record(
+                &format!("fixture-pack-{n}"),
+                "proxy",
+                BASE + n,
+                None,
+                100,
+                10,
+            );
+            row.attempts[0].thread_hash = Some(format!("fixture-thread-{n}"));
+            row
+        })
+        .collect();
+    let details = |store: &Store| -> Vec<_> {
+        rows.iter()
+            .filter_map(|row| store.detail(&row.id).ok())
+            .collect()
+    };
+    store.write_batch(&rows[..5], None).unwrap();
+    compact_diagnostics_until_done(&mut store);
+    assert_eq!(stored_count(&store, UNPACKED), 0);
+
+    // Too few to fill a block wait, read as they are, and hold up nothing.
+    store.write_batch(&rows[5..10], None).unwrap();
+    let before = details(&store);
+    assert!(!store.compact_storage_batch().unwrap());
+    assert!(!store.archive_details_step(BASE).unwrap());
+    assert_eq!(stored_count(&store, UNPACKED), 5);
+    store
+        .connection
+        .execute_batch(
+            "INSERT INTO price_bases(hash,body) VALUES('fixture-orphan','{}');
+             INSERT OR IGNORE INTO metadata VALUES('storage_dirty','1');",
+        )
+        .unwrap();
+    store.reclaim_space().unwrap();
+    assert_eq!(stored_count(&store, ORPHANS), 0);
+    assert_eq!(stored_count(&store, UNPACKED), 5);
+    assert_eq!(json!(details(&store)), json!(before));
+
+    // The blocks they fill are packed at once, and the rest wait on. Packing
+    // leaves nothing to look for.
+    store.write_batch(&rows[10..], None).unwrap();
+    let before = details(&store);
+    store
+        .connection
+        .execute("DELETE FROM metadata WHERE key='storage_dirty'", [])
+        .unwrap();
+    compact_diagnostics_until_done(&mut store);
+    assert_eq!(stored_count(&store, UNPACKED), 305 - 256);
+    assert_eq!(stored_count(&store, DIRTY), 0);
+    set_ago(&store, "storage_packed", HOUR - 60_000);
+    assert!(!store.compact_storage_batch().unwrap());
+    set_ago(&store, "storage_packed", HOUR);
+    assert!(store.compact_storage_batch().unwrap());
+    assert_eq!(stored_count(&store, UNPACKED), 0);
+    assert_eq!(json!(details(&store)), json!(before));
+    drop(store);
+    assert_eq!(
+        json!(details(&Store::open(dir.path()).unwrap())),
+        json!(before)
+    );
+}
+
+#[test]
+fn what_nothing_refers_to_is_looked_for_once_a_day() {
+    let (_dir, mut store) = empty_store();
+    compact_diagnostics_until_done(&mut store);
+    let tidy = |store: &mut Store| {
+        compact_diagnostics_until_done(store);
+        store.reclaim_space().unwrap();
+    };
+    let mut row = record("fixture-orphans", "proxy", BASE, None, 100, 10);
+    let mut save = |store: &mut Store, output: u64| {
+        row.attempts[0].tokens.output = Some(output);
+        store.write_batch(std::slice::from_ref(&row), None).unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO price_bases(hash,body) VALUES(?1,'{}')",
+                [format!("fixture-orphan-{output}")],
+            )
+            .unwrap();
+    };
+    // A record written again leaves its former values behind.
+    save(&mut store, 1);
+    save(&mut store, 2);
+    assert_eq!(stored_count(&store, DIRTY), 1);
+    assert!(store.needs_reclaim().unwrap());
+    tidy(&mut store);
+    assert_eq!(stored_count(&store, ORPHANS), 0);
+    assert_eq!(stored_count(&store, DIRTY), 0);
+    assert_eq!(stored_count(&store, "SELECT count(*) FROM v12_measures"), 1);
+
+    // Within the day what is left behind waits, and so does the mark.
+    save(&mut store, 3);
+    tidy(&mut store);
+    assert!(!store.needs_reclaim().unwrap());
+    assert_eq!(stored_count(&store, ORPHANS), 1);
+    assert_eq!(stored_count(&store, DIRTY), 1);
+    set_ago(&store, "storage_pruned", DAY);
+    assert!(store.needs_reclaim().unwrap());
+    tidy(&mut store);
+    assert_eq!(stored_count(&store, ORPHANS), 0);
+    assert_eq!(stored_count(&store, DIRTY), 0);
+
+    // A file that is written again as a whole does not wait for the day.
+    save(&mut store, 4);
+    store
+        .connection
+        .execute("INSERT INTO metadata VALUES('storage_repack','1')", [])
+        .unwrap();
+    tidy(&mut store);
+    assert_eq!(stored_count(&store, ORPHANS), 0);
+}
+
+#[test]
+fn a_short_log_is_left_to_sqlite_where_no_page_is_free() {
+    let (dir, mut store) = empty_store();
+    compact_diagnostics_until_done(&mut store);
+    store.reclaim_space().unwrap();
+    assert_eq!(stored_count(&store, "PRAGMA freelist_count"), 0);
+    let row = record("fixture-log", "proxy", BASE, None, 100, 10);
+    store.write_batch(&[row], None).unwrap();
+    let file = || std::fs::read(dir.path().join("usage.sqlite")).unwrap();
+    let before = file();
+    store.reclaim_space().unwrap();
+    assert!(file() == before, "the log was copied over");
+    assert_eq!(store.maintenance_status(), None);
+}
+
+#[test]
+fn the_days_before_a_boundary_are_summed_up_once_and_again_for_a_late_record() {
+    let (_dir, mut store) = empty_store();
+    let cutoff = BASE + 10 * DAY;
+    let row = |name: &str, at: i64| priced_record(name, at, 100, 10, "0.1");
+    let sum_up = |store: &mut Store| {
+        let mut steps = 0;
+        while store.archive_daily_step(cutoff).unwrap() {
+            steps += 1;
+        }
+        steps
+    };
+    store
+        .write_batch(
+            &[row("fixture-early", BASE), row("fixture-new", cutoff)],
+            None,
+        )
+        .unwrap();
+    assert_eq!(sum_up(&mut store), 1);
+    let written = |store: &Store| stored_count(store, "SELECT total_changes()");
+    let before = written(&store);
+    assert_eq!(sum_up(&mut store), 0);
+    assert_eq!(written(&store), before);
+    // One from after the boundary changes nothing of that; a late one from
+    // before it does.
+    store
+        .write_batch(&[row("fixture-newer", cutoff + 1)], None)
+        .unwrap();
+    assert_eq!(sum_up(&mut store), 0);
+    store
+        .write_batch(&[row("fixture-late", BASE + DAY)], None)
+        .unwrap();
+    assert_eq!(sum_up(&mut store), 1);
+    assert_eq!(stored_count(&store, "SELECT count(*) FROM v12_rows"), 2);
+    // So does the next day.
+    let next = cutoff + DAY;
+    assert!(store.archive_daily_step(next).unwrap());
+    assert_eq!(stored_count(&store, "SELECT count(*) FROM v12_rows"), 0);
 }
