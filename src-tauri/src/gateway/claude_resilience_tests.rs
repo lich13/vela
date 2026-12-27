@@ -1574,3 +1574,83 @@ async fn a_mapped_model_is_rewritten_for_its_provider_and_others_pass_untouched(
 
 #[path = "endless_retry_tests.rs"]
 mod endless_retry;
+
+#[tokio::test]
+async fn a_failure_told_inside_a_success_is_asked_again_in_place_only_where_its_status_would_be() {
+    // The provider is the one chosen by hand. Codex asks it again after a
+    // moment; Claude Code is told of the failure, however it was told.
+    let codex = r#"{"error":{"type":"server_error","message":"fixture failure"}}"#;
+    let claude = r#"{"type":"error","error":{"type":"api_error","message":"fixture failure"}}"#;
+    for (client, path, body, failure, asked) in [
+        (ClientId::Codex, "/v1/responses", HTTP_REQUEST, codex, 2),
+        (ClientId::Claude, "/v1/messages", JSON_REQUEST, claude, 1),
+    ] {
+        for status in [502, 200] {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let seen = hits.clone();
+            let upstream = server(move |_, _| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(full(failure))
+                        .unwrap()
+                }
+            })
+            .await;
+            let f = Fixture::new(client, &[upstream.url("/v1")]).await;
+            f.start().await;
+            let response = request(&f.gateway, path, body).await;
+            assert_eq!(response.status(), 502, "{client:?} {status}");
+            assert_eq!(hits.load(Ordering::SeqCst), asked, "{client:?} {status}");
+            f.stop().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_is_not_asked_again_in_place_for_what_it_was_given_or_may_have_done() {
+    // A failure after output the client has already been given.
+    const SPOKEN: &[u8] =
+        b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"spoken\"}\n\n";
+    const FAILED: &[u8] = b"data: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"fixture failure\"}}\n\n";
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let upstream = server(move |_, _| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async { pausing(SPOKEN, Duration::from_millis(200), FAILED) }
+    })
+    .await;
+    let f = Fixture::new(ClientId::Codex, &[upstream.url("/v1")]).await;
+    f.start().await;
+    let streamed = br#"{"model":"gpt-request-fixture","stream":true,"input":[{"role":"user","content":"fixture"}]}"#;
+    let response = request(&f.gateway, "/v1/responses", streamed).await;
+    let told = response_bytes(response).await;
+    let told = String::from_utf8_lossy(&told);
+    assert_eq!(told.matches("spoken").count(), 1, "{told}");
+    assert!(told.contains("fixture failure"), "{told}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    f.stop().await;
+
+    // A file that may have been made: its connection was closed unanswered.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let closing = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            if socket.read(&mut [0; 4096]).await.is_ok_and(|read| read > 0) {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    let f = Fixture::new(ClientId::Codex, &[url]).await;
+    f.start().await;
+    let response = request(&f.gateway, "/v1/files", br#"{"purpose":"fixture"}"#).await;
+    assert_eq!(response.status(), 502);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    f.stop().await;
+    closing.abort();
+}

@@ -2303,6 +2303,20 @@ impl Exchange<'_> {
     fn taken(&self) -> bool {
         self.ordinary.is_some()
     }
+    /// Whether the request, failed at `route`, is asked there again before it
+    /// goes anywhere else (`attempt::stays`). One taken over never is.
+    fn stays(&self, route: &Route) -> bool {
+        !self.taken()
+            && !self.plan.unknown_affinity
+            && super::attempt::stays(
+                route,
+                self.plan.pinned.as_deref(),
+                self.plan.ownership.as_deref(),
+                self.plan.fixed_dsh.as_deref(),
+                self.ordinary_attempts,
+                self.settings,
+            )
+    }
     /// The model the client asked for, whatever the request is routed as.
     fn client_model(&self) -> Option<&str> {
         self.ordinary
@@ -3522,19 +3536,7 @@ impl Exchange<'_> {
         // Use the same owner and budget as 5xx for connection failures,
         // including a peer closing before response headers arrive.
         // Header timeouts still use the separate no-replay boundary.
-        let retry_same = connection
-            && replayable
-            && !self.taken()
-            && !self.plan.unknown_affinity
-            && self.ordinary_attempts <= self.settings.max_retries
-            && ((route.client_id == super::ClientId::Codex
-                && (self.plan.pinned.as_deref() == Some(&route.provider.id)
-                    || self
-                        .plan
-                        .ownership
-                        .as_ref()
-                        .is_some_and(|lease| lease.owns(&route.provider.id))))
-                || self.plan.fixed_dsh.as_deref() == Some(&route.provider.id));
+        let retry_same = connection && replayable && self.stays(&route);
         protocol.finish(None, finished);
         // Endless mode counts no failure against its provider, also for a
         // request it does not ask for again.
@@ -4197,17 +4199,7 @@ impl Exchange<'_> {
             && !model_error
             && !capacity
             && !hard_rejection
-            && !self.taken()
-            && !self.plan.unknown_affinity
-            && self.ordinary_attempts <= self.settings.max_retries
-            && ((route.client_id == super::ClientId::Codex
-                && (self.plan.pinned.as_deref() == Some(&route.provider.id)
-                    || self
-                        .plan
-                        .ownership
-                        .as_ref()
-                        .is_some_and(|lease| lease.owns(&route.provider.id))))
-                || self.plan.fixed_dsh.as_deref() == Some(&route.provider.id));
+            && self.stays(&route);
         self.failover.failure(if hard_rejection {
             super::failover::Failure::AccountRejected
         } else if model_error {
@@ -4999,17 +4991,7 @@ impl Exchange<'_> {
                 self.capacity_retry_after = self.capacity_retry_after.max(cooldown);
             }
             protocol.finish(Some(status.as_u16()), code::HTTP);
-            let retry_same = initial_service_error
-                && !self.taken()
-                && !self.plan.unknown_affinity
-                && self.ordinary_attempts <= self.settings.max_retries
-                && (self.plan.pinned.as_deref() == Some(&route.provider.id)
-                    || self
-                        .plan
-                        .ownership
-                        .as_ref()
-                        .is_some_and(|lease| lease.owns(&route.provider.id))
-                    || self.plan.fixed_dsh.as_deref() == Some(&route.provider.id));
+            let retry_same = initial_service_error && self.stays(&route);
             let will_retry =
                 policy.retryable && self.fallback(&route.provider.id, true) == Action::TryingNext;
             let mut details = protocol.observation.error.clone();
