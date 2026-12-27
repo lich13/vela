@@ -876,13 +876,40 @@ struct SpeedRead {
     speed: Speed,
 }
 
+/// What the panel shows and what it is to show next, under one lock with the
+/// reading of the state they are made of: whether a model is new is always
+/// told against the one drawn last, or being drawn just now.
+#[derive(Default)]
+struct Frames {
+    shown: Option<Arc<CString>>,
+    next: Option<Arc<CString>>,
+}
+impl Frames {
+    /// Leaves `model` to be drawn, in place of one still waiting to be. False
+    /// where the panel shows it already, and is left to.
+    fn offer(&mut self, model: CString) -> bool {
+        let changed = self.shown.as_deref() != Some(&model);
+        self.next = changed.then(|| Arc::new(model));
+        changed
+    }
+    /// The model that is waiting, which counts as shown from here on.
+    fn take(&mut self) -> Option<Arc<CString>> {
+        let model = self.next.take()?;
+        self.shown = Some(model.clone());
+        Some(model)
+    }
+    /// The panel opens with `model`, or closes with none.
+    fn reset(&mut self, model: Option<CString>) -> Option<Arc<CString>> {
+        self.next = None;
+        self.shown = model.map(Arc::new);
+        self.shown.clone()
+    }
+}
+
 struct Host {
     app: tauri::AppHandle,
     state: Mutex<EphemeralState>,
-    render_mu: Mutex<()>,
-    pending_render: Mutex<Option<CString>>,
-    /// What the panel last drew, so an unchanged model is not sent again.
-    last_render: Mutex<Option<CString>>,
+    frames: Mutex<Frames>,
     wake_tx: watch::Sender<u64>,
     wake_seq: std::sync::atomic::AtomicU64,
     /// Wakes only the power poller: the panel was shown or the switch used.
@@ -1406,29 +1433,27 @@ impl Host {
             return;
         }
         {
-            let _guard = self.render_mu.lock();
-            let Some(cstr) = self.build_view_model_json() else {
+            let mut frames = self.frames.lock();
+            let Some(model) = self.build_view_model_json() else {
                 return;
             };
-            if self.last_render.lock().as_ref() == Some(&cstr) {
-                self.pending_render.lock().take();
+            if !frames.offer(model) {
                 return;
             }
-            *self.pending_render.lock() = Some(cstr);
         }
         let Some(host) = PANEL_HOST.get().cloned() else {
             return;
         };
         let _ = self.app.run_on_main_thread(move || {
             if is_visible() {
-                if let Some(cstr) = host.pending_render.lock().take() {
+                let model = host.frames.lock().take();
+                if let Some(model) = model {
                     unsafe {
-                        vela_quick_render(cstr.as_ptr());
+                        vela_quick_render(model.as_ptr());
                     }
-                    *host.last_render.lock() = Some(cstr);
                 }
             } else {
-                host.pending_render.lock().take();
+                host.frames.lock().next = None;
             }
         });
     }
@@ -2696,9 +2721,7 @@ pub fn connect(app: &tauri::AppHandle) {
     let host = Arc::new(Host {
         app: app.clone(),
         state: Mutex::new(EphemeralState::default()),
-        render_mu: Mutex::new(()),
-        pending_render: Mutex::new(None),
-        last_render: Mutex::new(None),
+        frames: Mutex::new(Frames::default()),
         wake_tx,
         wake_seq: std::sync::atomic::AtomicU64::new(0),
         power_wake_tx,
@@ -2721,8 +2744,7 @@ pub fn toggle(app: &tauri::AppHandle) {
     let handle = app.clone();
     let do_toggle = move || {
         if unsafe { vela_quick_is_visible() } {
-            host.pending_render.lock().take();
-            host.last_render.lock().take();
+            host.frames.lock().reset(None);
             let now_visible = unsafe { vela_quick_toggle(std::ptr::null()) };
             VISIBLE.store(now_visible, Ordering::Release);
             if let Some(r) = handle.try_state::<Arc<Runtime>>() {
@@ -2732,17 +2754,18 @@ pub fn toggle(app: &tauri::AppHandle) {
             return;
         }
         host.prepare();
-        let cstr = {
-            let _guard = host.render_mu.lock();
-            host.pending_render.lock().take();
-            let built = host.build_view_model_json();
+        let model = {
+            let mut frames = host.frames.lock();
+            let model = frames.reset(host.build_view_model_json());
             VISIBLE.store(true, Ordering::Release);
-            built
+            model
         };
-        let ptr = cstr.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let ptr = model.as_ref().map_or(std::ptr::null(), |m| m.as_ptr());
         let now_visible = unsafe { vela_quick_toggle(ptr) };
         VISIBLE.store(now_visible, Ordering::Release);
-        *host.last_render.lock() = cstr.filter(|_| now_visible);
+        if !now_visible {
+            host.frames.lock().reset(None);
+        }
         if let Some(r) = handle.try_state::<Arc<Runtime>>() {
             r.mark_window_visible("quick", now_visible);
         }
@@ -2759,13 +2782,12 @@ pub fn toggle(app: &tauri::AppHandle) {
 pub fn hide(app: &tauri::AppHandle) {
     let handle = app.clone();
     let do_hide = move || {
-        let _guard = PANEL_HOST.get().map(|h| h.render_mu.lock());
+        let mut frames = PANEL_HOST.get().map(|host| host.frames.lock());
         VISIBLE.store(false, Ordering::Release);
-        if let Some(host) = PANEL_HOST.get() {
-            host.pending_render.lock().take();
-            host.last_render.lock().take();
+        if let Some(frames) = &mut frames {
+            frames.reset(None);
         }
-        drop(_guard);
+        drop(frames);
         unsafe {
             vela_quick_hide();
         }
@@ -3033,6 +3055,35 @@ mod tests {
         p
     }
 
+    #[test]
+    fn a_state_that_comes_back_while_another_is_drawn_is_drawn_again() {
+        let model = |text: &str| CString::new(text).unwrap();
+        let drawn = |frames: &mut Frames| frames.take().map(|m| m.to_str().unwrap().to_owned());
+        let mut frames = Frames::default();
+        assert!(frames.reset(Some(model("a"))).is_some());
+        // Told again unchanged, it is not drawn again.
+        assert!(!frames.offer(model("a")));
+        // Changed and changed back before anything was drawn: neither is it.
+        assert!(frames.offer(model("b")));
+        assert!(!frames.offer(model("a")));
+        assert_eq!(drawn(&mut frames), None);
+        // Changed back while the change is being drawn, it follows.
+        assert!(frames.offer(model("b")));
+        assert_eq!(drawn(&mut frames).as_deref(), Some("b"));
+        assert!(frames.offer(model("a")));
+        assert_eq!(drawn(&mut frames).as_deref(), Some("a"));
+        assert_eq!(drawn(&mut frames), None);
+
+        // Closed with a change still to be drawn, the panel forgets it, and
+        // opens with what it is opened with.
+        assert!(frames.offer(model("b")));
+        assert!(frames.reset(None).is_none());
+        assert_eq!(drawn(&mut frames), None);
+        assert!(frames.reset(Some(model("b"))).is_some());
+        assert!(!frames.offer(model("b")));
+        assert!(frames.offer(model("a")));
+        assert_eq!(drawn(&mut frames).as_deref(), Some("a"));
+    }
     #[test]
     fn freeze_card_derives_tones_labels_and_nonzero_stages() {
         let mut v = freeze::View {
