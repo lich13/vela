@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Gauge, LoaderCircle, Plus } from "lucide-react";
+import { Gauge } from "lucide-react";
 import { errorOf, type Provider, type ClientId } from "./types";
 import { useTransientError } from "./transient-error";
 import type { ProviderCommit } from "./SortableProviders";
@@ -111,12 +111,9 @@ function ProviderControls({
       window.removeEventListener("scroll", reposition, true);
     };
   }, [draft?.kind]);
-  const update = async (queue: boolean) => {
+  const saveCap = async () => {
     if (pending.current || disabled) return;
-    if (
-      !queue &&
-      (!draft || !/^\d+$/.test(draft.value) || Number(draft.value) > 100000)
-    ) {
+    if (!draft || !/^\d+$/.test(draft.value) || Number(draft.value) > 100000) {
       setError("请输入 0–100000 的整数");
       return;
     }
@@ -125,28 +122,21 @@ function ProviderControls({
     setError("");
     try {
       await commit(
-        queue
-          ? { op: "queueProvider", id: provider.id, queued: !provider.queued }
-          : draft!.kind === "rpm"
-            ? {
-                op: "rpmProvider",
-                id: provider.id,
-                maxRpm: Number(draft!.value),
-              }
-            : {
-                op: "concurrencyProvider",
-                id: provider.id,
-                maxConcurrency: Number(draft!.value),
-              },
-        queue ? revision : draft!.revision,
+        draft.kind === "rpm"
+          ? { op: "rpmProvider", id: provider.id, maxRpm: Number(draft.value) }
+          : {
+              op: "concurrencyProvider",
+              id: provider.id,
+              maxConcurrency: Number(draft.value),
+            },
+        draft.revision,
       );
-      if (!queue) close();
+      close();
     } catch (e) {
-      if (queue) report(errorOf(e).message);
-      else setError(errorOf(e).message);
+      setError(errorOf(e).message);
       // The parent refreshes authoritative state on failure. Retain the typed value;
       // only an explicit subsequent save may retry against that current revision.
-      if (!queue) setDraft((d) => (d ? { ...d, revision: null } : null));
+      setDraft((d) => (d ? { ...d, revision: null } : null));
     } finally {
       pending.current = false;
       setSaving(false);
@@ -257,23 +247,6 @@ function ProviderControls({
       >
         <Gauge size={12} /> RPM {provider.rpmUsed}/{provider.maxRpm || "∞"}
       </button>
-      <button
-        type="button"
-        className="provider-queue"
-        disabled={disabled || saving}
-        aria-label={`${provider.name} ${provider.queued ? "移出队列" : "加入队列"}`}
-        aria-pressed={provider.queued}
-        onClick={() => void update(true)}
-      >
-        {saving && !draft ? (
-          <LoaderCircle size={12} className="spin" />
-        ) : provider.queued ? (
-          <Check size={12} />
-        ) : (
-          <Plus size={12} />
-        )}
-        {provider.queued ? "已入队" : "加入队列"}
-      </button>
       {draft &&
         createPortal(
           <div
@@ -328,7 +301,7 @@ function ProviderControls({
               noValidate
               onSubmit={(event) => {
                 event.preventDefault();
-                void update(false);
+                void saveCap();
               }}
             >
               <label>

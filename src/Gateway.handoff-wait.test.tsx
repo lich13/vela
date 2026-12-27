@@ -82,7 +82,7 @@ it("uses the waiting budget label and preserves explicitly saved timeout values"
   };
   const user = userEvent.setup();
   render(<Gateway notify={() => {}} />);
-  await screen.findByRole("button", { name: "添加" });
+  await screen.findByText("添加");
   await user.click(screen.getByText("高级设置", { selector: "summary" }));
   await user.click(screen.getByText("故障策略", { selector: "summary" }));
 

@@ -1,43 +1,23 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import {
   desktopCommands,
   internalCommands,
   sharedCommands,
   sharedEvents,
-  type InstanceState,
 } from "./bridge-contracts";
 import { clientProtocols } from "./client-protocols";
 import { clientName, clients, quickClientName } from "./ClientSelection";
 import { configClients } from "./config-fields";
 import { readGatewayDirectory } from "./gateway-directory";
-import { setInstanceState } from "./instance";
 import { mock } from "./test-bridge";
 import { DEFAULT_RISK_CODES, GATEWAY_CLIENTS } from "./types";
 import { speedColors } from "./usage-speed";
 
 vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 
-const local: InstanceState = {
-  revision: "",
-  active: "local",
-  machines: [],
-  connection: { status: "local", version: null, error: null, unsupported: [] },
-};
-/** A server that answers every command but those named. */
-const server = (unsupported: string[]): InstanceState => ({
-  ...local,
-  active: "m1",
-  connection: { status: "connected", version: null, error: null, unsupported },
-});
-const asked = () =>
-  mock.command.mock.calls
-    .filter(([name]) => name === "get_gateway")
-    .map(([, args]) => args.clientId);
-
 beforeEach(() => {
   mock.command.mockReset();
 });
-afterEach(() => setInstanceState(local));
 
 it("lists pi last among the clients, under its own name, colour and protocols", () => {
   const all = ["codex", "claude", "agy", "grok", "dsh", "pi"];
@@ -95,15 +75,22 @@ it("names every command and event of pi's where the app and a server look for th
     expect(sharedEvents).toContain(name);
 });
 
-it("reads every gateway client by client from an instance that cannot tell of all at once", async () => {
-  setInstanceState(server(["get_gateway_directory"]));
-  mock.command.mockImplementation(async (name: string, args) => {
-    if (name === "get_gateway")
-      return { clientId: args.clientId, providers: [], entryKeys: [] };
+it("reads the names of every gateway in one answer", async () => {
+  const codex = {
+    providers: [{ id: "fixture", name: "Fixture" }],
+    entryKeys: [{ id: "key", name: "Key" }],
+  };
+  mock.command.mockImplementation(async (name: string) => {
+    if (name === "get_gateway_directory") return { codex };
     throw new Error(`Unexpected fixture command: ${name}`);
   });
-  expect((await readGatewayDirectory()).map((item) => item.clientId)).toEqual(
-    GATEWAY_CLIENTS,
-  );
-  expect(asked()).toEqual(GATEWAY_CLIENTS);
+  const directory = await readGatewayDirectory();
+  expect(directory.map((item) => item.clientId)).toEqual(GATEWAY_CLIENTS);
+  expect(directory[0]).toEqual({ clientId: "codex", ...codex });
+  expect(directory[5]).toEqual({
+    clientId: "pi",
+    providers: [],
+    entryKeys: [],
+  });
+  expect(mock.command).toHaveBeenCalledTimes(1);
 });

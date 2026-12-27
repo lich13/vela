@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { command } from "./bridge";
-import type { DshPreview } from "./bridge-contracts";
+import type { DshDeepSeekKey, DshPreview } from "./bridge-contracts";
+import { useInstance } from "./instance";
 import { errorOf, type GatewayState } from "./types";
 import { useTransientError } from "./transient-error";
+import { useWindowDialog } from "./window-dialogs";
 import Modal from "./Modal";
 import { useDshCatalog } from "./dsh-catalog";
 import DshRoutes from "./DshRoutes";
@@ -11,13 +13,21 @@ import { preferredDshProfile, rememberDshProfile } from "./dsh-profile";
 /**
  * Attaches every profile. With `keepChosen`, a profile the user sent elsewhere
  * in DSH stays where it is: the page's one-click sync asks for that, and the
- * dialog's own confirmation takes every profile back.
+ * dialog's own confirmation takes every profile back. With `addOfficialKey`,
+ * DSH's own DeepSeek key joins the queue in the same change.
  */
 export async function connectDsh(
   state: GatewayState,
   preview: DshPreview,
-  changeModel = false,
-  keepChosen = false,
+  {
+    changeModel = false,
+    keepChosen = false,
+    addOfficialKey = false,
+  }: {
+    changeModel?: boolean;
+    keepChosen?: boolean;
+    addOfficialKey?: boolean;
+  } = {},
 ) {
   if (!preview.profile) throw new Error("没有可用的 DSH profile");
   const result = await command("attach_dsh_profiles", {
@@ -31,6 +41,7 @@ export async function connectDsh(
     expectedRevision: state.revision,
     previewRevision: preview.revision,
     ...(keepChosen ? { keepChosen: true } : {}),
+    ...(addOfficialKey ? { addOfficialKey: true } : {}),
   });
   const failed = result.results.filter((item) => item.status !== "success");
   if (failed.length)
@@ -67,9 +78,35 @@ export default function DshProfile({
   const [preview, setPreview] = useState<DshPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useTransientError();
+  useWindowDialog(close, busy);
   // Without a preview the form cannot go on, so its failure stays until
   // another profile is read.
   const [previewError, setPreviewError] = useState("");
+  // DSH's own key can join the queue as DSH is taken over, never by a sync.
+  const { supports } = useInstance();
+  const keyOffered = !state.running && supports("get_dsh_deepseek_key");
+  const [key, setKey] = useState<DshDeepSeekKey | null>(null);
+  // Until it is decided by hand: where nothing else would answer.
+  const [addKey, setAddKey] = useState<boolean | null>(null);
+  const alone =
+    !!preview &&
+    !preview.providers?.some((p) => !p.error) &&
+    !state.providers.some((p) => p.queued && !p.specialOnly);
+  const adding = !!key?.available && (addKey ?? alone);
+  useEffect(() => {
+    if (!keyOffered) return;
+    let gone = false;
+    void command("get_dsh_deepseek_key")
+      .then((next) => {
+        if (!gone) setKey(next);
+      })
+      .catch((e) => {
+        if (!gone) setError(errorOf(e).message);
+      });
+    return () => {
+      gone = true;
+    };
+  }, [keyOffered]);
   useEffect(() => {
     let gone = false;
     setPreview(null);
@@ -103,7 +140,10 @@ export default function DshProfile({
           if (!preview) return;
           setBusy(true);
           setError("");
-          void connectDsh(state, preview, changeModel)
+          void connectDsh(state, preview, {
+            changeModel,
+            addOfficialKey: adding,
+          })
             .then((next) => {
               update(next);
               notify(
@@ -157,6 +197,7 @@ export default function DshProfile({
         </label>
         <button
           type="button"
+          className="text-button"
           disabled={busy || catalog.loading}
           onClick={() => void catalog.refresh()}
         >
@@ -184,6 +225,29 @@ export default function DshProfile({
                 </li>
               ))}
           </ul>
+        )}
+        {key?.available ? (
+          <div>
+            <label className="provider-option">
+              <input
+                type="checkbox"
+                checked={adding}
+                disabled={busy || !preview}
+                onChange={(e) => setAddKey(e.target.checked)}
+              />
+              {`加入 DSH 的官方 Key（…${key.masked}）`}
+            </label>
+            <small className="muted">
+              添加为自动队列里的普通供应商，DSH 换 Key 后自动跟随
+            </small>
+          </div>
+        ) : (
+          key &&
+          alone && (
+            <p className="muted confirmation-message">
+              {`${key.message ?? "DSH 当前没有可用的 Key"}。没有可导入的供应商，接入后需先添加一个才能对话。`}
+            </p>
+          )
         )}
         {(error || previewError) && (
           <p className="banner error" role="alert">

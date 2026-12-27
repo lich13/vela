@@ -9,107 +9,157 @@
   max-width: 100%;
 }
 
-.gateway-heading {
-  gap: 16px;
-}
-
-.gateway-heading .segmented button {
-  padding: 7px 12px;
-}
-
-.gateway-navigation,
-.gateway-action-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px 20px;
-}
-
 .gateway-navigation {
   margin-bottom: 14px;
 }
 
-.gateway-action-row {
-  padding-bottom: 16px;
-  margin-bottom: 16px;
+/* One row: whom the gateway runs for, how it picks, and on the right what can
+   be added and what is rarely needed. */
+.gateway-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }
 
-.gateway-route-actions,
-.gateway-provider-actions,
-.gateway-client-actions {
+.gateway-controls .segmented {
+  height: 36px;
+}
+
+.gateway-controls .segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 13px;
+  white-space: nowrap;
+}
+
+/* A gateway that is off is not lit as one that runs. */
+.gateway-run button:first-child[aria-pressed="true"] {
+  color: var(--ink);
+}
+
+.gateway-more {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 0 0 auto;
+  margin-left: auto;
 }
 
-.gateway-route-actions button,
-.gateway-provider-actions button,
-.gateway-client-actions button {
-  white-space: nowrap;
-  flex-shrink: 0;
+/* A menu's button is as any other of its row. */
+.gateway-menu {
+  position: relative;
 }
 
-.gateway-route-actions > button,
-.gateway-provider-actions > button,
-.gateway-client-actions > button {
+.gateway-menu > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 36px;
   height: 36px;
-  padding: 0 13px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* "仅为 pi 开启" or "官方登录" pressed: the same emphasis as a provider's queue toggle. */
-.gateway-route-actions > .secondary[aria-pressed="true"] {
+  background: var(--surface-subtle);
   color: var(--ink);
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
-}
-
-.gateway-route-actions > .secondary[aria-pressed="true"] svg {
-  color: var(--accent);
-}
-
-/* Sits beside the route actions and leaves the provider actions on the right. */
-.gateway-route-note {
-  margin-right: auto;
-}
-
-/* Of two notes, the last alone takes the space. */
-.gateway-route-note:has(+ .gateway-route-note) {
-  margin-right: 0;
-}
-
-.gateway-client-actions {
-  max-width: 100%;
-  min-width: 0;
-}
-
-.gateway-client-actions .form-error {
-  margin: 0;
-}
-
-.pi-default {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
   white-space: nowrap;
-  font-size: 13px;
+  list-style: none;
+  cursor: pointer;
 }
 
-.pi-default label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.gateway-menu > summary:not([aria-label]) {
+  padding: 0 15px;
 }
 
-.pi-default select {
-  height: 36px;
-  max-width: 220px;
+.gateway-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.gateway-menu[open] > summary,
+.gateway-menu > summary:hover {
+  background: var(--elevated);
+  border-color: var(--line-strong);
+}
+
+.gateway-menu .menu-popover {
+  top: 40px;
+  min-width: 164px;
+}
+
+.gateway-menu .menu-popover button {
+  white-space: nowrap;
+}
+
+.gateway-menu .menu-popover button[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.menu-heading {
+  display: block;
+  padding: 6px 10px 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+/* What there is to say, on one line; more than one opens to a row for each. */
+.gateway-notes {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.gateway-notes ul {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gateway-notes li {
+  display: inline;
+}
+
+.gateway-notes li + li::before {
+  content: " · ";
+}
+
+.gateway-notes[data-open] ul {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.gateway-notes[data-open] li {
+  display: block;
+}
+
+.gateway-notes[data-open] li + li::before {
+  content: none;
+}
+
+.gateway-notes .text-button {
+  flex: none;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.gateway-page > .inline-error {
+  margin: 0 0 12px;
 }
 
 .gateway-waiting {
@@ -162,26 +212,52 @@
   font-size: 13px;
 }
 
-/* On the page the list keeps a dialog's width: a profile stays beside its route. */
+/* On the page the list folds to a line, and keeps a dialog's width opened: a
+   profile stays beside its route. */
 .gateway-page > .dsh-routes {
-  max-width: 440px;
-  margin-bottom: 16px;
+  display: block;
+  margin-bottom: 12px;
 }
 
-/* Provider cards */
+.gateway-page > .dsh-routes > summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.gateway-page > .dsh-routes > summary > .muted {
+  margin-left: 10px;
+}
+
+.gateway-page > .dsh-routes > .dsh-results {
+  max-width: 440px;
+  margin-top: 8px;
+}
+
+/* Provider cards: the handle beside two lines, what the provider is and where
+   it stands over what it is used for and what can be done to it. */
 .provider-list {
   display: grid;
   gap: 10px;
 }
 
+.provider-list > .empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+
 .provider-row {
   position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
-  padding: 14px 16px;
+  padding: 12px 14px 12px 10px;
   transition:
     border-color 120ms ease,
     background 120ms ease,
@@ -208,22 +284,40 @@
     var(--shadow-sm);
 }
 
-.provider-main {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 30px;
+.provider-content {
   min-width: 0;
 }
 
+.provider-main,
+.provider-secondary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  min-width: 0;
+}
+
+.provider-secondary {
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* The name gives way before what is left of its quota does. */
 .provider-main .provider-title {
-  flex: 0 1 auto;
+  flex: 0 4 auto;
+  min-width: 2em;
+}
+
+/* Less so beside a trouble, which takes its share too. */
+.provider-main:has(.provider-trouble) .provider-title {
+  flex-shrink: 2;
 }
 
 .provider-main .quota-compact {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 36%;
   margin-right: auto;
 }
 
@@ -249,8 +343,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.provider-row:first-child .priority,
-.provider-row.selected .priority {
+.provider-row:first-child .priority {
   color: var(--accent);
   background: linear-gradient(
     135deg,
@@ -260,53 +353,142 @@
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
 }
 
-.provider-main .compact {
-  min-width: 66px;
-  justify-content: center;
-  border-radius: var(--radius-pill);
-}
-
-.provider-secondary {
-  display: flex;
-  gap: 12px;
+/* What holds requests back, and what clears it. */
+.provider-trouble {
+  display: inline-flex;
   align-items: center;
-  margin-top: 8px;
+  gap: 8px;
+  flex: 0 1 auto;
   min-width: 0;
 }
 
-.provider-secondary .quota-compact {
-  flex-shrink: 0;
+.provider-trouble .provider-alert {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.provider-domain {
-  flex: 1 1 0;
+.provider-trouble .provider-reset {
+  width: auto;
+  height: 24px;
+  padding: 0 9px;
+  flex: none;
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.provider-trouble .provider-reset:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+/* As wide as its longest label with its icon, so that a press moves nothing. */
+.provider-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-width: 82px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.provider-act:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.provider-act[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+
+.provider-act[aria-pressed="true"] svg {
+  color: var(--accent);
+}
+
+.provider-domain,
+.provider-key,
+.provider-purpose {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--muted);
-  font-size: 12px;
 }
 
-/* Keeps its width and its place on the right: the domain gives way first, then
-   the capsules wrap inside their own block. */
+/* The address gives way before what the provider is used for. */
+.provider-domain {
+  flex: 0 4 auto;
+}
+
+.provider-key {
+  flex: 0 2 auto;
+}
+
+/* Read as text, and leads to where it is set. */
+.provider-purpose {
+  flex: 0 1 auto;
+  height: 32px;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+}
+
+.provider-purpose:hover:not(:disabled) {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.provider-secondary > .provider-key::before,
+.provider-secondary > .provider-purpose::before,
+.provider-secondary > .provider-idle::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--muted);
+}
+
+.provider-idle {
+  flex: none;
+  white-space: nowrap;
+}
+
+.provider-secondary .provider-handoff {
+  margin-top: 0;
+}
+
+/* Keeps its width and its place on the right: what is said of the provider
+   gives way first. */
+.provider-limits {
+  flex: none;
+  margin: 0 6px 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .provider-actions {
   display: flex;
   align-items: center;
   gap: 2px;
-  flex: 0 0 auto;
-  margin-left: auto;
+  flex: none;
 }
 
-.provider-actions .icon-button {
-  width: 26px;
-  height: 26px;
+.provider-actions .icon-button,
+.provider-actions .account-menu summary {
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-pill);
 }
 
-.provider-actions .provider-delete:hover:not(:disabled) {
-  background: var(--error-soft);
-  color: var(--error);
+.provider-actions .menu-popover {
+  color: var(--ink);
+  top: 36px;
+  min-width: 172px;
 }
 
 /* Gateway forms, provider dialogs & settings */
@@ -335,17 +517,22 @@
   padding: 15px 0;
 }
 
-.gateway-form label.provider-search-setting {
-  display: flex;
+.gateway-form label.provider-option,
+.gateway-form label.provider-use-name {
   flex-direction: row;
-  flex-wrap: nowrap;
   align-items: center;
-  justify-content: flex-start;
-  gap: 12px;
-  min-height: 36px;
+  gap: 10px;
+  min-height: 32px;
 }
 
-.gateway-form .provider-search-setting input[type="checkbox"] {
+/* What an option comes with is told under its text. */
+.gateway-form .provider-option + small {
+  display: block;
+  margin-left: 26px;
+}
+
+.gateway-form input:is([type="checkbox"], [type="radio"]) {
+  flex: none;
   width: 16px;
   height: 16px;
   min-height: 16px;
@@ -365,8 +552,35 @@
   min-width: 0;
 }
 
+/* The form its fields and its button belong to, wherever they stand. */
 .gateway-settings > form {
-  margin-top: 12px;
+  display: none;
+}
+
+.gateway-save {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 0 0 14px;
+}
+
+.gateway-save .form-error {
+  margin: 0;
+}
+
+.failure-catalog h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.failure-all > summary {
+  color: var(--muted);
+}
+
+.failure-all > summary > .muted {
+  margin-left: 10px;
+  font-weight: 400;
 }
 
 .provider-settings {
@@ -574,7 +788,8 @@
   gap: 5px;
   align-items: center;
   justify-content: center;
-  padding: 5px 9px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-xs);
   background: var(--surface-subtle);
@@ -744,8 +959,7 @@
 }
 
 .model-input-row input,
-.model-input-row select,
-.model-search input {
+.model-input-row select {
   min-width: 0;
   width: 100%;
   padding: 6px 8px;
@@ -758,18 +972,10 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 4px 10px;
-  background: var(--surface);
 }
 
-.model-search input {
-  border: 0;
-  background: none;
+.model-search .search {
   flex: 1;
-  height: 28px;
-  padding: 0;
 }
 
 .model-search-results {
@@ -950,6 +1156,14 @@
   font-size: 12px;
 }
 
+.quota-refresh-settings {
+  margin: 12px 0 16px;
+}
+
+.quota-refresh-settings > button {
+  margin-top: 12px;
+}
+
 .failure-add,
 .gateway-key-add {
   display: inline-flex;
@@ -1005,24 +1219,16 @@
     padding: 22px;
   }
 
-  .gateway-heading {
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-
-  .provider-row {
-    padding: 12px;
-  }
-
   .provider-main {
     gap: 7px;
   }
 
-  .provider-secondary {
-    gap: 10px;
+  /* The plan's name is told with the rest of the quota, a press away. */
+  .provider-main:has(.provider-trouble) .quota-subscription {
+    display: none;
   }
 
-  .provider-binding:not(.provider-handoff) {
+  .provider-binding:not(.provider-handoff, .provider-special) {
     display: none;
   }
 }
@@ -1038,8 +1244,70 @@
   display: grid;
   gap: 4px;
 }
-/* The three waits run down the left column; the risk codes and the intensity
-   sit beside the waits they shape. */
+/* The form's tabs: one of its sections stands at a time. */
+.provider-section {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.provider-section[hidden] {
+  display: none;
+}
+.provider-section.provider-reliability {
+  gap: 6px;
+}
+.provider-section.provider-uses {
+  gap: 0;
+}
+/* A use to a row: what it is, and what its requests are sent with. */
+.provider-use {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 3fr) minmax(0, 2fr);
+  align-items: center;
+  gap: 4px 16px;
+  min-height: 48px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.provider-form .provider-use-name {
+  color: var(--ink);
+}
+.provider-form label.provider-use-field {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.provider-form .provider-use-field input,
+.provider-form .provider-use-field select {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+.provider-form .provider-use-field select {
+  background: var(--canvas);
+}
+.provider-use > .provider-use-receiving {
+  max-width: 260px;
+  grid-column: 2 / -1;
+}
+.provider-use > .provider-use-note {
+  grid-column: 2 / -1;
+  font-size: 12px;
+}
+/* A key that follows another program's: read alone. */
+.provider-followed {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.provider-followed .inline-error {
+  margin: 0;
+}
+/* Whole numbers side by side; the rarer ones fold inside the same block. */
 .provider-retry-settings {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1052,27 +1320,32 @@
 }
 .provider-form label.provider-retry-setting {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) 32px;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
   align-items: center;
   gap: 8px;
   white-space: nowrap;
 }
-.provider-form .provider-retry-setting input,
-.provider-form .provider-retry-setting select {
+.provider-form .provider-retry-setting input {
   height: 32px;
   padding: 5px 8px;
   font-variant-numeric: tabular-nums;
 }
-.provider-form .provider-retry-setting select {
-  width: 100%;
-  min-width: 0;
-  background: var(--canvas);
-  font-size: 13px;
-}
-.provider-form .provider-risk-codes input,
-.provider-form .provider-takeover-model input,
-.provider-form .provider-takeover-model select {
+.provider-form .provider-risk-codes input {
   grid-column: 2 / -1;
+}
+.provider-more-waits {
+  grid-column: 1 / -1;
+}
+.provider-more-waits > summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.provider-more-waits > .provider-retry-settings {
+  margin-top: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 .provider-retry-settings > .provider-risk-options {
   grid-column: 1 / -1;
@@ -1094,21 +1367,11 @@
   gap: 6px;
   font-variant-numeric: tabular-nums;
 }
-/* A takeover's model and effort each fill the block its option opens. */
-.provider-retry-settings > .provider-takeover-model {
-  grid-column: 1 / -1;
-}
-/* An opened block sits midway between its option and the option after it. */
-.provider-retry-settings:not(:last-child) {
-  margin-bottom: 4px;
-}
-/* The special endpoints fold below the switches, their heading a row of the
+/* The special endpoints fold below the uses, their heading a row of the
    same height; opened, each ability is a row of the same bordered block, the
    modes of every row in one column. */
 .provider-abilities > summary {
-  display: flex;
-  align-items: center;
-  min-height: 36px;
+  line-height: 36px;
   font-size: 13px;
   color: var(--muted);
   cursor: pointer;
@@ -1140,13 +1403,12 @@
 .provider-dialog {
   width: 580px;
 }
-.provider-dialog .settings-tabs {
+.provider-dialog-tabs {
   margin: -20px -20px 18px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-subtle);
   overflow-x: auto;
-}
-.provider-dialog .settings-tabs button {
-  flex-shrink: 0;
-  white-space: nowrap;
 }
 .gateway-form.model-mapping {
   gap: 12px;
@@ -1162,7 +1424,7 @@
 }
 .model-mapping-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr) 30px;
+  grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr) 32px;
   align-items: center;
   gap: 8px;
 }

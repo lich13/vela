@@ -543,12 +543,6 @@
   width: 100%;
 }
 
-.dsh-model-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 @media (max-width: 840px) {
   .config-heading {
     padding: 0 0 12px;

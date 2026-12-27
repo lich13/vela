@@ -832,7 +832,7 @@ export default function Usage({
   const loadKeys = useCallback(() => {
     const instance = currentInstance();
     const began = ++keyClock.current;
-    void readGatewayDirectory({ allowPartial: true })
+    void readGatewayDirectory()
       .then((items) => {
         if (currentInstance() !== instance) return;
         for (const item of items)
@@ -860,7 +860,7 @@ export default function Usage({
       replaceSourceProviders("antigravity", names);
     };
     void Promise.all([
-      readGatewayDirectory({ allowPartial: true }),
+      readGatewayDirectory().catch(() => []),
       command("get_antigravity_auth_state").catch(() => null),
     ])
       .then(([directory, ag]) => {

@@ -7,7 +7,7 @@ vi.mock("./bridge", async () => (await import("./test-bridge")).bridge);
 vi.mock("./confirmation", () => ({ confirmAction: vi.fn(async () => true) }));
 import ClaudeModelMapping from "./ClaudeModelMapping";
 let catalog: { models: string[]; error: string | null; stale: boolean };
-let asked: { model: string; count: number; family?: string | null }[];
+let asked: { model: string; count: number; family: string | null }[];
 beforeEach(() => {
   asked = [
     { model: "claude-opus-4-8", count: 12, family: "opus" },
@@ -52,14 +52,18 @@ const requested = (row: number) =>
 const family = (name: string) =>
   screen.getByRole("combobox", { name: `${name} 上游模型` });
 
-it("renders family groupings from backend family metadata and falls back for legacy entries", async () => {
+it("groups what was asked for by the family the instance tells of", async () => {
   asked = [
     { model: "claude-fable-5-2", count: 4, family: "fable" },
     { model: "opusplan", count: 5, family: "opus" },
-    { model: "claude-sonnet-4-5-20250929[1m]", count: 7 },
-    { model: "us.anthropic.claude-3-5-haiku-20241022-v1:0", count: 1 },
+    { model: "claude-sonnet-4-5-20250929[1m]", count: 7, family: "sonnet" },
+    {
+      model: "us.anthropic.claude-3-5-haiku-20241022-v1:0",
+      count: 1,
+      family: "haiku",
+    },
     { model: "claude-opusx-4", count: 2, family: null },
-    { model: "gpt-5-opus", count: 3 },
+    { model: "gpt-5-opus", count: 3, family: null },
   ];
   mount();
   expect(await screen.findByTestId("asked-fable")).toHaveTextContent(

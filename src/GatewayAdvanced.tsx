@@ -54,13 +54,19 @@ export default function Advanced({
   const editing = localDraft !== null || Object.keys(rawValues).length > 0;
   useDirtyReport(editing, onDirtyChange);
   const draft = localDraft ?? settings;
-  // The revision the draft was begun from; an unedited form saves over the
-  // one it shows.
+  // The revision the draft was begun from.
   const baseRevision = useRef(revision);
   const formId = useId();
   const basic: [NumberField, string][] = [
     ["port", "共享本地端口"],
     ["endpointProbeSeconds", "端点测速间隔 / 秒"],
+  ];
+  // The few that decide how long a client is kept waiting; the rest folds.
+  const main: [NumberField, string][] = [
+    ["firstByteSeconds", "首字节 / 秒"],
+    ["retryBudgetSeconds", "排队与重试等待 / 秒"],
+    ["maxRetries", "最大重试次数"],
+    ["cooldownSeconds", "熔断等待 / 秒"],
   ];
   const groups: {
     name: string;
@@ -84,16 +90,12 @@ export default function Advanced({
       name: "服务与网络故障",
       tone: "service",
       fields: [
-        ["maxRetries", "最大重试次数"],
-        ["retryBudgetSeconds", "排队与重试等待 / 秒"],
         ["failureThreshold", "连续失败阈值"],
         ["transientFailureThreshold", "5xx 连续失败阈值"],
         ["successThreshold", "恢复成功次数"],
-        ["cooldownSeconds", "熔断等待 / 秒"],
         ["queueSeconds", "排队等待 / 秒"],
         ["maxWaiting", "最多等待请求"],
         ["connectSeconds", "连接超时 / 秒"],
-        ["firstByteSeconds", "首字节 / 秒"],
         ["compactionSeconds", "压缩首字 / 秒"],
         ["idleSeconds", "流静默 / 秒"],
         ...(clientId === "claude"
@@ -110,6 +112,19 @@ export default function Advanced({
       ],
     },
   ];
+  const differs = ([key]: [NumberField, string]) =>
+    key in rawValues || draft[key] !== settings[key];
+  // One draft over both sections: it is saved from the one it was made in.
+  const basicEdited = editing && basic.some(differs);
+  const policyEdited =
+    editing &&
+    (!basicEdited ||
+      main.some(differs) ||
+      groups.some((group) => group.fields.some(differs)) ||
+      draft.networkProbe !== settings.networkProbe ||
+      (["networkProbeAttempts", "holdIdleSeconds"] as const).some((key) =>
+        differs([key, ""]),
+      ));
   const updateDraft = (
     patch: Partial<GatewaySettings>,
     nextRaw: DraftValues = rawValues,
@@ -218,37 +233,21 @@ export default function Advanced({
       {draft.networkProbe && field(["holdIdleSeconds", "断网时静默 / 秒"])}
     </>
   );
+  const saveRow = (
+    <div className="gateway-save">
+      {error && (
+        <div role="alert" className="form-error">
+          {error}
+        </div>
+      )}
+      <button form={formId} disabled={busy} className="primary">
+        {retrySave ? "重试" : "保存参数"}
+      </button>
+    </div>
+  );
+  const rules = settings.customFailureRules;
   return (
     <section className="gateway-settings">
-      <details className="advanced">
-        <summary>故障策略</summary>
-        <FailureRules
-          clientId={clientId}
-          rules={settings.customFailureRules}
-          revision={revision}
-          moved={(from, to) => {
-            if (baseRevision.current === from) baseRevision.current = to;
-          }}
-        />
-        {groups.map((group) => (
-          <section
-            className="failure-policy-group"
-            data-policy-group={group.tone}
-            key={group.name}
-          >
-            <h3>{group.name}</h3>
-            {fields(
-              group.fields,
-              group.tone === "service" ? networkProbe : undefined,
-            )}
-          </section>
-        ))}
-      </details>
-      <details className="advanced">
-        <summary>高级设置</summary>
-        {children}
-        {fields(basic)}
-      </details>
       <form
         id={formId}
         onSubmit={(e) => {
@@ -260,7 +259,7 @@ export default function Advanced({
           setError("");
           void save(
             { ...draft, customFailureRules: settings.customFailureRules },
-            retrySave ? null : editing ? baseRevision.current : revision,
+            retrySave ? null : baseRevision.current,
           )
             .then(() => {
               setLocalDraft(null);
@@ -268,21 +267,48 @@ export default function Advanced({
               setRetrySave(false);
             })
             .catch((e) => {
-              setLocalDraft((prev) => prev ?? settings);
               setRetrySave(true);
               setError(errorOf(e).message);
             });
         }}
-      >
-        {error && (
-          <div role="alert" className="form-error">
-            {error}
-          </div>
-        )}
-        <button disabled={busy} className="secondary">
-          {retrySave ? "重试" : "保存参数"}
-        </button>
-      </form>
+      />
+      <details className="advanced">
+        <summary>故障策略</summary>
+        {fields(main, networkProbe)}
+        <details className="failure-all">
+          <summary>
+            全部参数
+            {rules.length > 0 && (
+              <span className="muted">{`自定义规则 ${rules.length} 条`}</span>
+            )}
+          </summary>
+          <FailureRules
+            clientId={clientId}
+            rules={rules}
+            revision={revision}
+            moved={(from, to) => {
+              if (baseRevision.current === from) baseRevision.current = to;
+            }}
+          />
+          {groups.map((group) => (
+            <section
+              className="failure-policy-group"
+              data-policy-group={group.tone}
+              key={group.name}
+            >
+              <h3>{group.name}</h3>
+              {fields(group.fields)}
+            </section>
+          ))}
+        </details>
+        {policyEdited && saveRow}
+      </details>
+      <details className="advanced">
+        <summary>高级设置</summary>
+        {children}
+        {fields(basic)}
+        {basicEdited && saveRow}
+      </details>
     </section>
   );
 }

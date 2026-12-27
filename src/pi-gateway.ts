@@ -32,7 +32,8 @@ export const piHiddenKey = "（由 Vela 网关管理，不在此显示）";
  * the gateway runs on, and of its own files: whether the gateway's `vela`
  * node stands in models.json, whether a login of that name in auth.json
  * would be used in its place, a block comment pi cannot read, and a default
- * model changed outside. Nothing where the node is not written.
+ * model changed outside. What is wrong comes before what is only so; nothing
+ * where the node is not written.
  */
 export function piNodeNotes(pi: PiGatewayInfo | null | undefined): string[] {
   if (!pi) return [];
@@ -44,12 +45,14 @@ export function piNodeNotes(pi: PiGatewayInfo | null | undefined): string[] {
         : pi.node === "foreign"
           ? "models.json 已有同名 vela 节点"
           : null;
+  const written = pi.node === "managed";
+  const plain = [pi.version && `pi ${pi.version}`, written && node];
   return [
-    ...(pi.version ? [`pi ${pi.version}`] : []),
-    ...(node ? [node] : []),
+    ...(node && !written ? [node] : []),
     ...(pi.authConflict ? ["auth.json 有同名 vela 登录"] : []),
     ...(pi.blockComments ? ["models.json 含区块注释，pi 可能读不出"] : []),
     ...(pi.defaultModified ? ["pi 默认模型已被外部修改"] : []),
+    ...(plain.some(Boolean) ? [plain.filter(Boolean).join(" · ")] : []),
   ];
 }
 
@@ -87,7 +90,7 @@ export function piLinkNotes(link: PiLinkInfo): string[] {
 /** The nodes changed outside, which writing again puts back: pi's own first. */
 export const piModifiedNodes = (pi: PiGatewayInfo): string[] => [
   ...(pi.node === "modified" ? ["vela"] : []),
-  ...(pi.links ?? [])
+  ...pi.links
     .filter((link) => link.node === "modified")
     .map((link) => link.nodeName),
 ];

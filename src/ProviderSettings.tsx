@@ -156,13 +156,15 @@ function StandardProviderSettings({
         </button>
       </div>
       <div className="model-search">
-        <Search size={15} />
-        <input
-          aria-label="搜索模型"
-          placeholder="搜索模型 ID"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
+        <div className="search">
+          <Search size={15} />
+          <input
+            aria-label="搜索模型"
+            placeholder="搜索模型 ID"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
         <button
           type="button"
           className="icon-button"

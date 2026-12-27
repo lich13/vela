@@ -28,30 +28,6 @@ type Family = (typeof FAMILIES)[number][0];
 type Target = { to: string; manual: boolean };
 type Row = Target & { key: number; from: string };
 
-/**
- * Fallback classification for older remote instances whose
- * `get_claude_requested_models` omits `family`.
- */
-function fallbackFamily(model: string): Family | null {
-  const lower = model.trim().toLowerCase();
-  const open = lower.indexOf("[");
-  const id = open >= 0 && lower.endsWith("]") ? lower.slice(0, open) : lower;
-  if (id === "opusplan") return "opus";
-  const named = (word: string) =>
-    FAMILIES.find(([family]) => family === word)?.[0] ?? null;
-  const alias = named(id);
-  if (alias) return alias;
-  const start = /(?:^|[^a-z0-9])claude-/.exec(id);
-  if (!start) return null;
-  for (const word of id
-    .slice(start.index + start[0].length - "claude-".length)
-    .split(/[^a-z0-9]/)) {
-    const family = named(word);
-    if (family) return family;
-  }
-  return null;
-}
-
 /** The first mapping that cannot be saved, as a message naming its row. */
 function problem(families: [string, string][], pairs: [string, string][]) {
   for (const [label, to] of families)
@@ -210,12 +186,7 @@ export default function ClaudeModelMapping({
       <div className="model-mapping-families">
         {FAMILIES.map(([family, label]) => {
           const target = families[family];
-          const asked = requested?.filter(
-            (entry) =>
-              (entry.family !== undefined
-                ? entry.family
-                : fallbackFamily(entry.model)) === family,
-          );
+          const asked = requested?.filter((entry) => entry.family === family);
           return (
             <div className="model-mapping-family" key={family}>
               <span className="model-mapping-family-name">{label}</span>

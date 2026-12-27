@@ -514,7 +514,7 @@ export default function GatewayModels({ clientId }: { clientId: ClientId }) {
               <button disabled={busy || !manual.trim()}>添加 ID</button>
             </form>
           )}
-          <label className="model-search">
+          <label className="search">
             <Search size={16} />
             <input
               aria-label="搜索 models.dev"

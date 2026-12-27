@@ -497,6 +497,7 @@ export const gatewayDemo: GatewayState = {
   modelCatalogOfficialStatus: null,
   modelCatalogOfficialError: null,
   modelCatalogError: null,
+  entryKeys: [],
 };
 
 /** Claude Code's gateway, made of `base`: its providers under Claude's names. */
@@ -596,6 +597,8 @@ export const piGatewayDemo: GatewayState = {
         identityMissing: false,
       }),
     ),
+    web: null,
+    modelsRevision: "preview-pi-models",
   },
 };
 
