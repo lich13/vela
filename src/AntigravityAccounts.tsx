@@ -119,6 +119,7 @@ export default function AntigravityAccounts({
             client="Antigravity"
             loading={!state}
             loadError={loadError}
+            retry={() => void load()}
             search={search}
             hint="在 Antigravity app 内登录后，Vela 会自动识别并加入切换列表。"
           />

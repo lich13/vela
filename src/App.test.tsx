@@ -1323,6 +1323,146 @@ describe("user workflows", () => {
     expect(screen.getByText("链接供应商")).toBeInTheDocument();
     expect(calls("confirm_provider_import")).toHaveLength(0);
   });
+  describe("sent to a page from outside", () => {
+    /** What another window, a notice or the tray sends the main window. */
+    const send = (event: string, value: unknown) =>
+      act(async () => {
+        void mocks.listeners.get(event)?.(value);
+      });
+    const toLog = { id: "event-a", clientId: "codex", providerId: null };
+    const toProvider = {
+      id: gatewayDemo.providers[0].id,
+      clientId: "codex",
+      action: "edit",
+    };
+    const answerAsked = async (choice: string) =>
+      userEvent.click(
+        within(
+          await screen.findByRole("dialog", { name: "确认操作" }),
+        ).getByRole("button", { name: choice }),
+      );
+
+    it("closes the settings that would lie over the page, and takes their theme back", async () => {
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findByRole("heading", { name: "账号", level: 1 });
+      await user.click(screen.getByRole("button", { name: /^设置/ }));
+      await user.click(screen.getByRole("button", { name: "浅色" }));
+      expect(document.documentElement.dataset.theme).toBe("light");
+
+      await send("provider-settings", toProvider);
+      await answerAsked("取消");
+      expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
+      expect(document.documentElement.dataset.theme).toBe("light");
+
+      await send("provider-settings", toProvider);
+      await answerAsked("放弃修改");
+      expect(await screen.findByLabelText("base_url")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("dialog", { name: "设置" }),
+      ).not.toBeInTheDocument();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+    });
+    it("closes an import, the server list and a copy, and calls a sign-in off", async () => {
+      const user = userEvent.setup();
+      answer("start_login", () => ({
+        phase: "waiting",
+        mode: "device",
+        url: "https://login.example.invalid",
+        code: "ABCD",
+        message: "",
+      }));
+      render(<App />);
+      await screen.findByRole("heading", { name: "账号", level: 1 });
+      await user.click(screen.getByRole("button", { name: "导入" }));
+      await screen.findByRole("dialog", { name: "导入账号" });
+      await send("navigate", "freeze");
+      expect(
+        screen.queryByRole("dialog", { name: "导入账号" }),
+      ).not.toBeInTheDocument();
+
+      await user.click(screen.getByLabelText("当前实例：本机"));
+      await user.click(screen.getByRole("button", { name: "管理实例" }));
+      await screen.findByRole("dialog", { name: "管理实例" });
+      await send("navigate", "accounts");
+      expect(
+        screen.queryByRole("dialog", { name: "管理实例" }),
+      ).not.toBeInTheDocument();
+
+      await user.click(
+        await screen.findByRole("button", { name: "设备码刷新" }),
+      );
+      await screen.findByText("ABCD");
+      await send("navigate", "freeze");
+      expect(
+        screen.queryByRole("dialog", { name: "刷新账号凭据" }),
+      ).not.toBeInTheDocument();
+      expect(calls("cancel_login")).toHaveLength(1);
+    });
+    it("leaves a dialog whose request is out until it is answered", async () => {
+      const user = userEvent.setup();
+      const removing = deferred<ViewState>();
+      answer("delete_account", () => removing.promise);
+      render(<App />);
+      await user.click(await screen.findByLabelText("管理 工作账号"));
+      await user.click(screen.getAllByRole("button", { name: "删除" })[1]);
+      await user.click(screen.getByRole("button", { name: "删除账号" }));
+      await send("navigate", "settings");
+      expect(
+        screen.queryByRole("dialog", { name: "设置" }),
+      ).not.toBeInTheDocument();
+      await act(async () =>
+        removing.reject({ code: "IO", message: "删除失败" }),
+      );
+      expect(
+        within(screen.getByRole("dialog", { name: "删除账号" })).getByText(
+          "删除失败",
+        ),
+      ).toBeInTheDocument();
+    });
+    it("opens the settings over the page it is on, with its edit kept", async () => {
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findByRole("heading", { name: "账号", level: 1 });
+      await user.click(screen.getByRole("button", { name: "配置" }));
+      fireEvent.change(await screen.findByLabelText("TOML 编辑器"), {
+        target: { value: 'model="draft"' },
+      });
+      await send("navigate", "settings");
+      expect(
+        await screen.findByRole("dialog", { name: "设置" }),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText("TOML 编辑器")).toHaveValue('model="draft"');
+      // Asked for again, the settings keep what was changed in them.
+      await user.click(screen.getByRole("button", { name: "浅色" }));
+      await send("navigate", "settings");
+      expect(
+        screen.queryByRole("dialog", { name: "确认操作" }),
+      ).not.toBeInTheDocument();
+      expect(document.documentElement.dataset.theme).toBe("light");
+    });
+    it("does not let a page asked for earlier take over from a later one", async () => {
+      localStorage.clear();
+      const user = userEvent.setup();
+      const saving = deferred();
+      render(<App />);
+      await screen.findByRole("button", { name: "网关" });
+      await send("provider-settings", { ...toProvider, action: "testing" });
+      await user.type(
+        await screen.findByDisplayValue(/^Reply with a short greeting\./),
+        " draft",
+      );
+      answer("provider_test_save_prompt", () => saving.promise);
+      await send("event-log", toLog);
+      await send("navigate", "settings");
+      await screen.findByRole("dialog", { name: "设置" });
+      await act(async () => saving.resolve());
+      expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
+      expect(
+        screen.queryByRole("heading", { name: "日志" }),
+      ).not.toBeInTheDocument();
+    });
+  });
   it("preserves Windows CRLF when the editor changes content", async () => {
     doc.text = '# keep\r\nmodel = "original"\r\n';
     const u = userEvent.setup();
@@ -1627,11 +1767,18 @@ describe("global error banner", () => {
     }
   });
 
-  it("keeps a failed first read on screen until a state arrives", async () => {
+  it("keeps a failed first read on screen until a state arrives, and reads again when asked to", async () => {
     answer("get_state", () => {
       throw { code: "IO", message: "读取状态失败" };
     });
+    const user = userEvent.setup();
     render(<App />);
+    expect(await screen.findByText("读取状态失败")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "配置" }));
+    expect(screen.getByText("读取状态失败")).toBeInTheDocument();
+    const reads = calls("get_state").length;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(calls("get_state")).toHaveLength(reads + 1);
     expect(await screen.findByText("读取状态失败")).toBeInTheDocument();
     vi.useFakeTimers();
     try {

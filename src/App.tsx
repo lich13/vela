@@ -54,7 +54,9 @@ import PiAccounts from "./PiAccounts";
 import { AccountEdit, AddAccount, AppModal, SettingsForm } from "./AppDialogs";
 import AuthSyncNotice from "./AuthSyncNotice";
 import AccountPlan from "./AccountPlan";
+import LoadFailure from "./LoadFailure";
 import ProviderImports from "./ProviderImports";
+import { closeWindowDialogs, useWindowDialog } from "./window-dialogs";
 import iconSvg from "../assets/icon.svg";
 import { version } from "../package.json";
 import type { ProviderAction } from "./bridge-contracts";
@@ -80,6 +82,15 @@ type Dialog =
   | { action: "rename" | "delete"; account: Account }
   | { action: "refresh"; account: Account }
   | null;
+type Page = "accounts" | "config" | "gateway" | "freeze" | "logs" | "usage";
+const PAGES: readonly string[] = [
+  "accounts",
+  "config",
+  "gateway",
+  "freeze",
+  "logs",
+  "usage",
+] satisfies Page[];
 const emptyLogin: LoginState = {
   phase: "idle",
   mode: "",
@@ -99,6 +110,8 @@ const DRAFTS = [
   "imports",
 ] as const;
 type Draft = (typeof DRAFTS)[number];
+/** Those of the dialogs that lie over whichever page is shown. */
+const OVER_PAGES: readonly Draft[] = ["dialog", "exchange", "instance"];
 /** What the window is asked when the server it shows comes back. */
 type ShellHandle = { unsaved: () => boolean };
 /**
@@ -140,14 +153,12 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
     "codex" | "claude" | "antigravity" | "pi"
   >("codex");
   const [state, setState] = useState<ViewState | null>(null),
-    [page, setPage] = useState<
-      "accounts" | "config" | "gateway" | "freeze" | "logs" | "usage"
-    >("accounts"),
+    [page, setPage] = useState<Page>("accounts"),
     [search, setSearch] = useState(""),
     [dialog, setDialog] = useState<Dialog>(null),
     [error, setError] = useTransientError(),
-    // Without a first state the window has nothing to show, so this stays
-    // until a state arrives.
+    // Without a first state there are no accounts and no configuration to
+    // show, so this stays in their place until a state arrives.
     [loadError, setLoadError] = useState(""),
     [dismissedStateError, setDismissedStateError] = useState<string | null>(
       null,
@@ -169,8 +180,7 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
   }, [state?.error]);
   const visibleStateError =
     state?.error && state.error !== dismissedStateError ? state.error : "";
-  const bannerError =
-    error || (state ? "" : loadError) || visibleStateError;
+  const bannerError = error || visibleStateError;
   const pageRef = useRef(page);
   // The ones that hold an unsaved edit now, each told by what holds it.
   const drafts = useRef(new Set<Draft>());
@@ -197,6 +207,12 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       if (imports || name !== "imports") return true;
     return false;
   }, []);
+  // A rename or a delete that is out keeps its dialog open, where its failure
+  // is told.
+  const [editBusy, setEditBusy] = useState(false);
+  const settingsOpen = useRef(false);
+  settingsOpen.current = dialog === "settings";
+  const readAgain = useRef(() => {});
   const dialogCloseDirty = useRef(false);
   const closingMain = useRef(false);
   const dialogCloseDraftChanged = useCallback((value: boolean) => {
@@ -226,24 +242,56 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       (!unsaved(true) || confirmAction("切换实例会丢弃未保存的修改。")),
     [unsaved],
   );
+  /** Drops the window's own dialog, and with it what only it was for. */
+  const closeDialog = () => {
+    if (dialog === "settings") setThemePreview(null);
+    if (
+      typeof dialog === "object" &&
+      dialog?.action === "refresh" &&
+      ["starting", "waiting"].includes(login.phase)
+    )
+      void command("cancel_login").catch((e) => setError(errorOf(e).message));
+    setDialog(null);
+  };
+  useWindowDialog(closeDialog, editBusy);
+  // The order in which the window was asked to go somewhere, and the latest
+  // of these it went to.
+  const asked = useRef(0);
+  const went = useRef(0);
+  // Whether this shell has made way for another instance's.
+  const gone = useRef(false);
+  /**
+   * Makes way for what the window was asked to show: asks before an edit is
+   * dropped, then closes the dialogs that would lie over it. Resolves to
+   * whether to go on, which one held up while a later one went does not.
+   * With `stays` the page itself is kept, and what is edited in it.
+   */
+  const leave = useCallback(
+    async (question: string, stays = false) => {
+      const turn = ++asked.current;
+      if (!stays && !(await flushTestPrompt())) return false;
+      const dropped = stays
+        ? OVER_PAGES.some((name) => drafts.current.has(name))
+        : unsaved();
+      if (dropped && !(await confirmAction(question))) return false;
+      if (gone.current || turn < went.current) return false;
+      went.current = turn;
+      closeWindowDialogs();
+      return true;
+    },
+    [unsaved],
+  );
   const navigate = useCallback(
-    async (
-      next: "accounts" | "config" | "gateway" | "freeze" | "logs" | "usage",
-    ) => {
-      if (next === pageRef.current) return;
-      if (!(await flushTestPrompt())) return;
+    async (next: Page) => {
+      const stays = next === pageRef.current;
       if (
-        (drafts.current.has("gateway") ||
-          drafts.current.has("usage") ||
-          drafts.current.has("accounts")) &&
-        !(await confirmAction("离开当前页面会丢弃未保存的表单。"))
-      )
-        return;
-      if (
-        pageRef.current === "config" &&
-        next !== "config" &&
-        drafts.current.has("config") &&
-        !(await confirmAction("离开配置页会丢弃未保存的草稿。"))
+        !(await leave(
+          pageRef.current === "config" && !stays
+            ? "离开配置页会丢弃未保存的草稿。"
+            : "离开当前页面会丢弃未保存的表单。",
+          stays,
+        )) ||
+        stays
       )
         return;
       setPage(next);
@@ -253,8 +301,15 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       setFocusProvider(null);
       if (next !== "config") setDirty(false);
     },
-    [],
+    [leave],
   );
+  /** Opens the settings over the page shown, which stays as it is. */
+  const openSettings = useCallback(async () => {
+    if (settingsOpen.current) return;
+    if (await leave("打开设置会丢弃未保存的草稿。", true))
+      // A dialog that is still there waits for its request.
+      setDialog((open) => open ?? "settings");
+  }, [leave]);
   // The gateway or config page under the settings may move to another
   // platform as this instance's platforms change, and lose its draft.
   const confirmPlatformChange = useCallback(
@@ -266,7 +321,7 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
     [],
   );
   useEffect(() => {
-    let disposed = false;
+    let disposed = (gone.current = false);
     let receivedAccountState = false;
     let receivedLoginState = false;
     let receivedAppUpdate = false;
@@ -281,39 +336,16 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       events.watch("switch-error", (p) => setError(errorOf(p).message)),
       events.watch("navigate", (p) =>
         p === "settings"
-          ? (async () => {
-              if (!(await flushTestPrompt())) return;
-              if (
-                unsaved() &&
-                !(await confirmAction("打开设置会丢弃未保存的草稿。"))
-              )
-                return;
-              if (disposed) return;
-              setPage("accounts");
-              setDirty(false);
-              setThemePreview(null);
-              setDialog("settings");
-            })()
-          : navigate(
-              p === "config" ||
-                p === "gateway" ||
-                p === "freeze" ||
-                p === "logs" ||
-                p === "usage"
-                ? p
-                : "accounts",
-            ),
+          ? openSettings()
+          : navigate(PAGES.includes(p) ? (p as Page) : "accounts"),
       ),
       events.watch("provider-settings", async (p) => {
-        if (!(await flushTestPrompt())) return;
         if (
-          unsaved() &&
-          !(await confirmAction(
+          !(await leave(
             `${p.action === "testing" ? "打开连接测试" : p.action === "edit" ? "打开编辑 API" : "打开白名单"}会丢弃未保存的草稿。`,
           ))
         )
           return;
-        if (disposed) return;
         setPage("gateway");
         setDirty(false);
         setFocusProvider({
@@ -322,13 +354,7 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
         });
       }),
       events.watch("event-log", async (p) => {
-        if (!(await flushTestPrompt())) return;
-        if (
-          unsaved() &&
-          !(await confirmAction("查看日志会丢弃未保存的草稿。"))
-        )
-          return;
-        if (disposed) return;
+        if (!(await leave("查看日志会丢弃未保存的草稿。"))) return;
         setPage("logs");
         setDirty(false);
         setFocusEvent({ ...p, sequence: Date.now() });
@@ -373,31 +399,36 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
         }
       }),
     ]);
-    void Promise.all([command("get_state"), command("get_login"), readyWatches])
-      .then(([s, l]) => {
-        if (!disposed) {
-          if (!receivedAccountState) setState(s);
-          if (!receivedLoginState) setLogin(l);
-          void command("frontend_ready").catch((e) =>
-            setError(errorOf(e).message),
-          );
-          void command("get_startup_error")
-            .then((error) => {
-              if (!disposed && error) setError(error.message);
-            })
-            .catch((e) => {
-              if (!disposed) setError(errorOf(e).message);
-            });
-        }
-      })
-      .catch((e) => {
-        if (!disposed) {
-          setLoadError(errorOf(e).message);
-          void readyWatches.then(() => {
-            if (!disposed) void command("frontend_ready").catch(() => {});
+    const read = async () => {
+      setLoadError("");
+      try {
+        const [s, l] = await Promise.all([
+          command("get_state"),
+          command("get_login"),
+          readyWatches,
+        ]);
+        if (disposed) return;
+        if (!receivedAccountState) setState(s);
+        if (!receivedLoginState) setLogin(l);
+        void command("frontend_ready").catch((e) =>
+          setError(errorOf(e).message),
+        );
+        void command("get_startup_error")
+          .then((error) => {
+            if (!disposed && error) setError(error.message);
+          })
+          .catch((e) => {
+            if (!disposed) setError(errorOf(e).message);
           });
-        }
-      });
+      } catch (e) {
+        if (disposed) return;
+        setLoadError(errorOf(e).message);
+        await readyWatches;
+        if (!disposed) void command("frontend_ready").catch(() => {});
+      }
+    };
+    readAgain.current = () => void read();
+    void read();
     // This app's own updates, read here whether or not the instance shown
     // answers: a check that answered before this window opened, an install
     // under way, and what the update before this launch came to.
@@ -415,11 +446,11 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
     const change = () => setSystemDark(media.matches);
     media.addEventListener("change", change);
     return () => {
-      disposed = true;
+      disposed = gone.current = true;
       events.dispose();
       media.removeEventListener("change", change);
     };
-  }, [navigate, unsaved]);
+  }, [navigate, openSettings, leave, unsaved]);
   useEffect(() => {
     if (!message) return;
     const t = setTimeout(() => setMessage(""), 6500);
@@ -455,9 +486,6 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
       setBusy(false);
     }
   };
-  // A rename or a delete that is out keeps its dialog open, where its failure
-  // is told.
-  const [editBusy, setEditBusy] = useState(false);
   const copies = useAccountCopies("codex");
   const [copying, setCopying] = useState<Account | null>(null);
   const switchAccount = (a: Account) =>
@@ -620,10 +648,7 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
             data-nav="settings"
             data-open={dialog === "settings" ? "true" : undefined}
             className="nav-item"
-            onClick={() => {
-              setThemePreview(null);
-              setDialog("settings");
-            }}
+            onClick={() => void openSettings()}
           >
             <Settings size={17} />
             设置
@@ -651,7 +676,6 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
               aria-label="关闭提示"
               onClick={() => {
                 setError("");
-                setLoadError("");
                 if (state?.error) setDismissedStateError(state.error);
               }}
             >
@@ -819,7 +843,9 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
               </label>
             </div>
             <div className="account-list" aria-label="已保存账号">
-              {!state ? (
+              {!state && loadError ? (
+                <LoadFailure message={loadError} retry={readAgain.current} />
+              ) : !state ? (
                 <div className="empty">
                   <LoaderCircle className="spin" />
                   正在读取账号…
@@ -976,8 +1002,11 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
               enabledClients={enabled}
             />
           </Suspense>
+        ) : !state ? (
+          loadError && (
+            <LoadFailure message={loadError} retry={readAgain.current} />
+          )
         ) : (
-          state && (
             <Suspense fallback={<div className="empty">正在打开编辑器…</div>}>
               <ConfigEditor
                 revision={state.configRevision}
@@ -994,7 +1023,6 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
                 }}
               />
             </Suspense>
-          )
         )}
       </main>
       {message && (
@@ -1040,16 +1068,7 @@ function Shell({ ref }: { ref: Ref<ShellHandle> }) {
                 !(await confirmAction("放弃未保存的修改？"))
               )
                 return;
-              if (dialog === "settings") setThemePreview(null);
-              if (
-                typeof dialog === "object" &&
-                dialog?.action === "refresh" &&
-                ["starting", "waiting"].includes(login.phase)
-              )
-                void command("cancel_login").catch((e) =>
-                  setError(errorOf(e).message),
-                );
-              setDialog(null);
+              closeDialog();
             })();
           }}
         >

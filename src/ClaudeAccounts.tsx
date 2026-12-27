@@ -155,6 +155,7 @@ export default function ClaudeAccounts({
             client="Claude"
             loading={!state}
             loadError={loadError}
+            retry={() => void load()}
             search={search}
             hint="在终端运行 claude 并用 /login 登录后，Vela 会自动识别并加入切换列表。"
           />

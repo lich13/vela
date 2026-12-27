@@ -4,6 +4,7 @@ import { command } from "./bridge";
 import { otherInstances, useInstance } from "./instance";
 import Modal from "./Modal";
 import { errorOf } from "./types";
+import { useWindowDialog } from "./window-dialogs";
 
 type Client = "codex" | "claude" | "antigravity" | "pi";
 
@@ -55,6 +56,7 @@ export default function AccountCopy({
   const [busy, setBusy] = useState(false);
   // Nothing is sent again by itself, so why a copy failed stays until the next.
   const [error, setError] = useState("");
+  useWindowDialog(close, busy);
   const copy = async (target: { id: string; name: string }) => {
     setBusy(true);
     setError("");

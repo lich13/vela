@@ -230,6 +230,7 @@ export default function PiAccounts({
             client="pi"
             loading={!state}
             loadError={loadError}
+            retry={() => void load()}
             search={search}
             searchHint="尝试其他名称、邮箱或服务商"
             hint="在终端运行 pi 并用 /login 登录后，Vela 会自动识别并加入列表。"

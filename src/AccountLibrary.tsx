@@ -24,6 +24,7 @@ import type { EventMap } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
 import { useDirtyReport } from "./draft-report";
 import DetailsMenu from "./DetailsMenu";
+import LoadFailure from "./LoadFailure";
 import Modal from "./Modal";
 import { subscriptions } from "./subscriptions";
 import { useTransientError } from "./transient-error";
@@ -60,6 +61,7 @@ export function useAccountLibrary<K extends AccountEvent>(
 
   const load = useCallback(async () => {
     const id = ++sequence.current;
+    setLoadError("");
     try {
       const next = await read();
       if (id === sequence.current) setState(next);
@@ -257,6 +259,7 @@ export function AccountsEmpty({
   client,
   loading,
   loadError,
+  retry,
   search,
   searchHint = "尝试其他名称或邮箱",
   hint,
@@ -266,6 +269,8 @@ export function AccountsEmpty({
   loading: boolean;
   /** Why the first read failed, when it did. */
   loadError: string;
+  /** Reads it again. */
+  retry: () => void;
   search: string;
   searchHint?: string;
   /** How an account comes to be listed. */
@@ -273,9 +278,7 @@ export function AccountsEmpty({
 }) {
   if (loading)
     return loadError ? (
-      <div className="empty" role="alert">
-        {loadError}
-      </div>
+      <LoadFailure message={loadError} retry={retry} />
     ) : (
       <div className="empty">
         <LoaderCircle className="spin" />

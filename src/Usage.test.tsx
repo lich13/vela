@@ -1601,10 +1601,6 @@ describe("usage navigation", () => {
     expect(mock.confirm).toHaveBeenLastCalledWith(
       "离开当前页面会丢弃未保存的表单。",
     );
-    await act(async () => mock.listeners.get("navigate")?.("settings"));
-    expect(mock.confirm).toHaveBeenLastCalledWith(
-      "打开设置会丢弃未保存的草稿。",
-    );
     await act(async () =>
       mock.listeners.get("provider-settings")?.({
         id: "provider-final",
