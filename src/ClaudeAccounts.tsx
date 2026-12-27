@@ -1,22 +1,17 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertTriangle, Copy, Info, Pencil, Trash2 } from "lucide-react";
-import AccountCopy, { useAccountCopies } from "./AccountCopy";
+import { AlertTriangle, Info } from "lucide-react";
 import {
-  AccountConfirm,
-  AccountExport,
-  AccountRename,
   AccountRow,
   AccountsEmpty,
   AccountsHeading,
   PlanBadge,
   importNotice,
+  useAccountActions,
   useAccountLibrary,
 } from "./AccountLibrary";
-import { MenuItem } from "./DetailsMenu";
 import { command } from "./bridge";
 import { currentInstance } from "./instance";
 import { subscriptions } from "./subscriptions";
-import type { ClaudeAccountItem } from "./bridge-contracts";
 import { errorOf } from "./types";
 
 type Props = {
@@ -44,15 +39,20 @@ export default function ClaudeAccounts({
     running: boolean;
     officialLogin?: boolean;
   }>({ running: false });
-  const [dialog, setDialog] = useState<{
-    type: "rename" | "delete";
-    item: ClaudeAccountItem;
-  } | null>(null);
-  const closeDialog = () => setDialog(null);
-  const [exporting, setExporting] = useState(false);
-  const copies = useAccountCopies();
-  const [copying, setCopying] = useState<ClaudeAccountItem | null>(null);
   const [search, setSearch] = useState("");
+  const { exportAccounts, items, dialog } = useAccountActions({
+    client: "claude",
+    state,
+    accounts: state?.accounts ?? [],
+    busy,
+    run,
+    attempt,
+    notify,
+    setError,
+    onDirtyChange,
+    deletion: (item) =>
+      `确定要删除「${item.name}」吗？这份登录只保存在 Vela，删除后需在 Claude Code 里重新 /login 才能再次使用。正在使用中的账号无法直接删除。`,
+  });
 
   useEffect(() => {
     let gone = false;
@@ -112,10 +112,7 @@ export default function ClaudeAccounts({
             importNotice,
           )
         }
-        onExport={() => {
-          setError("");
-          setExporting(true);
-        }}
+        onExport={exportAccounts}
         onRefresh={() => void load()}
       />
 
@@ -193,98 +190,13 @@ export default function ClaudeAccounts({
                 )
               }
             >
-              <MenuItem
-                icon={Pencil}
-                onPick={() => setDialog({ type: "rename", item })}
-              >
-                重命名
-              </MenuItem>
-              {copies && (
-                <MenuItem icon={Copy} onPick={() => setCopying(item)}>
-                  复制到其他实例
-                </MenuItem>
-              )}
-              <MenuItem
-                icon={Trash2}
-                danger
-                disabled={item.current}
-                title={item.current ? "正在使用中的账号无法直接删除" : undefined}
-                onPick={() => setDialog({ type: "delete", item })}
-              >
-                删除
-              </MenuItem>
+              {items(item)}
             </AccountRow>
           ))
         )}
       </div>
 
-      {dialog &&
-        state &&
-        (dialog.type === "rename" ? (
-          <AccountRename
-            name={dialog.item.name}
-            busy={busy}
-            close={closeDialog}
-            onDirtyChange={onDirtyChange}
-            run={run}
-            rename={(name) =>
-              command("rename_claude_account", {
-                id: dialog.item.id,
-                name,
-                expectedRevision: state.revision,
-              })
-            }
-          />
-        ) : (
-          <AccountConfirm
-            title="删除账号"
-            text={`确定要删除「${dialog.item.name}」吗？这份登录只保存在 Vela，删除后需在 Claude Code 里重新 /login 才能再次使用。正在使用中的账号无法直接删除。`}
-            action="删除"
-            danger
-            notice="已删除账号"
-            busy={busy}
-            close={closeDialog}
-            run={run}
-            change={() =>
-              command("delete_claude_account", {
-                id: dialog.item.id,
-                expectedRevision: state.revision,
-              })
-            }
-          />
-        ))}
-
-      {exporting && state && (
-        <AccountExport
-          accounts={state.accounts.map((a) => ({
-            id: a.id,
-            name: a.name,
-            detail: a.email,
-          }))}
-          sharedLogin
-          busy={busy}
-          attempt={attempt}
-          notify={notify}
-          close={() => setExporting(false)}
-          write={(ids) =>
-            command("export_claude_accounts", {
-              instance: currentInstance(),
-              ids,
-              expectedRevision: state.revision,
-            })
-          }
-        />
-      )}
-
-      {copying && (
-        <AccountCopy
-          client="claude"
-          account={copying}
-          sharedLogin
-          notify={notify}
-          close={() => setCopying(null)}
-        />
-      )}
+      {dialog}
     </>
   );
 }

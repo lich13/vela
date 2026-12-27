@@ -9,20 +9,26 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Check,
+  Copy,
   FileInput,
   FileOutput,
   LoaderCircle,
   MoreHorizontal,
+  Pencil,
   RefreshCw,
   Search,
+  Trash2,
   UserRound,
   Users,
 } from "lucide-react";
+import AccountCopy, { useAccountCopies } from "./AccountCopy";
 import { AppModal } from "./AppDialogs";
+import { command } from "./bridge";
 import type { EventMap } from "./bridge-contracts";
 import { confirmAction } from "./confirmation";
 import { useDirtyReport } from "./draft-report";
-import DetailsMenu from "./DetailsMenu";
+import DetailsMenu, { MenuItem } from "./DetailsMenu";
+import { currentInstance } from "./instance";
 import LoadFailure from "./LoadFailure";
 import Modal from "./Modal";
 import { subscriptions } from "./subscriptions";
@@ -374,8 +380,159 @@ export const AccountMenu = ({
   </DetailsMenu>
 );
 
+type SavedAccount = {
+  id: string;
+  name: string;
+  email: string | null;
+  current: boolean;
+};
+
+/**
+ * What a page does with its saved accounts besides switching between them:
+ * the items of an account's menu, the export of several, and the dialog
+ * either opens.
+ */
+export function useAccountActions<
+  State extends { revision: string },
+  Item extends SavedAccount,
+>({
+  client,
+  state,
+  accounts,
+  busy,
+  run,
+  attempt,
+  notify,
+  setError,
+  onDirtyChange,
+  detail = (item) => item.email,
+  deletion,
+  shared = true,
+}: {
+  client: "antigravity" | "claude" | "pi";
+  state: State | null;
+  accounts: Item[];
+  busy: boolean;
+  run: Run<State>;
+  attempt: ReturnType<typeof useAccountLibrary>["attempt"];
+  notify: (msg: string) => void;
+  setError: (msg: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  /** What an account is told apart by among those to export. */
+  detail?: (item: Item) => string | null;
+  /** What the question before an account is deleted says. */
+  deletion: (item: Item) => string;
+  /**
+   * An account is the very login this machine goes on using, which a copy or
+   * an export warns of, and the one in use cannot be deleted. Without it the
+   * account in use is refused where it is kept, not here.
+   */
+  shared?: boolean;
+}) {
+  const [open, setOpen] = useState<
+    { type: "rename" | "copy" | "delete"; item: Item } | { type: "export" } | null
+  >(null);
+  const close = () => setOpen(null);
+  const copies = useAccountCopies();
+  const change = (item: Item) => ({
+    id: item.id,
+    expectedRevision: state!.revision,
+  });
+  return {
+    exportAccounts: () => {
+      setError("");
+      setOpen({ type: "export" });
+    },
+    /** The menu's items for `item`, with what only this page offers after the rename. */
+    items: (item: Item, more?: ReactNode) => (
+      <>
+        <MenuItem icon={Pencil} onPick={() => setOpen({ type: "rename", item })}>
+          重命名
+        </MenuItem>
+        {more}
+        {copies && (
+          <MenuItem icon={Copy} onPick={() => setOpen({ type: "copy", item })}>
+            复制到其他实例
+          </MenuItem>
+        )}
+        <MenuItem
+          icon={Trash2}
+          danger
+          disabled={shared && item.current}
+          title={
+            shared && item.current ? "正在使用中的账号无法直接删除" : undefined
+          }
+          onPick={() => setOpen({ type: "delete", item })}
+        >
+          删除
+        </MenuItem>
+      </>
+    ),
+    dialog: !open || !state ? null : open.type === "export" ? (
+      <AccountExport
+        accounts={accounts.map((item) => ({
+          id: item.id,
+          name: item.name,
+          detail: detail(item),
+        }))}
+        sharedLogin={shared}
+        busy={busy}
+        attempt={attempt}
+        notify={notify}
+        close={close}
+        write={(ids) =>
+          command(`export_${client}_accounts`, {
+            instance: currentInstance(),
+            ids,
+            expectedRevision: state.revision,
+          })
+        }
+      />
+    ) : open.type === "copy" ? (
+      <AccountCopy
+        client={client}
+        account={open.item}
+        sharedLogin={shared}
+        notify={notify}
+        close={close}
+      />
+    ) : open.type === "rename" ? (
+      <AccountRename
+        name={open.item.name}
+        busy={busy}
+        close={close}
+        onDirtyChange={onDirtyChange}
+        run={run}
+        rename={(name) =>
+          command(`rename_${client}_account`, {
+            ...change(open.item),
+            name,
+          }) as Promise<unknown> as Promise<State>
+        }
+      />
+    ) : (
+      <AccountConfirm
+        title="删除账号"
+        text={deletion(open.item)}
+        action="删除"
+        danger
+        notice="已删除账号"
+        busy={busy}
+        close={close}
+        run={run}
+        change={() =>
+          command(
+            `delete_${client}_account`,
+            change(open.item),
+          ) as Promise<unknown> as Promise<State>
+        }
+      />
+    ),
+  };
+}
+
 /** The rename form of an account, which asks before a changed name is dropped. */
-export function AccountRename<State>({
+function AccountRename<State>({
   name: saved,
   busy,
   run,
@@ -509,7 +666,7 @@ export function AccountConfirm<State>({
  * Picks which accounts go into one export file, all of them to start with,
  * and has `write` save it.
  */
-export function AccountExport({
+function AccountExport({
   accounts,
   sharedLogin = false,
   busy,
