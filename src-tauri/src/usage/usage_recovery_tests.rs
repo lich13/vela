@@ -877,7 +877,9 @@ fn a_database_that_is_busy_holds_no_record_against_itself() {
 
 /// A Claude Code session of one answer at `at`, in a file of its own.
 fn claude_session(home: &Path, name: &str, at: i64) -> std::path::PathBuf {
-    let path = home.join(format!("projects/fixture/{name}.jsonl"));
+    // Joined as the scan joins it: its cursor is found by the path as text.
+    let project = home.join("projects").join("fixture");
+    let path = project.join(format!("{name}.jsonl"));
     let mut line = claude_message("fixture".into(), 10);
     line["sessionId"] = json!(name);
     line["uuid"] = json!(format!("{name}-uuid"));

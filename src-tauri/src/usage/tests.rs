@@ -355,7 +355,8 @@ fn a_file_left_as_it_was_keeps_its_cursor_unread_and_a_fork_still_finds_its_pare
         let report = &state.reports["codex"];
         (report.files, report.imported, report.errors)
     };
-    let parent = root.join("sessions/parent.jsonl");
+    // Joined as the scan joins it: its cursor is found by the path as text.
+    let parent = root.join("sessions").join("parent.jsonl");
     let first = codex_count(
         BASE + 100,
         Some(counters(1000, 600, 40)),
