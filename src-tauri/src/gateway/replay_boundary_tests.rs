@@ -75,7 +75,7 @@ impl Body for PendingAfterFirst {
 #[tokio::test]
 async fn replay_uses_memory_at_two_mib_and_spools_one_byte_above() {
     for (length, expected_files) in [(TWO_MIB, 0), (TWO_MIB + 1, 1)] {
-        let (dir, spool) = spool();
+        let (_dir, spool) = spool();
         let payload = fixture_bytes(length);
         let replay = Replay::capture_progress(Full::new(payload.clone()), &spool, None)
             .await
@@ -93,7 +93,7 @@ async fn replay_uses_memory_at_two_mib_and_spools_one_byte_above() {
 
 #[tokio::test]
 async fn legal_sixty_five_mib_request_is_spooled_and_round_trips_exact_bytes() {
-    let (dir, spool) = spool();
+    let (_dir, spool) = spool();
     let payload = fixture_bytes(LARGE_LEGAL_REQUEST);
     let replay = Replay::capture_progress(Full::new(payload.clone()), &spool, None)
         .await
@@ -131,7 +131,7 @@ async fn legal_sixty_five_mib_request_is_spooled_and_round_trips_exact_bytes() {
 
 #[tokio::test]
 async fn body_error_after_spooling_cleans_the_partial_spool_file() {
-    let (dir, spool) = spool();
+    let (_dir, spool) = spool();
     let body = ErrorAfterFirst {
         first: Some(fixture_bytes(TWO_MIB + 1)),
     };
@@ -144,7 +144,7 @@ async fn body_error_after_spooling_cleans_the_partial_spool_file() {
 
 #[tokio::test]
 async fn cancelling_capture_while_waiting_after_spooling_cleans_the_spool_file() {
-    let (dir, spool) = spool();
+    let (_dir, spool) = spool();
     let pending = Arc::new(Notify::new());
     let body = PendingAfterFirst {
         first: Some(fixture_bytes(TWO_MIB + 1)),

@@ -987,15 +987,6 @@ const WRONG_USAGE_HTTP: &[u8] = br#"data: {"type":"response.usage","response_id"
 
 "#;
 
-async fn send_chunk(stream: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
-    stream
-        .write_all(format!("{:X}\r\n", payload.len()).as_bytes())
-        .await?;
-    stream.write_all(payload).await?;
-    stream.write_all(b"\r\n").await?;
-    stream.flush().await
-}
-
 async fn read_until(response: &mut Response<Incoming>, needle: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
     tokio::time::timeout(WAIT, async {
@@ -1044,13 +1035,15 @@ async fn http_tail_reads_delayed_usage_after_completed_zero_usage_and_waits_dead
             )
             .await
             .unwrap();
-        send_chunk(&mut socket, HTTP_FIRST).await.unwrap();
-        send_chunk(&mut socket, ZERO_COMPLETED_HTTP).await.unwrap();
+        send_http_chunk(&mut socket, HTTP_FIRST).await.unwrap();
+        send_http_chunk(&mut socket, ZERO_COMPLETED_HTTP)
+            .await
+            .unwrap();
         let _ = ready_tx.send(());
         cancel_rx.await.unwrap();
         tokio::time::sleep(CANCEL_DELAY).await;
-        let wrong = send_chunk(&mut socket, WRONG_USAGE_HTTP).await;
-        let delayed = send_chunk(&mut socket, DELAYED_USAGE_HTTP).await;
+        let wrong = send_http_chunk(&mut socket, WRONG_USAGE_HTTP).await;
+        let delayed = send_http_chunk(&mut socket, DELAYED_USAGE_HTTP).await;
         let _ = tail_tx.send(wrong.is_ok() && delayed.is_ok());
         let closed = wait_for_disconnect(socket).await;
         let _ = closed_tx.send(closed);
@@ -1244,7 +1237,7 @@ async fn http_tail_returns_on_clean_upstream_eof_before_the_deadline() {
             )
             .await
             .unwrap();
-        send_chunk(&mut socket, HTTP_FIRST).await.unwrap();
+        send_http_chunk(&mut socket, HTTP_FIRST).await.unwrap();
         let _ = ready_tx.send(());
         cancel_rx.await.unwrap();
         tokio::time::sleep(CANCEL_DELAY).await;

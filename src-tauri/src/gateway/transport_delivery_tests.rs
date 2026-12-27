@@ -8,7 +8,7 @@ use super::{
     replay::{full, WireBody},
     Edit, Gateway, Settings,
 };
-use crate::gateway::test_support::{form, NotifyOnDrop};
+use crate::gateway::test_support::{encoded, form, NotifyOnDrop};
 use crate::gateway::test_support::{
     scoped::{server, server_in_scope, LoopbackServer},
     UsageFixture as Fixture,
@@ -26,7 +26,6 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
 use std::{
-    io::Write,
     pin::Pin,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -734,33 +733,6 @@ fn fragmented(payload: Vec<u8>, width: usize) -> WireBody {
     StreamBody::new(futures_util::stream::iter(frames)).boxed_unsync()
 }
 
-fn compressed(encoding: &str, payload: &[u8]) -> Vec<u8> {
-    match encoding {
-        "gzip" => {
-            let mut encoder =
-                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-            encoder.write_all(payload).unwrap();
-            encoder.finish().unwrap()
-        }
-        "deflate" => {
-            let mut encoder =
-                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-            encoder.write_all(payload).unwrap();
-            encoder.finish().unwrap()
-        }
-        "br" => {
-            let mut encoded = Vec::new();
-            {
-                let mut encoder = brotli::CompressorWriter::new(&mut encoded, 4096, 3, 20);
-                encoder.write_all(payload).unwrap();
-            }
-            encoded
-        }
-        "zstd" => zstd::encode_all(payload, 1).unwrap(),
-        _ => panic!("unsupported fixture encoding"),
-    }
-}
-
 #[tokio::test]
 async fn compressed_sse_preserves_encoded_wire_bytes_and_terminal_usage_over_tcp() {
     let payload = [
@@ -770,7 +742,7 @@ async fn compressed_sse_preserves_encoded_wire_bytes_and_terminal_usage_over_tcp
     ]
     .concat();
     for encoding in ["gzip", "deflate", "br", "zstd"] {
-        let encoded = compressed(encoding, &payload);
+        let encoded = encoded(encoding, &payload);
         let upstream = server({
             let encoded = encoded.clone();
             move |request| {
