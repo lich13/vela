@@ -19,18 +19,53 @@ pub const QUICK_IDLE_DESTROY_DELAY: Duration = Duration::from_secs(60);
 pub const QUICK_READY_FALLBACK: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "Stored")]
 pub struct Preferences {
     pub pinned: bool,
     /// The one list there was before each instance had its own. An instance
     /// that was never given a list goes by it; nothing writes it any more.
-    #[serde(default)]
     pub hidden_clients: Vec<crate::gateway::ClientId>,
     /// The platforms an instance does not have, by the instance's id.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub hidden_clients_by_instance: BTreeMap<String, Vec<crate::gateway::ClientId>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_client: Option<crate::gateway::ClientId>,
+}
+
+/// The preferences as they are read. A later version may have named a
+/// platform this one does not have; it is passed over.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stored {
+    pinned: bool,
+    #[serde(default)]
+    hidden_clients: Vec<String>,
+    #[serde(default)]
+    hidden_clients_by_instance: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    selected_client: Option<String>,
+}
+impl From<Stored> for Preferences {
+    fn from(stored: Stored) -> Self {
+        use serde::de::{value::Error, IntoDeserializer};
+        let client = |name: String| {
+            crate::gateway::ClientId::deserialize(IntoDeserializer::<Error>::into_deserializer(
+                name,
+            ))
+            .ok()
+        };
+        let clients = |names: Vec<String>| names.into_iter().filter_map(client).collect();
+        Self {
+            pinned: stored.pinned,
+            hidden_clients: clients(stored.hidden_clients),
+            hidden_clients_by_instance: stored
+                .hidden_clients_by_instance
+                .into_iter()
+                .map(|(instance, names)| (instance, clients(names)))
+                .collect(),
+            selected_client: stored.selected_client.and_then(client),
+        }
+    }
 }
 
 impl Preferences {
@@ -154,15 +189,22 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Settings that make no sense are moved aside and the defaults taken in
+    /// their place. A file that cannot be read may still make sense, and
+    /// stays an error rather than being written over.
     pub fn new(data: &std::path::Path) -> Result<Self> {
         let path = data.join("quick.json");
-        let preferences = storage::read_optional(&path)?
-            .map(|raw| {
-                serde_json::from_slice(&raw)
-                    .map_err(|_| AppError::new(code::PANEL, "快捷面板设置无法读取"))
-            })
-            .transpose()?
-            .unwrap_or_default();
+        let preferences = match storage::read_optional(&path)? {
+            None => Preferences::default(),
+            Some(raw) => match serde_json::from_slice(&raw) {
+                Ok(preferences) => preferences,
+                Err(_) => {
+                    std::fs::rename(&path, data.join("quick.json.corrupt"))
+                        .map_err(storage::io_error)?;
+                    Preferences::default()
+                }
+            },
+        };
         Ok(Self {
             path,
             preferences: Mutex::new(preferences),
@@ -815,5 +857,39 @@ mod preference_tests {
         );
         prefs.hide_for("server".into(), vec![Codex]);
         assert_eq!(prefs.hidden_for("server"), [Codex]);
+    }
+    #[test]
+    fn a_platform_of_a_later_version_is_passed_over_and_the_rest_is_kept() {
+        use crate::gateway::ClientId::{Codex, Dsh};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quick.json");
+        std::fs::write(
+            &path,
+            r#"{"pinned":true,"hiddenClients":["later","dsh"],"hiddenClientsByInstance":{"local":["codex","later"]},"selectedClient":"later"}"#,
+        )
+        .unwrap();
+        let prefs = Panel::new(dir.path()).unwrap().snapshot();
+        assert!(prefs.pinned);
+        assert_eq!(prefs.hidden_clients, [Dsh]);
+        assert_eq!(prefs.hidden_for("local"), [Codex]);
+        assert_eq!(prefs.selected_client, None);
+        assert!(path.exists());
+    }
+    #[test]
+    fn damaged_settings_are_put_aside_and_unreadable_ones_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quick.json");
+        let aside = dir.path().join("quick.json.corrupt");
+        for damaged in ["{\"pinned\":true", "{\"pinned\":\"yes\"}"] {
+            std::fs::write(&path, damaged).unwrap();
+            let prefs = Panel::new(dir.path()).unwrap().snapshot();
+            assert_eq!(prefs, Preferences::default());
+            assert!(!path.exists());
+            // Only the last one is kept.
+            assert_eq!(std::fs::read_to_string(&aside).unwrap(), damaged);
+        }
+        std::fs::create_dir(&path).unwrap();
+        assert!(Panel::new(dir.path()).is_err());
+        assert!(path.is_dir());
     }
 }
