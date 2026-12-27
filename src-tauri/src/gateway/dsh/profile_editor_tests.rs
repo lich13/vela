@@ -412,6 +412,7 @@ async fn batch_preflights_all_profiles_and_restores_shared_credentials_last() {
             &gateway.try_view().unwrap().revision,
             None,
             false,
+            false,
         )
         .await
         .err()
@@ -436,6 +437,7 @@ async fn batch_preflights_all_profiles_and_restores_shared_credentials_last() {
             true,
             &gateway.try_view().unwrap().revision,
             None,
+            false,
             false,
         )
         .await

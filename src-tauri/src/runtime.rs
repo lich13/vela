@@ -590,6 +590,11 @@ impl Runtime {
                 // And the default the user gives a profile in DSH itself,
                 // which the web tools of an attached one go by.
                 runtime.dsh.follow_dsh(&mut dsh_watch);
+                // And DeepSeek's own key, which providers of any gateway may
+                // send as DSH holds it.
+                for gateway in runtime.gateways() {
+                    gateway.follow_keys();
+                }
                 runtime.sink.tick();
             }
         });

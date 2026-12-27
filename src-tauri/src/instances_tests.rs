@@ -2980,6 +2980,7 @@ async fn a_provider_set_as_an_older_target_cannot_keep_it_is_not_copied_there() 
         ("quotaOff", whole(json!({"quotaOff": true}))),
         ("auxiliarySkipsReview", reviewless),
     ];
+    let follows = whole(json!({"token": "", "keyFrom": "dsh"}));
     for (field, copy) in set {
         bench.fleet.answers("export_provider_copy", Ok(copy));
         // To a machine that is not selected and to the selected one.
@@ -2992,9 +2993,21 @@ async fn a_provider_set_as_an_older_target_cannot_keep_it_is_not_copied_there() 
             );
         }
     }
+    // Nor one that follows DSH's key to a version that follows none, though
+    // it can take a provider set the other ways.
+    bench.fleet.commands.lock().push("add_deepseek_key");
+    bench
+        .fleet
+        .answers("export_provider_copy", Ok(follows.clone()));
+    let refused = copied(&tokyo, &osaka).await.unwrap_err();
+    assert_eq!(
+        (refused.code.as_str(), refused.message.as_str()),
+        (code::UNSUPPORTED, UNFOLLOWED)
+    );
+    bench.fleet.commands.lock().pop();
     // Neither was asked to take anything in.
     let asked = bench.fleet.asked();
-    assert_eq!(asked.len(), 6);
+    assert_eq!(asked.len(), 7);
     assert!(asked
         .iter()
         .all(|asked| asked.ends_with(" export_provider_copy")));
@@ -3034,4 +3047,20 @@ async fn a_provider_set_as_an_older_target_cannot_keep_it_is_not_copied_there() 
         ),
         (&json!(true), &json!(true))
     );
+    // One that follows DSH's key goes without it to one that follows it too.
+    bench.fleet.forget();
+    bench.fleet.commands.lock().push("get_dsh_deepseek_key");
+    let mut follows = follows;
+    follows["provider"]["baseUrl"] = json!("https://api.deepseek.com/v1");
+    bench
+        .fleet
+        .answers("export_provider_copy", Ok(follows.clone()));
+    copied(&tokyo, &osaka).await.unwrap();
+    assert_eq!(
+        bench.fleet.own("import_provider_copy"),
+        json!({"clientId": "codex", "copy": follows})
+    );
+    copied(&tokyo, LOCAL).await.unwrap();
+    let taken = here(&runtime, "get_gateway", json!({"clientId": "codex"})).await;
+    assert_eq!(taken["providers"][1]["keyFrom"], "dsh");
 }

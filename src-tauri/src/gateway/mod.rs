@@ -87,6 +87,7 @@ pub mod failure_rules;
 mod first_byte_timeout_tests;
 #[cfg(test)]
 mod first_turn_structure_tests;
+mod followed_key;
 mod forward;
 #[cfg(test)]
 mod handoff_websocket_tests;
@@ -830,9 +831,13 @@ impl Route {
         circuit.set_single_provider_protection(self.provider_circuit.protection());
         Some(circuit)
     }
-    /// The login an account provider sends as now, or why it has none;
-    /// `None` for any other provider.
+    /// The login an account provider sends as now, or why it has none, as one
+    /// that follows a key while there is none to follow; `None` for any other
+    /// provider.
     fn login(&self) -> Option<std::result::Result<account::Login, &'static str>> {
+        if self.provider.keyless() {
+            return Some(Err(dsh::official::NO_KEY));
+        }
         self.account.as_ref().map(account::Source::login)
     }
     /// Whether what is sent here is paid for by a subscription: a ChatGPT
@@ -1129,7 +1134,12 @@ impl Gateway {
         registry.register(&gateway.0, &local_token, &entry_keys);
         Ok(gateway)
     }
-    fn replace_store(&self, state: &mut Inner, store: Store) {
+    fn replace_store(&self, state: &mut Inner, mut store: Store) {
+        if store.follows() {
+            // The key as it was last read: this is done under the lock, and
+            // whoever routes a request or makes a view looks again.
+            store.follow(self.0.accounts.held_key().as_deref());
+        }
         let added: Vec<_> = store
             .providers
             .iter()
@@ -1266,8 +1276,14 @@ impl Gateway {
                 .providers
                 .iter()
                 .find(|provider| provider.id == provider_id)
-                .map(|provider| provider.token.clone())
                 .ok_or_else(|| AppError::new(code::PROVIDER, "供应商不存在"))
+                .and_then(|provider| match provider.key_from {
+                    Some(_) => Err(AppError::new(
+                        code::TOKEN,
+                        "该供应商使用 DeepSeek Harness 的 Key，请在 DeepSeek Harness 中查看",
+                    )),
+                    None => Ok(provider.token.clone()),
+                })
         })
     }
     /// The token a provider's account balance is asked with, for the form
@@ -1357,6 +1373,7 @@ impl Gateway {
         self.0.registry.listener.view()
     }
     fn view_snapshot(&self) -> (View, Option<PathBuf>, Store) {
+        self.follow_keys();
         let listener = self.0.registry.listener.view();
         let s = self.request_state();
         let admission::ViewData {
@@ -1592,8 +1609,10 @@ impl Gateway {
             home.as_deref(),
         );
         for (row, provider) in view.providers.iter_mut().zip(&config.providers) {
-            row.account =
-                account::status(provider, &self.0.accounts, &self.0.data, home.as_deref());
+            row.account = match provider.key_from {
+                Some(model::KeySource::Dsh) => Some(account::followed(provider, self.dsh_key())),
+                None => account::status(provider, &self.0.accounts, &self.0.data, home.as_deref()),
+            };
         }
         (view, home, config)
     }
@@ -1905,6 +1924,9 @@ impl Gateway {
         ))
     }
     pub fn observe_home(&self, home: &Path) {
+        if self.0.client == ClientId::Dsh {
+            *self.0.registry.dsh_home.lock() = Some(home.to_owned());
+        }
         let mut state = self.0.inner.lock();
         if state
             .store
@@ -2631,30 +2653,15 @@ impl Gateway {
             s.last_successful = None;
         }
         self.replace_store(&mut s, next);
-        let keys: std::collections::HashSet<_> = s.store.providers.iter().map(pkey).collect();
-        s.circuits.retain(|key, _| keys.contains(key));
-        s.model_circuits.retain(|key, _| keys.contains(key));
-        s.invalidate_routes();
         s.revision = revision;
         s.editable_mut().home = Some(home.to_owned());
-        self.sync_single_protection(&s);
-        self.0.admission.configure_store(&s.store, s.running);
-        self.0.compaction.provider_names(&s.store.providers);
-        self.0.endpoints.retain(&s.store.providers);
-        self.0.resources.retain(&s.store.providers);
-        self.0.quota.retain(
-            &s.store
-                .providers
-                .iter()
-                .map(|p| (p.id.clone(), s.cached_quota_version(p)))
-                .collect(),
-        );
+        self.settle_providers(&mut s);
         // A key is nothing of how a provider is reached or of what it serves:
         // the connections kept to the providers and the list of models in the
         // client's own file stay as they are.
         let catalog = !key_edit && (catalog_edit || self.publishes_models(&s));
         let connect_seconds = s.store.settings.connect_seconds;
-        let has_providers = !keys.is_empty();
+        let has_providers = !s.store.providers.is_empty();
         drop(s);
         self.0.registry.update_ports();
         if !key_edit {
@@ -2682,6 +2689,27 @@ impl Gateway {
             self.pi_link_models_changed();
         }
         self.try_view()
+    }
+    /// Has everything kept beside the providers follow them as `s` holds them
+    /// now. What was kept of one under a version it no longer goes by is let
+    /// go, and what is still on its way for that version is not taken in.
+    fn settle_providers(&self, s: &mut Inner) {
+        let keys: std::collections::HashSet<_> = s.store.providers.iter().map(pkey).collect();
+        s.circuits.retain(|key, _| keys.contains(key));
+        s.model_circuits.retain(|key, _| keys.contains(key));
+        s.invalidate_routes();
+        self.sync_single_protection(s);
+        self.0.admission.configure_store(&s.store, s.running);
+        self.0.compaction.provider_names(&s.store.providers);
+        self.0.endpoints.retain(&s.store.providers);
+        self.0.resources.retain(&s.store.providers);
+        self.0.quota.retain(
+            &s.store
+                .providers
+                .iter()
+                .map(|p| (p.id.clone(), s.cached_quota_version(p)))
+                .collect(),
+        );
     }
     /// What throwing the switch that leaves Claude Code signed in to
     /// Anthropic leaves in its settings while the gateway does not hold them,
@@ -2961,7 +2989,7 @@ impl Gateway {
                 )
                 // The target may have been recorded by a version that wrote
                 // Claude Code the address as it is kept, `/v1` and all.
-                && state.store.providers.iter().any(|provider| {
+                && state.store.providers.iter().filter(|p| p.stored()).any(|provider| {
                     takeover::Pair::direct(self.0.client, provider).fingerprint()
                         == intent.pair_hash
                         || takeover::Pair::new(&provider.base_url, &provider.token).fingerprint()
@@ -3393,6 +3421,7 @@ impl Gateway {
         id: &str,
         quota: bool,
     ) -> Result<(quota::Query, Option<grok_config::Connection>)> {
+        self.follow_keys();
         Ok({
             let s = self.0.inner.lock();
             let p = s
@@ -3407,6 +3436,9 @@ impl Gateway {
                     code::PROVIDER,
                     "账号型供应商不按地址和 Key 查询",
                 ));
+            }
+            if p.keyless() {
+                return Err(AppError::new(code::ACCOUNT, dsh::official::NO_KEY));
             }
             if quota && p.quota_off {
                 return Err(AppError::new(code::QUOTA, "该供应商已关闭额度查询"));
@@ -3950,6 +3982,7 @@ impl Gateway {
         }
     }
     fn all_routes_arc(&self) -> Arc<HashMap<String, Route>> {
+        self.follow_keys();
         let mut s = self.request_state();
         let port = self.0.registry.listener.request_port();
         if let Some((cached_port, cached)) = &s.routes_cache {

@@ -22,6 +22,8 @@ mod batch;
 pub mod editor;
 #[cfg(test)]
 mod model_choice_tests;
+#[cfg(test)]
+mod official_key_tests;
 mod overlays;
 #[cfg(test)]
 mod saved_route_tests;
@@ -498,6 +500,12 @@ fn profile_dir(home: &Path, profile: &str) -> Result<PathBuf> {
     }
     editor::no_symlinks(home, &path)?;
     Ok(path)
+}
+/// Whether the directory of a profile is no longer there at all. One that is
+/// there and cannot be read, or has lost its manifest, is not gone.
+fn gone(home: &Path, profile: &str) -> bool {
+    std::fs::symlink_metadata(home.join("profiles").join(profile))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1375,23 +1383,53 @@ fn restore(snapshot: &Snapshot, input: &mut Input) -> Result<()> {
         input.patch.before.as_deref().unwrap_or("[]"),
         patch_text(&patch_file, &current)?,
     );
-    input.environment.after = env_set(
-        input.environment.before.as_deref().unwrap_or(""),
+    restore_environment(snapshot, &mut input.environment)?;
+    restore_reference(snapshot, &mut input.credentials)?;
+    overlays::restore(snapshot, input)?;
+    check_written(input)
+}
+fn restore_environment(snapshot: &Snapshot, file: &mut Change) -> Result<()> {
+    file.after = env_set(
+        file.before.as_deref().unwrap_or(""),
         env_value(snapshot.environment.before.as_deref().unwrap_or(""))?.as_deref(),
     )?;
-    let (credential_file, doc) = credential_file(input.credentials.before.as_deref())?;
+    Ok(())
+}
+fn restore_reference(snapshot: &Snapshot, file: &mut Change) -> Result<()> {
+    let (credential_file, doc) = credential_file(file.before.as_deref())?;
     let refs = mapping(&doc.as_mapping().unwrap(), "refs")?;
     restore_field(
         &refs,
         KEY,
         reference(snapshot.credentials.before.as_deref())?,
     );
-    input.credentials.after = refold(
-        input.credentials.before.as_deref().unwrap_or_default(),
+    file.after = refold(
+        file.before.as_deref().unwrap_or_default(),
         credential_file.to_string(),
     );
-    overlays::restore(snapshot, input)?;
-    check_written(input)
+    Ok(())
+}
+/// The files the profiles share with what the gateway wrote into them taken
+/// back, where no profile is left to do it with. What no longer stands as
+/// written is the user's, and is left as it is.
+fn restored_shared(home: &Path, snapshot: &Snapshot) -> Result<Vec<(PathBuf, Change)>> {
+    let mut files = vec![];
+    let path = home.join(".env");
+    let mut environment = Change::read(&path)?;
+    let held = env_value(environment.before.as_deref().unwrap_or(""))?;
+    if held.is_some() && held == env_value(&snapshot.environment.after)? {
+        restore_environment(snapshot, &mut environment)?;
+        files.push((path, environment));
+    }
+    let path = home.join(".credentials.yaml");
+    let mut credentials = Change::read(&path)?;
+    let held = reference(credentials.before.as_deref())?;
+    if held.is_some() && equal(held, reference(Some(&snapshot.credentials.after))?) {
+        restore_reference(snapshot, &mut credentials)?;
+        files.push((path, credentials));
+    }
+    files.extend(overlays::restored(home, snapshot)?);
+    Ok(files)
 }
 /// The text of an edited patch. One left with no rows is written `[]`.
 fn patch_text(file: &YamlFile, seq: &Sequence) -> Result<String> {
@@ -1404,6 +1442,49 @@ fn patch_text(file: &YamlFile, seq: &Sequence) -> Result<String> {
     }
     sequence(&raw)?;
     Ok(raw)
+}
+/// Gives up the profiles whose directories are gone: nothing is left of one to
+/// put back, or to attach again. With the last that was attached goes what
+/// the gateway wrote into the files the profiles share. Returns the revision
+/// the store was saved at, where any profile was given up.
+fn settle_gone(
+    data: &Path,
+    home: &Path,
+    store: &mut super::model::Store,
+    expected: &str,
+) -> Result<Option<String>> {
+    let Some(before) = store.dsh.take() else {
+        return Ok(None);
+    };
+    let mut profiles = before.entries();
+    let count = profiles.len();
+    profiles.retain(|name, _| !gone(home, name));
+    if profiles.len() == count {
+        store.dsh = Some(before);
+        return Ok(None);
+    }
+    let active = profiles.values().any(|p| p.active);
+    let shared = if before.active && !active {
+        restored_shared(home, &before)?
+    } else {
+        vec![]
+    };
+    let first = profiles.values().find(|p| p.active);
+    if let Some(first) = first.or_else(|| profiles.values().next()).cloned() {
+        let mut dsh = before;
+        if !profiles.contains_key(&dsh.options.profile) {
+            dsh.options = first.options;
+            dsh.patch = first.patch;
+            dsh.web = first.web;
+        }
+        dsh.active = active;
+        dsh.profiles = profiles;
+        store.dsh = Some(dsh);
+    } else if let Some(resume) = store.resume.as_mut() {
+        // Nothing is left to come back attached.
+        resume.desired = false;
+    }
+    transact(data, home, BTreeMap::new(), shared, store, expected).map(Some)
 }
 /// A change that was cut off after it rewrote a profile's patch and before it
 /// saved the store leaves that profile recorded as attached. A profile whose
@@ -1661,35 +1742,22 @@ fn settle_tools(home: &Path, store: &mut super::model::Store) -> (bool, Result<(
 /// transaction itself: a failed write puts the already written files back.
 struct Transaction {
     home: PathBuf,
-    profile: String,
-    patch: Change,
-    environment: Change,
-    credentials: Change,
-    home_patch: Option<Change>,
-    settings: Option<Change>,
-    store: Change,
     patches: BTreeMap<String, Change>,
+    /// The files the profiles share.
+    shared: Vec<(PathBuf, Change)>,
+    store: Change,
 }
 impl Transaction {
     fn files(&self, data: &Path) -> Result<Vec<(PathBuf, &Change)>> {
-        let dir = profile_dir(&self.home, &self.profile)?;
-        let mut files = vec![
-            (dir.join(PATCH), &self.patch),
-            (self.home.join(".env"), &self.environment),
-            (self.home.join(".credentials.yaml"), &self.credentials),
-        ];
-        if let Some(change) = &self.home_patch {
-            files.push((self.home.join(PATCH), change));
-        }
-        if let Some(change) = &self.settings {
-            files.push((self.home.join("settings.yaml"), change));
-        }
+        let mut files = vec![];
         for (profile, change) in &self.patches {
-            if profile == &self.profile {
-                return Err(error("DSH 恢复事务包含重复 profile"));
-            }
             files.push((profile_dir(&self.home, profile)?.join(PATCH), change));
         }
+        files.extend(
+            self.shared
+                .iter()
+                .map(|(path, change)| (path.clone(), change)),
+        );
         files.push((data.join("gateway.json"), &self.store));
         for (path, _) in &files {
             editor::no_symlinks(&self.home, path)?;
@@ -1773,23 +1841,42 @@ fn commit_patches(
     input: &Input,
     store: &super::model::Store,
     expected: &str,
-    patches: BTreeMap<String, Change>,
+    mut patches: BTreeMap<String, Change>,
 ) -> Result<String> {
     input.unchanged_layers()?;
+    let profile = input.dir.file_name().unwrap().to_string_lossy();
+    patches.insert(profile.into_owned(), input.patch.clone());
+    let mut shared = vec![
+        (home.join(".env"), input.environment.clone()),
+        (home.join(".credentials.yaml"), input.credentials.clone()),
+    ];
+    for (file, change) in [
+        (PATCH, &input.home_patch),
+        ("settings.yaml", &input.settings),
+    ] {
+        shared.extend(change.clone().map(|change| (home.join(file), change)));
+    }
+    transact(data, home, patches, shared, store, expected)
+}
+/// Writes the profiles' patches, the files they share and the store together,
+/// or none of them. Returns the store's revision.
+fn transact(
+    data: &Path,
+    home: &Path,
+    patches: BTreeMap<String, Change>,
+    shared: Vec<(PathBuf, Change)>,
+    store: &super::model::Store,
+    expected: &str,
+) -> Result<String> {
     let before = data_text(&data.join("gateway.json"))?;
     if storage::revision(before.as_deref().map(str::as_bytes)) != expected {
         return Err(conflict());
     }
     let after = serde_json::to_string_pretty(store).map_err(|_| error("无法生成 DSH 接入事务"))?;
     let tx = Transaction {
-        patches,
         home: home.to_owned(),
-        profile: input.dir.file_name().unwrap().to_string_lossy().into(),
-        patch: input.patch.clone(),
-        environment: input.environment.clone(),
-        credentials: input.credentials.clone(),
-        home_patch: input.home_patch.clone(),
-        settings: input.settings.clone(),
+        patches,
+        shared,
         store: Change {
             before,
             after: after.clone(),
@@ -1831,6 +1918,9 @@ pub(super) fn commit_mapping(
     let mut inputs = vec![];
     let mut merged = snapshot.clone();
     for profile in snapshot.active_profiles() {
+        if gone(home, &profile.options.profile) {
+            continue;
+        }
         let mut input = Input::read(home, &profile.options.profile)?;
         let mut options = profile.options.clone();
         options.model = None;
@@ -1884,7 +1974,9 @@ impl Gateway {
         let profile = profile
             .filter(|p| profiles.iter().any(|item| item == p))
             .or_else(|| profiles.first().map(String::as_str));
-        let input = profile.map(|p| Input::read(home, p)).transpose()?;
+        // One that cannot be read is told of among the providers found, and
+        // another can be picked in its place.
+        let input = profile.and_then(|p| Input::read(home, p).ok());
         let store = self.0.inner.lock().store.clone();
         let snapshot = store
             .dsh
@@ -1944,7 +2036,7 @@ impl Gateway {
         mut options: Options,
         expected: &str,
         preview: Option<&str>,
-        import: bool,
+        import: Import,
         keep_above: bool,
     ) -> Result<View> {
         models::require_chat(options.protocol)?;
@@ -2034,9 +2126,7 @@ impl Gateway {
         // tools, in the patch this attach writes.
         let mut imported = self.0.inner.lock().store.clone();
         let mut route_settings = imported.settings.clone();
-        if import {
-            import_selection(home, &options, &mut imported, listener.port)?;
-        }
+        self.take_in(home, &options, &mut imported, listener.port, import)?;
         route_settings.port = listener.port;
         let snapshot = prepare_shared(
             &mut input,
@@ -2058,7 +2148,7 @@ impl Gateway {
         next.dsh = Some(snapshot);
         // Attaching a profile takes DSH over: a run for pi alone ends so.
         next.pi_only = false;
-        if import && !next.initialized {
+        if import != Import::Nothing && !next.initialized {
             next.mode = "auto".into();
         }
         next.initialized = true;
@@ -2093,6 +2183,47 @@ impl Gateway {
         self.0.registry.changed();
         self.try_view()
     }
+    /// Adds what an attach brings into `store`: with the first profile the
+    /// providers DSH has, and where it was asked for DSH's own key of
+    /// DeepSeek's as one that follows it, unless one is there that takes
+    /// ordinary requests. Once a provider follows the key, a route DSH reaches
+    /// DeepSeek by with it is one that follows it too, and no copy is made.
+    fn take_in(
+        &self,
+        home: &Path,
+        options: &Options,
+        store: &mut super::model::Store,
+        port: u16,
+        import: Import,
+    ) -> Result<()> {
+        if import == Import::Nothing {
+            return Ok(());
+        }
+        let asked = import == Import::FoundAndKey;
+        let mut key = None;
+        if asked || store.follows() {
+            match self.0.accounts.api_key(home) {
+                Ok(found) => key = Some(found.key),
+                Err(message) if asked => return Err(error(message)),
+                Err(_) => {}
+            }
+        }
+        if asked {
+            // Its requests go on to where the profile starts its sessions now
+            // before they go to any other provider it has.
+            let resolve = |name: &str| std::env::var(name).ok();
+            let now = selection::read_current(home, &options.profile, store, &[port], &resolve);
+            if now.is_ok_and(|now| now.current.state == super::current::Kind::Official) {
+                add_followed(store)?;
+            }
+        }
+        store.follow(key.as_deref());
+        import_selection(home, options, store, port, key.as_deref())?;
+        if asked {
+            add_followed(store)?;
+        }
+        Ok(())
+    }
     pub(super) async fn stop_dsh(&self, preserve: bool) -> Result<View> {
         let _listener = self.0.registry.lifecycle.lock().await;
         let _lifecycle = self.0.lifecycle.lock().await;
@@ -2121,7 +2252,7 @@ impl Gateway {
         let preserve = pi_only.is_none();
         let wished = |next: &mut super::model::Store| {
             if let Some(resume) = next.resume.as_mut() {
-                resume.desired = preserve;
+                resume.desired = preserve && next.dsh.is_some();
             }
             if let Some(pi_only) = pi_only {
                 next.pi_only = pi_only;
@@ -2134,9 +2265,14 @@ impl Gateway {
         let mut settled = false;
         if let Some(home) = &home {
             let mut next = s.store.clone();
+            if let Some(revision) = settle_gone(&self.0.data, home, &mut next, &s.revision)? {
+                s.revision = revision;
+                self.replace_store(s, next.clone());
+                settled = true;
+            }
             // The loop below records the intent with the last profile it
             // restores; it may have none left to restore.
-            settled = settle_detached(home, &mut next)?;
+            settled |= settle_detached(home, &mut next)?;
             // A profile that left by the user's choice is given back without
             // its default, which is theirs.
             if settle_away(home, &mut next) || settled {
@@ -2294,6 +2430,15 @@ impl Gateway {
         refused
     }
 }
+/// What an attach takes into the gateway beside the profile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Import {
+    Nothing,
+    /// The providers DSH's profiles have.
+    Found,
+    /// Those, and DSH's own key of DeepSeek's.
+    FoundAndKey,
+}
 /// What the poll last saw of the files that say where the sessions of the
 /// attached profiles start.
 #[derive(Default)]
@@ -2316,8 +2461,24 @@ fn discover(
     let mut profiles = selection::profiles(home)?;
     profiles.sort_by_key(|p| (p != "desktop", p != preferred, p.clone()));
     let mut found = Vec::new();
+    // What cannot be read keeps nothing else out.
+    let refused = |profile: &str, name: &str, error: AppError| {
+        let view = DiscoveredProvider {
+            profile: profile.to_owned(),
+            name: name.to_owned(),
+            models: vec![],
+            error: Some(error.message),
+        };
+        (view, None)
+    };
     for profile in profiles {
-        let (input, _, _) = selection::effective(home, &profile)?;
+        let input = match selection::effective(home, &profile) {
+            Ok((input, ..)) => input,
+            Err(error) => {
+                found.push(refused(&profile, &profile, error));
+                continue;
+            }
+        };
         let Some(routes) = input
             .configs
             .get(PI)
@@ -2339,7 +2500,26 @@ fn discover(
                 &[port],
                 &|name| std::env::var(name).ok(),
                 Some(&id),
-            )?;
+            );
+            let mut selection = match selection {
+                Ok(selection) => selection,
+                Err(error) => {
+                    found.push(refused(&profile, &id, error));
+                    continue;
+                }
+            };
+            if id == selection::BUILT_IN {
+                // DSH knows how and where its own route to DeepSeek is
+                // reached: the route need not say.
+                let route = routes.get_mapping(&id);
+                let said = |key: &str| route.as_ref().is_some_and(|r| r.contains_key(key));
+                if !said("api") {
+                    selection.current.protocol = Some(Protocol::ChatCompletions);
+                }
+                if !said("baseURL") {
+                    selection.pair.base_url = Some(super::account::DEEPSEEK_BASE.into());
+                }
+            }
             let issue = if selection.current.protocol != Some(Protocol::ChatCompletions) {
                 Some("请将供应商协议改为 Chat Completions".into())
             } else if selection.pair.token.is_none() || selection.pair.base_url.is_none() {
@@ -2358,11 +2538,22 @@ fn discover(
     }
     Ok(found)
 }
+/// Adds DSH's own key of DeepSeek's as a provider that follows it and takes
+/// ordinary requests, unless `store` has one.
+fn add_followed(store: &mut super::model::Store) -> Result<()> {
+    use super::deepseek::{addition, Key, NAME};
+    let copy = addition(store, ClientId::Dsh, &Key::Dsh, NAME, true)?;
+    let copies = copy.into_iter().collect();
+    store.edit(super::model::Edit::ImportCopies { copies }, false)
+}
+/// Adds the providers DSH's profiles have to `store`; one that reaches
+/// DeepSeek with `followed` is made to follow that key.
 fn import_selection(
     home: &Path,
     options: &Options,
     store: &mut super::model::Store,
     port: u16,
+    followed: Option<&str>,
 ) -> Result<()> {
     models::require_chat(options.protocol)?;
     let mut discovered_models: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2381,10 +2572,12 @@ fn import_selection(
             .as_str()
             .trim_end_matches('/')
             .to_owned();
+        // One kept to what it takes over answers nothing else: the provider
+        // DSH has is not among Vela's by it.
         let existing = store
             .providers
             .iter()
-            .find(|p| p.base_url == base && p.token == token)
+            .find(|p| p.base_url == base && p.token == token && !p.special_only)
             .map(|p| p.id.clone());
         let id = if let Some(id) = existing {
             if store
@@ -2395,6 +2588,11 @@ fn import_selection(
                 return Err(error("已有 DSH 供应商协议不同，请编辑为 Chat Completions"));
             }
             id
+        } else if followed == Some(&*token) && super::deepseek::own_origin(&base) {
+            add_followed(store)?;
+            store.follow(followed);
+            let added = store.providers.last();
+            added.ok_or_else(|| error("未生成供应商"))?.id.clone()
         } else {
             store.settings.port = port;
             // No form says what a provider found in a profile takes over.
@@ -2519,7 +2717,7 @@ mod tests {
             }
             let _listener = self.0.registry.lifecycle.lock().await;
             let _lifecycle = self.0.lifecycle.lock().await;
-            self.attach_dsh_locked(home, options, expected, preview, true, false)
+            self.attach_dsh_locked(home, options, expected, preview, Import::Found, false)
                 .await
         }
     }

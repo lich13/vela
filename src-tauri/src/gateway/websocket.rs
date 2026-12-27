@@ -2950,8 +2950,13 @@ impl<'a> Session<'a> {
     }
     /// Whether an account provider's connection may take another turn: it is
     /// still bound to the login it was opened as, and that login has not
-    /// ended. Any other provider's always may.
+    /// ended. So may one of a provider that follows a key while there is one
+    /// to follow, and any other provider's always.
     fn account_holds(&self) -> bool {
+        if self.route.provider.key_from.is_some() {
+            let route = self.g.route(&self.route.provider.id);
+            return route.is_some_and(|r| r.login().is_none());
+        }
         if self.route.account.is_none() {
             return true;
         }
@@ -3033,6 +3038,18 @@ impl<'a> Session<'a> {
             // of its conversation goes on as another account.
             self.upstream = Upstream::Disconnected;
             return Err((1008, code::ACCOUNT));
+        }
+        // A key that is followed may be another one by now. The provider's
+        // connection was opened with the last: this turn opens one of its own
+        // with the key held now, and the client's stays as it is.
+        if self.route.provider.key_from.is_some() {
+            let rekeyed = self.g.route(&self.route.provider.id);
+            if let Some(rekeyed) =
+                rekeyed.filter(|r| r.provider.version != self.route.provider.version)
+            {
+                self.upstream = Upstream::Disconnected;
+                self.route = rekeyed;
+            }
         }
         // A turn following a response goes to the provider that holds it or
         // nowhere, as an HTTP request following one does: needing what that

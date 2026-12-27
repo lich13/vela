@@ -391,6 +391,7 @@ impl Gateway {
         } else {
             crate::pi_version::user_agent()
         };
+        self.follow_keys();
         let state = self.request_state();
         if expected.is_some_and(|expected| self.view_revision(&state) != expected) {
             return Err(AppError::new(
@@ -447,6 +448,9 @@ impl Gateway {
             headers.insert(header::USER_AGENT, user_agent);
             headers
         };
+        if provider.keyless() {
+            return Err(AppError::new(code::ACCOUNT, super::dsh::official::NO_KEY));
+        }
         connection.authenticate(&mut headers, &provider.token)?;
         if super::vertex::anthropic_provider(
             self.client_id(),
@@ -482,6 +486,7 @@ impl Gateway {
         })
     }
     pub(crate) fn verify_test_version(&self, id: &str, version: &str) -> Result<()> {
+        self.follow_keys();
         if self
             .request_state()
             .store

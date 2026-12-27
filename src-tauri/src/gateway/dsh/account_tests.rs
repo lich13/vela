@@ -215,3 +215,71 @@ async fn a_deepseek_account_takes_dshs_tools_alone_as_its_login_and_stops_once_t
     }
     fixture.gateway.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_login_dsh_took_up_while_the_one_before_was_turned_away_is_sent() {
+    let home = Arc::new(Mutex::new(PathBuf::new()));
+    let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (seen, signed_in) = (sent.clone(), home.clone());
+    // DeepSeek turns the first login away, and DSH is signed in again before
+    // the answer comes.
+    let vendor = server(move |request| {
+        let (seen, home) = (seen.clone(), signed_in.lock().clone());
+        async move {
+            let token = request
+                .headers()
+                .get("x-dsh-auth-token")
+                .map(|token| token.to_str().unwrap().to_owned());
+            let _ = request.into_body().collect().await;
+            seen.lock().extend(token.clone());
+            if token.as_deref() == Some("fixture-account-token") {
+                sign_in_dsh(&home, Some("fixture-account-token-again"));
+                return Response::builder()
+                    .status(401)
+                    .header("content-type", "application/json")
+                    .body(replay::full(br#"{"code":40003,"msg":"fixture"}"#.to_vec()))
+                    .unwrap();
+            }
+            Response::builder()
+                .header("content-type", "application/json")
+                .body(replay::full(FOUND))
+                .unwrap()
+        }
+    })
+    .await;
+    let fixture = Fixture::new(&[vendor.url("/v1")], false).await;
+    *fixture.gateway.0.accounts.base.lock() = Some(vendor.url(""));
+    *home.lock() = fixture.home.path().to_owned();
+    let relay = fixture.gateway.view().providers[0].id.clone();
+    let edit = |edit: Edit| {
+        fixture
+            .gateway
+            .edit(edit, &fixture.gateway.view().revision, fixture.home.path())
+            .unwrap()
+    };
+    let mut settings = fixture.gateway.view().settings;
+    settings.failure_threshold = 10;
+    settings.transient_failure_threshold = 10;
+    edit(Edit::Settings { settings });
+    let view = edit(
+        serde_json::from_value(json!({
+            "op": "saveDshProvider", "id": null, "baseUrl": "", "token": "",
+            "protocol": "chat_completions", "kind": "deepseek_account"
+        }))
+        .unwrap(),
+    );
+    let account = view.providers[1].id.clone();
+    edit(Edit::Reorder {
+        ids: vec![account.clone(), relay],
+    });
+    sign_in_dsh(fixture.home.path(), Some("fixture-account-token"));
+    fixture.search().await;
+    assert_eq!(sent.lock().clone(), ["fixture-account-token"]);
+    assert!(fixture.account_status().available);
+    let login = fixture.gateway.route(&account).unwrap().login().unwrap();
+    assert_eq!(
+        login.unwrap().identity(),
+        crate::storage::digest(b"fixture-account-token-again")
+    );
+    fixture.gateway.stop().await.unwrap();
+}
