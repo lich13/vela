@@ -731,7 +731,12 @@ impl Core {
     fn persist(&mut self) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(&self.store)
             .map_err(|_| AppError::new(code::STORE, "无法保存账号库"))?;
-        storage::atomic_write(&self.data_dir.join("accounts.json"), &bytes, None)?;
+        storage::atomic_write_bounded(
+            &self.data_dir.join("accounts.json"),
+            &bytes,
+            None,
+            exchange::VAULT_LIMIT,
+        )?;
         self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
@@ -1517,6 +1522,51 @@ mod tests {
     }
     fn oauth(subject: &str, refresh: &str) -> String {
         json!({"auth_mode":"chatgpt","tokens":{"account_id":"workspace","id_token":jwt(subject),"access_token":jwt(subject),"refresh_token":refresh},"future":{"keep":true}}).to_string()
+    }
+    #[test]
+    fn a_vault_as_large_as_an_import_may_leave_can_still_be_written() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("codex");
+        std::fs::create_dir(&home).unwrap();
+        let data = t.path().join("data");
+        let mut core = Core::new(data.clone(), home.clone()).unwrap();
+        let id = core.add_api_key("fixture", "sk-test").unwrap();
+        core.store
+            .extensions
+            .insert("fixture".into(), "x".repeat(17 * 1024 * 1024).into());
+        core.rename(&id, "renamed").unwrap();
+        let reopened = Core::new(data, home).unwrap();
+        assert_eq!(reopened.store.profiles[0].name, "renamed");
+    }
+    #[test]
+    fn one_saved_account_that_makes_no_sense_leaves_the_others_and_the_login_readable() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("codex");
+        std::fs::create_dir(&home).unwrap();
+        let data = t.path().join("data");
+        let mut core = Core::new(data.clone(), home.clone()).unwrap();
+        let broken = core.add_api_key("broken", "sk-broken").unwrap();
+        let kept = core.add_api_key("kept", "sk-kept").unwrap();
+        core.store.profiles[0].auth = "{}".into();
+        core.persist().unwrap();
+        std::fs::write(
+            home.join("auth.json"),
+            json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-kept"}).to_string(),
+        )
+        .unwrap();
+        let mut core = Core::new(data, home).unwrap();
+        let state = core.state().unwrap();
+        let listed: Vec<_> = state
+            .accounts
+            .iter()
+            .map(|account| (account.id.as_str(), account.current))
+            .collect();
+        assert_eq!(listed, [(broken.as_str(), false), (kept.as_str(), true)]);
+        // Choosing it says what is wrong with it.
+        let error = core
+            .switch_account(&broken, &state.auth_revision)
+            .unwrap_err();
+        assert_eq!(error.code, code::AUTH);
     }
     #[test]
     fn a_quota_is_asked_with_the_saved_logins_and_with_the_one_codex_holds_that_is_not_saved() {
