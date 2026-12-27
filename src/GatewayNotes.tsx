@@ -39,7 +39,7 @@ function agyNotes(shell: GatewayState["agyShell"], server: boolean): string[] {
 }
 
 /** What stands between the gateway and its client, the most pressing first. */
-export function gatewayNotes(
+function gatewayNotes(
   clientId: ClientId,
   state: GatewayState,
   server: boolean,

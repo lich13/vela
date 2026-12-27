@@ -34,7 +34,7 @@ export const DEEPSEEK_CLIENTS: readonly ClientId[] = [
 ];
 
 /** A dialog the page opens for the controls. */
-export type ControlDialog =
+type ControlDialog =
   | { kind: "provider" }
   | { kind: "deepseek" }
   | { kind: "grokImport" }
