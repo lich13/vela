@@ -76,7 +76,9 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    fn target(&self) -> Target {
+    /// The machine reached under the instance's id, its name being no part of
+    /// it: what was read before this was edited is another machine's.
+    pub(crate) fn target(&self) -> Target {
         Target {
             host: self.ssh_host.clone(),
             fallback: self.fallback_host.clone(),
@@ -607,24 +609,11 @@ impl Service {
             .map(|(_, value)| value)
     }
 
-    /// Runs a shared command on the selected server, recomputing capabilities
-    /// on reconnect when the channel is offline instead of failing early on
-    /// stale pre-disconnect unsupported command records.
-    #[cfg(test)]
-    pub(crate) async fn call_fresh(
-        &self,
-        instance: &str,
-        name: &str,
-        args: Value,
-    ) -> Result<Value> {
-        self.call_on_channel(instance, None, name, args, true)
-            .await
-            .map(|(_, value)| value)
-    }
-
     /// Runs a shared command on the selected server bound to an optional
     /// channel generation number, atomically rejecting with `STALE` if the
-    /// active instance or its host target changed before sending.
+    /// active instance or its host target changed before sending. With
+    /// `fresh_on_offline` a server that is reconnected to is asked again what
+    /// it answers, instead of a command it lacked before being refused.
     pub(crate) async fn call_on_channel(
         &self,
         instance: &str,

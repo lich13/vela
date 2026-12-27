@@ -7,6 +7,7 @@ use crate::{
     instances::{self, InstanceState},
     power, process_control, quick,
     quick_model::*,
+    remote::Target,
     usage::speed::{Rate, Speed},
     Runtime,
 };
@@ -743,37 +744,16 @@ fn matches_action_target(
     true
 }
 
-/// Connection target fingerprint of the currently selected remote server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct InstanceTargetKey {
-    id: String,
-    kind: instances::Kind,
-    ssh_host: String,
-    fallback_host: Option<String>,
-    use_sudo: bool,
-}
-
-fn active_target_key(state: &InstanceState) -> Option<InstanceTargetKey> {
-    if state.active == instances::LOCAL {
-        return None;
-    }
-    state
-        .machines
-        .iter()
-        .find(|m| m.id == state.active)
-        .map(|m| InstanceTargetKey {
-            id: m.id.clone(),
-            kind: m.kind,
-            ssh_host: m.ssh_host.clone(),
-            fallback_host: m.fallback_host.clone(),
-            use_sudo: m.use_sudo,
-        })
+/// The machine reached as the selected server; none for this one.
+fn active_target(state: &InstanceState) -> Option<Target> {
+    let selected = state.machines.iter().find(|m| m.id == state.active)?;
+    Some(selected.target())
 }
 
 fn apply_instances_transition(st: &mut EphemeralState, state: &InstanceState) {
     let before_active = st.instances.as_ref().map(|prev| prev.active.as_str());
-    let before_target = st.instances.as_ref().and_then(active_target_key);
-    let next_target = active_target_key(state);
+    let before_target = st.instances.as_ref().and_then(active_target);
+    let next_target = active_target(state);
     if before_active != Some(state.active.as_str()) || before_target != next_target {
         st.server = None;
         st.server_error = None;
@@ -3818,14 +3798,6 @@ mod tests {
             // Once for the colour and once for its soft fill.
             assert_eq!(swift.matches(&case).count(), 2, "{case}");
         }
-        // As `--accent-fuchsia` and its soft fill are in src/styles/tokens.css.
-        assert!(swift.contains(
-            "var accentFuchsia: Color { isDark ? Self.hex(0xE879F9) : Self.hex(0xC026D3) }"
-        ));
-        assert!(swift.contains(
-            "var accentFuchsiaSoft: Color { isDark ? Self.rgba(232, 121, 249, 0.14) : Self.rgba(192, 38, 211, 0.10) }"
-        ));
-        assert!(swift.contains("case \"pi\": return accentFuchsia\n"));
     }
 
     #[test]

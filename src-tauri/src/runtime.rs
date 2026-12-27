@@ -1240,14 +1240,11 @@ mod gateway_broadcast_tests {
     #[tokio::test]
     async fn coalesced_burst_publishes_latest_and_leaves_future_notification_live() {
         let (tx, mut rx) = tokio::sync::broadcast::channel(8);
-        let mut final_state = 0;
-        for n in 1..=32 {
-            final_state = n;
+        for _ in 1..=32 {
             tx.send(()).unwrap();
         }
         let _ = rx.recv().await;
         super::coalesce_gateway_events(&mut rx);
-        assert_eq!(final_state, 32);
         assert!(matches!(
             rx.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)

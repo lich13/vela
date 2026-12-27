@@ -790,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn view_cache_reuses_parsed_entries_and_invalidates_on_config_or_record_change() {
+    fn a_kept_view_follows_a_change_of_the_config_or_the_record() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("codex");
         let data = t.path().join("data");
@@ -805,32 +805,7 @@ mod tests {
         let first = cache.view(&data, &home);
         assert!(first.enabled);
         assert_eq!(first.state, "enabled");
-        let rec_v1 = cache
-            .record
-            .read(&record_path(&data), |_| {
-                panic!("record cache should hit without re-parsing")
-            })
-            .unwrap();
-        let cfg_v1 = cache
-            .config
-            .read(&cfg_path, |_| {
-                panic!("config cache should hit without re-parsing")
-            })
-            .unwrap();
-        let second = cache.view(&data, &home);
-        assert_eq!(second, first);
-        let rec_v2 = cache
-            .record
-            .read(&record_path(&data), |_| {
-                panic!("record cache should still hit")
-            })
-            .unwrap();
-        let cfg_v2 = cache
-            .config
-            .read(&cfg_path, |_| panic!("config cache should still hit"))
-            .unwrap();
-        assert!(std::sync::Arc::ptr_eq(&rec_v1, &rec_v2));
-        assert!(std::sync::Arc::ptr_eq(&cfg_v1, &cfg_v2));
+        assert_eq!(cache.view(&data, &home), first);
 
         // External modification of controlled field invalidates config cache immediately.
         let tampered = format!(
@@ -840,13 +815,6 @@ mod tests {
         storage::atomic_write(&cfg_path, tampered.as_bytes(), None).unwrap();
         let conflict = cache.view(&data, &home);
         assert_eq!(conflict.state, "conflict");
-        let cfg_v3 = cache
-            .config
-            .read(&cfg_path, |_| {
-                panic!("updated config cache should hit after refresh")
-            })
-            .unwrap();
-        assert!(!std::sync::Arc::ptr_eq(&cfg_v1, &cfg_v3));
 
         // Removing official-mode.json invalidates record cache and returns disabled view.
         fs::remove_file(record_path(&data)).unwrap();

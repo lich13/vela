@@ -8,6 +8,7 @@ use crate::{
     errors::code,
     gateway::ClientId,
     instances,
+    remote::Target,
     runtime::Runtime,
     tray_quota_rpc::{
         self, TrayQuotaAccount, TrayQuotaBounds, TrayQuotaClient as Client, TrayQuotaResponse,
@@ -496,30 +497,6 @@ fn listed(earlier: &[Account], id: String, title: Title) -> Account {
     }
 }
 
-/// Identifies the actual remote machine target behind an instance ID so edits
-/// to host, fallback, kind, or sudo invalidate cached quota and in-flight reads
-/// even when the instance ID itself stays the same.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct TargetFingerprint {
-    id: String,
-    kind: instances::Kind,
-    ssh_host: String,
-    fallback_host: Option<String>,
-    use_sudo: bool,
-}
-
-impl From<&instances::Machine> for TargetFingerprint {
-    fn from(machine: &instances::Machine) -> Self {
-        Self {
-            id: machine.id.clone(),
-            kind: machine.kind,
-            ssh_host: machine.ssh_host.clone(),
-            fallback_host: machine.fallback_host.clone(),
-            use_sudo: machine.use_sudo,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ActiveTarget {
     Loading,
@@ -531,7 +508,7 @@ enum ActiveTarget {
         status: instances::Status,
         conn_error: Option<String>,
         lacks_tray_quota: bool,
-        fingerprint: TargetFingerprint,
+        reached: Target,
     },
 }
 
@@ -600,7 +577,7 @@ struct Transition {
 struct TrayState {
     target: ActiveTarget,
     generation: u64,
-    fingerprints: HashMap<String, TargetFingerprint>,
+    reached: HashMap<String, Target>,
     caches: HashMap<String, InstanceCache>,
     reading: [Reading; CLIENTS.len()],
 }
@@ -610,7 +587,7 @@ impl Default for TrayState {
         Self {
             target: ActiveTarget::Loading,
             generation: 0,
-            fingerprints: HashMap::new(),
+            reached: HashMap::new(),
             caches: HashMap::new(),
             reading: [Reading::Idle; CLIENTS.len()],
         }
@@ -650,19 +627,18 @@ impl TrayState {
         let mut changed_ids = HashSet::new();
         for machine in &state.machines {
             known_ids.insert(machine.id.as_str());
-            let fp = TargetFingerprint::from(machine);
+            let target = machine.target();
             if self
-                .fingerprints
+                .reached
                 .get(&machine.id)
-                .is_some_and(|prev| *prev != fp)
+                .is_some_and(|prev| *prev != target)
             {
                 changed_ids.insert(machine.id.clone());
                 self.caches.remove(&machine.id);
             }
-            self.fingerprints.insert(machine.id.clone(), fp);
+            self.reached.insert(machine.id.clone(), target);
         }
-        self.fingerprints
-            .retain(|id, _| known_ids.contains(id.as_str()));
+        self.reached.retain(|id, _| known_ids.contains(id.as_str()));
         self.caches
             .retain(|id, _| id == instances::LOCAL || known_ids.contains(id.as_str()));
 
@@ -681,7 +657,7 @@ impl TrayState {
                 status: state.connection.status,
                 conn_error: state.connection.error.clone(),
                 lacks_tray_quota,
-                fingerprint: TargetFingerprint::from(machine),
+                reached: machine.target(),
             }
         } else {
             ActiveTarget::Invalid("当前实例不存在，请刷新后重试".into())
@@ -692,15 +668,15 @@ impl TrayState {
             (
                 ActiveTarget::Remote {
                     id: prev_id,
-                    fingerprint: prev_fp,
+                    reached: prev,
                     ..
                 },
                 ActiveTarget::Remote {
                     id: next_id,
-                    fingerprint: next_fp,
+                    reached: next,
                     ..
                 },
-            ) => prev_id != next_id || prev_fp != next_fp || changed_ids.contains(next_id),
+            ) => prev_id != next_id || prev != next || changed_ids.contains(next_id),
             (ActiveTarget::Invalid(prev), ActiveTarget::Invalid(next_err)) => prev != next_err,
             _ => true,
         };

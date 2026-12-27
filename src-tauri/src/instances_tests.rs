@@ -2333,23 +2333,22 @@ async fn a_damaged_file_is_an_error_until_it_is_repaired() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn call_fresh_recomputes_capabilities_on_reconnect_and_distinguishes_protocol_mismatch() {
+async fn a_reconnected_server_is_asked_again_what_it_answers_and_a_newer_protocol_is_told_apart() {
     let bench = Bench::new();
+    let start = |id: String| {
+        let service = bench.service.clone();
+        async move {
+            let answer = service.call_on_channel(&id, None, "start_gateway", json!({}), true);
+            answer.await.map(|(_, value)| value)
+        }
+    };
     let id = bench.add("Tokyo", HOST).await;
     bench.select(&id).await.unwrap();
     // Connected old server lacks `start_gateway`.
     assert!(bench
         .service
         .is_command_unsupported_live(&id, "start_gateway"));
-    assert_eq!(
-        bench
-            .service
-            .call_fresh(&id, "start_gateway", json!({}))
-            .await
-            .unwrap_err()
-            .code,
-        code::UNSUPPORTED
-    );
+    assert_eq!(start(id.clone()).await.unwrap_err().code, code::UNSUPPORTED);
     assert_eq!(bench.fleet.dialed().len(), 1);
 
     // Server disconnects and is upgraded to support `start_gateway`.
@@ -2359,12 +2358,8 @@ async fn call_fresh_recomputes_capabilities_on_reconnect_and_distinguishes_proto
     assert!(!bench
         .service
         .is_command_unsupported_live(&id, "start_gateway"));
-    // `call_fresh` dials and recomputes capabilities instead of blocking on stale list.
-    let answer = bench
-        .service
-        .call_fresh(&id, "start_gateway", json!({}))
-        .await
-        .unwrap();
+    // It is dialed, and refused nothing for the list of before.
+    let answer = start(id.clone()).await.unwrap();
     assert_eq!(answer["host"], json!(HOST));
     assert_eq!(bench.fleet.dialed().len(), 2);
     assert!(!bench
@@ -2375,11 +2370,7 @@ async fn call_fresh_recomputes_capabilities_on_reconnect_and_distinguishes_proto
     bench.fleet.hang_up();
     settle().await;
     *bench.fleet.protocol.lock() = wire::PROTOCOL + 1;
-    let err = bench
-        .service
-        .call_fresh(&id, "start_gateway", json!({}))
-        .await
-        .unwrap_err();
+    let err = start(id.clone()).await.unwrap_err();
     assert_eq!(err.code, code::UNSUPPORTED);
     assert!(err.message.contains("请升级本机的 Vela"), "{err}");
     // Must NOT report as live missing-command unsupported.
