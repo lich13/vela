@@ -384,7 +384,7 @@ fn v12_zero_and_ambiguous_merges_are_reversible_by_source_rebuild() {
         0,
         0,
     );
-    let zero_session = record(
+    let mut zero_session = record(
         "fixture-v12-zero-session",
         "codex",
         BASE + 1,
@@ -394,7 +394,7 @@ fn v12_zero_and_ambiguous_merges_are_reversible_by_source_rebuild() {
     );
     let ambiguous_a = record("fixture-v12-ambiguous-a", "proxy", BASE + 2, None, 20, 3);
     let ambiguous_b = record("fixture-v12-ambiguous-b", "proxy", BASE + 3, None, 20, 3);
-    let ambiguous_session = record(
+    let mut ambiguous_session = record(
         "fixture-v12-ambiguous-session",
         "codex",
         BASE + 4,
@@ -402,6 +402,9 @@ fn v12_zero_and_ambiguous_merges_are_reversible_by_source_rebuild() {
         20,
         3,
     );
+    for session in [&mut zero_session, &mut ambiguous_session] {
+        session.session_id = Some("fixture-v12-emptied".into());
+    }
     store
         .write_batch(
             &[
@@ -433,7 +436,7 @@ fn v12_zero_and_ambiguous_merges_are_reversible_by_source_rebuild() {
         "ambiguous"
     );
 
-    store.rebuild("codex", &[], &[]).unwrap();
+    store.rebuild_empty("codex", "fixture-v12-emptied").unwrap();
     assert!(store.detail("fixture-v12-zero-session").is_err());
     assert!(store.detail("fixture-v12-ambiguous-session").is_err());
     assert_eq!(
@@ -958,7 +961,8 @@ fn v12_source_rebuild_invalidates_missing_file_cursor_without_touching_other_sou
         true,
     )
     .unwrap();
-    assert!(store.detail(&codex_id).is_err());
+    // What the file told stays, and its cursor does not.
+    assert!(store.detail(&codex_id).is_ok());
     assert!(store.cursor(&codex_cursor).unwrap().is_none());
     assert_eq!(
         store.cursor(&claude_cursor).unwrap().as_deref(),
@@ -1105,7 +1109,7 @@ fn v12_reclaim_with_a_busy_writer_is_nonfatal() {
 #[test]
 fn v12_interrupted_rebuild_keeps_old_source_until_finish() {
     let (dir, mut store) = empty_store();
-    let old = record(
+    let mut old = record(
         "fixture-v12-interrupted-old",
         "codex",
         BASE,
@@ -1113,6 +1117,7 @@ fn v12_interrupted_rebuild_keeps_old_source_until_finish() {
         10,
         2,
     );
+    old.session_id = Some("fixture-v12-interrupted-session".into());
     let other = record(
         "fixture-v12-interrupted-other",
         "claude",
@@ -1140,12 +1145,13 @@ fn v12_interrupted_rebuild_keeps_old_source_until_finish() {
         20,
         3,
     );
+    let cursor = r#"{"session":"fixture-v12-interrupted-session"}"#;
     store.begin_rebuild("codex").unwrap();
     store
         .stage_rebuild(
             "codex",
             std::slice::from_ref(&replacement),
-            Some(("fixture-v12-interrupted-cursor", "new")),
+            Some(("fixture-v12-interrupted-cursor", cursor)),
         )
         .unwrap();
     drop(store);
@@ -1177,7 +1183,7 @@ fn v12_interrupted_rebuild_keeps_old_source_until_finish() {
             .cursor("fixture-v12-interrupted-cursor")
             .unwrap()
             .as_deref(),
-        Some("new")
+        Some(cursor)
     );
 }
 
@@ -1338,6 +1344,7 @@ fn v12_diagnostic_slots_survive_update_delete_cold_and_prune() {
     let mut deleted = priced_record("fixture-v12-diagnostic-delete", old_at, 10, 2, "0.1");
     deleted.client = "codex".into();
     deleted.source = "codex".into();
+    deleted.session_id = Some("fixture-v12-emptied".into());
     let survivor = priced_record("fixture-v12-diagnostic-survivor", old_at, 20, 3, "0.2");
     store
         .write_batch(&[deleted.clone(), survivor.clone()], None)
@@ -1361,7 +1368,7 @@ fn v12_diagnostic_slots_survive_update_delete_cold_and_prune() {
         serde_json::to_value(&survivor_before).unwrap()
     );
 
-    store.rebuild("codex", &[], &[]).unwrap();
+    store.rebuild_empty("codex", "fixture-v12-emptied").unwrap();
     assert!(store.detail(&deleted.id).is_err());
     assert_eq!(
         serde_json::to_value(store.detail(&survivor.id).unwrap()).unwrap(),

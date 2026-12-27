@@ -760,6 +760,7 @@ fn merged_sources(store: &mut Store) -> (Record, Record) {
     session.attempts[0].status = None;
     session.attempts[0].provider = None;
     session.attempts[0].response_id = Some("fixture-shared-response".into());
+    session.session_id = Some("fixture-session".into());
     let mut replay = session.clone();
     replay.id = "fixture-session-b".into();
     replay.started_at += 1;
@@ -873,7 +874,7 @@ fn rebuilding_sessions_removes_only_their_supplement_and_preserves_gateway_snaps
     let mut store = Store::open(dir.path()).unwrap();
     let (gateway, session) = merged_sources(&mut store);
     let raw_before = store.logs(&filter(Some("proxy"))).unwrap().rows;
-    store.rebuild("codex", &[], &[]).unwrap();
+    store.rebuild_empty("codex", "fixture-session").unwrap();
     let restored = store.detail(&gateway.id).unwrap();
     assert_eq!(restored.tokens(), gateway.tokens());
     assert_eq!(restored.final_attempt().unwrap().status, Some(200));

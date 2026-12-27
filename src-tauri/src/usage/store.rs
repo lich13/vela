@@ -759,11 +759,6 @@ impl Store {
     /// files are listed in `metadata`, and the cursors are gone through only
     /// when the files are not those of the last time.
     pub fn forget_cursors(&mut self, source: &str, found: &[String]) -> Result<()> {
-        #[derive(Deserialize)]
-        struct Owner {
-            #[serde(default)]
-            source: String,
-        }
         let mark = format!("cursor_files_{source}");
         let files = storage::digest(found.concat().as_bytes());
         let tx = db(self.connection.transaction())?;
@@ -775,27 +770,7 @@ impl Store {
             return Ok(());
         }
         let found = serde_json::to_string(found).map_err(|_| failure("同步游标保存失败"))?;
-        let gone = {
-            let mut s = db(tx.prepare(
-                "SELECT id,body FROM cursors WHERE id NOT IN (SELECT value FROM json_each(?1))",
-            ))?;
-            let mut rows = db(s.query([&found]))?;
-            let mut gone = Vec::new();
-            while let Some(row) = db(rows.next())? {
-                let body = db(row.get_ref(1))?
-                    .as_blob()
-                    .map_err(|_| failure("用量查询失败"))?;
-                // One that cannot be read is not known to be the source's.
-                if storage_v12::expand(body)
-                    .and_then(|text| serde_json::from_str::<Owner>(&text).ok())
-                    .is_some_and(|owner| owner.source == source)
-                {
-                    gone.push(db(row.get::<_, String>(0))?);
-                }
-            }
-            gone
-        };
-        for id in &gone {
+        for id in cursors_of(&tx, source, &found)? {
             db(tx.execute("DELETE FROM cursors WHERE id=?1", [id]))?;
         }
         db(tx.execute(
@@ -1887,8 +1862,15 @@ impl Store {
             |r| r.get(0),
         ))?;
         let cutoff:i64=db(tx.query_row("SELECT coalesce((SELECT cast(value AS INTEGER) FROM metadata WHERE key='detail_since'),0)",[],|r|r.get(0)))?;
-        dedup::reset_source_supplements(&tx, &links, source)?;
-        storage_v12::remove_source(&tx, source)?;
+        for rid in untold(&tx, source)? {
+            // One too damaged to be read goes without a look at what it was
+            // one with.
+            let gone = storage_v12::load_record(&tx, rid).ok();
+            storage_v12::remove_row(&tx, rid)?;
+            if let Some(gone) = gone {
+                dedup::reconcile(&tx, &links, &gone)?;
+            }
+        }
         // What stood for a request of the source's does so again, and what
         // is read again is old from the start.
         storage_v12::cold_restart(&tx)?;
@@ -1921,10 +1903,9 @@ impl Store {
         insert_claude_failures(&tx, &links, failures.iter().collect())?;
         // Older cursors have no source tag. The generation invalidates those
         // safely if a missing file returns, without touching another source.
-        db(tx.execute(
-            "DELETE FROM cursors WHERE CASE WHEN json_valid(usage_expand(body)) THEN json_extract(usage_expand(body),'$.source') END=?1",
-            [source],
-        ))?;
+        for id in cursors_of(&tx, source, "[]")? {
+            db(tx.execute("DELETE FROM cursors WHERE id=?1", [id]))?;
+        }
         db(tx.execute("INSERT INTO cursors SELECT id,usage_compress(body) FROM source_stage_cursors WHERE source=?1 ON CONFLICT(id) DO UPDATE SET body=excluded.body",[source]))?;
         db(tx.execute("INSERT INTO metadata VALUES(?1,'1') ON CONFLICT(key) DO UPDATE SET value=cast(value AS INTEGER)+1",[format!("source_generation_{source}")]))?;
         db(tx.execute("DELETE FROM source_stage WHERE source=?1", [source]))?;
@@ -1939,6 +1920,63 @@ impl Store {
         query::changed(&tx)?;
         db(tx.commit())
     }
+}
+/// What a cursor says of itself: its source, and the session of its file.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Owner {
+    source: String,
+    session: Option<String>,
+    pi: PiOwner,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PiOwner {
+    session: Option<String>,
+}
+/// The cursors of `source`'s that are not among `found`, a list of ids as
+/// JSON. Whose a cursor is is told only by opening it, and one that cannot
+/// be read is not known to be the source's.
+fn cursors_of(c: &Connection, source: &str, found: &str) -> Result<Vec<String>> {
+    let mut statement = db(
+        c.prepare("SELECT id,body FROM cursors WHERE id NOT IN (SELECT value FROM json_each(?1))")
+    )?;
+    let mut rows = db(statement.query([found]))?;
+    let mut ids = Vec::new();
+    while let Some(row) = db(rows.next())? {
+        let owner = db(row.get_ref(1))?
+            .as_blob()
+            .ok()
+            .and_then(storage_v12::expand)
+            .and_then(|text| serde_json::from_str::<Owner>(&text).ok());
+        if owner.is_some_and(|owner| owner.source == source) {
+            ids.push(db(row.get(0))?);
+        }
+    }
+    Ok(ids)
+}
+/// The rows of `source` that its files no longer tell of: those of a session
+/// whose file a rebuild has read, that the reading did not give again. A
+/// session is known to have been read by the cursor its file was left with.
+/// Its rows alone may name another: what a fork of a pi session copied stays
+/// with the session that made the request, whose file may be gone.
+fn untold(c: &Connection, source: &str) -> Result<Vec<i64>> {
+    let mut read = std::collections::BTreeSet::new();
+    {
+        let mut statement = db(c.prepare("SELECT body FROM source_stage_cursors WHERE source=?1"))?;
+        let mut rows = db(statement.query([source]))?;
+        while let Some(row) = db(rows.next())? {
+            let body: String = db(row.get(0))?;
+            let owner = serde_json::from_str::<Owner>(&body).unwrap_or_default();
+            read.extend(owner.session.or(owner.pi.session));
+        }
+    }
+    let read = serde_json::to_string(&read).map_err(|_| failure("会话重建失败"))?;
+    let mut statement = db(c.prepare(
+        "SELECT rid FROM v12_rows WHERE source=usage_label(?1) AND session IN (SELECT usage_key(value) FROM json_each(?2)) AND usage_text(key) NOT IN (SELECT id FROM source_stage WHERE source=?1)",
+    ))?;
+    let rows = db(statement.query_map(params![source, read], |row| row.get(0)))?;
+    db(rows.collect())
 }
 /// A record the gateway kept of a request that tells nothing of what it asked
 /// for: one attempt over HTTP, answered whole and well, that named no model
@@ -2205,6 +2243,12 @@ mod test_support {
                 self.stage_rebuild(source, &[], Some((id, body)))?;
             }
             self.finish_rebuild(source)
+        }
+        /// Rebuilds `source` from the file of `session` alone, which tells of
+        /// no request.
+        pub fn rebuild_empty(&mut self, source: &str, session: &str) -> Result<()> {
+            let cursor = serde_json::json!({"session": session}).to_string();
+            self.rebuild(source, &[], &[("fixture-cursor-empty".into(), cursor)])
         }
     }
 }

@@ -2401,9 +2401,12 @@ pub(super) fn keyed_gateway_rows(c: &Connection, entry: &str) -> Result<Vec<i64>
     db(rows.collect())
 }
 pub(super) fn remove_record(c: &Connection, id: &str) -> Result<()> {
-    let Some(rid) = owner(c, id)? else {
-        return Ok(());
-    };
+    match owner(c, id)? {
+        Some(rid) => remove_row(c, rid),
+        None => Ok(()),
+    }
+}
+pub(super) fn remove_row(c: &Connection, rid: i64) -> Result<()> {
     for table in ["v12_attempt_rows", "v12_session_rows", "v12_original"] {
         db(c.execute(&format!("DELETE FROM {table} WHERE owner=?1"), [rid]))?;
     }
@@ -2416,28 +2419,6 @@ pub(super) fn remove_record(c: &Connection, id: &str) -> Result<()> {
         "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1')",
         [],
     ))?;
-    Ok(())
-}
-pub(super) fn remove_source(c: &Connection, source: &str) -> Result<()> {
-    for table in ["v12_attempt_rows", "v12_session_rows", "v12_original"] {
-        db(c.execute(
-            &format!(
-                "DELETE FROM {table} WHERE owner IN (SELECT rid FROM v12_records WHERE source=usage_label(?1))"
-            ),
-            [source],
-        ))?;
-    }
-    let deleted = db(c.execute(
-        "DELETE FROM v12_records WHERE source=usage_label(?1)",
-        [source],
-    ))?;
-    db(c.execute("UPDATE v12_records SET effective=1,duplicate=NULL,archived_duplicate=NULL WHERE duplicate IS NOT NULL AND duplicate NOT IN (SELECT rid FROM v12_records)",[]))?;
-    if deleted > 0 {
-        db(c.execute(
-            "INSERT OR REPLACE INTO metadata VALUES('storage_dirty','1')",
-            [],
-        ))?;
-    }
     Ok(())
 }
 /// What one step of taking the details off old records did.
